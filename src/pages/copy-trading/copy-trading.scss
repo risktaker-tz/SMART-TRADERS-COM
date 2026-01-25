@@ -1,0 +1,399 @@
+@use 'components/shared/styles/constants' as *;
+@use 'components/shared/styles/devices' as *;
+
+.copy-trading-wrapper {
+    width: 100%;
+    height: var(--tab-content-height);
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: none; // Firefox
+    -ms-overflow-style: none; // IE and Edge
+    background: var(--general-main-1);
+
+    &::-webkit-scrollbar {
+        display: none; // Chrome, Safari, Opera
+    }
+
+    @include mobile-or-tablet-screen {
+        height: var(--tab-content-height-mobile);
+        padding-bottom: 8rem;
+    }
+}
+
+.copy-trading {
+    padding: 2.4rem;
+    max-width: 120rem;
+    margin: 0 auto;
+    width: 100%;
+    overflow-x: hidden; // Prevent horizontal page scroll
+
+    @include mobile-or-tablet-screen {
+        padding: 1.6rem;
+    }
+
+    &__header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 3.2rem;
+
+        @include mobile-or-tablet-screen {
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 1.6rem;
+            margin-bottom: 2.4rem;
+        }
+    }
+
+    &__title {
+        margin: 0;
+        color: var(--text-prominent);
+    }
+
+    &__tabs {
+        margin-top: 2.4rem;
+
+        @include mobile-or-tablet-screen {
+            margin-top: 1.6rem;
+        }
+    }
+
+    &__tab-content {
+        padding-top: 2.4rem;
+
+        @include mobile-or-tablet-screen {
+            padding-top: 1.6rem;
+        }
+    }
+
+    &__info {
+        background: var(--general-section-1);
+        border-radius: 0.8rem;
+        padding: 2.4rem;
+        margin-bottom: 3.2rem;
+        border: 1px solid var(--general-section-3);
+
+        @include mobile-or-tablet-screen {
+            padding: 1.6rem;
+            margin-bottom: 2.4rem;
+        }
+    }
+
+    &__info-text {
+        color: var(--text-general);
+        line-height: 1.6;
+        margin: 0;
+    }
+
+    &__section {
+        margin-bottom: 3.2rem;
+
+        @include mobile-or-tablet-screen {
+            margin-bottom: 2.4rem;
+        }
+    }
+
+    &__section-title {
+        margin: 0 0 1.6rem 0;
+        color: var(--text-prominent);
+    }
+
+    &__form {
+        background: var(--general-section-1);
+        border-radius: 0.8rem;
+        padding: 2.4rem;
+
+        @include mobile-or-tablet-screen {
+            padding: 1.6rem;
+        }
+    }
+
+    &__form-row {
+        margin-bottom: 1.6rem;
+
+        &:last-of-type {
+            margin-bottom: 0;
+        }
+    }
+
+    &__form-actions {
+        margin-top: 2.4rem;
+        display: flex;
+        gap: 1.2rem;
+    }
+
+    &__error {
+        margin-top: 1.2rem;
+        color: var(--status-danger);
+    }
+
+    &__input {
+        width: 100%;
+    }
+
+    &__empty {
+        background: var(--general-section-1);
+        border-radius: 0.8rem;
+        padding: 3.2rem;
+        text-align: center;
+
+        @include mobile-or-tablet-screen {
+            padding: 2.4rem;
+        }
+    }
+
+    &__empty-text {
+        color: var(--text-less-prominent);
+        margin: 0;
+    }
+
+    &__table-wrapper {
+        background: var(--general-section-1);
+        border-radius: 0.8rem;
+        position: relative;
+        width: 100%;
+        max-width: 100%;
+        margin: 0;
+        
+        // Horizontal scrolling for mobile while maintaining column structure
+        // Only the table wrapper scrolls horizontally, not the page
+        // Use contain to isolate scrolling behavior
+        contain: layout style;
+        overflow-x: auto;
+        overflow-y: visible;
+        display: block;
+
+        // Prevent horizontal scroll from affecting parent
+        overscroll-behavior-x: contain;
+
+        // Scrollbar styling
+        scrollbar-width: thin; // Firefox
+        -ms-overflow-style: -ms-autohiding-scrollbar; // IE and Edge
+
+        &::-webkit-scrollbar {
+            height: 8px; // Show horizontal scrollbar
+        }
+
+        &::-webkit-scrollbar-track {
+            background: var(--general-section-2);
+            border-radius: 0 0 0.8rem 0.8rem;
+        }
+
+        &::-webkit-scrollbar-thumb {
+            background: var(--general-active);
+            border-radius: 4px;
+
+            &:hover {
+                background: var(--general-hover);
+            }
+        }
+
+        @include mobile-or-tablet-screen {
+            overflow-x: auto;
+            overflow-y: visible;
+            -webkit-overflow-scrolling: touch; // Smooth scrolling on iOS
+        }
+    }
+
+    &__table {
+        width: 100%;
+        min-width: 600px; // Minimum width to prevent cramping on mobile
+        border-collapse: collapse;
+        table-layout: auto; // Allow columns to size naturally
+        margin: 0; // Remove any default margins
+
+        thead {
+            background: var(--general-section-2);
+            border-bottom: 1px solid var(--general-section-3);
+
+            th {
+                padding: 1.6rem;
+                text-align: left;
+                white-space: nowrap; // Prevent header text wrapping
+                position: sticky;
+                top: 0;
+                z-index: 1;
+                background: var(--general-section-2); // Ensure header is visible when scrolling
+
+                @include mobile-or-tablet-screen {
+                    padding: 1.2rem;
+                    min-width: 120px; // Ensure columns have minimum width on mobile
+                }
+            }
+        }
+
+        tbody {
+            tr {
+                border-bottom: 1px solid var(--general-section-3);
+                transition: background-color 0.2s ease;
+
+                &:hover {
+                    background: var(--general-hover);
+                }
+
+                &:last-child {
+                    border-bottom: none;
+                }
+
+                &--mismatch {
+                    opacity: 0.5;
+                    position: relative;
+
+                    &:hover {
+                        opacity: 0.7;
+                    }
+                }
+            }
+
+            td {
+                padding: 1.6rem;
+                white-space: nowrap; // Prevent cell content wrapping
+                vertical-align: middle;
+
+                @include mobile-or-tablet-screen {
+                    padding: 1.2rem;
+                    min-width: 120px; // Ensure columns have minimum width on mobile
+                }
+            }
+        }
+    }
+
+    &__table-row {
+        cursor: default;
+    }
+
+    &__token-masked {
+        font-family: monospace;
+        color: var(--text-general);
+    }
+
+    &__token-container {
+        display: flex;
+        align-items: center;
+        gap: 0.8rem;
+        min-width: 0; // Allow content to shrink
+    }
+
+    &__token {
+        font-family: monospace;
+        color: var(--text-prominent);
+        font-weight: 500;
+        background: var(--general-section-2);
+        padding: 0.4rem 0.8rem;
+        border-radius: 0.4rem;
+        border: 1px solid var(--general-section-3);
+        word-break: break-all;
+        
+        @include mobile-or-tablet-screen {
+            font-size: 1rem;
+            padding: 0.3rem 0.6rem;
+        }
+    }
+
+    &__token-empty {
+        color: var(--text-less-prominent);
+        font-style: italic;
+    }
+
+    &__copy-btn {
+        background: transparent;
+        border: none;
+        padding: 0.4rem;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 0.4rem;
+        transition: all 0.2s ease;
+        color: var(--text-general);
+        flex-shrink: 0;
+
+        &:hover {
+            background: var(--general-hover);
+        }
+
+        &:active {
+            background: var(--general-active);
+        }
+
+        &--copied {
+            background: var(--status-success-transparent);
+            
+            &:hover {
+                background: var(--status-success-transparent);
+            }
+        }
+    }
+
+    &__balance {
+        display: flex;
+        align-items: center;
+        gap: 0.8rem;
+    }
+
+    &__balance-text {
+        color: var(--text-prominent);
+    }
+
+    &__actions {
+        display: flex;
+        align-items: center;
+        gap: 1.2rem;
+    }
+
+    &__action-btn {
+        min-width: 8rem;
+        font-size: 1.2rem;
+        padding: 0.6rem 1.2rem;
+
+        &--enable {
+            background: var(--status-success);
+            
+            &:hover {
+                background: var(--status-success-hover);
+            }
+        }
+
+        &--disable {
+            background: var(--status-warning);
+            color: var(--text-colored-background);
+            
+            &:hover {
+                background: var(--status-warning-hover);
+            }
+        }
+
+        @include mobile-or-tablet-screen {
+            min-width: 7rem;
+            font-size: 1.1rem;
+            padding: 0.5rem 1rem;
+        }
+    }
+
+    &__delete-btn {
+        background: transparent;
+        border: none;
+        padding: 0.4rem;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 0.4rem;
+        transition: background-color 0.2s ease;
+        color: var(--text-general);
+
+        &:hover {
+            background: var(--general-hover);
+        }
+
+        &:active {
+            background: var(--general-active);
+        }
+
+        &:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+    }
+}
+

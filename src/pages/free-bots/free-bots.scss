@@ -1,0 +1,238 @@
+@use 'components/shared/styles/constants' as *;
+@use 'components/shared/styles/mixins' as *;
+
+.free-bots {
+    padding: 1.6rem;
+    background: var(--general-main-1);
+    width: 100%;
+    height: var(--tab-content-height);
+    overflow-y: auto;
+    overflow-x: hidden;
+
+    @include mobile-or-tablet-screen {
+        height: var(--tab-content-height-mobile);
+        padding: 1.2rem;
+        padding-bottom: var(--run-panel-controls-height); // Account for run panel controls
+    }
+
+    &__tabs {
+        display: flex;
+        justify-content: center;
+        border-bottom: 1px solid var(--border-disabled);
+        margin-bottom: 2.4rem;
+        overflow-x: auto;
+        scrollbar-width: none;
+        /* Firefox */
+        -ms-overflow-style: none;
+        /* IE/Edge */
+        width: 100%;
+
+        &::-webkit-scrollbar {
+            display: none;
+            /* Chrome/Safari */
+        }
+    }
+
+    &__tab {
+        flex: 1;
+        padding: 1.2rem 0;
+        cursor: pointer;
+        color: var(--text-less-prominent);
+        font-weight: bold;
+        white-space: nowrap;
+        border-bottom: 2px solid transparent;
+        transition: all 0.2s ease;
+        text-align: center;
+
+        &:hover {
+            color: var(--text-prominent);
+        }
+
+        &--active {
+            color: var(--text-prominent);
+            border-bottom-color: var(--brand-red-coral);
+        }
+    }
+
+    &__content {
+        width: 100%;
+        margin: 0 auto;
+    }
+
+    &__header {
+        margin-bottom: 2.4rem;
+        text-align: center;
+    }
+
+    &__title {
+        font-size: 2.4rem;
+        font-weight: bold;
+        color: var(--text-prominent);
+        margin-bottom: 0.8rem;
+    }
+
+    &__subtitle {
+        font-size: 1.4rem;
+        color: var(--text-general);
+    }
+
+    &__loading,
+    &__empty {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        min-height: calc(100vh - 20rem);
+        width: 100%;
+        color: var(--text-general);
+        text-align: center;
+        padding: 2.4rem;
+    }
+
+    &__loading-text,
+    &__empty-text {
+        margin-top: 1.6rem;
+        color: var(--text-general);
+    }
+
+    &__grid {
+        display: grid;
+        gap: 2rem;
+        width: 100%;
+
+        &--desktop {
+            grid-template-columns: repeat(3, 1fr);
+        }
+
+        &--mobile {
+            grid-template-columns: 1fr;
+        }
+
+        @include tablet-screen {
+            grid-template-columns: repeat(2, 1fr);
+        }
+    }
+
+    &__card {
+        background: var(--general-main-1);
+        border: 1px solid var(--border-normal);
+        border-radius: $BORDER_RADIUS;
+        transition: box-shadow 0.2s ease, border-color 0.2s ease;
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        justify-content: flex-start;
+        padding: 1.6rem;
+        gap: 1.6rem;
+
+        &:hover {
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+            border-color: var(--brand-success);
+        }
+    }
+
+    &__card-title {
+        color: var(--text-prominent);
+        margin: 0;
+        flex: 1;
+        min-width: 0;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    &__card-button {
+        min-width: 12rem;
+        width: 100%;
+    }
+
+    // Strategy styling
+    &__strategy {
+        display: flex;
+        flex-direction: column;
+        gap: 2.4rem;
+        padding: 0;
+    }
+
+    &__strategy-panel {
+        background: var(--general-main-1);
+        border-radius: $BORDER_RADIUS;
+        padding: 2.4rem;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
+    }
+
+    &__strategy-title {
+        font-size: 1.5rem;
+        font-weight: bold;
+        color: var(--brand-info);
+        margin: 0 0 1.6rem 0;
+        padding-bottom: 1.2rem;
+        border-bottom: 2px solid var(--brand-success);
+    }
+
+    &__strategy-content {
+        display: flex;
+        flex-direction: column;
+        gap: 1.2rem;
+        padding: 0;
+
+        p {
+            margin: 0;
+            line-height: 1.6;
+            color: var(--text-general);
+            font-size: 1.4rem;
+
+            strong {
+                color: var(--text-prominent);
+                font-weight: bold;
+            }
+        }
+    }
+
+    &__strategy-note {
+        margin-top: 0.8rem;
+        font-style: italic;
+        color: var(--text-general);
+    }
+
+    &__strategy-subsection {
+        margin-left: 1.6rem;
+        padding-left: 1.6rem;
+        border-left: 3px solid var(--brand-success);
+        margin-top: 1.6rem;
+        padding-top: 1.2rem;
+
+        &:first-child {
+            margin-top: 0;
+            padding-top: 0;
+        }
+    }
+
+    &__strategy-subtitle {
+        font-size: 1rem;
+        font-weight: bold;
+        color: var(--brand-info);
+        margin: 0 0 1.2rem 0;
+        padding-bottom: 0.8rem;
+        border-bottom: 2px solid var(--brand-success);
+        display: inline-block;
+    }
+}
+
+/* Mobile Responsiveness */
+@media (max-width: 768px) {
+    .free-bots {
+        &__strategy-panel {
+            padding: 1.6rem;
+        }
+
+        &__strategy-title {
+            font-size: 1.3rem;
+        }
+
+        &__strategy-subsection {
+            margin-left: 1.2rem;
+            padding-left: 1.2rem;
+        }
+    }
+}

@@ -1,0 +1,165 @@
+import { lazy, Suspense } from 'react';
+import React from 'react';
+import { createBrowserRouter, createRoutesFromElements, Route, RouterProvider, Navigate } from 'react-router-dom';
+import LocalStorageSyncWrapper from '@/components/localStorage-sync-wrapper';
+import RoutePromptDialog from '@/components/route-prompt-dialog';
+import { crypto_currencies_display_order, fiat_currencies_display_order } from '@/components/shared';
+import { StoreProvider } from '@/hooks/useStore';
+import CallbackPage from '@/pages/callback';
+import Endpoint from '@/pages/endpoint';
+const AdminLayout = lazy(() => import('@/pages/admin_001/AdminLayout'));
+const BotsManagementPage = lazy(() => import('@/pages/admin_001/pages/BotsManagementPage'));
+const StatisticsPage = lazy(() => import('@/pages/admin_001/pages/StatisticsPage'));
+import { TAuthData } from '@/types/api-types';
+import { initializeI18n, localize, TranslationProvider } from '@deriv-com/translations';
+import CoreStoreProvider from './CoreStoreProvider';
+import './app-root.scss';
+
+const Layout = lazy(() => import('../components/layout'));
+const AppRoot = lazy(() => import('./app-root'));
+const TutorialsPage = lazy(() => import('../pages/tutorials/tutorials-page'));
+
+const { TRANSLATIONS_CDN_URL, R2_PROJECT_NAME, CROWDIN_BRANCH_NAME } = process.env;
+const i18nInstance = initializeI18n({
+    cdnUrl: `${TRANSLATIONS_CDN_URL || 'https://translations.deriv.com'}/${R2_PROJECT_NAME}/${CROWDIN_BRANCH_NAME}`,
+});
+
+const router = createBrowserRouter(
+    createRoutesFromElements(
+        <Route
+            path='/'
+            element={
+                <Suspense
+                    fallback={null}
+                >
+                    <TranslationProvider defaultLang='EN' i18nInstance={i18nInstance}>
+                        <StoreProvider>
+                            <LocalStorageSyncWrapper>
+                                <RoutePromptDialog />
+                                <CoreStoreProvider>
+                                    <Layout />
+                                </CoreStoreProvider>
+                            </LocalStorageSyncWrapper>
+                        </StoreProvider>
+                    </TranslationProvider>
+                </Suspense>
+            }
+        >
+            {/* All child routes will be passed as children to Layout */}
+            <Route index element={<Navigate to="/home" replace />} />
+            <Route path='home' element={<AppRoot />} />
+            <Route path='tutorials' element={<TutorialsPage />} />
+            <Route path='endpoint' element={<Endpoint />} />
+            <Route path='callback' element={<CallbackPage />} />
+            <Route path='admin_001' element={<AdminLayout />}>
+                <Route index element={<BotsManagementPage />} />
+                <Route path='bots_management' element={<BotsManagementPage />} />
+                <Route path='statics' element={<StatisticsPage />} />
+            </Route>
+            <Route path='admin_001' element={<AdminLayout />} />
+        </Route>
+    ),
+    {
+        future: {
+            v7_startTransition: true,
+        },
+    }
+);
+
+function App() {
+    React.useEffect(() => {
+        // Use the invalid token handler hook to automatically retrigger OIDC authentication
+        // when an invalid token is detected and the cookie logged state is true
+
+        window?.dataLayer?.push({ event: 'page_load' });
+    }, []);
+
+    React.useEffect(() => {
+        // Wrap async logic in an async function
+        const handleAccountSwitching = async () => {
+            // Check if we just completed first account selection in AuthWrapper
+            const firstAccountSelected = sessionStorage.getItem('first_account_selected');
+            const firstAccountLoginid = sessionStorage.getItem('first_account_loginid');
+            
+            // If first account selection just happened, respect it and don't override
+            if (firstAccountSelected === 'true' && firstAccountLoginid) {
+                // Clear the flag so future explicit account switches can work
+                sessionStorage.removeItem('first_account_selected');
+                return;
+            }
+            
+            // Check if this is an explicit account switch (user navigated with account parameter)
+            const isExplicitSwitch = sessionStorage.getItem('explicit_account_switch');
+            
+            const accounts_list = localStorage.getItem('accountsList');
+            const client_accounts = localStorage.getItem('clientAccounts');
+            const url_params = new URLSearchParams(window.location.search);
+            const account_currency = url_params.get('account');
+            const validCurrencies = [...fiat_currencies_display_order, ...crypto_currencies_display_order];
+
+            const is_valid_currency = account_currency && validCurrencies.includes(account_currency?.toUpperCase());
+
+            if (!accounts_list || !client_accounts) return;
+            
+            // Only proceed with URL parameter logic if this is an explicit account switch
+            // or if no active account is currently set
+            const currentActiveLoginid = localStorage.getItem('active_loginid');
+            if (!account_currency && currentActiveLoginid) {
+                return;
+            }
+
+            try {
+                const parsed_accounts = JSON.parse(accounts_list);
+                const parsed_client_accounts = JSON.parse(client_accounts) as TAuthData['account_list'];
+
+                const switchToAccount = async (loginid: string, reason: string) => {
+                    // Use ClientStore to switch account (single source of truth)
+                    try {
+                        const { default: ClientStore } = await import('@/stores/client-store');
+                        const clientStore = new ClientStore();
+                        await clientStore.switchAccount(loginid);
+                    } catch (error) {
+                        console.error('Failed to switch account via URL parameter:', error);
+                    }
+                    
+                    // Clear explicit switch flag
+                    sessionStorage.removeItem('explicit_account_switch');
+                };
+
+                // Handle demo account
+                if (account_currency?.toUpperCase() === 'DEMO') {
+                    const demo_account = Object.entries(parsed_accounts).find(([key]) => key.startsWith('VR'));
+
+                    if (demo_account) {
+                        const [loginid] = demo_account;
+                        await switchToAccount(loginid, 'URL parameter demo account switch');
+                        return;
+                    }
+                }
+
+                // Handle real account with valid currency
+                if (account_currency?.toUpperCase() !== 'DEMO' && is_valid_currency) {
+                    const real_account = Object.entries(parsed_client_accounts).find(
+                        ([loginid, account]) =>
+                            !loginid.startsWith('VR') && account.currency.toUpperCase() === account_currency?.toUpperCase()
+                    );
+
+                    if (real_account) {
+                        const [loginid] = real_account;
+                        await switchToAccount(loginid, 'URL parameter currency-based account switch');
+                        return;
+                    }
+                }
+            } catch (e) {
+                console.warn('Error in App.tsx account selection logic:', e); // eslint-disable-line no-console
+            }
+        };
+
+        // Call the async function
+        handleAccountSwitching();
+    }, []);
+
+    return <RouterProvider router={router} />;
+}
+
+export default App;

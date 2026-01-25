@@ -1,0 +1,166 @@
+import React, { useState, useEffect } from 'react';
+import { observer } from 'mobx-react-lite';
+import { localize } from '@deriv-com/translations';
+import { fetchAllBots, archiveBot, unarchiveBot, deleteBot } from '@/utils/supabase/bots';
+import { TBotData } from '@/types/bot';
+import Button from '@/components/shared_ui/button';
+import Text from '@/components/shared_ui/text';
+import { botNotification } from '@/components/bot-notification/bot-notification';
+import '../admin.scss';
+
+type TBotManagementProps = {
+    onRefresh?: () => void;
+};
+
+const BotManagement = observer(({ onRefresh }: TBotManagementProps) => {
+    const [bots, setBots] = useState<TBotData[]>([]);
+    const [isLoading, setIsLoading] = useState(true);
+
+    const loadBots = async () => {
+        setIsLoading(true);
+        try {
+            const fetchedBots = await fetchAllBots();
+            setBots(fetchedBots);
+        } catch (error) {
+            console.error('Failed to load bots:', error);
+            botNotification(localize('Failed to load bots.'), undefined, {
+                className: 'error-toast',
+            });
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    useEffect(() => {
+        loadBots();
+    }, []);
+
+    const handleDelete = async (bot: TBotData) => {
+        if (!confirm(localize('Are you sure you want to permanently delete this bot? This action cannot be undone and will delete all associated files.'))) {
+            return;
+        }
+
+        try {
+            await deleteBot(bot.bot_id);
+            botNotification(localize('Bot deleted successfully.'), undefined, {
+                className: 'success-toast',
+            });
+            loadBots();
+            if (onRefresh) onRefresh();
+        } catch (error) {
+            console.error('Failed to delete bot:', error);
+            botNotification(localize('Failed to delete bot.'), undefined, {
+                className: 'error-toast',
+            });
+        }
+    };
+
+    const handleArchive = async (bot: TBotData) => {
+        try {
+            if (bot.is_archived) {
+                // Unarchive
+                await unarchiveBot(bot.bot_id);
+                botNotification(localize('Bot unarchived successfully.'), undefined, {
+                    className: 'success-toast',
+                });
+            } else {
+                // Archive
+                await archiveBot(bot.bot_id);
+                botNotification(localize('Bot archived successfully.'), undefined, {
+                    className: 'success-toast',
+                });
+            }
+            loadBots();
+            if (onRefresh) onRefresh();
+        } catch (error) {
+            console.error('Failed to archive/unarchive bot:', error);
+            botNotification(localize('Failed to update bot status.'), undefined, {
+                className: 'error-toast',
+            });
+        }
+    };
+
+    if (isLoading) {
+        return (
+            <div className='admin-management__loading'>
+                <Text as='p'>{localize('Loading bots...')}</Text>
+            </div>
+        );
+    }
+
+    return (
+        <div className='admin-management'>
+            <div className='admin-management__header'>
+                <Text as='h2' size='l' weight='bold' className='admin-management__title'>
+                    {localize('Bot Management')}
+                </Text>
+                <Text as='p' size='xs' color='less-prominent'>
+                    {localize('Use the Add Bot tab to create new entries.')}
+                </Text>
+            </div>
+
+            {bots.length === 0 ? (
+                <div className='admin-management__empty'>
+                    <Text as='p'>{localize('No bots found. Create your first bot!')}</Text>
+                </div>
+            ) : (
+                <div className='admin-management__table'>
+                    <div className='admin-management__table-header'>
+                        <div className='admin-management__table-cell admin-management__table-cell--name'>
+                            {localize('Bot Name')}
+                        </div>
+                        <div className='admin-management__table-cell admin-management__table-cell--bot-id'>
+                            {localize('Bot ID')}
+                        </div>
+                        <div className='admin-management__table-cell admin-management__table-cell--status'>
+                            {localize('Status')}
+                        </div>
+                        <div className='admin-management__table-cell admin-management__table-cell--actions'>
+                            {localize('Actions')}
+                        </div>
+                    </div>
+                    {bots.map(bot => (
+                        <div key={bot.uuid} className='admin-management__table-row'>
+                            <div className='admin-management__table-cell admin-management__table-cell--name'>
+                                <Text as='p' size='s' weight='bold'>
+                                    {bot.bot_name}
+                                </Text>
+                            </div>
+                            <div className='admin-management__table-cell admin-management__table-cell--bot-id'>
+                                <Text as='p' size='xs' color='less-prominent'>
+                                    {bot.bot_id}
+                                </Text>
+                            </div>
+                            <div className='admin-management__table-cell admin-management__table-cell--status'>
+                                <Text as='p' size='xs' color={bot.is_archived ? 'less-prominent' : 'prominent'}>
+                                    {bot.is_archived ? localize('Archived') : localize('Active')}
+                                </Text>
+                            </div>
+                            <div className='admin-management__table-cell admin-management__table-cell--actions'>
+                                <div className='admin-management__actions'>
+                                    <Button
+                                        text={bot.is_archived ? localize('Unarchive') : localize('Archive')}
+                                        onClick={() => handleArchive(bot)}
+                                        tertiary
+                                        small
+                                        has_effect
+                                    />
+                                    <Button
+                                        text={localize('Delete')}
+                                        onClick={() => handleDelete(bot)}
+                                        transparent
+                                        small
+                                        has_effect
+                                        className='admin-management__delete-button'
+                                    />
+                                </div>
+                            </div>
+                        </div>
+                    ))}
+                </div>
+            )}
+        </div>
+    );
+});
+
+export default BotManagement;

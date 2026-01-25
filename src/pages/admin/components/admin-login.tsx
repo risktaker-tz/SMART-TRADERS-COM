@@ -1,0 +1,111 @@
+import React, { useState } from 'react';
+import { observer } from 'mobx-react-lite';
+import { localize } from '@deriv-com/translations';
+import { verifyAdminCredentials, checkAdminLoginActive } from '@/utils/supabase/bots';
+import Button from '@/components/shared_ui/button';
+import Input from '@/components/shared_ui/input';
+import Text from '@/components/shared_ui/text';
+import '../admin.scss';
+
+type TAdminLoginProps = {
+    onLoginSuccess: () => void;
+};
+
+const AdminLogin = observer(({ onLoginSuccess }: TAdminLoginProps) => {
+    const [username, setUsername] = useState('');
+    const [password, setPassword] = useState('');
+    const [error, setError] = useState('');
+    const [isLoading, setIsLoading] = useState(false);
+
+    const handleSubmit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        setError('');
+        setIsLoading(true);
+
+        try {
+            // First check if login is active before attempting verification
+            const loginStatus = await checkAdminLoginActive(username);
+            
+            if (loginStatus && !loginStatus.active) {
+                setError(localize('Login has been temporarily disabled due to too many failed attempts. Please contact an administrator to reset your account.'));
+                setIsLoading(false);
+                return;
+            }
+
+            const result = await verifyAdminCredentials(username, password);
+            if (result.success) {
+                // Store login state in sessionStorage
+                sessionStorage.setItem('admin_logged_in', 'true');
+                sessionStorage.setItem('admin_username', username);
+                onLoginSuccess();
+            } else {
+                if (result.rateLimited) {
+                    setError(localize('Login has been temporarily disabled due to too many failed attempts. Please contact an administrator to reset your account.'));
+                } else {
+                    const attemptsLeft = result.remainingAttempts !== undefined ? result.remainingAttempts : null;
+                    if (attemptsLeft !== null && attemptsLeft > 0) {
+                        setError(localize(`Invalid username or password. ${attemptsLeft} attempt${attemptsLeft === 1 ? '' : 's'} remaining before account lockout.`));
+                    } else {
+                        setError(localize('Invalid username or password.'));
+                    }
+                }
+            }
+        } catch (err) {
+            console.error('Login error:', err);
+            setError(localize('Failed to verify credentials. Please try again.'));
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    return (
+        <div className='admin-login'>
+            <div className='admin-login__container'>
+                <Text as='h1' size='l' weight='bold' className='admin-login__title'>
+                    {localize('Admin Login')}
+                </Text>
+                <form onSubmit={handleSubmit} className='admin-login__form'>
+                    <div className='admin-login__field'>
+                        <Input
+                            type='text'
+                            name='username'
+                            value={username}
+                            onChange={e => setUsername(e.target.value)}
+                            placeholder={localize('Username')}
+                            required
+                            className='admin-login__input'
+                        />
+                    </div>
+                    <div className='admin-login__field'>
+                        <Input
+                            type='password'
+                            name='password'
+                            value={password}
+                            onChange={e => setPassword(e.target.value)}
+                            placeholder={localize('Password')}
+                            required
+                            className='admin-login__input'
+                        />
+                    </div>
+                    {error && (
+                        <Text as='p' size='xs' className='admin-login__error'>
+                            {error}
+                        </Text>
+                    )}
+                    <Button
+                        type='submit'
+                        text={localize('Login')}
+                        primary
+                        large
+                        has_effect
+                        is_loading={isLoading}
+                        disabled={!username || !password || isLoading}
+                        className='admin-login__button'
+                    />
+                </form>
+            </div>
+        </div>
+    );
+});
+
+export default AdminLogin;

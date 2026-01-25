@@ -1,0 +1,33 @@
+---
+alwaysApply: true
+---
+
+# AI Agent Modification Restrictions
+
+## Protected Directories - READ ONLY
+The following directories are **STRICTLY READ-ONLY** and must NEVER be modified by AI agents:
+
+- `Dev-harvestfx` - Complete read-only access only
+
+### Rules for Protected Directories:
+1. **NO MODIFICATIONS**: AI agents must NEVER create, edit, delete, or modify any files within these directories
+2. **READ-ONLY ACCESS**: These directories are for reference and illustration purposes only
+3. **NO WRITE PERMISSIONS**: The file explorer has disabled write permissions for these folders
+4. **REFERENCE ONLY**: Use these directories to understand existing code patterns, extract examples, and draw illustrations
+5. **NO CODE CHANGES**: Do not attempt to edit, refactor, or update any code within these protected directories
+
+### What AI agents CAN do with protected directories:
+- Read and analyze existing code
+- Extract code examples for reference
+- Use as source material for creating new implementations
+- Draw illustrations and patterns from existing code
+- Understand architecture and design patterns
+
+### What AI agents CANNOT do with protected directories:
+- Modify any files (create, edit, delete, rename)
+- Attempt to write to these directories
+- Refactor or update existing code
+- Add new files or components
+- Change configurations or dependencies
+
+**VIOLATION OF THESE RULES IS STRICTLY PROHIBITED**

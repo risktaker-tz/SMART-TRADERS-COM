@@ -1,0 +1,100 @@
+@use 'components/shared/styles/devices' as devices;
+
+.features-section {
+    padding: 6rem 2rem;
+    opacity: 0;
+    transform: translateY(20px); // Reduced from 30px for smoother transition
+    transition: opacity 0.6s ease-out, transform 0.6s ease-out; // Faster transition
+
+    &--visible {
+        opacity: 1;
+        transform: translateY(0);
+    }
+
+    @include devices.mobile-screen {
+        padding: 4rem 1.5rem;
+    }
+
+    &__container {
+        max-width: 1400px;
+        margin: 0 auto;
+    }
+
+    &__title {
+        font-size: 3rem;
+        font-weight: 700;
+        color: #ffffff;
+        text-align: center;
+        margin: 0 0 4rem 0;
+        font-family: 'IBM Plex Sans', sans-serif;
+
+        @include devices.mobile-screen {
+            font-size: 2rem;
+            margin-bottom: 3rem;
+        }
+    }
+
+    &__grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+        gap: 2rem;
+
+        @include devices.mobile-screen {
+            grid-template-columns: 1fr;
+            gap: 1.5rem;
+        }
+    }
+
+    &__card {
+        background: rgba(0, 0, 0, 0.4);
+        backdrop-filter: blur(15px);
+        -webkit-backdrop-filter: blur(15px);
+        border-radius: 1.5rem;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        padding: 2.5rem;
+        transition: all 0.3s ease;
+        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
+
+        &:hover {
+            transform: translateY(-5px);
+            border-color: rgba(75, 180, 179, 0.3);
+            box-shadow: 0 8px 30px rgba(75, 180, 179, 0.2);
+        }
+
+        @include devices.mobile-screen {
+            padding: 2rem;
+        }
+    }
+
+    &__icon {
+        margin-bottom: 1.5rem;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    &__card-title {
+        font-size: 1.5rem;
+        font-weight: 600;
+        color: #ffffff;
+        margin: 0 0 1rem 0;
+        font-family: 'IBM Plex Sans', sans-serif;
+
+        @include devices.mobile-screen {
+            font-size: 1.3rem;
+        }
+    }
+
+    &__card-description {
+        font-size: 1rem;
+        color: rgba(255, 255, 255, 0.7);
+        line-height: 1.7;
+        margin: 0;
+        font-family: 'IBM Plex Sans', sans-serif;
+
+        @include devices.mobile-screen {
+            font-size: 0.95rem;
+        }
+    }
+}
+

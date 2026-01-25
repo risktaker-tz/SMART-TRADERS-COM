@@ -1,0 +1,50 @@
+.community-modal {
+    &__content {
+        padding: 2.4rem;
+        min-height: 12rem;
+    }
+
+    &__item {
+        display: flex;
+        align-items: center;
+        padding: 1.6rem;
+        border-radius: 0.8rem;
+        cursor: pointer;
+        transition: all 0.2s ease;
+        gap: 1.6rem;
+
+        &:hover {
+            background-color: var(--general-section-1);
+        }
+    }
+
+    &__icon-wrapper {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 4rem;
+        height: 4rem;
+        border-radius: 50%;
+        background-color: var(--semantic-success-1);
+    }
+
+    &__whatsapp-icon {
+        font-size: 2.4rem;
+        color: var(--text-general);
+        
+        /* Light mode styling */
+        .theme--light & {
+            color: #25d366;
+        }
+        
+        /* Dark mode styling */
+        .theme--dark & {
+            color: #25d366;
+        }
+    }
+
+    &__text {
+        color: var(--text-general);
+        flex: 1;
+    }
+}

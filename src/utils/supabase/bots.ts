@@ -1,0 +1,258 @@
+import { supabase } from './client';
+import { TBotData, TBotFormData } from '@/types/bot';
+
+/**
+ * Fetch all non-archived bots from the database (for public Free Bots page)
+ */
+export const fetchBots = async (): Promise<TBotData[]> => {
+    try {
+        const { data, error } = await supabase
+            .from('bots_data')
+            .select('*')
+            .eq('is_archived', false)
+            .order('created_at', { ascending: false });
+
+        if (error) {
+            console.error('Error fetching bots:', error);
+            throw error;
+        }
+
+        return data || [];
+    } catch (error) {
+        console.error('Failed to fetch bots:', error);
+        return [];
+    }
+};
+
+/**
+ * Fetch all bots including archived ones (for admin management)
+ */
+export const fetchAllBots = async (): Promise<TBotData[]> => {
+    try {
+        const { data, error } = await supabase
+            .from('bots_data')
+            .select('*')
+            .order('created_at', { ascending: false });
+
+        if (error) {
+            console.error('Error fetching all bots:', error);
+            throw error;
+        }
+
+        return data || [];
+    } catch (error) {
+        console.error('Failed to fetch all bots:', error);
+        return [];
+    }
+};
+
+/**
+ * Fetch a single bot by bot_id
+ */
+export const fetchBotById = async (bot_id: string): Promise<TBotData | null> => {
+    try {
+        const { data, error } = await supabase
+            .from('bots_data')
+            .select('*')
+            .eq('bot_id', bot_id)
+            .eq('is_archived', false)
+            .single();
+
+        if (error) {
+            console.error('Error fetching bot:', error);
+            return null;
+        }
+
+        return data;
+    } catch (error) {
+        console.error('Failed to fetch bot:', error);
+        return null;
+    }
+};
+
+/**
+ * Create a new bot
+ */
+export const createBot = async (botData: TBotFormData): Promise<TBotData | null> => {
+    try {
+        const { data, error } = await supabase
+            .from('bots_data')
+            .insert([botData])
+            .select()
+            .single();
+
+        if (error) {
+            console.error('Error creating bot:', error);
+            throw error;
+        }
+
+        return data;
+    } catch (error) {
+        console.error('Failed to create bot:', error);
+        throw error;
+    }
+};
+
+/**
+ * Update an existing bot
+ */
+export const updateBot = async (
+    bot_id: string,
+    updates: Partial<TBotFormData>
+): Promise<TBotData | null> => {
+    try {
+        const { data, error } = await supabase
+            .from('bots_data')
+            .update(updates)
+            .eq('bot_id', bot_id)
+            .select()
+            .single();
+
+        if (error) {
+            console.error('Error updating bot:', error);
+            throw error;
+        }
+
+        return data;
+    } catch (error) {
+        console.error('Failed to update bot:', error);
+        throw error;
+    }
+};
+
+/**
+ * Archive a bot (set is_archived to true)
+ */
+export const archiveBot = async (bot_id: string): Promise<boolean> => {
+    try {
+        const { error } = await supabase
+            .from('bots_data')
+            .update({ is_archived: true })
+            .eq('bot_id', bot_id);
+
+        if (error) {
+            console.error('Error archiving bot:', error);
+            throw error;
+        }
+
+        return true;
+    } catch (error) {
+        console.error('Failed to archive bot:', error);
+        throw error;
+    }
+};
+
+/**
+ * Unarchive a bot (set is_archived to false)
+ */
+export const unarchiveBot = async (bot_id: string): Promise<boolean> => {
+    try {
+        const { error } = await supabase
+            .from('bots_data')
+            .update({ is_archived: false })
+            .eq('bot_id', bot_id);
+
+        if (error) {
+            console.error('Error unarchiving bot:', error);
+            throw error;
+        }
+
+        return true;
+    } catch (error) {
+        console.error('Failed to unarchive bot:', error);
+        throw error;
+    }
+};
+
+/**
+ * Delete a bot completely (with cascading file deletion)
+ * This permanently deletes the bot row and associated files from storage
+ */
+export const deleteBot = async (bot_id: string): Promise<boolean> => {
+    try {
+        // Use the database function for cascading deletion
+        const { data, error } = await supabase.rpc('delete_bot_cascade', {
+            p_bot_id: bot_id,
+        });
+
+        if (error) {
+            console.error('Error deleting bot:', error);
+            throw error;
+        }
+
+        if (data === false) {
+            throw new Error('Cascade delete function returned false');
+        }
+
+        return true;
+    } catch (error) {
+        console.error('Failed to delete bot:', error);
+        throw error;
+    }
+};
+
+/**
+ * Check if admin login is active (for UI feedback)
+ */
+export const checkAdminLoginActive = async (username: string): Promise<{
+    active: boolean;
+    count: number;
+} | null> => {
+    try {
+        const { data, error } = await supabase.rpc('check_admin_login_active', {
+            p_username: username,
+        });
+
+        if (error) {
+            console.error('Error checking admin login status:', error);
+            return null;
+        }
+
+        return data as { active: boolean; count: number };
+    } catch (error) {
+        console.error('Failed to check admin login status:', error);
+        return null;
+    }
+};
+
+/**
+ * Verify admin credentials with rate limiting
+ * - First checks if login_active is true
+ * - If false, rejects login (rate limit reached)
+ * - If credentials are wrong, increments wrong_credentials_count
+ * - If count reaches 3, sets login_active to false
+ * - On successful login, resets wrong_credentials_count to 0
+ */
+export const verifyAdminCredentials = async (
+    username: string,
+    password: string
+): Promise<{ success: boolean; rateLimited: boolean; remainingAttempts?: number }> => {
+    try {
+        // Use RPC function which handles rate limiting
+        const { data, error } = await supabase.rpc('verify_admin', {
+            p_username: username,
+            p_password: password,
+        });
+
+        if (error) {
+            console.error('Error verifying admin credentials:', error);
+            return { success: false, rateLimited: false };
+        }
+
+        // If login failed, check if it's due to rate limiting
+        if (data === false) {
+            const loginStatus = await checkAdminLoginActive(username);
+            if (loginStatus && !loginStatus.active) {
+                return { success: false, rateLimited: true };
+            }
+            // Calculate remaining attempts
+            const remainingAttempts = loginStatus ? Math.max(0, 3 - loginStatus.count) : undefined;
+            return { success: false, rateLimited: false, remainingAttempts };
+        }
+
+        return { success: true, rateLimited: false };
+    } catch (error) {
+        console.error('Error verifying admin credentials:', error);
+        return { success: false, rateLimited: false };
+    }
+};

@@ -1,0 +1,11 @@
+.tick-patterns {
+    position: relative;
+    width: 100%;
+
+    &__content {
+        display: flex;
+        flex-direction: column;
+        gap: 2.4rem;
+        width: 100%;
+    }
+}
