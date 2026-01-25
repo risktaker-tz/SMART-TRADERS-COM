@@ -173,7 +173,6 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition = block 
     const candle_interval_block = block.getChildByType('trade_definition_candleinterval');
     const restart_on_error_block = block.getChildByType('trade_definition_restartonerror');
     const restart_on_buy_sell_block = block.getChildByType('trade_definition_restartbuysell');
-    const market_cycling_block = block.getChildByType('trade_definition_marketcycling');
 
     const symbol = market_block.getFieldValue('SYMBOL_LIST');
     const submarket = market_block.getFieldValue('SUBMARKET_LIST');
@@ -183,10 +182,8 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition = block 
     const should_restart_on_error = restart_on_error_block.getFieldValue('RESTARTONERROR') !== 'FALSE';
     const should_restart_on_buy_sell = restart_on_buy_sell_block.getFieldValue('TIME_MACHINE_ENABLED') !== 'FALSE';
 
-    // Get market cycling enabled value (default to false if block doesn't exist)
-    const market_cycling_enabled = market_cycling_block
-        ? market_cycling_block.getFieldValue('MARKET_CYCLING_ENABLED') !== 'FALSE'
-        : false;
+    // Get market cycling enabled value from the market block checkbox
+    const market_cycling_enabled = market_block.getFieldValue('MARKET_CYCLING_ENABLED') !== 'FALSE';
 
     // Get all symbols in the current submarket for market cycling
     const { active_symbols } = ApiHelpers?.instance ?? {};

@@ -11,6 +11,9 @@ window.Blockly.Blocks.trade_definition_market = {
                 input_submarket: '%2',
                 input_symbol: '%3',
             }),
+            message1: localize('Cycle through markets: {{ checkbox }}', {
+                checkbox: '%1',
+            }),
             args0: [
                 {
                     type: 'field_dropdown',
@@ -26,6 +29,14 @@ window.Blockly.Blocks.trade_definition_market = {
                     type: 'field_dropdown',
                     name: 'SYMBOL_LIST',
                     options: [['', '']],
+                },
+            ],
+            args1: [
+                {
+                    type: 'field_checkbox',
+                    name: 'MARKET_CYCLING_ENABLED',
+                    checked: false,
+                    class: 'blocklyCheckbox',
                 },
             ],
             colour: window.Blockly.Colours.Special1.colour,

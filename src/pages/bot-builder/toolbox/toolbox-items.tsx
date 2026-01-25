@@ -60,6 +60,7 @@ export const ToolboxItems = () =>
                             <Field name='MARKET_LIST' />
                             <Field name='SUBMARKET_LIST' />
                             <Field name='SYMBOL_LIST' />
+                            <Field name='MARKET_CYCLING_ENABLED'>FALSE</Field>
                             <Next>
                                 <Block type='trade_definition_tradetype' deletable='false' movable='false'>
                                     <Field name='TRADETYPECAT_LIST' />
@@ -88,15 +89,6 @@ export const ToolboxItems = () =>
                                                                     movable='false'
                                                                 >
                                                                     <Field name='RESTARTONERROR'>TRUE</Field>
-                                                                    <Next>
-                                                                        <Block
-                                                                            type='trade_definition_marketcycling'
-                                                                            deletable='false'
-                                                                            movable='false'
-                                                                        >
-                                                                            <Field name='MARKET_CYCLING_ENABLED'>FALSE</Field>
-                                                                        </Block>
-                                                                    </Next>
                                                                 </Block>
                                                             </Next>
                                                         </Block>

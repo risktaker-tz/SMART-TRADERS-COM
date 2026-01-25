@@ -43,5 +43,4 @@ export { default as trade_definition } from './trade_definition';
 export { default as trade_definition_multiplier } from './trade_definition_multiplier';
 export { default as trade_definition_tradeoptions } from './trade_definition_tradeoptions';
 export { default as market_changer } from './market_changer';
-export { default as trade_definition_marketcycling } from './trade_definition_marketcycling';
 export { default as variables_set } from './variables_set';
