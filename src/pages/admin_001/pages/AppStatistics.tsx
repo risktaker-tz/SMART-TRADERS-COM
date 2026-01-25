@@ -1,6 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import Text from '@/components/shared_ui/text';
 import Button from '@/components/shared_ui/button';
+import Autocomplete from '@/components/shared_ui/autocomplete';
+import { TItem } from '@/components/shared_ui/dropdown-list';
+import RectangleSkeleton from '@/components/loader/rectangle-skeleton';
 import { Localize } from '@deriv-com/translations';
 import analysis_api from '@/external/bot-skeleton/services/api/analysis-api';
 import { getAppId } from '@/components/shared/utils/config/config';
@@ -62,39 +65,67 @@ const MarkupStatsCard: React.FC<{
             minWidth: '28rem',
             textAlign: 'center',
             boxShadow: '0 2px 8px rgba(0, 0, 0, 0.1)',
+            position: 'relative',
         }}
     >
-        <Text as='div' size='s' style={{ 
-            marginBottom: '1.2rem',
-            color: 'var(--text-less-prominent)'
-        }}>
-            {title}
-        </Text>
-        <Text 
-            as='div' 
-            size='xxl' 
-            weight='bold' 
-            style={{ 
-                marginBottom: '0.8rem', 
-                fontSize: '2.4rem',
-                color: 'var(--status-success)'
-            }}
-        >
-            {loading ? 'Loading...' : `$${amount.toFixed(2)}`}
-        </Text>
-        <Text as='div' size='xs' style={{ 
-            marginBottom: '0.4rem',
-            color: 'var(--text-less-prominent)'
-        }}>
-            {currency}
-        </Text>
-        {transactions !== undefined && (
-            <Text as='div' size='s' style={{ 
-                marginTop: '0.8rem',
-                color: 'var(--text-general)'
-            }}>
-                {loading ? '...' : `${transactions.toLocaleString()} transactions`}
-            </Text>
+        {loading ? (
+            <>
+                <Text as='div' size='s' style={{ 
+                    marginBottom: '1.2rem',
+                    color: 'var(--text-less-prominent)'
+                }}>
+                    {title}
+                </Text>
+                <div style={{ marginBottom: '0.8rem', display: 'flex', justifyContent: 'center' }}>
+                    <RectangleSkeleton width='120px' height='32px' />
+                </div>
+                <Text as='div' size='xs' style={{ 
+                    marginBottom: '0.4rem',
+                    color: 'var(--text-less-prominent)'
+                }}>
+                    {currency}
+                </Text>
+                {transactions !== undefined && (
+                    <div style={{ marginTop: '0.8rem', display: 'flex', justifyContent: 'center' }}>
+                        <RectangleSkeleton width='150px' height='16px' />
+                    </div>
+                )}
+            </>
+        ) : (
+            <>
+                <Text as='div' size='s' style={{ 
+                    marginBottom: '1.2rem',
+                    color: 'var(--text-less-prominent)'
+                }}>
+                    {title}
+                </Text>
+                <Text 
+                    as='div' 
+                    size='xxl' 
+                    weight='bold' 
+                    style={{ 
+                        marginBottom: '0.8rem', 
+                        fontSize: '2.4rem',
+                        color: 'var(--status-success)'
+                    }}
+                >
+                    ${amount.toFixed(2)}
+                </Text>
+                <Text as='div' size='xs' style={{ 
+                    marginBottom: '0.4rem',
+                    color: 'var(--text-less-prominent)'
+                }}>
+                    {currency}
+                </Text>
+                {transactions !== undefined && (
+                    <Text as='div' size='s' style={{ 
+                        marginTop: '0.8rem',
+                        color: 'var(--text-general)'
+                    }}>
+                        {transactions.toLocaleString()} transactions
+                    </Text>
+                )}
+            </>
         )}
     </div>
 );
@@ -114,35 +145,87 @@ interface MarkupStats {
 const AppStatistics: React.FC = () => {
     const [appDetails, setAppDetails] = useState<AppDetails | null>(null);
     const [markupStats, setMarkupStats] = useState<MarkupStats | null>(null);
-    const [loading, setLoading] = useState(false);
+    const [appDetailsLoading, setAppDetailsLoading] = useState(false);
+    const [markupStatsLoading, setMarkupStatsLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    
+    // Get current month index (0-11) for initial state
+    const currentMonthIndex = useMemo(() => new Date().getMonth(), []);
+    const [selectedMonth, setSelectedMonth] = useState<number>(currentMonthIndex);
 
-    // Calculate date range: 15th of last month to current date
-    const getDateRange = () => {
+    // Generate month options dynamically
+    const monthOptions = useMemo(() => {
+        const now = new Date();
+        const currentYear = now.getFullYear();
+        const currentMonth = now.getMonth();
+        const months: TItem[] = [];
+        
+        for (let i = 0; i <= currentMonth; i++) {
+            const date = new Date(currentYear, i, 1);
+            const monthName = i === currentMonth ? 'This month' : date.toLocaleString('default', { month: 'long' });
+            months.push({ 
+                text: monthName, 
+                value: String(i)
+            });
+        }
+        
+        return months;
+    }, []);
+
+    // Get selected month display text
+    const selectedMonthText = useMemo(() => {
+        const option = monthOptions.find(opt => opt.value === String(selectedMonth));
+        return option?.text || 'This month';
+    }, [selectedMonth, monthOptions]);
+
+    // Calculate date range based on selected month
+    const getDateRange = (monthIndex: number) => {
         const now = new Date();
         const currentYear = now.getFullYear();
         const currentMonth = now.getMonth();
         
-        // Get 15th of last month
-        const lastMonth = currentMonth === 0 ? 11 : currentMonth - 1;
-        const lastMonthYear = currentMonth === 0 ? currentYear - 1 : currentYear;
-        const fromDate = new Date(lastMonthYear, lastMonth, 15);
+        // Start of selected month
+        const fromDate = new Date(currentYear, monthIndex, 1);
+        
+        // End of selected month (or current date if "This month")
+        let toDate: Date;
+        if (monthIndex === currentMonth) {
+            // For current month, use today's date
+            toDate = now;
+        } else {
+            // For past months, use last day of that month
+            toDate = new Date(currentYear, monthIndex + 1, 0); // Last day of the month
+        }
         
         // Format dates as required by API (YYYY-MM-DD HH:MM:SS)
-        const formatDate = (date: Date) => {
+        const formatDate = (date: Date, isEndOfDay: boolean = false) => {
             const year = date.getFullYear();
             const month = String(date.getMonth() + 1).padStart(2, '0');
             const day = String(date.getDate()).padStart(2, '0');
-            return `${year}-${month}-${day} 00:00:00`;
+            const time = isEndOfDay ? '23:59:59' : '00:00:00';
+            return `${year}-${month}-${day} ${time}`;
         };
 
         return {
             date_from: formatDate(fromDate),
-            date_to: formatDate(now)
+            // Always use end of day for toDate to include full day's data
+            date_to: formatDate(toDate, true),
+            // Also return formatted dates for display (DD/MM/YYYY)
+            display_from: formatDateForDisplay(fromDate),
+            display_to: formatDateForDisplay(toDate)
         };
     };
 
+    // Format date for display (DD/MM/YYYY)
+    const formatDateForDisplay = (date: Date): string => {
+        const day = String(date.getDate()).padStart(2, '0');
+        const month = String(date.getMonth() + 1).padStart(2, '0');
+        const year = date.getFullYear();
+        return `${day}/${month}/${year}`;
+    };
+
     const fetchAppDetails = async () => {
+        setAppDetailsLoading(true);
         try {
             await analysis_api.init();
             if (!analysis_api.api) {
@@ -188,10 +271,14 @@ const AppStatistics: React.FC = () => {
         } catch (err) {
             console.error('Error fetching app details:', err);
             throw err;
+        } finally {
+            setAppDetailsLoading(false);
         }
     };
 
-    const fetchMarkupStats = async () => {
+    const fetchMarkupStats = async (monthIndex: number) => {
+        setMarkupStatsLoading(true);
+        setError(null);
         try {
             await analysis_api.init();
             if (!analysis_api.api) {
@@ -212,7 +299,7 @@ const AppStatistics: React.FC = () => {
                 throw new Error(`Authentication failed: ${authResult.error.message || 'Please log in to Deriv'}`);
             }
 
-            const { date_from, date_to } = getDateRange();
+            const { date_from, date_to } = getDateRange(monthIndex);
 
             const response = await analysis_api.api.send({
                 app_markup_statistics: 1,
@@ -231,14 +318,15 @@ const AppStatistics: React.FC = () => {
                     total_transactions_count: total_transactions_count || 0
                 });
             }
-        } catch (err) {
+        } catch (err: any) {
             console.error('Error fetching markup stats:', err);
-            throw err;
+            setError(err.message || 'Failed to fetch markup statistics');
+        } finally {
+            setMarkupStatsLoading(false);
         }
     };
 
     const loadData = async () => {
-        setLoading(true);
         setError(null);
         
         // Check if user is logged in before making API calls
@@ -247,31 +335,55 @@ const AppStatistics: React.FC = () => {
         
         if (!token || !loginId) {
             setError('Please log in to your Deriv account to view app statistics');
-            setLoading(false);
             return;
         }
         
         try {
-            await Promise.all([
-                fetchAppDetails(),
-                fetchMarkupStats()
-            ]);
+            // Fetch app details only if not already loaded
+            if (!appDetails) {
+                await fetchAppDetails();
+            }
+            // Fetch markup stats for current month
+            await fetchMarkupStats(selectedMonth);
         } catch (err: any) {
             setError(err.message || 'Failed to load app statistics');
-        } finally {
-            setLoading(false);
         }
     };
 
+    // Handle month selection change
+    const handleMonthChange = (item: TItem) => {
+        if (!item || typeof item === 'string') return;
+        const monthValue = item.value;
+        if (monthValue !== undefined) {
+            const monthIndex = parseInt(String(monthValue), 10);
+            if (!isNaN(monthIndex) && monthIndex >= 0 && monthIndex <= 11) {
+                setSelectedMonth(monthIndex);
+            }
+        }
+    };
+
+    // Initial load: fetch app details and markup stats
     useEffect(() => {
         loadData();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    const { date_from, date_to } = getDateRange();
+    // When month changes, fetch new markup stats (but not app details)
+    useEffect(() => {
+        const token = V2GetActiveToken();
+        const loginId = V2GetActiveClientId();
+        
+        if (token && loginId && appDetails) {
+            // Only fetch markup stats, app details are already loaded
+            fetchMarkupStats(selectedMonth);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [selectedMonth]);
 
     const token = V2GetActiveToken();
     const loginId = V2GetActiveClientId();
     const isDerivLoggedIn = !!(token && loginId);
+    const isLoading = appDetailsLoading || markupStatsLoading;
 
     return (
         <div style={{ padding: '0' }}>
@@ -288,7 +400,7 @@ const AppStatistics: React.FC = () => {
                     secondary 
                     small 
                     has_effect
-                    disabled={loading || !isDerivLoggedIn}
+                    disabled={isLoading || !isDerivLoggedIn}
                     style={{ marginTop: '2px' }}
                 />
             </div>
@@ -344,22 +456,22 @@ const AppStatistics: React.FC = () => {
                     <AppDetailsCard 
                         title="App ID" 
                         value={appDetails?.app_id || getAppId() || 'N/A'} 
-                        loading={loading}
+                        loading={appDetailsLoading}
                     />
                     <AppDetailsCard 
                         title="App Name" 
                         value={appDetails?.name || 'N/A'} 
-                        loading={loading}
+                        loading={appDetailsLoading}
                     />
                     <AppDetailsCard 
                         title="Markup Percentage" 
                         value={appDetails?.app_markup_percentage ? `${appDetails.app_markup_percentage}%` : 'N/A'} 
-                        loading={loading}
+                        loading={appDetailsLoading}
                     />
                     <AppDetailsCard 
                         title="Redirect URI" 
                         value={appDetails?.redirect_uri || 'N/A'} 
-                        loading={loading}
+                        loading={appDetailsLoading}
                     />
                 </div>
             </div>
@@ -373,13 +485,61 @@ const AppStatistics: React.FC = () => {
                     }}>
                         <Localize i18n_default_text='Markup Earnings' />
                     </Text>
-                    <Text size='s' style={{ 
-                        color: 'var(--text-general)',
-                        display: 'block',
-                        marginBottom: '0.4rem'
-                    }}>
-                        Period: {new Date(date_from).toLocaleDateString()} - {new Date(date_to).toLocaleDateString()}
-                    </Text>
+                    
+                    {/* Month Selector Dropdown */}
+                    <div style={{ marginBottom: '1rem', maxWidth: '24rem' }}>
+                        <Text as='div' size='xxs' weight='bold' style={{ 
+                            marginBottom: '0.4rem',
+                            color: 'var(--text-less-prominent)',
+                            textTransform: 'uppercase',
+                            letterSpacing: '0.08rem'
+                        }}>
+                            <Localize i18n_default_text='Select Month' />
+                        </Text>
+                        <div style={{ width: '100%' }}>
+                            <Autocomplete
+                                autoComplete='off'
+                                className='app-statistics__month-selector'
+                                inputMode='none'
+                                readOnly
+                                value={selectedMonthText}
+                                list_items={monthOptions}
+                                onItemSelection={handleMonthChange}
+                                data_testid='dt_app_statistics_month_selector'
+                                historyValue=''
+                                input_id='month-selector-input'
+                                dropdown_offset='0px'
+                                list_height='200px'
+                                list_portal_id=''
+                                not_found_text='No months available'
+                                onHideDropdownList={() => {}}
+                                should_filter_by_char={false}
+                                is_alignment_top={false}
+                            />
+                            <style>{`
+                                .app-statistics__month-selector {
+                                    width: 100%;
+                                }
+                                .app-statistics__month-selector .dc-autocomplete__input-field {
+                                    width: 100%;
+                                }
+                            `}</style>
+                        </div>
+                    </div>
+                    
+                    {/* Period Display */}
+                    {(() => {
+                        const dateRange = getDateRange(selectedMonth);
+                        return (
+                            <Text size='s' style={{ 
+                                color: 'var(--text-general)',
+                                display: 'block',
+                                marginBottom: '0.4rem'
+                            }}>
+                                Period: {dateRange.display_from} - {dateRange.display_to}
+                            </Text>
+                        );
+                    })()}
                     <Text size='xs' style={{ 
                         color: 'var(--text-less-prominent)',
                         display: 'block'
@@ -393,7 +553,7 @@ const AppStatistics: React.FC = () => {
                         title="Total Markup Earnings" 
                         amount={markupStats?.total_app_markup_usd || 0}
                         transactions={markupStats?.total_transactions_count || 0}
-                        loading={loading}
+                        loading={markupStatsLoading}
                     />
                 </div>
             </div>
