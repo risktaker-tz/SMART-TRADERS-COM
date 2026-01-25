@@ -1,12 +1,10 @@
-// [AI]
 .app-header {
     &__logo {
         padding-inline-start: 1.2rem;
         padding-inline-end: 2rem;
-        height: 64px;
+        height: 32px;
         display: flex;
         align-items: center;
-        flex-shrink: 0;
 
         // Only show border on desktop when menu links are present
         @media (width >= 768px) {
@@ -15,17 +13,9 @@
 
         &-image {
             display: block;
-            height: 64px;
-            width: 64px;
-            max-height: 64px;
-            max-width: 64px;
-            min-height: 64px;
-            min-width: 64px;
-            object-fit: contain;
-            border-radius: 0;
-            flex-shrink: 0;
+            height: 24px;
+            width: 24px;
         }
     }
 }
 
-// [/AI]
