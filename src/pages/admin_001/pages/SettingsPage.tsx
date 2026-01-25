@@ -104,6 +104,7 @@ const AppSettingsSection: React.FC = () => {
         try {
             const success = await updateAppSetting('app_id', appId.trim());
             if (success) {
+                // Only update database - localStorage is updated by main.tsx on page refresh
                 clearAppSettingsCache();
                 setAppIdStatus('saved');
                 setTimeout(() => setAppIdStatus('idle'), 2000);

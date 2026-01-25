@@ -1,11 +1,6 @@
 import brandConfig from '../../../../../brand.config.json';
-import { getAppSetting } from '@/utils/supabase/appSettings';
 
 const production_domains = ['dbot.deriv.com', 'dbot.deriv.be', 'dbot.deriv.me'];
-
-// Cached app_id from database to avoid repeated fetches
-let cachedDatabaseAppId: string | null = null;
-let appIdFetchPromise: Promise<string | null> | null = null;
 
 export const getCurrentProductionDomain = () =>
     production_domains.find(domain => window.location.hostname === domain);
@@ -32,73 +27,24 @@ const getDefaultServerURL = () => {
 
 export const getDefaultAppIdAndUrl = () => {
     const server_url = getDefaultServerURL();
-    const app_id = process.env.APP_ID;
+    const app_id = getAppId();
 
     return { app_id, server_url };
 };
 
 /**
- * Fetch app_id from database asynchronously
- * Returns cached value if already fetched
+ * Get the app_id from localStorage (set by main.tsx on page load from Supabase database)
+ * 
+ * Fallback chain:
+ * 1. Supabase database (fetched by main.tsx on page load, stored in localStorage)
+ * 2. Existing localStorage value (if Supabase is down)
+ * 
+ * Note: The app_id is fetched from Supabase in main.tsx BEFORE the React app renders,
+ * and stored in localStorage. This ensures it's always available synchronously.
  */
-export const fetchAppIdFromDatabase = async (): Promise<string | null> => {
-    // Return cached value if available
-    if (cachedDatabaseAppId) {
-        return cachedDatabaseAppId;
-    }
-
-    // If fetch is in progress, wait for it
-    if (appIdFetchPromise) {
-        return appIdFetchPromise;
-    }
-
-    // Start fetch and cache the promise
-    appIdFetchPromise = (async () => {
-        try {
-            const dbAppId = await getAppSetting('app_id');
-            if (dbAppId) {
-                cachedDatabaseAppId = dbAppId;
-                return dbAppId;
-            }
-        } catch (error) {
-            console.error('Error fetching app_id from database:', error);
-        }
-        return null;
-    })();
-
-    return appIdFetchPromise;
-};
-
-/**
- * Initialize app_id from database (call early in app lifecycle)
- */
-export const initializeAppId = async (): Promise<void> => {
-    await fetchAppIdFromDatabase();
-};
-
-/**
- * Clear the cached database app_id (useful after admin updates)
- */
-export const clearAppIdCache = (): void => {
-    cachedDatabaseAppId = null;
-    appIdFetchPromise = null;
-};
-
 export const getAppId = () => {
-    // Check localStorage override first (for endpoint configuration)
-    const config_app_id = window.localStorage.getItem('config.app_id');
-    
-    if (config_app_id) {
-        return config_app_id;
-    }
-
-    // Check cached database value
-    if (cachedDatabaseAppId) {
-        return cachedDatabaseAppId;
-    }
-
-    // Fallback to environment variable APP_ID
-    return process.env.APP_ID;
+    // Read from localStorage (populated from Supabase database on page load)
+    return window.localStorage.getItem('config.app_id');
 };
 
 export const getSocketURL = () => {
