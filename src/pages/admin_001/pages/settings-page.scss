@@ -19,6 +19,18 @@
         display: flex;
         flex-direction: column;
         gap: 2.4rem;
+
+        // Ensure proper z-index stacking for dropdown visibility
+        // Community Links card (3rd child) should be above Admin Credentials (4th child)
+        > .settings-card:nth-child(3) {
+            position: relative;
+            z-index: 10;
+        }
+
+        > .settings-card:nth-child(4) {
+            position: relative;
+            z-index: 1;
+        }
     }
 }
 
@@ -26,12 +38,13 @@
     background: var(--general-main-2);
     border: 1px solid var(--general-section-1);
     border-radius: 0.8rem;
-    overflow: hidden;
+    position: relative;
 
     &__header {
         padding: 1.6rem 2rem;
         border-bottom: 1px solid var(--general-section-1);
         background: var(--general-section-2);
+        border-radius: 0.8rem 0.8rem 0 0;
     }
 
     &__title {
@@ -110,6 +123,8 @@
     display: flex;
     flex-direction: column;
     gap: 2rem;
+    position: relative;
+    z-index: 10;
 
     &__list {
         display: flex;
@@ -126,6 +141,8 @@
     &__add {
         border-top: 1px solid var(--general-section-1);
         padding-top: 2rem;
+        position: relative;
+        z-index: 20;
     }
 
     &__add-title {
@@ -137,6 +154,8 @@
         display: flex;
         gap: 1.2rem;
         align-items: flex-start;
+        position: relative;
+        z-index: 30;
 
         @include mobile-screen {
             flex-direction: column;
@@ -145,14 +164,26 @@
 
     &__platform-select {
         min-width: 18rem;
+        position: relative;
+        z-index: 100;
         
         @include mobile-screen {
             width: 100%;
+        }
+
+        // Ensure the dropdown list inside appears above other elements
+        .dc-dropdown-list {
+            z-index: 1000 !important;
         }
     }
 
     &__dropdown {
         width: 100%;
+
+        // Override autocomplete dropdown z-index
+        .dc-dropdown-list {
+            z-index: 1000 !important;
+        }
     }
 
     &__url-input {
@@ -268,6 +299,8 @@
     display: flex;
     flex-direction: column;
     gap: 2rem;
+    position: relative;
+    z-index: 1;
 
     &__current {
         display: flex;
