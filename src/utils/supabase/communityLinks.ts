@@ -30,6 +30,7 @@ export type TCommunityLinkInput = {
 };
 
 // Platform configuration with Font Awesome icons and display names
+// Using Font Awesome 6.5.1 which includes fa-x-twitter
 export const PLATFORM_CONFIG: Record<TPlatform, { icon: string; label: string }> = {
     whatsapp: { icon: 'fab fa-whatsapp', label: 'WhatsApp' },
     telegram: { icon: 'fab fa-telegram', label: 'Telegram' },
