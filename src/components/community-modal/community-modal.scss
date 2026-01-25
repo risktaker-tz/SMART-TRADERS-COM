@@ -25,26 +25,95 @@
         width: 4rem;
         height: 4rem;
         border-radius: 50%;
-        background-color: var(--semantic-success-1);
+        background-color: var(--general-section-2);
+        flex-shrink: 0;
+
+        // Platform-specific background colors
+        &--whatsapp {
+            background-color: rgba(37, 211, 102, 0.15);
+        }
+        &--telegram {
+            background-color: rgba(0, 136, 204, 0.15);
+        }
+        &--tiktok {
+            background-color: var(--general-section-2);
+        }
+        &--facebook {
+            background-color: rgba(24, 119, 242, 0.15);
+        }
+        &--youtube {
+            background-color: rgba(255, 0, 0, 0.15);
+        }
+        &--twitter {
+            background-color: var(--general-section-2);
+        }
+        &--instagram {
+            background-color: rgba(228, 64, 95, 0.15);
+        }
+        &--website {
+            background-color: var(--general-section-2);
+        }
+        &--email {
+            background-color: var(--general-section-2);
+        }
+        &--phone {
+            background-color: rgba(0, 150, 0, 0.15);
+        }
     }
 
+    &__icon {
+        font-size: 2rem;
+        
+        // Platform-specific icon colors
+        &.fa-whatsapp {
+            color: #25d366;
+        }
+        &.fa-telegram {
+            color: #0088cc;
+        }
+        &.fa-tiktok {
+            color: var(--text-prominent);
+        }
+        &.fa-facebook {
+            color: #1877f2;
+        }
+        &.fa-youtube {
+            color: #ff0000;
+        }
+        &.fa-x-twitter {
+            color: var(--text-prominent);
+        }
+        &.fa-instagram {
+            color: #e4405f;
+        }
+        &.fa-globe {
+            color: var(--brand-secondary);
+        }
+        &.fa-envelope {
+            color: var(--text-prominent);
+        }
+        &.fa-phone {
+            color: #009600;
+        }
+    }
+
+    // Legacy support for old whatsapp icon class
     &__whatsapp-icon {
         font-size: 2.4rem;
-        color: var(--text-general);
-        
-        /* Light mode styling */
-        .theme--light & {
-            color: #25d366;
-        }
-        
-        /* Dark mode styling */
-        .theme--dark & {
-            color: #25d366;
-        }
+        color: #25d366;
     }
 
     &__text {
         color: var(--text-general);
         flex: 1;
+    }
+
+    &__loading,
+    &__empty {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 2rem;
+        color: var(--text-less-prominent);
     }
 }

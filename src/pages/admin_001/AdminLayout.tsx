@@ -3,11 +3,12 @@ import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import Tabs from '@/components/shared_ui/tabs/tabs';
 import Button from '@/components/shared_ui/button';
 import { Localize, useTranslations } from '@deriv-com/translations';
-import { LabelPairedBriefcaseCaptionRegularIcon, LabelPairedChartMixedCaptionRegularIcon } from '@deriv/quill-icons';
+import { LabelPairedBriefcaseCaptionRegularIcon, LabelPairedChartMixedCaptionRegularIcon, LabelPairedGearCaptionRegularIcon } from '@deriv/quill-icons';
 import { ADMIN_TABS, ADMIN_TAB_IDS, ADMIN_TAB_NAMES } from '@/constants/admin-contents';
 import AdminLogin from '@/pages/admin/components/admin-login';
 import BotsManagementPage from './pages/BotsManagementPage';
 import StatisticsPage from './pages/StatisticsPage';
+import SettingsPage from './pages/SettingsPage';
 import '../admin/admin.scss';
 import './admin-layout.scss';
 
@@ -45,6 +46,8 @@ const AdminLayout: React.FC = () => {
 			setActiveTab(ADMIN_TABS.BOTS_MANAGEMENT);
 		} else if (current_hash === 'statics') {
 			setActiveTab(ADMIN_TABS.STATICS);
+		} else if (current_hash === 'settings') {
+			setActiveTab(ADMIN_TABS.SETTINGS);
 		} else {
 			// Default to bots management if no hash
 			setActiveTab(ADMIN_TABS.BOTS_MANAGEMENT);
@@ -93,6 +96,17 @@ const AdminLayout: React.FC = () => {
                         />
                         <span>{localize('Statistics')}</span>
                     </div>
+                    <div 
+                        className={`admin-layout__tab ${activeTab === ADMIN_TABS.SETTINGS ? 'admin-layout__tab--active' : ''}`}
+                        onClick={() => handleTabChange(ADMIN_TABS.SETTINGS)}
+                    >
+                        <LabelPairedGearCaptionRegularIcon
+                            height='20px'
+                            width='20px'
+                            fill='var(--text-general)'
+                        />
+                        <span>{localize('Settings')}</span>
+                    </div>
                 </div>
             </div>
 
@@ -100,6 +114,7 @@ const AdminLayout: React.FC = () => {
             <div className='admin-layout__content'>
                 {activeTab === ADMIN_TABS.BOTS_MANAGEMENT && <BotsManagementPage />}
                 {activeTab === ADMIN_TABS.STATICS && <StatisticsPage />}
+                {activeTab === ADMIN_TABS.SETTINGS && <SettingsPage />}
             </div>
 		</div>
 	);
