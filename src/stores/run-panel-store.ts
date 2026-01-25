@@ -9,11 +9,15 @@ import { getSelectedTradeType } from '@/external/bot-skeleton/scratch/utils';
 // import { journalError, switch_account_notification } from '@/utils/bot-notifications';
 import { helpers } from '@/utils/store-helpers';
 import { generateUrlWithRedirect } from '@/utils/url-redirect-utils';
+import { getAffiliateLinkFromDatabase } from '@/utils/supabase/appSettings';
 import { Buy, ProposalOpenContract } from '@deriv/api-types';
 import { TStores } from '@deriv/stores/types';
 import { localize } from '@deriv-com/translations';
 import { TDbot } from 'Types';
 import RootStore from './root-store';
+
+// Default fallback affiliate link
+const DEFAULT_AFFILIATE_LINK = 'https://deriv.partners/rx?sidc=DC8E6028-D424-4485-8259-E1C48EDD532C&utm_campaign=dynamicworks&utm_medium=affiliate&utm_source=CU148001';
 
 export type TContractState = {
     buy?: Buy;
@@ -406,10 +410,21 @@ export default class RunPanelStore {
         this.is_dialog_open = true;
     };
 
-    showLoginDialog = () => {
+    showLoginDialog = async () => {
+        // Fetch affiliate link from database (with fallback)
+        let affiliateLink = DEFAULT_AFFILIATE_LINK;
+        try {
+            const dbLink = await getAffiliateLinkFromDatabase();
+            if (dbLink) {
+                affiliateLink = dbLink;
+            }
+        } catch (error) {
+            console.error('Failed to fetch affiliate link:', error);
+        }
+
         // Only allow closing through the buttons
         this.onOkButtonClick = () => {
-            window.location.href = 'https://deriv.partners/rx?sidc=DC8E6028-D424-4485-8259-E1C48EDD532C&utm_campaign=dynamicworks&utm_medium=affiliate&utm_source=CU148001';
+            window.location.href = affiliateLink;
             this.is_dialog_open = false;
         };
         this.onCancelButtonClick = () => {

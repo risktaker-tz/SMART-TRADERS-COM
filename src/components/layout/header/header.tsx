@@ -17,6 +17,10 @@ import MobileMenu from './mobile-menu';
 import PriceDisplay from './price-display';
 import './header.scss';
 import { getCachedEmail, upsertUserActivity, clearCachedEmail } from '@/utils/supabase/userActivity';
+import { getAffiliateLinkFromDatabase } from '@/utils/supabase/appSettings';
+
+// Default fallback affiliate link
+const DEFAULT_AFFILIATE_LINK = 'https://deriv.partners/rx?sidc=DC8E6028-D424-4485-8259-E1C48EDD532C&utm_campaign=dynamicworks&utm_medium=affiliate&utm_source=CU148001';
 
 type TAppHeaderProps = {
     isAuthenticating?: boolean;
@@ -28,9 +32,25 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
     const { client, run_panel } = useStore() ?? {};
     const [authTimeout, setAuthTimeout] = useState(false);
     const [isAccountSwitching, setIsAccountSwitching] = useState(false);
+    const [affiliateLink, setAffiliateLink] = useState<string>(DEFAULT_AFFILIATE_LINK);
     
     // Get bot running state to disable account switching
     const is_bot_running = run_panel?.is_running ?? false;
+
+    // Fetch affiliate link from database on mount
+    useEffect(() => {
+        const fetchLink = async () => {
+            try {
+                const link = await getAffiliateLinkFromDatabase();
+                if (link) {
+                    setAffiliateLink(link);
+                }
+            } catch (error) {
+                console.error('Failed to fetch affiliate link:', error);
+            }
+        };
+        fetchLink();
+    }, []);
 
     const { data: activeAccount } = useActiveAccount({
         allBalanceData: client?.all_accounts_balance,
@@ -168,8 +188,9 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
     }, [setIsAuthorizing]);
 
     const handleSignUp = useCallback(() => {
-        window.location.href = 'https://deriv.partners/rx?sidc=DC8E6028-D424-4485-8259-E1C48EDD532C&utm_campaign=dynamicworks&utm_medium=affiliate&utm_source=CU148001';
-    }, []);
+        // Use affiliate link from database (or fallback)
+        window.location.href = affiliateLink;
+    }, [affiliateLink]);
 
     const renderAccountSection = useCallback(() => {
         // Show account switcher and logout when user is fully authenticated

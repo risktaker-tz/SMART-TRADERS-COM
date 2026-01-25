@@ -3,7 +3,7 @@ import React from 'react';
 import { createBrowserRouter, createRoutesFromElements, Route, RouterProvider, Navigate } from 'react-router-dom';
 import LocalStorageSyncWrapper from '@/components/localStorage-sync-wrapper';
 import RoutePromptDialog from '@/components/route-prompt-dialog';
-import { crypto_currencies_display_order, fiat_currencies_display_order } from '@/components/shared';
+import { crypto_currencies_display_order, fiat_currencies_display_order, initializeAppId } from '@/components/shared';
 import { StoreProvider } from '@/hooks/useStore';
 import CallbackPage from '@/pages/callback';
 import Endpoint from '@/pages/endpoint';
@@ -68,6 +68,11 @@ const router = createBrowserRouter(
 
 function App() {
     React.useEffect(() => {
+        // Initialize app_id from database (caches the value for sync access)
+        initializeAppId().catch(err => {
+            console.error('Failed to initialize app_id from database:', err);
+        });
+
         // Use the invalid token handler hook to automatically retrigger OIDC authentication
         // when an invalid token is detected and the cookie logged state is true
 
