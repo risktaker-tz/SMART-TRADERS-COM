@@ -258,6 +258,8 @@ export const help_content_config = (public_path: string) => {
         ],
         trade_definition_tradeoptions: [{ type: TEXT }, { type: BLOCK }],
         trade_definition_multiplier: [{ type: TEXT }, { type: TEXT }, { type: TEXT }, { type: TEXT }],
+        market_changer: [{ type: TEXT }, { type: TEXT }, { type: TEXT }, { type: TEXT }],
+        trade_definition_marketcycling: [{ type: TEXT }, { type: TEXT }, { type: TEXT }],
         before_purchase: [{ type: TEXT }, { type: BLOCK }, { type: TEXT }],
         during_purchase: [
             { type: TEXT },

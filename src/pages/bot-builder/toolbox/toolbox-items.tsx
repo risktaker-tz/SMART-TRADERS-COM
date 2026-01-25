@@ -88,6 +88,15 @@ export const ToolboxItems = () =>
                                                                     movable='false'
                                                                 >
                                                                     <Field name='RESTARTONERROR'>TRUE</Field>
+                                                                    <Next>
+                                                                        <Block
+                                                                            type='trade_definition_marketcycling'
+                                                                            deletable='false'
+                                                                            movable='false'
+                                                                        >
+                                                                            <Field name='MARKET_CYCLING_ENABLED'>FALSE</Field>
+                                                                        </Block>
+                                                                    </Next>
                                                                 </Block>
                                                             </Next>
                                                         </Block>
@@ -170,6 +179,9 @@ export const ToolboxItems = () =>
                             <Field name='NUM'>0</Field>
                         </Shadow>
                     </Value>
+                </Block>
+                <Block type='market_changer'>
+                    <Field name='SYMBOL_LIST' />
                 </Block>
             </Category>
             <Category id='purchase_conditions' name={localize('Purchase conditions')}>

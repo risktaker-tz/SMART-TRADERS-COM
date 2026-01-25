@@ -1,5 +1,6 @@
 import { localize } from '@deriv-com/translations';
 import { config } from '../../../../constants/config';
+import ApiHelpers from '../../../../services/api/api-helpers';
 import { initErrorHandlingListener, removeErrorHandlingEventListener } from '../../../../utils';
 import DBotStore from '../../../dbot-store';
 import {
@@ -172,13 +173,30 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition = block 
     const candle_interval_block = block.getChildByType('trade_definition_candleinterval');
     const restart_on_error_block = block.getChildByType('trade_definition_restartonerror');
     const restart_on_buy_sell_block = block.getChildByType('trade_definition_restartbuysell');
+    const market_cycling_block = block.getChildByType('trade_definition_marketcycling');
 
     const symbol = market_block.getFieldValue('SYMBOL_LIST');
+    const submarket = market_block.getFieldValue('SUBMARKET_LIST');
     const trade_type = trade_type_block.getFieldValue('TRADETYPE_LIST');
     const contract_type = contract_type_block.getFieldValue('TYPE_LIST');
     const candle_interval = candle_interval_block.getFieldValue('CANDLEINTERVAL_LIST');
     const should_restart_on_error = restart_on_error_block.getFieldValue('RESTARTONERROR') !== 'FALSE';
     const should_restart_on_buy_sell = restart_on_buy_sell_block.getFieldValue('TIME_MACHINE_ENABLED') !== 'FALSE';
+
+    // Get market cycling enabled value (default to false if block doesn't exist)
+    const market_cycling_enabled = market_cycling_block
+        ? market_cycling_block.getFieldValue('MARKET_CYCLING_ENABLED') !== 'FALSE'
+        : false;
+
+    // Get all symbols in the current submarket for market cycling
+    const { active_symbols } = ApiHelpers?.instance ?? {};
+    let symbol_list = [symbol];
+    if (active_symbols && submarket) {
+        const symbol_options = active_symbols.getSymbolDropdownOptions(submarket);
+        if (symbol_options && symbol_options.length > 0) {
+            symbol_list = symbol_options.map(option => option[1]);
+        }
+    }
 
     const { opposites } = config();
     const contract_type_list =
@@ -194,6 +212,16 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition = block 
     // This ensures the bot always uses the currently selected account, even after account switches.
     const code = `  
     BinaryBotPrivateInit = function BinaryBotPrivateInit() {
+        // Store initialization data globally for market changer and cycling
+        window.BinaryBotPrivateOriginalSymbol = '${symbol}';
+        window.BinaryBotPrivateContractTypes = ${JSON.stringify(contract_type_list)};
+        window.BinaryBotPrivateCandleInterval = '${candle_interval || 'FALSE'}';
+        window.BinaryBotPrivateRestartOnError = ${should_restart_on_error};
+        window.BinaryBotPrivateTimeMachine = ${should_restart_on_buy_sell};
+        window.BinaryBotPrivateMarketCyclingEnabled = ${market_cycling_enabled};
+        window.BinaryBotPrivateMarketList = ${JSON.stringify(symbol_list)};
+        window.BinaryBotPrivateMarketIndex = 0;
+
         Bot.init(Bot.getCurrentToken(), {
           symbol              : '${symbol}',
           contractTypes       : ${JSON.stringify(contract_type_list)},
