@@ -48,6 +48,27 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_again = () => {
             return false;
         }
         else {
+            // Auto market cycling - switch to next symbol if enabled
+            if (window.BinaryBotPrivateMarketCyclingEnabled && 
+                window.BinaryBotPrivateMarketList && 
+                window.BinaryBotPrivateMarketList.length > 1) {
+                
+                // Increment index and cycle back to 0 when exhausted
+                window.BinaryBotPrivateMarketIndex = 
+                    (window.BinaryBotPrivateMarketIndex + 1) % window.BinaryBotPrivateMarketList.length;
+                
+                var nextSymbol = window.BinaryBotPrivateMarketList[window.BinaryBotPrivateMarketIndex];
+                
+                // Reinitialize Bot with next symbol
+                Bot.init(Bot.getCurrentToken(), {
+                    symbol: nextSymbol,
+                    contractTypes: window.BinaryBotPrivateContractTypes,
+                    candleInterval: window.BinaryBotPrivateCandleInterval,
+                    shouldRestartOnError: window.BinaryBotPrivateRestartOnError,
+                    timeMachineEnabled: window.BinaryBotPrivateTimeMachine
+                });
+            }
+
             Bot.isTradeAgain(true);
             return true;
         }

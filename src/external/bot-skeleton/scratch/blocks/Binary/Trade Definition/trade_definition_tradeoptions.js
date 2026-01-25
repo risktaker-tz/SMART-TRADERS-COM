@@ -683,6 +683,14 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
     }
 
     const code = `
+        // Check for symbol override before starting the trade
+        if (typeof window.BinaryBotOverrideSymbol !== 'undefined' && window.BinaryBotOverrideSymbol) {
+            if (Bot._internal && Bot._internal.options) {
+                Bot._internal.options.symbol = window.BinaryBotOverrideSymbol;
+            }
+            window.BinaryBotOverrideSymbol = undefined;
+        }
+
         Bot.start({
             limitations        : BinaryBotPrivateLimitations,
             duration           : ${duration_value},

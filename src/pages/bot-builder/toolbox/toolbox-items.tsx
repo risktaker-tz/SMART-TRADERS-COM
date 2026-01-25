@@ -60,6 +60,7 @@ export const ToolboxItems = () =>
                             <Field name='MARKET_LIST' />
                             <Field name='SUBMARKET_LIST' />
                             <Field name='SYMBOL_LIST' />
+                            <Field name='MARKET_CYCLING_ENABLED'>FALSE</Field>
                             <Next>
                                 <Block type='trade_definition_tradetype' deletable='false' movable='false'>
                                     <Field name='TRADETYPECAT_LIST' />
@@ -170,6 +171,9 @@ export const ToolboxItems = () =>
                             <Field name='NUM'>0</Field>
                         </Shadow>
                     </Value>
+                </Block>
+                <Block type='market_changer'>
+                    <Field name='SYMBOL_LIST' />
                 </Block>
             </Category>
             <Category id='purchase_conditions' name={localize('Purchase conditions')}>
