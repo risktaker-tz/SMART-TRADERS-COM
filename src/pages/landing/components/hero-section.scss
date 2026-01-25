@@ -78,23 +78,16 @@
     &__logo {
         font-family: 'IBM Plex Sans', sans-serif;
         font-size: 4rem;
-        font-weight: bold;
+        font-weight: 700;
         margin: 0;
         line-height: 1;
-        letter-spacing: 0;
+        letter-spacing: 0.02em;
+        color: #3b82f6;
+        text-transform: none;
 
         @include devices.mobile-screen {
             font-size: 3rem;
         }
-    }
-
-    &__logo-wu {
-        color: #2d6d2b;
-        text-transform: uppercase;
-    }
-
-    &__logo-traders {
-        color: #c43032;
     }
 
     &__cta-buttons {
