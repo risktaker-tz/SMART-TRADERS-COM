@@ -44,7 +44,7 @@ const SplashScreen = ({ loadingMessage, isVisible = true }: TSplashScreenProps =
                         align="center"
                         className="splash-screen__title"
                     >
-                        <span className="splash-screen__title-wu">The smart </span><span className="splash-screen__title-traders">Traders</span>
+                        The smart Traders
                     </Text>
                     <div className="splash-screen__subtitle-container">
                         <div className="splash-screen__subtitle">
