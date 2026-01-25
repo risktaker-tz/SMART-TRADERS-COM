@@ -31,7 +31,7 @@ const SplashScreen = ({ loadingMessage, isVisible = true }: TSplashScreenProps =
                 <div className="splash-screen__content">
                     <div className="splash-screen__logo-container">
                         <img 
-                            src="/custom-logos/Wutraders-logo.png" 
+                            src="/custom-logos/128X128-TST.png" 
                             alt="The smart Traders logo" 
                             className="splash-screen__logo"
                         />
