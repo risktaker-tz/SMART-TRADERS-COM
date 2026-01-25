@@ -2,6 +2,27 @@
     &__content {
         padding: 2.4rem;
         min-height: 12rem;
+        max-height: 50vh;
+        overflow-y: auto;
+        
+        // Custom scrollbar styling
+        &::-webkit-scrollbar {
+            width: 0.6rem;
+        }
+        
+        &::-webkit-scrollbar-track {
+            background: var(--general-section-1);
+            border-radius: 0.3rem;
+        }
+        
+        &::-webkit-scrollbar-thumb {
+            background: var(--text-less-prominent);
+            border-radius: 0.3rem;
+            
+            &:hover {
+                background: var(--text-general);
+            }
+        }
     }
 
     &__item {

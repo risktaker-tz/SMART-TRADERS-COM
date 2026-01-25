@@ -96,6 +96,32 @@
         width: 100%;
     }
 
+    &__input-field {
+        width: 100%;
+        padding: 1.4rem 1.6rem;
+        font-size: 1.4rem;
+        border: 1px solid var(--border-normal);
+        border-radius: 0.4rem;
+        background: var(--general-main-1);
+        color: var(--text-prominent);
+        transition: border-color 0.2s ease, box-shadow 0.2s ease;
+
+        &:focus {
+            outline: none;
+            border-color: var(--brand-secondary);
+            box-shadow: 0 0 0 2px rgba(255, 68, 79, 0.1);
+        }
+
+        &::placeholder {
+            color: var(--text-disabled);
+        }
+
+        &:disabled {
+            background: var(--general-disabled);
+            cursor: not-allowed;
+        }
+    }
+
     &__error {
         color: var(--text-loss-danger);
         margin-top: -0.8rem;

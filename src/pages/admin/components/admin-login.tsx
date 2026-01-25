@@ -3,7 +3,6 @@ import { observer } from 'mobx-react-lite';
 import { localize } from '@deriv-com/translations';
 import { verifyAdminCredentials, checkAdminLoginActive } from '@/utils/supabase/bots';
 import Button from '@/components/shared_ui/button';
-import Input from '@/components/shared_ui/input';
 import Text from '@/components/shared_ui/text';
 import '../admin.scss';
 
@@ -66,25 +65,27 @@ const AdminLogin = observer(({ onLoginSuccess }: TAdminLoginProps) => {
                 </Text>
                 <form onSubmit={handleSubmit} className='admin-login__form'>
                     <div className='admin-login__field'>
-                        <Input
+                        <input
                             type='text'
                             name='username'
                             value={username}
                             onChange={e => setUsername(e.target.value)}
                             placeholder={localize('Username')}
                             required
-                            className='admin-login__input'
+                            className='admin-login__input-field'
+                            autoComplete='username'
                         />
                     </div>
                     <div className='admin-login__field'>
-                        <Input
+                        <input
                             type='password'
                             name='password'
                             value={password}
                             onChange={e => setPassword(e.target.value)}
                             placeholder={localize('Password')}
                             required
-                            className='admin-login__input'
+                            className='admin-login__input-field'
+                            autoComplete='current-password'
                         />
                     </div>
                     {error && (
@@ -94,7 +95,7 @@ const AdminLogin = observer(({ onLoginSuccess }: TAdminLoginProps) => {
                     )}
                     <Button
                         type='submit'
-                        text={localize('Login')}
+                        text={isLoading ? localize('Logging in...') : localize('Login')}
                         primary
                         large
                         has_effect
