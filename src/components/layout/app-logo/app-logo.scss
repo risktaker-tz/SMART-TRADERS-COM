@@ -1,4 +1,3 @@
-// [AI]
 .app-header {
     &__logo {
         padding-inline-start: 1.2rem;
@@ -14,12 +13,9 @@
 
         &-image {
             display: block;
-            height: 64px;
-            width: 64px;
-            object-fit: contain;
-            border-radius: 50%;
+            height: 32px;
+            width: 32px;
         }
     }
 }
 
-// [/AI]

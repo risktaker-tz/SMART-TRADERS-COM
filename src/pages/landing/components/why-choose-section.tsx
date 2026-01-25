@@ -5,8 +5,8 @@ const reasons = [
     {
         icon: (
             <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <rect width="48" height="48" rx="8" fill="rgba(75, 180, 179, 0.1)"/>
-                <path d="M24 16L28 24H36L29 28L31 36L24 32L17 36L19 28L12 24H20L24 16Z" stroke="#4bb4b3" strokeWidth="2" fill="none"/>
+                <rect width="48" height="48" rx="8" fill="rgba(59, 130, 246, 0.1)"/>
+                <path d="M24 16L28 24H36L29 28L31 36L24 32L17 36L19 28L12 24H20L24 16Z" stroke="#3b82f6" strokeWidth="2" fill="none"/>
             </svg>
         ),
         title: '100% Free Access',
@@ -15,8 +15,8 @@ const reasons = [
     {
         icon: (
             <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <rect width="48" height="48" rx="8" fill="rgba(75, 180, 179, 0.1)"/>
-                <path d="M24 12L32 20V28L24 36L16 28V20L24 12Z" stroke="#4bb4b3" strokeWidth="2" fill="none"/>
+                <rect width="48" height="48" rx="8" fill="rgba(59, 130, 246, 0.1)"/>
+                <path d="M24 12L32 20V28L24 36L16 28V20L24 12Z" stroke="#3b82f6" strokeWidth="2" fill="none"/>
             </svg>
         ),
         title: 'Professional Grade Tools',
@@ -25,9 +25,9 @@ const reasons = [
     {
         icon: (
             <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <rect width="48" height="48" rx="8" fill="rgba(75, 180, 179, 0.1)"/>
-                <circle cx="24" cy="24" r="8" stroke="#4bb4b3" strokeWidth="2" fill="none"/>
-                <path d="M24 16V24L28 28" stroke="#4bb4b3" strokeWidth="2" strokeLinecap="round"/>
+                <rect width="48" height="48" rx="8" fill="rgba(59, 130, 246, 0.1)"/>
+                <circle cx="24" cy="24" r="8" stroke="#3b82f6" strokeWidth="2" fill="none"/>
+                <path d="M24 16V24L28 28" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round"/>
             </svg>
         ),
         title: '24/7 Automated Trading',
@@ -36,8 +36,8 @@ const reasons = [
     {
         icon: (
             <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <rect width="48" height="48" rx="8" fill="rgba(75, 180, 179, 0.1)"/>
-                <path d="M16 20L24 12L32 20M20 24L24 20L28 24M16 28L24 36L32 28" stroke="#4bb4b3" strokeWidth="2" strokeLinecap="round"/>
+                <rect width="48" height="48" rx="8" fill="rgba(59, 130, 246, 0.1)"/>
+                <path d="M16 20L24 12L32 20M20 24L24 20L28 24M16 28L24 36L32 28" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round"/>
             </svg>
         ),
         title: 'Lightning Fast Execution',
@@ -46,8 +46,8 @@ const reasons = [
     {
         icon: (
             <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <rect width="48" height="48" rx="8" fill="rgba(75, 180, 179, 0.1)"/>
-                <path d="M20 16L24 20L28 16M16 24H32M20 32L24 28L28 32" stroke="#4bb4b3" strokeWidth="2" strokeLinecap="round"/>
+                <rect width="48" height="48" rx="8" fill="rgba(59, 130, 246, 0.1)"/>
+                <path d="M20 16L24 20L28 16M16 24H32M20 32L24 28L28 32" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round"/>
             </svg>
         ),
         title: 'Risk-Free Practice',
@@ -56,9 +56,9 @@ const reasons = [
     {
         icon: (
             <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <rect width="48" height="48" rx="8" fill="rgba(75, 180, 179, 0.1)"/>
-                <path d="M24 16V32M16 24H32" stroke="#4bb4b3" strokeWidth="2" strokeLinecap="round"/>
-                <circle cx="24" cy="24" r="2" fill="#4bb4b3"/>
+                <rect width="48" height="48" rx="8" fill="rgba(59, 130, 246, 0.1)"/>
+                <path d="M24 16V32M16 24H32" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round"/>
+                <circle cx="24" cy="24" r="2" fill="#3b82f6"/>
             </svg>
         ),
         title: 'Expert Community Support',
@@ -67,9 +67,9 @@ const reasons = [
     {
         icon: (
             <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <rect width="48" height="48" rx="8" fill="rgba(75, 180, 179, 0.1)"/>
-                <rect x="16" y="16" width="16" height="16" rx="2" stroke="#4bb4b3" strokeWidth="2" fill="none"/>
-                <path d="M20 20H28M20 24H28M20 28H24" stroke="#4bb4b3" strokeWidth="2" strokeLinecap="round"/>
+                <rect width="48" height="48" rx="8" fill="rgba(59, 130, 246, 0.1)"/>
+                <rect x="16" y="16" width="16" height="16" rx="2" stroke="#3b82f6" strokeWidth="2" fill="none"/>
+                <path d="M20 20H28M20 24H28M20 28H24" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round"/>
             </svg>
         ),
         title: 'Comprehensive Analytics',
@@ -78,9 +78,9 @@ const reasons = [
     {
         icon: (
             <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <rect width="48" height="48" rx="8" fill="rgba(75, 180, 179, 0.1)"/>
-                <path d="M24 16L20 24H28L24 32" stroke="#4bb4b3" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-                <circle cx="24" cy="24" r="2" fill="#4bb4b3"/>
+                <rect width="48" height="48" rx="8" fill="rgba(59, 130, 246, 0.1)"/>
+                <path d="M24 16L20 24H28L24 32" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                <circle cx="24" cy="24" r="2" fill="#3b82f6"/>
             </svg>
         ),
         title: 'Secure & Reliable',

@@ -5,8 +5,8 @@ const features = [
     {
         icon: (
             <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <rect width="48" height="48" rx="8" fill="rgba(75, 180, 179, 0.1)"/>
-                <path d="M24 12L28 20H36L29 26L31 34L24 28L17 34L19 26L12 20H20L24 12Z" stroke="#4bb4b3" strokeWidth="2" fill="none"/>
+                <rect width="48" height="48" rx="8" fill="rgba(59, 130, 246, 0.1)"/>
+                <path d="M24 12L28 20H36L29 26L31 34L24 28L17 34L19 26L12 20H20L24 12Z" stroke="#3b82f6" strokeWidth="2" fill="none"/>
             </svg>
         ),
         name: 'Free Automated Bots',
@@ -15,8 +15,8 @@ const features = [
     {
         icon: (
             <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <rect width="48" height="48" rx="8" fill="rgba(75, 180, 179, 0.1)"/>
-                <path d="M16 32L24 16L32 32M20 28H28" stroke="#4bb4b3" strokeWidth="2" strokeLinecap="round"/>
+                <rect width="48" height="48" rx="8" fill="rgba(59, 130, 246, 0.1)"/>
+                <path d="M16 32L24 16L32 32M20 28H28" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round"/>
             </svg>
         ),
         name: 'Analysis Tool',
@@ -25,8 +25,8 @@ const features = [
     {
         icon: (
             <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <rect width="48" height="48" rx="8" fill="rgba(75, 180, 179, 0.1)"/>
-                <path d="M16 24L24 16L32 24M24 16V32" stroke="#4bb4b3" strokeWidth="2" strokeLinecap="round"/>
+                <rect width="48" height="48" rx="8" fill="rgba(59, 130, 246, 0.1)"/>
+                <path d="M16 24L24 16L32 24M24 16V32" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round"/>
             </svg>
         ),
         name: 'Copytrading',
@@ -35,9 +35,9 @@ const features = [
     {
         icon: (
             <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <rect width="48" height="48" rx="8" fill="rgba(75, 180, 179, 0.1)"/>
-                <circle cx="24" cy="24" r="8" stroke="#4bb4b3" strokeWidth="2" fill="none"/>
-                <path d="M24 16V24L28 28" stroke="#4bb4b3" strokeWidth="2" strokeLinecap="round"/>
+                <rect width="48" height="48" rx="8" fill="rgba(59, 130, 246, 0.1)"/>
+                <circle cx="24" cy="24" r="8" stroke="#3b82f6" strokeWidth="2" fill="none"/>
+                <path d="M24 16V24L28 28" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round"/>
             </svg>
         ),
         name: 'Virtual Hook',
@@ -46,8 +46,8 @@ const features = [
     {
         icon: (
             <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <rect width="48" height="48" rx="8" fill="rgba(75, 180, 179, 0.1)"/>
-                <path d="M16 20L24 12L32 20M20 24L24 20L28 24M16 28L24 36L32 28" stroke="#4bb4b3" strokeWidth="2" strokeLinecap="round"/>
+                <rect width="48" height="48" rx="8" fill="rgba(59, 130, 246, 0.1)"/>
+                <path d="M16 20L24 12L32 20M20 24L24 20L28 24M16 28L24 36L32 28" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round"/>
             </svg>
         ),
         name: 'Speedbot',
@@ -56,8 +56,8 @@ const features = [
     {
         icon: (
             <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <rect width="48" height="48" rx="8" fill="rgba(75, 180, 179, 0.1)"/>
-                <path d="M20 16L24 20L28 16M16 24H32M20 32L24 28L28 32" stroke="#4bb4b3" strokeWidth="2" strokeLinecap="round"/>
+                <rect width="48" height="48" rx="8" fill="rgba(59, 130, 246, 0.1)"/>
+                <path d="M20 16L24 20L28 16M16 24H32M20 32L24 28L28 32" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round"/>
             </svg>
         ),
         name: 'Free Strategies',
@@ -66,9 +66,9 @@ const features = [
     {
         icon: (
             <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <rect width="48" height="48" rx="8" fill="rgba(75, 180, 179, 0.1)"/>
-                <path d="M24 16V32M16 24H32" stroke="#4bb4b3" strokeWidth="2" strokeLinecap="round"/>
-                <circle cx="24" cy="24" r="2" fill="#4bb4b3"/>
+                <rect width="48" height="48" rx="8" fill="rgba(59, 130, 246, 0.1)"/>
+                <path d="M24 16V32M16 24H32" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round"/>
+                <circle cx="24" cy="24" r="2" fill="#3b82f6"/>
             </svg>
         ),
         name: 'Real-time Alerts',
@@ -77,9 +77,9 @@ const features = [
     {
         icon: (
             <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <rect width="48" height="48" rx="8" fill="rgba(75, 180, 179, 0.1)"/>
-                <rect x="16" y="16" width="16" height="16" rx="2" stroke="#4bb4b3" strokeWidth="2" fill="none"/>
-                <path d="M20 20H28M20 24H28M20 28H24" stroke="#4bb4b3" strokeWidth="2" strokeLinecap="round"/>
+                <rect width="48" height="48" rx="8" fill="rgba(59, 130, 246, 0.1)"/>
+                <rect x="16" y="16" width="16" height="16" rx="2" stroke="#3b82f6" strokeWidth="2" fill="none"/>
+                <path d="M20 20H28M20 24H28M20 28H24" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round"/>
             </svg>
         ),
         name: 'Portfolio Management',
@@ -88,9 +88,9 @@ const features = [
     {
         icon: (
             <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <rect width="48" height="48" rx="8" fill="rgba(75, 180, 179, 0.1)"/>
-                <path d="M24 16L20 24H28L24 32" stroke="#4bb4b3" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-                <circle cx="24" cy="24" r="2" fill="#4bb4b3"/>
+                <rect width="48" height="48" rx="8" fill="rgba(59, 130, 246, 0.1)"/>
+                <path d="M24 16L20 24H28L24 32" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+                <circle cx="24" cy="24" r="2" fill="#3b82f6"/>
             </svg>
         ),
         name: 'Risk Management Tools',

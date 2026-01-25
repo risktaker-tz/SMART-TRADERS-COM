@@ -31,7 +31,7 @@ const SplashScreen = ({ loadingMessage, isVisible = true }: TSplashScreenProps =
                 <div className="splash-screen__content">
                     <div className="splash-screen__logo-container">
                         <img 
-                            src="/custom-logos/Wutraders-logo.png" 
+                            src="/custom-logos/128X128-TST.png" 
                             alt="The smart Traders logo" 
                             className="splash-screen__logo"
                         />
@@ -44,7 +44,7 @@ const SplashScreen = ({ loadingMessage, isVisible = true }: TSplashScreenProps =
                         align="center"
                         className="splash-screen__title"
                     >
-                        <span className="splash-screen__title-wu">The smart </span><span className="splash-screen__title-traders">Traders</span>
+                        The smart Traders
                     </Text>
                     <div className="splash-screen__subtitle-container">
                         <div className="splash-screen__subtitle">

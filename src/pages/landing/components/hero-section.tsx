@@ -28,8 +28,7 @@ const HeroSection = () => {
                 <div className="hero-section__content">
                     <div className="hero-section__logo-container">
                         <h1 className="hero-section__logo">
-                            <span className="hero-section__logo-wu">The Smart</span>
-                            <span className="hero-section__logo-traders">Traders</span>
+                            The smart Traders
                         </h1>
                         <div className="hero-section__cta-buttons">
                             <button 
