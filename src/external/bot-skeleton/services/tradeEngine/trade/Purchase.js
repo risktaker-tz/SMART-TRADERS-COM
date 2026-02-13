@@ -26,20 +26,9 @@ export default Engine =>
                     buy,
                 });
 
+                // Ported from protrades: set contractId and dispatch; no explicit POC subscribe (OpenContract onMessage receives updates)
                 this.contractId = buy.contract_id;
-                
-                // CRITICAL: Subscribe to this specific contract's updates
-                // Without this, we won't receive proposal_open_contract updates for this contract
-                doUntilDone(() => {
-                    return api_base.api.send({ 
-                        proposal_open_contract: 1, 
-                        contract_id: buy.contract_id,
-                        subscribe: 1 
-                    });
-                }).catch((error) => {
-                    console.error('Failed to subscribe to contract:', buy.contract_id, error);
-                });
-                
+                this.bulkContractIds = [];
                 this.store.dispatch(purchaseSuccessful());
 
                 if (this.is_proposal_subscription_required) {

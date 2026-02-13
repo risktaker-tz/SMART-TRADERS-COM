@@ -204,6 +204,7 @@ const Interpreter = () => {
         });
     }
 
+    // terminateSession/stop logic ported from protrades (official source)
     async function terminateSession() {
         return new Promise((resolve, reject) => {
             try {

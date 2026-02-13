@@ -464,13 +464,8 @@ export default class ClientStore {
             // Mark this as an explicit account switch to prevent App.tsx interference
             sessionStorage.setItem('explicit_account_switch', 'true');
             
-            // Update client store state
-            this.setLoginId(loginid);
-            
-            // Re-authorize with the new account's token
-            if (api_base?.api) {
-                try {
-                    const { authorize, error } = await api_base.api.authorize(token);
+            // Re-authorize first (protrades-aligned): client.loginid is set only after re-auth
+            // so run-panel's reaction runs after API is on the new session (fixes ticks_history retries)
                     
                     if (error) {
                         console.error('🚨 switchAccount: Authorization failed:', error);
@@ -586,6 +581,9 @@ export default class ClientStore {
                     }
                 }
             }
+
+            // Update client store state only after re-auth and subscribe (protrades-aligned)
+            this.setLoginId(loginid);
             
             // Trigger account change event
             window.dispatchEvent(new CustomEvent('accountChanged', { detail: { loginid } }));

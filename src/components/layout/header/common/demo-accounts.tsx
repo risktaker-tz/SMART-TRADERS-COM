@@ -68,7 +68,10 @@ const DemoAccounts = observer(({
                                     isVirtual &&
                                     activeLoginId === account.loginid &&
                                     parseFloat(account.balance) !== 10000.00
-                                        ? () => client?.resetVirtualBalance()
+                                        ? async () => {
+                                              await client?.resetVirtualBalance();
+                                              await client?.fetchAllBalances?.().catch(() => {});
+                                          }
                                         : undefined
                                 }
                             />

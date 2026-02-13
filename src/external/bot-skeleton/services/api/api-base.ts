@@ -178,6 +178,11 @@ class APIBase {
         if (this.time_interval) clearInterval(this.time_interval);
         this.time_interval = null;
 
+        // Ported from protrades: authorize when token exists so WebSocket is ready before Run (no runtime auth delay)
+        if (V2GetActiveToken()) {
+            setIsAuthorizing(true);
+            await this.authorizeAndSubscribe();
+        }
         chart_api.init(force_create_connection);
         price_display_api.init(force_create_connection);
     }
@@ -434,6 +439,7 @@ class APIBase {
                     const subscription = this.api?.send({
                         [streamName]: 1,
                         subscribe: 1,
+                        ...(streamName === 'balance' ? { account: 'all' } : {}),
                     });
 
                     if (subscription) {
@@ -446,9 +452,8 @@ class APIBase {
             );
         };
 
-        // NOTE: proposal_open_contract subscription without contract_id won't receive updates
-        // Individual contracts must subscribe explicitly after purchase
-        const streamsToSubscribe = ['balance', 'transaction'];
+        // Ported from protrades: subscribe to proposal_open_contract so run panel summary/transactions receive updates
+        const streamsToSubscribe = ['balance', 'transaction', 'proposal_open_contract'];
 
         await Promise.all(streamsToSubscribe.map(subscribeToStream));
     }
