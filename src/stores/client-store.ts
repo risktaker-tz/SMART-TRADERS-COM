@@ -466,6 +466,9 @@ export default class ClientStore {
             
             // Re-authorize first (protrades-aligned): client.loginid is set only after re-auth
             // so run-panel's reaction runs after API is on the new session (fixes ticks_history retries)
+            if (api_base?.api) {
+                try {
+                    const { authorize, error } = await api_base.api.authorize(token);
                     
                     if (error) {
                         console.error('🚨 switchAccount: Authorization failed:', error);
