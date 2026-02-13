@@ -186,29 +186,7 @@ export default class RunPanelStore {
             return;
         }
 
-        // Check WebSocket authorization before running bot
-        const { api_base } = require('@/external/bot-skeleton/services/api/api-base');
-        if (api_base && !api_base.is_authorized) {
-            console.log('Bot run blocked - WebSocket not authorized, attempting to authorize...');
-            try {
-                await api_base.reauthorizeOnLogin();
-                // Wait a moment for authorization to complete
-                await new Promise(resolve => setTimeout(resolve, 1000));
-                
-                if (!api_base.is_authorized) {
-                    console.error('Bot run blocked - WebSocket authorization failed');
-                    this.showErrorMessage('Please log in again to run the bot');
-                    return;
-                }
-                console.log('WebSocket authorization successful, proceeding with bot run');
-            } catch (error) {
-                console.error('Bot run blocked - WebSocket authorization error:', error);
-                this.showErrorMessage('Please log in again to run the bot');
-                this.root_store.analysis_trade.cancelPendingRun();
-                return;
-            }
-        }
-
+        // Ported from protrades: no runtime auth block; auth is done in api_base.init() when token exists
         const should_continue = await this.root_store.analysis_trade.handleRunRequest();
         if (!should_continue) {
             return;
@@ -505,6 +483,7 @@ export default class RunPanelStore {
 
     OpenPositionLimitExceededEvent = () => (this.is_contracy_buying_in_progress = true);
 
+    // registerReactions logic aligned with protrades (official source)
     registerReactions = () => {
         const { client, common } = this.core;
         // eslint-disable-next-line prefer-const
@@ -710,13 +689,21 @@ export default class RunPanelStore {
         // notifications.removeNotificationByKey({ key: 'bot_error' });
     };
 
+    // Listener teardown ported from protrades; selective bot.contract unregister kept for scanner-trade-store
     unregisterBotListeners = () => {
+        const { summary_card, transactions } = this.root_store;
+        
         observer.unregisterAll('bot.running');
+        observer.unregisterAll('bot.sell');
         observer.unregisterAll('bot.stop');
+        observer.unregisterAll('bot.bot_ready');
         observer.unregisterAll('bot.click_stop');
         observer.unregisterAll('bot.trade_again');
         observer.unregisterAll('contract.status');
-        observer.unregisterAll('bot.contract');
+        observer.unregisterAll('bot.recoverOpenPositionLimitExceeded');
+        observer.unregister('bot.contract', this.onBotContractEvent);
+        observer.unregister('bot.contract', summary_card.onBotContractEvent);
+        observer.unregister('bot.contract', transactions.onBotContractEvent);
         observer.unregisterAll('Error');
     };
 

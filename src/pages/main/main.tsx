@@ -277,6 +277,7 @@ const AppWrapper = observer(() => {
         if (el_dashboard) observer_dashboard.observe(el_dashboard);
     });
 
+    // Connection status effect: ported from protrades (official source)
     React.useEffect(() => {
         if (connectionStatus !== CONNECTION_STATUS.OPENED) {
             const is_bot_running = document.getElementById('db-animation__stop-button') !== null;

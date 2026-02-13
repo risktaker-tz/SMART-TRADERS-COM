@@ -1,3 +1,4 @@
+// Ported from protrades (official source) for correct contract handling and run panel updates
 import { getRoundedNumber } from '@/components/shared';
 import { api_base } from '../../api/api-base';
 import { contract as broadcastContract, contractStatus } from '../utils/broadcast';
@@ -5,12 +6,6 @@ import { openContractReceived, sell } from './state/actions';
 
 export default Engine =>
     class OpenContract extends Engine {
-        constructor() {
-            super();
-            // Track multiple contract IDs for bulk purchases
-            this.bulkContractIds = [];
-        }
-
         observeOpenContract() {
             if (!api_base.api) return;
             
@@ -31,21 +26,7 @@ export default Engine =>
                     broadcastContract({ accountID: api_base.account_info.loginid, ...contract });
 
                     if (this.isSold) {
-                        // Remove this contract from bulk list
-                        if (this.bulkContractIds && this.bulkContractIds.length > 0) {
-                            const index = this.bulkContractIds.indexOf(contract.contract_id);
-                            if (index > -1) {
-                                this.bulkContractIds.splice(index, 1);
-                            }
-                            
-                            // If this was the last bulk contract, clear everything
-                            if (this.bulkContractIds.length === 0) {
-                                this.contractId = '';
-                            }
-                        } else {
-                            this.contractId = '';
-                        }
-                        
+                        this.contractId = '';
                         clearTimeout(this.transaction_recovery_timeout);
                         this.updateTotals(contract);
                         contractStatus({
@@ -83,15 +64,12 @@ export default Engine =>
         }
 
         expectedContractId(contractId) {
-            // Check if it's the main contract OR one of the bulk contracts
-            if (this.contractId && contractId === this.contractId) {
-                return true;
-            }
-            // For bulk purchases, check if it's one of the bulk contracts
-            if (this.bulkContractIds && this.bulkContractIds.length > 0) {
-                return this.bulkContractIds.includes(contractId);
-            }
-            return false;
+            return (
+                (this.contractId && contractId === this.contractId) ||
+                (Array.isArray(this.bulkContractIds) &&
+                    this.bulkContractIds.length > 0 &&
+                    this.bulkContractIds.includes(contractId))
+            );
         }
 
         getSellPrice() {

@@ -99,10 +99,17 @@ const AccountSwitcher = observer(({
         }
     };
 
+    // Reset flow aligned with protrades: reset then refresh balance so UI updates (reset button hides when balance === 10000)
     const resetBalanceWithoutClose = async () => {
         if (currentClient?.resetVirtualBalance) {
             await currentClient.resetVirtualBalance();
+            if (currentClient?.fetchAllBalances) {
+                await currentClient.fetchAllBalances().catch((err: unknown) => {
+                    console.error('Error refreshing balance after reset:', err);
+                });
+            }
         } else {
+            console.error('Reset virtual balance function not available');
             alert('Reset functionality not available');
         }
     };
