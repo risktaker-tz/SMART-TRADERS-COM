@@ -1,8 +1,8 @@
 {
-    "brand_name": "Botblitz",
-    "brand_domain": "kaylielabs.store",
+    "brand_name": "SMART TRADERS",
+    "brand_domain": "dsmarttraders.site",
     "brand_hostname": "oauth.deriv.com",
-    "domain_name": "kaylielabs.store",
+    "domain_name": "dsmarttraders.site",
     "colors": {
         "primary": "#ff444f",
         "secondary": "#85acb0",
@@ -109,7 +109,7 @@
         "css_variable_prefix": "--brand"
     },
     "platform": {
-        "name": "Botblitz Bot",
+        "name": "SMART TRADERS Bot",
         "primary_color": "secondary",
         "hub_url": "/bot"
     },
@@ -128,7 +128,7 @@
             "icon": "IcRebrandingDerivTrader"
         },
         "dbot": {
-            "name": "Botblitz Bot",
+            "name": "SMART TRADERS Bot",
             "icon": "IcRebrandingDerivBot"
         },
         "mt5": {

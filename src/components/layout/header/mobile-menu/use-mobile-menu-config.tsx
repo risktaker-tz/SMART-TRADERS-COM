@@ -1,6 +1,6 @@
 import { ComponentProps, ReactNode, useEffect, useMemo, useState } from 'react';
 import { useFirebaseCountriesConfig } from '@/hooks/firebase/useFirebaseCountriesConfig';
-import useThemeSwitcher from '@/hooks/useThemeSwitcher';
+import usePublicFeatureFlags from '@/hooks/usePublicFeatureFlags';
 import RootStore from '@/stores/root-store';
 import { handleTraderHubRedirect } from '@/utils/traders-hub-redirect';
 import { LegacyLogout1pxIcon, LegacyReportsIcon, LegacyTheme1pxIcon, LegacyHomeNewIcon, LegacyGuide1pxIcon } from '@deriv/quill-icons/Legacy';
@@ -8,7 +8,6 @@ import { LabelPairedBullhornMdRegularIcon } from '@deriv/quill-icons/LabelPaired
 import { useTranslations } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { ToggleSwitch } from '@deriv-com/ui';
 
 export type TSubmenuSection = 'accountSettings' | 'cashier' | 'reports';
 
@@ -31,8 +30,8 @@ const useMobileMenuConfig = (client?: RootStore['client'], onLogout?: () => void
     const { isDesktop } = useDevice();
     const navigate = useNavigate();
     const location = useLocation();
-    const { is_dark_mode_on, toggleTheme } = useThemeSwitcher();
     const { hubEnabledCountryList } = useFirebaseCountriesConfig();
+    const { flags } = usePublicFeatureFlags();
 
     const [redirect_url_str, setRedirectUrlStr] = useState<null | string>(null);
 
@@ -80,7 +79,7 @@ const useMobileMenuConfig = (client?: RootStore['client'], onLogout?: () => void
                 },
                 isActive: location.pathname === '/home' || location.pathname === '/',
             },
-            {
+            flags.community_modal_enabled && {
                 as: 'button',
                 label: localize('Community'),
                 LeftComponent: LabelPairedBullhornMdRegularIcon,
@@ -121,11 +120,14 @@ const useMobileMenuConfig = (client?: RootStore['client'], onLogout?: () => void
                     submenu: 'reports',
                     onClick: () => {},
                 },
-                {
+                flags.theme_selector_enabled && {
                     as: 'button',
-                    label: localize('Dark theme'),
+                    label: localize('Color modes & themes'),
                     LeftComponent: LegacyTheme1pxIcon,
-                    RightComponent: <ToggleSwitch value={is_dark_mode_on} onChange={toggleTheme} />,
+                    onClick: () => {
+                        onCloseDrawer?.();
+                        window.dispatchEvent(new Event('open-color-themes'));
+                    },
                 },
             ].filter(Boolean) as TMenuConfig,
             // Logout section (with border to separate from navigation)
@@ -147,12 +149,12 @@ const useMobileMenuConfig = (client?: RootStore['client'], onLogout?: () => void
         currency,
         is_logged_in,
         client_residence,
+        flags.community_modal_enabled,
+        flags.theme_selector_enabled,
         client,
         onLogout,
         onCloseDrawer,
         onOpenCommunityModal,
-        is_dark_mode_on,
-        toggleTheme,
         localize,
         redirect_url_str,
         hubEnabledCountryList,

@@ -5,8 +5,9 @@ import Autocomplete from '@/components/shared_ui/autocomplete';
 import { TItem } from '@/components/shared_ui/dropdown-list';
 import { useTranslations } from '@deriv-com/translations';
 import { 
+    DEFAULT_APP_SETTINGS,
     getAppSetting, 
-    updateAppSetting, 
+    upsertAppSetting,
     clearAppSettingsCache 
 } from '@/utils/supabase/appSettings';
 import { 
@@ -70,24 +71,275 @@ const SaveStatus: React.FC<{ status: 'idle' | 'saving' | 'saved' | 'error'; mess
     );
 };
 
-// App Settings Section (App ID & Affiliate Link)
-const AppSettingsSection: React.FC = () => {
+type TPlatformSettingField = {
+    description: string;
+    inputType?: 'text' | 'url' | 'number' | 'textarea' | 'select' | 'checkbox';
+    key: keyof typeof DEFAULT_APP_SETTINGS;
+    label: string;
+    max?: number;
+    min?: number;
+    options?: { label: string; value: string }[];
+    placeholder?: string;
+    step?: string;
+};
+
+type TPlatformSettingGroup = {
+    description: string;
+    fields: TPlatformSettingField[];
+    title: string;
+};
+
+const PLATFORM_SETTING_GROUPS: TPlatformSettingGroup[] = [
+    {
+        title: 'Deriv',
+        description: 'Public Deriv OAuth values that may need operational updates. Do not add private keys here.',
+        fields: [
+            {
+                key: 'app_id',
+                label: 'New Deriv OAuth App ID',
+                description: 'Current Deriv OAuth App ID used for new API authentication.',
+                placeholder: DEFAULT_APP_SETTINGS.app_id,
+            },
+            {
+                key: 'legacy_app_id',
+                label: 'Legacy App ID',
+                description: 'Previous Deriv App ID retained for older users during migration.',
+                placeholder: DEFAULT_APP_SETTINGS.legacy_app_id,
+            },
+            {
+                key: 'redirect_url',
+                label: 'Deriv OAuth Callback URL',
+                description: 'Must exactly match the redirect URL registered in Deriv developer portal.',
+                inputType: 'url',
+                placeholder: DEFAULT_APP_SETTINGS.redirect_url,
+            },
+            {
+                key: 'oauth_scopes',
+                label: 'OAuth Scopes',
+                description: 'Space-separated OAuth scopes requested during login.',
+                placeholder: DEFAULT_APP_SETTINGS.oauth_scopes,
+            },
+            {
+                key: 'legacy_auth_enabled',
+                label: 'Legacy fallback enabled',
+                description: 'Allows the legacy App ID path while migration is still needed.',
+                inputType: 'checkbox',
+            },
+            {
+                key: 'app_markup_percentage',
+                label: 'Markup Percentage',
+                description: 'Owner reference value for Deriv markup configuration.',
+                inputType: 'number',
+                min: 0,
+                max: 100,
+                step: '0.01',
+                placeholder: DEFAULT_APP_SETTINGS.app_markup_percentage,
+            },
+        ],
+    },
+    {
+        title: 'Brand',
+        description: 'Business identity and public wording that should not require a redeploy.',
+        fields: [
+            {
+                key: 'app_name',
+                label: 'Website/App Name',
+                description: 'Public name shown across app and admin reference screens.',
+                placeholder: DEFAULT_APP_SETTINGS.app_name,
+            },
+            {
+                key: 'public_site_url',
+                label: 'Public Site URL',
+                description: 'Main customer-facing website URL.',
+                inputType: 'url',
+                placeholder: DEFAULT_APP_SETTINGS.public_site_url,
+            },
+            {
+                key: 'support_contact',
+                label: 'Support Contact',
+                description: 'Public email, phone, WhatsApp, or support channel shown to users.',
+                placeholder: 'support@example.com',
+            },
+            {
+                key: 'risk_disclaimer',
+                label: 'Risk Disclaimer',
+                description: 'Short public warning shown wherever the app needs owner-controlled risk wording.',
+                inputType: 'textarea',
+                placeholder: DEFAULT_APP_SETTINGS.risk_disclaimer,
+            },
+        ],
+    },
+    {
+        title: 'Affiliate',
+        description: 'Signup link and call-to-action text used by public buttons.',
+        fields: [
+            {
+                key: 'affiliate_link',
+                label: 'Deriv Affiliate Link',
+                description: 'Signup redirect URL used throughout the application.',
+                inputType: 'url',
+                placeholder: DEFAULT_APP_SETTINGS.affiliate_link,
+            },
+            {
+                key: 'signup_cta_text',
+                label: 'Signup Button Text',
+                description: 'Text shown on signup buttons.',
+                placeholder: DEFAULT_APP_SETTINGS.signup_cta_text,
+            },
+            {
+                key: 'signup_new_tab',
+                label: 'Open signup in new tab',
+                description: 'Keeps users from losing their current app session when signing up.',
+                inputType: 'checkbox',
+            },
+        ],
+    },
+    {
+        title: 'Features',
+        description: 'Operational switches for public features. They are lightweight flags, not backend secrets.',
+        fields: [
+            {
+                key: 'free_bots_enabled',
+                label: 'Free bots enabled',
+                description: 'Controls whether free bot surfaces should be available.',
+                inputType: 'checkbox',
+            },
+            {
+                key: 'ai_bot_enabled',
+                label: 'AI bot modal enabled',
+                description: 'Controls AI bot launch surfaces.',
+                inputType: 'checkbox',
+            },
+            {
+                key: 'community_modal_enabled',
+                label: 'Community modal enabled',
+                description: 'Controls the public community link modal.',
+                inputType: 'checkbox',
+            },
+            {
+                key: 'apk_download_prompt_enabled',
+                label: 'APK download prompt enabled',
+                description: 'Controls install/download prompts shown inside the app.',
+                inputType: 'checkbox',
+            },
+            {
+                key: 'theme_selector_enabled',
+                label: 'Theme selector enabled',
+                description: 'Controls whether users can open Color Modes & Themes.',
+                inputType: 'checkbox',
+            },
+        ],
+    },
+    {
+        title: 'Security',
+        description: 'Safe operational security controls. Sensitive keys remain in environment variables only.',
+        fields: [
+            {
+                key: 'admin_session_timeout_minutes',
+                label: 'Admin session timeout',
+                description: 'How long an admin session should remain valid, in minutes.',
+                inputType: 'number',
+                min: 15,
+                max: 10080,
+                step: '15',
+                placeholder: DEFAULT_APP_SETTINGS.admin_session_timeout_minutes,
+            },
+            {
+                key: 'maintenance_mode',
+                label: 'Maintenance mode',
+                description: 'Owner-controlled public maintenance flag for planned downtime messaging.',
+                inputType: 'checkbox',
+            },
+            {
+                key: 'readonly_mode',
+                label: 'Emergency read-only mode',
+                description: 'Owner-controlled flag for temporarily disabling write-style public actions.',
+                inputType: 'checkbox',
+            },
+        ],
+    },
+    {
+        title: 'Theme Defaults',
+        description: 'Default and featured theme choices for new users.',
+        fields: [
+            {
+                key: 'default_theme_preset',
+                label: 'Default theme preset',
+                description: 'Theme applied for new users when no local preference exists.',
+                inputType: 'select',
+                options: [
+                    { label: 'Default Light', value: 'default-light' },
+                    { label: 'Default Dark', value: 'default-dark' },
+                    { label: 'Clean Deriv Red', value: 'clean-deriv-red' },
+                    { label: 'Black Red Elite', value: 'black-red-elite' },
+                    { label: 'Deep Cyan', value: 'deep-cyan' },
+                    { label: 'Ice Ruby', value: 'ice-ruby' },
+                ],
+            },
+            {
+                key: 'featured_theme_presets',
+                label: 'Featured theme presets',
+                description: 'Comma-separated preset IDs to promote in future theme UI surfaces.',
+                placeholder: DEFAULT_APP_SETTINGS.featured_theme_presets,
+            },
+        ],
+    },
+];
+
+const CORE_SETTING_KEYS = [
+    'app_name',
+    'app_id',
+    'legacy_app_id',
+    'app_markup_percentage',
+    'redirect_url',
+    'affiliate_link',
+] as const;
+
+const CORE_SETTING_FIELDS = CORE_SETTING_KEYS.map(key =>
+    PLATFORM_SETTING_GROUPS.flatMap(group => group.fields).find(field => field.key === key)
+).filter(Boolean) as TPlatformSettingField[];
+
+const EXTRA_SETTING_GROUPS = PLATFORM_SETTING_GROUPS.map(group => ({
+    ...group,
+    fields: group.fields.filter(field => !CORE_SETTING_KEYS.includes(field.key as (typeof CORE_SETTING_KEYS)[number])),
+})).filter(group => group.fields.length > 0);
+
+const normalizePlatformSettingValue = (field: TPlatformSettingField, value: string) => {
+    const trimmed = value.trim();
+
+    if (field.inputType === 'url' && trimmed && !trimmed.startsWith('http')) {
+        return `https://${trimmed}`;
+    }
+
+    if (field.inputType === 'number') {
+        const parsed = Number(trimmed);
+        if (!Number.isFinite(parsed)) return null;
+        if (typeof field.min === 'number' && parsed < field.min) return null;
+        if (typeof field.max === 'number' && parsed > field.max) return null;
+        return String(parsed);
+    }
+
+    return trimmed;
+};
+
+// Platform Settings Section
+const PlatformSettingsSection: React.FC = () => {
     const { localize } = useTranslations();
-    const [appId, setAppId] = useState('');
-    const [affiliateLink, setAffiliateLink] = useState('');
-    const [appIdStatus, setAppIdStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
-    const [affiliateLinkStatus, setAffiliateLinkStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+    const [settings, setSettings] = useState<Record<string, string>>({});
+    const [statuses, setStatuses] = useState<Record<string, 'idle' | 'saving' | 'saved' | 'error'>>({});
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
         const loadSettings = async () => {
             try {
-                const [appIdValue, affiliateLinkValue] = await Promise.all([
-                    getAppSetting('app_id'),
-                    getAppSetting('affiliate_link'),
-                ]);
-                setAppId(appIdValue || '');
-                setAffiliateLink(affiliateLinkValue || '');
+                const fields = PLATFORM_SETTING_GROUPS.flatMap(group => group.fields);
+                const entries = await Promise.all(
+                    fields.map(async field => {
+                        const value = await getAppSetting(field.key);
+                        return [field.key, value || DEFAULT_APP_SETTINGS[field.key] || ''];
+                    })
+                );
+                setSettings(Object.fromEntries(entries));
             } catch (error) {
                 console.error('Error loading settings:', error);
             } finally {
@@ -97,87 +349,191 @@ const AppSettingsSection: React.FC = () => {
         loadSettings();
     }, []);
 
-    const handleAppIdBlur = async () => {
-        if (!appId.trim()) return;
-        
-        setAppIdStatus('saving');
+    const setFieldStatus = (key: string, status: 'idle' | 'saving' | 'saved' | 'error') => {
+        setStatuses(current => ({ ...current, [key]: status }));
+    };
+
+    const updateSettingValue = (field: TPlatformSettingField, value: string) => {
+        setSettings(current => ({ ...current, [field.key]: value }));
+        setFieldStatus(field.key, 'idle');
+    };
+
+    const saveSetting = async (field: TPlatformSettingField, rawValue?: string) => {
+        const currentValue = rawValue ?? settings[field.key] ?? '';
+        const normalizedValue = normalizePlatformSettingValue(field, currentValue);
+
+        if (normalizedValue === null || (!normalizedValue && field.inputType !== 'checkbox')) {
+            setFieldStatus(field.key, 'error');
+            return;
+        }
+
+        setSettings(current => ({ ...current, [field.key]: normalizedValue }));
+        setFieldStatus(field.key, 'saving');
         try {
-            const success = await updateAppSetting('app_id', appId.trim());
+            const success = await upsertAppSetting(
+                field.key,
+                normalizedValue,
+                field.description
+            );
             if (success) {
-                // Only update database - localStorage is updated by main.tsx on page refresh
+                if (field.key === 'app_id') localStorage.setItem('config.app_id', normalizedValue);
+                if (field.key === 'legacy_app_id') localStorage.setItem('config.legacy_app_id', normalizedValue);
+                if (field.key === 'redirect_url') localStorage.setItem('config.redirect_url', normalizedValue);
                 clearAppSettingsCache();
-                setAppIdStatus('saved');
-                setTimeout(() => setAppIdStatus('idle'), 2000);
+                setFieldStatus(field.key, 'saved');
+                setTimeout(() => setFieldStatus(field.key, 'idle'), 2000);
             } else {
-                setAppIdStatus('error');
+                setFieldStatus(field.key, 'error');
             }
         } catch {
-            setAppIdStatus('error');
+            setFieldStatus(field.key, 'error');
         }
     };
 
-    const handleAffiliateLinkBlur = async () => {
-        if (!affiliateLink.trim()) return;
-        
-        setAffiliateLinkStatus('saving');
-        try {
-            const success = await updateAppSetting('affiliate_link', affiliateLink.trim());
-            if (success) {
-                clearAppSettingsCache();
-                setAffiliateLinkStatus('saved');
-                setTimeout(() => setAffiliateLinkStatus('idle'), 2000);
-            } else {
-                setAffiliateLinkStatus('error');
-            }
-        } catch {
-            setAffiliateLinkStatus('error');
-        }
+    const renderSettingField = (field: TPlatformSettingField, showLabel = true) => {
+        const value = settings[field.key] ?? '';
+        const status = statuses[field.key] || 'idle';
+
+        return (
+            <div className='platform-setting-field' key={field.key}>
+                {showLabel && (
+                    <>
+                        <label className='platform-setting-field__label' htmlFor={`platform-setting-${field.key}`}>
+                            {localize(field.label)}
+                        </label>
+                        <Text as='p' size='xxs' className='platform-setting-field__description'>
+                            {localize(field.description)}
+                        </Text>
+                    </>
+                )}
+                <div className='platform-setting-field__control'>
+                    {field.inputType === 'textarea' ? (
+                        <textarea
+                            id={`platform-setting-${field.key}`}
+                            className='settings-field__input platform-setting-field__textarea'
+                            value={value}
+                            onChange={event => updateSettingValue(field, event.target.value)}
+                            onBlur={() => saveSetting(field)}
+                            placeholder={field.placeholder}
+                        />
+                    ) : field.inputType === 'select' ? (
+                        <select
+                            id={`platform-setting-${field.key}`}
+                            className='settings-field__input'
+                            value={value}
+                            onChange={event => {
+                                updateSettingValue(field, event.target.value);
+                                saveSetting(field, event.target.value);
+                            }}
+                        >
+                            {field.options?.map(option => (
+                                <option key={option.value} value={option.value}>
+                                    {option.label}
+                                </option>
+                            ))}
+                        </select>
+                    ) : field.inputType === 'checkbox' ? (
+                        <label className='platform-setting-field__toggle'>
+                            <input
+                                id={`platform-setting-${field.key}`}
+                                type='checkbox'
+                                checked={value === 'true'}
+                                onChange={event => {
+                                    const nextValue = event.target.checked ? 'true' : 'false';
+                                    updateSettingValue(field, nextValue);
+                                    saveSetting(field, nextValue);
+                                }}
+                            />
+                            <span>{value === 'true' ? localize('Enabled') : localize('Disabled')}</span>
+                        </label>
+                    ) : (
+                        <input
+                            id={`platform-setting-${field.key}`}
+                            type={field.inputType || 'text'}
+                            min={field.min}
+                            max={field.max}
+                            step={field.step}
+                            className='settings-field__input'
+                            value={value}
+                            onChange={event => updateSettingValue(field, event.target.value)}
+                            onBlur={() => saveSetting(field)}
+                            placeholder={field.placeholder}
+                        />
+                    )}
+                    <SaveStatus
+                        status={status}
+                        message={field.inputType === 'number' ? localize('Check the allowed number range') : undefined}
+                    />
+                </div>
+            </div>
+        );
     };
 
     if (loading) {
-        return <div className='settings-loading'>Loading settings...</div>;
+        return <div className='settings-loading'>{localize('Loading platform settings...')}</div>;
     }
 
     return (
-        <>
-            <SettingsCard 
-                title={localize('App ID')} 
-                description={localize('The Deriv OAuth App ID used for authentication and API connections.')}
-            >
-                <div className='settings-field'>
-                    <div className='settings-field__input-wrapper'>
-                        <input
-                            type='text'
-                            className='settings-field__input'
-                            value={appId}
-                            onChange={(e) => setAppId(e.target.value)}
-                            onBlur={handleAppIdBlur}
-                            placeholder={localize('Enter App ID')}
-                        />
-                        <SaveStatus status={appIdStatus} />
+        <section className='platform-settings'>
+            {CORE_SETTING_FIELDS.map(field => (
+                <SettingsCard
+                    key={field.key}
+                    title={localize(field.label)}
+                    description={localize(field.description)}
+                >
+                    <div className='settings-field'>
+                        {renderSettingField(field, false)}
+                        {field.key === 'redirect_url' && (
+                            <>
+                                <Text as='p' size='xxs' className='settings-field__hint'>
+                                    {localize('Required format: https://your-domain.com/callback. The public website URL can stay as the bare domain, but OAuth must use /callback.')}
+                                </Text>
+                                <div className='settings-field__summary'>
+                                    <Text as='span' size='xxs' weight='bold'>
+                                        {localize('Current OAuth start:')}
+                                    </Text>
+                                    <code>
+                                        {`https://auth.deriv.com/oauth2/auth?response_type=code&client_id=${settings.app_id || DEFAULT_APP_SETTINGS.app_id}&redirect_uri=${encodeURIComponent(settings.redirect_url || DEFAULT_APP_SETTINGS.redirect_url)}&scope=${encodeURIComponent(settings.oauth_scopes || DEFAULT_APP_SETTINGS.oauth_scopes)}&state=...&code_challenge=...&code_challenge_method=S256`}
+                                    </code>
+                                    <Text as='p' size='xxs' className='settings-field__hint'>
+                                        {localize(
+                                            'Legacy App ID {{legacy_app_id}} stays configured separately so older token callbacks can still be accepted during migration.',
+                                            { legacy_app_id: settings.legacy_app_id || DEFAULT_APP_SETTINGS.legacy_app_id }
+                                        )}
+                                    </Text>
+                                </div>
+                            </>
+                        )}
                     </div>
-                </div>
-            </SettingsCard>
+                </SettingsCard>
+            ))}
 
-            <SettingsCard 
-                title={localize('Affiliate Link')} 
-                description={localize('The redirect URL for signup buttons throughout the application.')}
+            <SettingsCard
+                title={localize('Extra Settings')}
+                description={localize('Additional non-sensitive operational controls kept here for future testing and refinement.')}
             >
-                <div className='settings-field'>
-                    <div className='settings-field__input-wrapper'>
-                        <input
-                            type='url'
-                            className='settings-field__input'
-                            value={affiliateLink}
-                            onChange={(e) => setAffiliateLink(e.target.value)}
-                            onBlur={handleAffiliateLinkBlur}
-                            placeholder={localize('Enter affiliate link URL')}
-                        />
-                        <SaveStatus status={affiliateLinkStatus} />
+                <details className='extra-settings-menu'>
+                    <summary>{localize('Open Extra Settings')}</summary>
+                    <div className='platform-settings__grid'>
+                        {EXTRA_SETTING_GROUPS.map(group => (
+                            <section className='extra-settings-group' key={group.title}>
+                                <div className='extra-settings-group__header'>
+                                    <Text as='h4' size='xs' weight='bold' className='extra-settings-group__title'>
+                                        {localize(group.title)}
+                                    </Text>
+                                    <Text as='p' size='xxs' className='extra-settings-group__description'>
+                                        {localize(group.description)}
+                                    </Text>
+                                </div>
+                                <div className='platform-settings__fields'>
+                                    {group.fields.map(field => renderSettingField(field))}
+                                </div>
+                            </section>
+                        ))}
                     </div>
-                </div>
+                </details>
             </SettingsCard>
-        </>
+        </section>
     );
 };
 
@@ -612,7 +968,7 @@ const SettingsPage: React.FC = () => {
             </Text>
 
             <div className='settings-page__sections'>
-                <AppSettingsSection />
+                <PlatformSettingsSection />
                 <CommunityLinksSection />
                 <AdminCredentialsSection />
             </div>

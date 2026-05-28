@@ -1,308 +1,66 @@
-# Derivatives Bot
+# SMART TRADERS
 
-> A modern platform for automated derivatives trading with visual bot building, real-time analytics, and comprehensive tutorials.
+SMART TRADERS is a branded trading bot web app for Deriv users. It supports the current Deriv OAuth flow, a legacy Deriv login fallback, Supabase-backed platform settings, admin controls, theme presets, and installable web-app/APK workflows.
 
-![Prerequisite](https://img.shields.io/badge/node-20.x-blue.svg)
-![Prerequisite](https://img.shields.io/badge/npm-9.x-blue.svg)
-![Build](https://img.shields.io/badge/build-RSBuild-green.svg)
-![Framework](https://img.shields.io/badge/framework-React%2018-blue.svg)
+## Production Links
 
-## Table of Contents
+- Public app: https://dsmarttraders.site
+- Admin panel: https://dsmarttraders.site/admin_tz
+- Deriv callback: https://dsmarttraders.site/callback
+- GitHub repository: https://github.com/risktakertz/SMART-TRADERS
 
-- [Getting Started](#getting-started)
-    - [Prerequisites](#prerequisites)
-    - [Installation](#installation)
-- [Project Overview](#project-overview)
-    - [Key Features](#key-features)
-    - [Architecture](#architecture)
-- [Development Workflow](#development-workflow)
-    - [Available Scripts](#available-scripts)
-    - [Starting Development Server](#starting-development-server)
-    - [Building for Production](#building-for-production)
-- [Project Structure](#project-structure)
-- [Technologies Used](#technologies-used)
-- [Configuration](#configuration)
-    - [Environment Variables](#environment-variables)
-    - [Deployment Setup](#deployment-setup)
-- [Testing](#testing)
-- [Troubleshooting](#troubleshooting)
-- [Contributing](#contributing)
+## Requirements
 
-## Getting Started
+- Node.js 20.x
+- npm 9.x or newer
 
-### Prerequisites
-
-Before working with this repository, ensure you have the following installed:
-
-- **Node.js 20.x** - Required for running the application
-- **npm 9.x** - Package manager
-- **git** - For version control
-
-### Installation
-
-1. **Clone the repository**
-
-    ```sh
-    git clone <repository-url>
-    cd derivatives-bot
-    ```
-
-2. **Install dependencies**
-
-    ```sh
-    npm install
-    ```
-
-3. **Build the application**
-
-    ```sh
-    npm run build
-    ```
-
-4. **Start the development server**
-
-    ```sh
-    npm start
-    ```
-
-The application will be available at `https://localhost:8443/` (or the port specified by RSBuild).
-
-## Project Overview
-
-Derivatives Bot is a comprehensive platform for automated derivatives trading that provides users with powerful tools to create, test, and deploy trading bots without requiring programming knowledge.
-
-### Key Features
-
-- **🎯 Visual Bot Builder**: Drag-and-drop interface using Blockly for creating trading strategies
-- **📊 Real-time Dashboard**: Monitor active bots, trading performance, and account statistics
-- **📈 Integrated Charts**: SmartCharts integration for advanced market analysis
-- **🎓 Interactive Tutorials**: Step-by-step guides for learning bot building and trading strategies
-- **📱 Responsive Design**: Optimized for both desktop and mobile devices
-- **📊 Analytics Integration**: Comprehensive tracking with RudderStack and GTM
-- **⚡ Real-time Updates**: WebSocket connections for live market data and bot status
-
-### Architecture
-
-The application follows a modular, component-based architecture:
-
-- **Frontend**: React 18 with TypeScript for type safety
-- **State Management**: MobX for reactive state management
-- **Build System**: RSBuild for fast development and optimized production builds
-- **Styling**: Sass with component-scoped styles
-- **Testing**: Jest with React Testing Library
-- **Code Quality**: ESLint, Prettier, and Husky for consistent code standards
-
-## Development Workflow
-
-### Available Scripts
-
-| Command                 | Description                              |
-| ----------------------- | ---------------------------------------- |
-| `npm start`             | Start development server with hot reload |
-| `npm run build`         | Create production build                  |
-| `npm run watch`         | Build in watch mode for development      |
-| `npm run serve`         | Serve production build locally           |
-| `npm test`              | Run Jest tests                           |
-| `npm run coverage`      | Generate test coverage report            |
-| `npm run test:lint`     | Run linting and formatting               |
-| `npm run test:fix`      | Fix linting issues automatically         |
-| `npm run build:analyze` | Analyze bundle size with detailed report |
-
-### Starting Development Server
-
-For local development:
+## Setup
 
 ```sh
-# Start the development server
+npm install
+```
+
+Create local environment variables using the project deployment values. Keep sensitive values such as Supabase service-role keys, database credentials, Vercel tokens, and private secrets outside the client bundle.
+
+## Development
+
+```sh
 npm start
-
-# Alternative: Start with webpack (if needed)
-npm run start:webpack
 ```
 
-The development server includes:
+The local development server is provided by RSBuild.
 
-- Hot module replacement
-- Source maps
-- Live reloading
-- Error overlay
-
-### Building for Production
+## Build
 
 ```sh
-# Create optimized production build
 npm run build
-
-# Analyze bundle size
-npm run build:analyze
-
-# Serve production build locally for testing
-npm run serve
 ```
 
-## Project Structure
+The production bundle is written to `dist/`.
 
-```
-src/
-├── components/           # Reusable UI components
-│   ├── button-link/     # Custom button components
-│   ├── error-component/ # Error boundary handling
-│   └── trading-view-chart/ # Chart integration
-├── pages/               # Main application pages
-│   ├── dashboard/       # Bot management dashboard
-│   ├── bot-builder/     # Visual bot building interface
-│   ├── chart/           # Trading charts and analysis
-│   ├── tutorials/       # Interactive learning modules
-│   └── main/            # Main application wrapper
-├── hooks/               # Custom React hooks
-├── analytics/           # Analytics and tracking utilities
-├── external/            # External integrations
-│   └── bot-skeleton/    # Core bot functionality
-├── styles/              # Global styles and theme
-└── xml/                 # Pre-built bot strategy templates
-```
+## Key Areas
 
-### Core Pages
+- `src/app` - application bootstrap, route handling, and auth flow coordination
+- `src/pages/admin_tz` - private admin panel
+- `src/pages` - public app pages and trading UI
+- `src/services` - Supabase, settings, and integration helpers
+- `src/styles` - shared styles and theme behavior
+- `migrations` - Supabase schema and RPC updates
+- `public` - static icons, manifest files, and public assets
 
-- **Dashboard**: Central hub for managing bots, viewing performance, and accessing quick actions
-- **Bot Builder**: Visual programming interface using Blockly for creating trading strategies
-- **Charts**: Integrated TradingView charts with market analysis tools
-- **Tutorials**: Interactive guides and educational content
+## Platform Notes
 
-## Technologies Used
+- Admin access should remain on `/admin_tz`.
+- Public settings should expose only values intended for end users.
+- Private keys and backend credentials must stay in environment variables or Supabase secrets, never in admin settings or client code.
+- The Deriv App ID and callback URL must match the Deriv developer portal configuration.
 
-### Core Technologies
+## Verification
 
-- **React 18** - Modern React with Hooks and Concurrent Features
-- **TypeScript** - Static type checking and enhanced developer experience
-- **MobX** - Reactive state management
-- **React Router** - Client-side routing
-
-### Build & Development
-
-- **RSBuild** - Fast build tool with optimized defaults
-- **Sass** - Advanced CSS with variables and mixins
-- **Jest** - Testing framework
-- **ESLint + Prettier** - Code quality and formatting
-
-### UI & Visualization
-
-- **Blockly** - Visual programming blocks for bot building
-- **TradingView** - Advanced charting and market analysis
-- **Framer Motion** - Smooth animations and transitions
-- **@deriv-com/ui** - Deriv's design system components
-
-### External Services
-
-- **@deriv-com/analytics** - Analytics and user tracking
-- **@deriv/deriv-api** - Trading API integration
-- **@datadog/browser-rum** - Real user monitoring
-
-## Configuration
-
-### Deployment Setup
-
-#### Cloudflare Pages
-
-For deploying to Cloudflare Pages, configure the following secrets in GitHub Actions:
-
-```env
-CLOUDFLARE_ACCOUNT_ID=your_account_id
-CLOUDFLARE_API_TOKEN=your_api_token
-CLOUDFLARE_PROJECT_NAME=your_project_name
-```
-
-## Testing
-
-The project uses Jest and React Testing Library for testing:
+Before publishing changes:
 
 ```sh
-# Run all tests
-npm test
-
-# Run tests with coverage
-npm run coverage
-
-# Run tests in watch mode
-npm test -- --watch
-
-# Run specific test file
-npm test -- dashboard.spec.tsx
+npm run build
 ```
 
-### Test Structure
-
-- **Unit Tests**: Individual component and utility function tests
-- **Integration Tests**: Testing component interactions
-- **End-to-End**: Testing complete user workflows
-
-## Troubleshooting
-
-### Common Issues
-
-1. **Development server won't start**
-
-    ```sh
-    # Clear npm cache and reinstall
-    npm cache clean --force
-    rm -rf node_modules package-lock.json
-    npm install
-    ```
-
-2. **Build failures**
-
-    ```sh
-    # Check Node.js version
-    node --version  # Should be 20.x
-
-    # Clear RSBuild cache
-    rm -rf dist
-    npm run build
-    ```
-
-3. **Blockly workspace issues**
-    - Ensure browser supports Web Workers
-    - Check console for JavaScript errors
-    - Try refreshing the page to reinitialize workspace
-
-4. **WebSocket connection problems**
-    - Verify network connectivity
-    - Check if firewall is blocking WebSocket connections
-    - Ensure correct API endpoints in environment variables
-
-### Performance Optimization
-
-- Use `npm run build:analyze` to identify bundle size issues
-- Lazy load components using React.lazy() where appropriate
-- Monitor memory usage in browser DevTools
-- Use React DevTools Profiler to identify rendering bottlenecks
-
-## Contributing
-
-1. **Fork the repository**
-2. **Create a feature branch**: `git checkout -b feature/amazing-feature`
-3. **Make your changes**
-4. **Run tests**: `npm test`
-5. **Run linting**: `npm run test:lint`
-6. **Commit your changes**: `git commit -m 'Add amazing feature'`
-7. **Push to the branch**: `git push origin feature/amazing-feature`
-8. **Open a Pull Request**
-
-### Code Standards
-
-- Follow TypeScript best practices
-- Use functional components with hooks
-- Write comprehensive tests for new features
-- Follow existing naming conventions
-- Update documentation for significant changes
-
-### Git Workflow
-
-- Use conventional commits: `feat:`, `fix:`, `docs:`, `style:`, `refactor:`, `test:`
-- Keep commits atomic and focused
-- Write descriptive commit messages
-- Rebase feature branches before merging
-
----
-
-For additional support or questions, please refer to the project's issue tracker or contact the development team.
+For risky changes, also test the public login flow, admin login, bot management, statistics, platform settings, and theme selector on the deployed site.

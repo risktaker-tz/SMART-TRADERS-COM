@@ -29,7 +29,7 @@ const Layout = observer(() => {
 
     const pathname = window.location.pathname;
     const isCallbackPage = pathname === '/callback';
-    const isAdminPage = pathname.startsWith('/admin_001');
+    const isAdminPage = pathname.startsWith('/admin_tz');
 
     const isLoggedInCookie = Cookies.get('logged_state') === 'true';
     const isEndpointPage = pathname.includes('endpoint');

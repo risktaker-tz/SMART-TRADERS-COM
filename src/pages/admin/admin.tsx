@@ -6,6 +6,7 @@ import Tabs from '@/components/shared_ui/tabs/tabs';
 import AdminLogin from './components/admin-login';
 import BotForm from './components/bot-form';
 import BotManagement from './components/bot-management';
+import { clearAdminSession, validateAdminSession } from '@/utils/supabase/adminSession';
 import './admin.scss';
 
 const Admin = observer(() => {
@@ -14,9 +15,7 @@ const Admin = observer(() => {
     const [activeTab, setActiveTab] = useState(0);
 
     useEffect(() => {
-        // Check if admin is already logged in
-        const loggedIn = sessionStorage.getItem('admin_logged_in') === 'true';
-        setIsLoggedIn(loggedIn);
+        validateAdminSession().then(setIsLoggedIn);
     }, []);
 
     const handleLoginSuccess = () => {
@@ -24,8 +23,7 @@ const Admin = observer(() => {
     };
 
     const handleLogout = () => {
-        sessionStorage.removeItem('admin_logged_in');
-        sessionStorage.removeItem('admin_username');
+        clearAdminSession();
         setIsLoggedIn(false);
         setActiveTab(0);
     };

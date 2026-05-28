@@ -20,7 +20,7 @@ const useTrackjs = () => {
             
             if (!TrackJS.isInstalled()) {
                 TrackJS.install({
-                    application: 'derivatives-bot',
+                    application: 'smart-traders',
                     dedupe: false,
                     enabled: isProduction,
                     token: TRACKJS_TOKEN,

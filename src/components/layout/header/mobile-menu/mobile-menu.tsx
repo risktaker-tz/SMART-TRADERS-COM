@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import usePublicFeatureFlags from '@/hooks/usePublicFeatureFlags';
 import { useTranslations } from '@deriv-com/translations';
 import { Drawer, useDevice } from '@deriv-com/ui';
 import NetworkStatus from './../../footer/NetworkStatus';
@@ -21,6 +22,7 @@ const MobileMenu = ({ onLogout }: TMobileMenuProps) => {
     const [isCommunityModalOpen, setIsCommunityModalOpen] = useState(false);
     const { localize } = useTranslations();
     const { isDesktop } = useDevice();
+    const { flags } = usePublicFeatureFlags();
 
     const openDrawer = () => setIsDrawerOpen(true);
     const closeDrawer = () => {
@@ -31,7 +33,9 @@ const MobileMenu = ({ onLogout }: TMobileMenuProps) => {
     const openSubmenu = (submenu: string) => setActiveSubmenu(submenu);
     const closeSubmenu = () => setActiveSubmenu(null);
     
-    const openCommunityModal = () => setIsCommunityModalOpen(true);
+    const openCommunityModal = () => {
+        if (flags.community_modal_enabled) setIsCommunityModalOpen(true);
+    };
     const closeCommunityModal = () => setIsCommunityModalOpen(false);
 
     // Allow menu to show on both desktop and mobile
@@ -75,10 +79,12 @@ const MobileMenu = ({ onLogout }: TMobileMenuProps) => {
                 )}
             </Drawer>
             
-            <CommunityModal
-                is_open={isCommunityModalOpen}
-                onClose={closeCommunityModal}
-            />
+            {flags.community_modal_enabled && (
+                <CommunityModal
+                    is_open={isCommunityModalOpen}
+                    onClose={closeCommunityModal}
+                />
+            )}
         </div>
     );
 };

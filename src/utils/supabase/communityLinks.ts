@@ -1,4 +1,5 @@
 import { supabase } from './client';
+import { requireAdminSessionToken } from './adminSession';
 
 export type TPlatform = 
     | 'whatsapp' 
@@ -110,16 +111,15 @@ export const addCommunityLink = async (
     linkData: TCommunityLinkInput
 ): Promise<TCommunityLink | null> => {
     try {
-        const { data, error } = await supabase
-            .from('community_links')
-            .insert([{
+        const { data, error } = await supabase.rpc('admin_add_community_link', {
+            p_session_token: requireAdminSessionToken(),
+            p_link: {
                 platform: linkData.platform,
                 url: linkData.url,
                 display_order: linkData.display_order ?? 0,
                 is_active: linkData.is_active ?? true,
-            }])
-            .select()
-            .single();
+            },
+        });
 
         if (error) {
             console.error('Error adding community link:', error);
@@ -141,17 +141,18 @@ export const updateCommunityLink = async (
     updates: Partial<TCommunityLinkInput>
 ): Promise<boolean> => {
     try {
-        const { error } = await supabase
-            .from('community_links')
-            .update(updates)
-            .eq('id', id);
+        const { data, error } = await supabase.rpc('admin_update_community_link', {
+            p_session_token: requireAdminSessionToken(),
+            p_id: id,
+            p_updates: updates,
+        });
 
         if (error) {
             console.error('Error updating community link:', error);
             return false;
         }
 
-        return true;
+        return data === true;
     } catch (error) {
         console.error('Failed to update community link:', error);
         return false;
@@ -163,17 +164,17 @@ export const updateCommunityLink = async (
  */
 export const deleteCommunityLink = async (id: string): Promise<boolean> => {
     try {
-        const { error } = await supabase
-            .from('community_links')
-            .delete()
-            .eq('id', id);
+        const { data, error } = await supabase.rpc('admin_delete_community_link', {
+            p_session_token: requireAdminSessionToken(),
+            p_id: id,
+        });
 
         if (error) {
             console.error('Error deleting community link:', error);
             return false;
         }
 
-        return true;
+        return data === true;
     } catch (error) {
         console.error('Failed to delete community link:', error);
         return false;
@@ -188,17 +189,18 @@ export const toggleCommunityLinkActive = async (
     isActive: boolean
 ): Promise<boolean> => {
     try {
-        const { error } = await supabase
-            .from('community_links')
-            .update({ is_active: isActive })
-            .eq('id', id);
+        const { data, error } = await supabase.rpc('admin_update_community_link', {
+            p_session_token: requireAdminSessionToken(),
+            p_id: id,
+            p_updates: { is_active: isActive },
+        });
 
         if (error) {
             console.error('Error toggling community link:', error);
             return false;
         }
 
-        return true;
+        return data === true;
     } catch (error) {
         console.error('Failed to toggle community link:', error);
         return false;
@@ -212,23 +214,17 @@ export const reorderCommunityLinks = async (
     orderedIds: string[]
 ): Promise<boolean> => {
     try {
-        // Update each link's display_order based on its position in the array
-        const updates = orderedIds.map((id, index) => 
-            supabase
-                .from('community_links')
-                .update({ display_order: index })
-                .eq('id', id)
-        );
+        const { data, error } = await supabase.rpc('admin_reorder_community_links', {
+            p_session_token: requireAdminSessionToken(),
+            p_ordered_ids: orderedIds,
+        });
 
-        const results = await Promise.all(updates);
-        const hasError = results.some(result => result.error);
-
-        if (hasError) {
+        if (error) {
             console.error('Error reordering community links');
             return false;
         }
 
-        return true;
+        return data === true;
     } catch (error) {
         console.error('Failed to reorder community links:', error);
         return false;

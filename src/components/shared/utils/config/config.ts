@@ -20,8 +20,8 @@ export const isTestLink = () => {
 export const isLocal = () => /localhost(:\d+)?$/i.test(window.location.hostname);
 
 const getDefaultServerURL = () => {
-    // Always use production WebSocket URL for all connections
-    // Demo server (demov2.derivws.com) is only for Deriv developers
+    // Kept as a host for the explicit legacy fallback path.
+    // The new Deriv v1 client uses DERIV_PUBLIC_WS_URL instead.
     return 'ws.derivws.com';
 };
 
@@ -98,7 +98,10 @@ export const getDebugServiceWorker = () => {
 
 export const generateOAuthURL = () => {
     const app_id = getAppId();
-    return `https://oauth.deriv.com/oauth2/authorize?app_id=${app_id}`;
+    const redirect_uri = `${window.location.origin}/callback`;
+    return `https://auth.deriv.com/oauth2/auth?response_type=code&client_id=${app_id}&redirect_uri=${encodeURIComponent(
+        redirect_uri
+    )}&scope=${encodeURIComponent('trade')}`;
 };
 
 export const generateSignupURL = () => {
@@ -115,6 +118,5 @@ export const generateSignupURL = () => {
     }
 
     // Fallback to OAuth URL
-    const app_id = getAppId();
-    return `https://oauth.deriv.com/oauth2/authorize?app_id=${app_id}`;
+    return generateOAuthURL();
 };

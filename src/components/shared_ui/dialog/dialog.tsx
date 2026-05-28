@@ -80,6 +80,7 @@ const Dialog = ({
     const handleCancel = () => {
         if (cancel_button_text === localize('Log in')) {
             login();
+            return;
         } else {
             if (is_closed_on_cancel && enableApp) {
                 enableApp();

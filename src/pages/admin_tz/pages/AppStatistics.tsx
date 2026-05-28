@@ -8,6 +8,7 @@ import { Localize } from '@deriv-com/translations';
 import analysis_api from '@/external/bot-skeleton/services/api/analysis-api';
 import { getAppId } from '@/components/shared/utils/config/config';
 import { V2GetActiveToken, V2GetActiveClientId } from '@/external/bot-skeleton/services/api/appId';
+import { DEFAULT_APP_SETTINGS, getAppSetting } from '@/utils/supabase/appSettings';
 
 // App Details Component
 const AppDetailsCard: React.FC<{ title: string; value: string | number; loading?: boolean }> = ({ 
@@ -131,10 +132,12 @@ const MarkupStatsCard: React.FC<{
 );
 
 interface AppDetails {
-    app_id: number;
-    app_markup_percentage: number;
+    app_id: string | number;
+    legacy_app_id?: string | number;
+    app_markup_percentage: number | string;
     name: string;
     redirect_uri: string;
+    source?: 'configured' | 'deriv';
 }
 
 interface MarkupStats {
@@ -143,6 +146,14 @@ interface MarkupStats {
 }
 
 const AppStatistics: React.FC = () => {
+    const [configuredDetails, setConfiguredDetails] = useState<AppDetails>({
+        app_id: getAppId() || DEFAULT_APP_SETTINGS.app_id,
+        legacy_app_id: window.localStorage.getItem('config.legacy_app_id') || DEFAULT_APP_SETTINGS.legacy_app_id,
+        app_markup_percentage: DEFAULT_APP_SETTINGS.app_markup_percentage,
+        name: DEFAULT_APP_SETTINGS.app_name,
+        redirect_uri: window.localStorage.getItem('config.redirect_url') || DEFAULT_APP_SETTINGS.redirect_url,
+        source: 'configured',
+    });
     const [appDetails, setAppDetails] = useState<AppDetails | null>(null);
     const [markupStats, setMarkupStats] = useState<MarkupStats | null>(null);
     const [appDetailsLoading, setAppDetailsLoading] = useState(false);
@@ -216,6 +227,44 @@ const AppStatistics: React.FC = () => {
         };
     };
 
+    const loadConfiguredDetails = async () => {
+        const [dbAppId, dbLegacyAppId, dbAppName, dbMarkupPercentage, dbRedirectUrl] = await Promise.all([
+            getAppSetting('app_id'),
+            getAppSetting('legacy_app_id'),
+            getAppSetting('app_name'),
+            getAppSetting('app_markup_percentage'),
+            getAppSetting('redirect_url'),
+        ]);
+
+        const nextDetails: AppDetails = {
+            app_id: dbAppId || getAppId() || DEFAULT_APP_SETTINGS.app_id,
+            legacy_app_id:
+                dbLegacyAppId ||
+                window.localStorage.getItem('config.legacy_app_id') ||
+                DEFAULT_APP_SETTINGS.legacy_app_id,
+            name: dbAppName || DEFAULT_APP_SETTINGS.app_name,
+            app_markup_percentage: dbMarkupPercentage || DEFAULT_APP_SETTINGS.app_markup_percentage,
+            redirect_uri:
+                dbRedirectUrl ||
+                window.localStorage.getItem('config.redirect_url') ||
+                DEFAULT_APP_SETTINGS.redirect_url,
+            source: 'configured',
+        };
+
+        setConfiguredDetails(nextDetails);
+        return nextDetails;
+    };
+
+    const getDisplayDetails = () => ({
+        app_id: appDetails?.app_id || configuredDetails.app_id,
+        legacy_app_id: appDetails?.legacy_app_id || configuredDetails.legacy_app_id || DEFAULT_APP_SETTINGS.legacy_app_id,
+        name: appDetails?.name || configuredDetails.name,
+        app_markup_percentage:
+            appDetails?.app_markup_percentage ?? configuredDetails.app_markup_percentage ?? DEFAULT_APP_SETTINGS.app_markup_percentage,
+        redirect_uri: appDetails?.redirect_uri || configuredDetails.redirect_uri,
+        source: appDetails?.source || configuredDetails.source,
+    });
+
     // Format date for display (DD/MM/YYYY)
     const formatDateForDisplay = (date: Date): string => {
         const day = String(date.getDate()).padStart(2, '0');
@@ -232,12 +281,15 @@ const AppStatistics: React.FC = () => {
                 throw new Error('Failed to initialize API connection');
             }
 
+            const configured = await loadConfiguredDetails();
+
             // Check if user is logged in with Deriv
             const token = V2GetActiveToken();
             const loginId = V2GetActiveClientId();
             
             if (!token || !loginId) {
-                throw new Error('Please log in to your Deriv account first to view app statistics');
+                setAppDetails(configured);
+                throw new Error('Live Deriv developer details require a Deriv login. Configured app details are shown below.');
             }
 
             // Authorize the API connection
@@ -246,7 +298,7 @@ const AppStatistics: React.FC = () => {
                 throw new Error(`Authentication failed: ${authResult.error.message || 'Please log in to Deriv'}`);
             }
 
-            const app_id = parseInt(getAppId() || '0');
+            const app_id = String(configured.app_id || getAppId() || '');
             if (!app_id) {
                 throw new Error('App ID not found in environment variables');
             }
@@ -262,10 +314,12 @@ const AppStatistics: React.FC = () => {
             if (response?.app_get) {
                 const { app_id: id, app_markup_percentage, name, redirect_uri } = response.app_get;
                 setAppDetails({
-                    app_id: id,
-                    app_markup_percentage,
-                    name,
-                    redirect_uri
+                    app_id: id || configured.app_id,
+                    legacy_app_id: configured.legacy_app_id,
+                    app_markup_percentage: app_markup_percentage ?? configured.app_markup_percentage,
+                    name: name || configured.name,
+                    redirect_uri: redirect_uri || configured.redirect_uri,
+                    source: 'deriv',
                 });
             }
         } catch (err) {
@@ -328,13 +382,16 @@ const AppStatistics: React.FC = () => {
 
     const loadData = async () => {
         setError(null);
+        const configured = await loadConfiguredDetails();
         
         // Check if user is logged in before making API calls
         const token = V2GetActiveToken();
         const loginId = V2GetActiveClientId();
         
         if (!token || !loginId) {
-            setError('Please log in to your Deriv account to view app statistics');
+            setAppDetails(configured);
+            setMarkupStats({ total_app_markup_usd: 0, total_transactions_count: 0 });
+            setError('Configured details are shown. Log in to the Deriv developer account that owns the App ID to load live markup earnings.');
             return;
         }
         
@@ -346,7 +403,8 @@ const AppStatistics: React.FC = () => {
             // Fetch markup stats for current month
             await fetchMarkupStats(selectedMonth);
         } catch (err: any) {
-            setError(err.message || 'Failed to load app statistics');
+            setMarkupStats({ total_app_markup_usd: 0, total_transactions_count: 0 });
+            setError(`Configured details are shown. Live Deriv statistics unavailable: ${err.message || 'Failed to load app statistics'}`);
         }
     };
 
@@ -384,6 +442,7 @@ const AppStatistics: React.FC = () => {
     const loginId = V2GetActiveClientId();
     const isDerivLoggedIn = !!(token && loginId);
     const isLoading = appDetailsLoading || markupStatsLoading;
+    const displayDetails = getDisplayDetails();
 
     return (
         <div style={{ padding: '0' }}>
@@ -454,26 +513,39 @@ const AppStatistics: React.FC = () => {
                 </Text>
                 <div style={{ display: 'flex', gap: '1.6rem', flexWrap: 'wrap' }}>
                     <AppDetailsCard 
-                        title="App ID" 
-                        value={appDetails?.app_id || getAppId() || 'N/A'} 
+                        title="New OAuth App ID" 
+                        value={displayDetails.app_id || DEFAULT_APP_SETTINGS.app_id} 
+                        loading={appDetailsLoading}
+                    />
+                    <AppDetailsCard
+                        title="Legacy App ID"
+                        value={displayDetails.legacy_app_id || DEFAULT_APP_SETTINGS.legacy_app_id}
                         loading={appDetailsLoading}
                     />
                     <AppDetailsCard 
                         title="App Name" 
-                        value={appDetails?.name || 'N/A'} 
+                        value={displayDetails.name || DEFAULT_APP_SETTINGS.app_name}
                         loading={appDetailsLoading}
                     />
                     <AppDetailsCard 
                         title="Markup Percentage" 
-                        value={appDetails?.app_markup_percentage ? `${appDetails.app_markup_percentage}%` : 'N/A'} 
+                        value={`${displayDetails.app_markup_percentage ?? DEFAULT_APP_SETTINGS.app_markup_percentage}%`}
                         loading={appDetailsLoading}
                     />
                     <AppDetailsCard 
-                        title="Redirect URI" 
-                        value={appDetails?.redirect_uri || 'N/A'} 
+                        title="OAuth Callback URL" 
+                        value={displayDetails.redirect_uri || DEFAULT_APP_SETTINGS.redirect_url}
+                        loading={appDetailsLoading}
+                    />
+                    <AppDetailsCard
+                        title="Details Source"
+                        value={displayDetails.source === 'deriv' ? 'Deriv live API' : 'Configured admin settings'}
                         loading={appDetailsLoading}
                     />
                 </div>
+                <Text as='p' size='xs' style={{ marginTop: '1rem', color: 'var(--text-less-prominent)' }}>
+                    New users authenticate through the OAuth App ID and callback URL. Legacy users keep the fallback App ID available during migration.
+                </Text>
             </div>
 
             {/* Markup Statistics Section */}

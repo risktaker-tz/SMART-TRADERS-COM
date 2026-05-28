@@ -3,10 +3,22 @@ import { website_name } from '@/utils/site-config';
 import DerivAPIBasic from '@deriv/deriv-api/dist/DerivAPIBasic';
 import { getInitialLanguage } from '@deriv-com/translations';
 import APIMiddleware from './api-middleware';
+import DerivV1CompatibilityClient from './deriv-api-compat';
+import { USE_DERIV_V1_API, getDerivLegacyAppId } from './deriv-api-config';
 
 export const generateDerivApiInstance = () => {
+    const auth_api_mode = window.localStorage.getItem('auth.api_mode');
+
+    if (USE_DERIV_V1_API && auth_api_mode !== 'legacy_ws') {
+        return new DerivV1CompatibilityClient({
+            token: V2GetActiveToken(),
+            accountId: V2GetActiveClientId(),
+        });
+    }
+
     const cleanedServer = getSocketURL().replace(/[^a-zA-Z0-9.]/g, '');
-    const cleanedAppId = getAppId()?.replace?.(/[^a-zA-Z0-9]/g, '') ?? getAppId();
+    const appId = auth_api_mode === 'legacy_ws' ? getDerivLegacyAppId() : getAppId();
+    const cleanedAppId = appId?.replace?.(/[^a-zA-Z0-9]/g, '') ?? appId;
     const socket_url = `wss://${cleanedServer}/websockets/v3?app_id=${cleanedAppId}&l=${getInitialLanguage()}&brand=${website_name.toLowerCase()}`;
     const deriv_socket = new WebSocket(socket_url);
     const deriv_api = new DerivAPIBasic({

@@ -7,9 +7,9 @@ import { crypto_currencies_display_order, fiat_currencies_display_order } from '
 import { StoreProvider } from '@/hooks/useStore';
 import CallbackPage from '@/pages/callback';
 import Endpoint from '@/pages/endpoint';
-const AdminLayout = lazy(() => import('@/pages/admin_001/AdminLayout'));
-const BotsManagementPage = lazy(() => import('@/pages/admin_001/pages/BotsManagementPage'));
-const StatisticsPage = lazy(() => import('@/pages/admin_001/pages/StatisticsPage'));
+const AdminLayout = lazy(() => import('@/pages/admin_tz/AdminLayout'));
+const BotsManagementPage = lazy(() => import('@/pages/admin_tz/pages/BotsManagementPage'));
+const StatisticsPage = lazy(() => import('@/pages/admin_tz/pages/StatisticsPage'));
 import { TAuthData } from '@/types/api-types';
 import { initializeI18n, localize, TranslationProvider } from '@deriv-com/translations';
 import CoreStoreProvider from './CoreStoreProvider';
@@ -51,12 +51,12 @@ const router = createBrowserRouter(
             <Route path='tutorials' element={<TutorialsPage />} />
             <Route path='endpoint' element={<Endpoint />} />
             <Route path='callback' element={<CallbackPage />} />
-            <Route path='admin_001' element={<AdminLayout />}>
+            <Route path='admin_tz' element={<AdminLayout />}>
                 <Route index element={<BotsManagementPage />} />
                 <Route path='bots_management' element={<BotsManagementPage />} />
                 <Route path='statics' element={<StatisticsPage />} />
             </Route>
-            <Route path='admin_001' element={<AdminLayout />} />
+            <Route path='admin_tz' element={<AdminLayout />} />
         </Route>
     ),
     {

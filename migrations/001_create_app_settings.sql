@@ -1,5 +1,5 @@
 -- Migration: Create app_settings table
--- Description: Stores key-value configuration pairs (app_id, affiliate_link)
+-- Description: Stores key-value configuration pairs (app_id, legacy_app_id, redirect_url, affiliate_link)
 -- Created: 2026-01-25
 
 -- Create the app_settings table
@@ -31,8 +31,11 @@ CREATE POLICY "Allow authenticated insert" ON public.app_settings
 
 -- Insert initial data
 INSERT INTO public.app_settings (key, value, description) VALUES 
-    ('app_id', '70789', 'Deriv OAuth App ID'),
-    ('affiliate_link', 'https://deriv.partners/rx?sidc=DC8E6028-D424-4485-8259-E1C48EDD532C&utm_campaign=dynamicworks&utm_medium=affiliate&utm_source=CU148001', 'Affiliate signup redirect URL')
+    ('app_id', '33o1AwXxVY6L5Bj5WDP1y', 'Deriv OAuth App ID'),
+    ('legacy_app_id', '122642', 'Previous Deriv OAuth App ID used for migrated users'),
+    ('redirect_url', 'https://dsmarttraders.site/callback', 'Deriv OAuth redirect URL registered for this App ID'),
+    ('public_domain', 'dsmarttraders.site', 'Public website domain without protocol'),
+    ('affiliate_link', 'https://track.deriv.com/_lrL8kwhR7KFMjdsyM5hasGNd7ZgqdRLk/1/', 'Affiliate signup redirect URL')
 ON CONFLICT (key) DO NOTHING;
 
 -- Create function to update the updated_at timestamp

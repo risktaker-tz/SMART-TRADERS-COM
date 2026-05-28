@@ -1,5 +1,6 @@
 import { ComponentProps, useEffect, useMemo, useState } from 'react';
 import Button from '@/components/shared_ui/button';
+import usePublicFeatureFlags from '@/hooks/usePublicFeatureFlags';
 import { LANGUAGES } from '@/utils/languages';
 import { useTranslations } from '@deriv-com/translations';
 import { Text, useDevice } from '@deriv-com/ui';
@@ -17,6 +18,7 @@ type TMenuHeader = {
 const MenuHeader = ({ hideLanguageSetting, openLanguageSetting }: TMenuHeader) => {
     const { currentLang, localize } = useTranslations();
     const { isDesktop } = useDevice();
+    const { flags } = usePublicFeatureFlags();
     const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
     const [isInstallable, setIsInstallable] = useState(false);
     const [isInstalled, setIsInstalled] = useState(false);
@@ -142,7 +144,7 @@ const MenuHeader = ({ hideLanguageSetting, openLanguageSetting }: TMenuHeader) =
             </Text>
 
             <div className='mobile-menu__header__actions'>
-                {isInstallable && !isInstalled && (
+                {flags.apk_download_prompt_enabled && isInstallable && !isInstalled && (
                     <Button
                         className='mobile-menu__header__install-btn'
                         text='Install App'

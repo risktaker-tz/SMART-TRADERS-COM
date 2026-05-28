@@ -165,6 +165,10 @@ class APIBase {
             this.api = generateDerivApiInstance();
             this.api?.connection.addEventListener('open', this.onsocketopen.bind(this));
             this.api?.connection.addEventListener('close', this.onsocketclose.bind(this));
+
+            if (this.api?.connection.readyState === 1) {
+                this.onsocketopen();
+            }
         }
 
         const hasToken = V2GetActiveToken();

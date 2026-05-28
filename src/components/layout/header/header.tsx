@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import clsx from 'clsx';
 import { observer } from 'mobx-react-lite';
-import { getAppId, standalone_routes } from '@/components/shared';
+import { standalone_routes } from '@/components/shared';
 import Button from '@/components/shared_ui/button';
 import useActiveAccount from '@/hooks/api/account/useActiveAccount';
 import { useOauth2 } from '@/hooks/auth/useOauth2';
@@ -17,10 +17,11 @@ import MobileMenu from './mobile-menu';
 import PriceDisplay from './price-display';
 import './header.scss';
 import { getCachedEmail, upsertUserActivity, clearCachedEmail } from '@/utils/supabase/userActivity';
-import { getAffiliateLinkFromDatabase } from '@/utils/supabase/appSettings';
+import { getAffiliateLinkFromDatabase, getAppSetting } from '@/utils/supabase/appSettings';
+import { generateDerivOAuthUrl } from '@/utils/deriv-oauth';
 
 // Default fallback affiliate link
-const DEFAULT_AFFILIATE_LINK = 'https://deriv.partners/rx?sidc=DC8E6028-D424-4485-8259-E1C48EDD532C&utm_campaign=dynamicworks&utm_medium=affiliate&utm_source=CU148001';
+const DEFAULT_AFFILIATE_LINK = 'https://track.deriv.com/_lrL8kwhR7KFMjdsyM5hasGNd7ZgqdRLk/1/';
 
 type TAppHeaderProps = {
     isAuthenticating?: boolean;
@@ -33,6 +34,7 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
     const [authTimeout, setAuthTimeout] = useState(false);
     const [isAccountSwitching, setIsAccountSwitching] = useState(false);
     const [affiliateLink, setAffiliateLink] = useState<string>(DEFAULT_AFFILIATE_LINK);
+    const [openSignupInNewTab, setOpenSignupInNewTab] = useState(true);
     
     // Get bot running state to disable account switching
     const is_bot_running = run_panel?.is_running ?? false;
@@ -45,6 +47,8 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
                 if (link) {
                     setAffiliateLink(link);
                 }
+                const signupNewTab = await getAppSetting('signup_new_tab');
+                setOpenSignupInNewTab(signupNewTab !== 'false');
             } catch (error) {
                 console.error('Failed to fetch affiliate link:', error);
             }
@@ -173,12 +177,11 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
         };
     }, [client]);
 
-    const handleLogin = useCallback(() => {
+    const handleLogin = useCallback(async () => {
         try {
             // Set authorizing state immediately when login is clicked
             setIsAuthorizing(true);
-            const app_id = getAppId();
-            const oauthUrl = `https://oauth.deriv.com/oauth2/authorize?app_id=${app_id}`;
+            const oauthUrl = await generateDerivOAuthUrl();
             window.location.replace(oauthUrl);
         } catch (error) {
             console.error('Login redirection failed:', error);
@@ -189,8 +192,12 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
 
     const handleSignUp = useCallback(() => {
         // Use affiliate link from database (or fallback)
-        window.location.href = affiliateLink;
-    }, [affiliateLink]);
+        if (openSignupInNewTab) {
+            window.open(affiliateLink, '_blank', 'noopener,noreferrer');
+        } else {
+            window.location.href = affiliateLink;
+        }
+    }, [affiliateLink, openSignupInNewTab]);
 
     const renderAccountSection = useCallback(() => {
         // Show account switcher and logout when user is fully authenticated

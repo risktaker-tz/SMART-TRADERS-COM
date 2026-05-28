@@ -3,6 +3,7 @@ import { observer } from 'mobx-react-lite';
 import classNames from 'classnames';
 import { useDevice } from '@deriv-com/ui';
 import { localize } from '@deriv-com/translations';
+import usePublicFeatureFlags from '@/hooks/usePublicFeatureFlags';
 import { fetchBots } from '@/utils/supabase/bots';
 import { TBotData } from '@/types/bot';
 import { loadBotFromUrl } from '@/utils/bot-loader';
@@ -27,6 +28,7 @@ const TABS = [
 
 const FreeBots = observer(({ handleTabChange }: TFreeBotsProps) => {
     const { isDesktop } = useDevice();
+    const { flags } = usePublicFeatureFlags();
     const [activeTab, setActiveTab] = useState('freebots');
     const [bots, setBots] = useState<TBotData[]>([]);
     const [isLoading, setIsLoading] = useState(true);
@@ -43,6 +45,12 @@ const FreeBots = observer(({ handleTabChange }: TFreeBotsProps) => {
         setIsModalOpen(false);
         setSelectedBot(null);
     };
+
+    useEffect(() => {
+        if (!flags.ai_bot_enabled && activeTab === 'ai_bots') {
+            setActiveTab('freebots');
+        }
+    }, [activeTab, flags.ai_bot_enabled]);
 
     useEffect(() => {
         const loadBots = async () => {
@@ -126,7 +134,7 @@ const FreeBots = observer(({ handleTabChange }: TFreeBotsProps) => {
     return (
         <div className='free-bots'>
             <div className='free-bots__tabs'>
-                {TABS.map(tab => (
+                {TABS.filter(tab => flags.ai_bot_enabled || tab.id !== 'ai_bots').map(tab => (
                     <div
                         key={tab.id}
                         className={classNames('free-bots__tab', {
@@ -141,7 +149,7 @@ const FreeBots = observer(({ handleTabChange }: TFreeBotsProps) => {
 
             <div className='free-bots__content'>
                 {activeTab === 'freebots' && renderFreeBotsContent()}
-                {activeTab === 'ai_bots' && (
+                {flags.ai_bot_enabled && activeTab === 'ai_bots' && (
                     <div className='free-bots__grid'>
                         {AI_BOTS.map(bot => (
                             <AIBotCard
@@ -264,7 +272,7 @@ const FreeBots = observer(({ handleTabChange }: TFreeBotsProps) => {
                 )}
             </div>
             
-            {selectedBot && (
+            {flags.ai_bot_enabled && selectedBot && (
                 <LaunchAIBotModal
                     isOpen={isModalOpen}
                     bot={selectedBot}

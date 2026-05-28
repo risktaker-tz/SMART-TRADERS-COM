@@ -2,7 +2,7 @@ import React, { lazy, Suspense, useEffect, useState } from 'react';
 import classNames from 'classnames';
 import { observer } from 'mobx-react-lite';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { getAppId } from '@/components/shared';
+import { generateDerivOAuthUrl } from '@/utils/deriv-oauth';
 import ChunkLoader from '@/components/loader/chunk-loader';
 import DesktopWrapper from '@/components/shared_ui/desktop-wrapper';
 import Dialog from '@/components/shared_ui/dialog';
@@ -15,6 +15,7 @@ import { api_base, updateWorkspaceName } from '@/external/bot-skeleton';
 import { CONNECTION_STATUS } from '@/external/bot-skeleton/services/api/observables/connection-status-stream';
 import { isDbotRTL } from '@/external/bot-skeleton/utils/workspace';
 import { useApiBase } from '@/hooks/useApiBase';
+import usePublicFeatureFlags from '@/hooks/usePublicFeatureFlags';
 import { useStore } from '@/hooks/useStore';
 import {
     disableUrlParameterApplication,
@@ -89,6 +90,7 @@ const AppWrapper = observer(() => {
     const init_render = React.useRef(true);
     const hash = ['dashboard', 'bot_builder', 'chart', 'analysis_tool', 'more', 'trading_view', 'analysis', 'free_bots', 'copy_trading'];
     const { isDesktop } = useDevice();
+    const { flags } = usePublicFeatureFlags();
     const location = useLocation();
     const navigate = useNavigate();
     const [left_tab_shadow, setLeftTabShadow] = useState<boolean>(false);
@@ -126,6 +128,7 @@ const AppWrapper = observer(() => {
                     </>
                 );
             case DBOT_TABS.FREE_BOTS:
+                if (!flags.free_bots_enabled) return null;
                 return (
                     <>
                         <LabelPairedCircleStarCaptionRegularIcon
@@ -154,6 +157,8 @@ const AppWrapper = observer(() => {
 
     // Handle More navbar tab clicks
     const handleMoreNavbarTabClick = (tab_index: number) => {
+        if (tab_index === DBOT_TABS.FREE_BOTS && !flags.free_bots_enabled) return;
+
         // Check if tab is already open
         const tab_index_in_array = open_tabs_after_more.indexOf(tab_index);
         if (tab_index_in_array !== -1) {
@@ -222,7 +227,10 @@ const AppWrapper = observer(() => {
     React.useEffect(() => {
         if (init_render.current) {
             const url_hash = location.hash?.split('#')[1];
-            if (url_hash && ['trading_view', 'analysis', 'free_bots', 'copy_trading'].includes(url_hash)) {
+            const allowed_hashes = flags.free_bots_enabled
+                ? ['trading_view', 'analysis', 'free_bots', 'copy_trading']
+                : ['trading_view', 'analysis', 'copy_trading'];
+            if (url_hash && allowed_hashes.includes(url_hash)) {
                 const hash_index = hash.indexOf(url_hash);
                 if (hash_index >= 5 && hash_index <= 8) {
                     // Add tab to open_tabs_after_more if not already present
@@ -243,7 +251,7 @@ const AppWrapper = observer(() => {
             }
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+    }, [flags.free_bots_enabled]);
 
     // Set up modal state change listener
     React.useEffect(() => {
@@ -471,9 +479,8 @@ const AppWrapper = observer(() => {
         [active_tab, is_more_dropdown_visible, open_tabs_after_more]
     );
 
-    const handleLoginGeneration = () => {
-        const app_id = getAppId();
-        const oauthUrl = `https://oauth.deriv.com/oauth2/authorize?app_id=${app_id}`;
+    const handleLoginGeneration = async () => {
+        const oauthUrl = await generateDerivOAuthUrl();
         window.location.replace(oauthUrl);
     };
     return (
@@ -599,7 +606,7 @@ const AppWrapper = observer(() => {
                                 is_trigger={true}
                             />
                             {/* Dynamically render tabs from More navbar */}
-                            {open_tabs_after_more.map((tab_index) => (
+                            {open_tabs_after_more.filter(tab_index => flags.free_bots_enabled || tab_index !== DBOT_TABS.FREE_BOTS).map((tab_index) => (
                                 <div
                                     key={tab_index}
                                     label={getTabLabel(tab_index)}

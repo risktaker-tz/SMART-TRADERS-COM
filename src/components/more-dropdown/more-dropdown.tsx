@@ -1,6 +1,7 @@
 import React, { useRef, useEffect } from 'react';
 import { CSSTransition } from 'react-transition-group';
 import { useLocation, useNavigate } from 'react-router-dom';
+import usePublicFeatureFlags from '@/hooks/usePublicFeatureFlags';
 import {
     LabelPairedChartTradingviewMdRegularIcon,
     LabelPairedChartMixedCaptionRegularIcon,
@@ -22,6 +23,7 @@ const MoreDropdown = ({ is_open, onClose, onTabClick, active_tab }: TMoreDropdow
     const wrapper_ref = useRef<HTMLDivElement>(null);
     const location = useLocation();
     const navigate = useNavigate();
+    const { flags } = usePublicFeatureFlags();
 
     useEffect(() => {
         const handleClickOutside = (event: MouseEvent) => {
@@ -85,8 +87,9 @@ const MoreDropdown = ({ is_open, onClose, onTabClick, active_tab }: TMoreDropdow
             id: 'id-free-bots',
             label: <Localize i18n_default_text='Free Bots' />,
             icon: <LabelPairedCircleStarCaptionRegularIcon height='24px' width='24px' fill='var(--text-general)' />,
+            isVisible: flags.free_bots_enabled,
         },
-    ];
+    ].filter(tab => tab.isVisible !== false);
 
     if (!is_open) return null;
 

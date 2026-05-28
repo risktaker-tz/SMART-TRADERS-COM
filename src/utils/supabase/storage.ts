@@ -14,7 +14,7 @@ export const uploadBotFile = async (
             .from('bots')
             .upload(filePath, file, {
                 cacheControl: '3600',
-                upsert: true,
+                upsert: false,
                 contentType: 'application/xml',
             });
 

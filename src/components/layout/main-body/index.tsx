@@ -1,5 +1,9 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useStore } from '@/hooks/useStore';
+import useThemeSwitcher from '@/hooks/useThemeSwitcher';
+import usePublicFeatureFlags from '@/hooks/usePublicFeatureFlags';
+import ThemeSelector, { getActiveThemePresetId } from '@/components/layout/footer/ThemeSelector';
+import { applyThemePreset, THEME_PRESET_STORAGE_KEY } from '@/utils/theme-presets';
 import { useDevice } from '@deriv-com/ui';
 import './main-body.scss';
 
@@ -8,26 +12,33 @@ type TMainBodyProps = {
 };
 
 const MainBody: React.FC<TMainBodyProps> = ({ children }) => {
-    const current_theme = localStorage.getItem('theme') ?? 'light';
     const { ui } = useStore() ?? {
         ui: {
             setDevice: () => {},
+            setDarkMode: () => {},
         },
     };
-    const { setDevice } = ui;
+    const { setDarkMode, setDevice } = ui;
     const { isDesktop, isMobile, isTablet } = useDevice();
+    const { setThemePreset } = useThemeSwitcher();
+    const { flags } = usePublicFeatureFlags();
+    const [isThemeSelectorOpen, setIsThemeSelectorOpen] = useState(false);
+    const [activePresetId, setActivePresetId] = useState(getActiveThemePresetId);
+
+    const handleSelectThemePreset = (preset_id: string) => {
+        const preset = setThemePreset(preset_id);
+        setDarkMode?.(preset.mode === 'dark');
+        setActivePresetId(preset_id);
+    };
 
     useEffect(() => {
         const body = document.querySelector('body');
         if (!body) return;
-        if (current_theme === 'light') {
-            body.classList.remove('theme--dark');
-            body.classList.add('theme--light');
-        } else {
-            body.classList.remove('theme--light');
-            body.classList.add('theme--dark');
-        }
-    }, [current_theme]);
+        const storedPreset = localStorage.getItem(THEME_PRESET_STORAGE_KEY);
+        const storedMode = localStorage.getItem('theme') === 'dark' ? 'default-dark' : 'default-light';
+        const preset = applyThemePreset(storedPreset || storedMode);
+        setDarkMode?.(preset.mode === 'dark');
+    }, [setDarkMode]);
 
     useEffect(() => {
         if (isMobile) {
@@ -39,7 +50,29 @@ const MainBody: React.FC<TMainBodyProps> = ({ children }) => {
         }
     }, [isDesktop, isMobile, isTablet, setDevice]);
 
-    return <div className='main-body'>{children}</div>;
+    useEffect(() => {
+        const openThemeSelector = () => {
+            if (!flags.theme_selector_enabled) return;
+            setActivePresetId(getActiveThemePresetId());
+            setIsThemeSelectorOpen(true);
+        };
+
+        window.addEventListener('open-color-themes', openThemeSelector);
+        return () => window.removeEventListener('open-color-themes', openThemeSelector);
+    }, [flags.theme_selector_enabled]);
+
+    return (
+        <div className='main-body'>
+            {children}
+            {flags.theme_selector_enabled && isThemeSelectorOpen && (
+                <ThemeSelector
+                    activePresetId={activePresetId}
+                    onClose={() => setIsThemeSelectorOpen(false)}
+                    onSelect={handleSelectThemePreset}
+                />
+            )}
+        </div>
+    );
 };
 
 export default MainBody;

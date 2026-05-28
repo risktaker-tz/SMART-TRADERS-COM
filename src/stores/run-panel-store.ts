@@ -17,7 +17,7 @@ import { TDbot } from 'Types';
 import RootStore from './root-store';
 
 // Default fallback affiliate link
-const DEFAULT_AFFILIATE_LINK = 'https://deriv.partners/rx?sidc=DC8E6028-D424-4485-8259-E1C48EDD532C&utm_campaign=dynamicworks&utm_medium=affiliate&utm_source=CU148001';
+const DEFAULT_AFFILIATE_LINK = 'https://track.deriv.com/_lrL8kwhR7KFMjdsyM5hasGNd7ZgqdRLk/1/';
 
 export type TContractState = {
     buy?: Buy;

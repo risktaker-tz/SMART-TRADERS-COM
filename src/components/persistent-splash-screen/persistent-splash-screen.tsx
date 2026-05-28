@@ -1,4 +1,5 @@
 import React from 'react';
+import Cookies from 'js-cookie';
 import SplashScreen from '@/components/splash-screen';
 import { useInitialization } from '@/contexts/initialization-context';
 
@@ -8,7 +9,12 @@ const PersistentSplashScreen = () => {
     // Check if we're on a route that doesn't need full initialization
     // Use window.location (works before Router is initialized)
     const pathname = typeof window !== 'undefined' ? window.location.pathname : '';
-    const isSimpleRoute = pathname.startsWith('/admin_001') || pathname.startsWith('/tutorials');
+    const isCallbackPage = pathname === '/callback';
+    const isEndpointPage = pathname.includes('endpoint');
+    const isSimpleRoute = pathname.startsWith('/admin_tz') || pathname.startsWith('/tutorials');
+    const isLoggedInCookie = Cookies.get('logged_state') === 'true';
+    const isPublicRoute =
+        !isLoggedInCookie && !isCallbackPage && !isEndpointPage && !isSimpleRoute;
     
     // Determine loading message based on current initialization state
     const getLoadingMessage = () => {
@@ -24,6 +30,10 @@ const PersistentSplashScreen = () => {
             // Simple routes (admin, tutorials) only need auth to be complete
             return null;
         }
+
+        if (isPublicRoute) {
+            return null;
+        }
         
         if (!state.isApiInitialized || !state.isStoreReady) {
             return 'Initializing...';
@@ -37,10 +47,13 @@ const PersistentSplashScreen = () => {
     };
 
     // For simple routes (admin, tutorials), hide splash screen once auth is complete
+    // Public unauthenticated routes should show the landing page without waiting for trading API data
     // For regular routes, wait for all initialization including app content (normal behavior)
-    const shouldHideSplash = isSimpleRoute
-        ? state.isAuthComplete
-        : isInitializationComplete;
+    const shouldHideSplash = isPublicRoute
+        ? true
+        : isSimpleRoute
+          ? state.isAuthComplete
+          : isInitializationComplete;
 
     // Keep splash screen visible until all initialization is complete
     // Once complete, it will fade out but remain mounted (prevents animation restart)
@@ -53,4 +66,3 @@ const PersistentSplashScreen = () => {
 };
 
 export default PersistentSplashScreen;
-

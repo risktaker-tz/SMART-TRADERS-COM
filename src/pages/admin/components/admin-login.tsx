@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { observer } from 'mobx-react-lite';
 import { localize } from '@deriv-com/translations';
 import { verifyAdminCredentials, checkAdminLoginActive } from '@/utils/supabase/bots';
+import { setAdminSession } from '@/utils/supabase/adminSession';
 import Button from '@/components/shared_ui/button';
 import Text from '@/components/shared_ui/text';
 import '../admin.scss';
@@ -33,9 +34,11 @@ const AdminLogin = observer(({ onLoginSuccess }: TAdminLoginProps) => {
 
             const result = await verifyAdminCredentials(username, password);
             if (result.success) {
-                // Store login state in sessionStorage
-                sessionStorage.setItem('admin_logged_in', 'true');
-                sessionStorage.setItem('admin_username', username);
+                // New hardened projects receive an RPC-backed session token in verifyAdminCredentials.
+                // Legacy projects keep this UI marker only long enough to apply the hardening migration.
+                if (!sessionStorage.getItem('admin_session_token')) {
+                    setAdminSession(username);
+                }
                 onLoginSuccess();
             } else {
                 if (result.rateLimited) {

@@ -1,4 +1,5 @@
 import { supabase } from './client';
+import { adminLogin, requireAdminSessionToken, setAdminSession, TAdminLoginResult } from './adminSession';
 import { TBotData, TBotFormData } from '@/types/bot';
 
 /**
@@ -75,18 +76,17 @@ export const fetchBotById = async (bot_id: string): Promise<TBotData | null> => 
  */
 export const createBot = async (botData: TBotFormData): Promise<TBotData | null> => {
     try {
-        const { data, error } = await supabase
-            .from('bots_data')
-            .insert([botData])
-            .select()
-            .single();
+        const { data, error } = await supabase.rpc('admin_create_bot', {
+            p_session_token: requireAdminSessionToken(),
+            p_bot: botData,
+        });
 
         if (error) {
             console.error('Error creating bot:', error);
             throw error;
         }
 
-        return data;
+        return data as TBotData;
     } catch (error) {
         console.error('Failed to create bot:', error);
         throw error;
@@ -101,19 +101,18 @@ export const updateBot = async (
     updates: Partial<TBotFormData>
 ): Promise<TBotData | null> => {
     try {
-        const { data, error } = await supabase
-            .from('bots_data')
-            .update(updates)
-            .eq('bot_id', bot_id)
-            .select()
-            .single();
+        const { data, error } = await supabase.rpc('admin_update_bot', {
+            p_session_token: requireAdminSessionToken(),
+            p_bot_id: bot_id,
+            p_updates: updates,
+        });
 
         if (error) {
             console.error('Error updating bot:', error);
             throw error;
         }
 
-        return data;
+        return data as TBotData;
     } catch (error) {
         console.error('Failed to update bot:', error);
         throw error;
@@ -125,17 +124,18 @@ export const updateBot = async (
  */
 export const archiveBot = async (bot_id: string): Promise<boolean> => {
     try {
-        const { error } = await supabase
-            .from('bots_data')
-            .update({ is_archived: true })
-            .eq('bot_id', bot_id);
+        const { data, error } = await supabase.rpc('admin_archive_bot', {
+            p_session_token: requireAdminSessionToken(),
+            p_bot_id: bot_id,
+            p_is_archived: true,
+        });
 
         if (error) {
             console.error('Error archiving bot:', error);
             throw error;
         }
 
-        return true;
+        return data === true;
     } catch (error) {
         console.error('Failed to archive bot:', error);
         throw error;
@@ -147,17 +147,18 @@ export const archiveBot = async (bot_id: string): Promise<boolean> => {
  */
 export const unarchiveBot = async (bot_id: string): Promise<boolean> => {
     try {
-        const { error } = await supabase
-            .from('bots_data')
-            .update({ is_archived: false })
-            .eq('bot_id', bot_id);
+        const { data, error } = await supabase.rpc('admin_archive_bot', {
+            p_session_token: requireAdminSessionToken(),
+            p_bot_id: bot_id,
+            p_is_archived: false,
+        });
 
         if (error) {
             console.error('Error unarchiving bot:', error);
             throw error;
         }
 
-        return true;
+        return data === true;
     } catch (error) {
         console.error('Failed to unarchive bot:', error);
         throw error;
@@ -171,7 +172,8 @@ export const unarchiveBot = async (bot_id: string): Promise<boolean> => {
 export const deleteBot = async (bot_id: string): Promise<boolean> => {
     try {
         // Use the database function for cascading deletion
-        const { data, error } = await supabase.rpc('delete_bot_cascade', {
+        const { data, error } = await supabase.rpc('admin_delete_bot_cascade', {
+            p_session_token: requireAdminSessionToken(),
             p_bot_id: bot_id,
         });
 
@@ -228,6 +230,28 @@ export const verifyAdminCredentials = async (
     password: string
 ): Promise<{ success: boolean; rateLimited: boolean; remainingAttempts?: number }> => {
     try {
+        try {
+            const loginResult: TAdminLoginResult = await adminLogin(username, password);
+
+            if (loginResult.success && loginResult.session_token && loginResult.expires_at) {
+                setAdminSession(loginResult.username || username, loginResult.session_token, loginResult.expires_at);
+                return { success: true, rateLimited: false };
+            }
+
+            if (loginResult.rateLimited) {
+                return { success: false, rateLimited: true };
+            }
+
+            return {
+                success: false,
+                rateLimited: false,
+                remainingAttempts: loginResult.remainingAttempts,
+            };
+        } catch {
+            // Older Supabase projects may not have the hardening migration yet.
+            // Fall back to the legacy verifier so the admin can still log in and apply it.
+        }
+
         // Use RPC function which handles rate limiting
         const { data, error } = await supabase.rpc('verify_admin', {
             p_username: username,
@@ -250,6 +274,7 @@ export const verifyAdminCredentials = async (
             return { success: false, rateLimited: false, remainingAttempts };
         }
 
+        setAdminSession(username);
         return { success: true, rateLimited: false };
     } catch (error) {
         console.error('Error verifying admin credentials:', error);

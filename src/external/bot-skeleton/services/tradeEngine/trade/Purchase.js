@@ -53,9 +53,6 @@ export default Engine =>
                 // Update accountInfo and token to ensure we use the current active account
                 this.accountInfo = api_base.account_info;
                 this.token = api_base.token;
-                console.log('Purchase - Updated accountInfo:', this.accountInfo?.loginid);
-                console.log('Purchase - Making buy call with token:', this.token ? this.token.substring(0, 20) + '...' : 'null');
-                console.log('Purchase - Buy parameters:', { buy: id, price: askPrice });
                 return api_base.api.send({ buy: id, price: askPrice });
             };
 

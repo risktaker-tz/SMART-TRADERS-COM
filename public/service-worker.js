@@ -1,5 +1,5 @@
 // Service Worker for The smart Traders PWA
-const CACHE_NAME = 'the-smart-traders-new-v2';
+const CACHE_NAME = 'dsmart-traders-secure-v6';
 const urlsToCache = [
   '/',
   '/manifest.json',
@@ -65,6 +65,13 @@ self.addEventListener('fetch', (event) => {
             });
         })
     );
+  } else if (['script', 'style', 'worker'].includes(event.request.destination)) {
+    // JS/CSS - Network First so existing admins receive fresh dashboard updates
+    event.respondWith(
+      fetch(event.request, { cache: 'reload' })
+        .then((response) => response)
+        .catch(() => caches.match(event.request))
+    );
   } else {
     // Other requests (Assets) - Cache First
     event.respondWith(
@@ -75,4 +82,3 @@ self.addEventListener('fetch', (event) => {
     );
   }
 });
-

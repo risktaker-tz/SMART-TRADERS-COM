@@ -28,6 +28,10 @@ export default defineConfig({
             'process.env': {
                 APP_ENV: JSON.stringify(process.env.APP_ENV),
                 APP_ID: JSON.stringify(process.env.APP_ID),
+                LEGACY_APP_ID: JSON.stringify(process.env.LEGACY_APP_ID),
+                DERIV_REST_BASE_URL: JSON.stringify(process.env.DERIV_REST_BASE_URL),
+                DERIV_PUBLIC_WS_URL: JSON.stringify(process.env.DERIV_PUBLIC_WS_URL),
+                USE_DERIV_V1_API: JSON.stringify(process.env.USE_DERIV_V1_API),
                 SUPABASE_URL: JSON.stringify(process.env.SUPABASE_URL),
                 SUPABASE_ANON_KEY: JSON.stringify(process.env.SUPABASE_ANON_KEY),
             },

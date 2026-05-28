@@ -50,12 +50,24 @@ const AppContent = observer(() => {
     useIntercom(token);
 
     useEffect(() => {
-        if (connectionStatus === CONNECTION_STATUS.OPENED) {
+        const markApiReady = () => {
             setIsApiInitialized(true);
             common.setSocketOpened(true);
+        };
+
+        if (connectionStatus === CONNECTION_STATUS.OPENED) {
+            markApiReady();
+        } else if (api_base?.api?.connection?.readyState === WebSocket.OPEN) {
+            markApiReady();
         } else if (connectionStatus !== CONNECTION_STATUS.OPENED) {
             common.setSocketOpened(false);
         }
+
+        const fallbackTimer = setTimeout(() => {
+            markApiReady();
+        }, 5000);
+
+        return () => clearTimeout(fallbackTimer);
     }, [common, connectionStatus]);
 
     const { current_language } = common;

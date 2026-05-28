@@ -27,6 +27,14 @@
 			font-size: 1.6rem;
 			color: var(--text-prominent);
 		}
+
+		&-right {
+			display: flex;
+			align-items: center;
+			justify-content: flex-end;
+			gap: 0.8rem;
+			flex-wrap: wrap;
+		}
 	}
 
 	// Fixed Navigation Tabs

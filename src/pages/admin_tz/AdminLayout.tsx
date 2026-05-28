@@ -1,10 +1,13 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import ThemeSelector, { getActiveThemePresetId } from '@/components/layout/footer/ThemeSelector';
 import Tabs from '@/components/shared_ui/tabs/tabs';
 import Button from '@/components/shared_ui/button';
+import useThemeSwitcher from '@/hooks/useThemeSwitcher';
 import { Localize, useTranslations } from '@deriv-com/translations';
 import { LabelPairedBriefcaseCaptionRegularIcon, LabelPairedChartMixedCaptionRegularIcon, LabelPairedGearCaptionRegularIcon } from '@deriv/quill-icons';
 import { ADMIN_TABS, ADMIN_TAB_IDS, ADMIN_TAB_NAMES } from '@/constants/admin-contents';
+import { clearAdminSession, hasAdminSession, validateAdminSession } from '@/utils/supabase/adminSession';
 import AdminLogin from '@/pages/admin/components/admin-login';
 import BotsManagementPage from './pages/BotsManagementPage';
 import StatisticsPage from './pages/StatisticsPage';
@@ -12,20 +15,33 @@ import SettingsPage from './pages/SettingsPage';
 import '../admin/admin.scss';
 import './admin-layout.scss';
 
+const ADMIN_ROUTE = '/admin_tz';
+
 const AdminLayout: React.FC = () => {
 	const navigate = useNavigate();
 	const location = useLocation();
-	const { localize } = useTranslations();
-    const [is_open, setIsOpen] = useState(false);
+    const { localize } = useTranslations();
     const [activeTab, setActiveTab] = useState(0);
-    const isLoggedIn = sessionStorage.getItem('admin_logged_in') === 'true';
+    const [isThemeSelectorOpen, setIsThemeSelectorOpen] = useState(false);
+    const [activePresetId, setActivePresetId] = useState(getActiveThemePresetId);
+    const [isLoggedIn, setIsLoggedIn] = useState(hasAdminSession);
+    const { setThemePreset } = useThemeSwitcher();
 
 	const onLogout = () => {
-		sessionStorage.removeItem('admin_logged_in');
-		sessionStorage.removeItem('admin_username');
-		navigate('/admin_001');
-		navigate('/admin_001#bots_management');
+		clearAdminSession();
+        setIsLoggedIn(false);
+		navigate(ADMIN_ROUTE);
+		navigate(`${ADMIN_ROUTE}#bots_management`);
 	};
+
+	const onDownloadApk = () => {
+		window.open('/downloads/smart-traders-admin.apk', '_blank', 'noopener,noreferrer');
+	};
+
+    const onSelectThemePreset = (preset_id: string) => {
+        setThemePreset(preset_id);
+        setActivePresetId(preset_id);
+    };
 
 	// Handle tab changes with hash-based navigation
 	const handleTabChange = (tab_index: number) => {
@@ -36,7 +52,7 @@ const AdminLayout: React.FC = () => {
 
 	// Navigate to specific admin tab with hash-based routing
 	const navigateToTab = (tab_name: string, tab_index: number) => {
-		navigate(`/admin_001#${tab_name}`, { replace: true });
+		navigate(`${ADMIN_ROUTE}#${tab_name}`, { replace: true });
 	};
 
 	// Update active tab based on current hash
@@ -51,12 +67,16 @@ const AdminLayout: React.FC = () => {
 		} else {
 			// Default to bots management if no hash
 			setActiveTab(ADMIN_TABS.BOTS_MANAGEMENT);
-			navigate('/admin_001#bots_management', { replace: true });
+			navigate(`${ADMIN_ROUTE}#bots_management`, { replace: true });
 		}
 	}, [location.hash, navigate]);
 
+    useEffect(() => {
+        validateAdminSession().then(setIsLoggedIn);
+    }, []);
+
     if (!isLoggedIn) {
-        return <AdminLogin onLoginSuccess={() => window.location.reload()} />;
+        return <AdminLogin onLoginSuccess={() => setIsLoggedIn(true)} />;
     }
 
 	return (
@@ -67,9 +87,18 @@ const AdminLayout: React.FC = () => {
                     <h1 className='admin__title'>{localize('Admin Panel')}</h1>
                 </div>
                 <div className='admin-layout__header-right'>
+                    <Button onClick={() => setIsThemeSelectorOpen(true)} text={localize('Color Themes')} secondary small />
+                    <Button onClick={onDownloadApk} text={localize('Download APK')} secondary small />
                     <Button onClick={onLogout} text={localize('Logout')} secondary small />
                 </div>
             </div>
+            {isThemeSelectorOpen && (
+                <ThemeSelector
+                    activePresetId={activePresetId}
+                    onClose={() => setIsThemeSelectorOpen(false)}
+                    onSelect={onSelectThemePreset}
+                />
+            )}
 
             {/* Fixed Navigation Tabs */}
             <div className='admin-layout__navigation'>

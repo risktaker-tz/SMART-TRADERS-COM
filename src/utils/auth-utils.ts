@@ -17,6 +17,7 @@ export const clearAuthData = () => {
     localStorage.removeItem('accountsList');
     localStorage.removeItem('clientAccounts');
     localStorage.removeItem('callback_token');
+    localStorage.removeItem('auth.api_mode');
     // Clear copy trading data on logout (includes connection cleanup)
     // Don't await - cleanup happens in background
     clearAllCopyTradingData().catch(() => {

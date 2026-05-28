@@ -43,6 +43,41 @@ const setLocalStorageToken = async (
     const token = urlParams.get('token1');
     const account = urlParams.get('acct1');
 
+    const storeLegacyOAuthAccounts = (user_accounts: Array<{ account: string; token: string; currency: string }>) => {
+        const tokenMap = user_accounts.reduce((acc, account) => {
+            acc[account.account] = account.token;
+            return acc;
+        }, {} as Record<string, string>);
+
+        const accountsObj = user_accounts.reduce((acc, account) => {
+            acc[account.account] = {
+                loginid: account.account,
+                token: account.token,
+                currency: account.currency,
+                is_virtual: account.account.toUpperCase().startsWith('VR') ? 1 : 0,
+                balance: 0,
+            };
+            return acc;
+        }, {} as Record<string, any>);
+
+        const activeAccount = user_accounts[0];
+        localStorage.setItem('accountsList', JSON.stringify(tokenMap));
+        localStorage.setItem('clientAccounts', JSON.stringify(accountsObj));
+        localStorage.setItem('client_account_details', JSON.stringify(Object.values(accountsObj)));
+        localStorage.setItem('client.accounts', JSON.stringify(Object.values(accountsObj)));
+        localStorage.setItem('active_loginid', activeAccount.account);
+        localStorage.setItem('currency', activeAccount.currency);
+        localStorage.setItem('callback_token', activeAccount.token);
+        localStorage.setItem('authToken', activeAccount.token);
+        localStorage.setItem('session_token', activeAccount.token);
+        localStorage.setItem('auth.api_mode', 'legacy_ws');
+        Cookies.set('logged_state', 'true', { domain: window.location.hostname });
+        Cookies.set('logged_state', 'true');
+        sessionStorage.setItem('account_token_map', JSON.stringify(tokenMap));
+        sessionStorage.setItem('first_account_selected', 'true');
+        sessionStorage.setItem('first_account_loginid', activeAccount.account);
+    };
+
     // Process OAuth tokens if present
     if (token && account) {
         try {
@@ -71,153 +106,10 @@ const setLocalStorageToken = async (
             if (user_accounts.length === 0) {
                 throw new Error('No valid trading accounts found. All accounts are wallet accounts (VRW/CRW) which cannot perform trading transactions via API.');
             }
-            
-            // Initialize api_base if not already initialized
-            if (!api_base?.api) {
-                await api_base.init();
-            }
-            
-            if (api_base?.api) {
-                // Wait for WebSocket connection to be ready
-                if (api_base.api.connection?.readyState !== WebSocket.OPEN) {
-                    await new Promise((resolve) => {
-                        const checkConnection = () => {
-                            if (api_base.api?.connection?.readyState === WebSocket.OPEN) {
-                                resolve(true);
-                            } else {
-                                setTimeout(checkConnection, 100);
-                            }
-                        };
-                        checkConnection();
-                    });
-                }
-                
-                // Authorize ALL accounts to get their details
-                const allAccountDetails: TAuthData[] = [];
-                const allAccountList: any[] = [];
-                const accountTokenMap: Record<string, string> = {}; // Store token mapping for account switching
-                const accountListMap: Record<string, any> = {}; // Map to track unique accounts by loginid
-                
-                for (const account of user_accounts) {
-                    try {
-                        const { authorize, error } = await api_base.api.authorize(account.token);
-                        
-                        if (error) {
-                            if (error.code === 'InvalidToken') {
-                                continue;
-                            }
-                            // Continue with other accounts even if one fails
-                            continue;
-                        }
-                        
-                        // Store account details
-                        allAccountDetails.push(authorize);
-                        
-                        // Store token mapping for account switching (temporary, in memory only)
-                        accountTokenMap[authorize.loginid] = account.token;
-                        
-                        // Extract accounts from the account_list in authorize response
-                        // Filter out wallet accounts (VRW/CRW) as they cannot trade via API
-                        if (authorize.account_list && Array.isArray(authorize.account_list)) {
-                            authorize.account_list.forEach((acc: any) => {
-                                // Filter out wallet accounts and avoid duplicates
-                                if (!isWalletAccount(acc.loginid) && !accountListMap[acc.loginid]) {
-                                    accountListMap[acc.loginid] = {
-                                        loginid: acc.loginid,
-                                        currency: acc.currency || authorize.currency,
-                                        is_virtual: acc.is_virtual || 0,
-                                        account_type: acc.account_type,
-                                        broker: acc.broker,
-                                        landing_company_name: acc.landing_company_name,
-                                        account_category: acc.account_category,
-                                        // Note: balance will be fetched separately using balance API
-                                        balance: 0,
-                                    };
-                                    allAccountList.push(accountListMap[acc.loginid]);
-                                }
-                            });
-                        } else {
-                            // Fallback: if no account_list, use the authorize object directly
-                            // Filter out wallet accounts (VRW/CRW) as they cannot trade via API
-                            if (!isWalletAccount(authorize.loginid) && !accountListMap[authorize.loginid]) {
-                                const accountInfo = {
-                                    loginid: authorize.loginid,
-                                    currency: authorize.currency,
-                                    is_virtual: authorize.is_virtual || 0,
-                                    account_type: authorize.account_type,
-                                    broker: authorize.broker,
-                                    landing_company_name: authorize.landing_company_name,
-                                    balance: 0,
-                                };
-                                accountListMap[authorize.loginid] = accountInfo;
-                                allAccountList.push(accountInfo);
-                            }
-                        }
-                        
-                    } catch (error) {
-                        // Continue with other accounts
-                        continue;
-                    }
-                }
-                
-                if (allAccountDetails.length === 0) {
-                    throw new Error('Failed to authorize any accounts');
-                }
-                
-                // Use the first successfully authorized account as the active one
-                const activeAccountDetails = allAccountDetails[0];
-                
-                // Store country info
-                localStorage.setItem('client.country', activeAccountDetails.country);
-                
-                // Delegate ALL account management to ClientStore (single source of truth)
-                const { default: ClientStore } = await import('@/stores/client-store');
-                const clientStore = new ClientStore();
-                const result = clientStore.initializeAccountsFromAuth(allAccountDetails, accountTokenMap);
-                
-                if (!result) {
-                    throw new Error('Failed to initialize accounts in ClientStore');
-                }
-                
-                // Emit api.authorize event for other components (ClientStore already set global state)
-                globalObserver.emit('api.authorize', {
-                    account_list: allAccountList,
-                    current_account: {
-                        loginid: activeAccountDetails.loginid,
-                        currency: activeAccountDetails.currency,
-                        is_virtual: activeAccountDetails.is_virtual,
-                        balance: activeAccountDetails.balance,
-                    },
-                });
-                
-                // Mark that we've just completed first account selection (prevent App.tsx override)
-                sessionStorage.setItem('first_account_selected', 'true');
-                sessionStorage.setItem('first_account_loginid', activeAccountDetails.loginid);
-                
-                // Clear URL parameters after successful authorization
-                URLUtils.filterSearchParams(paramsToDelete);
-                
-                // Capture and cache email once, then mark active in Supabase
-                try {
-                    let email = getCachedEmail();
-                    if (!email) {
-                        const resp = await api_base.api.send({ get_settings: 1 });
-                        email = resp?.get_settings?.email ?? '';
-                        if (email) setCachedEmail(email);
-                    }
-                    if (email) {
-                        await upsertUserActivity(email, true);
-                    }
-                } catch (e) {
-                    // Silently handle email/activity capture errors
-                }
 
-                // Set auth complete to proceed to main app
-                setIsAuthComplete(true);
-                setIsAuthError(false);
-            } else {
-                throw new Error('Failed to create API instance');
-            }
+            storeLegacyOAuthAccounts(user_accounts);
+            window.location.replace(`${window.location.origin}/home?account=${user_accounts[0].currency || 'USD'}`);
+            return;
         } catch (error) {
             setTokenError(getDefaultError().description);
             setIsAuthError(false);
@@ -318,11 +210,12 @@ const setLocalStorageToken = async (
         }
     } else {
         // No tokens in URL, check if we have stored tokens from previous session
-        const storedTokens = sessionStorage.getItem('account_token_map');
+        const storedTokens = sessionStorage.getItem('account_token_map') || localStorage.getItem('accountsList');
         
         if (storedTokens) {
             try {
                 const accountTokenMap = JSON.parse(storedTokens);
+                sessionStorage.setItem('account_token_map', JSON.stringify(accountTokenMap));
                 const accountsToReauthorize = Object.entries(accountTokenMap).map(([account, token]) => ({
                     account,
                     token,
@@ -463,6 +356,15 @@ const AuthWrapperContent = () => {
         const initializeAuth = async () => {
             if (hasInitialized.current) return; // Prevent multiple calls
             hasInitialized.current = true;
+
+            const pathname = window.location.pathname;
+            const isAdminPage = pathname.startsWith('/admin_tz');
+
+            if (isAdminPage) {
+                setIsAuthComplete(true);
+                setIsAuthError(false);
+                return;
+            }
             
             await setLocalStorageToken(loginInfo, paramsToDelete, setIsAuthComplete, setTokenError, setIsAuthError);
             URLUtils.filterSearchParams(['lang']);
@@ -523,7 +425,7 @@ const AuthWrapperContent = () => {
     const pathname = typeof window !== 'undefined' ? window.location.pathname : '';
     const isCallbackPage = pathname === '/callback';
     const isEndpointPage = pathname.includes('endpoint');
-    const isAdminPage = pathname.startsWith('/admin_001');
+    const isAdminPage = pathname.startsWith('/admin_tz');
     
     // If no accounts and not on special routes, render App which will show landing page
     // The Layout component will handle showing landing page

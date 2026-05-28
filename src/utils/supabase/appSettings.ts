@@ -1,10 +1,39 @@
 import { supabase } from './client';
+import { requireAdminSessionToken } from './adminSession';
 
 export type TAppSetting = {
     key: string;
     value: string;
     description?: string;
     updated_at?: string;
+};
+
+export const DEFAULT_APP_SETTINGS = {
+    app_id: '33o1AwXxVY6L5Bj5WDP1y',
+    legacy_app_id: '122642',
+    app_name: 'SMART TRADERS',
+    app_markup_percentage: '0',
+    redirect_url:
+        typeof window !== 'undefined' ? `${window.location.origin}/callback` : 'https://dsmarttraders.site/callback',
+    affiliate_link: 'https://track.deriv.com/_lrL8kwhR7KFMjdsyM5hasGNd7ZgqdRLk/1/',
+    oauth_scopes: 'trade account_manage',
+    legacy_auth_enabled: 'true',
+    support_contact: '',
+    public_site_url: 'https://dsmarttraders.site',
+    risk_disclaimer:
+        'Trading involves risk. Use bots responsibly and only trade with funds you can afford to lose.',
+    signup_cta_text: 'Create Deriv account',
+    signup_new_tab: 'true',
+    free_bots_enabled: 'true',
+    ai_bot_enabled: 'true',
+    community_modal_enabled: 'true',
+    apk_download_prompt_enabled: 'true',
+    theme_selector_enabled: 'true',
+    default_theme_preset: 'default-light',
+    featured_theme_presets: 'default-light,default-dark,clean-deriv-red,black-red-elite',
+    admin_session_timeout_minutes: '720',
+    maintenance_mode: 'false',
+    readonly_mode: 'false',
 };
 
 /**
@@ -56,22 +85,7 @@ export const getAllAppSettings = async (): Promise<TAppSetting[]> => {
  * Update an app setting value
  */
 export const updateAppSetting = async (key: string, value: string): Promise<boolean> => {
-    try {
-        const { error } = await supabase
-            .from('app_settings')
-            .update({ value })
-            .eq('key', key);
-
-        if (error) {
-            console.error(`Error updating app setting "${key}":`, error);
-            return false;
-        }
-
-        return true;
-    } catch (error) {
-        console.error(`Failed to update app setting "${key}":`, error);
-        return false;
-    }
+    return upsertAppSetting(key, value);
 };
 
 /**
@@ -83,16 +97,19 @@ export const upsertAppSetting = async (
     description?: string
 ): Promise<boolean> => {
     try {
-        const { error } = await supabase
-            .from('app_settings')
-            .upsert({ key, value, description }, { onConflict: 'key' });
+        const { data, error } = await supabase.rpc('admin_upsert_app_setting', {
+            p_session_token: requireAdminSessionToken(),
+            p_key: key,
+            p_value: value,
+            p_description: description || null,
+        });
 
         if (error) {
             console.error(`Error upserting app setting "${key}":`, error);
             return false;
         }
 
-        return true;
+        return data === true;
     } catch (error) {
         console.error(`Failed to upsert app setting "${key}":`, error);
         return false;
@@ -129,7 +146,7 @@ export const getAppIdFromDatabase = async (): Promise<string | null> => {
         return localStorageAppId;
     }
 
-    return process.env.APP_ID || null;
+    return process.env.APP_ID || DEFAULT_APP_SETTINGS.app_id;
 };
 
 /**
@@ -152,7 +169,7 @@ export const getAffiliateLinkFromDatabase = async (): Promise<string | null> => 
     }
 
     // Fallback to hardcoded value
-    return 'https://deriv.partners/rx?sidc=DC8E6028-D424-4485-8259-E1C48EDD532C&utm_campaign=dynamicworks&utm_medium=affiliate&utm_source=CU148001';
+    return DEFAULT_APP_SETTINGS.affiliate_link;
 };
 
 /**
