@@ -116,7 +116,7 @@
         max-width: 128rem;
 
         &.is-even-odd {
-            grid-template-columns: minmax(26rem, 0.75fr) minmax(48rem, 1.25fr);
+            grid-template-columns: minmax(0, 0.75fr) minmax(0, 1.25fr);
         }
 
         @include mobile-or-tablet-screen {
@@ -487,7 +487,7 @@
 
     &__strategy-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
         gap: 1rem;
 
         @include mobile-screen {
@@ -563,7 +563,7 @@
 
     &__checks {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
         gap: 0.8rem;
 
         @include mobile-screen {
