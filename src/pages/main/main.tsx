@@ -637,7 +637,7 @@ const AppWrapper = observer(() => {
                                 is_trigger={true}
                             />
                             {/* Dynamically render tabs from More navbar */}
-                            {open_tabs_after_more.filter(tab_index => flags.free_bots_enabled || tab_index !== DBOT_TABS.FREE_BOTS).map((tab_index) => (
+                            {(open_tabs_after_more || []).filter(tab_index => flags.free_bots_enabled || tab_index !== DBOT_TABS.FREE_BOTS).map((tab_index) => (
                                 <div
                                     key={tab_index}
                                     label={getTabLabel(tab_index)}

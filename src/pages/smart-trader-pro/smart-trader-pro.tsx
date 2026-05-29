@@ -11,6 +11,7 @@ import './smart-trader-pro.scss';
 type TTradeFamily = 'matches-differs' | 'over-under' | 'even-odd';
 type TDigitContract = 'DIGITMATCH' | 'DIGITDIFF' | 'DIGITOVER' | 'DIGITUNDER' | 'DIGITEVEN' | 'DIGITODD';
 type TBotState = 'running' | 'stopped';
+type TStrategy = 'manual' | 'hedge' | 'even-odd';
 
 type TProposal = {
     askPrice: number;
@@ -33,6 +34,17 @@ type TStats = {
     pnl: number;
     total: number;
     wins: number;
+};
+
+type TContractMeta = {
+    groupId?: string;
+    strategy: TStrategy;
+};
+
+type THedgeGroup = {
+    expected: number;
+    profit: number;
+    processed: number;
 };
 
 const DIGITS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
@@ -82,17 +94,31 @@ const shouldRunHedgeBreakout = (digits: number[], repeatCount: number) => {
     return setupDigits.every(digit => BREAKOUT_DIGITS.has(digit)) && !BREAKOUT_DIGITS.has(latestDigit);
 };
 
+const getParity = (digit: number) => (digit % 2 === 0 ? 'even' : 'odd');
+
+const getDominantParity = (percentages: number[]) => {
+    const topFour = percentages
+        .map((percentage, digit) => ({ digit, percentage }))
+        .sort((a, b) => b.percentage - a.percentage || a.digit - b.digit)
+        .slice(0, 4);
+
+    if (topFour.length < 4 || topFour.some(item => item.percentage <= 0)) return null;
+    if (topFour.every(item => getParity(item.digit) === 'even')) return 'even';
+    if (topFour.every(item => getParity(item.digit) === 'odd')) return 'odd';
+    return null;
+};
+
 const getMessagePayload = (message: any) => message?.data ?? message;
 
 const SmartTraderPro = observer(() => {
     const { chart_store } = useStore();
-    const { digits, quotes, decimalPlaces, isLoading, error } = useDigitStream();
+    const { digits: streamDigits = [], quotes: streamQuotes = [], decimalPlaces, isLoading, error } = useDigitStream();
     const [tradeFamily, setTradeFamily] = useState<TTradeFamily>('matches-differs');
     const [contractType, setContractType] = useState<TDigitContract>('DIGITMATCH');
     const [selectedDigit, setSelectedDigit] = useState(5);
     const [stake, setStake] = useState('0.35');
     const [duration, setDuration] = useState('1');
-    const [proposal, setProposal] = useState<TProposal | null>(null);
+    const [familyProposals, setFamilyProposals] = useState<Partial<Record<TDigitContract, TProposal>>>({});
     const [underProposal, setUnderProposal] = useState<TProposal | null>(null);
     const [overProposal, setOverProposal] = useState<TProposal | null>(null);
     const [isProposalLoading, setIsProposalLoading] = useState(false);
@@ -103,18 +129,36 @@ const SmartTraderPro = observer(() => {
     const [activeStake, setActiveStake] = useState(0.35);
     const [takeProfit, setTakeProfit] = useState('5');
     const [stopLoss, setStopLoss] = useState('10');
+    const [evenOddState, setEvenOddState] = useState<TBotState>('stopped');
+    const [evenOddRepeatCount, setEvenOddRepeatCount] = useState('4');
+    const [evenOddBreakoutTarget, setEvenOddBreakoutTarget] = useState('2');
+    const [evenOddReverseDirection, setEvenOddReverseDirection] = useState(false);
+    const [evenOddMartingale, setEvenOddMartingale] = useState('1');
+    const [evenOddPercentOnLoss, setEvenOddPercentOnLoss] = useState('');
+    const [evenOddTakeProfit, setEvenOddTakeProfit] = useState('5');
+    const [evenOddStopLoss, setEvenOddStopLoss] = useState('10');
+    const [evenOddLossStreak, setEvenOddLossStreak] = useState(0);
+    const [evenOddUsePercentNext, setEvenOddUsePercentNext] = useState(false);
+    const [evenOddSessionPnl, setEvenOddSessionPnl] = useState(0);
     const [logs, setLogs] = useState<TTradeLog[]>([]);
     const [stats, setStats] = useState<TStats>({ wins: 0, losses: 0, pnl: 0, total: 0 });
     const activeContractIdsRef = useRef<Set<number>>(new Set());
+    const contractMetaRef = useRef<Map<number, TContractMeta>>(new Map());
+    const hedgeGroupsRef = useRef<Map<string, THedgeGroup>>(new Map());
     const processedContractsRef = useRef<Set<number>>(new Set());
     const lastHedgeSignalRef = useRef<string | null>(null);
+    const evenOddSetupRef = useRef<{ breakouts: number; parity: 'even' | 'odd' } | null>(null);
+    const evenOddLastSignalRef = useRef<string | null>(null);
     const botStateRef = useRef<TBotState>('stopped');
+    const evenOddStateRef = useRef<TBotState>('stopped');
     const activeStakeRef = useRef(0.35);
 
     const symbol = chart_store?.symbol || 'R_100';
     const accountInfo = api_base?.account_info as { currency?: string; loginid?: string } | undefined;
     const currency = accountInfo?.currency || localStorage.getItem('currency') || 'USD';
     const isAuthenticated = Boolean(V2GetActiveToken());
+    const digits = Array.isArray(streamDigits) ? streamDigits : [];
+    const quotes = Array.isArray(streamQuotes) ? streamQuotes : [];
     const latestQuote = quotes[quotes.length - 1];
     const currentPrice = Number.isFinite(latestQuote) ? latestQuote.toFixed(decimalPlaces ?? 2) : 'Loading...';
     const latestDigit = digits.length ? digits[digits.length - 1] : null;
@@ -124,11 +168,45 @@ const SmartTraderPro = observer(() => {
     const numericStake = Number(stake);
     const numericDuration = Math.max(1, Number(duration) || 1);
     const numericHedgeRepeatCount = Math.max(1, Math.min(20, Number(hedgeRepeatCount) || 2));
+    const numericEvenOddRepeatCount = Math.max(2, Math.min(20, Number(evenOddRepeatCount) || 4));
+    const numericEvenOddBreakoutTarget = Math.max(2, Math.min(20, Number(evenOddBreakoutTarget) || 2));
     const canUseBarrier = !['DIGITEVEN', 'DIGITODD'].includes(contractType);
+    const activeFamilyContracts = CONTRACTS_BY_FAMILY[tradeFamily] || CONTRACTS_BY_FAMILY['matches-differs'];
+    const proposal = familyProposals[contractType] || null;
+    const dominantParity = getDominantParity(percentages);
+    const evenOddTradeParity = dominantParity
+        ? evenOddReverseDirection
+            ? dominantParity === 'even'
+                ? 'odd'
+                : 'even'
+            : dominantParity
+        : null;
+    const evenOddContractType: TDigitContract | null =
+        evenOddTradeParity === 'even' ? 'DIGITEVEN' : evenOddTradeParity === 'odd' ? 'DIGITODD' : null;
+    const evenOddActiveStake = useMemo(() => {
+        const baseStake = Number(stake) || 0;
+        const percentOnLoss = Number(evenOddPercentOnLoss);
+        const multiplier = Number(evenOddMartingale);
+        const balance = Number(api_base?.account_info?.balance || 0);
+
+        if (evenOddUsePercentNext && Number.isFinite(percentOnLoss) && percentOnLoss > 0 && balance > 0) {
+            return Number(((balance * percentOnLoss) / 100).toFixed(2));
+        }
+
+        if (Number.isFinite(multiplier) && multiplier > 0 && evenOddLossStreak > 0) {
+            return Number((baseStake * Math.pow(multiplier, evenOddLossStreak)).toFixed(2));
+        }
+
+        return baseStake;
+    }, [evenOddLossStreak, evenOddMartingale, evenOddPercentOnLoss, evenOddUsePercentNext, stake]);
 
     useEffect(() => {
         botStateRef.current = botState;
     }, [botState]);
+
+    useEffect(() => {
+        evenOddStateRef.current = evenOddState;
+    }, [evenOddState]);
 
     useEffect(() => {
         activeStakeRef.current = activeStake;
@@ -148,7 +226,14 @@ const SmartTraderPro = observer(() => {
     const resetStats = useCallback(() => {
         activeContractIdsRef.current.clear();
         processedContractsRef.current.clear();
+        contractMetaRef.current.clear();
+        hedgeGroupsRef.current.clear();
+        evenOddSetupRef.current = null;
+        evenOddLastSignalRef.current = null;
         setStats({ wins: 0, losses: 0, pnl: 0, total: 0 });
+        setEvenOddLossStreak(0);
+        setEvenOddSessionPnl(0);
+        setEvenOddUsePercentNext(false);
         setActiveStake(Math.max(0.35, Number(stake) || 0.35));
         setLogs([]);
         addLog('Smart Trader Pro statistics reset.');
@@ -217,7 +302,7 @@ const SmartTraderPro = observer(() => {
         let isCancelled = false;
         const timer = window.setTimeout(async () => {
             if (!isAuthenticated || !Number.isFinite(numericStake) || numericStake < 0.35) {
-                setProposal(null);
+                setFamilyProposals({});
                 setUnderProposal(null);
                 setOverProposal(null);
                 return;
@@ -225,20 +310,30 @@ const SmartTraderPro = observer(() => {
 
             setIsProposalLoading(true);
             try {
-                const [manual, under, over] = await Promise.all([
-                    requestProposal(contractType),
+                const [manualEntries, under, over] = await Promise.all([
+                    Promise.all(
+                        activeFamilyContracts.map(async type => {
+                            const payout = await requestProposal(type);
+                            return [type, payout] as const;
+                        })
+                    ),
                     requestProposal('DIGITUNDER', activeStake, 4),
                     requestProposal('DIGITOVER', activeStake, 5),
                 ]);
 
                 if (!isCancelled) {
-                    setProposal(manual);
+                    setFamilyProposals(
+                        manualEntries.reduce<Partial<Record<TDigitContract, TProposal>>>((next, [type, payout]) => {
+                            if (payout) next[type] = payout;
+                            return next;
+                        }, {})
+                    );
                     setUnderProposal(under);
                     setOverProposal(over);
                 }
             } catch (proposalError: any) {
                 if (!isCancelled) {
-                    setProposal(null);
+                    setFamilyProposals({});
                     setUnderProposal(null);
                     setOverProposal(null);
                     addLog(proposalError?.message || 'Could not load live payout.', 'danger');
@@ -252,13 +347,14 @@ const SmartTraderPro = observer(() => {
             isCancelled = true;
             window.clearTimeout(timer);
         };
-    }, [activeStake, addLog, contractType, isAuthenticated, numericStake, requestProposal]);
+    }, [activeFamilyContracts, activeStake, addLog, isAuthenticated, numericStake, requestProposal]);
 
     const trackContract = useCallback(
-        (contractId?: number, buyPrice?: number, longcode?: string) => {
+        (contractId?: number, buyPrice?: number, longcode?: string, meta: TContractMeta = { strategy: 'manual' }) => {
             if (!contractId) return;
 
             activeContractIdsRef.current.add(contractId);
+            contractMetaRef.current.set(contractId, meta);
             globalObserver.emit('bot.contract', {
                 accountID: accountInfo?.loginid || '',
                 buy_price: buyPrice,
@@ -289,6 +385,8 @@ const SmartTraderPro = observer(() => {
 
             const profit = Number(contract?.profit || 0);
             const isWin = profit > 0;
+            const meta = contractMetaRef.current.get(contractId);
+            contractMetaRef.current.delete(contractId);
 
             setStats(prev => {
                 const nextPnl = prev.pnl + profit;
@@ -314,6 +412,69 @@ const SmartTraderPro = observer(() => {
                 return next;
             });
 
+            if (meta?.strategy === 'hedge' && meta.groupId) {
+                const group = hedgeGroupsRef.current.get(meta.groupId);
+                if (group) {
+                    group.profit = Number((group.profit + profit).toFixed(2));
+                    group.processed += 1;
+
+                    if (group.processed >= group.expected) {
+                        hedgeGroupsRef.current.delete(meta.groupId);
+                        const hedgeWon = group.profit >= 0;
+
+                        setActiveStake(prev => {
+                            if (hedgeWon) return Math.max(0.35, Number(stake) || 0.35);
+                            const multiplier = Number(martingale);
+                            return Number.isFinite(multiplier) && multiplier > 0
+                                ? Math.max(0.35, prev * multiplier)
+                                : prev;
+                        });
+
+                        addLog(
+                            `4/5 hedge ${hedgeWon ? 'closed positive' : 'lost'} ${group.profit.toFixed(2)} ${currency}.`,
+                            hedgeWon ? 'success' : 'danger'
+                        );
+                    }
+                }
+                return;
+            }
+
+            if (meta?.strategy === 'even-odd') {
+                setEvenOddSessionPnl(prev => {
+                    const nextPnl = Number((prev + profit).toFixed(2));
+                    const tp = Number(evenOddTakeProfit);
+                    const sl = Math.abs(Number(evenOddStopLoss));
+
+                    if (evenOddStateRef.current === 'running') {
+                        if (Number.isFinite(tp) && tp > 0 && nextPnl >= tp) {
+                            setEvenOddState('stopped');
+                            evenOddSetupRef.current = null;
+                            addLog(`Even/Odd take profit reached: ${nextPnl.toFixed(2)} ${currency}.`, 'success');
+                        } else if (Number.isFinite(sl) && sl > 0 && nextPnl <= -sl) {
+                            setEvenOddState('stopped');
+                            evenOddSetupRef.current = null;
+                            addLog(`Even/Odd stop loss reached: ${nextPnl.toFixed(2)} ${currency}.`, 'danger');
+                        }
+                    }
+
+                    return nextPnl;
+                });
+
+                if (isWin) {
+                    setEvenOddLossStreak(0);
+                    setEvenOddUsePercentNext(false);
+                } else {
+                    setEvenOddLossStreak(prev => prev + 1);
+                    setEvenOddUsePercentNext(Boolean(evenOddPercentOnLoss.trim()));
+                }
+
+                addLog(
+                    `Even/Odd ${isWin ? 'won' : 'lost'} ${profit.toFixed(2)} ${currency}.`,
+                    isWin ? 'success' : 'danger'
+                );
+                return;
+            }
+
             setActiveStake(prev => {
                 if (isWin) return Math.max(0.35, Number(stake) || 0.35);
                 const multiplier = Number(martingale);
@@ -325,7 +486,7 @@ const SmartTraderPro = observer(() => {
                 isWin ? 'success' : 'danger'
             );
         },
-        [addLog, currency, martingale, stake, stopLoss, takeProfit]
+        [addLog, currency, evenOddPercentOnLoss, evenOddStopLoss, evenOddTakeProfit, martingale, stake, stopLoss, takeProfit]
     );
 
     useEffect(() => {
@@ -403,8 +564,20 @@ const SmartTraderPro = observer(() => {
                 api.send({ buy: over.id, price: String(over.askPrice) }),
             ]);
 
-            trackContract(Number((underBuy as any)?.buy?.contract_id), Number((underBuy as any)?.buy?.buy_price || under.askPrice), (underBuy as any)?.buy?.longcode);
-            trackContract(Number((overBuy as any)?.buy?.contract_id), Number((overBuy as any)?.buy?.buy_price || over.askPrice), (overBuy as any)?.buy?.longcode);
+            const groupId = `hedge-${Date.now()}-${Math.random()}`;
+            hedgeGroupsRef.current.set(groupId, { expected: 2, processed: 0, profit: 0 });
+            trackContract(
+                Number((underBuy as any)?.buy?.contract_id),
+                Number((underBuy as any)?.buy?.buy_price || under.askPrice),
+                (underBuy as any)?.buy?.longcode,
+                { groupId, strategy: 'hedge' }
+            );
+            trackContract(
+                Number((overBuy as any)?.buy?.contract_id),
+                Number((overBuy as any)?.buy?.buy_price || over.askPrice),
+                (overBuy as any)?.buy?.longcode,
+                { groupId, strategy: 'hedge' }
+            );
             addLog(`4/5 hedge pair entered at ${amount.toFixed(2)} ${currency} each.`, 'success');
         } catch (hedgeError: any) {
             addLog(hedgeError?.message || 'Hedge pair purchase failed.', 'danger');
@@ -425,6 +598,93 @@ const SmartTraderPro = observer(() => {
         buyHedgePair();
     }, [addLog, botState, buyHedgePair, digits, numericHedgeRepeatCount, symbol]);
 
+    const buyEvenOddSignal = useCallback(async () => {
+        if (!evenOddContractType || isBuying || evenOddActiveStake < 0.35) return;
+
+        setIsBuying(true);
+        try {
+            const currentProposal = await requestProposal(evenOddContractType, evenOddActiveStake);
+            if (!currentProposal) throw new Error('Could not prepare Even/Odd proposal.');
+
+            const api = await ensureApiReady();
+            const response = await api.send({ buy: currentProposal.id, price: String(currentProposal.askPrice) });
+
+            if ((response as any)?.error) {
+                throw new Error((response as any).error.message || 'Even/Odd purchase failed');
+            }
+
+            const buy = (response as any)?.buy;
+            trackContract(
+                Number(buy?.contract_id),
+                Number(buy?.buy_price || currentProposal.askPrice),
+                buy?.longcode,
+                { strategy: 'even-odd' }
+            );
+            addLog(
+                `${CONTRACT_LABELS[evenOddContractType]} breakout trade entered at ${evenOddActiveStake.toFixed(2)} ${currency}.`,
+                'success'
+            );
+        } catch (evenOddError: any) {
+            addLog(evenOddError?.message || 'Even/Odd purchase failed.', 'danger');
+        } finally {
+            setIsBuying(false);
+        }
+    }, [addLog, currency, ensureApiReady, evenOddActiveStake, evenOddContractType, isBuying, requestProposal, trackContract]);
+
+    useEffect(() => {
+        if (tradeFamily !== 'even-odd' || evenOddState !== 'running' || isBuying || !dominantParity || !evenOddContractType) {
+            return;
+        }
+
+        if (latestDigit === null || digits.length < numericEvenOddRepeatCount + 1) return;
+
+        const setupParity = dominantParity === 'even' ? 'odd' : 'even';
+        const latestParity = getParity(latestDigit);
+        const signalKey = `${symbol}-${digits.length}-${latestDigit}`;
+        if (evenOddLastSignalRef.current === signalKey) return;
+
+        const setupDigits = digits.slice(-numericEvenOddRepeatCount);
+        if (!evenOddSetupRef.current || evenOddSetupRef.current.parity !== dominantParity) {
+            if (setupDigits.every(digit => getParity(digit) === setupParity)) {
+                evenOddSetupRef.current = { breakouts: 0, parity: dominantParity };
+                addLog(
+                    `Even/Odd setup found: ${numericEvenOddRepeatCount} ${setupParity.toUpperCase()} ticks. Waiting for ${dominantParity.toUpperCase()} breakout.`
+                );
+            }
+            return;
+        }
+
+        if (latestParity !== dominantParity) return;
+
+        evenOddLastSignalRef.current = signalKey;
+        const nextBreakouts = evenOddSetupRef.current.breakouts + 1;
+        evenOddSetupRef.current = { breakouts: nextBreakouts, parity: dominantParity };
+
+        if (nextBreakouts < numericEvenOddBreakoutTarget) {
+            addLog(
+                `${dominantParity.toUpperCase()} breakout ${nextBreakouts}/${numericEvenOddBreakoutTarget}. Waiting for next breakout.`
+            );
+            return;
+        }
+
+        evenOddSetupRef.current = null;
+        addLog(`${dominantParity.toUpperCase()} breakout target hit. Executing ${CONTRACT_LABELS[evenOddContractType]} trade.`);
+        buyEvenOddSignal();
+    }, [
+        addLog,
+        buyEvenOddSignal,
+        digits,
+        dominantParity,
+        evenOddContractType,
+        evenOddState,
+        isBuying,
+        latestDigit,
+        numericEvenOddBreakoutTarget,
+        numericEvenOddRepeatCount,
+        symbol,
+        tradeFamily,
+    ]);
+
     const handleFamilyChange = (nextFamily: TTradeFamily) => {
         setTradeFamily(nextFamily);
         if (nextFamily === 'matches-differs') setContractType('DIGITMATCH');
@@ -440,8 +700,6 @@ const SmartTraderPro = observer(() => {
         if (contractType === 'DIGITOVER') return `Last digit of the price will be over ${selectedDigit}.`;
         return `Last digit of the price will be under ${selectedDigit}.`;
     }, [contractType, selectedDigit]);
-
-    const activeFamilyContracts = CONTRACTS_BY_FAMILY[tradeFamily];
 
     return (
         <div className='smart-trader-pro'>
@@ -576,6 +834,7 @@ const SmartTraderPro = observer(() => {
                 </section>
 
                 <aside className='smart-trader-pro__side'>
+                    {tradeFamily === 'over-under' && (
                     <section className='smart-trader-pro__bot-card'>
                         <div>
                             <Text size='s' weight='bold'>
@@ -630,6 +889,120 @@ const SmartTraderPro = observer(() => {
                             </button>
                         </div>
                     </section>
+                    )}
+
+                    {tradeFamily === 'even-odd' && (
+                        <section className='smart-trader-pro__bot-card'>
+                            <div>
+                                <Text size='s' weight='bold'>
+                                    Even/Odd Breakout
+                                </Text>
+                                <Text size='xxs' color='less-prominent'>
+                                    Watches the top-four digit distribution, waits for an opposite-parity streak, then buys on the configured breakout.
+                                </Text>
+                            </div>
+                            <div className='smart-trader-pro__hedge-payouts'>
+                                <span>Distribution: {dominantParity ? dominantParity.toUpperCase() : 'Waiting'}</span>
+                                <span>Trade: {evenOddContractType ? CONTRACT_LABELS[evenOddContractType] : '-'}</span>
+                            </div>
+                            <div className='smart-trader-pro__inputs smart-trader-pro__inputs--stacked'>
+                                <label>
+                                    <span>Setup streak</span>
+                                    <input
+                                        min='2'
+                                        max='20'
+                                        step='1'
+                                        type='number'
+                                        value={evenOddRepeatCount}
+                                        onChange={event => setEvenOddRepeatCount(event.target.value)}
+                                    />
+                                </label>
+                                <label>
+                                    <span>Breakout target</span>
+                                    <input
+                                        min='2'
+                                        max='20'
+                                        step='1'
+                                        type='number'
+                                        value={evenOddBreakoutTarget}
+                                        onChange={event => setEvenOddBreakoutTarget(event.target.value)}
+                                    />
+                                </label>
+                                <label>
+                                    <span>Martingale</span>
+                                    <input
+                                        min='1'
+                                        step='0.1'
+                                        type='number'
+                                        value={evenOddMartingale}
+                                        onChange={event => {
+                                            setEvenOddMartingale(event.target.value);
+                                            if (event.target.value.trim()) setEvenOddPercentOnLoss('');
+                                        }}
+                                    />
+                                </label>
+                                <label>
+                                    <span>% balance after loss</span>
+                                    <input
+                                        min='0'
+                                        step='0.1'
+                                        type='number'
+                                        value={evenOddPercentOnLoss}
+                                        onChange={event => {
+                                            setEvenOddPercentOnLoss(event.target.value);
+                                            if (event.target.value.trim()) setEvenOddMartingale('');
+                                        }}
+                                    />
+                                </label>
+                                <label>
+                                    <span>Take profit</span>
+                                    <input min='0' step='0.01' type='number' value={evenOddTakeProfit} onChange={event => setEvenOddTakeProfit(event.target.value)} />
+                                </label>
+                                <label>
+                                    <span>Stop loss</span>
+                                    <input min='0' step='0.01' type='number' value={evenOddStopLoss} onChange={event => setEvenOddStopLoss(event.target.value)} />
+                                </label>
+                            </div>
+                            <label className='smart-trader-pro__toggle'>
+                                <input
+                                    checked={evenOddReverseDirection}
+                                    type='checkbox'
+                                    onChange={event => {
+                                        setEvenOddReverseDirection(event.target.checked);
+                                        evenOddSetupRef.current = null;
+                                    }}
+                                />
+                                <span>Reverse trade direction</span>
+                            </label>
+                            <div className='smart-trader-pro__hedge-payouts'>
+                                <span>Stake: {evenOddActiveStake > 0 ? `${evenOddActiveStake.toFixed(2)} ${currency}` : '-'}</span>
+                                <span>P/L: {evenOddSessionPnl.toFixed(2)} {currency}</span>
+                            </div>
+                            <div className='smart-trader-pro__bot-actions'>
+                                <button
+                                    className={evenOddState === 'running' ? 'is-stop' : ''}
+                                    disabled={!isAuthenticated || isBuying}
+                                    onClick={() => {
+                                        if (evenOddState === 'running') {
+                                            setEvenOddState('stopped');
+                                            evenOddSetupRef.current = null;
+                                            addLog('Even/Odd breakout stopped.');
+                                        } else {
+                                            evenOddSetupRef.current = null;
+                                            evenOddLastSignalRef.current = null;
+                                            setEvenOddState('running');
+                                            addLog('Even/Odd breakout running. Waiting for distribution, setup streak, then breakout.');
+                                        }
+                                    }}
+                                >
+                                    {evenOddState === 'running' ? 'Stop bot' : 'Start bot'}
+                                </button>
+                                <button disabled={!isAuthenticated || isBuying || !evenOddContractType} onClick={buyEvenOddSignal}>
+                                    Buy signal now
+                                </button>
+                            </div>
+                        </section>
+                    )}
 
                     <section className='smart-trader-pro__stats'>
                         <div>

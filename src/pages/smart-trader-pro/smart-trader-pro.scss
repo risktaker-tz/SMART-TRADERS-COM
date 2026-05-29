@@ -406,6 +406,25 @@
         }
     }
 
+    &__toggle {
+        display: flex;
+        align-items: center;
+        gap: 0.8rem;
+        border: 1px solid var(--border-normal);
+        border-radius: 0.8rem;
+        background: var(--general-main-2);
+        color: var(--text-prominent);
+        font-size: 1.2rem;
+        font-weight: 700;
+        padding: 1rem;
+
+        input {
+            width: 1.6rem;
+            height: 1.6rem;
+            accent-color: #1464f6;
+        }
+    }
+
     &__stats {
         display: grid;
         grid-template-columns: repeat(4, minmax(0, 1fr));
