@@ -34,6 +34,34 @@ type TBuyResult = {
     payout: number;
 };
 
+type TOverUnderSettings = {
+    allMarkets: boolean;
+    balanceBasePercent: string;
+    balanceRecoveryPercent: string;
+    balanceStaking: boolean;
+    compoundWins: boolean;
+    enabled: boolean;
+    martingale: string;
+    repeatCount: string;
+    skipLeast345: boolean;
+    skipTop345: boolean;
+    stopLoss: string;
+    takeProfit: string;
+};
+
+type TEvenOddSettings = {
+    bestMarket: boolean;
+    enabled: boolean;
+    lossBalancePercent: string;
+    martingale: string;
+    moreBreakouts: string;
+    sameDirection: boolean;
+    stopLoss: string;
+    streakCount: string;
+    takeProfit: string;
+    watchExtraBreakouts: boolean;
+};
+
 type TSmartTraderProProps = {
     onNavigate?: (tabIndex: number) => void;
 };
@@ -143,6 +171,63 @@ const getDigitStats = (digits: number[]) => {
     };
 };
 
+const clampInteger = (value: string | number, min: number, max: number, fallback: number) => {
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(parsed)));
+};
+
+const getRankedDigits = (counts: number[], direction: 'highest' | 'lowest') =>
+    DIGITS.map(digit => ({ count: counts[digit] || 0, digit }))
+        .sort((left, right) =>
+            direction === 'highest' ? right.count - left.count || left.digit - right.digit : left.count - right.count || left.digit - right.digit
+        )
+        .map(item => item.digit);
+
+const getTopFourParity = (counts: number[]) => {
+    const topFour = getRankedDigits(counts, 'highest').slice(0, 4);
+    if (topFour.length < 4) return null;
+    if (topFour.every(digit => digit % 2 === 0)) return 'even';
+    if (topFour.every(digit => digit % 2 === 1)) return 'odd';
+    return null;
+};
+
+const getParity = (digit: number) => (digit % 2 === 0 ? 'even' : 'odd');
+
+const getOppositeParity = (parity: 'even' | 'odd') => (parity === 'even' ? 'odd' : 'even');
+
+const getTrailingParityCount = (digits: number[], parity: 'even' | 'odd') => {
+    let count = 0;
+    for (let index = digits.length - 1; index >= 0; index -= 1) {
+        if (getParity(digits[index]) !== parity) break;
+        count += 1;
+    }
+    return count;
+};
+
+const getEvenOddBreakoutCount = (digits: number[], distributionParity: 'even' | 'odd', streakCount: number) => {
+    const oppositeParity = getOppositeParity(distributionParity);
+    let breakoutCount = 0;
+
+    for (let index = digits.length - 1; index >= 0; index -= 1) {
+        const parity = getParity(digits[index]);
+        if (parity === distributionParity) {
+            breakoutCount += 1;
+            continue;
+        }
+
+        let oppositeRun = 0;
+        while (index >= 0 && getParity(digits[index]) === oppositeParity) {
+            oppositeRun += 1;
+            index -= 1;
+        }
+
+        return oppositeRun >= streakCount ? breakoutCount : 0;
+    }
+
+    return 0;
+};
+
 const getTime = () =>
     new Date().toLocaleTimeString('en-US', {
         hour: '2-digit',
@@ -181,7 +266,36 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     const [buyResult, setBuyResult] = useState<TBuyResult | null>(null);
     const [buyError, setBuyError] = useState<string | null>(null);
     const [logs, setLogs] = useState<TTradeLog[]>([]);
+    const [overUnderSettings, setOverUnderSettings] = useState<TOverUnderSettings>({
+        allMarkets: false,
+        balanceBasePercent: '',
+        balanceRecoveryPercent: '',
+        balanceStaking: false,
+        compoundWins: false,
+        enabled: false,
+        martingale: '',
+        repeatCount: '2',
+        skipLeast345: false,
+        skipTop345: false,
+        stopLoss: '',
+        takeProfit: '',
+    });
+    const [evenOddSettings, setEvenOddSettings] = useState<TEvenOddSettings>({
+        bestMarket: false,
+        enabled: false,
+        lossBalancePercent: '',
+        martingale: '',
+        moreBreakouts: '1',
+        sameDirection: false,
+        stopLoss: '',
+        streakCount: '4',
+        takeProfit: '',
+        watchExtraBreakouts: false,
+    });
+    const [strategyArmed, setStrategyArmed] = useState(false);
+    const [strategyStatus, setStrategyStatus] = useState('Manual trading ready.');
     const activeContractIdsRef = useRef<Set<number>>(new Set());
+    const strategyTriggerRef = useRef<string>('');
 
     const symbol = chart_store?.symbol || 'R_100';
     const accountInfo = api_base?.account_info as { currency?: string; loginid?: string } | undefined;
@@ -203,6 +317,49 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     const durationNumber = Math.max(1, Math.min(10, Number(duration) || 1));
     const selectedContractModes = CONTRACT_MODES[tradeType];
     const currentSymbol = markets.some(market => market.symbol === symbol) ? symbol : markets[0]?.symbol || symbol;
+    const isOverUnderStrategy = tradeType === 'over-under' && overUnderSettings.enabled;
+    const isEvenOddStrategy = tradeType === 'even-odd' && evenOddSettings.enabled;
+    const isStrategyEnabled = isOverUnderStrategy || isEvenOddStrategy;
+    const overUnderRepeatCount = clampInteger(overUnderSettings.repeatCount, 1, 20, 2);
+    const evenOddStreakCount = clampInteger(evenOddSettings.streakCount, 2, 20, 4);
+    const evenOddTargetBreakouts = 1 + (evenOddSettings.watchExtraBreakouts ? clampInteger(evenOddSettings.moreBreakouts, 1, 20, 1) : 0);
+    const topThreeDigits = useMemo(() => getRankedDigits(digitStats.counts, 'highest').slice(0, 3), [digitStats.counts]);
+    const leastThreeDigits = useMemo(() => getRankedDigits(digitStats.counts, 'lowest').slice(0, 3), [digitStats.counts]);
+    const topFourParity = useMemo(() => getTopFourParity(digitStats.counts), [digitStats.counts]);
+    const lastSixDigits = digits.slice(-6);
+    const latestDigit = digits[digits.length - 1];
+    const setupDigits = digits.slice(-overUnderRepeatCount - 1, -1);
+    const hasOverUnderSetup = setupDigits.length === overUnderRepeatCount && setupDigits.every(digit => digit === 4 || digit === 5);
+    const hasOverUnderBreakout = hasOverUnderSetup && Number.isFinite(latestDigit) && latestDigit !== 4 && latestDigit !== 5;
+    const skipTopBlocksOverUnder = overUnderSettings.skipTop345 && (topThreeDigits.includes(4) || topThreeDigits.includes(5));
+    const skipLeastBlocksOverUnder = overUnderSettings.skipLeast345 && (leastThreeDigits.includes(4) || leastThreeDigits.includes(5));
+    const canRunOverUnderSignal = hasOverUnderBreakout && !skipTopBlocksOverUnder && !skipLeastBlocksOverUnder;
+    const evenOddOppositeParity = topFourParity ? getOppositeParity(topFourParity) : null;
+    const evenOddOppositeStreak = evenOddOppositeParity ? getTrailingParityCount(digits, evenOddOppositeParity) : 0;
+    const evenOddBreakoutCount = topFourParity ? getEvenOddBreakoutCount(digits, topFourParity, evenOddStreakCount) : 0;
+    const evenOddSignalReady = Boolean(topFourParity && evenOddBreakoutCount >= evenOddTargetBreakouts);
+    const evenOddSignalContract: TContractMode | null = topFourParity
+        ? evenOddSettings.sameDirection
+            ? topFourParity === 'even'
+                ? 'DIGITODD'
+                : 'DIGITEVEN'
+            : topFourParity === 'even'
+              ? 'DIGITEVEN'
+              : 'DIGITODD'
+        : null;
+    const activeStrategyStatus = isOverUnderStrategy
+        ? canRunOverUnderSignal
+            ? 'Breakout detected: ready to buy Under 4 and Over 5 together.'
+            : hasOverUnderSetup
+              ? 'Setup is formed. Waiting for the next digit away from 4/5.'
+              : `Waiting for ${overUnderRepeatCount} live setup digit(s) from 4/5.`
+        : isEvenOddStrategy
+          ? evenOddSignalReady
+              ? `Breakout target reached. Ready to buy ${evenOddSignalContract === 'DIGITEVEN' ? 'Even' : 'Odd'}.`
+              : topFourParity
+                ? `Qualified ${topFourParity} market. Opposite streak: ${evenOddOppositeStreak}/${evenOddStreakCount}. Breakouts: ${evenOddBreakoutCount}/${evenOddTargetBreakouts}.`
+                : 'Waiting for top-four digit distribution to qualify as all even or all odd.'
+          : 'Manual trading ready.';
 
     useEffect(() => {
         let isMounted = true;
@@ -227,6 +384,14 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
 
     const addLog = useCallback((message: string, tone: TTradeLog['tone'] = 'info') => {
         setLogs(prev => [{ id: `${Date.now()}-${Math.random()}`, message, tone, time: getTime() }, ...prev].slice(0, 50));
+    }, []);
+
+    const updateOverUnderSetting = useCallback(<K extends keyof TOverUnderSettings>(key: K, value: TOverUnderSettings[K]) => {
+        setOverUnderSettings(prev => ({ ...prev, [key]: value }));
+    }, []);
+
+    const updateEvenOddSetting = useCallback(<K extends keyof TEvenOddSettings>(key: K, value: TEvenOddSettings[K]) => {
+        setEvenOddSettings(prev => ({ ...prev, [key]: value }));
     }, []);
 
     const ensureApiReady = useCallback(async () => {
@@ -284,14 +449,60 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
         };
     }, [contractMode, currency, durationNumber, ensureApiReady, selectedDigit, stakeNumber, symbol]);
 
+    const requestProposalFor = useCallback(
+        async (params: { amount: number; barrier?: number; contractType: TContractMode; symbolOverride?: string }) => {
+            if (!Number.isFinite(params.amount) || params.amount <= 0 || !symbol) return null;
+
+            const api = await ensureApiReady();
+            const payload: Record<string, unknown> = {
+                proposal: 1,
+                amount: params.amount,
+                basis: 'stake',
+                contract_type: params.contractType,
+                currency,
+                duration: durationNumber,
+                duration_unit: 't',
+                symbol: params.symbolOverride || symbol,
+            };
+
+            if (needsBarrier(params.contractType)) {
+                payload.barrier = params.barrier ?? selectedDigit;
+            }
+
+            const response = await api.send(payload);
+            if ((response as any)?.error) {
+                throw new Error((response as any).error.message || 'Proposal failed.');
+            }
+
+            const rawProposal = (response as any)?.proposal;
+            if (!rawProposal?.id) return null;
+
+            return {
+                askPrice: Number(rawProposal.ask_price || params.amount),
+                id: rawProposal.id,
+                longcode: rawProposal.longcode || '',
+                maxPayout: Number(rawProposal.validation_params?.payout?.max || 0),
+                minStake: Number(rawProposal.validation_params?.stake?.min || 0),
+                payout: Number(rawProposal.payout || 0),
+            };
+        },
+        [currency, durationNumber, ensureApiReady, selectedDigit, stakeNumber, symbol]
+    );
+
     useEffect(() => {
         setContractMode(CONTRACT_MODES[tradeType][0].value);
+        setStrategyArmed(false);
+        strategyTriggerRef.current = '';
     }, [tradeType]);
+
+    useEffect(() => {
+        setStrategyStatus(activeStrategyStatus);
+    }, [activeStrategyStatus]);
 
     useEffect(() => {
         let isCancelled = false;
         const timer = window.setTimeout(async () => {
-            if (!isAuthenticated || !Number.isFinite(stakeNumber) || stakeNumber <= 0) {
+            if (isStrategyEnabled || !isAuthenticated || !Number.isFinite(stakeNumber) || stakeNumber <= 0) {
                 setProposal(null);
                 return;
             }
@@ -318,7 +529,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
             isCancelled = true;
             window.clearTimeout(timer);
         };
-    }, [addLog, contractMode, durationNumber, isAuthenticated, requestProposal, selectedDigit, stakeNumber, symbol]);
+    }, [addLog, contractMode, durationNumber, isAuthenticated, isStrategyEnabled, requestProposal, selectedDigit, stakeNumber, symbol]);
 
     useEffect(() => {
         if (!api_base.api) return undefined;
@@ -417,6 +628,193 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
                 .finally(() => setIsProposalLoading(false));
         }
     }, [accountInfo?.loginid, addLog, contractMode, currency, ensureApiReady, isBuying, proposal, requestProposal]);
+
+    const buyPreparedProposal = useCallback(
+        async (proposalToBuy: TProposal, label: string) => {
+            const api = await ensureApiReady();
+            const response = await withTimeout(
+                api.send({ buy: proposalToBuy.id, price: String(proposalToBuy.askPrice) }),
+                BUY_TIMEOUT_MS,
+                'Purchase confirmation took too long. Please check your Deriv account history before retrying.'
+            );
+
+            if ((response as any)?.error) {
+                throw new Error((response as any).error.message || `${label} purchase failed.`);
+            }
+
+            const buy = (response as any)?.buy;
+            const contractId = Number(buy?.contract_id);
+            const buyPrice = Number(buy?.buy_price || proposalToBuy.askPrice);
+            const payout = Number(buy?.payout || proposalToBuy.payout);
+            const balanceAfter = Number(buy?.balance_after || 0);
+
+            if (contractId) {
+                activeContractIdsRef.current.add(contractId);
+                globalObserver.emit('bot.contract', {
+                    accountID: accountInfo?.loginid || '',
+                    buy_price: buyPrice,
+                    contract_id: contractId,
+                    longcode: buy?.longcode || proposalToBuy.longcode || '',
+                });
+
+                api_base.api
+                    ?.send({ proposal_open_contract: 1, contract_id: contractId, subscribe: 1 })
+                    .catch(() => undefined);
+            }
+
+            addLog(`${label} purchased at ${buyPrice.toFixed(2)} ${currency}. Payout ${payout.toFixed(2)} ${currency}.`, 'success');
+            return { balanceAfter, buyPrice, contractId, payout };
+        },
+        [accountInfo?.loginid, addLog, currency, ensureApiReady]
+    );
+
+    const runOverUnderHedge = useCallback(async () => {
+        const baseStake = Number(stake);
+        const balance = Number(api_base?.account_info?.balance || 0);
+        let legStake = Number.isFinite(baseStake) && baseStake > 0 ? baseStake : 0;
+
+        if (overUnderSettings.balanceStaking) {
+            const basePercent = Number(overUnderSettings.balanceBasePercent);
+            const pairBudget = Number.isFinite(basePercent) && basePercent > 0 ? balance * (basePercent / 100) : 0.7;
+
+            if (balance < 0.7) {
+                throw new Error('Balance is below the 0.70 minimum required for two hedge legs.');
+            }
+
+            legStake = pairBudget >= 0.7 ? pairBudget / 2 : 0.35;
+        }
+
+        if (legStake < 0.35) {
+            throw new Error('Over/Under hedge requires at least 0.35 per leg.');
+        }
+
+        const [underProposal, overProposal] = await Promise.all([
+            withTimeout(
+                requestProposalFor({ amount: legStake, barrier: 4, contractType: 'DIGITUNDER' }),
+                PROPOSAL_TIMEOUT_MS,
+                'Could not prepare Under 4 hedge quote in time.'
+            ),
+            withTimeout(
+                requestProposalFor({ amount: legStake, barrier: 5, contractType: 'DIGITOVER' }),
+                PROPOSAL_TIMEOUT_MS,
+                'Could not prepare Over 5 hedge quote in time.'
+            ),
+        ]);
+
+        if (!underProposal || !overProposal) throw new Error('Could not prepare both hedge quotes.');
+
+        await Promise.all([buyPreparedProposal(underProposal, 'Under 4 hedge'), buyPreparedProposal(overProposal, 'Over 5 hedge')]);
+    }, [buyPreparedProposal, overUnderSettings.balanceBasePercent, overUnderSettings.balanceStaking, requestProposalFor, stake]);
+
+    const runEvenOddBreakout = useCallback(async () => {
+        if (!evenOddSignalContract) throw new Error('Even/Odd signal is not ready.');
+
+        const baseStake = Number(stake);
+        let nextStake = Number.isFinite(baseStake) && baseStake > 0 ? baseStake : 0;
+        const lossPercent = Number(evenOddSettings.lossBalancePercent);
+        const balance = Number(api_base?.account_info?.balance || 0);
+
+        if (Number.isFinite(lossPercent) && lossPercent > 0 && balance > 0) {
+            nextStake = balance * (lossPercent / 100);
+        }
+
+        if (nextStake <= 0) throw new Error('Stake must be greater than 0.');
+
+        const breakoutProposal = await withTimeout(
+            requestProposalFor({ amount: nextStake, contractType: evenOddSignalContract }),
+            PROPOSAL_TIMEOUT_MS,
+            'Could not prepare Even/Odd breakout quote in time.'
+        );
+
+        if (!breakoutProposal) throw new Error('Could not prepare Even/Odd breakout quote.');
+
+        await buyPreparedProposal(
+            breakoutProposal,
+            `${evenOddSignalContract === 'DIGITEVEN' ? 'Even' : 'Odd'} breakout`
+        );
+    }, [buyPreparedProposal, evenOddSettings.lossBalancePercent, evenOddSignalContract, requestProposalFor, stake]);
+
+    const startStrategy = useCallback(() => {
+        if (!isAuthenticated) {
+            addLog('Trading connection is not ready yet.', 'danger');
+            return;
+        }
+
+        setStrategyArmed(true);
+        strategyTriggerRef.current = '';
+        addLog(`${tradeType === 'over-under' ? 'Over/Under hedge' : 'Even/Odd breakout'} strategy armed.`, 'info');
+    }, [addLog, isAuthenticated, tradeType]);
+
+    const stopStrategy = useCallback(() => {
+        setStrategyArmed(false);
+        strategyTriggerRef.current = '';
+        addLog('Strategy stopped. Trigger locks cleared.', 'info');
+    }, [addLog]);
+
+    const handlePrimaryAction = useCallback(() => {
+        if (isStrategyEnabled) {
+            startStrategy();
+            return;
+        }
+
+        buyContract();
+    }, [buyContract, isStrategyEnabled, startStrategy]);
+
+    useEffect(() => {
+        if (!strategyArmed || isBuying || !isStrategyEnabled || !digits.length) return;
+
+        const triggerKey = `${tradeType}-${symbol}-${digits.length}-${latestDigit}`;
+        if (strategyTriggerRef.current === triggerKey) return;
+
+        const runStrategy = async () => {
+            if (isOverUnderStrategy && canRunOverUnderSignal) {
+                strategyTriggerRef.current = triggerKey;
+                setIsBuying(true);
+                setBuyError(null);
+                try {
+                    await runOverUnderHedge();
+                } catch (strategyError: any) {
+                    const message = strategyError?.message || 'Over/Under strategy purchase failed.';
+                    setBuyError(message);
+                    addLog(message, 'danger');
+                } finally {
+                    setIsBuying(false);
+                }
+            }
+
+            if (isEvenOddStrategy && evenOddSignalReady) {
+                strategyTriggerRef.current = triggerKey;
+                setIsBuying(true);
+                setBuyError(null);
+                try {
+                    await runEvenOddBreakout();
+                } catch (strategyError: any) {
+                    const message = strategyError?.message || 'Even/Odd strategy purchase failed.';
+                    setBuyError(message);
+                    addLog(message, 'danger');
+                } finally {
+                    setIsBuying(false);
+                }
+            }
+        };
+
+        runStrategy();
+    }, [
+        addLog,
+        canRunOverUnderSignal,
+        digits.length,
+        evenOddSignalReady,
+        isBuying,
+        isEvenOddStrategy,
+        isOverUnderStrategy,
+        isStrategyEnabled,
+        latestDigit,
+        runEvenOddBreakout,
+        runOverUnderHedge,
+        strategyArmed,
+        symbol,
+        tradeType,
+    ]);
 
     return (
         <main className='smart-trader-pro smart-trader-pro--digits-app'>
@@ -556,15 +954,278 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
                         </label>
                     </div>
 
+                    {tradeType === 'over-under' && (
+                        <div className='smart-trader-pro__strategy-panel'>
+                            <label className='smart-trader-pro__switch'>
+                                <input
+                                    checked={overUnderSettings.enabled}
+                                    type='checkbox'
+                                    onChange={event => updateOverUnderSetting('enabled', event.target.checked)}
+                                />
+                                <span>Over/Under 4/5 hedge strategy</span>
+                            </label>
+                            {overUnderSettings.enabled && (
+                                <>
+                                    <div className='smart-trader-pro__strategy-grid'>
+                                        <label>
+                                            <span>X times</span>
+                                            <input
+                                                max='20'
+                                                min='1'
+                                                step='1'
+                                                type='number'
+                                                value={overUnderSettings.repeatCount}
+                                                onChange={event => updateOverUnderSetting('repeatCount', event.target.value)}
+                                                onBlur={() => updateOverUnderSetting('repeatCount', String(overUnderRepeatCount))}
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>Martingale</span>
+                                            <input
+                                                min='0'
+                                                step='0.01'
+                                                type='number'
+                                                value={overUnderSettings.martingale}
+                                                onChange={event => updateOverUnderSetting('martingale', event.target.value)}
+                                                placeholder='Blank'
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>Take profit</span>
+                                            <input
+                                                min='0'
+                                                step='0.01'
+                                                type='number'
+                                                value={overUnderSettings.takeProfit}
+                                                onChange={event => updateOverUnderSetting('takeProfit', event.target.value)}
+                                                placeholder='Blank'
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>Stop loss</span>
+                                            <input
+                                                min='0'
+                                                step='0.01'
+                                                type='number'
+                                                value={overUnderSettings.stopLoss}
+                                                onChange={event => updateOverUnderSetting('stopLoss', event.target.value)}
+                                                placeholder='Blank'
+                                            />
+                                        </label>
+                                    </div>
+                                    <div className='smart-trader-pro__checks'>
+                                        <label>
+                                            <input
+                                                checked={overUnderSettings.allMarkets}
+                                                type='checkbox'
+                                                onChange={event => updateOverUnderSetting('allMarkets', event.target.checked)}
+                                            />
+                                            All markets monitor
+                                        </label>
+                                        <label>
+                                            <input
+                                                checked={overUnderSettings.skipTop345}
+                                                type='checkbox'
+                                                onChange={event => updateOverUnderSetting('skipTop345', event.target.checked)}
+                                            />
+                                            Skip top-3 4/5
+                                        </label>
+                                        <label>
+                                            <input
+                                                checked={overUnderSettings.skipLeast345}
+                                                type='checkbox'
+                                                onChange={event => updateOverUnderSetting('skipLeast345', event.target.checked)}
+                                            />
+                                            Skip least-3 4/5
+                                        </label>
+                                        <label>
+                                            <input
+                                                checked={overUnderSettings.compoundWins}
+                                                type='checkbox'
+                                                onChange={event => updateOverUnderSetting('compoundWins', event.target.checked)}
+                                            />
+                                            Compound wins
+                                        </label>
+                                        <label>
+                                            <input
+                                                checked={overUnderSettings.balanceStaking}
+                                                type='checkbox'
+                                                onChange={event => updateOverUnderSetting('balanceStaking', event.target.checked)}
+                                            />
+                                            Balance % staking
+                                        </label>
+                                    </div>
+                                    {overUnderSettings.balanceStaking && (
+                                        <div className='smart-trader-pro__strategy-grid'>
+                                            <label>
+                                                <span>Base % balance</span>
+                                                <input
+                                                    min='0'
+                                                    step='0.01'
+                                                    type='number'
+                                                    value={overUnderSettings.balanceBasePercent}
+                                                    onChange={event => updateOverUnderSetting('balanceBasePercent', event.target.value)}
+                                                    placeholder='Blank'
+                                                />
+                                            </label>
+                                            <label>
+                                                <span>Recovery %</span>
+                                                <input
+                                                    min='0'
+                                                    step='0.01'
+                                                    type='number'
+                                                    value={overUnderSettings.balanceRecoveryPercent}
+                                                    onChange={event => updateOverUnderSetting('balanceRecoveryPercent', event.target.value)}
+                                                    placeholder='Blank'
+                                                />
+                                            </label>
+                                        </div>
+                                    )}
+                                    <div className='smart-trader-pro__strategy-status'>
+                                        <span>Last 6 digits</span>
+                                        <strong>{lastSixDigits.length ? lastSixDigits.join(' ') : 'Waiting...'}</strong>
+                                        <p>{strategyStatus}</p>
+                                    </div>
+                                </>
+                            )}
+                        </div>
+                    )}
+
+                    {tradeType === 'even-odd' && (
+                        <div className='smart-trader-pro__strategy-panel'>
+                            <label className='smart-trader-pro__switch'>
+                                <input
+                                    checked={evenOddSettings.enabled}
+                                    type='checkbox'
+                                    onChange={event => updateEvenOddSetting('enabled', event.target.checked)}
+                                />
+                                <span>Even/Odd parity breakout strategy</span>
+                            </label>
+                            {evenOddSettings.enabled && (
+                                <>
+                                    <div className='smart-trader-pro__strategy-grid'>
+                                        <label>
+                                            <span>X streak</span>
+                                            <input
+                                                max='20'
+                                                min='2'
+                                                step='1'
+                                                type='number'
+                                                value={evenOddSettings.streakCount}
+                                                onChange={event => updateEvenOddSetting('streakCount', event.target.value)}
+                                                onBlur={() => updateEvenOddSetting('streakCount', String(evenOddStreakCount))}
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>More breakouts</span>
+                                            <input
+                                                disabled={!evenOddSettings.watchExtraBreakouts}
+                                                max='20'
+                                                min='1'
+                                                step='1'
+                                                type='number'
+                                                value={evenOddSettings.moreBreakouts}
+                                                onChange={event => updateEvenOddSetting('moreBreakouts', event.target.value)}
+                                                onBlur={() => updateEvenOddSetting('moreBreakouts', String(clampInteger(evenOddSettings.moreBreakouts, 1, 20, 1)))}
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>Martingale</span>
+                                            <input
+                                                min='0'
+                                                step='0.01'
+                                                type='number'
+                                                value={evenOddSettings.martingale}
+                                                onChange={event => updateEvenOddSetting('martingale', event.target.value)}
+                                                placeholder='Blank'
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>Loss % balance</span>
+                                            <input
+                                                min='0'
+                                                step='0.01'
+                                                type='number'
+                                                value={evenOddSettings.lossBalancePercent}
+                                                onChange={event => updateEvenOddSetting('lossBalancePercent', event.target.value)}
+                                                placeholder='Blank'
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>Take profit</span>
+                                            <input
+                                                min='0'
+                                                step='0.01'
+                                                type='number'
+                                                value={evenOddSettings.takeProfit}
+                                                onChange={event => updateEvenOddSetting('takeProfit', event.target.value)}
+                                                placeholder='Blank'
+                                            />
+                                        </label>
+                                        <label>
+                                            <span>Stop loss</span>
+                                            <input
+                                                min='0'
+                                                step='0.01'
+                                                type='number'
+                                                value={evenOddSettings.stopLoss}
+                                                onChange={event => updateEvenOddSetting('stopLoss', event.target.value)}
+                                                placeholder='Blank'
+                                            />
+                                        </label>
+                                    </div>
+                                    <div className='smart-trader-pro__checks'>
+                                        <label>
+                                            <input
+                                                checked={evenOddSettings.watchExtraBreakouts}
+                                                type='checkbox'
+                                                onChange={event => updateEvenOddSetting('watchExtraBreakouts', event.target.checked)}
+                                            />
+                                            Watch extra breakouts
+                                        </label>
+                                        <label>
+                                            <input
+                                                checked={evenOddSettings.bestMarket}
+                                                type='checkbox'
+                                                onChange={event => updateEvenOddSetting('bestMarket', event.target.checked)}
+                                            />
+                                            Best market auto switch
+                                        </label>
+                                        <label>
+                                            <input
+                                                checked={evenOddSettings.sameDirection}
+                                                type='checkbox'
+                                                onChange={event => updateEvenOddSetting('sameDirection', event.target.checked)}
+                                            />
+                                            Same direction
+                                        </label>
+                                    </div>
+                                    <div className='smart-trader-pro__strategy-status'>
+                                        <span>E/O live display</span>
+                                        <strong>
+                                            Top four: {getRankedDigits(digitStats.counts, 'highest').slice(0, 4).join(' ')} |{' '}
+                                            {topFourParity || 'mixed'}
+                                        </strong>
+                                        <p>{strategyStatus}</p>
+                                    </div>
+                                </>
+                            )}
+                        </div>
+                    )}
+
                     <div className='smart-trader-pro__prediction'>
                         <Text size='xxs' color='less-prominent'>
-                            Prediction
+                            {isStrategyEnabled ? 'Strategy status' : 'Prediction'}
                         </Text>
-                        <p>
-                            Last digit of the price will <strong>{getPredictionText(contractMode)}</strong>
-                            {needsBarrier(contractMode) && <span>{selectedDigit}</span>}
-                        </p>
-                        {(proposal || isProposalLoading) && (
+                        {isStrategyEnabled ? (
+                            <p>{strategyArmed ? strategyStatus : 'Strategy is configured. Press Start/Run to arm live monitoring.'}</p>
+                        ) : (
+                            <p>
+                                Last digit of the price will <strong>{getPredictionText(contractMode)}</strong>
+                                {needsBarrier(contractMode) && <span>{selectedDigit}</span>}
+                            </p>
+                        )}
+                        {!isStrategyEnabled && (proposal || isProposalLoading) && (
                             <div>
                                 <span>Payout</span>
                                 <strong>{isProposalLoading ? '...' : `${proposal?.payout.toFixed(2)} ${currency}`}</strong>
@@ -574,16 +1235,27 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
 
                     <button
                         className='smart-trader-pro__buy'
-                        disabled={!isAuthenticated || !proposal || isBuying}
+                        disabled={!isAuthenticated || isBuying || (!isStrategyEnabled && !proposal)}
                         type='button'
-                        onClick={buyContract}
+                        onClick={handlePrimaryAction}
                     >
                         {isBuying
-                            ? 'Purchasing...'
-                            : proposal
+                            ? isStrategyEnabled
+                                ? 'Running...'
+                                : 'Purchasing...'
+                            : isStrategyEnabled
+                              ? strategyArmed
+                                  ? 'Monitoring...'
+                                  : 'Start/Run'
+                              : proposal
                               ? `Buy @ ${proposal.askPrice.toFixed(2)} ${currency}`
                               : 'Buy Contract'}
                     </button>
+                    {isStrategyEnabled && strategyArmed && (
+                        <button className='smart-trader-pro__stop' type='button' onClick={stopStrategy}>
+                            Stop
+                        </button>
+                    )}
 
                 </div>
             </section>
