@@ -16,18 +16,10 @@ interface LaunchAIBotModalProps {
 }
 
 interface TradingParams {
-    allMarketsMonitor: boolean;
-    balanceStaking: boolean;
-    baseStakePercent: string;
-    compoundWins: boolean;
-    ignoreIfLeastThree: boolean;
-    ignoreIfTopThree: boolean;
-    martingale: string;
-    recoveryStakePercent: string;
-    repeatCount: string;
     stakeAmount: string;
-    stopLoss: string;
+    martingale: string;
     takeProfit: string;
+    stopLoss: string;
 }
 
 const LaunchAIBotModal: React.FC<LaunchAIBotModalProps> = observer(({ isOpen, bot, onClose }) => {
@@ -38,25 +30,16 @@ const LaunchAIBotModal: React.FC<LaunchAIBotModalProps> = observer(({ isOpen, bo
     
     // Shared trading parameters state
     const [tradingParams, setTradingParams] = useState<TradingParams>({
-        allMarketsMonitor: false,
-        balanceStaking: false,
-        baseStakePercent: '',
-        compoundWins: false,
-        ignoreIfLeastThree: false,
-        ignoreIfTopThree: false,
-        martingale: '',
-        recoveryStakePercent: '',
-        repeatCount: '2',
-        stakeAmount: '0.70',
-        stopLoss: '10',
+        stakeAmount: '0.5',
+        martingale: '1.0',
         takeProfit: '5',
+        stopLoss: '10',
     });
 
     const { 
         botState, 
         statistics, 
         logs, 
-        strategyState,
         startTrading, 
         stopTrading, 
         resetStats 
@@ -80,23 +63,6 @@ const LaunchAIBotModal: React.FC<LaunchAIBotModalProps> = observer(({ isOpen, bo
             ...prev,
             [field]: event.target.value
         }));
-    };
-
-    const handleToggleChange = (field: keyof TradingParams) => (
-        event: React.ChangeEvent<HTMLInputElement>
-    ) => {
-        setTradingParams((prev: TradingParams) => ({
-            ...prev,
-            [field]: event.target.checked
-        }));
-    };
-
-    const handleRepeatCountBlur = () => {
-        setTradingParams((prev: TradingParams) => {
-            const parsed = parseInt(prev.repeatCount, 10);
-            const repeatCount = Number.isFinite(parsed) ? Math.max(1, Math.min(20, parsed)) : 2;
-            return { ...prev, repeatCount: String(repeatCount) };
-        });
     };
 
     const handleStartStop = async () => {
@@ -147,22 +113,21 @@ const LaunchAIBotModal: React.FC<LaunchAIBotModalProps> = observer(({ isOpen, bo
         return percentages;
     };
 
-    const getLatest6Digits = () => {
-        return digits.slice(-6);
+    const getLast10Digits = () => {
+        return digits.slice(-10);
     };
 
     const percentages = getDigitPercentages();
-    const latest6Digits = getLatest6Digits();
+    const last10Digits = getLast10Digits();
 
     const validateMartingale = (value: string): boolean => {
-        if (value.trim() === '') return true;
         const num = parseFloat(value);
-        return !isNaN(num) && num >= 0.7;
+        return !isNaN(num) && num > 0;
     };
 
     const validateStake = (value: string): boolean => {
         const num = parseFloat(value);
-        return !isNaN(num) && num >= 0.7;
+        return !isNaN(num) && num >= 0.35;
     };
 
     const validateTakeProfit = (value: string): boolean => {
@@ -173,12 +138,6 @@ const LaunchAIBotModal: React.FC<LaunchAIBotModalProps> = observer(({ isOpen, bo
     const validateStopLoss = (value: string): boolean => {
         const num = parseFloat(value);
         return !isNaN(num) && num >= 1;
-    };
-
-    const validateOptionalPercent = (value: string): boolean => {
-        if (value.trim() === '') return true;
-        const num = parseFloat(value);
-        return !isNaN(num) && num > 0 && num <= 100;
     };
 
     return (
@@ -224,7 +183,7 @@ const LaunchAIBotModal: React.FC<LaunchAIBotModalProps> = observer(({ isOpen, bo
                                 // Allow multiple boxes to have same highest/lowest percentage
                                 const isHighest = percentage > 0 && validPercentages.length > 0 && percentage === maxPercentage;
                                 const isLowest = percentage > 0 && validPercentages.length > 0 && percentage === minPercentage && maxPercentage !== minPercentage;
-                                const lastDigit = latest6Digits.length > 0 ? latest6Digits[latest6Digits.length - 1] : null;
+                                const lastDigit = last10Digits.length > 0 ? last10Digits[last10Digits.length - 1] : null;
                                 const isCurrentDigit = digit === lastDigit;
                                 
                                 return (
@@ -248,20 +207,17 @@ const LaunchAIBotModal: React.FC<LaunchAIBotModalProps> = observer(({ isOpen, bo
                         </div>
                     </div>
 
-                    {/* Latest 6 Digits */}
+                    {/* Last 10 Digits */}
                     <div className='launch-ai-bot-modal__last-digits-section'>
-                        <Text size='xs' color='less-prominent'>Latest 6 live digits</Text>
+                        <Text size='xs' color='less-prominent'>The last 10 digits</Text>
                         <div className='launch-ai-bot-modal__last-digits'>
-                            {latest6Digits.map((digit: number, index: number) => {
-                                const isLastDigit = index === latest6Digits.length - 1;
-                                const isMiddleZone = digit === 4 || digit === 5;
+                            {last10Digits.map((digit: number, index: number) => {
+                                const isLastDigit = index === last10Digits.length - 1;
                                 return (
                                     <div 
                                         key={index} 
                                         className={`launch-ai-bot-modal__digit-box ${
                                             isLastDigit ? 'launch-ai-bot-modal__digit-box--current' : ''
-                                        } ${
-                                            isMiddleZone ? 'launch-ai-bot-modal__digit-box--middle-zone' : ''
                                         }`}
                                     >
                                         <Text size='xs' weight='bold'>{digit}</Text>
@@ -287,53 +243,25 @@ const LaunchAIBotModal: React.FC<LaunchAIBotModalProps> = observer(({ isOpen, bo
                         <div className='launch-ai-bot-modal__inputs'>
                             <div className='launch-ai-bot-modal__input-row'>
                                 <div className='launch-ai-bot-modal__input-group'>
-                                    <Text size='xs'>Base Hedge Budget</Text>
+                                    <Text size='xs'>Stake Amount</Text>
                                     <input
                                         className={`launch-ai-bot-modal__input ${!validateStake(tradingParams.stakeAmount) ? 'has-error' : ''}`}
                                         type='number'
                                         value={tradingParams.stakeAmount}
                                         onChange={handleParamChange('stakeAmount')}
                                         step='0.01'
-                                        min='0.70'
+                                        min='0.35'
                                     />
                                 </div>
                                 <div className='launch-ai-bot-modal__input-group'>
-                                    <Text size='xs'>Repeat Count</Text>
-                                    <input
-                                        className='launch-ai-bot-modal__input'
-                                        type='number'
-                                        value={tradingParams.repeatCount}
-                                        onBlur={handleRepeatCountBlur}
-                                        onChange={handleParamChange('repeatCount')}
-                                        min='1'
-                                        max='20'
-                                    />
-                                </div>
-                            </div>
-
-                            <div className='launch-ai-bot-modal__input-row'>
-                                <div className='launch-ai-bot-modal__input-group'>
-                                    <Text size='xs'>Martingale Amount</Text>
+                                    <Text size='xs'>Martingale</Text>
                                     <input
                                         className={`launch-ai-bot-modal__input ${!validateMartingale(tradingParams.martingale) ? 'has-error' : ''}`}
                                         type='number'
                                         value={tradingParams.martingale}
                                         onChange={handleParamChange('martingale')}
-                                        placeholder='Optional'
-                                        step='0.01'
-                                        min='0.70'
-                                    />
-                                </div>
-                                <div className='launch-ai-bot-modal__input-group'>
-                                    <Text size='xs'>Base Stake %</Text>
-                                    <input
-                                        className={`launch-ai-bot-modal__input ${!validateOptionalPercent(tradingParams.baseStakePercent) ? 'has-error' : ''}`}
-                                        disabled={!tradingParams.balanceStaking}
-                                        type='number'
-                                        value={tradingParams.baseStakePercent}
-                                        onChange={handleParamChange('baseStakePercent')}
-                                        placeholder='Optional'
                                         step='0.1'
+                                        min='0.1'
                                     />
                                 </div>
                             </div>
@@ -360,76 +288,12 @@ const LaunchAIBotModal: React.FC<LaunchAIBotModalProps> = observer(({ isOpen, bo
                                     />
                                 </div>
                             </div>
-
-                            {tradingParams.balanceStaking && (
-                                <div className='launch-ai-bot-modal__input-row'>
-                                    <div className='launch-ai-bot-modal__input-group'>
-                                        <Text size='xs'>Recovery Stake %</Text>
-                                        <input
-                                            className={`launch-ai-bot-modal__input ${!validateOptionalPercent(tradingParams.recoveryStakePercent) ? 'has-error' : ''}`}
-                                            type='number'
-                                            value={tradingParams.recoveryStakePercent}
-                                            onChange={handleParamChange('recoveryStakePercent')}
-                                            placeholder='Optional'
-                                            step='0.1'
-                                        />
-                                    </div>
-                                </div>
-                            )}
-
-                            <div className='launch-ai-bot-modal__toggle-grid'>
-                                <label className='launch-ai-bot-modal__toggle-row'>
-                                    <input
-                                        checked={tradingParams.ignoreIfTopThree}
-                                        onChange={handleToggleChange('ignoreIfTopThree')}
-                                        type='checkbox'
-                                    />
-                                    <span>Ignore If 4/5 In Top Three</span>
-                                </label>
-                                <label className='launch-ai-bot-modal__toggle-row'>
-                                    <input
-                                        checked={tradingParams.ignoreIfLeastThree}
-                                        onChange={handleToggleChange('ignoreIfLeastThree')}
-                                        type='checkbox'
-                                    />
-                                    <span>Ignore If 4/5 In Least Three</span>
-                                </label>
-                                <label className='launch-ai-bot-modal__toggle-row'>
-                                    <input
-                                        checked={tradingParams.compoundWins}
-                                        onChange={handleToggleChange('compoundWins')}
-                                        type='checkbox'
-                                    />
-                                    <span>Compound Wins</span>
-                                </label>
-                                <label className='launch-ai-bot-modal__toggle-row'>
-                                    <input
-                                        checked={tradingParams.balanceStaking}
-                                        onChange={handleToggleChange('balanceStaking')}
-                                        type='checkbox'
-                                    />
-                                    <span>Balance % Staking</span>
-                                </label>
-                                <label className='launch-ai-bot-modal__toggle-row launch-ai-bot-modal__toggle-row--disabled'>
-                                    <input
-                                        checked={tradingParams.allMarketsMonitor}
-                                        disabled
-                                        onChange={handleToggleChange('allMarketsMonitor')}
-                                        type='checkbox'
-                                    />
-                                    <span>All Markets Monitor</span>
-                                </label>
-                            </div>
                         </div>
                     </div>
 
                     {/* Mini Run Panel */}
                     <div className='launch-ai-bot-modal__run-panel'>
                         <Text size='xs' color='less-prominent'>Mini run panel</Text>
-                        <div className='launch-ai-bot-modal__strategy-status'>
-                            <Text size='xs' weight='bold'>State</Text>
-                            <Text size='xs'>{String(strategyState).replace(/_/g, ' ')}</Text>
-                        </div>
                         <div className='launch-ai-bot-modal__stats-table'>
                             <div className='launch-ai-bot-modal__stats-header'>
                                 <Text size='xs' weight='bold'>W / L</Text>

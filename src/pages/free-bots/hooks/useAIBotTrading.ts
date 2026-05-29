@@ -5,11 +5,8 @@ import { executeTradeLogic } from '../utils/trade-executor';
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import { observer } from '@/external/bot-skeleton/utils/observer';
 import { LogTypes } from '@/external/bot-skeleton';
-import { useStore } from '@/hooks/useStore';
 
 type BotState = 'running' | 'stopped';
-type HedgeStrategyState = 'idle' | 'watching_repeats' | 'armed_waiting_breakout' | 'executing' | 'cooldown' | 'stopped';
-type CycleResult = 'loss' | 'win' | null;
 
 interface TradingStats {
     wins: number;
@@ -19,25 +16,17 @@ interface TradingStats {
 }
 
 interface TradingParams {
-    balanceStaking?: boolean;
-    baseStakePercent?: string;
-    compoundWins?: boolean;
-    ignoreIfLeastThree?: boolean;
-    ignoreIfTopThree?: boolean;
-    martingale: string;
-    recoveryStakePercent?: string;
-    repeatCount?: string;
     stakeAmount: string;
-    stopLoss: string;
+    martingale: string;
     takeProfit: string;
+    stopLoss: string;
 }
 
 interface ContractTracker {
-    barrier?: string;
-    cycleId?: string;
     id: string;
     stake: number;
     type: string;
+    barrier?: string;
 }
 
 interface AnalysisData {
@@ -46,37 +35,10 @@ interface AnalysisData {
     decimalPlaces: number | null;
 }
 
-const clampInteger = (value: string | undefined, min: number, max: number, fallback: number) => {
-    const parsed = Number.parseInt(value || '', 10);
-    if (!Number.isFinite(parsed)) return fallback;
-    return Math.max(min, Math.min(max, parsed));
-};
-
-const parseOptionalNumber = (value: string | undefined) => {
-    if (value === undefined || value === null || String(value).trim() === '') return null;
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : null;
-};
-
-const getRankedDigits = (digits: number[], direction: 'highest' | 'lowest') => {
-    const counts = Array.from({ length: 10 }, (_, digit) => ({
-        count: digits.filter(item => item === digit).length,
-        digit,
-    }));
-    return counts
-        .sort((a, b) => direction === 'highest' ? b.count - a.count || a.digit - b.digit : a.count - b.count || a.digit - b.digit)
-        .slice(0, 3)
-        .map(item => item.digit);
-};
-
-const getCurrency = () => api_base?.account_info?.currency || localStorage.getItem('currency') || 'USD';
-
 export const useAIBotTrading = (bot: TAIBot, tradingParams: TradingParams, analysisData: AnalysisData) => {
     const { digits, quotes, decimalPlaces } = analysisData;
-    const { chart_store, client_store } = useStore();
     
     const [botState, setBotState] = useState<BotState>('stopped');
-    const [strategyState, setStrategyState] = useState<HedgeStrategyState>('idle');
     const [statistics, setStatistics] = useState<TradingStats>({
         wins: 0,
         losses: 0,
@@ -88,13 +50,7 @@ export const useAIBotTrading = (bot: TAIBot, tradingParams: TradingParams, analy
     const currentStakeRef = useRef<number>(0);
     const activeContractsRef = useRef<ContractTracker[]>([]);
     const contractSubscriptionsRef = useRef<Set<string>>(new Set());
-    const executionLockedRef = useRef<boolean>(false);
     const isRunningRef = useRef<boolean>(false);
-    const lastCycleResultRef = useRef<CycleResult>(null);
-    const lastExecutedSignalRef = useRef<string>('');
-    const lastProcessedTickRef = useRef<number>(0);
-    const lastSetupSignatureRef = useRef<string>('');
-    const lastWinProfitRef = useRef<number>(0);
     const waitingForNextTradeRef = useRef<boolean>(false);
     
     // Stable refs for interval callback
@@ -162,6 +118,17 @@ export const useAIBotTrading = (bot: TAIBot, tradingParams: TradingParams, analy
         
         addLog(resultMessage);
         
+        // Contract outcome processed
+        
+        // Update statistics immediately for EACH individual contract
+        setStatistics(prev => ({
+            ...prev,
+            wins: prev.wins + (isWin ? 1 : 0),
+            losses: prev.losses + (isWin ? 0 : 1),
+            pnl: prev.pnl + profit,
+            totalTrades: prev.totalTrades + 1,
+        }));
+        
         // Remove from active contracts
         activeContractsRef.current.splice(contractIndex, 1);
 
@@ -169,47 +136,22 @@ export const useAIBotTrading = (bot: TAIBot, tradingParams: TradingParams, analy
         if (bot.logicType.includes('OVER_UNDER')) {
             currentRoundContractsRef.current.push({ id: contractId, profit, isWin });
             
-            // When both contracts from current round are complete, settle one hedge cycle.
+            // When both contracts from current round are complete, check martingale
             if (activeContractsRef.current.length === 0 && currentRoundContractsRef.current.length === 2) {
-                const combinedProfit = currentRoundContractsRef.current.reduce((sum, item) => sum + item.profit, 0);
-                const cycleWon = combinedProfit > 0;
-                lastCycleResultRef.current = cycleWon ? 'win' : 'loss';
-                lastWinProfitRef.current = cycleWon ? combinedProfit : 0;
-
-                addLog(`Hedge cycle ${cycleWon ? 'won' : 'lost'}: ${combinedProfit.toFixed(2)} ${getCurrency()}`);
-
-                setStatistics(prev => {
-                    const newPnL = prev.pnl + combinedProfit;
-                    const takeProfitValue = parseOptionalNumber(tradingParams.takeProfit);
-                    const stopLossValue = parseOptionalNumber(tradingParams.stopLoss);
-
-                    if (takeProfitValue !== null && newPnL >= takeProfitValue) {
-                        addLog('Take profit reached. Strategy stopped.');
-                        isRunningRef.current = false;
-                        waitingForNextTradeRef.current = false;
-                        setBotState('stopped');
-                        setStrategyState('stopped');
-                        contractSubscriptionsRef.current.clear();
-                    } else if (stopLossValue !== null && newPnL <= -Math.abs(stopLossValue)) {
-                        addLog('Stop loss reached. Strategy stopped.');
-                        isRunningRef.current = false;
-                        waitingForNextTradeRef.current = false;
-                        setBotState('stopped');
-                        setStrategyState('stopped');
-                        contractSubscriptionsRef.current.clear();
-                    } else if (isRunningRef.current) {
-                        setStrategyState('watching_repeats');
-                    }
-
-                    return {
-                        ...prev,
-                        losses: prev.losses + (cycleWon ? 0 : 1),
-                        pnl: newPnL,
-                        totalTrades: prev.totalTrades + 1,
-                        wins: prev.wins + (cycleWon ? 1 : 0),
-                    };
-                });
+                const bothLost = currentRoundContractsRef.current.every(c => !c.isWin);
                 
+                if (bothLost) {
+                    // Both contracts lost - apply martingale
+                    const martingaleValue = parseFloat(tradingParams.martingale);
+                    if (!isNaN(martingaleValue) && martingaleValue > 0) {
+                        currentStakeRef.current *= martingaleValue;
+                    }
+                } else {
+                    // At least one won (hedging worked) - reset to initial stake
+                    currentStakeRef.current = parseFloat(tradingParams.stakeAmount);
+                }
+                
+                // Clear round data for next round
                 currentRoundContractsRef.current = [];
             }
                 
@@ -223,25 +165,36 @@ export const useAIBotTrading = (bot: TAIBot, tradingParams: TradingParams, analy
             } else {
                 currentStakeRef.current = parseFloat(tradingParams.stakeAmount);
             }
-
-            setStatistics(prev => {
-                const newPnL = prev.pnl + profit;
-                return {
-                    ...prev,
-                    losses: prev.losses + (isWin ? 0 : 1),
-                    pnl: newPnL,
-                    totalTrades: prev.totalTrades + 1,
-                    wins: prev.wins + (isWin ? 1 : 0),
-                };
-            });
         }
+
+        // Check stop loss and take profit after each contract
+        setStatistics(prev => {
+            const newPnL = prev.pnl + profit;
+            const takeProfitValue = parseFloat(tradingParams.takeProfit);
+            const stopLossValue = parseFloat(tradingParams.stopLoss);
+
+            if (!isNaN(takeProfitValue) && newPnL >= takeProfitValue) {
+                addLog(`Take profit reached: ${newPnL.toFixed(2)} USD`);
+                isRunningRef.current = false;
+                waitingForNextTradeRef.current = false;
+                setBotState('stopped');
+                contractSubscriptionsRef.current.clear();
+            } else if (!isNaN(stopLossValue) && newPnL <= -Math.abs(stopLossValue)) {
+                addLog(`Stop loss reached: ${newPnL.toFixed(2)} USD`);
+                isRunningRef.current = false;
+                waitingForNextTradeRef.current = false;
+                setBotState('stopped');
+                contractSubscriptionsRef.current.clear();
+            }
+
+            return prev;
+        });
         
         // Ready for next round when all active contracts are done
         if (activeContractsRef.current.length === 0) {
             waitingForNextTradeRef.current = false;
-            executionLockedRef.current = false;
         }
-    }, [bot.logicType, tradingParams, addLog]);
+    }, [bot.logicType, tradingParams, statistics.pnl, addLog]);
 
 
 
@@ -258,52 +211,50 @@ export const useAIBotTrading = (bot: TAIBot, tradingParams: TradingParams, analy
             return;
         }
 
-        const initialStake = parseOptionalNumber(tradingParams.stakeAmount);
-        if (!tradingParams.balanceStaking && (initialStake === null || initialStake < 0.7)) {
-            addLog('Trade blocked: minimum hedge stake is 0.70 total.');
+        // Initialize current stake
+        const initialStake = parseFloat(tradingParams.stakeAmount);
+        if (isNaN(initialStake) || initialStake < 0.35) {
+            addLog('Invalid stake amount. Minimum is 0.35');
             return;
         }
 
-        const martingaleValue = parseOptionalNumber(tradingParams.martingale);
-        if (martingaleValue !== null && martingaleValue < 0.7) {
-            addLog('Trade blocked: martingale hedge amount must be at least 0.70 total.');
+        // Validate martingale
+        const martingaleValue = parseFloat(tradingParams.martingale);
+        if (isNaN(martingaleValue) || martingaleValue <= 0) {
+            addLog('Invalid martingale value. Must be greater than 0');
             return;
         }
 
         try {
             await api_base.init();
             
-            currentStakeRef.current = initialStake || 0.7;
-            executionLockedRef.current = false;
+            currentStakeRef.current = initialStake;
             isRunningRef.current = true;
-            lastSetupSignatureRef.current = '';
             waitingForNextTradeRef.current = false;
             setBotState('running');
-            setStrategyState('watching_repeats');
             
-            addLog('Strategy started. Watching for repeated 4/5 setup.');
+            addLog('Bot Started...');
+            
+            addLog('AI Bot started...');
             
         } catch (error) {
             addLog(`Initialization failed: ${error.message}`);
             setBotState('stopped');
-            setStrategyState('stopped');
         }
-    }, [tradingParams, addLog]);
+    }, [bot.name, tradingParams, addLog]);
 
     // Stop trading
     const stopTrading = useCallback(() => {
         if (!isRunningRef.current) return;
 
         isRunningRef.current = false;
-        executionLockedRef.current = false;
         waitingForNextTradeRef.current = false;
         setBotState('stopped');
-        setStrategyState('stopped');
         activeContractsRef.current = [];
         currentRoundContractsRef.current = [];
         contractSubscriptionsRef.current.clear();
         
-        addLog('Strategy stopped');
+        addLog('Bot Stopped');
         
         // Clear polling
         if (pollingIntervalRef.current) {
@@ -324,13 +275,7 @@ export const useAIBotTrading = (bot: TAIBot, tradingParams: TradingParams, analy
         activeContractsRef.current = [];
         currentRoundContractsRef.current = [];
         contractSubscriptionsRef.current.clear();
-        executionLockedRef.current = false;
-        lastCycleResultRef.current = null;
-        lastExecutedSignalRef.current = '';
-        lastSetupSignatureRef.current = '';
-        lastWinProfitRef.current = 0;
-        currentStakeRef.current = parseOptionalNumber(tradingParams.stakeAmount) || 0.7;
-        setStrategyState(isRunningRef.current ? 'watching_repeats' : 'idle');
+        currentStakeRef.current = parseFloat(tradingParams.stakeAmount);
         
         // Clear polling
         if (pollingIntervalRef.current) {
@@ -428,192 +373,9 @@ export const useAIBotTrading = (bot: TAIBot, tradingParams: TradingParams, analy
         }
     }, [botState]);
 
-    const calculateHedgeStakes = useCallback(() => {
-        const balance = Number(client_store?.balance || api_base?.account_info?.balance || 0);
-        const minimumTotal = 0.7;
-        let totalBudget = parseOptionalNumber(tradingParams.stakeAmount) || minimumTotal;
-
-        if (tradingParams.balanceStaking) {
-            const percentage =
-                lastCycleResultRef.current === 'loss'
-                    ? parseOptionalNumber(tradingParams.recoveryStakePercent) ?? parseOptionalNumber(tradingParams.baseStakePercent)
-                    : parseOptionalNumber(tradingParams.baseStakePercent);
-
-            if (percentage !== null && percentage > 0 && balance > 0) {
-                totalBudget = balance * (percentage / 100);
-            } else {
-                totalBudget = minimumTotal;
-            }
-
-            if (totalBudget < minimumTotal && balance >= minimumTotal) totalBudget = minimumTotal;
-
-            if (balance > 0 && balance < minimumTotal) {
-                return { allowed: false, reason: 'Trade blocked: insufficient balance for minimum hedge.', overStake: 0, underStake: 0 };
-            }
-        } else if (lastCycleResultRef.current === 'loss') {
-            totalBudget = parseOptionalNumber(tradingParams.martingale) || totalBudget;
-        } else if (lastCycleResultRef.current === 'win' && tradingParams.compoundWins) {
-            totalBudget += Math.max(0, lastWinProfitRef.current);
-        }
-
-        if (totalBudget < minimumTotal) {
-            return { allowed: false, reason: 'Trade blocked: minimum hedge stake is 0.70 total.', overStake: 0, underStake: 0 };
-        }
-
-        const perLegStake = Number((totalBudget / 2).toFixed(2));
-        if (perLegStake < 0.35) {
-            return { allowed: false, reason: 'Trade blocked: minimum hedge stake is 0.70 total.', overStake: 0, underStake: 0 };
-        }
-
-        return { allowed: true, reason: '', overStake: perLegStake, underStake: perLegStake };
-    }, [client_store?.balance, tradingParams]);
-
-    const isSignalRejectedByQualityFilters = useCallback((historyDigits: number[]) => {
-        if (tradingParams.ignoreIfTopThree) {
-            const topThree = getRankedDigits(historyDigits, 'highest');
-            if (topThree.includes(4) || topThree.includes(5)) return 'Trade ignored: 4/5 in top three.';
-        }
-
-        if (tradingParams.ignoreIfLeastThree) {
-            const leastThree = getRankedDigits(historyDigits, 'lowest');
-            if (leastThree.includes(4) || leastThree.includes(5)) return 'Trade ignored: 4/5 in least three.';
-        }
-
-        return '';
-    }, [tradingParams.ignoreIfLeastThree, tradingParams.ignoreIfTopThree]);
-
-    // Trading loop - watches for repeated 4/5 setup, then trades only after breakout.
-    useEffect(() => {
-        if (
-            !isRunningRef.current ||
-            waitingForNextTradeRef.current ||
-            activeContractsRef.current.length > 0 ||
-            executionLockedRef.current ||
-            digits.length < 2 ||
-            lastProcessedTickRef.current === digits.length
-        ) return;
-
-        lastProcessedTickRef.current = digits.length;
-
-        if (bot.logicType !== BotLogicType.OVER_UNDER_2_DIGIT) return;
-
-        const repeatCount = clampInteger(tradingParams.repeatCount, 1, 20, 2);
-        if (digits.length < repeatCount + 1) return;
-
-        const latestDigit = digits[digits.length - 1];
-        const currentWindow = digits.slice(-repeatCount);
-        const previousWindow = digits.slice(-repeatCount - 1, -1);
-        const currentSetupSignature = currentWindow.join(',');
-        const previousSetupSignature = previousWindow.join(',');
-        const currentWindowIsSetup = currentWindow.length === repeatCount && currentWindow.every(digit => digit === 4 || digit === 5);
-        const previousWindowWasSetup = previousWindow.length === repeatCount && previousWindow.every(digit => digit === 4 || digit === 5);
-        const breakoutConfirmed = previousWindowWasSetup && latestDigit !== 4 && latestDigit !== 5;
-
-        if (currentWindowIsSetup && currentSetupSignature !== lastSetupSignatureRef.current) {
-            lastSetupSignatureRef.current = currentSetupSignature;
-            setStrategyState('armed_waiting_breakout');
-            addLog(`Pattern detected: ${currentSetupSignature}. Waiting for breakout.`);
-            return;
-        }
-
-        if (!breakoutConfirmed || lastSetupSignatureRef.current !== previousSetupSignature) {
-            setStrategyState(state => state === 'armed_waiting_breakout' ? state : 'watching_repeats');
-            return;
-        }
-
-        const symbol = chart_store?.symbol || 'R_100';
-        const signalId = `${symbol}-${digits.length}-${previousSetupSignature}-${latestDigit}`;
-        if (signalId === lastExecutedSignalRef.current) return;
-
-        const qualityRejection = isSignalRejectedByQualityFilters(digits.slice(-1000));
-        if (qualityRejection) {
-            addLog(qualityRejection);
-            lastSetupSignatureRef.current = '';
-            setStrategyState('watching_repeats');
-            return;
-        }
-
-        const stakes = calculateHedgeStakes();
-        if (!stakes.allowed) {
-            addLog(stakes.reason);
-            return;
-        }
-
-        if (!api_base || !api_base.api) {
-            addLog('API not initialized');
-            return;
-        }
-
-        executionLockedRef.current = true;
-        waitingForNextTradeRef.current = true;
-        lastExecutedSignalRef.current = signalId;
-        setStrategyState('executing');
-        addLog(`Breakout detected: ${latestDigit}. Placing UNDER 4 + OVER 5 hedge.`);
-
-        executeTradeLogic(bot.logicType, stakes.underStake, true, api_base, {
-            currency: getCurrency(),
-            overStake: stakes.overStake,
-            signalId,
-            symbol,
-            underStake: stakes.underStake,
-        }).then(contracts => {
-            if (!contracts || contracts.length !== 2) {
-                addLog('Hedge partially placed. Strategy paused for safety.');
-                isRunningRef.current = false;
-                waitingForNextTradeRef.current = false;
-                executionLockedRef.current = false;
-                setBotState('stopped');
-                setStrategyState('stopped');
-                return;
-            }
-
-            contracts.forEach(contract => {
-                activeContractsRef.current.push({
-                    barrier: contract.barrier,
-                    cycleId: signalId,
-                    id: contract.contract_id,
-                    stake: contract.stake,
-                    type: contract.contract_type,
-                });
-
-                observer.emit('bot.contract', {
-                    accountID: api_base?.account_info?.loginid || '',
-                    buy_price: contract.buy_price || contract.stake,
-                    contract_id: contract.contract_id,
-                    contract_type: contract.contract_type,
-                    longcode: contract.longcode || '',
-                });
-
-                const contractDescription = contract.contract_type === 'DIGITOVER'
-                    ? `Win payout if the last digit of ${symbol} is strictly higher than ${contract.barrier} after 1 ticks.`
-                    : `Win payout if the last digit of ${symbol} is strictly lower than ${contract.barrier} after 1 ticks.`;
-
-                addLog(contractDescription);
-            });
-
-            addLog('Trade placed: UNDER 4 + OVER 5.');
-            setStrategyState('cooldown');
-            startPollingContracts();
-        }).catch(error => {
-            addLog(`Trading error: ${error.message}`);
-            waitingForNextTradeRef.current = false;
-            executionLockedRef.current = false;
-            setStrategyState('watching_repeats');
-        });
-    }, [
-        addLog,
-        bot.logicType,
-        calculateHedgeStakes,
-        chart_store?.symbol,
-        digits,
-        isSignalRejectedByQualityFilters,
-        startPollingContracts,
-        tradingParams.repeatCount,
-    ]);
-
     // Trading loop - inline analysis when bot is running (AFTER all functions are defined)
     useEffect(() => {
-        if (false && isRunningRef.current && 
+        if (isRunningRef.current && 
             !waitingForNextTradeRef.current && 
             activeContractsRef.current.length === 0 &&
             digits.length >= 10) {
@@ -766,7 +528,6 @@ export const useAIBotTrading = (bot: TAIBot, tradingParams: TradingParams, analy
         botState,
         statistics,
         logs,
-        strategyState,
         startTrading,
         stopTrading,
         resetStats,
