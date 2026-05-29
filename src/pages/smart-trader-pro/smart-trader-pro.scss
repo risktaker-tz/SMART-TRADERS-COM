@@ -472,6 +472,47 @@
         }
     }
 
+    &__hedge-payouts {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 1rem;
+
+        @include mobile-screen {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        div {
+            display: flex;
+            flex-direction: column;
+            gap: 0.4rem;
+            border: 1px solid rgba(255, 68, 79, 0.22);
+            border-radius: 0.8rem;
+            background: var(--general-main-1);
+            min-width: 0;
+            padding: 1rem;
+        }
+
+        span {
+            color: var(--text-less-prominent);
+            font-size: 1.1rem;
+            font-weight: 900;
+            text-transform: uppercase;
+        }
+
+        strong {
+            color: #ff444f;
+            font-size: 1.5rem;
+            font-weight: 900;
+        }
+
+        small {
+            color: var(--text-less-prominent);
+            font-family: 'IBM Plex Mono', 'Courier New', monospace;
+            font-size: 1.1rem;
+            font-weight: 800;
+        }
+    }
+
     &__checks {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
