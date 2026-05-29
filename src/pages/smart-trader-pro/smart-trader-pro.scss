@@ -38,19 +38,31 @@
         }
     }
 
-    &__status {
-        border: 1px solid var(--border-normal);
-        border-radius: 999px;
-        background: var(--general-main-2);
-        color: var(--text-less-prominent);
-        font-size: 1.2rem;
-        font-weight: 800;
-        padding: 0.7rem 1.2rem;
+    &__nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.8rem;
+        justify-content: flex-end;
 
-        &.is-on {
-            border-color: rgba(0, 166, 96, 0.35);
-            background: rgba(0, 166, 96, 0.12);
-            color: #008f53;
+        @include mobile-screen {
+            justify-content: flex-start;
+            width: 100%;
+        }
+
+        button {
+            min-height: 3.6rem;
+            border: 1px solid var(--border-normal);
+            border-radius: 999px;
+            background: var(--general-main-2);
+            color: var(--text-prominent);
+            font-size: 1.2rem;
+            font-weight: 800;
+            padding: 0 1.2rem;
+
+            &:first-child {
+                border-color: rgba(255, 68, 79, 0.35);
+                color: #ff444f;
+            }
         }
     }
 

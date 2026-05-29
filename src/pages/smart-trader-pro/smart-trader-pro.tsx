@@ -34,7 +34,17 @@ type TBuyResult = {
     payout: number;
 };
 
+type TSmartTraderProProps = {
+    onNavigate?: (tabIndex: number) => void;
+};
+
 const DIGITS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+const NAV_ITEMS = [
+    { label: 'Dashboard', tab: 0 },
+    { label: 'Bot Builder', tab: 1 },
+    { label: 'Charts', tab: 3 },
+    { label: 'Analysis Tool', tab: 4 },
+];
 
 const TRADE_TYPES: Array<{ label: string; value: TTradeType }> = [
     { label: 'Matches/Differs', value: 'matches-differs' },
@@ -112,7 +122,7 @@ const getTime = () =>
         second: '2-digit',
     });
 
-const SmartTraderPro = observer(() => {
+const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     const { chart_store } = useStore();
     const { digits: streamDigits = [], quotes: streamQuotes = [], decimalPlaces, isLoading, error } = useDigitStream();
     const [tradeType, setTradeType] = useState<TTradeType>('matches-differs');
@@ -154,7 +164,7 @@ const SmartTraderPro = observer(() => {
 
     const ensureApiReady = useCallback(async () => {
         if (!isAuthenticated) {
-            throw new Error('Please log in to SMART TRADERS first.');
+            throw new Error('Trading connection is not ready yet.');
         }
 
         await api_base.init();
@@ -317,13 +327,14 @@ const SmartTraderPro = observer(() => {
                     <Text as='h1' size='m' weight='bold'>
                         Smart Trader Pro
                     </Text>
-                    <Text size='xxs' color='less-prominent'>
-                        Digit trading powered by the active SMART TRADERS Deriv session.
-                    </Text>
                 </div>
-                <div className={isAuthenticated ? 'smart-trader-pro__status is-on' : 'smart-trader-pro__status'}>
-                    {isAuthenticated ? 'Authenticated' : 'Login required'}
-                </div>
+                <nav className='smart-trader-pro__nav' aria-label='Smart Trader Pro navigation'>
+                    {NAV_ITEMS.map(item => (
+                        <button key={item.tab} type='button' onClick={() => onNavigate?.(item.tab)}>
+                            {item.label}
+                        </button>
+                    ))}
+                </nav>
             </header>
 
             <div className='smart-trader-pro__trade-types' aria-label='Digit trade types'>
@@ -467,11 +478,6 @@ const SmartTraderPro = observer(() => {
                               : 'Buy Contract'}
                     </button>
 
-                    {!isAuthenticated && (
-                        <Text size='xxs' color='loss-danger'>
-                            Login from SMART TRADERS first so this panel uses the correct app session.
-                        </Text>
-                    )}
                 </div>
             </section>
 

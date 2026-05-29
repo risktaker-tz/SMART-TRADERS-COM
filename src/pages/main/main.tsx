@@ -87,7 +87,7 @@ const AppWrapper = observer(() => {
         [key: string]: string;
     };
     const { clear } = summary_card;
-    const { DASHBOARD, BOT_BUILDER } = DBOT_TABS;
+    const { DASHBOARD, BOT_BUILDER, SMART_TRADER_PRO } = DBOT_TABS;
     const init_render = React.useRef(true);
     const hash = [
         'dashboard',
@@ -109,6 +109,7 @@ const AppWrapper = observer(() => {
     const [right_tab_shadow, setRightTabShadow] = useState<boolean>(false);
     const [is_more_dropdown_visible, setMoreDropdownVisible] = useState(false);
     const [open_tabs_after_more, setOpenTabsAfterMore] = useState<number[]>([]);
+    const is_smart_trader_focused = active_tab === SMART_TRADER_PRO;
 
     const handleMoreClick = () => {
         setMoreDropdownVisible(!is_more_dropdown_visible);
@@ -501,6 +502,7 @@ const AppWrapper = observer(() => {
                 <div
                     className={classNames('main__container', {
                         'main__container--active': active_tour && active_tab === DASHBOARD && !isDesktop,
+                        'main__container--smart-trader-focused': is_smart_trader_focused,
                     })}
                 >
                     <div className='main__container__tabs-wrapper'>
@@ -569,7 +571,7 @@ const AppWrapper = observer(() => {
                                 <Suspense
                                     fallback={<ChunkLoader message={localize('Please wait, loading Smart Trader Pro...')} />}
                                 >
-                                    <SmartTraderPro />
+                                    <SmartTraderPro onNavigate={handleTabChange} />
                                 </Suspense>
                             </div>
                             <div
@@ -699,14 +701,16 @@ const AppWrapper = observer(() => {
                 </div>
             </div>
             <DesktopWrapper>
-                <div className='main__run-strategy-wrapper'>
-                    <RunStrategy />
-                    <RunPanel />
-                </div>
+                {!is_smart_trader_focused && (
+                    <div className='main__run-strategy-wrapper'>
+                        <RunStrategy />
+                        <RunPanel />
+                    </div>
+                )}
                 <ChartModal />
                 <TradingViewModal />
             </DesktopWrapper>
-            <MobileWrapper>{!is_open && <RunPanel />}</MobileWrapper>
+            <MobileWrapper>{!is_open && !is_smart_trader_focused && <RunPanel />}</MobileWrapper>
             <Dialog
                 cancel_button_text={cancel_button_text || localize('Cancel')}
                 className={classNames('dc-dialog__wrapper--fixed', {
