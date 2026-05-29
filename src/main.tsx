@@ -54,18 +54,21 @@ const initializeAppSettings = async () => {
     const currentLocalStorageAppId = localStorage.getItem('config.app_id');
     const currentLocalStorageLegacyAppId = localStorage.getItem('config.legacy_app_id');
     const currentLocalStorageRedirectUrl = localStorage.getItem('config.redirect_url');
+    const currentLocalStorageOauthScopes = localStorage.getItem('config.oauth_scopes');
     
     try {
         // Fetch Deriv OAuth settings from Supabase database.
-        const [dbAppId, dbLegacyAppId, dbRedirectUrl] = await Promise.all([
+        const [dbAppId, dbLegacyAppId, dbRedirectUrl, dbOauthScopes] = await Promise.all([
             getAppSetting('app_id'),
             getAppSetting('legacy_app_id'),
             getAppSetting('redirect_url'),
+            getAppSetting('oauth_scopes'),
         ]);
         
         const appId = dbAppId || currentLocalStorageAppId || DEFAULT_APP_SETTINGS.app_id;
         const legacyAppId = dbLegacyAppId || currentLocalStorageLegacyAppId || DEFAULT_APP_SETTINGS.legacy_app_id;
         const redirectUrl = dbRedirectUrl || currentLocalStorageRedirectUrl || DEFAULT_APP_SETTINGS.redirect_url;
+        const oauthScopes = dbOauthScopes || currentLocalStorageOauthScopes || DEFAULT_APP_SETTINGS.oauth_scopes;
 
         if (appId) {
             // Only update localStorage if the value is different (avoid unnecessary writes)
@@ -78,6 +81,9 @@ const initializeAppSettings = async () => {
         }
         if (redirectUrl && redirectUrl !== currentLocalStorageRedirectUrl) {
             localStorage.setItem('config.redirect_url', redirectUrl);
+        }
+        if (oauthScopes && oauthScopes !== currentLocalStorageOauthScopes) {
+            localStorage.setItem('config.oauth_scopes', oauthScopes);
         }
         // If dbAppId is null/empty, keep existing localStorage value (don't clear it)
     } catch (error) {

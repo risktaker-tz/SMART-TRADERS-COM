@@ -16,7 +16,7 @@ export const DEFAULT_APP_SETTINGS = {
     redirect_url:
         typeof window !== 'undefined' ? `${window.location.origin}/callback` : 'https://dsmarttraders.site/callback',
     affiliate_link: 'https://track.deriv.com/_lrL8kwhR7KFMjdsyM5hasGNd7ZgqdRLk/1/',
-    oauth_scopes: 'trade account_manage',
+    oauth_scopes: 'trade',
     legacy_auth_enabled: 'true',
     support_contact: '',
     public_site_url: 'https://dsmarttraders.site',
