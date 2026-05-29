@@ -1,7 +1,11 @@
 @use 'components/shared/styles/mixins' as *;
 
 .smart-trader-pro {
-    min-height: 100%;
+    height: 100%;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
     background: var(--general-main-1);
     color: var(--text-prominent);
     padding: 1.6rem;
@@ -102,7 +106,7 @@
     &__card {
         display: grid;
         grid-template-columns: minmax(0, 1fr) minmax(32rem, 1.15fr) minmax(32rem, 1fr);
-        overflow: hidden;
+        overflow: visible;
         border: 1px solid var(--border-normal);
         border-radius: 1.2rem;
         background: var(--general-main-1);
@@ -422,8 +426,9 @@
 
         @include mobile-screen {
             position: sticky;
-            bottom: 1.2rem;
+            bottom: 0;
             z-index: 2;
+            box-shadow: 0 0.8rem 2rem rgba(0, 0, 0, 0.18);
         }
     }
 
