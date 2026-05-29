@@ -155,11 +155,40 @@
             text-transform: uppercase;
         }
 
+    }
+
+    &__market-current {
+        display: flex;
+        gap: 1rem;
+        align-items: center;
+        justify-content: space-between;
+        width: 100%;
+        min-height: 4.6rem;
+        border: 1px solid var(--border-normal);
+        border-radius: 0.8rem;
+        background: var(--general-main-2);
+        color: var(--text-prominent);
+        cursor: pointer;
+        padding: 0.9rem 1rem;
+        text-align: left;
+
         strong {
-            color: var(--text-prominent);
+            min-width: 0;
+            color: inherit;
             font-size: 1.35rem;
             font-weight: 900;
             line-height: 1.25;
+        }
+
+        em {
+            flex: 0 0 auto;
+            border-radius: 999px;
+            background: rgba(255, 68, 79, 0.1);
+            color: #ff444f;
+            font-size: 1.1rem;
+            font-style: normal;
+            font-weight: 900;
+            padding: 0.5rem 0.8rem;
         }
     }
 

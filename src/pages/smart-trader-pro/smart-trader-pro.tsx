@@ -307,6 +307,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     const { digits: streamDigits = [], quotes: streamQuotes = [], decimalPlaces, isLoading, error } = useDigitStream();
     const [markets, setMarkets] = useState<TDigitMarket[]>(() => getDigitMarkets(api_base.active_symbols));
     const [tradeType, setTradeType] = useState<TTradeType>('matches-differs');
+    const [isMarketListOpen, setIsMarketListOpen] = useState(false);
     const [contractMode, setContractMode] = useState<TContractMode>('DIGITMATCH');
     const [selectedDigit, setSelectedDigit] = useState(5);
     const [stake, setStake] = useState('10');
@@ -1265,21 +1266,34 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
                 <div className='smart-trader-pro__market-column'>
                     <div className='smart-trader-pro__market-select'>
                         <span>Market</span>
-                        <strong>{selectedMarketLabel ? getMarketLabel(selectedMarketLabel) : currentSymbol}</strong>
-                        <div className='smart-trader-pro__market-list' role='listbox' aria-label='Market'>
-                            {markets.map(market => (
-                                <button
-                                    key={market.symbol}
-                                    className={currentSymbol === market.symbol ? 'is-active' : ''}
-                                    role='option'
-                                    aria-selected={currentSymbol === market.symbol}
-                                    type='button'
-                                    onClick={() => chart_store?.onSymbolChange(market.symbol)}
-                                >
-                                    {getMarketLabel(market)}
-                                </button>
-                            ))}
-                        </div>
+                        <button
+                            className='smart-trader-pro__market-current'
+                            type='button'
+                            aria-expanded={isMarketListOpen}
+                            onClick={() => setIsMarketListOpen(isOpen => !isOpen)}
+                        >
+                            <strong>{selectedMarketLabel ? getMarketLabel(selectedMarketLabel) : currentSymbol}</strong>
+                            <em>{isMarketListOpen ? 'Hide' : 'Change'}</em>
+                        </button>
+                        {isMarketListOpen && (
+                            <div className='smart-trader-pro__market-list' role='listbox' aria-label='Market'>
+                                {markets.map(market => (
+                                    <button
+                                        key={market.symbol}
+                                        className={currentSymbol === market.symbol ? 'is-active' : ''}
+                                        role='option'
+                                        aria-selected={currentSymbol === market.symbol}
+                                        type='button'
+                                        onClick={() => {
+                                            chart_store?.onSymbolChange(market.symbol);
+                                            setIsMarketListOpen(false);
+                                        }}
+                                    >
+                                        {getMarketLabel(market)}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
                     </div>
                     <div className='smart-trader-pro__tick'>
                         <div className='smart-trader-pro__price'>
