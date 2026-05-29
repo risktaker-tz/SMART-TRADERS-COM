@@ -379,6 +379,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     const durationNumber = Math.max(1, Math.min(10, Number(duration) || 1));
     const selectedContractModes = CONTRACT_MODES[tradeType];
     const currentSymbol = markets.some(market => market.symbol === symbol) ? symbol : markets[0]?.symbol || symbol;
+    const selectedMarketLabel = markets.find(market => market.symbol === currentSymbol);
     const isOverUnderStrategy = tradeType === 'over-under' && overUnderSettings.enabled;
     const isEvenOddStrategy = tradeType === 'even-odd' && evenOddSettings.enabled;
     const isStrategyEnabled = isOverUnderStrategy || isEvenOddStrategy;
@@ -1262,16 +1263,24 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
 
             <section className={`smart-trader-pro__card ${tradeType === 'even-odd' ? 'is-even-odd' : ''}`}>
                 <div className='smart-trader-pro__market-column'>
-                    <label className='smart-trader-pro__market-select'>
+                    <div className='smart-trader-pro__market-select'>
                         <span>Market</span>
-                        <select value={currentSymbol} onChange={event => chart_store?.onSymbolChange(event.target.value)}>
+                        <strong>{selectedMarketLabel ? getMarketLabel(selectedMarketLabel) : currentSymbol}</strong>
+                        <div className='smart-trader-pro__market-list' role='listbox' aria-label='Market'>
                             {markets.map(market => (
-                                <option key={market.symbol} value={market.symbol}>
+                                <button
+                                    key={market.symbol}
+                                    className={currentSymbol === market.symbol ? 'is-active' : ''}
+                                    role='option'
+                                    aria-selected={currentSymbol === market.symbol}
+                                    type='button'
+                                    onClick={() => chart_store?.onSymbolChange(market.symbol)}
+                                >
                                     {getMarketLabel(market)}
-                                </option>
+                                </button>
                             ))}
-                        </select>
-                    </label>
+                        </div>
+                    </div>
                     <div className='smart-trader-pro__tick'>
                         <div className='smart-trader-pro__price'>
                             <span>{priceWithoutLast}</span>

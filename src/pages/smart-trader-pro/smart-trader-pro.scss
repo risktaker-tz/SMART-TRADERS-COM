@@ -146,7 +146,7 @@
     &__market-select {
         display: flex;
         flex-direction: column;
-        gap: 0.6rem;
+        gap: 0.8rem;
 
         span {
             color: var(--text-less-prominent);
@@ -155,16 +155,52 @@
             text-transform: uppercase;
         }
 
-        select {
+        strong {
+            color: var(--text-prominent);
+            font-size: 1.35rem;
+            font-weight: 900;
+            line-height: 1.25;
+        }
+    }
+
+    &__market-list {
+        display: flex;
+        flex-direction: column;
+        gap: 0.6rem;
+        max-height: 31rem;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 0.2rem 0.4rem 0.2rem 0;
+        scrollbar-width: thin;
+
+        &::-webkit-scrollbar {
+            width: 0.8rem;
+        }
+
+        &::-webkit-scrollbar-thumb {
+            border-radius: 999px;
+            background: rgba(255, 68, 79, 0.42);
+        }
+
+        button {
             width: 100%;
-            min-height: 4.4rem;
+            min-height: 4.2rem;
             border: 1px solid var(--border-normal);
             border-radius: 0.8rem;
             background: var(--general-main-2);
             color: var(--text-prominent);
-            font-size: 1.4rem;
-            font-weight: 700;
-            padding: 0 1.2rem;
+            cursor: pointer;
+            font-size: 1.25rem;
+            font-weight: 800;
+            line-height: 1.25;
+            padding: 0.8rem 1rem;
+            text-align: left;
+
+            &.is-active {
+                border-color: #ff444f;
+                background: rgba(255, 68, 79, 0.1);
+                color: #ff444f;
+            }
         }
     }
 
