@@ -108,6 +108,18 @@ const getDominantParity = (percentages: number[]) => {
     return null;
 };
 
+const isDigitInRank = (percentages: number[], digits: number[], rank: 'least' | 'top') => {
+    const ranked = percentages
+        .map((percentage, digit) => ({ digit, percentage }))
+        .filter(item => item.percentage > 0)
+        .sort((a, b) =>
+            rank === 'top' ? b.percentage - a.percentage || a.digit - b.digit : a.percentage - b.percentage || a.digit - b.digit
+        )
+        .slice(0, 3);
+
+    return ranked.some(item => digits.includes(item.digit));
+};
+
 const getMessagePayload = (message: any) => message?.data ?? message;
 
 const SmartTraderPro = observer(() => {
@@ -123,17 +135,29 @@ const SmartTraderPro = observer(() => {
     const [overProposal, setOverProposal] = useState<TProposal | null>(null);
     const [isProposalLoading, setIsProposalLoading] = useState(false);
     const [isBuying, setIsBuying] = useState(false);
+    const [hedgeEnabled, setHedgeEnabled] = useState(false);
     const [botState, setBotState] = useState<TBotState>('stopped');
     const [hedgeRepeatCount, setHedgeRepeatCount] = useState('2');
-    const [martingale, setMartingale] = useState('1');
+    const [martingale, setMartingale] = useState('');
     const [activeStake, setActiveStake] = useState(0.35);
+    const [hedgeSkipTopThree, setHedgeSkipTopThree] = useState(false);
+    const [hedgeSkipLeastThree, setHedgeSkipLeastThree] = useState(false);
+    const [hedgeBalancePercentEnabled, setHedgeBalancePercentEnabled] = useState(false);
+    const [hedgeBasePercent, setHedgeBasePercent] = useState('');
+    const [hedgeRecoveryPercent, setHedgeRecoveryPercent] = useState('');
+    const [hedgeUseRecoveryNext, setHedgeUseRecoveryNext] = useState(false);
+    const [hedgeCompoundWinsEnabled, setHedgeCompoundWinsEnabled] = useState(false);
+    const [hedgeCompoundProfit, setHedgeCompoundProfit] = useState(0);
     const [takeProfit, setTakeProfit] = useState('5');
     const [stopLoss, setStopLoss] = useState('10');
+    const [evenOddEnabled, setEvenOddEnabled] = useState(false);
     const [evenOddState, setEvenOddState] = useState<TBotState>('stopped');
     const [evenOddRepeatCount, setEvenOddRepeatCount] = useState('4');
-    const [evenOddBreakoutTarget, setEvenOddBreakoutTarget] = useState('2');
-    const [evenOddReverseDirection, setEvenOddReverseDirection] = useState(false);
-    const [evenOddMartingale, setEvenOddMartingale] = useState('1');
+    const [evenOddWatchExtraBreakouts, setEvenOddWatchExtraBreakouts] = useState(false);
+    const [evenOddMoreBreakouts, setEvenOddMoreBreakouts] = useState('1');
+    const [evenOddSameDirection, setEvenOddSameDirection] = useState(false);
+    const [evenOddBestMarket, setEvenOddBestMarket] = useState(false);
+    const [evenOddMartingale, setEvenOddMartingale] = useState('');
     const [evenOddPercentOnLoss, setEvenOddPercentOnLoss] = useState('');
     const [evenOddTakeProfit, setEvenOddTakeProfit] = useState('5');
     const [evenOddStopLoss, setEvenOddStopLoss] = useState('10');
@@ -154,7 +178,7 @@ const SmartTraderPro = observer(() => {
     const activeStakeRef = useRef(0.35);
 
     const symbol = chart_store?.symbol || 'R_100';
-    const accountInfo = api_base?.account_info as { currency?: string; loginid?: string } | undefined;
+    const accountInfo = api_base?.account_info as { balance?: number | string; currency?: string; loginid?: string } | undefined;
     const currency = accountInfo?.currency || localStorage.getItem('currency') || 'USD';
     const isAuthenticated = Boolean(V2GetActiveToken());
     const digits = Array.isArray(streamDigits) ? streamDigits : [];
@@ -169,13 +193,56 @@ const SmartTraderPro = observer(() => {
     const numericDuration = Math.max(1, Number(duration) || 1);
     const numericHedgeRepeatCount = Math.max(1, Math.min(20, Number(hedgeRepeatCount) || 2));
     const numericEvenOddRepeatCount = Math.max(2, Math.min(20, Number(evenOddRepeatCount) || 4));
-    const numericEvenOddBreakoutTarget = Math.max(2, Math.min(20, Number(evenOddBreakoutTarget) || 2));
+    const numericEvenOddBreakoutTarget = evenOddWatchExtraBreakouts
+        ? 1 + Math.max(1, Math.min(20, Number(evenOddMoreBreakouts) || 1))
+        : 1;
     const canUseBarrier = !['DIGITEVEN', 'DIGITODD'].includes(contractType);
     const activeFamilyContracts = CONTRACTS_BY_FAMILY[tradeFamily] || CONTRACTS_BY_FAMILY['matches-differs'];
     const proposal = familyProposals[contractType] || null;
     const dominantParity = getDominantParity(percentages);
+    const accountBalance = Number(accountInfo?.balance || api_base?.account_info?.balance || 0);
+    const hedgeFrequencySkipReason = useMemo(() => {
+        if (hedgeSkipTopThree && isDigitInRank(percentages, [4, 5], 'top')) return '4/5 is inside the top-three digit frequency filter.';
+        if (hedgeSkipLeastThree && isDigitInRank(percentages, [4, 5], 'least')) return '4/5 is inside the least-three digit frequency filter.';
+        return '';
+    }, [hedgeSkipLeastThree, hedgeSkipTopThree, percentages]);
+    const hedgeLegStake = useMemo(() => {
+        const baseStake = Math.max(0.35, Number(stake) || 0.35);
+
+        if (hedgeBalancePercentEnabled) {
+            if (accountBalance > 0 && accountBalance < 0.7) return 0;
+
+            const basePercent = Number(hedgeBasePercent);
+            const recoveryPercent = Number(hedgeRecoveryPercent);
+            const chosenPercent =
+                hedgeUseRecoveryNext && Number.isFinite(recoveryPercent) && recoveryPercent > 0
+                    ? recoveryPercent
+                    : Number.isFinite(basePercent) && basePercent > 0
+                      ? basePercent
+                      : 0;
+
+            if (!chosenPercent) return 0.35;
+
+            const pairBudget = (accountBalance * chosenPercent) / 100;
+            return Number((pairBudget >= 0.7 ? pairBudget / 2 : 0.35).toFixed(2));
+        }
+
+        if (hedgeCompoundWinsEnabled) return Number(Math.max(0.35, baseStake + hedgeCompoundProfit).toFixed(2));
+
+        return activeStake;
+    }, [
+        accountBalance,
+        activeStake,
+        hedgeBalancePercentEnabled,
+        hedgeBasePercent,
+        hedgeCompoundProfit,
+        hedgeCompoundWinsEnabled,
+        hedgeRecoveryPercent,
+        hedgeUseRecoveryNext,
+        stake,
+    ]);
     const evenOddTradeParity = dominantParity
-        ? evenOddReverseDirection
+        ? evenOddSameDirection
             ? dominantParity === 'even'
                 ? 'odd'
                 : 'even'
@@ -199,6 +266,11 @@ const SmartTraderPro = observer(() => {
 
         return baseStake;
     }, [evenOddLossStreak, evenOddMartingale, evenOddPercentOnLoss, evenOddUsePercentNext, stake]);
+    const isStrategyMode =
+        (tradeFamily === 'over-under' && hedgeEnabled) || (tradeFamily === 'even-odd' && evenOddEnabled);
+    const isStrategyRunning =
+        (tradeFamily === 'over-under' && botState === 'running') || (tradeFamily === 'even-odd' && evenOddState === 'running');
+    const recentParity = digits.slice(-6).map(digit => getParity(digit));
 
     useEffect(() => {
         botStateRef.current = botState;
@@ -209,8 +281,8 @@ const SmartTraderPro = observer(() => {
     }, [evenOddState]);
 
     useEffect(() => {
-        activeStakeRef.current = activeStake;
-    }, [activeStake]);
+        activeStakeRef.current = hedgeLegStake;
+    }, [hedgeLegStake]);
 
     const addLog = useCallback((message: string, tone: TTradeLog['tone'] = 'info') => {
         const time = new Date().toLocaleTimeString('en-US', {
@@ -317,8 +389,8 @@ const SmartTraderPro = observer(() => {
                             return [type, payout] as const;
                         })
                     ),
-                    requestProposal('DIGITUNDER', activeStake, 4),
-                    requestProposal('DIGITOVER', activeStake, 5),
+                    requestProposal('DIGITUNDER', hedgeLegStake, 4),
+                    requestProposal('DIGITOVER', hedgeLegStake, 5),
                 ]);
 
                 if (!isCancelled) {
@@ -347,7 +419,7 @@ const SmartTraderPro = observer(() => {
             isCancelled = true;
             window.clearTimeout(timer);
         };
-    }, [activeFamilyContracts, activeStake, addLog, isAuthenticated, numericStake, requestProposal]);
+    }, [activeFamilyContracts, addLog, hedgeLegStake, isAuthenticated, numericStake, requestProposal]);
 
     const trackContract = useCallback(
         (contractId?: number, buyPrice?: number, longcode?: string, meta: TContractMeta = { strategy: 'manual' }) => {
@@ -425,9 +497,15 @@ const SmartTraderPro = observer(() => {
                         setActiveStake(prev => {
                             if (hedgeWon) return Math.max(0.35, Number(stake) || 0.35);
                             const multiplier = Number(martingale);
-                            return Number.isFinite(multiplier) && multiplier > 0
+                            return martingale.trim() && Number.isFinite(multiplier) && multiplier > 0
                                 ? Math.max(0.35, prev * multiplier)
                                 : prev;
+                        });
+                        setHedgeUseRecoveryNext(!hedgeWon && Boolean(hedgeRecoveryPercent.trim()));
+                        setHedgeCompoundProfit(prev => {
+                            if (!hedgeCompoundWinsEnabled) return 0;
+                            if (!hedgeWon) return 0;
+                            return Number(Math.max(0, prev + group.profit).toFixed(2));
                         });
 
                         addLog(
@@ -478,7 +556,7 @@ const SmartTraderPro = observer(() => {
             setActiveStake(prev => {
                 if (isWin) return Math.max(0.35, Number(stake) || 0.35);
                 const multiplier = Number(martingale);
-                return Number.isFinite(multiplier) && multiplier > 0 ? Math.max(0.35, prev * multiplier) : prev;
+                return martingale.trim() && Number.isFinite(multiplier) && multiplier > 0 ? Math.max(0.35, prev * multiplier) : prev;
             });
 
             addLog(
@@ -486,7 +564,19 @@ const SmartTraderPro = observer(() => {
                 isWin ? 'success' : 'danger'
             );
         },
-        [addLog, currency, evenOddPercentOnLoss, evenOddStopLoss, evenOddTakeProfit, martingale, stake, stopLoss, takeProfit]
+        [
+            addLog,
+            currency,
+            evenOddPercentOnLoss,
+            evenOddStopLoss,
+            evenOddTakeProfit,
+            hedgeCompoundWinsEnabled,
+            hedgeRecoveryPercent,
+            martingale,
+            stake,
+            stopLoss,
+            takeProfit,
+        ]
     );
 
     useEffect(() => {
@@ -551,6 +641,9 @@ const SmartTraderPro = observer(() => {
         setIsBuying(true);
         try {
             const amount = activeStakeRef.current;
+            if (amount < 0.35) {
+                throw new Error('Balance is too low for the 0.70 USD hedge pair minimum.');
+            }
             const [under, over] = await Promise.all([
                 requestProposal('DIGITUNDER', amount, 4),
                 requestProposal('DIGITOVER', amount, 5),
@@ -587,16 +680,21 @@ const SmartTraderPro = observer(() => {
     }, [addLog, currency, ensureApiReady, isBuying, requestProposal, trackContract]);
 
     useEffect(() => {
-        if (botState !== 'running') return;
+        if (!hedgeEnabled || botState !== 'running') return;
         if (!shouldRunHedgeBreakout(digits, numericHedgeRepeatCount)) return;
 
         const signalKey = `${symbol}-${digits.length}-${digits[digits.length - 1]}`;
         if (lastHedgeSignalRef.current === signalKey) return;
 
         lastHedgeSignalRef.current = signalKey;
+        if (hedgeFrequencySkipReason) {
+            addLog(`${symbol}: hedge setup skipped. ${hedgeFrequencySkipReason}`);
+            return;
+        }
+
         addLog(`${symbol}: 4/5 breakout confirmed. Buying Under 4 and Over 5 together.`);
         buyHedgePair();
-    }, [addLog, botState, buyHedgePair, digits, numericHedgeRepeatCount, symbol]);
+    }, [addLog, botState, buyHedgePair, digits, hedgeEnabled, hedgeFrequencySkipReason, numericHedgeRepeatCount, symbol]);
 
     const buyEvenOddSignal = useCallback(async () => {
         if (!evenOddContractType || isBuying || evenOddActiveStake < 0.35) return;
@@ -632,7 +730,14 @@ const SmartTraderPro = observer(() => {
     }, [addLog, currency, ensureApiReady, evenOddActiveStake, evenOddContractType, isBuying, requestProposal, trackContract]);
 
     useEffect(() => {
-        if (tradeFamily !== 'even-odd' || evenOddState !== 'running' || isBuying || !dominantParity || !evenOddContractType) {
+        if (
+            tradeFamily !== 'even-odd' ||
+            !evenOddEnabled ||
+            evenOddState !== 'running' ||
+            isBuying ||
+            !dominantParity ||
+            !evenOddContractType
+        ) {
             return;
         }
 
@@ -676,6 +781,7 @@ const SmartTraderPro = observer(() => {
         digits,
         dominantParity,
         evenOddContractType,
+        evenOddEnabled,
         evenOddState,
         isBuying,
         latestDigit,
@@ -690,6 +796,40 @@ const SmartTraderPro = observer(() => {
         if (nextFamily === 'matches-differs') setContractType('DIGITMATCH');
         if (nextFamily === 'over-under') setContractType('DIGITOVER');
         if (nextFamily === 'even-odd') setContractType('DIGITEVEN');
+    };
+
+    const handleStrategyAction = () => {
+        if (tradeFamily === 'over-under') {
+            if (!hedgeEnabled) return;
+
+            if (botState === 'running') {
+                setBotState('stopped');
+                addLog('4/5 breakout hedge stopped.');
+                return;
+            }
+
+            lastHedgeSignalRef.current = null;
+            setActiveStake(Math.max(0.35, Number(stake) || 0.35));
+            setBotState('running');
+            addLog('4/5 breakout hedge running. Waiting for a live setup.');
+            return;
+        }
+
+        if (tradeFamily === 'even-odd') {
+            if (!evenOddEnabled) return;
+
+            if (evenOddState === 'running') {
+                setEvenOddState('stopped');
+                evenOddSetupRef.current = null;
+                addLog('Even/Odd breakout stopped.');
+                return;
+            }
+
+            evenOddSetupRef.current = null;
+            evenOddLastSignalRef.current = null;
+            setEvenOddState('running');
+            addLog('Even/Odd breakout running. Waiting for distribution, setup streak, then breakout.');
+        }
     };
 
     const predictionText = useMemo(() => {
@@ -827,8 +967,27 @@ const SmartTraderPro = observer(() => {
                                 {isProposalLoading ? '...' : proposal ? `${proposal.payout.toFixed(2)} ${currency}` : '-'}
                             </strong>
                         </div>
-                        <button disabled={!proposal || isBuying || !isAuthenticated} onClick={() => buyFromProposal(proposal, contractType)}>
-                            {isBuying ? 'Sending...' : `Buy @ ${(proposal?.askPrice || numericStake || 0).toFixed(2)} ${currency}`}
+                        <button
+                            disabled={
+                                isBuying ||
+                                !isAuthenticated ||
+                                (isStrategyMode ? false : !proposal)
+                            }
+                            onClick={() => {
+                                if (isStrategyMode) {
+                                    handleStrategyAction();
+                                    return;
+                                }
+                                buyFromProposal(proposal, contractType);
+                            }}
+                        >
+                            {isBuying
+                                ? 'Sending...'
+                                : isStrategyMode
+                                  ? isStrategyRunning
+                                      ? 'Stop strategy'
+                                      : 'Start/Run strategy'
+                                  : `Buy @ ${(proposal?.askPrice || numericStake || 0).toFixed(2)} ${currency}`}
                         </button>
                     </div>
                 </section>
@@ -844,9 +1003,25 @@ const SmartTraderPro = observer(() => {
                                 Buys Under 4 and Over 5 together after the configured 4/5 setup breaks.
                             </Text>
                         </div>
+                        <label className='smart-trader-pro__toggle'>
+                            <input
+                                checked={hedgeEnabled}
+                                type='checkbox'
+                                onChange={event => {
+                                    setHedgeEnabled(event.target.checked);
+                                    if (!event.target.checked) {
+                                        setBotState('stopped');
+                                        lastHedgeSignalRef.current = null;
+                                    }
+                                }}
+                            />
+                            <span>Strategy On/Off</span>
+                        </label>
                         <div className='smart-trader-pro__hedge-payouts'>
                             <span>Under 4: {underProposal ? `${underProposal.payout.toFixed(2)} ${currency}` : '-'}</span>
                             <span>Over 5: {overProposal ? `${overProposal.payout.toFixed(2)} ${currency}` : '-'}</span>
+                            <span>Stake: {hedgeLegStake > 0 ? `${hedgeLegStake.toFixed(2)} ${currency}` : 'Blocked'}</span>
+                            <span>Status: {botState === 'running' ? 'Running' : hedgeEnabled ? 'Ready' : 'Off'}</span>
                         </div>
                         <div className='smart-trader-pro__inputs smart-trader-pro__inputs--stacked'>
                             <label>
@@ -855,7 +1030,31 @@ const SmartTraderPro = observer(() => {
                             </label>
                             <label>
                                 <span>Martingale</span>
-                                <input min='1' step='0.1' type='number' value={martingale} onChange={event => setMartingale(event.target.value)} />
+                                <input min='1' step='0.1' type='number' value={martingale} onChange={event => setMartingale(event.target.value)} placeholder='Blank = off' />
+                            </label>
+                            <label>
+                                <span>Base % balance</span>
+                                <input
+                                    disabled={!hedgeBalancePercentEnabled}
+                                    min='0'
+                                    step='0.1'
+                                    type='number'
+                                    value={hedgeBasePercent}
+                                    onChange={event => setHedgeBasePercent(event.target.value)}
+                                    placeholder='Blank = min'
+                                />
+                            </label>
+                            <label>
+                                <span>Recovery %</span>
+                                <input
+                                    disabled={!hedgeBalancePercentEnabled}
+                                    min='0'
+                                    step='0.1'
+                                    type='number'
+                                    value={hedgeRecoveryPercent}
+                                    onChange={event => setHedgeRecoveryPercent(event.target.value)}
+                                    placeholder='After loss'
+                                />
                             </label>
                             <label>
                                 <span>Take profit</span>
@@ -866,20 +1065,39 @@ const SmartTraderPro = observer(() => {
                                 <input min='0' step='0.01' type='number' value={stopLoss} onChange={event => setStopLoss(event.target.value)} />
                             </label>
                         </div>
+                        <label className='smart-trader-pro__toggle'>
+                            <input checked={hedgeSkipTopThree} type='checkbox' onChange={event => setHedgeSkipTopThree(event.target.checked)} />
+                            <span>Skip top-3 4/5</span>
+                        </label>
+                        <label className='smart-trader-pro__toggle'>
+                            <input checked={hedgeSkipLeastThree} type='checkbox' onChange={event => setHedgeSkipLeastThree(event.target.checked)} />
+                            <span>Skip least-3 4/5</span>
+                        </label>
+                        <label className='smart-trader-pro__toggle'>
+                            <input
+                                checked={hedgeBalancePercentEnabled}
+                                type='checkbox'
+                                onChange={event => setHedgeBalancePercentEnabled(event.target.checked)}
+                            />
+                            <span>Balance % staking</span>
+                        </label>
+                        <label className='smart-trader-pro__toggle'>
+                            <input
+                                checked={hedgeCompoundWinsEnabled}
+                                type='checkbox'
+                                onChange={event => {
+                                    setHedgeCompoundWinsEnabled(event.target.checked);
+                                    if (!event.target.checked) setHedgeCompoundProfit(0);
+                                }}
+                            />
+                            <span>Compound wins</span>
+                        </label>
                         <div className='smart-trader-pro__bot-actions'>
                             <button
                                 className={botState === 'running' ? 'is-stop' : ''}
-                                disabled={!isAuthenticated || isBuying}
+                                disabled={!isAuthenticated || isBuying || !hedgeEnabled}
                                 onClick={() => {
-                                    if (botState === 'running') {
-                                        setBotState('stopped');
-                                        addLog('4/5 breakout hedge stopped.');
-                                    } else {
-                                        const baseStake = Math.max(0.35, Number(stake) || 0.35);
-                                        setActiveStake(baseStake);
-                                        setBotState('running');
-                                        addLog('4/5 breakout hedge running. Waiting for a live setup.');
-                                    }
+                                    handleStrategyAction();
                                 }}
                             >
                                 {botState === 'running' ? 'Stop bot' : 'Start bot'}
@@ -901,9 +1119,26 @@ const SmartTraderPro = observer(() => {
                                     Watches the top-four digit distribution, waits for an opposite-parity streak, then buys on the configured breakout.
                                 </Text>
                             </div>
+                            <label className='smart-trader-pro__toggle'>
+                                <input
+                                    checked={evenOddEnabled}
+                                    type='checkbox'
+                                    onChange={event => {
+                                        setEvenOddEnabled(event.target.checked);
+                                        if (!event.target.checked) {
+                                            setEvenOddState('stopped');
+                                            evenOddSetupRef.current = null;
+                                            evenOddLastSignalRef.current = null;
+                                        }
+                                    }}
+                                />
+                                <span>Strategy On/Off</span>
+                            </label>
                             <div className='smart-trader-pro__hedge-payouts'>
                                 <span>Distribution: {dominantParity ? dominantParity.toUpperCase() : 'Waiting'}</span>
                                 <span>Trade: {evenOddContractType ? CONTRACT_LABELS[evenOddContractType] : '-'}</span>
+                                <span>Last 6: {recentParity.length ? recentParity.map(parity => parity[0].toUpperCase()).join(' ') : '-'}</span>
+                                <span>Status: {evenOddState === 'running' ? 'Running' : evenOddEnabled ? 'Ready' : 'Off'}</span>
                             </div>
                             <div className='smart-trader-pro__inputs smart-trader-pro__inputs--stacked'>
                                 <label>
@@ -918,14 +1153,15 @@ const SmartTraderPro = observer(() => {
                                     />
                                 </label>
                                 <label>
-                                    <span>Breakout target</span>
+                                    <span>More breakouts</span>
                                     <input
-                                        min='2'
+                                        disabled={!evenOddWatchExtraBreakouts}
+                                        min='1'
                                         max='20'
                                         step='1'
                                         type='number'
-                                        value={evenOddBreakoutTarget}
-                                        onChange={event => setEvenOddBreakoutTarget(event.target.value)}
+                                        value={evenOddMoreBreakouts}
+                                        onChange={event => setEvenOddMoreBreakouts(event.target.value)}
                                     />
                                 </label>
                                 <label>
@@ -939,6 +1175,7 @@ const SmartTraderPro = observer(() => {
                                             setEvenOddMartingale(event.target.value);
                                             if (event.target.value.trim()) setEvenOddPercentOnLoss('');
                                         }}
+                                        placeholder='Blank = off'
                                     />
                                 </label>
                                 <label>
@@ -965,34 +1202,42 @@ const SmartTraderPro = observer(() => {
                             </div>
                             <label className='smart-trader-pro__toggle'>
                                 <input
-                                    checked={evenOddReverseDirection}
+                                    checked={evenOddWatchExtraBreakouts}
                                     type='checkbox'
                                     onChange={event => {
-                                        setEvenOddReverseDirection(event.target.checked);
+                                        setEvenOddWatchExtraBreakouts(event.target.checked);
                                         evenOddSetupRef.current = null;
                                     }}
                                 />
-                                <span>Reverse trade direction</span>
+                                <span>Watch extra breakouts</span>
+                            </label>
+                            <label className='smart-trader-pro__toggle'>
+                                <input checked={evenOddBestMarket} type='checkbox' onChange={event => setEvenOddBestMarket(event.target.checked)} />
+                                <span>Best market auto switch</span>
+                            </label>
+                            <label className='smart-trader-pro__toggle'>
+                                <input
+                                    checked={evenOddSameDirection}
+                                    type='checkbox'
+                                    onChange={event => {
+                                        setEvenOddSameDirection(event.target.checked);
+                                        evenOddSetupRef.current = null;
+                                    }}
+                                />
+                                <span>Same direction</span>
                             </label>
                             <div className='smart-trader-pro__hedge-payouts'>
                                 <span>Stake: {evenOddActiveStake > 0 ? `${evenOddActiveStake.toFixed(2)} ${currency}` : '-'}</span>
                                 <span>P/L: {evenOddSessionPnl.toFixed(2)} {currency}</span>
+                                <span>Target: {numericEvenOddBreakoutTarget}</span>
+                                <span>Market: {evenOddBestMarket ? 'Auto' : 'Selected'}</span>
                             </div>
                             <div className='smart-trader-pro__bot-actions'>
                                 <button
                                     className={evenOddState === 'running' ? 'is-stop' : ''}
-                                    disabled={!isAuthenticated || isBuying}
+                                    disabled={!isAuthenticated || isBuying || !evenOddEnabled}
                                     onClick={() => {
-                                        if (evenOddState === 'running') {
-                                            setEvenOddState('stopped');
-                                            evenOddSetupRef.current = null;
-                                            addLog('Even/Odd breakout stopped.');
-                                        } else {
-                                            evenOddSetupRef.current = null;
-                                            evenOddLastSignalRef.current = null;
-                                            setEvenOddState('running');
-                                            addLog('Even/Odd breakout running. Waiting for distribution, setup streak, then breakout.');
-                                        }
+                                        handleStrategyAction();
                                     }}
                                 >
                                     {evenOddState === 'running' ? 'Stop bot' : 'Start bot'}
