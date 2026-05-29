@@ -47,6 +47,21 @@ const CONTRACT_LABELS: Record<TDigitContract, string> = {
     DIGITODD: 'Odd',
 };
 
+const CONTRACT_DESCRIPTIONS: Record<TDigitContract, string> = {
+    DIGITMATCH: 'Win when the final tick digit equals your selected prediction.',
+    DIGITDIFF: 'Win when the final tick digit is different from your selected prediction.',
+    DIGITOVER: 'Win when the final tick digit is higher than your selected barrier.',
+    DIGITUNDER: 'Win when the final tick digit is lower than your selected barrier.',
+    DIGITEVEN: 'Win when the final tick digit is even.',
+    DIGITODD: 'Win when the final tick digit is odd.',
+};
+
+const CONTRACTS_BY_FAMILY: Record<TTradeFamily, TDigitContract[]> = {
+    'matches-differs': ['DIGITMATCH', 'DIGITDIFF'],
+    'over-under': ['DIGITOVER', 'DIGITUNDER'],
+    'even-odd': ['DIGITEVEN', 'DIGITODD'],
+};
+
 const getDigitPercentages = (digits: number[]) => {
     const sample = digits.slice(-1000);
     const counts = DIGITS.map(() => 0);
@@ -426,23 +441,14 @@ const SmartTraderPro = observer(() => {
         return `Last digit of the price will be under ${selectedDigit}.`;
     }, [contractType, selectedDigit]);
 
+    const activeFamilyContracts = CONTRACTS_BY_FAMILY[tradeFamily];
+
     return (
         <div className='smart-trader-pro'>
             <header className='smart-trader-pro__topbar'>
-                <div>
-                    <Text as='h1' size='m' weight='bold' className='smart-trader-pro__title'>
-                        Smart Trader Pro
-                    </Text>
-                    <Text size='xs' color='less-prominent'>
-                        Digit trading workspace powered by the active SMART TRADERS Deriv session.
-                    </Text>
-                </div>
-                <div className='smart-trader-pro__account'>
-                    <span className={`smart-trader-pro__status-dot ${isAuthenticated ? 'is-on' : ''}`} />
-                    <Text size='xs' weight='bold'>
-                        {isAuthenticated ? accountInfo?.loginid || 'Connected' : 'Login required'}
-                    </Text>
-                </div>
+                <Text as='h1' size='m' weight='bold' className='smart-trader-pro__title'>
+                    Smart Trader Pro
+                </Text>
             </header>
 
             <div className='smart-trader-pro__mode-tabs'>
@@ -510,37 +516,28 @@ const SmartTraderPro = observer(() => {
                         </div>
                     </div>
 
-                    <div className='smart-trader-pro__contract-switcher'>
-                        {tradeFamily === 'matches-differs' && (
-                            <>
-                                <button className={contractType === 'DIGITMATCH' ? 'is-active' : ''} onClick={() => setContractType('DIGITMATCH')}>
-                                    Matches
+                    <div className='smart-trader-pro__contract-panels'>
+                        {activeFamilyContracts.map(type => {
+                            const isActive = contractType === type;
+
+                            return (
+                                <button
+                                    key={type}
+                                    className={isActive ? 'is-active' : ''}
+                                    onClick={() => setContractType(type)}
+                                >
+                                    <span>{CONTRACT_LABELS[type]}</span>
+                                    <strong>
+                                        {isActive && isProposalLoading
+                                            ? 'Loading payout...'
+                                            : isActive && proposal
+                                              ? `${proposal.payout.toFixed(2)} ${currency}`
+                                              : 'Select contract'}
+                                    </strong>
+                                    <em>{CONTRACT_DESCRIPTIONS[type]}</em>
                                 </button>
-                                <button className={contractType === 'DIGITDIFF' ? 'is-active' : ''} onClick={() => setContractType('DIGITDIFF')}>
-                                    Differs
-                                </button>
-                            </>
-                        )}
-                        {tradeFamily === 'over-under' && (
-                            <>
-                                <button className={contractType === 'DIGITOVER' ? 'is-active' : ''} onClick={() => setContractType('DIGITOVER')}>
-                                    Over
-                                </button>
-                                <button className={contractType === 'DIGITUNDER' ? 'is-active' : ''} onClick={() => setContractType('DIGITUNDER')}>
-                                    Under
-                                </button>
-                            </>
-                        )}
-                        {tradeFamily === 'even-odd' && (
-                            <>
-                                <button className={contractType === 'DIGITEVEN' ? 'is-active' : ''} onClick={() => setContractType('DIGITEVEN')}>
-                                    Even
-                                </button>
-                                <button className={contractType === 'DIGITODD' ? 'is-active' : ''} onClick={() => setContractType('DIGITODD')}>
-                                    Odd
-                                </button>
-                            </>
-                        )}
+                            );
+                        })}
                     </div>
 
                     <div className='smart-trader-pro__inputs'>

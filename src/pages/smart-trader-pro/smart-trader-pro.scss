@@ -36,7 +36,7 @@
         justify-content: space-between;
         gap: 1.6rem;
         max-width: 118rem;
-        margin: 0 auto 1.2rem;
+        margin: 0 auto 0.8rem;
 
         @include mobile-or-tablet-screen {
             align-items: flex-start;
@@ -46,29 +46,6 @@
 
     &__title {
         margin-bottom: 0.4rem;
-    }
-
-    &__account {
-        display: inline-flex;
-        align-items: center;
-        gap: 0.8rem;
-        min-height: 4rem;
-        border: 1px solid var(--border-normal);
-        border-radius: 0.8rem;
-        background: var(--general-main-2);
-        padding: 0.8rem 1.2rem;
-    }
-
-    &__status-dot {
-        width: 1rem;
-        height: 1rem;
-        border-radius: 50%;
-        background: var(--status-danger);
-
-        &.is-on {
-            background: var(--status-success);
-            box-shadow: 0 0 0 0.4rem rgba(0, 166, 96, 0.14);
-        }
     }
 
     &__mode-tabs {
@@ -228,25 +205,53 @@
         }
     }
 
-    &__contract-switcher {
+    &__contract-panels {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
-        border-radius: 2rem;
-        background: var(--general-main-2);
-        padding: 0.4rem;
+        gap: 1rem;
 
         button {
-            min-height: 4.4rem;
-            border: 0;
-            border-radius: 1.8rem;
-            background: transparent;
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 0.6rem;
+            min-height: 12.4rem;
+            border: 1px solid var(--border-normal);
+            border-radius: 0.8rem;
+            background: var(--general-main-2);
             color: var(--text-prominent);
-            font-weight: 700;
+            padding: 1.2rem;
+            text-align: left;
+            transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+
+            span {
+                font-size: 1.6rem;
+                font-weight: 800;
+            }
+
+            strong {
+                color: #1464f6;
+                font-size: 1.4rem;
+                font-weight: 800;
+            }
+
+            em {
+                color: var(--text-less-prominent);
+                font-size: 1.2rem;
+                font-style: normal;
+                line-height: 1.35;
+            }
 
             &.is-active {
-                background: var(--general-main-1);
-                box-shadow: 0 0.4rem 1.2rem rgba(0, 0, 0, 0.08);
+                border-color: #1464f6;
+                box-shadow: 0 0 0 0.3rem rgba(20, 100, 246, 0.1);
+                transform: translateY(-0.1rem);
             }
+        }
+
+        @include mobile-screen {
+            grid-template-columns: minmax(0, 1fr);
         }
     }
 
