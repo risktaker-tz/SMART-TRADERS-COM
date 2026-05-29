@@ -1,6 +1,7 @@
 import React, { useRef, useEffect } from 'react';
 import { CSSTransition } from 'react-transition-group';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { DBOT_TABS } from '@/constants/bot-contents';
 import usePublicFeatureFlags from '@/hooks/usePublicFeatureFlags';
 import {
     LabelPairedChartTradingviewMdRegularIcon,
@@ -65,25 +66,25 @@ const MoreDropdown = ({ is_open, onClose, onTabClick, active_tab }: TMoreDropdow
 
     const tabs = [
         {
-            index: 5,
+            index: DBOT_TABS.TRADING_VIEW,
             id: 'id-trading-view',
             label: <Localize i18n_default_text='Trading View' />,
             icon: <LabelPairedChartTradingviewMdRegularIcon height='24px' width='24px' fill='var(--text-general)' />,
         },
         {
-            index: 8,
+            index: DBOT_TABS.COPY_TRADING,
             id: 'id-copy-trading',
             label: <Localize i18n_default_text='Copy Trading' />,
             icon: <LabelPairedCopySmRegularIcon height='24px' width='24px' fill='var(--text-general)' />,
         },
         {
-            index: 6,
+            index: DBOT_TABS.ANALYSIS,
             id: 'id-analysis',
             label: <Localize i18n_default_text='Analysis' />,
             icon: <LabelPairedChartMixedCaptionRegularIcon height='24px' width='24px' fill='var(--text-general)' />,
         },
         {
-            index: 7,
+            index: DBOT_TABS.FREE_BOTS,
             id: 'id-free-bots',
             label: <Localize i18n_default_text='Free Bots' />,
             icon: <LabelPairedCircleStarCaptionRegularIcon height='24px' width='24px' fill='var(--text-general)' />,

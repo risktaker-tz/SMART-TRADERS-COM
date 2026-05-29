@@ -1,4 +1,5 @@
 import { storeSetting } from '@/utils/settings';
+import { DBOT_TABS } from '@/constants/bot-contents';
 
 type TTourStatus = {
     key: string;
@@ -40,6 +41,6 @@ export const setTourSettings = (param: number, type: string) => {
 };
 
 export const tour_list: TTourList = Object.freeze({
-    0: 'onboarding',
-    1: 'bot_builder',
+    [DBOT_TABS.DASHBOARD]: 'onboarding',
+    [DBOT_TABS.BOT_BUILDER]: 'bot_builder',
 });

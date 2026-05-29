@@ -73,6 +73,14 @@ const Cards = observer(({ is_mobile, has_dashboard_strategies }: TCardProps) => 
             },
         },
         {
+            id: 'smart-trader-pro',
+            icon: <DerivLightBotBuilderIcon height='48px' width='48px' />,
+            content: <Localize i18n_default_text='Smart Trader Pro' />,
+            callback: () => {
+                setActiveTab(DBOT_TABS.SMART_TRADER_PRO);
+            },
+        },
+        {
             id: 'bot-builder',
             icon: <DerivLightBotBuilderIcon height='48px' width='48px' />,
             content: <Localize i18n_default_text='Bot builder' />,

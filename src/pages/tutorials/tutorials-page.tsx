@@ -4,6 +4,7 @@ import { useStore } from '@/hooks/useStore';
 import { useApiBase } from '@/hooks/useApiBase';
 import { api_base } from '@/external/bot-skeleton';
 import SplashScreen from '@/components/splash-screen';
+import { DBOT_TABS } from '@/constants/bot-contents';
 import { localize } from '@deriv-com/translations';
 import TutorialTab from './tutorials';
 import './tutorials.scss';
@@ -89,12 +90,12 @@ const TutorialsPage = () => {
     // Handle tab change - navigate to home with appropriate hash
     const handleTabChange = (active_number: number) => {
         const hashMap: { [key: number]: string } = {
-            0: 'dashboard',
-            1: 'bot_builder',
-            2: 'analysis',
-            3: 'trading_view',
-            4: 'chart',
-            5: 'free_bots',
+            [DBOT_TABS.DASHBOARD]: 'dashboard',
+            [DBOT_TABS.BOT_BUILDER]: 'bot_builder',
+            [DBOT_TABS.ANALYSIS]: 'analysis',
+            [DBOT_TABS.TRADING_VIEW]: 'trading_view',
+            [DBOT_TABS.CHART]: 'chart',
+            [DBOT_TABS.FREE_BOTS]: 'free_bots',
         };
         const hash = hashMap[active_number] || 'dashboard';
         navigate(`/home#${hash}`);
@@ -113,4 +114,3 @@ const TutorialsPage = () => {
 };
 
 export default TutorialsPage;
-

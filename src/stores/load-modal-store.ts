@@ -8,6 +8,7 @@ import {
     save_types,
     saveWorkspaceToRecent,
 } from '@/external/bot-skeleton';
+import { DBOT_TABS } from '@/constants/bot-contents';
 import { inject_workspace_options, updateXmlValues } from '@/external/bot-skeleton/scratch/utils';
 import { restoreNextTag } from '@/external/bot-skeleton/utils/block-id-protection';
 import { isDbotRTL } from '@/external/bot-skeleton/utils/workspace';
@@ -186,7 +187,7 @@ export default class LoadModalStore {
         });
 
         const { active_tab } = this.root_store.dashboard;
-        if (active_tab === 1) this.toggleLoadModal();
+        if (active_tab === DBOT_TABS.BOT_BUILDER) this.toggleLoadModal();
 
         this.root_store.dashboard.is_dialog_open = false;
     };

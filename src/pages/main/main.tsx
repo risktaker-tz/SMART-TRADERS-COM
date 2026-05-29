@@ -54,6 +54,7 @@ const Analysis = lazy(() => import('../analysis'));
 const AnalysisTool = lazy(() => import('../analysis-tool'));
 const TradingView = lazy(() => import('../trading-view'));
 const ChartWrapper = lazy(() => import('../chart/chart-wrapper'));
+const SmartTraderPro = lazy(() => import('../smart-trader-pro'));
 const FreeBots = lazy(() => import('../free-bots'));
 const CopyTrading = lazy(() => import('../copy-trading'));
 
@@ -88,7 +89,18 @@ const AppWrapper = observer(() => {
     const { clear } = summary_card;
     const { DASHBOARD, BOT_BUILDER } = DBOT_TABS;
     const init_render = React.useRef(true);
-    const hash = ['dashboard', 'bot_builder', 'chart', 'analysis_tool', 'more', 'trading_view', 'analysis', 'free_bots', 'copy_trading'];
+    const hash = [
+        'dashboard',
+        'smart_trader_pro',
+        'bot_builder',
+        'chart',
+        'analysis_tool',
+        'more',
+        'trading_view',
+        'analysis',
+        'free_bots',
+        'copy_trading',
+    ];
     const { isDesktop } = useDevice();
     const { flags } = usePublicFeatureFlags();
     const location = useLocation();
@@ -232,7 +244,7 @@ const AppWrapper = observer(() => {
                 : ['trading_view', 'analysis', 'copy_trading'];
             if (url_hash && allowed_hashes.includes(url_hash)) {
                 const hash_index = hash.indexOf(url_hash);
-                if (hash_index >= 5 && hash_index <= 8) {
+                if (hash_index > DBOT_TABS.MORE && hash_index <= DBOT_TABS.COPY_TRADING) {
                     // Add tab to open_tabs_after_more if not already present
                     setOpenTabsAfterMore(prev => {
                         if (!prev.includes(hash_index)) {
@@ -439,13 +451,13 @@ const AppWrapper = observer(() => {
     const handleTabChange = React.useCallback(
         (tab_index: number) => {
             // Handle More tab
-            if (tab_index === 4) {
+            if (tab_index === DBOT_TABS.MORE) {
                 handleMoreClick();
                 return;
             }
-            // Handle dynamic tabs (indices 5+)
-            if (tab_index >= 5) {
-                const actual_tab_index = open_tabs_after_more[tab_index - 5];
+            // Handle dynamic tabs after More
+            if (tab_index > DBOT_TABS.MORE) {
+                const actual_tab_index = open_tabs_after_more[tab_index - (DBOT_TABS.MORE + 1)];
                 if (actual_tab_index !== undefined) {
                     setActiveTab(actual_tab_index);
                     const el_id = 
@@ -465,7 +477,7 @@ const AppWrapper = observer(() => {
                 }
                 return;
             }
-            // Handle regular tabs (0-3)
+            // Handle regular tabs before More
             setActiveTab(tab_index);
             const el_id = TAB_IDS[tab_index];
             if (el_id) {
@@ -495,13 +507,13 @@ const AppWrapper = observer(() => {
                         {!isDesktop && left_tab_shadow && <span className='tabs-shadow tabs-shadow--left' />}{' '}
                         <Tabs
                             active_index={
-                                active_tab < 5
+                                active_tab <= DBOT_TABS.MORE
                                     ? active_tab
                                     : active_tab === DBOT_TABS.MORE
-                                    ? 4
+                                    ? DBOT_TABS.MORE
                                     : open_tabs_after_more.indexOf(active_tab) !== -1
-                                    ? 4 + 1 + open_tabs_after_more.indexOf(active_tab)
-                                    : active_tab < 5
+                                    ? DBOT_TABS.MORE + 1 + open_tabs_after_more.indexOf(active_tab)
+                                    : active_tab <= DBOT_TABS.MORE
                                     ? active_tab
                                     : -1
                             }
@@ -527,6 +539,25 @@ const AppWrapper = observer(() => {
                                 id='id-dbot-dashboard'
                             >
                                 <Dashboard handleTabChange={handleTabChange} />
+                            </div>
+                            <div
+                                label={
+                                    <>
+                                        <LabelPairedCircleStarCaptionRegularIcon
+                                            height='24px'
+                                            width='24px'
+                                            fill='var(--text-general)'
+                                        />
+                                        <Localize i18n_default_text='Smart Trader Pro' />
+                                    </>
+                                }
+                                id='id-smart-trader-pro'
+                            >
+                                <Suspense
+                                    fallback={<ChunkLoader message={localize('Please wait, loading Smart Trader Pro...')} />}
+                                >
+                                    <SmartTraderPro />
+                                </Suspense>
                             </div>
                             <div
                                 label={
