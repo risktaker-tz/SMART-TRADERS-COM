@@ -355,6 +355,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     const hedgeContractIdsRef = useRef<Set<number>>(new Set());
     const hedgeCycleProfitRef = useRef(0);
     const lastWinProfitRef = useRef(0);
+    const strategyRunningRef = useRef(false);
     const strategyTriggerRef = useRef<string>('');
     const marketDigitHistoryRef = useRef<Record<string, number[]>>({});
 
@@ -477,6 +478,36 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     const updateEvenOddSetting = useCallback(<K extends keyof TEvenOddSettings>(key: K, value: TEvenOddSettings[K]) => {
         setEvenOddSettings(prev => ({ ...prev, [key]: value }));
     }, []);
+
+    const setOverUnderEnabled = useCallback(
+        (enabled: boolean) => {
+            if (!enabled) {
+                strategyRunningRef.current = false;
+                setStrategyArmed(false);
+                setHedgeSignalState('idle');
+                strategyTriggerRef.current = '';
+            }
+
+            updateOverUnderSetting('enabled', enabled);
+            addLog(enabled ? 'Over/Under hedge settings enabled. Bot is stopped until Start/Run is pressed.' : 'Over/Under hedge settings disabled. Bot stopped.', 'info');
+        },
+        [addLog, updateOverUnderSetting]
+    );
+
+    const setEvenOddEnabled = useCallback(
+        (enabled: boolean) => {
+            if (!enabled) {
+                strategyRunningRef.current = false;
+                setStrategyArmed(false);
+                setHedgeSignalState('idle');
+                strategyTriggerRef.current = '';
+            }
+
+            updateEvenOddSetting('enabled', enabled);
+            addLog(enabled ? 'Even/Odd settings enabled. Bot is stopped until Start/Run is pressed.' : 'Even/Odd settings disabled. Bot stopped.', 'info');
+        },
+        [addLog, updateEvenOddSetting]
+    );
 
     const calculateHedgeStakes = useCallback(() => {
         const balance = Number(api_base?.account_info?.balance || 0);
@@ -655,12 +686,14 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     useEffect(() => {
         setContractMode(CONTRACT_MODES[tradeType][0].value);
         setStrategyArmed(false);
+        strategyRunningRef.current = false;
         strategyTriggerRef.current = '';
     }, [tradeType]);
 
     useEffect(() => {
         if (!isStrategyEnabled) {
             setStrategyArmed(false);
+            strategyRunningRef.current = false;
             strategyTriggerRef.current = '';
             setHedgeSignalState('idle');
         }
@@ -682,7 +715,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     }, [digits, symbol]);
 
     useEffect(() => {
-        if (!strategyArmed || !isOverUnderStrategy || !overUnderSettings.allMarkets || isBuying) {
+        if (!strategyArmed || !strategyRunningRef.current || !isOverUnderStrategy || !overUnderSettings.allMarkets || isBuying) {
             if (!overUnderSettings.allMarkets) setAllMarketsSignal(null);
             return undefined;
         }
@@ -693,7 +726,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
             setAllMarketsStatus(`Scanning ${scanList.length} markets without queuing stale signals.`);
 
             for (const market of scanList) {
-                if (isCancelled || isBuying) return;
+                if (isCancelled || isBuying || !strategyRunningRef.current) return;
 
                 try {
                     const marketDigits = await requestMarketDigits(market.symbol);
@@ -985,6 +1018,10 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     );
 
     const runOverUnderHedge = useCallback(async (signalSymbol = symbol) => {
+        if (!strategyRunningRef.current) {
+            throw new Error('Strategy is stopped. Press Start/Run before any automated hedge can trade.');
+        }
+
         if (hedgeContractIdsRef.current.size > 0) {
             throw new Error('A hedge pair is still unresolved.');
         }
@@ -1021,6 +1058,9 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
         ]);
 
         if (!underProposal || !overProposal) throw new Error('Could not prepare both hedge quotes.');
+        if (!strategyRunningRef.current) {
+            throw new Error('Strategy stopped before purchase. Hedge entry cancelled.');
+        }
 
         addLog(`${stakes.source}. Hedge budget ${formatMoney(stakes.pairBudget, currency)} split into two legs on ${signalSymbol}.`, 'info');
         const [underBuy, overBuy] = await Promise.all([
@@ -1085,6 +1125,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
 
         if (strategyArmed) return;
 
+        strategyRunningRef.current = true;
         setStrategyArmed(true);
         setHedgeSignalState(tradeType === 'over-under' ? 'watching_repeats' : 'idle');
         strategyTriggerRef.current = tradeType === 'over-under' ? overUnderSignalKey : `${tradeType}-${symbol}-${digits.length}-${latestDigit}`;
@@ -1092,6 +1133,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     }, [addLog, digits.length, isAuthenticated, latestDigit, overUnderSignalKey, strategyArmed, symbol, tradeType]);
 
     const stopStrategy = useCallback(() => {
+        strategyRunningRef.current = false;
         setStrategyArmed(false);
         setHedgeSignalState('idle');
         strategyTriggerRef.current = '';
@@ -1108,7 +1150,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     }, [buyContract, isStrategyEnabled, startStrategy]);
 
     useEffect(() => {
-        if (!strategyArmed || isBuying || !isStrategyEnabled || !digits.length) return;
+        if (!strategyArmed || !strategyRunningRef.current || isBuying || !isStrategyEnabled || !digits.length) return;
 
         const triggerKey = isOverUnderStrategy ? overUnderSignalKey : `${tradeType}-${symbol}-${digits.length}-${latestDigit}`;
         if (strategyTriggerRef.current === triggerKey) return;
@@ -1129,6 +1171,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
             }
 
             if (isOverUnderStrategy && canRunOverUnderSignal) {
+                if (!strategyRunningRef.current) return;
                 strategyTriggerRef.current = triggerKey;
                 setHedgeSignalState('executing');
                 setIsBuying(true);
@@ -1147,6 +1190,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
             }
 
             if (isEvenOddStrategy && evenOddSignalReady) {
+                if (!strategyRunningRef.current) return;
                 strategyTriggerRef.current = triggerKey;
                 setIsBuying(true);
                 setBuyError(null);
@@ -1330,12 +1374,20 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
                                 <input
                                     checked={overUnderSettings.enabled}
                                     type='checkbox'
-                                    onChange={event => updateOverUnderSetting('enabled', event.target.checked)}
+                                    onChange={event => setOverUnderEnabled(event.target.checked)}
                                 />
                                 <span>Over/Under 4/5 hedge strategy</span>
                             </label>
                             {overUnderSettings.enabled && (
                                 <>
+                                    <div className={`smart-trader-pro__run-state ${strategyArmed ? 'is-running' : 'is-stopped'}`}>
+                                        <strong>{strategyArmed ? 'Bot running' : 'Bot stopped'}</strong>
+                                        <span>
+                                            {strategyArmed
+                                                ? 'Watching live ticks. Stop blocks every new automated entry.'
+                                                : 'No automated trade can run until Start/Run is pressed.'}
+                                        </span>
+                                    </div>
                                     <div className='smart-trader-pro__strategy-grid'>
                                         <label>
                                             <span>Repeat count</span>
@@ -1510,7 +1562,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
                                 <input
                                     checked={evenOddSettings.enabled}
                                     type='checkbox'
-                                    onChange={event => updateEvenOddSetting('enabled', event.target.checked)}
+                                    onChange={event => setEvenOddEnabled(event.target.checked)}
                                 />
                                 <span>Even/Odd parity breakout strategy</span>
                             </label>
@@ -1631,7 +1683,11 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
                             {isStrategyEnabled ? 'Strategy status' : 'Prediction'}
                         </Text>
                         {isStrategyEnabled ? (
-                            <p>{strategyArmed ? strategyStatus : 'Strategy is configured. Press Start/Run to arm live monitoring.'}</p>
+                            <p>
+                                {strategyArmed
+                                    ? strategyStatus
+                                    : 'Bot stopped. Settings are visible, but no automated trade can run until Start/Run is pressed.'}
+                            </p>
                         ) : (
                             <p>
                                 Last digit of the price will <strong>{getPredictionText(contractMode)}</strong>
@@ -1658,8 +1714,8 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
                                 : 'Purchasing...'
                             : isStrategyEnabled
                               ? strategyArmed
-                                  ? 'Monitoring...'
-                                  : 'Start/Run'
+                                  ? 'Bot Running...'
+                                  : 'Start/Run Bot'
                               : proposal
                               ? `Buy @ ${proposal.askPrice.toFixed(2)} ${currency}`
                               : 'Buy Contract'}
