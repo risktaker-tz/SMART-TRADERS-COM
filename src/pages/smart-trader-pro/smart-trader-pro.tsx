@@ -6,6 +6,9 @@ import { V2GetActiveToken } from '@/external/bot-skeleton/services/api/appId';
 import { observer as globalObserver } from '@/external/bot-skeleton/utils/observer';
 import { useDigitStream } from '@/hooks/useDigitStream';
 import { useStore } from '@/hooks/useStore';
+import { AI_BOTS, TAIBot } from '@/types/ai-bot';
+import AIBotCard from '../free-bots/components/ai-bot-card';
+import LaunchAIBotModal from '../free-bots/components/launch-ai-bot-modal';
 import './smart-trader-pro.scss';
 
 type TTradeType = 'matches-differs' | 'over-under' | 'even-odd';
@@ -98,6 +101,8 @@ const DEFAULT_DIGIT_MARKETS: TDigitMarket[] = [
     { display_name: 'Volatility 75 (1s) Index', symbol: '1HZ75V' },
     { display_name: 'Volatility 100 (1s) Index', symbol: '1HZ100V' },
 ];
+const FEATURED_SMART_TRADER_BOT = AI_BOTS.find(bot => bot.id === 'over-under-premium') || AI_BOTS[2];
+
 const TRADE_TYPES: Array<{ label: string; value: TTradeType }> = [
     { label: 'Matches/Differs', value: 'matches-differs' },
     { label: 'Over/Under', value: 'over-under' },
@@ -317,6 +322,8 @@ const SmartTraderPro = observer(({}: TSmartTraderProProps) => {
     const [allMarketsStatus, setAllMarketsStatus] = useState('All-market monitor idle.');
     const [sessionProfit, setSessionProfit] = useState(0);
     const [lastHedgeLost, setLastHedgeLost] = useState(false);
+    const [selectedSmartBot, setSelectedSmartBot] = useState<TAIBot | null>(null);
+    const [isSmartBotModalOpen, setIsSmartBotModalOpen] = useState(false);
     const [overUnderSettings, setOverUnderSettings] = useState<TOverUnderSettings>({
         allMarkets: false,
         balanceBasePercent: '',
@@ -1225,9 +1232,31 @@ const SmartTraderPro = observer(({}: TSmartTraderProProps) => {
         tradeType,
     ]);
 
+    const handleLaunchSmartBot = (bot: TAIBot) => {
+        setSelectedSmartBot(bot);
+        setIsSmartBotModalOpen(true);
+    };
+
+    const handleCloseSmartBotModal = () => {
+        setIsSmartBotModalOpen(false);
+        setSelectedSmartBot(null);
+    };
+
     return (
         <main className='smart-trader-pro smart-trader-pro--digits-app smart-trader-pro--clean smart-trader-pro--tab-canvas'>
-            <section className='smart-trader-pro__clean-workspace' aria-label='Smart Trader Pro workspace' />
+            <section className='smart-trader-pro__clean-workspace' aria-label='Smart Trader Pro workspace'>
+                <div className='smart-trader-pro__ai-card-grid'>
+                    <AIBotCard bot={FEATURED_SMART_TRADER_BOT} onLaunchBot={handleLaunchSmartBot} />
+                </div>
+            </section>
+
+            {selectedSmartBot && (
+                <LaunchAIBotModal
+                    isOpen={isSmartBotModalOpen}
+                    bot={selectedSmartBot}
+                    onClose={handleCloseSmartBotModal}
+                />
+            )}
 
             <div className='smart-trader-pro__trade-types' aria-label='Digit trade types'>
                 {TRADE_TYPES.map(option => (
