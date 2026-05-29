@@ -46,6 +46,8 @@ type TDigitMarket = {
 };
 
 const DIGITS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+const BUY_TIMEOUT_MS = 12000;
+const PROPOSAL_TIMEOUT_MS = 8000;
 const DEFAULT_DIGIT_MARKETS: TDigitMarket[] = [
     { display_name: 'Volatility 10 (1s) Index', symbol: '1HZ10V' },
     { display_name: 'Volatility 25 (1s) Index', symbol: '1HZ25V' },
@@ -148,6 +150,21 @@ const getTime = () =>
         minute: '2-digit',
         second: '2-digit',
     });
+
+const withTimeout = async <T,>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> => {
+    let timeoutId: ReturnType<typeof window.setTimeout> | undefined;
+
+    try {
+        return await Promise.race([
+            promise,
+            new Promise<T>((_, reject) => {
+                timeoutId = window.setTimeout(() => reject(new Error(message)), timeoutMs);
+            }),
+        ]);
+    } finally {
+        if (timeoutId) window.clearTimeout(timeoutId);
+    }
+};
 
 const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     const { chart_store } = useStore();
@@ -281,7 +298,11 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
 
             setIsProposalLoading(true);
             try {
-                const nextProposal = await requestProposal();
+                const nextProposal = await withTimeout(
+                    requestProposal(),
+                    PROPOSAL_TIMEOUT_MS,
+                    'Could not load a fresh proposal in time.'
+                );
                 if (!isCancelled) setProposal(nextProposal);
             } catch (proposalError: any) {
                 if (!isCancelled) {
@@ -323,15 +344,31 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     const buyContract = useCallback(async () => {
         if (!proposal || isBuying) return;
 
-        let shouldRefreshProposal = false;
-
         setIsBuying(true);
         setBuyResult(null);
         setBuyError(null);
+        setIsProposalLoading(true);
 
         try {
             const api = await ensureApiReady();
-            const response = await api.send({ buy: proposal.id, price: String(proposal.askPrice) });
+            const freshProposal = await withTimeout(
+                requestProposal(),
+                PROPOSAL_TIMEOUT_MS,
+                'Could not prepare a fresh contract quote in time.'
+            );
+
+            if (!freshProposal) {
+                throw new Error('Could not prepare a fresh contract quote.');
+            }
+
+            setProposal(freshProposal);
+            setIsProposalLoading(false);
+
+            const response = await withTimeout(
+                api.send({ buy: freshProposal.id, price: String(freshProposal.askPrice) }),
+                BUY_TIMEOUT_MS,
+                'Purchase confirmation took too long. Please check your Deriv account history before retrying.'
+            );
 
             if ((response as any)?.error) {
                 throw new Error((response as any).error.message || 'Purchase failed.');
@@ -339,8 +376,8 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
 
             const buy = (response as any)?.buy;
             const contractId = Number(buy?.contract_id);
-            const buyPrice = Number(buy?.buy_price || proposal.askPrice);
-            const payout = Number(buy?.payout || proposal.payout);
+            const buyPrice = Number(buy?.buy_price || freshProposal.askPrice);
+            const payout = Number(buy?.payout || freshProposal.payout);
             const balanceAfter = Number(buy?.balance_after || 0);
 
             if (contractId) {
@@ -349,7 +386,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
                     accountID: accountInfo?.loginid || '',
                     buy_price: buyPrice,
                     contract_id: contractId,
-                    longcode: buy?.longcode || proposal.longcode || '',
+                    longcode: buy?.longcode || freshProposal.longcode || '',
                 });
 
                 api_base.api
@@ -359,28 +396,25 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
 
             setBuyResult({ balanceAfter, buyPrice, contractId, payout });
             setProposal(null);
-            shouldRefreshProposal = true;
             addLog(
                 `${CONTRACT_LABELS[contractMode]} purchased at ${buyPrice.toFixed(2)} ${currency}. Payout ${payout.toFixed(2)} ${currency}.`,
                 'success'
             );
         } catch (buyException: any) {
             const message = buyException?.message || 'Purchase failed.';
+            setProposal(null);
             setBuyError(message);
             addLog(message, 'danger');
         } finally {
             setIsBuying(false);
-
-            if (shouldRefreshProposal) {
-                setIsProposalLoading(true);
-                requestProposal()
-                    .then(nextProposal => setProposal(nextProposal))
-                    .catch((proposalError: any) => {
-                        setProposal(null);
-                        addLog(proposalError?.message || 'Could not prepare the next proposal.', 'danger');
-                    })
-                    .finally(() => setIsProposalLoading(false));
-            }
+            setIsProposalLoading(true);
+            withTimeout(requestProposal(), PROPOSAL_TIMEOUT_MS, 'Could not prepare the next proposal in time.')
+                .then(nextProposal => setProposal(nextProposal))
+                .catch((proposalError: any) => {
+                    setProposal(null);
+                    addLog(proposalError?.message || 'Could not prepare the next proposal.', 'danger');
+                })
+                .finally(() => setIsProposalLoading(false));
         }
     }, [accountInfo?.loginid, addLog, contractMode, currency, ensureApiReady, isBuying, proposal, requestProposal]);
 
