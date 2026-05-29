@@ -79,10 +79,14 @@
         }
     }
 
+    &--tab-canvas {
+        background: transparent;
+        padding: 0;
+    }
+
     &__clean-workspace {
-        min-height: calc(100vh - 14rem);
-        margin: 0 auto;
-        max-width: 128rem;
+        min-height: 100%;
+        width: 100%;
     }
 
     &__trade-types {

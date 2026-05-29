@@ -98,13 +98,6 @@ const DEFAULT_DIGIT_MARKETS: TDigitMarket[] = [
     { display_name: 'Volatility 75 (1s) Index', symbol: '1HZ75V' },
     { display_name: 'Volatility 100 (1s) Index', symbol: '1HZ100V' },
 ];
-const NAV_ITEMS = [
-    { label: 'Dashboard', tab: 0 },
-    { label: 'Bot Builder', tab: 1 },
-    { label: 'Charts', tab: 3 },
-    { label: 'Analysis Tool', tab: 4 },
-];
-
 const TRADE_TYPES: Array<{ label: string; value: TTradeType }> = [
     { label: 'Matches/Differs', value: 'matches-differs' },
     { label: 'Over/Under', value: 'over-under' },
@@ -302,7 +295,7 @@ const withTimeout = async <T,>(promise: Promise<T>, timeoutMs: number, message: 
     }
 };
 
-const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
+const SmartTraderPro = observer(({}: TSmartTraderProProps) => {
     const { chart_store } = useStore();
     const { digits: streamDigits = [], quotes: streamQuotes = [], decimalPlaces, isLoading, error } = useDigitStream();
     const [markets, setMarkets] = useState<TDigitMarket[]>(() => getDigitMarkets(api_base.active_symbols));
@@ -1233,22 +1226,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     ]);
 
     return (
-        <main className='smart-trader-pro smart-trader-pro--digits-app smart-trader-pro--clean'>
-            <header className='smart-trader-pro__header'>
-                <div>
-                    <Text as='h1' size='m' weight='bold'>
-                        Smart Trader Pro
-                    </Text>
-                </div>
-                <nav className='smart-trader-pro__nav' aria-label='Smart Trader Pro navigation'>
-                    {NAV_ITEMS.map(item => (
-                        <button key={item.tab} type='button' onClick={() => onNavigate?.(item.tab)}>
-                            {item.label}
-                        </button>
-                    ))}
-                </nav>
-            </header>
-
+        <main className='smart-trader-pro smart-trader-pro--digits-app smart-trader-pro--clean smart-trader-pro--tab-canvas'>
             <section className='smart-trader-pro__clean-workspace' aria-label='Smart Trader Pro workspace' />
 
             <div className='smart-trader-pro__trade-types' aria-label='Digit trade types'>
