@@ -31,7 +31,7 @@ interface TradingParams {
 
 const LaunchAIBotModal: React.FC<LaunchAIBotModalProps> = observer(({ analysisData, isOpen, bot, onClose }) => {
     // Use the same digit stream hook that analysis tools use
-    const fallbackStream = useDigitStream();
+    const fallbackStream = useDigitStream(!analysisData);
     const {
         decimalPlaces,
         digits,

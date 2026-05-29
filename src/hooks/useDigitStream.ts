@@ -113,7 +113,7 @@ const extractDigitFromFormatted = (formatted: string): number | null => {
     return null;
 };
 
-export const useDigitStream = () => {
+export const useDigitStream = (enabled = true) => {
     const { chart_store } = useStore() ?? {};
     const symbol = chart_store?.symbol;
 
@@ -321,6 +321,17 @@ export const useDigitStream = () => {
             }
         };
 
+        if (!enabled) {
+            currentSymbolRef.current = null;
+            resetState();
+            setIsLoading(false);
+            setError(null);
+            return () => {
+                isMounted = false;
+                cleanupSubscription();
+            };
+        }
+
         if (!symbol) {
             currentSymbolRef.current = null;
             resetState();
@@ -455,7 +466,7 @@ export const useDigitStream = () => {
             currentSymbolRef.current = null;
             cleanupSubscription();
         };
-    }, [symbol]);
+    }, [enabled, symbol]);
 
     return {
         digits,
