@@ -91,8 +91,8 @@ const AppWrapper = observer(() => {
     const init_render = React.useRef(true);
     const hash = [
         'dashboard',
-        'smart_trader_pro',
         'bot_builder',
+        'smart_trader_pro',
         'chart',
         'analysis_tool',
         'more',
@@ -543,6 +543,19 @@ const AppWrapper = observer(() => {
                             <div
                                 label={
                                     <>
+                                        <LabelPairedPuzzlePieceTwoCaptionBoldIcon
+                                            height='24px'
+                                            width='24px'
+                                            fill='var(--text-general)'
+                                        />
+                                        <Localize i18n_default_text='Bot Builder' />
+                                    </>
+                                }
+                                id='id-bot-builder'
+                            />
+                            <div
+                                label={
+                                    <>
                                         <LabelPairedCircleStarCaptionRegularIcon
                                             height='24px'
                                             width='24px'
@@ -559,19 +572,6 @@ const AppWrapper = observer(() => {
                                     <SmartTraderPro />
                                 </Suspense>
                             </div>
-                            <div
-                                label={
-                                    <>
-                                        <LabelPairedPuzzlePieceTwoCaptionBoldIcon
-                                            height='24px'
-                                            width='24px'
-                                            fill='var(--text-general)'
-                                        />
-                                        <Localize i18n_default_text='Bot Builder' />
-                                    </>
-                                }
-                                id='id-bot-builder'
-                            />
                             <div
                                 label={
                                     <>

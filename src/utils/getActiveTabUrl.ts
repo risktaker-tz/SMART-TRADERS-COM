@@ -2,8 +2,8 @@ export const getActiveTabUrl = () => {
     const current_tab_number = localStorage.getItem('active_tab');
     const TAB_NAMES = [
         'dashboard',
-        'smart_trader_pro',
         'bot_builder',
+        'smart_trader_pro',
         'chart',
         'analysis_tool',
         'more',
