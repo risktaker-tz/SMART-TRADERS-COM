@@ -82,6 +82,7 @@ export const generateDerivOAuthUrl = async () => {
     url.searchParams.set('state', state);
     url.searchParams.set('code_challenge', code_challenge);
     url.searchParams.set('code_challenge_method', 'S256');
+    url.searchParams.set('app_id', getLegacyAppId());
 
     return url.toString();
 };
