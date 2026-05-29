@@ -31,7 +31,7 @@ export const AI_BOTS: TAIBot[] = [
     },
     {
         id: 'over-under-premium',
-        name: 'Over 5 Under 4 Premium (2 digit analysis)',
+        name: 'DIGIT 4/5 HEDGING STRATEGY',
         description: 'This Bot trades Over 5 and Under 4 at same time if the 2 last digits are either 4 or 5. Incase the exit spot is either 4 or 5 you loose both contracts',
         rating: 5,
         logicType: BotLogicType.OVER_UNDER_2_DIGIT,
