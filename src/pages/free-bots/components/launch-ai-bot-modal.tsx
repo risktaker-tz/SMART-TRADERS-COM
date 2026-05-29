@@ -10,6 +10,13 @@ import { useAIBotTrading } from '../hooks/useAIBotTrading';
 import './launch-ai-bot-modal.scss';
 
 interface LaunchAIBotModalProps {
+    analysisData?: {
+        decimalPlaces: number | null;
+        digits: number[];
+        error?: string | null;
+        isLoading?: boolean;
+        quotes: number[];
+    };
     isOpen: boolean;
     bot: TAIBot;
     onClose: () => void;
@@ -22,9 +29,16 @@ interface TradingParams {
     stopLoss: string;
 }
 
-const LaunchAIBotModal: React.FC<LaunchAIBotModalProps> = observer(({ isOpen, bot, onClose }) => {
+const LaunchAIBotModal: React.FC<LaunchAIBotModalProps> = observer(({ analysisData, isOpen, bot, onClose }) => {
     // Use the same digit stream hook that analysis tools use
-    const { digits, quotes, decimalPlaces, isLoading, error } = useDigitStream();
+    const fallbackStream = useDigitStream();
+    const {
+        decimalPlaces,
+        digits,
+        error,
+        isLoading,
+        quotes,
+    } = analysisData || fallbackStream;
     
 
     

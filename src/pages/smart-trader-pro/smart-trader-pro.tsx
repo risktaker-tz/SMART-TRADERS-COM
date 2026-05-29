@@ -1252,6 +1252,13 @@ const SmartTraderPro = observer(({}: TSmartTraderProProps) => {
 
             {selectedSmartBot && (
                 <LaunchAIBotModal
+                    analysisData={{
+                        decimalPlaces,
+                        digits,
+                        error,
+                        isLoading,
+                        quotes,
+                    }}
                     isOpen={isSmartBotModalOpen}
                     bot={selectedSmartBot}
                     onClose={handleCloseSmartBotModal}
