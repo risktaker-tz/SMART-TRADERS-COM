@@ -116,6 +116,7 @@ const BotBuilder = observer(() => {
                 className={classNames('bot-builder', {
                     'bot-builder--active': active_tab === DBOT_TABS.BOT_BUILDER && !is_preview_on_popup,
                     'bot-builder--inactive': is_preview_on_popup,
+                    'bot-builder--smart-trader-hidden': active_tab === DBOT_TABS.SMART_TRADER_PRO,
                     'bot-builder--tour-active': active_tour,
                 })}
             >
