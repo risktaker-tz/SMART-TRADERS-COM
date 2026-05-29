@@ -7,6 +7,7 @@
     overflow-y: auto;
     overflow-x: hidden;
     background: var(--general-main-1);
+    color: var(--text-prominent);
     padding: 1.6rem;
 
     @include mobile-or-tablet-screen {
@@ -15,13 +16,27 @@
         padding-bottom: var(--run-panel-controls-height);
     }
 
-    &__header {
+    button,
+    input {
+        font: inherit;
+    }
+
+    button {
+        cursor: pointer;
+
+        &:disabled {
+            cursor: not-allowed;
+            opacity: 0.55;
+        }
+    }
+
+    &__topbar {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 1.6rem;
-        margin: 0 auto 1.6rem;
         max-width: 118rem;
+        margin: 0 auto 1.2rem;
 
         @include mobile-or-tablet-screen {
             align-items: flex-start;
@@ -30,218 +45,208 @@
     }
 
     &__title {
-        color: var(--text-prominent);
         margin-bottom: 0.4rem;
     }
 
-    &__subtitle {
-        color: var(--text-general);
-    }
-
-    &__status {
+    &__account {
         display: inline-flex;
         align-items: center;
         gap: 0.8rem;
+        min-height: 4rem;
         border: 1px solid var(--border-normal);
         border-radius: 0.8rem;
-        padding: 0.8rem 1.2rem;
         background: var(--general-main-2);
+        padding: 0.8rem 1.2rem;
     }
 
     &__status-dot {
         width: 1rem;
         height: 1rem;
         border-radius: 50%;
-        background: var(--status-success);
+        background: var(--status-danger);
 
-        &--running {
-            background: var(--status-danger);
-            box-shadow: 0 0 0 0.4rem rgba(255, 68, 79, 0.14);
+        &.is-on {
+            background: var(--status-success);
+            box-shadow: 0 0 0 0.4rem rgba(0, 166, 96, 0.14);
+        }
+    }
+
+    &__mode-tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.8rem;
+        max-width: 118rem;
+        margin: 0 auto 1.2rem;
+
+        button {
+            min-height: 4rem;
+            border: 1px solid var(--border-normal);
+            border-radius: 2rem;
+            background: var(--general-main-1);
+            color: var(--text-prominent);
+            font-weight: 700;
+            padding: 0.8rem 1.6rem;
+
+            &.is-active {
+                border-color: #111827;
+                background: #111827;
+                color: #fff;
+            }
         }
     }
 
     &__workspace {
         display: grid;
-        grid-template-columns: minmax(0, 1.25fr) minmax(32rem, 0.75fr);
-        grid-template-areas:
-            'strategy controls'
-            'market controls'
-            'logs logs';
+        grid-template-columns: minmax(0, 1fr) minmax(30rem, 0.42fr);
         gap: 1.2rem;
-        margin: 0 auto;
         max-width: 118rem;
+        margin: 0 auto;
 
         @include mobile-or-tablet-screen {
             grid-template-columns: minmax(0, 1fr);
-            grid-template-areas:
-                'strategy'
-                'market'
-                'controls'
-                'logs';
         }
     }
 
-    &__panel {
+    &__trade-card,
+    &__bot-card,
+    &__stats,
+    &__logs {
         border: 1px solid var(--border-normal);
         border-radius: $BORDER_RADIUS;
         background: var(--general-main-1);
-        padding: 1.6rem;
+        box-shadow: 0 0.8rem 2.4rem rgba(0, 0, 0, 0.04);
     }
 
-    &__panel--strategy {
-        grid-area: strategy;
-        display: grid;
-        grid-template-columns: minmax(24rem, 0.42fr) minmax(0, 1fr);
-        gap: 1.2rem;
-
-        @include mobile-or-tablet-screen {
-            grid-template-columns: minmax(0, 1fr);
-        }
-    }
-
-    &__panel--market {
-        grid-area: market;
-        display: grid;
-        gap: 1.6rem;
-    }
-
-    &__panel--controls {
-        grid-area: controls;
+    &__trade-card {
         display: flex;
         flex-direction: column;
         gap: 1.4rem;
+        padding: 1.6rem;
     }
 
-    &__panel--logs {
-        grid-area: logs;
-        display: flex;
-        flex-direction: column;
-        gap: 0.8rem;
-    }
-
-    &__field,
-    &__input-group {
-        display: flex;
-        flex-direction: column;
-        gap: 0.6rem;
-    }
-
-    &__select,
-    &__input {
-        width: 100%;
-        min-height: 4.2rem;
+    &__market-row {
         border: 1px solid var(--border-normal);
-        border-radius: 0.4rem;
-        background: var(--general-main-1);
-        color: var(--text-prominent);
-        font: inherit;
-        padding: 0.8rem;
-        box-sizing: border-box;
-
-        &:focus {
-            outline: none;
-            border-color: var(--brand-blue);
-            box-shadow: 0 0 0 0.2rem rgba(25, 118, 210, 0.16);
-        }
-
-        &.has-error {
-            border-color: var(--status-danger);
-        }
-    }
-
-    &__description {
-        border: 1px solid var(--border-normal);
-        border-radius: 0.6rem;
+        border-radius: 0.8rem;
         background: var(--general-main-2);
-        padding: 1.2rem;
+        padding: 0.4rem;
     }
 
-    &__price-section {
-        display: flex;
-        flex-direction: column;
-        gap: 0.4rem;
+    &__price-panel {
+        display: grid;
+        place-items: center;
+        gap: 0.6rem;
+        border-bottom: 1px solid var(--border-normal);
+        padding: 1.2rem 0 1.8rem;
+        text-align: center;
     }
 
-    &__price-value {
-        color: var(--text-prominent);
+    &__price {
         font-family: monospace;
-        font-size: 2.4rem;
-        font-weight: 700;
-        line-height: 1.2;
+        font-size: 3.2rem;
+        font-weight: 800;
+        line-height: 1;
     }
 
-    &__percentages-section,
-    &__last-digits-section {
+    &__last-digit {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.6rem;
+        color: var(--text-less-prominent);
+
+        strong {
+            display: grid;
+            place-items: center;
+            min-width: 2.8rem;
+            height: 2.8rem;
+            border-radius: 50%;
+            background: #1464f6;
+            color: #fff;
+            font-size: 1.5rem;
+        }
+    }
+
+    &__digits {
         display: flex;
         flex-direction: column;
         gap: 0.8rem;
     }
 
-    &__percentages-grid {
+    &__digit-grid {
         display: grid;
         grid-template-columns: repeat(10, minmax(0, 1fr));
-        gap: 0.6rem;
+        gap: 0.8rem;
 
         @include mobile-or-tablet-screen {
             grid-template-columns: repeat(5, minmax(0, 1fr));
         }
+
+        button {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 0.4rem;
+            min-height: 7.2rem;
+            border: 1px solid var(--border-normal);
+            border-radius: 0.8rem;
+            background: var(--general-main-2);
+            color: var(--text-prominent);
+            transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+
+            strong {
+                font-size: 1.8rem;
+            }
+
+            span {
+                color: var(--text-less-prominent);
+                font-size: 1.1rem;
+            }
+
+            &.is-selected {
+                border-color: #1464f6;
+                background: #1464f6;
+                color: #fff;
+
+                span {
+                    color: rgba(255, 255, 255, 0.84);
+                }
+            }
+
+            &.is-current {
+                box-shadow: 0 0 0 0.3rem rgba(20, 100, 246, 0.12);
+            }
+
+            &.is-hot:not(.is-selected) span {
+                color: var(--status-success);
+                font-weight: 700;
+            }
+
+            &.is-cold:not(.is-selected) span {
+                color: var(--status-danger);
+                font-weight: 700;
+            }
+        }
     }
 
-    &__percentage-item {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 0.2rem;
-        border: 1px solid var(--border-normal);
-        border-radius: 0.6rem;
+    &__contract-switcher {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        border-radius: 2rem;
         background: var(--general-main-2);
-        padding: 0.8rem 0.4rem;
-        text-align: center;
+        padding: 0.4rem;
 
-        &--highest {
-            border-color: #00a660;
-            background: rgba(0, 166, 96, 0.1);
-        }
+        button {
+            min-height: 4.4rem;
+            border: 0;
+            border-radius: 1.8rem;
+            background: transparent;
+            color: var(--text-prominent);
+            font-weight: 700;
 
-        &--lowest {
-            border-color: #c438ff;
-            background: rgba(196, 56, 255, 0.1);
-        }
-
-        &--current {
-            border-color: #1976d2;
-            box-shadow: 0 0 0 0.2rem rgba(25, 118, 210, 0.12);
-        }
-    }
-
-    &__last-digits {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.6rem;
-    }
-
-    &__digit-box {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        width: 3.2rem;
-        height: 3.2rem;
-        border: 1px solid var(--border-normal);
-        border-radius: 0.8rem;
-        background: var(--general-main-2);
-
-        &:nth-child(even) {
-            background: rgba(0, 166, 96, 0.12);
-        }
-
-        &:nth-child(odd) {
-            background: rgba(255, 68, 79, 0.1);
-        }
-
-        &--current {
-            border-color: #00a660;
-            box-shadow: 0 0 0 0.2rem rgba(0, 166, 96, 0.14);
-            transform: scale(1.08);
+            &.is-active {
+                background: var(--general-main-1);
+                box-shadow: 0 0.4rem 1.2rem rgba(0, 0, 0, 0.08);
+            }
         }
     }
 
@@ -253,82 +258,232 @@
         @include mobile-screen {
             grid-template-columns: minmax(0, 1fr);
         }
+
+        &--stacked {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        label {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) auto;
+            align-items: center;
+            gap: 0.6rem;
+            border: 1px solid var(--border-normal);
+            border-radius: 0.8rem;
+            background: var(--general-main-2);
+            padding: 0.8rem 1rem;
+
+            span {
+                grid-column: 1 / -1;
+                color: var(--text-less-prominent);
+                font-size: 1.2rem;
+                font-weight: 700;
+            }
+
+            input {
+                width: 100%;
+                min-width: 0;
+                border: 0;
+                background: transparent;
+                color: var(--text-prominent);
+                font-size: 1.6rem;
+                font-weight: 700;
+                outline: none;
+            }
+
+            em {
+                color: var(--text-less-prominent);
+                font-size: 1.2rem;
+                font-style: normal;
+                font-weight: 700;
+            }
+        }
     }
 
-    &__run-panel {
+    &__prediction {
         display: flex;
         flex-direction: column;
-        gap: 0.8rem;
+        gap: 0.4rem;
         border: 1px solid var(--border-normal);
-        border-radius: 0.6rem;
+        border-radius: 0.8rem;
         background: var(--general-main-2);
         padding: 1.2rem;
     }
 
-    &__stats-table {
+    &__buy-row {
+        display: grid;
+        grid-template-columns: minmax(14rem, 0.35fr) minmax(0, 1fr);
+        gap: 1rem;
+        align-items: center;
+
+        @include mobile-screen {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        div {
+            display: flex;
+            flex-direction: column;
+            gap: 0.2rem;
+
+            span {
+                color: var(--text-less-prominent);
+                font-size: 1.2rem;
+                font-weight: 700;
+            }
+
+            strong {
+                font-size: 1.8rem;
+            }
+        }
+
+        button {
+            min-height: 4.8rem;
+            border: 0;
+            border-radius: 2.4rem;
+            background: #1464f6;
+            color: #fff;
+            font-weight: 800;
+            padding: 0 1.8rem;
+        }
+    }
+
+    &__side {
+        display: flex;
+        flex-direction: column;
+        gap: 1.2rem;
+    }
+
+    &__bot-card {
+        display: flex;
+        flex-direction: column;
+        gap: 1.2rem;
+        padding: 1.4rem;
+    }
+
+    &__hedge-payouts {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.8rem;
+
+        span {
+            border-radius: 0.8rem;
+            background: var(--general-main-2);
+            color: var(--text-less-prominent);
+            font-size: 1.2rem;
+            font-weight: 700;
+            padding: 0.8rem;
+            text-align: center;
+        }
+    }
+
+    &__bot-actions {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.8rem;
+
+        button {
+            min-height: 4.2rem;
+            border: 1px solid var(--border-normal);
+            border-radius: 0.8rem;
+            background: var(--general-main-2);
+            color: var(--text-prominent);
+            font-weight: 800;
+
+            &:first-child {
+                border: 0;
+                background: #00a660;
+                color: #fff;
+            }
+
+            &.is-stop {
+                background: #d32f2f;
+            }
+        }
+    }
+
+    &__stats {
         display: grid;
         grid-template-columns: repeat(4, minmax(0, 1fr));
         gap: 0.8rem;
-        text-align: center;
+        padding: 1.2rem;
 
-        .profit {
+        div {
+            display: flex;
+            flex-direction: column;
+            gap: 0.3rem;
+            border-radius: 0.8rem;
+            background: var(--general-main-2);
+            padding: 0.8rem;
+            text-align: center;
+
+            span {
+                color: var(--text-less-prominent);
+                font-size: 1.1rem;
+                font-weight: 700;
+            }
+        }
+
+        button {
+            grid-column: 1 / -1;
+            min-height: 3.8rem;
+            border: 1px solid var(--border-normal);
+            border-radius: 0.8rem;
+            background: transparent;
+            color: var(--text-prominent);
+            font-weight: 700;
+        }
+
+        .is-profit {
             color: var(--status-success);
         }
 
-        .loss {
+        .is-loss {
             color: var(--status-danger);
         }
     }
 
-    &__actions {
-        display: flex;
-        gap: 1rem;
-        justify-content: space-between;
-    }
-
-    &__start-btn,
-    &__reset-btn {
-        min-height: 4.2rem;
-        border-radius: 0.6rem;
-        cursor: pointer;
-        font-weight: 700;
-        padding: 0.8rem 1.4rem;
-    }
-
-    &__start-btn {
-        flex: 1;
-        border: 0;
-        background: #1976d2;
-        color: white;
-
-        &--stop {
-            background: #d32f2f;
-        }
-    }
-
-    &__reset-btn {
-        border: 1px solid var(--border-normal);
-        background: transparent;
-        color: var(--text-prominent);
-    }
-
     &__logs {
-        min-height: 10rem;
-        max-height: 18rem;
-        overflow-y: auto;
-        border: 1px solid var(--border-normal);
-        border-radius: 0.6rem;
-        background: var(--general-main-2);
-        padding: 1rem;
-        font-family: monospace;
-    }
+        display: flex;
+        flex-direction: column;
+        gap: 0.8rem;
+        padding: 1.2rem;
 
-    &__log-entry {
-        padding: 0.4rem 0;
-        border-bottom: 1px solid var(--border-disabled);
+        > div {
+            display: flex;
+            flex-direction: column;
+            gap: 0.6rem;
+            max-height: 24rem;
+            overflow-y: auto;
+        }
 
-        &:last-child {
-            border-bottom: 0;
+        p {
+            display: grid;
+            gap: 0.3rem;
+            border-radius: 0.8rem;
+            background: var(--general-main-2);
+            color: var(--text-general);
+            font-size: 1.2rem;
+            line-height: 1.4;
+            margin: 0;
+            padding: 0.8rem;
+
+            span {
+                color: var(--text-less-prominent);
+                font-family: monospace;
+                font-size: 1.1rem;
+            }
+
+            &.is-success {
+                border-left: 0.3rem solid var(--status-success);
+            }
+
+            &.is-danger {
+                border-left: 0.3rem solid var(--status-danger);
+            }
+
+            &.is-info {
+                border-left: 0.3rem solid #1464f6;
+            }
         }
     }
 }

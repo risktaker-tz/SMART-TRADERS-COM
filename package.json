@@ -113,13 +113,13 @@
         "@types/react-transition-group": "^4.4.10",
         "@types/react-virtualized": "^9.21.30",
         "@types/uuid": "^10.0.0",
-        "@typescript-eslint/eslint-plugin": "^6.21.0",
-        "@typescript-eslint/parser": "^6.0.0",
+        "@typescript-eslint/eslint-plugin": "^8.60.0",
+        "@typescript-eslint/parser": "^8.60.0",
         "babel-core": "^7.0.0-bridge.0",
         "babel-jest": "^29.7.0",
         "babel-loader": "^8.1.0",
         "babel-plugin-syntax-dynamic-import": "^6.18.0",
-        "copy-webpack-plugin": "^12.0.2",
+        "copy-webpack-plugin": "^14.0.0",
         "css-hot-loader": "^1.4.4",
         "css-loader": "^7.1.2",
         "eslint": "^8.56.0",
@@ -185,6 +185,14 @@
     "overrides": {
         "cross-spawn": "^7.0.6",
         "braces": "^3.0.3",
-        "brace-expansion@2.0.1": "2.0.2"
+        "brace-expansion@2.0.1": "2.0.3",
+        "brace-expansion@2.0.2": "2.0.3",
+        "ip-address": "^10.1.1",
+        "js-cookie": "^3.0.7",
+        "minimatch": "^9.0.9",
+        "npm": "^11.16.0",
+        "picomatch": "^4.0.4",
+        "serialize-javascript": "^7.0.5",
+        "uuid": "^11.1.1"
     }
 }

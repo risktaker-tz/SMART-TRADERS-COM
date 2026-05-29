@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { DEFAULT_APP_SETTINGS, getAppSetting } from '@/utils/supabase/appSettings';
+import { DEFAULT_APP_SETTINGS, getAppSettingsByKeys } from '@/utils/supabase/appSettings';
 
 export type TPublicFeatureFlags = {
     ai_bot_enabled: boolean;
@@ -36,13 +36,11 @@ const usePublicFeatureFlags = () => {
 
         const loadPublicFlags = async () => {
             const nextFlags = getDefaultFlags();
+            const settings = await getAppSettingsByKeys(PUBLIC_FEATURE_KEYS);
 
-            await Promise.all(
-                PUBLIC_FEATURE_KEYS.map(async key => {
-                    const value = await getAppSetting(key);
-                    nextFlags[key] = toBoolean(value ?? DEFAULT_APP_SETTINGS[key]);
-                })
-            );
+            PUBLIC_FEATURE_KEYS.forEach(key => {
+                nextFlags[key] = toBoolean(settings[key] ?? DEFAULT_APP_SETTINGS[key]);
+            });
 
             if (isMounted) {
                 setFlags(nextFlags);

@@ -45,17 +45,31 @@ export const getAppSetting = async (key: string): Promise<string | null> => {
             .from('app_settings')
             .select('value')
             .eq('key', key)
-            .single();
+            .maybeSingle();
 
-        if (error) {
-            console.error(`Error fetching app setting "${key}":`, error);
-            return null;
-        }
+        if (error) return null;
 
         return data?.value || null;
-    } catch (error) {
-        console.error(`Failed to fetch app setting "${key}":`, error);
+    } catch {
         return null;
+    }
+};
+
+export const getAppSettingsByKeys = async (keys: readonly string[]): Promise<Record<string, string>> => {
+    try {
+        const { data, error } = await supabase
+            .from('app_settings')
+            .select('key,value')
+            .in('key', [...keys]);
+
+        if (error) return {};
+
+        return (data || []).reduce<Record<string, string>>((settings, item) => {
+            if (item.key) settings[item.key] = item.value || '';
+            return settings;
+        }, {});
+    } catch {
+        return {};
     }
 };
 
@@ -136,8 +150,8 @@ export const getAppIdFromDatabase = async (): Promise<string | null> => {
             cachedAppId = dbAppId;
             return dbAppId;
         }
-    } catch (error) {
-        console.error('Failed to get app_id from database:', error);
+    } catch {
+        // Public clients may not have direct read access; fallbacks keep login functional.
     }
 
     // Fallback chain: localStorage -> env var
@@ -164,8 +178,8 @@ export const getAffiliateLinkFromDatabase = async (): Promise<string | null> => 
             cachedAffiliateLink = dbAffiliateLink;
             return dbAffiliateLink;
         }
-    } catch (error) {
-        console.error('Failed to get affiliate_link from database:', error);
+    } catch {
+        // Public clients may not have direct read access; fallbacks keep signup functional.
     }
 
     // Fallback to hardcoded value
