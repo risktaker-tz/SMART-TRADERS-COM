@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { observer } from 'mobx-react-lite';
-import { MarketSelector, Text } from '@/components/shared_ui';
+import { Text } from '@/components/shared_ui';
 import { api_base } from '@/external/bot-skeleton';
 import { V2GetActiveToken } from '@/external/bot-skeleton/services/api/appId';
 import { observer as globalObserver } from '@/external/bot-skeleton/utils/observer';
@@ -38,7 +38,21 @@ type TSmartTraderProProps = {
     onNavigate?: (tabIndex: number) => void;
 };
 
+type TDigitMarket = {
+    display_name?: string;
+    original_display_name?: string;
+    symbol: string;
+    underlying_symbol?: string;
+};
+
 const DIGITS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+const DEFAULT_DIGIT_MARKETS: TDigitMarket[] = [
+    { display_name: 'Volatility 10 (1s) Index', symbol: '1HZ10V' },
+    { display_name: 'Volatility 25 (1s) Index', symbol: '1HZ25V' },
+    { display_name: 'Volatility 50 (1s) Index', symbol: '1HZ50V' },
+    { display_name: 'Volatility 75 (1s) Index', symbol: '1HZ75V' },
+    { display_name: 'Volatility 100 (1s) Index', symbol: '1HZ100V' },
+];
 const NAV_ITEMS = [
     { label: 'Dashboard', tab: 0 },
     { label: 'Bot Builder', tab: 1 },
@@ -97,6 +111,19 @@ const getPredictionText = (contractMode: TContractMode) => {
 
 const needsBarrier = (contractMode: TContractMode) => contractMode !== 'DIGITEVEN' && contractMode !== 'DIGITODD';
 
+const getMarketLabel = (market: TDigitMarket) => market.original_display_name || market.display_name || market.symbol;
+
+const getDigitMarkets = (symbols: unknown): TDigitMarket[] => {
+    if (!Array.isArray(symbols)) return DEFAULT_DIGIT_MARKETS;
+
+    const digitMarkets = symbols
+        .filter((market): market is TDigitMarket => Boolean(market?.symbol))
+        .filter(market => /^(R_\d+|1HZ\d+V)$/i.test(market.symbol))
+        .sort((left, right) => getMarketLabel(left).localeCompare(getMarketLabel(right)));
+
+    return digitMarkets.length ? digitMarkets : DEFAULT_DIGIT_MARKETS;
+};
+
 const getDigitStats = (digits: number[]) => {
     const sample = digits.slice(-1000);
     const counts = DIGITS.map(() => 0);
@@ -125,6 +152,7 @@ const getTime = () =>
 const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     const { chart_store } = useStore();
     const { digits: streamDigits = [], quotes: streamQuotes = [], decimalPlaces, isLoading, error } = useDigitStream();
+    const [markets, setMarkets] = useState<TDigitMarket[]>(() => getDigitMarkets(api_base.active_symbols));
     const [tradeType, setTradeType] = useState<TTradeType>('matches-differs');
     const [contractMode, setContractMode] = useState<TContractMode>('DIGITMATCH');
     const [selectedDigit, setSelectedDigit] = useState(5);
@@ -157,6 +185,28 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     const stakeNumber = Number(stake);
     const durationNumber = Math.max(1, Math.min(10, Number(duration) || 1));
     const selectedContractModes = CONTRACT_MODES[tradeType];
+    const currentSymbol = markets.some(market => market.symbol === symbol) ? symbol : markets[0]?.symbol || symbol;
+
+    useEffect(() => {
+        let isMounted = true;
+
+        const updateMarkets = () => {
+            if (!isMounted) return;
+            const nextMarkets = getDigitMarkets(api_base.active_symbols);
+            setMarkets(nextMarkets);
+
+            if (!chart_store?.symbol && nextMarkets[0]?.symbol) {
+                chart_store?.onSymbolChange(nextMarkets[0].symbol);
+            }
+        };
+
+        updateMarkets();
+        api_base.active_symbols_promise?.then(updateMarkets).catch(updateMarkets);
+
+        return () => {
+            isMounted = false;
+        };
+    }, [chart_store]);
 
     const addLog = useCallback((message: string, tone: TTradeLog['tone'] = 'info') => {
         setLogs(prev => [{ id: `${Date.now()}-${Math.random()}`, message, tone, time: getTime() }, ...prev].slice(0, 50));
@@ -352,7 +402,16 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
 
             <section className={`smart-trader-pro__card ${tradeType === 'even-odd' ? 'is-even-odd' : ''}`}>
                 <div className='smart-trader-pro__market-column'>
-                    <MarketSelector />
+                    <label className='smart-trader-pro__market-select'>
+                        <span>Market</span>
+                        <select value={currentSymbol} onChange={event => chart_store?.onSymbolChange(event.target.value)}>
+                            {markets.map(market => (
+                                <option key={market.symbol} value={market.symbol}>
+                                    {getMarketLabel(market)}
+                                </option>
+                            ))}
+                        </select>
+                    </label>
                     <div className='smart-trader-pro__tick'>
                         <div className='smart-trader-pro__price'>
                             <span>{priceWithoutLast}</span>

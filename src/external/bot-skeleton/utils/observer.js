@@ -81,10 +81,12 @@ export default class Observer {
     }
 
     unregister(event, f) {
-        this.eam = this.eam.set(
-            event,
-            this.eam.get(event).filter(r => r.searchBy !== f)
-        );
+        const actionList = this.eam.get(event);
+
+        if (!actionList) return;
+
+        const nextActionList = actionList.filter(r => r.searchBy !== f);
+        this.eam = nextActionList.size ? this.eam.set(event, nextActionList) : this.eam.delete(event);
     }
 
     isRegistered(event) {
