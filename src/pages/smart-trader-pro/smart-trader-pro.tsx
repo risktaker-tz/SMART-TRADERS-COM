@@ -496,6 +496,13 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     }, [tradeType]);
 
     useEffect(() => {
+        if (!isStrategyEnabled) {
+            setStrategyArmed(false);
+            strategyTriggerRef.current = '';
+        }
+    }, [isStrategyEnabled]);
+
+    useEffect(() => {
         setStrategyStatus(activeStrategyStatus);
     }, [activeStrategyStatus]);
 
@@ -740,10 +747,12 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
             return;
         }
 
+        if (strategyArmed) return;
+
         setStrategyArmed(true);
-        strategyTriggerRef.current = '';
+        strategyTriggerRef.current = `${tradeType}-${symbol}-${digits.length}-${latestDigit}`;
         addLog(`${tradeType === 'over-under' ? 'Over/Under hedge' : 'Even/Odd breakout'} strategy armed.`, 'info');
-    }, [addLog, isAuthenticated, tradeType]);
+    }, [addLog, digits.length, isAuthenticated, latestDigit, strategyArmed, symbol, tradeType]);
 
     const stopStrategy = useCallback(() => {
         setStrategyArmed(false);
@@ -1235,7 +1244,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
 
                     <button
                         className='smart-trader-pro__buy'
-                        disabled={!isAuthenticated || isBuying || (!isStrategyEnabled && !proposal)}
+                        disabled={!isAuthenticated || isBuying || (isStrategyEnabled && strategyArmed) || (!isStrategyEnabled && !proposal)}
                         type='button'
                         onClick={handlePrimaryAction}
                     >
