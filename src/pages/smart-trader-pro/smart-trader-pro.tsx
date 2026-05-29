@@ -157,7 +157,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     const [contractMode, setContractMode] = useState<TContractMode>('DIGITMATCH');
     const [selectedDigit, setSelectedDigit] = useState(5);
     const [stake, setStake] = useState('10');
-    const [duration, setDuration] = useState(5);
+    const [duration, setDuration] = useState(1);
     const [proposal, setProposal] = useState<TProposal | null>(null);
     const [isProposalLoading, setIsProposalLoading] = useState(false);
     const [isBuying, setIsBuying] = useState(false);
@@ -323,6 +323,8 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     const buyContract = useCallback(async () => {
         if (!proposal || isBuying) return;
 
+        let shouldRefreshProposal = false;
+
         setIsBuying(true);
         setBuyResult(null);
         setBuyError(null);
@@ -357,6 +359,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
 
             setBuyResult({ balanceAfter, buyPrice, contractId, payout });
             setProposal(null);
+            shouldRefreshProposal = true;
             addLog(
                 `${CONTRACT_LABELS[contractMode]} purchased at ${buyPrice.toFixed(2)} ${currency}. Payout ${payout.toFixed(2)} ${currency}.`,
                 'success'
@@ -367,8 +370,19 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
             addLog(message, 'danger');
         } finally {
             setIsBuying(false);
+
+            if (shouldRefreshProposal) {
+                setIsProposalLoading(true);
+                requestProposal()
+                    .then(nextProposal => setProposal(nextProposal))
+                    .catch((proposalError: any) => {
+                        setProposal(null);
+                        addLog(proposalError?.message || 'Could not prepare the next proposal.', 'danger');
+                    })
+                    .finally(() => setIsProposalLoading(false));
+            }
         }
-    }, [accountInfo?.loginid, addLog, contractMode, currency, ensureApiReady, isBuying, proposal]);
+    }, [accountInfo?.loginid, addLog, contractMode, currency, ensureApiReady, isBuying, proposal, requestProposal]);
 
     return (
         <main className='smart-trader-pro smart-trader-pro--digits-app'>
