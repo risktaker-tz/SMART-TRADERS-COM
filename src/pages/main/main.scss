@@ -76,34 +76,8 @@
         }
 
         &--smart-trader-focused {
-            overflow: hidden;
-
             &:before {
                 display: none;
-            }
-
-            .tabs-shadow,
-            .dc-tabs__list,
-            .dc-tabs__active-line,
-            .main__container__more-navbar-wrapper {
-                display: none;
-            }
-
-            .main__container__tabs-wrapper,
-            .dc-tabs {
-                height: 100%;
-                grid-template-rows: 1fr;
-            }
-
-            .dc-tabs__content--main__tabs {
-                height: 100%;
-                min-height: 0;
-                overflow: hidden;
-
-                @include mobile-or-tablet-screen {
-                    min-height: 0;
-                    overflow: hidden;
-                }
             }
         }
 
