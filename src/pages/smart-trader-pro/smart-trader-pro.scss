@@ -81,11 +81,12 @@
 
     &--tab-canvas {
         background: transparent;
+        min-height: calc(100vh - 14rem);
         padding: 0;
     }
 
     &__clean-workspace {
-        min-height: 100%;
+        min-height: inherit;
         width: 100%;
     }
 
