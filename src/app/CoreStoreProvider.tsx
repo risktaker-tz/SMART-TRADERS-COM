@@ -113,6 +113,8 @@ const CoreStoreProvider: React.FC<{ children: React.ReactNode }> = observer(({ c
 
             if (msg_type === 'balance' && data && !error) {
                 const balance = data.balance;
+                (client as any).handleBalanceUpdate?.(balance);
+
                 if (balance && typeof balance.balance === 'number') {
                     client.setBalance(balance.balance.toString());
 

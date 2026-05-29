@@ -26,6 +26,7 @@ export default class ClientStore {
     is_logging_out = false;
 
     private authDataSubscription: { unsubscribe: () => void } | null = null;
+    private is_balance_observer_registered = false;
 
     // TODO: fix with self exclusion
 
@@ -200,7 +201,7 @@ export default class ClientStore {
             }
 
             // Call balance API to get account balances
-            const balanceResponse = await api_base?.api?.send('balance', { account: 'all' });
+            const balanceResponse = await api_base?.api?.send({ balance: 1, account: 'all' });
             if (balanceResponse?.balance?.accounts) {
                 const balanceAccounts = balanceResponse.balance.accounts;
                 
@@ -976,18 +977,13 @@ export default class ClientStore {
                 return;
             }
 
-            // Subscribe to balance updates for all accounts
-            api_base.api.send({ balance: 1, subscribe: 1 }).then((response: any) => {
-                if (response.balance) {
-                    this.handleBalanceUpdate(response.balance);
-                }
-            }).catch((error: any) => {
-                console.error('Error subscribing to balance updates:', error);
-            });
-
-            // Listen for balance updates from the observer
-            const { observer } = require('@/external/bot-skeleton/utils/observer');
-            observer.register('balance', this.handleBalanceUpdate);
+            // The WebSocket subscription is owned by api_base.authorizeAndSubscribe().
+            // ClientStore should only consume balance messages, otherwise the app opens
+            // duplicate Deriv balance subscriptions and the browser logs noisy errors.
+            if (!this.is_balance_observer_registered) {
+                observer.register('balance', this.handleBalanceUpdate);
+                this.is_balance_observer_registered = true;
+            }
             
         } catch (error) {
             console.error('Error setting up balance subscription:', error);
@@ -1100,7 +1096,7 @@ export default class ClientStore {
             }
 
             // Call balance API to get fresh account balances
-            const balanceResponse = await api_base.api.send('balance', { account: 'all' });
+            const balanceResponse = await api_base.api.send({ balance: 1, account: 'all' });
             if (balanceResponse?.balance?.accounts) {
                 this.handleBalanceUpdate(balanceResponse.balance);
             }
@@ -1184,5 +1180,9 @@ export default class ClientStore {
     destroy() {
         this.authDataSubscription?.unsubscribe();
         observer.unregister('api.authorize', this.onAuthorizeEvent);
+        if (this.is_balance_observer_registered) {
+            observer.unregister('balance', this.handleBalanceUpdate);
+            this.is_balance_observer_registered = false;
+        }
     }
 }
