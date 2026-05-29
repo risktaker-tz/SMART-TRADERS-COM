@@ -2,6 +2,7 @@ import { getAppId } from '@/components/shared';
 
 const OAUTH_STATE_KEY = 'deriv_oauth_state';
 const OAUTH_CODE_VERIFIER_KEY = 'deriv_oauth_code_verifier';
+const DERIV_OAUTH_APP_ID = '33o1AwXxVY6L5Bj5WDP1y';
 const LEGACY_APP_ID_FALLBACK = '122642';
 
 const base64UrlEncode = (bytes: Uint8Array) =>
@@ -65,7 +66,10 @@ export const getLegacyAppId = () =>
     window.localStorage.getItem('config.legacy_app_id')?.trim() || LEGACY_APP_ID_FALLBACK;
 
 export const generateDerivOAuthUrl = async () => {
-    const client_id = getAppId();
+    const stored_client_id = getAppId()?.trim();
+    const client_id = !stored_client_id || stored_client_id === LEGACY_APP_ID_FALLBACK
+        ? DERIV_OAUTH_APP_ID
+        : stored_client_id;
 
     if (!client_id) {
         throw new Error('Deriv App ID is not available');
