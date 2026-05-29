@@ -1233,7 +1233,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     ]);
 
     return (
-        <main className='smart-trader-pro smart-trader-pro--digits-app'>
+        <main className='smart-trader-pro smart-trader-pro--digits-app smart-trader-pro--clean'>
             <header className='smart-trader-pro__header'>
                 <div>
                     <Text as='h1' size='m' weight='bold'>
@@ -1248,6 +1248,8 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
                     ))}
                 </nav>
             </header>
+
+            <section className='smart-trader-pro__clean-workspace' aria-label='Smart Trader Pro workspace' />
 
             <div className='smart-trader-pro__trade-types' aria-label='Digit trade types'>
                 {TRADE_TYPES.map(option => (

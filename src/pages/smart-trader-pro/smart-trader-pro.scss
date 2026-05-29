@@ -71,6 +71,20 @@
         }
     }
 
+    &--clean {
+        .smart-trader-pro__trade-types,
+        .smart-trader-pro__card,
+        .smart-trader-pro__activity {
+            display: none;
+        }
+    }
+
+    &__clean-workspace {
+        min-height: calc(100vh - 14rem);
+        margin: 0 auto;
+        max-width: 128rem;
+    }
+
     &__trade-types {
         display: flex;
         gap: 0.8rem;
