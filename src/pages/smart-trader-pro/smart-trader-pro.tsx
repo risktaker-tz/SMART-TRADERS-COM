@@ -43,6 +43,12 @@ type THedgeQuote = {
     under: TProposal | null;
 };
 
+type THedgeSignal = {
+    key: string;
+    setupSignature: string;
+    symbol: string;
+};
+
 type TOverUnderSettings = {
     allMarkets: boolean;
     balanceBasePercent: string;
@@ -239,6 +245,40 @@ const getEvenOddBreakoutCount = (digits: number[], distributionParity: 'even' | 
     return 0;
 };
 
+const getOverUnderBreakoutSignal = (symbol: string, marketDigits: number[], repeatCount: number): THedgeSignal | null => {
+    const latest = marketDigits[marketDigits.length - 1];
+    const setupWindow = marketDigits.slice(-repeatCount - 1, -1);
+
+    if (
+        setupWindow.length !== repeatCount ||
+        !setupWindow.every(digit => digit === 4 || digit === 5) ||
+        !Number.isFinite(latest) ||
+        latest === 4 ||
+        latest === 5
+    ) {
+        return null;
+    }
+
+    const setupSignature = setupWindow.join('');
+
+    return {
+        key: `${symbol}-${marketDigits.length}-${latest}-${setupSignature}`,
+        setupSignature,
+        symbol,
+    };
+};
+
+const isOverUnderRiskBlocked = (marketDigits: number[], skipTop345: boolean, skipLeast345: boolean) => {
+    const stats = getDigitStats(marketDigits);
+    const topThree = getRankedDigits(stats.counts, 'highest').slice(0, 3);
+    const leastThree = getRankedDigits(stats.counts, 'lowest').slice(0, 3);
+
+    if (skipTop345 && (topThree.includes(4) || topThree.includes(5))) return 'Trade ignored: 4/5 in top three';
+    if (skipLeast345 && (leastThree.includes(4) || leastThree.includes(5))) return 'Trade ignored: 4/5 in least three';
+
+    return '';
+};
+
 const getTime = () =>
     new Date().toLocaleTimeString('en-US', {
         hour: '2-digit',
@@ -279,6 +319,8 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     const [logs, setLogs] = useState<TTradeLog[]>([]);
     const [hedgeQuote, setHedgeQuote] = useState<THedgeQuote>({ isLoading: false, over: null, under: null });
     const [hedgeSignalState, setHedgeSignalState] = useState<THedgeSignalState>('idle');
+    const [allMarketsSignal, setAllMarketsSignal] = useState<THedgeSignal | null>(null);
+    const [allMarketsStatus, setAllMarketsStatus] = useState('All-market monitor idle.');
     const [sessionProfit, setSessionProfit] = useState(0);
     const [lastHedgeLost, setLastHedgeLost] = useState(false);
     const [overUnderSettings, setOverUnderSettings] = useState<TOverUnderSettings>({
@@ -356,16 +398,19 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
         Number.isFinite(latestDigit) &&
         latestDigit !== 4 &&
         latestDigit !== 5;
-    const overUnderSignalKey = `${symbol}-${quotes.length}-${latestDigit}-${previousSetupDigits.join('')}`;
-    const skipTopBlocksOverUnder = overUnderSettings.skipTop345 && (topThreeDigits.includes(4) || topThreeDigits.includes(5));
-    const skipLeastBlocksOverUnder = overUnderSettings.skipLeast345 && (leastThreeDigits.includes(4) || leastThreeDigits.includes(5));
-    const overUnderRiskBlockedReason = skipTopBlocksOverUnder
-        ? 'Trade ignored: 4/5 in top three'
-        : skipLeastBlocksOverUnder
-          ? 'Trade ignored: 4/5 in least three'
-          : '';
+    const selectedMarketSignal = useMemo(
+        () => getOverUnderBreakoutSignal(symbol, digits, overUnderRepeatCount),
+        [digits, overUnderRepeatCount, symbol]
+    );
+    const activeOverUnderSignal = overUnderSettings.allMarkets ? allMarketsSignal : selectedMarketSignal;
+    const overUnderSignalKey = activeOverUnderSignal?.key || `${symbol}-${quotes.length}-${latestDigit}-${previousSetupDigits.join('')}`;
+    const overUnderRiskBlockedReason = overUnderSettings.allMarkets
+        ? ''
+        : isOverUnderRiskBlocked(digits, overUnderSettings.skipTop345, overUnderSettings.skipLeast345);
     const canRunOverUnderSignal =
-        hasOverUnderBreakout &&
+        Boolean(activeOverUnderSignal) &&
+        (!overUnderSettings.allMarkets || activeOverUnderSignal?.key !== strategyTriggerRef.current) &&
+        (overUnderSettings.allMarkets || hasOverUnderBreakout) &&
         !overUnderRiskBlockedReason &&
         hedgeContractIdsRef.current.size === 0 &&
         hedgeSignalState !== 'executing';
@@ -578,6 +623,35 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
         [currency, durationNumber, ensureApiReady, selectedDigit, stakeNumber, symbol]
     );
 
+    const requestMarketDigits = useCallback(
+        async (marketSymbol: string) => {
+            const api = await ensureApiReady();
+            const response = await api.send({
+                adjust_start_time: 1,
+                count: 1000,
+                end: 'latest',
+                start: 1,
+                style: 'ticks',
+                ticks_history: marketSymbol,
+            });
+
+            if ((response as any)?.error) {
+                throw new Error((response as any).error.message || `Could not read ${marketSymbol} ticks.`);
+            }
+
+            const prices = (response as any)?.history?.prices || [];
+
+            return prices
+                .map((price: unknown) => {
+                    const text = String(price);
+                    const last = text.replace(/\D/g, '').slice(-1);
+                    return last === '' ? null : Number(last);
+                })
+                .filter((digit: number | null): digit is number => Number.isFinite(digit));
+        },
+        [ensureApiReady]
+    );
+
     useEffect(() => {
         setContractMode(CONTRACT_MODES[tradeType][0].value);
         setStrategyArmed(false);
@@ -606,6 +680,73 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
         if (!symbol || !digits.length) return;
         marketDigitHistoryRef.current[symbol] = digits.slice(-1000);
     }, [digits, symbol]);
+
+    useEffect(() => {
+        if (!strategyArmed || !isOverUnderStrategy || !overUnderSettings.allMarkets || isBuying) {
+            if (!overUnderSettings.allMarkets) setAllMarketsSignal(null);
+            return undefined;
+        }
+
+        let isCancelled = false;
+        const scanMarkets = async () => {
+            const scanList = markets.slice(0, 8);
+            setAllMarketsStatus(`Scanning ${scanList.length} markets without queuing stale signals.`);
+
+            for (const market of scanList) {
+                if (isCancelled || isBuying) return;
+
+                try {
+                    const marketDigits = await requestMarketDigits(market.symbol);
+                    marketDigitHistoryRef.current[market.symbol] = marketDigits.slice(-1000);
+                    const signal = getOverUnderBreakoutSignal(market.symbol, marketDigits, overUnderRepeatCount);
+                    if (!signal) continue;
+
+                    const riskBlocked = isOverUnderRiskBlocked(
+                        marketDigits,
+                        overUnderSettings.skipTop345,
+                        overUnderSettings.skipLeast345
+                    );
+
+                    if (riskBlocked) {
+                        addLog(`${riskBlocked}: ${getMarketLabel(market)}.`, 'danger');
+                        continue;
+                    }
+
+                    if (!isCancelled) {
+                        setAllMarketsSignal(signal);
+                        setAllMarketsStatus(`Best live qualifying market: ${getMarketLabel(market)}.`);
+                    }
+                    return;
+                } catch (scanError: any) {
+                    if (!isCancelled) setAllMarketsStatus(scanError?.message || 'All-market scan paused.');
+                }
+            }
+
+            if (!isCancelled) {
+                setAllMarketsSignal(null);
+                setAllMarketsStatus('No live all-market breakout is currently qualified.');
+            }
+        };
+
+        scanMarkets();
+        const intervalId = window.setInterval(scanMarkets, 6000);
+
+        return () => {
+            isCancelled = true;
+            window.clearInterval(intervalId);
+        };
+    }, [
+        addLog,
+        isBuying,
+        isOverUnderStrategy,
+        markets,
+        overUnderRepeatCount,
+        overUnderSettings.allMarkets,
+        overUnderSettings.skipLeast345,
+        overUnderSettings.skipTop345,
+        requestMarketDigits,
+        strategyArmed,
+    ]);
 
     useEffect(() => {
         if (!isOverUnderStrategy) {
@@ -843,7 +984,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
         [accountInfo?.loginid, addLog, currency, ensureApiReady]
     );
 
-    const runOverUnderHedge = useCallback(async () => {
+    const runOverUnderHedge = useCallback(async (signalSymbol = symbol) => {
         if (hedgeContractIdsRef.current.size > 0) {
             throw new Error('A hedge pair is still unresolved.');
         }
@@ -868,12 +1009,12 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
 
         const [underProposal, overProposal] = await Promise.all([
             withTimeout(
-                requestProposalFor({ amount: stakes.underStake, barrier: 4, contractType: 'DIGITUNDER' }),
+                requestProposalFor({ amount: stakes.underStake, barrier: 4, contractType: 'DIGITUNDER', symbolOverride: signalSymbol }),
                 PROPOSAL_TIMEOUT_MS,
                 'Could not prepare Under 4 hedge quote in time.'
             ),
             withTimeout(
-                requestProposalFor({ amount: stakes.overStake, barrier: 5, contractType: 'DIGITOVER' }),
+                requestProposalFor({ amount: stakes.overStake, barrier: 5, contractType: 'DIGITOVER', symbolOverride: signalSymbol }),
                 PROPOSAL_TIMEOUT_MS,
                 'Could not prepare Over 5 hedge quote in time.'
             ),
@@ -881,7 +1022,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
 
         if (!underProposal || !overProposal) throw new Error('Could not prepare both hedge quotes.');
 
-        addLog(`${stakes.source}. Hedge budget ${formatMoney(stakes.pairBudget, currency)} split into two legs.`, 'info');
+        addLog(`${stakes.source}. Hedge budget ${formatMoney(stakes.pairBudget, currency)} split into two legs on ${signalSymbol}.`, 'info');
         const [underBuy, overBuy] = await Promise.all([
             buyPreparedProposal(underProposal, 'UNDER 4 hedge'),
             buyPreparedProposal(overProposal, 'OVER 5 hedge'),
@@ -905,6 +1046,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
         overUnderSettings.takeProfit,
         requestProposalFor,
         sessionProfit,
+        symbol,
     ]);
 
     const runEvenOddBreakout = useCallback(async () => {
@@ -993,7 +1135,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
                 setBuyError(null);
                 try {
                     addLog('Breakout detected. Placing paired hedge entry.', 'info');
-                    await runOverUnderHedge();
+                    await runOverUnderHedge(activeOverUnderSignal?.symbol || symbol);
                 } catch (strategyError: any) {
                     const message = strategyError?.message || 'Over/Under strategy purchase failed.';
                     setBuyError(message);
@@ -1023,6 +1165,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
         runStrategy();
     }, [
         addLog,
+        activeOverUnderSignal?.symbol,
         canRunOverUnderSignal,
         digits.length,
         evenOddSignalReady,
@@ -1342,8 +1485,15 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
                                     )}
                                     <div className='smart-trader-pro__strategy-status'>
                                         <span>{overUnderSettings.allMarkets ? 'Market monitor' : 'Last 6 digits'}</span>
-                                        <strong>{lastSixDigits.length ? lastSixDigits.join(' ') : 'Waiting...'}</strong>
+                                        <strong>
+                                            {overUnderSettings.allMarkets
+                                                ? allMarketsSignal?.symbol || currentSymbol
+                                                : lastSixDigits.length
+                                                  ? lastSixDigits.join(' ')
+                                                  : 'Waiting...'}
+                                        </strong>
                                         <p>{hedgeQuote.error || strategyStatus}</p>
+                                        {overUnderSettings.allMarkets && <p>{allMarketsStatus}</p>}
                                         <p>
                                             State: {hedgeSignalState.replace(/_/g, ' ')} | Session P/L:{' '}
                                             {formatMoney(sessionProfit, currency)}
