@@ -1557,7 +1557,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
                     )}
 
                     {tradeType === 'even-odd' && (
-                        <div className='smart-trader-pro__strategy-panel'>
+                        <div className='smart-trader-pro__strategy-panel is-even-odd'>
                             <label className='smart-trader-pro__switch'>
                                 <input
                                     checked={evenOddSettings.enabled}
@@ -1568,6 +1568,14 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
                             </label>
                             {evenOddSettings.enabled && (
                                 <>
+                                    <div className={`smart-trader-pro__run-state ${strategyArmed ? 'is-running' : 'is-stopped'}`}>
+                                        <strong>{strategyArmed ? 'Bot running' : 'Bot stopped'}</strong>
+                                        <span>
+                                            {strategyArmed
+                                                ? 'Even/Odd automation is active. Press Stop before changing risk settings.'
+                                                : 'Even/Odd settings are visible, but no automated trade can run until Start/Run is pressed.'}
+                                        </span>
+                                    </div>
                                     <div className='smart-trader-pro__strategy-grid'>
                                         <label>
                                             <span>X streak</span>

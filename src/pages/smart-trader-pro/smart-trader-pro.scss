@@ -106,6 +106,7 @@
     &__card {
         display: grid;
         grid-template-columns: minmax(0, 1fr) minmax(32rem, 1.15fr) minmax(32rem, 1fr);
+        align-items: start;
         overflow: visible;
         border: 1px solid var(--border-normal);
         border-radius: 1.2rem;
@@ -115,7 +116,7 @@
         max-width: 128rem;
 
         &.is-even-odd {
-            grid-template-columns: minmax(0, 1fr) minmax(34rem, 1fr);
+            grid-template-columns: minmax(26rem, 0.75fr) minmax(48rem, 1.25fr);
         }
 
         @include mobile-or-tablet-screen {
@@ -138,7 +139,8 @@
         display: flex;
         flex-direction: column;
         gap: 1.6rem;
-        justify-content: center;
+        align-self: start;
+        justify-content: flex-start;
     }
 
     &__market-select {
@@ -295,7 +297,8 @@
         display: flex;
         flex-direction: column;
         gap: 1.4rem;
-        justify-content: center;
+        align-self: start;
+        justify-content: flex-start;
     }
 
     &__contract-toggle {
@@ -421,6 +424,12 @@
         border-radius: 0.8rem;
         background: var(--general-main-2);
         padding: 1.2rem;
+
+        &.is-even-odd {
+            border: 0;
+            background: transparent;
+            padding: 0;
+        }
     }
 
     &__switch {
@@ -478,7 +487,7 @@
 
     &__strategy-grid {
         display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
         gap: 1rem;
 
         @include mobile-screen {
@@ -497,6 +506,7 @@
             }
 
             input {
+                min-width: 0;
                 min-height: 3.8rem;
                 border: 1px solid var(--border-normal);
                 border-radius: 0.8rem;
@@ -553,7 +563,7 @@
 
     &__checks {
         display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
         gap: 0.8rem;
 
         @include mobile-screen {
@@ -564,6 +574,7 @@
             display: flex;
             gap: 0.7rem;
             align-items: center;
+            min-width: 0;
             border: 1px solid var(--border-normal);
             border-radius: 0.8rem;
             background: var(--general-main-1);
