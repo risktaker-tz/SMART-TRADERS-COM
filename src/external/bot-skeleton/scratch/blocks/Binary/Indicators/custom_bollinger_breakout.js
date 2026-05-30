@@ -59,28 +59,118 @@ const runsHedgeSignalNotificationXml = {
             </value>
         </block>`,
     ON_ARMED: `
-        <block type="notify">
-            <field name="NOTIFICATION_TYPE">info</field>
-            <field name="NOTIFICATION_SOUND">silent</field>
-            <value name="MESSAGE">
-                <block type="bollinger_ma_runs_hedge_event_title" />
-            </value>
+        <block type="text_join">
+            <field name="VARIABLE">only_runs_hedge_message</field>
+            <statement name="STACK">
+                <block type="text_statement">
+                    <value name="TEXT">
+                        <block type="bollinger_ma_runs_hedge_event_title" />
+                    </value>
+                    <next>
+                        <block type="text_statement">
+                            <value name="TEXT">
+                                <shadow type="text">
+                                    <field name="TEXT">Latest ticks:</field>
+                                </shadow>
+                            </value>
+                            <next>
+                                <block type="text_statement">
+                                    <value name="TEXT">
+                                        <block type="bollinger_ma_runs_hedge_latest_ticks" />
+                                    </value>
+                                </block>
+                            </next>
+                        </block>
+                    </next>
+                </block>
+            </statement>
+            <next>
+                <block type="notify">
+                    <field name="NOTIFICATION_TYPE">info</field>
+                    <field name="NOTIFICATION_SOUND">silent</field>
+                    <value name="MESSAGE">
+                        <block type="variables_get">
+                            <field name="VAR">only_runs_hedge_message</field>
+                        </block>
+                    </value>
+                </block>
+            </next>
         </block>`,
     ON_PULLBACK: `
-        <block type="notify">
-            <field name="NOTIFICATION_TYPE">info</field>
-            <field name="NOTIFICATION_SOUND">silent</field>
-            <value name="MESSAGE">
-                <block type="bollinger_ma_runs_hedge_event_title" />
-            </value>
+        <block type="text_join">
+            <field name="VARIABLE">only_runs_hedge_message</field>
+            <statement name="STACK">
+                <block type="text_statement">
+                    <value name="TEXT">
+                        <block type="bollinger_ma_runs_hedge_event_title" />
+                    </value>
+                    <next>
+                        <block type="text_statement">
+                            <value name="TEXT">
+                                <shadow type="text">
+                                    <field name="TEXT">Latest ticks:</field>
+                                </shadow>
+                            </value>
+                            <next>
+                                <block type="text_statement">
+                                    <value name="TEXT">
+                                        <block type="bollinger_ma_runs_hedge_latest_ticks" />
+                                    </value>
+                                </block>
+                            </next>
+                        </block>
+                    </next>
+                </block>
+            </statement>
+            <next>
+                <block type="notify">
+                    <field name="NOTIFICATION_TYPE">info</field>
+                    <field name="NOTIFICATION_SOUND">silent</field>
+                    <value name="MESSAGE">
+                        <block type="variables_get">
+                            <field name="VAR">only_runs_hedge_message</field>
+                        </block>
+                    </value>
+                </block>
+            </next>
         </block>`,
     ON_ENTRY: `
-        <block type="notify">
-            <field name="NOTIFICATION_TYPE">success</field>
-            <field name="NOTIFICATION_SOUND">silent</field>
-            <value name="MESSAGE">
-                <block type="bollinger_ma_runs_hedge_event_title" />
-            </value>
+        <block type="text_join">
+            <field name="VARIABLE">only_runs_hedge_message</field>
+            <statement name="STACK">
+                <block type="text_statement">
+                    <value name="TEXT">
+                        <block type="bollinger_ma_runs_hedge_event_title" />
+                    </value>
+                    <next>
+                        <block type="text_statement">
+                            <value name="TEXT">
+                                <shadow type="text">
+                                    <field name="TEXT">Latest ticks:</field>
+                                </shadow>
+                            </value>
+                            <next>
+                                <block type="text_statement">
+                                    <value name="TEXT">
+                                        <block type="bollinger_ma_runs_hedge_latest_ticks" />
+                                    </value>
+                                </block>
+                            </next>
+                        </block>
+                    </next>
+                </block>
+            </statement>
+            <next>
+                <block type="notify">
+                    <field name="NOTIFICATION_TYPE">success</field>
+                    <field name="NOTIFICATION_SOUND">silent</field>
+                    <value name="MESSAGE">
+                        <block type="variables_get">
+                            <field name="VAR">only_runs_hedge_message</field>
+                        </block>
+                    </value>
+                </block>
+            </next>
         </block>`,
     ON_INVALIDATED: `
         <block type="notify">

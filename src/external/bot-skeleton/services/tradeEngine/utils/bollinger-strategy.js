@@ -16,7 +16,7 @@ const runsHedgeEventTitles = {
     analysis: 'Analysing Bollinger + MA hedge conditions',
     upper_armed: 'Upper breakout confirmed, MA trending up',
     lower_armed: 'Lower breakout confirmed, MA trending down',
-    pullback: 'Pullback complete, waiting for entry tick',
+    pullback: 'Pullback threshold reached, waiting for entry tick',
     entry: 'Entry tick confirmed: Only Ups/Downs hedge ready',
     invalidated: 'Bollinger + MA hedge setup invalidated',
 };
