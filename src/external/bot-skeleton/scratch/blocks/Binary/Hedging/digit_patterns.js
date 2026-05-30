@@ -24,6 +24,33 @@ const breakoutModeOptions = [
     [localize('only if in list'), 'list'],
 ];
 
+const digitZoneNotificationXml = {
+    ON_ARMED: `
+        <block type="notify">
+            <field name="NOTIFICATION_TYPE">info</field>
+            <field name="NOTIFICATION_SOUND">silent</field>
+            <value name="MESSAGE">
+                <block type="hedge_digit_zone_event_details" />
+            </value>
+        </block>`,
+    ON_BREAKOUT: `
+        <block type="notify">
+            <field name="NOTIFICATION_TYPE">success</field>
+            <field name="NOTIFICATION_SOUND">silent</field>
+            <value name="MESSAGE">
+                <block type="hedge_digit_zone_event_details" />
+            </value>
+        </block>`,
+    ON_IGNORED: `
+        <block type="notify">
+            <field name="NOTIFICATION_TYPE">warn</field>
+            <field name="NOTIFICATION_SOUND">silent</field>
+            <value name="MESSAGE">
+                <block type="hedge_digit_zone_event_details" />
+            </value>
+        </block>`,
+};
+
 const MIN_DIGIT_LIST_ITEMS = 1;
 const MAX_DIGIT_LIST_ITEMS = 10;
 
@@ -155,7 +182,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.hedge_digit_list = block 
 window.Blockly.Blocks.hedge_last_digits_in_list = {
     init() {
         this.jsonInit({
-            message0: localize('last %1 digit(s) are in %2'),
+            message0: localize('if last %1 digit(s) are only from %2'),
             args0: [
                 {
                     type: 'input_value',
@@ -172,14 +199,18 @@ window.Blockly.Blocks.hedge_last_digits_in_list = {
             colour: window.Blockly.Colours.Base.colour,
             colourSecondary: window.Blockly.Colours.Base.colourSecondary,
             colourTertiary: window.Blockly.Colours.Base.colourTertiary,
-            tooltip: localize('Checks whether the latest X digits all belong to the selected digit list.'),
+            tooltip: localize(
+                'Checks whether the latest user-defined number of digits all belong to the editable watched digit list.'
+            ),
             category: window.Blockly.Categories.Hedging,
         });
     },
     meta() {
         return {
-            display_name: localize('Last digits are in list'),
-            description: localize('Useful for detecting repeated or mixed digit streams from a configurable digit list.'),
+            display_name: localize('Repeated Digit Zone'),
+            description: localize(
+                'Detects a configurable repeated or mixed digit zone, for example last 2 digits only from 4 or 5.'
+            ),
         };
     },
     customContextMenu(menu) {
@@ -203,7 +234,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.hedge_last_digits_in_list
 window.Blockly.Blocks.hedge_digit_breakout_from_list = {
     init() {
         this.jsonInit({
-            message0: localize('breakout after last %1 digit(s) in %2 mode %3 breakout digits %4'),
+            message0: localize('after last %1 digit(s) stayed inside %2 wait for breakout %3 %4'),
             args0: [
                 {
                     type: 'input_value',
@@ -230,15 +261,17 @@ window.Blockly.Blocks.hedge_digit_breakout_from_list = {
             colourSecondary: window.Blockly.Colours.Base.colourSecondary,
             colourTertiary: window.Blockly.Colours.Base.colourTertiary,
             tooltip: localize(
-                'Arms when the latest X digits are in the watched list, then returns true when a breakout digit appears.'
+                'Arms when the latest user-defined digits are inside the watched list, then returns true only when the next qualifying breakout digit appears.'
             ),
             category: window.Blockly.Categories.Hedging,
         });
     },
     meta() {
         return {
-            display_name: localize('Digit breakout from list'),
-            description: localize('Waits for the first digit outside the monitored list before allowing a hedge entry.'),
+            display_name: localize('Breakout After Digit Zone'),
+            description: localize(
+                'Waits for a watched digit zone first, then confirms the first valid breakout digit for entry.'
+            ),
         };
     },
     customContextMenu(menu) {
@@ -263,6 +296,279 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.hedge_digit_breakout_from
         window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
     ];
 };
+
+window.Blockly.Blocks.hedge_digit_zone_notifications = {
+    init() {
+        this.jsonInit({
+            message0: localize('Digit zone notifications'),
+            message1: localize('when zone is armed %1'),
+            message2: localize('when breakout is confirmed %1'),
+            message3: localize('when breakout is ignored %1'),
+            args1: [
+                {
+                    type: 'input_statement',
+                    name: 'ON_ARMED',
+                },
+            ],
+            args2: [
+                {
+                    type: 'input_statement',
+                    name: 'ON_BREAKOUT',
+                },
+            ],
+            args3: [
+                {
+                    type: 'input_statement',
+                    name: 'ON_IGNORED',
+                },
+            ],
+            previousStatement: null,
+            nextStatement: null,
+            colour: window.Blockly.Colours.Base.colour,
+            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
+            tooltip: localize(
+                'Runs editable notification blocks for the latest digit-zone event. Place it after a digit-zone condition block has checked the live ticks.'
+            ),
+            category: window.Blockly.Categories.Hedging,
+        });
+        this.setInputsInline(false);
+        this.has_loaded_default_notifications = false;
+    },
+    meta() {
+        return {
+            display_name: localize('Digit zone notifications'),
+            description: localize(
+                'Editable notifications for repeated digit zones, confirmed breakouts, and ignored breakout digits.'
+            ),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    onchange(event) {
+        if (
+            !this.workspace ||
+            this.workspace.options.readOnly ||
+            window.Blockly.derivWorkspace.isFlyoutVisible ||
+            this.has_loaded_default_notifications
+        ) {
+            return;
+        }
+
+        if (event.type !== window.Blockly.Events.BLOCK_CREATE || !event.ids?.includes(this.id)) {
+            return;
+        }
+
+        this.has_loaded_default_notifications = true;
+        window.setTimeout(() => this.loadDefaultNotifications(), 0);
+    },
+    loadDefaultNotifications() {
+        if (!this.workspace || this.isDisposed?.()) {
+            return;
+        }
+
+        runGroupedEvents(false, () => {
+            Object.entries(digitZoneNotificationXml).forEach(([inputName, blockXml]) => {
+                const input = this.getInput(inputName);
+
+                if (!input?.connection || input.connection.targetBlock()) {
+                    return;
+                }
+
+                const blockNode = window.Blockly.utils.xml.textToDom(blockXml).firstChild;
+                const block = window.Blockly.Xml.domToBlock(blockNode, this.workspace);
+
+                input.connection.connect(block.previousConnection);
+                block.initSvg();
+                block.renderEfficiently();
+            });
+        });
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.hedge_digit_zone_notifications = block => {
+    const armedCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_ARMED');
+    const breakoutCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_BREAKOUT');
+    const ignoredCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_IGNORED');
+    const eventVar = `digit_zone_event_${block.id.replace(/[^a-zA-Z0-9_$]/g, '_')}`;
+
+    return `var ${eventVar} = Bot.consumeDigitZoneEvent();
+if (${eventVar} === 'armed') {
+${armedCode}}
+if (${eventVar} === 'breakout') {
+${breakoutCode}}
+if (${eventVar} === 'ignored') {
+${ignoredCode}}\n`;
+};
+
+window.Blockly.Blocks.hedge_digit_zone_event_title = {
+    init() {
+        this.jsonInit({
+            message0: localize('digit zone event title'),
+            output: 'String',
+            colour: window.Blockly.Colours.Base.colour,
+            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
+            tooltip: localize('Returns the latest repeated digit zone event title.'),
+            category: window.Blockly.Categories.Hedging,
+        });
+    },
+    meta() {
+        return {
+            display_name: localize('Digit zone event title'),
+            description: localize('Use inside notification/text blocks to show the latest digit-zone event title.'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.hedge_digit_zone_event_title = () => [
+    'Bot.getDigitZoneEventTitle()',
+    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+];
+
+window.Blockly.Blocks.hedge_digit_zone_event_details = {
+    init() {
+        this.jsonInit({
+            message0: localize('digit zone event details'),
+            output: 'String',
+            colour: window.Blockly.Colours.Base.colour,
+            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
+            tooltip: localize('Returns the latest setup digits, watched zone, or breakout digit details.'),
+            category: window.Blockly.Categories.Hedging,
+        });
+    },
+    meta() {
+        return {
+            display_name: localize('Digit zone event details'),
+            description: localize('Use inside notification/text blocks to show exactly which digits triggered the event.'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.hedge_digit_zone_event_details = () => [
+    'Bot.getDigitZoneEventDetails()',
+    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+];
+
+window.Blockly.Blocks.hedge_digit_zone_setup_digits = {
+    init() {
+        this.jsonInit({
+            message0: localize('digit zone setup digits'),
+            output: 'String',
+            colour: window.Blockly.Colours.Base.colour,
+            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
+            tooltip: localize('Returns the latest matched setup digits, for example 4,5.'),
+            category: window.Blockly.Categories.Hedging,
+        });
+    },
+    meta() {
+        return {
+            display_name: localize('Digit zone setup digits'),
+            description: localize('Use inside custom notifications to show the last matched watched digits.'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.hedge_digit_zone_setup_digits = () => [
+    'Bot.getDigitZoneSetupDigits()',
+    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+];
+
+window.Blockly.Blocks.hedge_digit_zone_watched_digits = {
+    init() {
+        this.jsonInit({
+            message0: localize('digit zone watched digits'),
+            output: 'String',
+            colour: window.Blockly.Colours.Base.colour,
+            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
+            tooltip: localize('Returns the watched digit list used by the latest digit-zone event.'),
+            category: window.Blockly.Categories.Hedging,
+        });
+    },
+    meta() {
+        return {
+            display_name: localize('Digit zone watched digits'),
+            description: localize('Use inside custom notifications to show the configured watched digit zone.'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.hedge_digit_zone_watched_digits = () => [
+    'Bot.getDigitZoneWatchedDigits()',
+    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+];
+
+window.Blockly.Blocks.hedge_digit_zone_breakout_digit = {
+    init() {
+        this.jsonInit({
+            message0: localize('digit zone breakout digit'),
+            output: 'String',
+            colour: window.Blockly.Colours.Base.colour,
+            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
+            tooltip: localize('Returns the latest breakout digit.'),
+            category: window.Blockly.Categories.Hedging,
+        });
+    },
+    meta() {
+        return {
+            display_name: localize('Digit zone breakout digit'),
+            description: localize('Use inside custom notifications to show which digit confirmed or ignored breakout.'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.hedge_digit_zone_breakout_digit = () => [
+    'Bot.getDigitZoneBreakoutDigit()',
+    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+];
+
+window.Blockly.Blocks.hedge_digit_zone_allowed_breakout_digits = {
+    init() {
+        this.jsonInit({
+            message0: localize('digit zone allowed breakout digits'),
+            output: 'String',
+            colour: window.Blockly.Colours.Base.colour,
+            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
+            tooltip: localize('Returns the custom allowed breakout digits, or blank when any outside digit is allowed.'),
+            category: window.Blockly.Categories.Hedging,
+        });
+    },
+    meta() {
+        return {
+            display_name: localize('Digit zone allowed breakout digits'),
+            description: localize('Use inside custom notifications to show the allowed breakout digit list.'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.hedge_digit_zone_allowed_breakout_digits = () => [
+    'Bot.getDigitZoneAllowedBreakoutDigits()',
+    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+];
 
 window.Blockly.Blocks.hedge_breakout_digit_in_list = {
     init() {

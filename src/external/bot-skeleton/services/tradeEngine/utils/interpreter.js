@@ -168,6 +168,41 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'consumeDigitZoneEvent',
+            js_interpreter.nativeToPseudo(bot_interface.consumeDigitZoneEvent)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getDigitZoneEventTitle',
+            js_interpreter.nativeToPseudo(bot_interface.getDigitZoneEventTitle)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getDigitZoneEventDetails',
+            js_interpreter.nativeToPseudo(bot_interface.getDigitZoneEventDetails)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getDigitZoneSetupDigits',
+            js_interpreter.nativeToPseudo(bot_interface.getDigitZoneSetupDigits)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getDigitZoneWatchedDigits',
+            js_interpreter.nativeToPseudo(bot_interface.getDigitZoneWatchedDigits)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getDigitZoneBreakoutDigit',
+            js_interpreter.nativeToPseudo(bot_interface.getDigitZoneBreakoutDigit)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getDigitZoneAllowedBreakoutDigits',
+            js_interpreter.nativeToPseudo(bot_interface.getDigitZoneAllowedBreakoutDigits)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'isHedgeResult',
             js_interpreter.nativeToPseudo(bot_interface.isHedgeResult)
         );

@@ -49,6 +49,8 @@ const getRankedDigits = (digits, mode = 'top') => {
     });
 };
 
+const formatDigitList = digits => (Array.isArray(digits) && digits.length ? digits.join(',') : '-');
+
 export default Engine =>
     class Ticks extends Engine {
         async watchTicks(symbol) {
@@ -161,6 +163,52 @@ export default Engine =>
             return this.digitPatternStates[key];
         }
 
+        setDigitZoneEvent(event) {
+            this.lastDigitZoneEvent = event;
+        }
+
+        getDigitZoneEvent() {
+            return this.lastDigitZoneEvent || {
+                type: '',
+                title: '',
+                details: '',
+                setupDigits: [],
+                watchedDigits: [],
+                breakoutDigit: '',
+                allowedBreakoutDigits: [],
+            };
+        }
+
+        consumeDigitZoneEvent() {
+            const event = this.getDigitZoneEvent();
+            this.lastDigitZoneEvent = null;
+            return event.type || '';
+        }
+
+        getDigitZoneEventTitle() {
+            return this.getDigitZoneEvent().title || '';
+        }
+
+        getDigitZoneEventDetails() {
+            return this.getDigitZoneEvent().details || '';
+        }
+
+        getDigitZoneSetupDigits() {
+            return formatDigitList(this.getDigitZoneEvent().setupDigits);
+        }
+
+        getDigitZoneWatchedDigits() {
+            return formatDigitList(this.getDigitZoneEvent().watchedDigits);
+        }
+
+        getDigitZoneBreakoutDigit() {
+            return this.getDigitZoneEvent().breakoutDigit || '-';
+        }
+
+        getDigitZoneAllowedBreakoutDigits() {
+            return formatDigitList(this.getDigitZoneEvent().allowedBreakoutDigits);
+        }
+
         async isDigitBreakoutFromList(count, digitList, breakoutDigitList = '') {
             const repeatCount = normalizeCount(count, 1);
             const watchedDigits = parseDigitList(digitList);
@@ -183,6 +231,17 @@ export default Engine =>
 
             if (recentSetupDigits.every(digit => watchedDigits.includes(digit))) {
                 state.armed = true;
+                this.setDigitZoneEvent({
+                    type: 'armed',
+                    title: 'Digit zone armed',
+                    details: `Last ${repeatCount}: ${formatDigitList(recentSetupDigits)} | watched zone: ${formatDigitList(
+                        watchedDigits
+                    )}`,
+                    setupDigits: recentSetupDigits,
+                    watchedDigits,
+                    breakoutDigit: '',
+                    allowedBreakoutDigits,
+                });
                 return false;
             }
 
@@ -191,6 +250,17 @@ export default Engine =>
             }
 
             if (allowedBreakoutDigits.length && !allowedBreakoutDigits.includes(currentDigit)) {
+                this.setDigitZoneEvent({
+                    type: 'ignored',
+                    title: 'Breakout ignored',
+                    details: `Breakout digit ${currentDigit} is not in allowed list: ${formatDigitList(
+                        allowedBreakoutDigits
+                    )}`,
+                    setupDigits: digits.slice(-(repeatCount + 1), -1).map(String),
+                    watchedDigits,
+                    breakoutDigit: currentDigit,
+                    allowedBreakoutDigits,
+                });
                 return false;
             }
 
@@ -205,8 +275,18 @@ export default Engine =>
                 digit: currentDigit,
                 watchedDigits,
                 allowedBreakoutDigits,
+                setupDigits: digits.slice(-(repeatCount + 1), -1).map(String),
                 signature,
             };
+            this.setDigitZoneEvent({
+                type: 'breakout',
+                title: 'Breakout confirmed',
+                details: `Setup: ${formatDigitList(this.lastDigitBreakout.setupDigits)} | breakout digit: ${currentDigit}`,
+                setupDigits: this.lastDigitBreakout.setupDigits,
+                watchedDigits,
+                breakoutDigit: currentDigit,
+                allowedBreakoutDigits,
+            });
 
             return true;
         }
@@ -224,6 +304,7 @@ export default Engine =>
         async resetDigitBreakoutState() {
             this.digitPatternStates = {};
             this.lastDigitBreakout = null;
+            this.lastDigitZoneEvent = null;
         }
 
         async areDigitsInDistributionRank(digitList, count, mode = 'top') {

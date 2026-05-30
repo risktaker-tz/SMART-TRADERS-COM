@@ -1,5 +1,7 @@
 <xml xmlns="http://www.w3.org/1999/xhtml" collection="false" is_dbot="true">
-  <variables></variables>
+  <variables>
+    <variable type="" id="hedge_breakout_ready_var" islocal="false" iscloud="false">hedge_breakout_ready</variable>
+  </variables>
   <block type="trade_definition" id="trade_definition_main" deletable="false" x="0" y="0">
     <statement name="TRADE_OPTIONS">
       <block type="trade_definition_market" id="market_main" deletable="false" movable="false">
@@ -77,8 +79,9 @@
   </block>
   <block type="before_purchase" id="before_purchase_main" deletable="false" x="0" y="580">
     <statement name="BEFOREPURCHASE_STACK">
-      <block type="controls_if" id="if_45_breakout_and_quality">
-        <value name="IF0">
+      <block type="variables_set" id="set_hedge_breakout_ready">
+        <field name="VAR" id="hedge_breakout_ready_var" variabletype="">hedge_breakout_ready</field>
+        <value name="VALUE">
           <block type="logic_operation" id="condition_breakout_and_top_filter">
             <field name="OP">AND</field>
             <value name="A">
@@ -149,74 +152,114 @@
             </value>
           </block>
         </value>
-        <statement name="DO0">
-          <block type="notify" id="notify_breakout_confirmed">
-            <field name="NOTIFICATION_TYPE">info</field>
-            <field name="NOTIFICATION_SOUND">silent</field>
-            <value name="MESSAGE">
-              <shadow type="text" id="breakout_message">
-                <field name="TEXT">4/5 breakout confirmed. Preparing UNDER 4 + OVER 5 hedge.</field>
-              </shadow>
-            </value>
+        <next>
+          <block type="hedge_digit_zone_notifications" id="notify_digit_zone_events">
+            <statement name="ON_ARMED">
+              <block type="notify" id="notify_digit_zone_armed">
+                <field name="NOTIFICATION_TYPE">info</field>
+                <field name="NOTIFICATION_SOUND">silent</field>
+                <value name="MESSAGE">
+                  <block type="hedge_digit_zone_event_details" id="armed_digit_zone_details"></block>
+                </value>
+              </block>
+            </statement>
+            <statement name="ON_BREAKOUT">
+              <block type="notify" id="notify_digit_zone_breakout">
+                <field name="NOTIFICATION_TYPE">success</field>
+                <field name="NOTIFICATION_SOUND">silent</field>
+                <value name="MESSAGE">
+                  <block type="hedge_digit_zone_event_details" id="breakout_digit_zone_details"></block>
+                </value>
+              </block>
+            </statement>
+            <statement name="ON_IGNORED">
+              <block type="notify" id="notify_digit_zone_ignored">
+                <field name="NOTIFICATION_TYPE">warn</field>
+                <field name="NOTIFICATION_SOUND">silent</field>
+                <value name="MESSAGE">
+                  <block type="hedge_digit_zone_event_details" id="ignored_digit_zone_details"></block>
+                </value>
+              </block>
+            </statement>
             <next>
-              <block type="purchase_over_under_hedge" id="purchase_under4_over5_pair">
-                <value name="UNDER_BARRIER">
-                  <shadow type="math_number" id="under_barrier_four">
-                    <field name="NUM">4</field>
-                  </shadow>
+              <block type="controls_if" id="if_45_breakout_and_quality">
+                <value name="IF0">
+                  <block type="variables_get" id="get_hedge_breakout_ready">
+                    <field name="VAR" id="hedge_breakout_ready_var" variabletype="">hedge_breakout_ready</field>
+                  </block>
                 </value>
-                <value name="OVER_BARRIER">
-                  <shadow type="math_number" id="over_barrier_five">
-                    <field name="NUM">5</field>
-                  </shadow>
-                </value>
-                <value name="TOTAL_STAKE">
-                  <shadow type="math_number_positive" id="total_hedge_stake_one">
-                    <field name="NUM">1</field>
-                  </shadow>
-                </value>
-                <statement name="ON_REQUEST">
-                  <block type="notify" id="notify_hedge_request">
+                <statement name="DO0">
+                  <block type="notify" id="notify_breakout_confirmed">
                     <field name="NOTIFICATION_TYPE">info</field>
                     <field name="NOTIFICATION_SOUND">silent</field>
                     <value name="MESSAGE">
-                      <shadow type="text" id="hedge_request_message">
-                        <field name="TEXT">Sending hedge pair request.</field>
+                      <shadow type="text" id="breakout_message">
+                        <field name="TEXT">Breakout ready. Preparing UNDER 4 + OVER 5 hedge.</field>
                       </shadow>
                     </value>
-                  </block>
-                </statement>
-                <statement name="ON_SUCCESS">
-                  <block type="notify" id="notify_hedge_success">
-                    <field name="NOTIFICATION_TYPE">success</field>
-                    <field name="NOTIFICATION_SOUND">silent</field>
-                    <value name="MESSAGE">
-                      <block type="hedge_pair_event_title" id="hedge_success_title"></block>
-                    </value>
-                  </block>
-                </statement>
-                <statement name="ON_PARTIAL">
-                  <block type="notify" id="notify_hedge_partial">
-                    <field name="NOTIFICATION_TYPE">warn</field>
-                    <field name="NOTIFICATION_SOUND">silent</field>
-                    <value name="MESSAGE">
-                      <block type="hedge_pair_event_details" id="hedge_partial_details"></block>
-                    </value>
-                  </block>
-                </statement>
-                <statement name="ON_ERROR">
-                  <block type="notify" id="notify_hedge_error">
-                    <field name="NOTIFICATION_TYPE">error</field>
-                    <field name="NOTIFICATION_SOUND">silent</field>
-                    <value name="MESSAGE">
-                      <block type="hedge_pair_event_details" id="hedge_error_details"></block>
-                    </value>
+                    <next>
+                      <block type="purchase_over_under_hedge" id="purchase_under4_over5_pair">
+                        <value name="UNDER_BARRIER">
+                          <shadow type="math_number" id="under_barrier_four">
+                            <field name="NUM">4</field>
+                          </shadow>
+                        </value>
+                        <value name="OVER_BARRIER">
+                          <shadow type="math_number" id="over_barrier_five">
+                            <field name="NUM">5</field>
+                          </shadow>
+                        </value>
+                        <value name="TOTAL_STAKE">
+                          <shadow type="math_number_positive" id="total_hedge_stake_one">
+                            <field name="NUM">1</field>
+                          </shadow>
+                        </value>
+                        <statement name="ON_REQUEST">
+                          <block type="notify" id="notify_hedge_request">
+                            <field name="NOTIFICATION_TYPE">info</field>
+                            <field name="NOTIFICATION_SOUND">silent</field>
+                            <value name="MESSAGE">
+                              <shadow type="text" id="hedge_request_message">
+                                <field name="TEXT">Sending hedge pair request.</field>
+                              </shadow>
+                            </value>
+                          </block>
+                        </statement>
+                        <statement name="ON_SUCCESS">
+                          <block type="notify" id="notify_hedge_success">
+                            <field name="NOTIFICATION_TYPE">success</field>
+                            <field name="NOTIFICATION_SOUND">silent</field>
+                            <value name="MESSAGE">
+                              <block type="hedge_pair_event_title" id="hedge_success_title"></block>
+                            </value>
+                          </block>
+                        </statement>
+                        <statement name="ON_PARTIAL">
+                          <block type="notify" id="notify_hedge_partial">
+                            <field name="NOTIFICATION_TYPE">warn</field>
+                            <field name="NOTIFICATION_SOUND">silent</field>
+                            <value name="MESSAGE">
+                              <block type="hedge_pair_event_details" id="hedge_partial_details"></block>
+                            </value>
+                          </block>
+                        </statement>
+                        <statement name="ON_ERROR">
+                          <block type="notify" id="notify_hedge_error">
+                            <field name="NOTIFICATION_TYPE">error</field>
+                            <field name="NOTIFICATION_SOUND">silent</field>
+                            <value name="MESSAGE">
+                              <block type="hedge_pair_event_details" id="hedge_error_details"></block>
+                            </value>
+                          </block>
+                        </statement>
+                      </block>
+                    </next>
                   </block>
                 </statement>
               </block>
             </next>
           </block>
-        </statement>
+        </next>
       </block>
     </statement>
   </block>

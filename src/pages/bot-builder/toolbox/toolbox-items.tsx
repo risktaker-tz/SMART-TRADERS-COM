@@ -412,6 +412,41 @@ export const ToolboxItems = () =>
                         <DigitListBlock values={[3, 6]} />
                     </Value>
                 </Block>
+                <Block type='hedge_digit_zone_notifications'>
+                    <Statement name='ON_ARMED'>
+                        <Block type='notify'>
+                            <Field name='NOTIFICATION_TYPE'>info</Field>
+                            <Field name='NOTIFICATION_SOUND'>silent</Field>
+                            <Value name='MESSAGE'>
+                                <Block type='hedge_digit_zone_event_details' />
+                            </Value>
+                        </Block>
+                    </Statement>
+                    <Statement name='ON_BREAKOUT'>
+                        <Block type='notify'>
+                            <Field name='NOTIFICATION_TYPE'>success</Field>
+                            <Field name='NOTIFICATION_SOUND'>silent</Field>
+                            <Value name='MESSAGE'>
+                                <Block type='hedge_digit_zone_event_details' />
+                            </Value>
+                        </Block>
+                    </Statement>
+                    <Statement name='ON_IGNORED'>
+                        <Block type='notify'>
+                            <Field name='NOTIFICATION_TYPE'>warn</Field>
+                            <Field name='NOTIFICATION_SOUND'>silent</Field>
+                            <Value name='MESSAGE'>
+                                <Block type='hedge_digit_zone_event_details' />
+                            </Value>
+                        </Block>
+                    </Statement>
+                </Block>
+                <Block type='hedge_digit_zone_event_title' />
+                <Block type='hedge_digit_zone_event_details' />
+                <Block type='hedge_digit_zone_setup_digits' />
+                <Block type='hedge_digit_zone_watched_digits' />
+                <Block type='hedge_digit_zone_breakout_digit' />
+                <Block type='hedge_digit_zone_allowed_breakout_digits' />
                 <Block type='hedge_breakout_digit_in_list'>
                     <Value name='DIGITS'>
                         <DigitListBlock values={[3, 6]} />
