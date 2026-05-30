@@ -101,21 +101,6 @@
             </value>
           </block>
         </value>
-        <value name="BREAKOUT_DIGITS">
-          <block type="hedge_digit_list" id="strategy_optional_breakout_digits_36">
-            <mutation items="2"></mutation>
-            <value name="DIGIT0">
-              <shadow type="math_number" id="strategy_breakout_digit_3">
-                <field name="NUM">3</field>
-              </shadow>
-            </value>
-            <value name="DIGIT1">
-              <shadow type="math_number" id="strategy_breakout_digit_6">
-                <field name="NUM">6</field>
-              </shadow>
-            </value>
-          </block>
-        </value>
         <value name="RANK_COUNT">
           <shadow type="math_number" id="strategy_top_rank_count_three">
             <field name="NUM">3</field>
