@@ -260,135 +260,37 @@ export const ToolboxItems = () =>
                 <Block type='purchase' />
             </Category>
             <Category id='hedging' name={localize('Hedging')}>
-                <Block type='purchase_over_under_hedge'>
-                    <Value name='UNDER_BARRIER'>
-                        <Shadow type='math_number'>
-                            <Field name='NUM'>4</Field>
-                        </Shadow>
-                    </Value>
-                    <Value name='OVER_BARRIER'>
-                        <Shadow type='math_number'>
-                            <Field name='NUM'>5</Field>
-                        </Shadow>
-                    </Value>
-                    <Value name='TOTAL_STAKE'>
-                        <Shadow type='math_number'>
-                            <Field name='NUM'>1</Field>
-                        </Shadow>
-                    </Value>
-                    <Statement name='ON_REQUEST'>
-                        <Block type='notify'>
-                            <Field name='NOTIFICATION_TYPE'>info</Field>
-                            <Field name='NOTIFICATION_SOUND'>silent</Field>
-                            <Value name='MESSAGE'>
-                                <Shadow type='text'>
-                                    <Field name='TEXT'>Hedge pair: sending UNDER + OVER together</Field>
-                                </Shadow>
-                            </Value>
-                        </Block>
-                    </Statement>
-                    <Statement name='ON_SUCCESS'>
-                        <Block type='text_join'>
-                            <Field name='VARIABLE'>hedge_message</Field>
-                            <Statement name='STACK'>
-                                <Block type='text_statement'>
-                                    <Value name='TEXT'>
-                                        <Block type='hedge_pair_event_title' />
-                                    </Value>
-                                    <Next>
-                                        <Block type='text_statement'>
-                                            <Value name='TEXT'>
-                                                <Block type='hedge_pair_event_details' />
-                                            </Value>
-                                        </Block>
-                                    </Next>
-                                </Block>
-                            </Statement>
-                            <Next>
-                                <Block type='notify'>
-                                    <Field name='NOTIFICATION_TYPE'>success</Field>
-                                    <Field name='NOTIFICATION_SOUND'>silent</Field>
-                                    <Value name='MESSAGE'>
-                                        <Block type='variables_get'>
-                                            <Field name='VAR'>hedge_message</Field>
-                                        </Block>
-                                    </Value>
-                                </Block>
-                            </Next>
-                        </Block>
-                    </Statement>
-                    <Statement name='ON_PARTIAL'>
-                        <Block type='text_join'>
-                            <Field name='VARIABLE'>hedge_message</Field>
-                            <Statement name='STACK'>
-                                <Block type='text_statement'>
-                                    <Value name='TEXT'>
-                                        <Block type='hedge_pair_event_title' />
-                                    </Value>
-                                    <Next>
-                                        <Block type='text_statement'>
-                                            <Value name='TEXT'>
-                                                <Block type='hedge_pair_event_details' />
-                                            </Value>
-                                        </Block>
-                                    </Next>
-                                </Block>
-                            </Statement>
-                            <Next>
-                                <Block type='notify'>
-                                    <Field name='NOTIFICATION_TYPE'>warn</Field>
-                                    <Field name='NOTIFICATION_SOUND'>silent</Field>
-                                    <Value name='MESSAGE'>
-                                        <Block type='variables_get'>
-                                            <Field name='VAR'>hedge_message</Field>
-                                        </Block>
-                                    </Value>
-                                </Block>
-                            </Next>
-                        </Block>
-                    </Statement>
-                    <Statement name='ON_ERROR'>
-                        <Block type='text_join'>
-                            <Field name='VARIABLE'>hedge_message</Field>
-                            <Statement name='STACK'>
-                                <Block type='text_statement'>
-                                    <Value name='TEXT'>
-                                        <Block type='hedge_pair_event_title' />
-                                    </Value>
-                                    <Next>
-                                        <Block type='text_statement'>
-                                            <Value name='TEXT'>
-                                                <Block type='hedge_pair_event_details' />
-                                            </Value>
-                                        </Block>
-                                    </Next>
-                                </Block>
-                            </Statement>
-                            <Next>
-                                <Block type='notify'>
-                                    <Field name='NOTIFICATION_TYPE'>error</Field>
-                                    <Field name='NOTIFICATION_SOUND'>silent</Field>
-                                    <Value name='MESSAGE'>
-                                        <Block type='variables_get'>
-                                            <Field name='VAR'>hedge_message</Field>
-                                        </Block>
-                                    </Value>
-                                </Block>
-                            </Next>
-                        </Block>
-                    </Statement>
-                </Block>
-                <Block type='hedge_pair_event_title' />
-                <Block type='hedge_pair_event_details' />
-                <Block type='hedge_result_is'>
-                    <Field name='HEDGE_RESULT'>loss</Field>
-                </Block>
-                <Block type='hedge_profit_loss' />
-                <Block type='hedge_completed' />
-                <Block type='hedge_partially_placed' />
-                <Block type='hedge_reset_result' />
-                <DigitListBlock />
-                <Block type='hedge_last_digits_in_list'>
+                <Category id='hedging_over_under' name={localize('Over/Under hedge')}>
+                    <Block type='purchase_over_under_hedge'>
+                        <Value name='UNDER_BARRIER'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>4</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='OVER_BARRIER'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>5</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='TOTAL_STAKE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='hedge_pair_event_title' />
+                    <Block type='hedge_pair_event_details' />
+                    <Block type='hedge_result_is'>
+                        <Field name='HEDGE_RESULT'>loss</Field>
+                    </Block>
+                    <Block type='hedge_profit_loss' />
+                    <Block type='hedge_completed' />
+                    <Block type='hedge_partially_placed' />
+                    <Block type='hedge_reset_result' />
+                </Category>
+                <Category id='hedging_digit_zone' name={localize('Digit zone / rank hedge')}>
+                    <DigitListBlock />
+                    <Block type='hedge_last_digits_in_list'>
                     <Value name='COUNT'>
                         <Shadow type='math_number'>
                             <Field name='NUM'>2</Field>
@@ -483,7 +385,65 @@ export const ToolboxItems = () =>
                         </Shadow>
                     </Value>
                 </Block>
-                <Block type='hedge_reset_digit_breakout' />
+                    <Block type='hedge_reset_digit_breakout' />
+                </Category>
+                <Category id='hedging_only_runs' name={localize('Only Ups/Only Downs hedge')}>
+                    <Block type='bollinger_ma_runs_hedge_signal'>
+                        <Field name='VARIABLE'>only_runs_hedge_signal</Field>
+                        <Field name='MODE'>both</Field>
+                        <Field name='TIMEFRAME'>default</Field>
+                        <Field name='APPLY_TO'>close</Field>
+                        <Value name='PERIOD'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>10</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='DEVIATION'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>0.9</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='SHIFT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>0</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='MA_PERIOD'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>14</Field>
+                            </Shadow>
+                        </Value>
+                        <Field name='MA_APPLY_TO'>close</Field>
+                        <Value name='PULLBACK_TICKS'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>3</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='purchase_only_runs_hedge'>
+                        <Value name='DURATION_TICKS'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>2</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='TOTAL_STAKE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='bollinger_ma_runs_hedge_event_title' />
+                    <Block type='bollinger_ma_runs_hedge_latest_ticks' />
+                    <Block type='hedge_pair_event_title' />
+                    <Block type='hedge_pair_event_details' />
+                    <Block type='hedge_result_is'>
+                        <Field name='HEDGE_RESULT'>loss</Field>
+                    </Block>
+                    <Block type='hedge_profit_loss' />
+                    <Block type='hedge_completed' />
+                    <Block type='hedge_partially_placed' />
+                    <Block type='hedge_reset_result' />
+                </Category>
             </Category>
             <Category id='sell_conditions' name={localize('Sell conditions (optional)')}>
                 <Block type='during_purchase' />
