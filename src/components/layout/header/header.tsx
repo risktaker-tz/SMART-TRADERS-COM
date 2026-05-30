@@ -1,24 +1,23 @@
 import { useCallback, useEffect, useState } from 'react';
 import clsx from 'clsx';
 import { observer } from 'mobx-react-lite';
-import { standalone_routes } from '@/components/shared';
 import Button from '@/components/shared_ui/button';
 import useActiveAccount from '@/hooks/api/account/useActiveAccount';
 import { useOauth2 } from '@/hooks/auth/useOauth2';
 import { useApiBase } from '@/hooks/useApiBase';
 import { useStore } from '@/hooks/useStore';
-import { Localize, useTranslations } from '@deriv-com/translations';
+import { generateDerivOAuthUrl } from '@/utils/deriv-oauth';
+import { getAffiliateLinkFromDatabase, getAppSetting } from '@/utils/supabase/appSettings';
+import { clearCachedEmail,getCachedEmail, upsertUserActivity } from '@/utils/supabase/userActivity';
+import { Localize } from '@deriv-com/translations';
 import { Header, useDevice, Wrapper } from '@deriv-com/ui';
 import { AppLogo } from '../app-logo';
-import AccountsInfoLoader from './account-info-loader';
 import AccountInfo from './account-info';
+import AccountsInfoLoader from './account-info-loader';
 import MenuItems from './menu-items';
 import MobileMenu from './mobile-menu';
 import PriceDisplay from './price-display';
 import './header.scss';
-import { getCachedEmail, upsertUserActivity, clearCachedEmail } from '@/utils/supabase/userActivity';
-import { getAffiliateLinkFromDatabase, getAppSetting } from '@/utils/supabase/appSettings';
-import { generateDerivOAuthUrl } from '@/utils/deriv-oauth';
 
 // Default fallback affiliate link
 const DEFAULT_AFFILIATE_LINK = 'https://track.deriv.com/_lrL8kwhR7KFMjdsyM5hasGNd7ZgqdRLk/1/';
@@ -29,7 +28,7 @@ type TAppHeaderProps = {
 
 const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
     const { isDesktop } = useDevice();
-    const { isAuthorizing, isAuthorized, activeLoginid, setIsAuthorizing } = useApiBase();
+    const { isAuthorizing, activeLoginid, setIsAuthorizing } = useApiBase();
     const { client, run_panel } = useStore() ?? {};
     const [authTimeout, setAuthTimeout] = useState(false);
     const [isAccountSwitching, setIsAccountSwitching] = useState(false);
@@ -63,9 +62,7 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
     const { getCurrency, is_virtual } = client ?? {};
 
     const currency = getCurrency?.();
-    const { localize } = useTranslations();
-
-    const { isSingleLoggingIn, oAuthLogout } = useOauth2({ handleLogout: async () => client?.logout(), client });
+    const { oAuthLogout } = useOauth2({ handleLogout: async () => client?.logout(), client });
 
     const handleLogout = useCallback(async () => {
         try {
@@ -129,7 +126,7 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
 
     // Listen for account switching events
     useEffect(() => {
-        const handleAccountSwitchStart = (event: CustomEvent) => {
+        const handleAccountSwitchStart = () => {
             // Show skeleton loader immediately when switch starts
             setIsAccountSwitching(true);
         };
@@ -242,14 +239,10 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
     }, [
         isAuthenticating,
         isAuthorizing,
-        isSingleLoggingIn,
         isDesktop,
         activeLoginid,
-        isAuthorized,
-        standalone_routes,
         client,
         currency,
-        localize,
         activeAccount,
         is_virtual,
         handleLogout,
@@ -276,7 +269,9 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
                     {isDesktop && <MenuItems />}
                     <PriceDisplay />
                 </Wrapper>
-                <Wrapper variant='right'>{renderAccountSection()}</Wrapper>
+                <Wrapper variant='right'>
+                    {renderAccountSection()}
+                </Wrapper>
             </Header>
         </>
     );

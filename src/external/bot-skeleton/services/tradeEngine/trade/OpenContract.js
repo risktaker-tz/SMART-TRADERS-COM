@@ -26,14 +26,68 @@ export default Engine =>
                     broadcastContract({ accountID: api_base.account_info.loginid, ...contract });
 
                     if (this.isSold) {
+                        let is_hedge_contract = false;
+
+                        if (this.activeHedgePair?.contractIds?.includes(contract.contract_id)) {
+                            is_hedge_contract = true;
+                            this.activeHedgePair.soldContracts[contract.contract_id] = contract;
+                            clearTimeout(this.transaction_recovery_timeout);
+                            this.updateTotals(contract);
+                            contractStatus({
+                                id: 'contract.sold',
+                                data: contract.transaction_ids.sell,
+                                contract,
+                            });
+
+                            const sold_count = Object.keys(this.activeHedgePair.soldContracts).length;
+                            const is_hedge_complete = sold_count >= this.activeHedgePair.contractIds.length;
+
+                            if (!is_hedge_complete) {
+                                this.store.dispatch(openContractReceived());
+                                return;
+                            }
+
+                            const contracts = Object.values(this.activeHedgePair.soldContracts);
+                            const combined_profit = contracts.reduce(
+                                (total, item) => total + Number(item.sell_price || 0) - Number(item.buy_price || 0),
+                                0
+                            );
+                            const rounded_profit = getRoundedNumber(combined_profit, contract.currency);
+                            const numeric_profit = Number(rounded_profit);
+                            const hedge_result =
+                                numeric_profit > 0 ? 'win' : numeric_profit < 0 ? 'loss' : 'break_even';
+
+                            this.lastHedgeResult = {
+                                completed: true,
+                                partial: false,
+                                result: hedge_result,
+                                profit: rounded_profit,
+                                currency: contract.currency,
+                                contractIds: [...this.activeHedgePair.contractIds],
+                                contracts,
+                            };
+
+                            this.setHedgePairEvent({
+                                status: `completed_${hedge_result}`,
+                                title: `Hedge pair completed: ${hedge_result.replace('_', '-')}`,
+                                details: `Combined profit/loss ${rounded_profit} ${contract.currency}.`,
+                            });
+
+                            this.activeHedgePair = null;
+                            this.bulkContractIds = [];
+                        }
+
                         this.contractId = '';
                         clearTimeout(this.transaction_recovery_timeout);
-                        this.updateTotals(contract);
-                        contractStatus({
-                            id: 'contract.sold',
-                            data: contract.transaction_ids.sell,
-                            contract,
-                        });
+
+                        if (!is_hedge_contract) {
+                            this.updateTotals(contract);
+                            contractStatus({
+                                id: 'contract.sold',
+                                data: contract.transaction_ids.sell,
+                                contract,
+                            });
+                        }
 
                         if (this.afterPromise) {
                             this.afterPromise();

@@ -1,19 +1,19 @@
 import React, { useEffect, useState } from 'react';
-import { observer } from 'mobx-react-lite';
 import classNames from 'classnames';
-import { useDevice } from '@deriv-com/ui';
-import { localize } from '@deriv-com/translations';
-import usePublicFeatureFlags from '@/hooks/usePublicFeatureFlags';
-import { fetchBots } from '@/utils/supabase/bots';
-import { TBotData } from '@/types/bot';
-import { loadBotFromUrl } from '@/utils/bot-loader';
+import { observer } from 'mobx-react-lite';
 import { botNotification } from '@/components/bot-notification/bot-notification';
 import CustomLoader from '@/components/shared_ui/custom-loader';
 import Text from '@/components/shared_ui/text';
-import BotCard from './components/bot-card';
-import AIBotCard from './components/ai-bot-card';
-import LaunchAIBotModal from './components/launch-ai-bot-modal';
+import usePublicFeatureFlags from '@/hooks/usePublicFeatureFlags';
 import { AI_BOTS, TAIBot } from '@/types/ai-bot';
+import { TBotCategory, TBotData } from '@/types/bot';
+import { loadBotFromUrl } from '@/utils/bot-loader';
+import { fetchActiveBotCategories, fetchBots } from '@/utils/supabase/bots';
+import { localize } from '@deriv-com/translations';
+import { useDevice } from '@deriv-com/ui';
+import AIBotCard from './components/ai-bot-card';
+import BotCard from './components/bot-card';
+import LaunchAIBotModal from './components/launch-ai-bot-modal';
 import './free-bots.scss';
 
 type TFreeBotsProps = {
@@ -31,6 +31,8 @@ const FreeBots = observer(({ handleTabChange }: TFreeBotsProps) => {
     const { flags } = usePublicFeatureFlags();
     const [activeTab, setActiveTab] = useState('freebots');
     const [bots, setBots] = useState<TBotData[]>([]);
+    const [categories, setCategories] = useState<TBotCategory[]>([]);
+    const [activeCategoryId, setActiveCategoryId] = useState<string>('all');
     const [isLoading, setIsLoading] = useState(true);
     const [loadingBotId, setLoadingBotId] = useState<string | null>(null);
     const [selectedBot, setSelectedBot] = useState<TAIBot | null>(null);
@@ -56,8 +58,13 @@ const FreeBots = observer(({ handleTabChange }: TFreeBotsProps) => {
         const loadBots = async () => {
             setIsLoading(true);
             try {
-                const fetchedBots = await fetchBots();
+                const [fetchedBots, fetchedCategories] = await Promise.all([fetchBots(), fetchActiveBotCategories()]);
                 setBots(fetchedBots);
+                setCategories(fetchedCategories);
+                setActiveCategoryId(previousCategoryId => {
+                    if (previousCategoryId === 'all') return previousCategoryId;
+                    return fetchedCategories.some(category => category.id === previousCategoryId) ? previousCategoryId : 'all';
+                });
             } catch (error) {
                 console.error('Failed to load bots:', error);
             } finally {
@@ -104,15 +111,8 @@ const FreeBots = observer(({ handleTabChange }: TFreeBotsProps) => {
             );
         }
 
-        if (bots.length === 0) {
-            return (
-                <div className='free-bots__empty'>
-                    <Text as='p' size='s' className='free-bots__empty-text'>
-                        {localize('No free bots available at the moment.')}
-                    </Text>
-                </div>
-            );
-        }
+        const visibleBots =
+            activeCategoryId === 'all' ? bots : bots.filter(bot => bot.category_id === activeCategoryId);
 
         return (
             <>
@@ -122,11 +122,40 @@ const FreeBots = observer(({ handleTabChange }: TFreeBotsProps) => {
                         {localize('Browse and load pre-built trading bots to get started quickly.')}
                     </p>
                 </div>
+                <div className='free-bots__category-tabs'>
+                    <button
+                        className={classNames('free-bots__category-tab', {
+                            'free-bots__category-tab--active': activeCategoryId === 'all',
+                        })}
+                        onClick={() => setActiveCategoryId('all')}
+                    >
+                        {localize('All Bots')}
+                    </button>
+                    {categories.map(category => (
+                        <button
+                            key={category.id}
+                            className={classNames('free-bots__category-tab', {
+                                'free-bots__category-tab--active': activeCategoryId === category.id,
+                            })}
+                            onClick={() => setActiveCategoryId(category.id)}
+                        >
+                            {category.category_name}
+                        </button>
+                    ))}
+                </div>
+                {visibleBots.length === 0 ? (
+                    <div className='free-bots__empty free-bots__empty--category'>
+                        <Text as='p' size='s' className='free-bots__empty-text'>
+                            {localize('No bots available in this category yet.')}
+                        </Text>
+                    </div>
+                ) : (
                 <div className={`free-bots__grid ${isDesktop ? 'free-bots__grid--desktop' : 'free-bots__grid--mobile'}`}>
-                    {bots.map(bot => (
+                    {visibleBots.map(bot => (
                         <BotCard key={bot.uuid} bot={bot} onLoadBot={handleLoadBot} isLoading={loadingBotId === bot.bot_id} />
                     ))}
                 </div>
+                )}
             </>
         );
     };
@@ -175,7 +204,7 @@ const FreeBots = observer(({ handleTabChange }: TFreeBotsProps) => {
                                     <strong>Entry Point:</strong> Make sure the cursor hits 4 or 5 times on odd numbers, then run your bot if it hits any Even number.
                                 </p>
                                 <p className='free-bots__strategy-note'>
-                                    <em>Don't rush! Wait for confirmation of an Even number before running your bot.</em>
+                                    <em>Do not rush! Wait for confirmation of an Even number before running your bot.</em>
                                 </p>
                             </div>
                         </div>
@@ -193,7 +222,7 @@ const FreeBots = observer(({ handleTabChange }: TFreeBotsProps) => {
                                     <strong>Entry Point:</strong> Make sure the cursor hits 3 or 4 times on even numbers, then run your bot if it hits any Odd number.
                                 </p>
                                 <p className='free-bots__strategy-note'>
-                                    <em>Don't rush! Wait for confirmation of an Odd number before running your bot.</em>
+                                    <em>Do not rush! Wait for confirmation of an Odd number before running your bot.</em>
                                 </p>
                             </div>
                         </div>

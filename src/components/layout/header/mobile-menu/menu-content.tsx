@@ -16,7 +16,77 @@ const MenuContent = observer(({ onOpenSubmenu, onCloseDrawer, onOpenCommunityMod
     const { isDesktop } = useDevice();
     const { client } = useStore();
     const textSize = isDesktop ? 'sm' : 'md';
-    const { config } = useMobileMenuConfig(client, onLogout, onCloseDrawer, onOpenCommunityModal);
+    const { config, footerConfig } = useMobileMenuConfig(client, onLogout, onCloseDrawer, onOpenCommunityModal);
+
+    const renderMenuItem = (
+        {
+            LeftComponent,
+            RightComponent,
+            as,
+            href,
+            label,
+            onClick,
+            submenu,
+            target,
+            isActive,
+        }: ReturnType<typeof useMobileMenuConfig>['config'][number][number],
+        key: string
+    ) => {
+        const is_deriv_logo = label === 'Deriv.com';
+        if (as === 'a') {
+            return (
+                <MenuItem
+                    as='a'
+                    className={clsx('mobile-menu__content__items__item', {
+                        'mobile-menu__content__items__icons': !is_deriv_logo,
+                        'mobile-menu__content__items__item--active': isActive,
+                    })}
+                    disableHover
+                    href={href}
+                    key={key}
+                    leftComponent={
+                        <LeftComponent
+                            className='mobile-menu__content__items--right-margin'
+                            height={16}
+                            width={16}
+                        />
+                    }
+                    target={target}
+                >
+                    <Text size={textSize}>{label}</Text>
+                </MenuItem>
+            );
+        }
+
+        return (
+            <MenuItem
+                as='button'
+                className={clsx('mobile-menu__content__items__item', {
+                    'mobile-menu__content__items__icons': !is_deriv_logo,
+                    'mobile-menu__content__items__item--active': isActive,
+                })}
+                disableHover
+                key={key}
+                leftComponent={<LeftComponent className='mobile-menu__content__items--right-margin' iconSize='xs' />}
+                onClick={() => {
+                    if (submenu && onOpenSubmenu) {
+                        onOpenSubmenu(submenu);
+                    } else if (onClick) {
+                        onClick();
+                    }
+                }}
+                rightComponent={
+                    submenu ? (
+                        <LegacyChevronRight1pxIcon className='mobile-menu__content__items--chevron' iconSize='xs' />
+                    ) : (
+                        RightComponent
+                    )
+                }
+            >
+                <Text size={textSize}>{label}</Text>
+            </MenuItem>
+        );
+    };
 
     return (
         <div className='mobile-menu__content'>
@@ -33,88 +103,16 @@ const MenuContent = observer(({ onOpenSubmenu, onCloseDrawer, onOpenCommunityMod
                             data-testid='dt_menu_item'
                             key={index}
                         >
-                            {item.map(
-                                (
-                                    {
-                                        LeftComponent,
-                                        RightComponent,
-                                        as,
-                                        href,
-                                        label,
-                                        onClick,
-                                        submenu,
-                                        target,
-                                        isActive,
-                                    },
-                                    itemIndex
-                                ) => {
-                                    const is_deriv_logo = label === 'Deriv.com';
-                                    if (as === 'a') {
-                                        return (
-                                            <MenuItem
-                                                as='a'
-                                                className={clsx('mobile-menu__content__items__item', {
-                                                    'mobile-menu__content__items__icons': !is_deriv_logo,
-                                                    'mobile-menu__content__items__item--active': isActive,
-                                                })}
-                                                disableHover
-                                                href={href}
-                                                key={`${index}-${itemIndex}-${label}`}
-                                                leftComponent={
-                                                    <LeftComponent
-                                                        className='mobile-menu__content__items--right-margin'
-                                                        height={16}
-                                                        width={16}
-                                                    />
-                                                }
-                                                target={target}
-                                            >
-                                                <Text size={textSize}>{label}</Text>
-                                            </MenuItem>
-                                        );
-                                    }
-                                    return (
-                                        <MenuItem
-                                            as='button'
-                                            className={clsx('mobile-menu__content__items__item', {
-                                                'mobile-menu__content__items__icons': !is_deriv_logo,
-                                                'mobile-menu__content__items__item--active': isActive,
-                                            })}
-                                            disableHover
-                                            key={`${index}-${itemIndex}-${label}`}
-                                            leftComponent={
-                                                <LeftComponent
-                                                    className='mobile-menu__content__items--right-margin'
-                                                    iconSize='xs'
-                                                />
-                                            }
-                                            onClick={() => {
-                                                if (submenu && onOpenSubmenu) {
-                                                    onOpenSubmenu(submenu);
-                                                } else if (onClick) {
-                                                    onClick();
-                                                }
-                                            }}
-                                            rightComponent={
-                                                submenu ? (
-                                                    <LegacyChevronRight1pxIcon
-                                                        className='mobile-menu__content__items--chevron'
-                                                        iconSize='xs'
-                                                    />
-                                                ) : (
-                                                    RightComponent
-                                                )
-                                            }
-                                        >
-                                            <Text size={textSize}>{label}</Text>
-                                        </MenuItem>
-                                    );
-                                }
-                            )}
+                            {item.map((menuItem, itemIndex) => renderMenuItem(menuItem, `${index}-${itemIndex}`))}
                         </div>
                     );
                 })}
             </div>
+            {footerConfig.length > 0 && (
+                <div className='mobile-menu__content__logout'>
+                    {footerConfig.map((menuItem, itemIndex) => renderMenuItem(menuItem, `logout-${itemIndex}`))}
+                </div>
+            )}
         </div>
     );
 });

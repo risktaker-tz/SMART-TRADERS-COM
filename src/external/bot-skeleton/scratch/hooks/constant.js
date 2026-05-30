@@ -5,6 +5,7 @@
 window.Blockly.Categories = {
     Trade_Definition: 'trade_parameters',
     Before_Purchase: 'purchase_conditions',
+    Hedging: 'hedging',
     During_Purchase: 'sell_conditions',
     After_Purchase: 'trade_results',
     Mathematical: 'math',
@@ -54,7 +55,10 @@ window.Blockly.BlockSvg.EDITABLE_FIELD_PADDING = 16;
 
 window.Blockly.Field.prototype.setText = function (e) {
     // eslint-disable-next-line no-param-reassign
-    e !== null && (e = String(e)) !== this.text_ && ((this.text_ = e), this.forceRerender());
+    if (e !== null && (e = String(e)) !== this.text_) {
+        this.text_ = e;
+        this.forceRerender();
+    }
 };
 
 window.Blockly.FieldDropdown.prototype.isEmpty = function () {

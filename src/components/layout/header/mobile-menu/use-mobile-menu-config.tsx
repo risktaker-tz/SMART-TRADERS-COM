@@ -1,13 +1,13 @@
 import { ComponentProps, ReactNode, useEffect, useMemo, useState } from 'react';
+import { useLocation,useNavigate } from 'react-router-dom';
 import { useFirebaseCountriesConfig } from '@/hooks/firebase/useFirebaseCountriesConfig';
 import usePublicFeatureFlags from '@/hooks/usePublicFeatureFlags';
 import RootStore from '@/stores/root-store';
 import { handleTraderHubRedirect } from '@/utils/traders-hub-redirect';
-import { LegacyLogout1pxIcon, LegacyReportsIcon, LegacyTheme1pxIcon, LegacyHomeNewIcon, LegacyGuide1pxIcon } from '@deriv/quill-icons/Legacy';
 import { LabelPairedBullhornMdRegularIcon } from '@deriv/quill-icons/LabelPaired';
+import { LegacyGuide1pxIcon,LegacyHomeNewIcon, LegacyLogout1pxIcon, LegacyReportsIcon, LegacyTheme1pxIcon } from '@deriv/quill-icons/Legacy';
 import { useTranslations } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
-import { useNavigate, useLocation } from 'react-router-dom';
 
 export type TSubmenuSection = 'accountSettings' | 'cashier' | 'reports';
 
@@ -54,7 +54,7 @@ const useMobileMenuConfig = (client?: RootStore['client'], onLogout?: () => void
         }
     }, [client?.is_virtual, client?.residence, hubEnabledCountryList, client?.is_logged_in]);
 
-    const menuConfig = useMemo((): TMenuConfig[] => {
+    const menuConfig = useMemo((): { config: TMenuConfig[]; footerConfig: TMenuConfig } => {
         // Navigation section (used by both desktop and mobile)
         const navigationSection: TMenuConfig = [
             {
@@ -102,48 +102,47 @@ const useMobileMenuConfig = (client?: RootStore['client'], onLogout?: () => void
                 },
                 isActive: location.pathname === '/tutorials',
             },
+            flags.theme_selector_enabled && {
+                as: 'button',
+                label: localize('Color modes & themes'),
+                LeftComponent: LegacyTheme1pxIcon,
+                onClick: () => {
+                    onCloseDrawer?.();
+                    window.dispatchEvent(new Event('open-color-themes'));
+                },
+            },
         ].filter(Boolean) as TMenuConfig;
 
-        // Desktop menu shows only the navigation section (no redundant basic features)
+        // Desktop menu uses the same public navigation section, including user-facing theme control.
         if (isDesktop) {
-            return [navigationSection].filter(section => section.length > 0);
+            return { config: [navigationSection].filter(section => section.length > 0), footerConfig: [] };
         }
 
-        // Mobile menu shows basic features first, then navigation
-        return [
-            // Basic mobile features section
-            [
-                client?.is_logged_in && {
+        const reportsSection = [
+            client?.is_logged_in && {
+                as: 'button',
+                label: localize('Reports'),
+                LeftComponent: LegacyReportsIcon,
+                submenu: 'reports',
+                onClick: () => {},
+            },
+        ].filter(Boolean) as TMenuConfig;
+
+        const logoutSection = [
+            client?.is_logged_in &&
+                onLogout && {
                     as: 'button',
-                    label: localize('Reports'),
-                    LeftComponent: LegacyReportsIcon,
-                    submenu: 'reports',
-                    onClick: () => {},
+                    label: localize('Log out'),
+                    LeftComponent: LegacyLogout1pxIcon,
+                    onClick: onLogout,
                 },
-                flags.theme_selector_enabled && {
-                    as: 'button',
-                    label: localize('Color modes & themes'),
-                    LeftComponent: LegacyTheme1pxIcon,
-                    onClick: () => {
-                        onCloseDrawer?.();
-                        window.dispatchEvent(new Event('open-color-themes'));
-                    },
-                },
-            ].filter(Boolean) as TMenuConfig,
-            // Logout section (with border to separate from navigation)
-            [
-                client?.is_logged_in &&
-                    onLogout && {
-                        as: 'button',
-                        label: localize('Log out'),
-                        LeftComponent: LegacyLogout1pxIcon,
-                        onClick: onLogout,
-                        removeBorderBottom: false, // Keep border to separate sections
-                    },
-            ].filter(Boolean) as TMenuConfig,
-            // Navigation section (Home)
-            navigationSection,
-        ].filter(section => section.length > 0);
+        ].filter(Boolean) as TMenuConfig;
+
+        // Keep logout outside the main list so it stays below all menu items as the menu grows.
+        return {
+            config: [reportsSection, navigationSection].filter(section => section.length > 0),
+            footerConfig: logoutSection,
+        };
     }, [
         is_virtual,
         currency,
@@ -164,7 +163,8 @@ const useMobileMenuConfig = (client?: RootStore['client'], onLogout?: () => void
     ]);
 
     return {
-        config: menuConfig,
+        config: menuConfig.config,
+        footerConfig: menuConfig.footerConfig,
     };
 };
 

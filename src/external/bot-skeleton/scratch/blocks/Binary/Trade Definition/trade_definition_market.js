@@ -11,8 +11,9 @@ window.Blockly.Blocks.trade_definition_market = {
                 input_submarket: '%2',
                 input_symbol: '%3',
             }),
-            message1: localize('Cycle through markets: {{ checkbox }}', {
+            message1: localize('Cycle through markets: {{ checkbox }} Fast Tick Execution: {{ fast_tick }}', {
                 checkbox: '%1',
+                fast_tick: '%2',
             }),
             args0: [
                 {
@@ -35,6 +36,12 @@ window.Blockly.Blocks.trade_definition_market = {
                 {
                     type: 'field_checkbox',
                     name: 'MARKET_CYCLING_ENABLED',
+                    checked: false,
+                    class: 'blocklyCheckbox',
+                },
+                {
+                    type: 'field_checkbox',
+                    name: 'FAST_TICK_EXECUTION_ENABLED',
                     checked: false,
                     class: 'blocklyCheckbox',
                 },

@@ -348,7 +348,7 @@ class DBot {
                 BinaryBotPrivateTickAnalysis();
                 BinaryBotPrivateRun(BinaryBotPrivateStart);
                 if (!BinaryBotPrivateHasCalledTradeOptions) {
-                    sleep(1);
+                    sleep(window.BinaryBotPrivateFastTickExecutionEnabled ? 0.01 : 1);
                     continue;
                 }
                 while (watch('before')) {

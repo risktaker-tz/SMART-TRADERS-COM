@@ -113,6 +113,32 @@
         }
     }
 
+    &__category-tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.8rem;
+        margin-bottom: 2.4rem;
+    }
+
+    &__category-tab {
+        border: 1px solid var(--border-normal);
+        border-radius: 0.4rem;
+        background: var(--general-main-1);
+        color: var(--text-general);
+        cursor: pointer;
+        font-size: 1.3rem;
+        font-weight: 700;
+        padding: 0.8rem 1.2rem;
+        transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+
+        &:hover,
+        &--active {
+            border-color: var(--brand-red-coral);
+            color: var(--text-prominent);
+            background: var(--general-section-1);
+        }
+    }
+
     &__card {
         background: var(--general-main-1);
         border: 1px solid var(--border-normal);
@@ -134,16 +160,22 @@
     &__card-title {
         color: var(--text-prominent);
         margin: 0;
-        flex: 1;
         min-width: 0;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
     }
 
+    &__card-description {
+        color: var(--text-general);
+        line-height: 1.5;
+        min-height: 4.2rem;
+    }
+
     &__card-button {
         min-width: 12rem;
         width: 100%;
+        margin-top: auto;
     }
 
     // Strategy styling

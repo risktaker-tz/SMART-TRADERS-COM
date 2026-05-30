@@ -96,6 +96,35 @@
         width: 100%;
     }
 
+    &__field {
+        display: flex;
+        flex-direction: column;
+        gap: 0.8rem;
+    }
+
+    &__textarea,
+    &__select {
+        width: 100%;
+        padding: 1.2rem;
+        border: 1px solid var(--border-normal);
+        border-radius: $BORDER_RADIUS;
+        background: var(--general-main-1);
+        color: var(--text-prominent);
+        font-size: 1.4rem;
+    }
+
+    &__textarea {
+        resize: vertical;
+        min-height: 9.6rem;
+    }
+
+    &__inline {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: end;
+        gap: 1.2rem;
+    }
+
     &__input-field {
         width: 100%;
         padding: 1.4rem 1.6rem;
@@ -240,7 +269,7 @@
 
     &__table-header {
         display: grid;
-        grid-template-columns: 2fr 1.5fr 1fr 220px;
+        grid-template-columns: 2fr 1fr 1.2fr 0.8fr 220px;
         gap: 1.6rem;
         padding: 1.6rem;
         background: var(--general-section-1);
@@ -249,7 +278,7 @@
 
     &__table-row {
         display: grid;
-        grid-template-columns: 2fr 1.5fr 1fr 220px;
+        grid-template-columns: 2fr 1fr 1.2fr 0.8fr 220px;
         gap: 1.6rem;
         padding: 1.6rem;
         border-bottom: 1px solid var(--general-section-1);
@@ -274,6 +303,9 @@
             font-weight: 600;
             flex: 1;
             min-width: 0;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 0.4rem;
 
             .dc-text {
                 width: 100%;
@@ -300,6 +332,11 @@
             font-weight: 600;
         }
 
+        &--category {
+            color: var(--text-less-prominent);
+            min-width: 0;
+        }
+
         &--actions {
             justify-content: flex-end;
         }
@@ -317,6 +354,35 @@
         &:hover {
             background: var(--status-danger);
             color: var(--text-colored-background);
+        }
+    }
+
+    &__category-create {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: end;
+        gap: 1.2rem;
+        margin-bottom: 2.4rem;
+    }
+
+    &__category-list {
+        display: flex;
+        flex-direction: column;
+        border: 1px solid var(--general-section-1);
+        border-radius: $BORDER_RADIUS;
+        overflow: hidden;
+    }
+
+    &__category-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1.6rem;
+        padding: 1.6rem;
+        border-bottom: 1px solid var(--general-section-1);
+
+        &:last-child {
+            border-bottom: none;
         }
     }
 }

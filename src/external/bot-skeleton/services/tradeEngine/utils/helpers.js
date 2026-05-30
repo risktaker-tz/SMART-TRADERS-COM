@@ -20,6 +20,10 @@ export const tradeOptionToProposal = (trade_option, purchase_reference) =>
             proposal: 1,
             symbol: trade_option.symbol,
         };
+
+        if (trade_option.fastTickExecutionEnabled) {
+            proposal.subscribe = 1;
+        }
         
         // Only include multiplier for multiplier contracts
         if (['MULTUP', 'MULTDOWN'].includes(type) && trade_option.multiplier !== undefined) {

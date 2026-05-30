@@ -1,5 +1,12 @@
 import { observer as globalObserver } from '../../../utils/observer';
 import { api_base } from '../../api/api-base';
+import {
+    bollingerBreakoutRecoverySignal,
+    consumeBollingerBreakoutRecoveryEvent,
+    getBollingerBreakoutRecoveryEventTitle,
+    getBollingerBreakoutRecoveryLatestTicks,
+    resetBollingerBreakoutRecovery,
+} from '../utils/bollinger-strategy';
 import { createDetails } from '../utils/helpers';
 
 const getBotInterface = tradeEngine => {
@@ -11,6 +18,18 @@ const getBotInterface = tradeEngine => {
         stop: (...args) => tradeEngine.stop(...args),
         purchase: contract_type => tradeEngine.purchase(contract_type),
         purchaseBulk: (contract_type, count) => tradeEngine.purchaseBulk(contract_type, count),
+        purchaseOverUnderHedge: config => tradeEngine.purchaseOverUnderHedge(config),
+        consumeHedgePairEvent: () => tradeEngine.consumeHedgePairEvent(),
+        getHedgePairEventTitle: () => tradeEngine.getHedgePairEvent().title,
+        getHedgePairEventDetails: () => tradeEngine.getHedgePairEvent().details,
+        getHedgePairEventStatus: () => tradeEngine.getHedgePairEvent().status,
+        getHedgePairDefaultStake: () => Number(tradeEngine.tradeOptions?.amount || 1),
+        isHedgeResult: result => tradeEngine.isHedgeResult(result),
+        getHedgeResult: () => tradeEngine.getHedgeResult(),
+        getHedgeProfit: () => tradeEngine.getHedgeProfit(),
+        isHedgeCompleted: () => tradeEngine.isHedgeCompleted(),
+        isHedgePartiallyPlaced: () => tradeEngine.isHedgePartiallyPlaced(),
+        resetHedgeResult: () => tradeEngine.resetHedgeResult(),
         getAskPrice: contract_type => Number(getProposal(contract_type, tradeEngine).ask_price),
         getPayout: contract_type => Number(getProposal(contract_type, tradeEngine).payout),
         getPurchaseReference: () => tradeEngine.getPurchaseReference(),
@@ -20,6 +39,11 @@ const getBotInterface = tradeEngine => {
         isResult: result => getDetail(10) === result,
         isTradeAgain: result => globalObserver.emit('bot.trade_again', result),
         readDetails: i => getDetail(i - 1),
+        bollingerBreakoutRecoverySignal: config => bollingerBreakoutRecoverySignal(tradeEngine, config),
+        consumeBollingerBreakoutRecoveryEvent: () => consumeBollingerBreakoutRecoveryEvent(tradeEngine),
+        getBollingerBreakoutRecoveryEventTitle: () => getBollingerBreakoutRecoveryEventTitle(tradeEngine),
+        getBollingerBreakoutRecoveryLatestTicks: () => getBollingerBreakoutRecoveryLatestTicks(tradeEngine),
+        resetBollingerBreakoutRecovery: () => resetBollingerBreakoutRecovery(tradeEngine),
         // CRITICAL: Dynamic token getter that always returns the current active account's token
         // This ensures Bot.init() uses the correct token even after account switches
         getCurrentToken: () => {

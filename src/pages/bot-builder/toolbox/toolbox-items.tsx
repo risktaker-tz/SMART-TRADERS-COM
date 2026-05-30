@@ -50,6 +50,19 @@ const Xml = ({ ...props }) => {
     return React.createElement('xml', props);
 };
 
+const DigitListBlock = ({ values = [4, 5] }: { values?: number[] }) => (
+    <Block type='hedge_digit_list'>
+        <Mutation items={String(values.length)} />
+        {values.map((value, index) => (
+            <Value key={`${value}-${index}`} name={`DIGIT${index}`}>
+                <Shadow type='math_number'>
+                    <Field name='NUM'>{value}</Field>
+                </Shadow>
+            </Value>
+        ))}
+    </Block>
+);
+
 export const ToolboxItems = () =>
     ReactDomServer.renderToStaticMarkup(
         <Xml xmlns='http://www.w3.org/1999/xhtml' id='toolbox'>
@@ -61,6 +74,7 @@ export const ToolboxItems = () =>
                             <Field name='SUBMARKET_LIST' />
                             <Field name='SYMBOL_LIST' />
                             <Field name='MARKET_CYCLING_ENABLED'>FALSE</Field>
+                            <Field name='FAST_TICK_EXECUTION_ENABLED'>FALSE</Field>
                             <Next>
                                 <Block type='trade_definition_tradetype' deletable='false' movable='false'>
                                     <Field name='TRADETYPECAT_LIST' />
@@ -178,10 +192,253 @@ export const ToolboxItems = () =>
                 <Block type='contract_changer'>
                     <Field name='CONTRACT_TYPE_LIST' />
                 </Block>
+                <Block type='contract_settings_reset' />
+                <Block type='contract_duration_changer'>
+                    <Field name='DURATIONTYPE_LIST'>t</Field>
+                    <Value name='DURATION'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>1</Field>
+                        </Shadow>
+                    </Value>
+                </Block>
+                <Block type='contract_stake_changer'>
+                    <Value name='AMOUNT'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>1</Field>
+                        </Shadow>
+                    </Value>
+                </Block>
+                <Block type='contract_prediction_changer'>
+                    <Value name='PREDICTION'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>5</Field>
+                        </Shadow>
+                    </Value>
+                </Block>
+                <Block type='contract_barrier_changer'>
+                    <Field name='BARRIEROFFSETTYPE_LIST'>+</Field>
+                    <Value name='BARRIER'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>1</Field>
+                        </Shadow>
+                    </Value>
+                </Block>
+                <Block type='contract_two_barriers_changer'>
+                    <Field name='BARRIEROFFSETTYPE_LIST'>+</Field>
+                    <Value name='BARRIER'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>1</Field>
+                        </Shadow>
+                    </Value>
+                    <Field name='SECONDBARRIEROFFSETTYPE_LIST'>-</Field>
+                    <Value name='SECOND_BARRIER'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>1</Field>
+                        </Shadow>
+                    </Value>
+                </Block>
+                <Block type='contract_multiplier_changer'>
+                    <Value name='MULTIPLIER'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>100</Field>
+                        </Shadow>
+                    </Value>
+                </Block>
+                <Block type='contract_accumulator_growth_changer'>
+                    <Value name='GROWTH_RATE'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>0.01</Field>
+                        </Shadow>
+                    </Value>
+                </Block>
+                <Block type='contract_basis_changer'>
+                    <Field name='BASIS'>stake</Field>
+                </Block>
             </Category>
             <Category id='purchase_conditions' name={localize('Purchase conditions')}>
                 <Block type='before_purchase' />
                 <Block type='purchase' />
+            </Category>
+            <Category id='hedging' name={localize('Hedging')}>
+                <Block type='purchase_over_under_hedge'>
+                    <Value name='UNDER_BARRIER'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>4</Field>
+                        </Shadow>
+                    </Value>
+                    <Value name='OVER_BARRIER'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>5</Field>
+                        </Shadow>
+                    </Value>
+                    <Value name='TOTAL_STAKE'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>1</Field>
+                        </Shadow>
+                    </Value>
+                    <Statement name='ON_REQUEST'>
+                        <Block type='notify'>
+                            <Field name='NOTIFICATION_TYPE'>info</Field>
+                            <Field name='NOTIFICATION_SOUND'>silent</Field>
+                            <Value name='MESSAGE'>
+                                <Shadow type='text'>
+                                    <Field name='TEXT'>Hedge pair: sending UNDER + OVER together</Field>
+                                </Shadow>
+                            </Value>
+                        </Block>
+                    </Statement>
+                    <Statement name='ON_SUCCESS'>
+                        <Block type='text_join'>
+                            <Field name='VARIABLE'>hedge_message</Field>
+                            <Statement name='STACK'>
+                                <Block type='text_statement'>
+                                    <Value name='TEXT'>
+                                        <Block type='hedge_pair_event_title' />
+                                    </Value>
+                                    <Next>
+                                        <Block type='text_statement'>
+                                            <Value name='TEXT'>
+                                                <Block type='hedge_pair_event_details' />
+                                            </Value>
+                                        </Block>
+                                    </Next>
+                                </Block>
+                            </Statement>
+                            <Next>
+                                <Block type='notify'>
+                                    <Field name='NOTIFICATION_TYPE'>success</Field>
+                                    <Field name='NOTIFICATION_SOUND'>silent</Field>
+                                    <Value name='MESSAGE'>
+                                        <Block type='variables_get'>
+                                            <Field name='VAR'>hedge_message</Field>
+                                        </Block>
+                                    </Value>
+                                </Block>
+                            </Next>
+                        </Block>
+                    </Statement>
+                    <Statement name='ON_PARTIAL'>
+                        <Block type='text_join'>
+                            <Field name='VARIABLE'>hedge_message</Field>
+                            <Statement name='STACK'>
+                                <Block type='text_statement'>
+                                    <Value name='TEXT'>
+                                        <Block type='hedge_pair_event_title' />
+                                    </Value>
+                                    <Next>
+                                        <Block type='text_statement'>
+                                            <Value name='TEXT'>
+                                                <Block type='hedge_pair_event_details' />
+                                            </Value>
+                                        </Block>
+                                    </Next>
+                                </Block>
+                            </Statement>
+                            <Next>
+                                <Block type='notify'>
+                                    <Field name='NOTIFICATION_TYPE'>warn</Field>
+                                    <Field name='NOTIFICATION_SOUND'>silent</Field>
+                                    <Value name='MESSAGE'>
+                                        <Block type='variables_get'>
+                                            <Field name='VAR'>hedge_message</Field>
+                                        </Block>
+                                    </Value>
+                                </Block>
+                            </Next>
+                        </Block>
+                    </Statement>
+                    <Statement name='ON_ERROR'>
+                        <Block type='text_join'>
+                            <Field name='VARIABLE'>hedge_message</Field>
+                            <Statement name='STACK'>
+                                <Block type='text_statement'>
+                                    <Value name='TEXT'>
+                                        <Block type='hedge_pair_event_title' />
+                                    </Value>
+                                    <Next>
+                                        <Block type='text_statement'>
+                                            <Value name='TEXT'>
+                                                <Block type='hedge_pair_event_details' />
+                                            </Value>
+                                        </Block>
+                                    </Next>
+                                </Block>
+                            </Statement>
+                            <Next>
+                                <Block type='notify'>
+                                    <Field name='NOTIFICATION_TYPE'>error</Field>
+                                    <Field name='NOTIFICATION_SOUND'>silent</Field>
+                                    <Value name='MESSAGE'>
+                                        <Block type='variables_get'>
+                                            <Field name='VAR'>hedge_message</Field>
+                                        </Block>
+                                    </Value>
+                                </Block>
+                            </Next>
+                        </Block>
+                    </Statement>
+                </Block>
+                <Block type='hedge_pair_event_title' />
+                <Block type='hedge_pair_event_details' />
+                <Block type='hedge_result_is'>
+                    <Field name='HEDGE_RESULT'>loss</Field>
+                </Block>
+                <Block type='hedge_profit_loss' />
+                <Block type='hedge_completed' />
+                <Block type='hedge_partially_placed' />
+                <Block type='hedge_reset_result' />
+                <DigitListBlock />
+                <Block type='hedge_last_digits_in_list'>
+                    <Value name='COUNT'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>2</Field>
+                        </Shadow>
+                    </Value>
+                    <Value name='DIGITS'>
+                        <DigitListBlock />
+                    </Value>
+                </Block>
+                <Block type='hedge_digit_breakout_from_list'>
+                    <Value name='COUNT'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>2</Field>
+                        </Shadow>
+                    </Value>
+                    <Value name='WATCHED_DIGITS'>
+                        <DigitListBlock />
+                    </Value>
+                    <Field name='BREAKOUT_MODE'>any</Field>
+                    <Value name='BREAKOUT_DIGITS'>
+                        <DigitListBlock values={[3, 6]} />
+                    </Value>
+                </Block>
+                <Block type='hedge_breakout_digit_in_list'>
+                    <Value name='DIGITS'>
+                        <DigitListBlock values={[3, 6]} />
+                    </Value>
+                </Block>
+                <Block type='hedge_digits_in_distribution_rank'>
+                    <Value name='DIGITS'>
+                        <DigitListBlock />
+                    </Value>
+                    <Field name='MATCH_MODE'>is_not</Field>
+                    <Field name='RANK_MODE'>top</Field>
+                    <Value name='RANK_COUNT'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>3</Field>
+                        </Shadow>
+                    </Value>
+                </Block>
+                <Block type='hedge_breakout_in_distribution_rank'>
+                    <Field name='MATCH_MODE'>is</Field>
+                    <Field name='RANK_MODE'>top</Field>
+                    <Value name='RANK_COUNT'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>3</Field>
+                        </Shadow>
+                    </Value>
+                </Block>
+                <Block type='hedge_reset_digit_breakout' />
             </Category>
             <Category id='sell_conditions' name={localize('Sell conditions (optional)')}>
                 <Block type='during_purchase' />
@@ -196,6 +453,132 @@ export const ToolboxItems = () =>
 
             <Category id='analysis' name={localize('Analysis')}>
                 <Category id='indicators' name={localize('Indicators')}>
+                    <Block type='custom_bollinger_breakout_statement'>
+                        <Field name='VARIABLE'>bollinger_signal</Field>
+                        <Field name='DIRECTION'>both</Field>
+                        <Field name='BREAKOUT_RULE'>above_upper</Field>
+                        <Field name='CONDITION_MODE'>none</Field>
+                        <Field name='EXTRA_BREAKOUT_RULE'>above_middle</Field>
+                        <Field name='TIMEFRAME'>default</Field>
+                        <Field name='APPLY_TO'>close</Field>
+                        <Value name='PERIOD'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>10</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='DEVIATION'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>0.9</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='SHIFT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>0</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='PULLBACK_TICKS'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>3</Field>
+                            </Shadow>
+                        </Value>
+                        <Field name='ENTRY_DIRECTION'>both</Field>
+                        <Value name='RECOVERY_TRADES'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='MAX_WINS_THRESHOLD'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>3</Field>
+                            </Shadow>
+                        </Value>
+                        <Statement name='ON_ANALYSIS'>
+                            <Block type='notify'>
+                                <Field name='NOTIFICATION_TYPE'>info</Field>
+                                <Field name='NOTIFICATION_SOUND'>silent</Field>
+                                <Value name='MESSAGE'>
+                                    <Shadow type='text'>
+                                        <Field name='TEXT'>Bollinger: analysing candle breakout conditions</Field>
+                                    </Shadow>
+                                </Value>
+                            </Block>
+                        </Statement>
+                        <Statement name='ON_BREAKOUT'>
+                            <Block type='text_join'>
+                                <Field name='VARIABLE'>bollinger_message</Field>
+                                <Statement name='STACK'>
+                                    <Block type='text_statement'>
+                                        <Value name='TEXT'>
+                                            <Block type='custom_bollinger_event_title' />
+                                        </Value>
+                                        <Next>
+                                            <Block type='text_statement'>
+                                                <Value name='TEXT'>
+                                                    <Shadow type='text'>
+                                                        <Field name='TEXT'>Latest ticks:</Field>
+                                                    </Shadow>
+                                                </Value>
+                                                <Next>
+                                                    <Block type='text_statement'>
+                                                        <Value name='TEXT'>
+                                                            <Block type='custom_bollinger_latest_ticks' />
+                                                        </Value>
+                                                    </Block>
+                                                </Next>
+                                            </Block>
+                                        </Next>
+                                    </Block>
+                                </Statement>
+                                <Next>
+                                    <Block type='notify'>
+                                        <Field name='NOTIFICATION_TYPE'>info</Field>
+                                        <Field name='NOTIFICATION_SOUND'>silent</Field>
+                                        <Value name='MESSAGE'>
+                                            <Block type='variables_get'>
+                                                <Field name='VAR'>bollinger_message</Field>
+                                            </Block>
+                                        </Value>
+                                    </Block>
+                                </Next>
+                            </Block>
+                        </Statement>
+                        <Statement name='ON_ENTRY'>
+                            <Block type='notify'>
+                                <Field name='NOTIFICATION_TYPE'>success</Field>
+                                <Field name='NOTIFICATION_SOUND'>silent</Field>
+                                <Value name='MESSAGE'>
+                                    <Shadow type='text'>
+                                        <Field name='TEXT'>Bollinger: entry signal confirmed</Field>
+                                    </Shadow>
+                                </Value>
+                            </Block>
+                        </Statement>
+                        <Statement name='ON_RECOVERY'>
+                            <Block type='notify'>
+                                <Field name='NOTIFICATION_TYPE'>warn</Field>
+                                <Field name='NOTIFICATION_SOUND'>silent</Field>
+                                <Value name='MESSAGE'>
+                                    <Shadow type='text'>
+                                        <Field name='TEXT'>Bollinger: loss detected, recovery trade active</Field>
+                                    </Shadow>
+                                </Value>
+                            </Block>
+                        </Statement>
+                        <Statement name='ON_RESET'>
+                            <Block type='notify'>
+                                <Field name='NOTIFICATION_TYPE'>info</Field>
+                                <Field name='NOTIFICATION_SOUND'>silent</Field>
+                                <Value name='MESSAGE'>
+                                    <Shadow type='text'>
+                                        <Field name='TEXT'>Bollinger: recovery win completed, back to analysis</Field>
+                                    </Shadow>
+                                </Value>
+                            </Block>
+                        </Statement>
+                    </Block>
+                    <Block type='custom_bollinger_reset' />
+                    <Block type='custom_bollinger_event_title' />
+                    <Block type='custom_bollinger_latest_ticks' />
                     <Block type='sma_statement'>
                         <Statement name='STATEMENT'>
                             <Block type='input_list' deletable='false' movable='false'>

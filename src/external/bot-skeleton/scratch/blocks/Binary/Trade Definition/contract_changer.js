@@ -1,9 +1,23 @@
 import { localize } from '@deriv-com/translations';
 import { config } from '../../../../constants/config';
-import { getContractTypeOptions } from '../../../shared';
 import { excludeOptionFromContextMenu, modifyContextMenu } from '../../../utils';
 
 /* eslint-disable */
+const getAllContractTypeOptions = () => {
+    const labels_by_value = {};
+
+    Object.values(config().opposites).forEach(contract_group => {
+        contract_group.forEach(contract_type => {
+            const [value, label] = Object.entries(contract_type)[0];
+            labels_by_value[value] = labels_by_value[value] ? `${labels_by_value[value]} / ${label}` : label;
+        });
+    });
+
+    return Object.entries(labels_by_value)
+        .map(([value, label]) => [`${label} (${value})`, value])
+        .sort((a, b) => a[0].localeCompare(b[0]));
+};
+
 window.Blockly.Blocks.contract_changer = {
     init() {
         this.jsonInit({
@@ -30,7 +44,7 @@ window.Blockly.Blocks.contract_changer = {
         return {
             display_name: localize('Contract changer'),
             description: localize(
-                'Changes the active contract type during bot execution. Available contracts follow the selected Trade type.'
+                'Changes the active contract type during bot execution. The dropdown lists all supported contract types.'
             ),
         };
     },
@@ -56,24 +70,8 @@ window.Blockly.Blocks.contract_changer = {
         const contract_dropdown = this.getField('CONTRACT_TYPE_LIST');
         const selected_contract = contract_dropdown.getValue();
 
-        const getSelectedTradeType = () => {
-            const trade_definition_block = this.workspace
-                .getAllBlocks()
-                .find(block => block.type === 'trade_definition');
-            const trade_type_block = trade_definition_block?.getChildByType('trade_definition_tradetype');
-            return trade_type_block?.getFieldValue('TRADETYPE_LIST');
-        };
-
         const populateContractDropdown = () => {
-            const trade_type = getSelectedTradeType();
-            const contract_options = [];
-            const trade_types = trade_type ? getContractTypeOptions('both', trade_type) : [];
-
-            if (trade_types.length > 1) {
-                contract_options.push([localize('Both'), 'both']);
-            }
-
-            contract_options.push(...trade_types);
+            const contract_options = [[localize('Both current contracts'), 'both'], ...getAllContractTypeOptions()];
 
             if (contract_options.length === 0) {
                 contract_options.push(...config().NOT_AVAILABLE_DROPDOWN_OPTIONS);
@@ -96,12 +94,6 @@ window.Blockly.Blocks.contract_changer = {
             if (contract_dropdown.isEmpty()) {
                 populateContractDropdown();
             }
-        } else if (
-            event.type === window.Blockly.Events.BLOCK_CHANGE &&
-            event.blockId !== this.id &&
-            event.name === 'TRADETYPE_LIST'
-        ) {
-            populateContractDropdown();
         }
     },
 };
@@ -121,13 +113,15 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.contract_changer = block 
 
             if (contractTypes.length > 0) {
                 window.BinaryBotPrivateContractTypes = contractTypes;
+                window.BinaryBotDynamicPurchaseContract = '${contract_type}' === 'both' ? undefined : '${contract_type}';
 
                 Bot.init(Bot.getCurrentToken(), {
                     symbol: (Bot._internal && Bot._internal.options && Bot._internal.options.symbol) || window.BinaryBotPrivateOriginalSymbol,
                     contractTypes: contractTypes,
                     candleInterval: window.BinaryBotPrivateCandleInterval || 'FALSE',
                     shouldRestartOnError: window.BinaryBotPrivateRestartOnError || false,
-                    timeMachineEnabled: window.BinaryBotPrivateTimeMachine || false
+                    timeMachineEnabled: window.BinaryBotPrivateTimeMachine || false,
+                    fastTickExecutionEnabled: window.BinaryBotPrivateFastTickExecutionEnabled || false
                 });
             }
         }

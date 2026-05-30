@@ -7,4 +7,5 @@ import './rsia_statement';
 import './sma_statement';
 import './smaa_statement';
 import './macda_statement';
+import './custom_bollinger_breakout';
 import './Parts';

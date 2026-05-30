@@ -691,7 +691,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
             window.BinaryBotOverrideSymbol = undefined;
         }
 
-        Bot.start({
+        var BinaryBotPrivateTradeOptions = {
             limitations        : BinaryBotPrivateLimitations,
             duration           : ${duration_value},
             duration_unit      : '${duration_type}',
@@ -701,7 +701,18 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
             barrierOffset      : ${barrier_offset_value || 'undefined'},
             secondBarrierOffset: ${second_barrier_offset_value || 'undefined'},
             basis              : '${block.type === 'trade_definition_tradeoptions' ? 'stake' : 'payout'}',
-        });
+        };
+
+        if (window.BinaryBotDynamicTradeOptions) {
+            Object.keys(window.BinaryBotDynamicTradeOptions).forEach(function(optionKey) {
+                var optionValue = window.BinaryBotDynamicTradeOptions[optionKey];
+                if (optionValue !== undefined && optionValue !== null && optionValue !== '') {
+                    BinaryBotPrivateTradeOptions[optionKey] = optionValue;
+                }
+            });
+        }
+
+        Bot.start(BinaryBotPrivateTradeOptions);
         BinaryBotPrivateHasCalledTradeOptions = true;
     `;
 

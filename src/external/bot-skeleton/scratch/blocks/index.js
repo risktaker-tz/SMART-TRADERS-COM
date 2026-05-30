@@ -5,6 +5,7 @@ import './Advanced/Variable';
 import './Binary/After Purchase';
 import './Binary/Before Purchase';
 import './Binary/During Purchase';
+import './Binary/Hedging';
 import './Binary/Indicators';
 import './Binary/Tick Analysis';
 import './Binary/Tools/Candle';

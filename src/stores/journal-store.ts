@@ -37,6 +37,7 @@ type TMessageItem = {
 type TNotifyData = {
     sound: string;
     block_id?: string;
+    replace_key?: string;
     variable_name?: string;
 } & TMessage;
 
@@ -136,7 +137,7 @@ export default class JournalStore {
 
     onNotify(data: TNotifyData) {
         const { run_panel, dbot } = this.root_store;
-        const { message, className, message_type, sound, block_id, variable_name } = data;
+        const { message, className, message_type, sound, block_id, replace_key, variable_name } = data;
 
         if (
             isCustomJournalMessage(
@@ -144,13 +145,13 @@ export default class JournalStore {
                 run_panel.showErrorMessage,
                 () => dbot.centerAndHighlightBlock(block_id as string, true),
                 (parsed_message: string) =>
-                    this.pushMessage(parsed_message, message_type || MessageTypes.NOTIFY, className)
+                    this.pushMessage(parsed_message, message_type || MessageTypes.NOTIFY, className, {}, replace_key)
             )
         ) {
             this.playAudio(sound);
             return;
         }
-        this.pushMessage(message, message_type || MessageTypes.NOTIFY, className);
+        this.pushMessage(message, message_type || MessageTypes.NOTIFY, className, {}, replace_key);
         this.playAudio(sound);
     }
 
@@ -158,7 +159,8 @@ export default class JournalStore {
         message: Error | string,
         message_type: string,
         className?: string,
-        extra: { current_currency?: string; currency?: string } = {}
+        extra: { current_currency?: string; currency?: string } = {},
+        replace_key?: string
     ) {
         const { client } = this.core;
         const { loginid, account_list } = client as RootStore['client'];
@@ -172,9 +174,24 @@ export default class JournalStore {
 
         const date = formatDate(this.getServerTime());
         const time = formatDate(this.getServerTime(), 'HH:mm:ss [GMT]');
+
+        if (replace_key) {
+            const existing_message = this.unfiltered_messages.find(item => item.unique_id === replace_key);
+            if (existing_message) {
+                existing_message.date = date;
+                existing_message.time = time;
+                existing_message.message = message;
+                existing_message.message_type = message_type;
+                existing_message.className = className;
+                existing_message.extra = extra;
+                this.unfiltered_messages = this.unfiltered_messages.slice();
+                return;
+            }
+        }
+
         const unique_id = uuidv4();
 
-        this.unfiltered_messages.unshift({ date, time, message, message_type, className, unique_id, extra });
+        this.unfiltered_messages.unshift({ date, time, message, message_type, className, unique_id: replace_key || unique_id, extra });
         this.unfiltered_messages = this.unfiltered_messages.slice(); // force array update
     }
 

@@ -184,6 +184,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition = block 
 
     // Get market cycling enabled value from the market block checkbox
     const market_cycling_enabled = market_block.getFieldValue('MARKET_CYCLING_ENABLED') !== 'FALSE';
+    const fast_tick_execution_enabled = market_block.getFieldValue('FAST_TICK_EXECUTION_ENABLED') === 'TRUE';
 
     // Get all symbols in the current submarket for market cycling
     const { active_symbols } = ApiHelpers?.instance ?? {};
@@ -217,6 +218,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition = block 
         window.BinaryBotPrivateRestartOnError = ${should_restart_on_error};
         window.BinaryBotPrivateTimeMachine = ${should_restart_on_buy_sell};
         window.BinaryBotPrivateMarketCyclingEnabled = ${market_cycling_enabled};
+        window.BinaryBotPrivateFastTickExecutionEnabled = ${fast_tick_execution_enabled};
         window.BinaryBotPrivateMarketList = ${JSON.stringify(symbol_list)};
         window.BinaryBotPrivateMarketIndex = 0;
 
@@ -226,6 +228,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition = block 
           candleInterval      : '${candle_interval || 'FALSE'}',
           shouldRestartOnError: ${should_restart_on_error},
           timeMachineEnabled  : ${should_restart_on_buy_sell},
+          fastTickExecutionEnabled: ${fast_tick_execution_enabled},
         });
         ${initialization.trim()}
     };

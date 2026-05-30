@@ -1,6 +1,16 @@
-import { supabase } from './client';
+import { TBotCategory, TBotData, TBotFormData } from '@/types/bot';
 import { adminLogin, requireAdminSessionToken, setAdminSession, TAdminLoginResult } from './adminSession';
-import { TBotData, TBotFormData } from '@/types/bot';
+import { supabase } from './client';
+
+const withCategoryNames = async (bots: TBotData[]): Promise<TBotData[]> => {
+    const categories = await fetchAllBotCategories();
+    const categoryById = new Map(categories.map(category => [category.id, category.category_name]));
+
+    return bots.map(bot => ({
+        ...bot,
+        category_name: bot.category_name || (bot.category_id ? categoryById.get(bot.category_id) : undefined),
+    }));
+};
 
 /**
  * Fetch all non-archived bots from the database (for public Free Bots page)
@@ -18,7 +28,7 @@ export const fetchBots = async (): Promise<TBotData[]> => {
             throw error;
         }
 
-        return data || [];
+        return withCategoryNames((data || []) as TBotData[]);
     } catch (error) {
         console.error('Failed to fetch bots:', error);
         return [];
@@ -40,7 +50,7 @@ export const fetchAllBots = async (): Promise<TBotData[]> => {
             throw error;
         }
 
-        return data || [];
+        return withCategoryNames((data || []) as TBotData[]);
     } catch (error) {
         console.error('Failed to fetch all bots:', error);
         return [];
@@ -64,7 +74,7 @@ export const fetchBotById = async (bot_id: string): Promise<TBotData | null> => 
             return null;
         }
 
-        return data;
+        return data as TBotData;
     } catch (error) {
         console.error('Failed to fetch bot:', error);
         return null;
@@ -189,6 +199,77 @@ export const deleteBot = async (bot_id: string): Promise<boolean> => {
         return true;
     } catch (error) {
         console.error('Failed to delete bot:', error);
+        throw error;
+    }
+};
+
+export const fetchAllBotCategories = async (): Promise<TBotCategory[]> => {
+    try {
+        const { data, error } = await supabase
+            .from('bot_categories')
+            .select('*')
+            .order('display_order', { ascending: true })
+            .order('created_at', { ascending: true });
+
+        if (error) {
+            console.error('Error fetching bot categories:', error);
+            return [];
+        }
+
+        return (data || []) as TBotCategory[];
+    } catch (error) {
+        console.error('Failed to fetch bot categories:', error);
+        return [];
+    }
+};
+
+export const fetchActiveBotCategories = async (): Promise<TBotCategory[]> => {
+    const categories = await fetchAllBotCategories();
+    return categories.filter(category => !category.is_archived);
+};
+
+export const createBotCategory = async (category_name: string): Promise<TBotCategory | null> => {
+    try {
+        const { data, error } = await supabase.rpc('admin_create_bot_category', {
+            p_session_token: requireAdminSessionToken(),
+            p_category_name: category_name,
+        });
+
+        if (error) throw error;
+        return data as TBotCategory;
+    } catch (error) {
+        console.error('Failed to create bot category:', error);
+        throw error;
+    }
+};
+
+export const archiveBotCategory = async (category_id: string, is_archived: boolean): Promise<boolean> => {
+    try {
+        const { data, error } = await supabase.rpc('admin_archive_bot_category', {
+            p_session_token: requireAdminSessionToken(),
+            p_category_id: category_id,
+            p_is_archived: is_archived,
+        });
+
+        if (error) throw error;
+        return data === true;
+    } catch (error) {
+        console.error('Failed to archive bot category:', error);
+        throw error;
+    }
+};
+
+export const deleteBotCategory = async (category_id: string): Promise<boolean> => {
+    try {
+        const { data, error } = await supabase.rpc('admin_delete_bot_category', {
+            p_session_token: requireAdminSessionToken(),
+            p_category_id: category_id,
+        });
+
+        if (error) throw error;
+        return data === true;
+    } catch (error) {
+        console.error('Failed to delete bot category:', error);
         throw error;
     }
 };

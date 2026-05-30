@@ -148,6 +148,7 @@ window.Blockly.Blocks.purchase = {
 window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase = block => {
     const purchaseList = block.getFieldValue('PURCHASE_LIST');
     const bulkEnabled = block.getFieldValue('BULK_ENABLED') === 'TRUE';
+    const purchaseContract = `(window.BinaryBotDynamicPurchaseContract || '${purchaseList}')`;
     
     if (bulkEnabled) {
         const bulkCount = window.Blockly.JavaScript.javascriptGenerator.valueToCode(
@@ -157,10 +158,10 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase = block => {
         ) || '5';
         
         // Enforce maximum of 10 contracts - even for variables
-        const code = `Bot.purchaseBulk('${purchaseList}', Math.min(Math.max(1, Math.floor(${bulkCount})), 10));\n`;
+        const code = `Bot.purchaseBulk(${purchaseContract}, Math.min(Math.max(1, Math.floor(${bulkCount})), 10));\n`;
         return code;
     } else {
-        const code = `Bot.purchase('${purchaseList}');\n`;
+        const code = `Bot.purchase(${purchaseContract});\n`;
         return code;
     }
 };

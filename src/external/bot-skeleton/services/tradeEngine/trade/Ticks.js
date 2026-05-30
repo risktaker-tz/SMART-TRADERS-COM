@@ -10,6 +10,45 @@ import * as constants from './state/constants';
 
 let tickListenerKey;
 
+const parseDigitList = value => {
+    if (Array.isArray(value)) {
+        return value.map(Number).filter(Number.isFinite).map(String);
+    }
+
+    if (typeof value === 'number') {
+        return [String(value)];
+    }
+
+    if (typeof value === 'string') {
+        return value
+            .split(/[^0-9.-]+/)
+            .map(item => item.trim())
+            .filter(item => item !== '')
+            .map(Number)
+            .filter(Number.isFinite)
+            .map(String);
+    }
+
+    return [];
+};
+
+const normalizeCount = (value, fallback = 1) => {
+    const count = Number(value);
+    return Number.isFinite(count) && count > 0 ? Math.floor(count) : fallback;
+};
+
+const getRankedDigits = (digits, mode = 'top') => {
+    const frequency = Array.from({ length: 10 }, (_, digit) => ({
+        digit: String(digit),
+        count: digits.filter(item => String(item) === String(digit)).length,
+    }));
+
+    return frequency.sort((a, b) => {
+        const countSort = mode === 'least' ? a.count - b.count : b.count - a.count;
+        return countSort || Number(a.digit) - Number(b.digit);
+    });
+};
+
 export default Engine =>
     class Ticks extends Engine {
         async watchTicks(symbol) {
@@ -86,6 +125,137 @@ export default Engine =>
                 return getLastDigit(tick.toFixed(this.getPipSize()));
             });
             return digits;
+        }
+
+        async areLastDigitsInList(count, digitList) {
+            const repeatCount = normalizeCount(count, 1);
+            const watchedDigits = parseDigitList(digitList);
+
+            if (!watchedDigits.length) {
+                return false;
+            }
+
+            const digits = await this.getLastDigitList();
+            const recentDigits = digits.slice(-repeatCount).map(String);
+
+            if (recentDigits.length < repeatCount) {
+                return false;
+            }
+
+            return recentDigits.every(digit => watchedDigits.includes(digit));
+        }
+
+        getDigitPatternState(key) {
+            if (!this.digitPatternStates) {
+                this.digitPatternStates = {};
+            }
+
+            if (!this.digitPatternStates[key]) {
+                this.digitPatternStates[key] = {
+                    armed: false,
+                    lastBreakoutDigit: '',
+                    lastBreakoutSignature: '',
+                };
+            }
+
+            return this.digitPatternStates[key];
+        }
+
+        async isDigitBreakoutFromList(count, digitList, breakoutDigitList = '') {
+            const repeatCount = normalizeCount(count, 1);
+            const watchedDigits = parseDigitList(digitList);
+            const allowedBreakoutDigits = parseDigitList(breakoutDigitList);
+
+            if (!watchedDigits.length) {
+                return false;
+            }
+
+            const digits = await this.getLastDigitList();
+            const recentSetupDigits = digits.slice(-repeatCount).map(String);
+            const currentDigit = String(digits[digits.length - 1]);
+            const signature = digits.slice(-(repeatCount + 1)).join(',');
+            const key = `${repeatCount}|${watchedDigits.join(',')}|${allowedBreakoutDigits.join(',')}`;
+            const state = this.getDigitPatternState(key);
+
+            if (recentSetupDigits.length < repeatCount || !currentDigit) {
+                return false;
+            }
+
+            if (recentSetupDigits.every(digit => watchedDigits.includes(digit))) {
+                state.armed = true;
+                return false;
+            }
+
+            if (!state.armed || watchedDigits.includes(currentDigit)) {
+                return false;
+            }
+
+            if (allowedBreakoutDigits.length && !allowedBreakoutDigits.includes(currentDigit)) {
+                return false;
+            }
+
+            if (state.lastBreakoutSignature === signature) {
+                return false;
+            }
+
+            state.armed = false;
+            state.lastBreakoutDigit = currentDigit;
+            state.lastBreakoutSignature = signature;
+            this.lastDigitBreakout = {
+                digit: currentDigit,
+                watchedDigits,
+                allowedBreakoutDigits,
+                signature,
+            };
+
+            return true;
+        }
+
+        isLastDigitBreakoutInList(digitList) {
+            const allowedDigits = parseDigitList(digitList);
+
+            if (!allowedDigits.length || !this.lastDigitBreakout?.digit) {
+                return false;
+            }
+
+            return allowedDigits.includes(String(this.lastDigitBreakout.digit));
+        }
+
+        async resetDigitBreakoutState() {
+            this.digitPatternStates = {};
+            this.lastDigitBreakout = null;
+        }
+
+        async areDigitsInDistributionRank(digitList, count, mode = 'top') {
+            const watchedDigits = parseDigitList(digitList);
+            const rankCount = normalizeCount(count, 3);
+
+            if (!watchedDigits.length) {
+                return false;
+            }
+
+            const digits = await this.getLastDigitList();
+            const rankedDigits = getRankedDigits(digits, mode)
+                .slice(0, rankCount)
+                .map(item => item.digit);
+
+            return watchedDigits.some(digit => rankedDigits.includes(String(digit)));
+        }
+
+        async isLastDigitBreakoutInDistributionRank(count, mode = 'top') {
+            const breakoutDigit = this.lastDigitBreakout?.digit;
+
+            if (!breakoutDigit) {
+                return false;
+            }
+
+            const rankCount = normalizeCount(count, 3);
+            const digits = await this.getLastDigitList();
+            const rankedDigits = getRankedDigits(digits, mode)
+                .slice(0, rankCount)
+                .map(item => item.digit);
+
+            return rankedDigits.includes(String(breakoutDigit));
         }
 
         checkDirection(dir) {

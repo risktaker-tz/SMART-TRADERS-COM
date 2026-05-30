@@ -10,6 +10,13 @@ const getTicksInterface = tradeEngine => {
         getOhlcFromEnd: (...args) => tradeEngine.getOhlcFromEnd(...args),
         getOhlc: (...args) => tradeEngine.getOhlc(...args),
         getLastDigitList: (...args) => tradeEngine.getLastDigitList(...args),
+        areLastDigitsInList: (...args) => tradeEngine.areLastDigitsInList(...args),
+        isDigitBreakoutFromList: (...args) => tradeEngine.isDigitBreakoutFromList(...args),
+        isLastDigitBreakoutInList: (...args) => tradeEngine.isLastDigitBreakoutInList(...args),
+        resetDigitBreakoutState: (...args) => tradeEngine.resetDigitBreakoutState(...args),
+        areDigitsInDistributionRank: (...args) => tradeEngine.areDigitsInDistributionRank(...args),
+        isLastDigitBreakoutInDistributionRank: (...args) =>
+            tradeEngine.isLastDigitBreakoutInDistributionRank(...args),
     };
 };
 

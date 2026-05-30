@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
+import Tabs from '@/components/shared_ui/tabs/tabs';
+import BotCategoryManagement from '@/pages/admin/components/bot-category-management';
 import BotForm from '@/pages/admin/components/bot-form';
 import BotManagement from '@/pages/admin/components/bot-management';
-import Tabs from '@/components/shared_ui/tabs/tabs';
 
 const BotsManagementPage: React.FC = () => {
 	const [activeTab, setActiveTab] = useState(0);
@@ -14,6 +15,9 @@ const BotsManagementPage: React.FC = () => {
 				</div>
 				<div label='Manage Bots'>
 					<BotManagement />
+				</div>
+				<div label='Categories'>
+					<BotCategoryManagement />
 				</div>
 			</Tabs>
 		</div>

@@ -118,6 +118,8 @@
         font-size: var(--text-size-xxs);
         line-height: 1.5;
         display: inline;
+        white-space: pre-line;
+        overflow-wrap: anywhere;
         color: var(--text-general);
 
         &-time,

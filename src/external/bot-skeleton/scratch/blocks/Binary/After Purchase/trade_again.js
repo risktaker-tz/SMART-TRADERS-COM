@@ -65,7 +65,8 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_again = () => {
                     contractTypes: window.BinaryBotPrivateContractTypes,
                     candleInterval: window.BinaryBotPrivateCandleInterval,
                     shouldRestartOnError: window.BinaryBotPrivateRestartOnError,
-                    timeMachineEnabled: window.BinaryBotPrivateTimeMachine
+                    timeMachineEnabled: window.BinaryBotPrivateTimeMachine,
+                    fastTickExecutionEnabled: window.BinaryBotPrivateFastTickExecutionEnabled
                 });
             }
 

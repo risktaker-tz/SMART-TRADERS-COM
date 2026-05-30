@@ -78,7 +78,13 @@ export const validateErrorOnBlockDelete = () => {
     const blockX = blockRect?.left || 0;
     const blockY = blockRect?.top || 0;
     const mandatory_trade_option_block = getSelectedTradeType();
-    const required_block_types = [mandatory_trade_option_block, 'trade_definition', 'purchase', 'before_purchase'];
+    const required_block_types = [
+        mandatory_trade_option_block,
+        'trade_definition',
+        'purchase',
+        'purchase_over_under_hedge',
+        'before_purchase',
+    ];
     if (required_block_types?.includes(window.Blockly?.getSelected()?.type)) {
         if (
             blockY >= translate_Y - translate_offset &&
@@ -406,20 +412,35 @@ const getAllRequiredBlocks = (workspace, required_block_types) => {
 
 const getMissingBlocks = (workspace, required_block_types) => {
     return required_block_types.filter(blockType => {
+        if (['purchase', 'purchase_over_under_hedge'].includes(blockType)) {
+            return !workspace
+                .getAllBlocks()
+                .some(block => ['purchase', 'purchase_over_under_hedge'].includes(block.type));
+        }
         return !workspace.getAllBlocks().some(block => block.type === blockType);
     });
 };
 
 const getDisabledBlocks = required_blocks_check => {
     const workspace = window.Blockly.derivWorkspace;
-    const required_block_types = [getSelectedTradeType(workspace), ...config().mandatoryMainBlocks];
+    const required_block_types = [
+        getSelectedTradeType(workspace),
+        ...config().mandatoryMainBlocks,
+        'purchase_over_under_hedge',
+    ];
     const disabled_blocks = Object.fromEntries(
         workspace
             .getAllBlocks()
             .filter(block => required_block_types.includes(block.type))
             .map(block => [block.type, block.disabled])
     );
-    const mandatory_blocks = ['before_purchase', 'purchase', 'trade_definition', 'trade_definition_tradeoptions'];
+    const mandatory_blocks = [
+        'before_purchase',
+        'purchase',
+        'purchase_over_under_hedge',
+        'trade_definition',
+        'trade_definition_tradeoptions',
+    ];
     const has_disabled_blocks = mandatory_blocks.some(type => disabled_blocks[type]);
 
     return has_disabled_blocks
@@ -453,7 +474,7 @@ export const isAllRequiredBlocksEnabled = workspace => {
 
     const mandatory_trade_option_block = getSelectedTradeType(workspace);
     const { mandatoryMainBlocks } = config();
-    const required_block_types = [mandatory_trade_option_block, ...mandatoryMainBlocks];
+    const required_block_types = [mandatory_trade_option_block, ...mandatoryMainBlocks, 'purchase_over_under_hedge'];
 
     const required_blocks_check = getAllRequiredBlocks(workspace, required_block_types);
 

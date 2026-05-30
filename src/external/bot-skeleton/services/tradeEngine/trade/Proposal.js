@@ -18,6 +18,10 @@ export default Engine =>
             this.renewProposalsOnPurchase();
         }
 
+        isFastTickExecutionEnabled() {
+            return Boolean(this.options?.fastTickExecutionEnabled);
+        }
+
         selectProposal(contract_type) {
             const { proposals } = this.data;
 
@@ -57,7 +61,22 @@ export default Engine =>
         renewProposalsOnPurchase() {
             this.data.proposals = [];
             this.store.dispatch(clearProposals());
+
+            if (this.isFastTickExecutionEnabled() && this.has_hot_proposal_subscriptions) {
+                doUntilDone(() => api_base.api.send({ forget_all: 'proposal' }))
+                    .catch(() => null)
+                    .finally(() => this.requestProposals());
+                return;
+            }
+
             this.requestProposals();
+        }
+
+        renewProposalsAfterPurchase() {
+            if (this.isFastTickExecutionEnabled()) {
+                return;
+            }
+            this.renewProposalsOnPurchase();
         }
 
         requestProposals() {
@@ -67,6 +86,9 @@ export default Engine =>
 
             Promise.all(
                 this.proposal_templates.map(proposal => {
+                    if (proposal.subscribe) {
+                        this.has_hot_proposal_subscriptions = true;
+                    }
                     doUntilDone(() => {
                         return api_base.api.send(proposal);
                     }).catch(error => {
@@ -98,8 +120,21 @@ export default Engine =>
             const subscription = api_base.api.onMessage().subscribe(response => {
                 if (response.data.msg_type === 'proposal') {
                     const { passthrough, proposal } = response.data;
-                    if (proposal && this.data.proposals.findIndex(p => p.id === proposal.id) === -1) {
-                        // Add proposals based on the ID returned by the API.
+                    if (proposal && passthrough?.purchase_reference && this.isFastTickExecutionEnabled()) {
+                        const existing_index = this.data.proposals.findIndex(
+                            p =>
+                                p.purchase_reference === passthrough.purchase_reference &&
+                                p.contract_type === passthrough.contract_type
+                        );
+                        const hot_proposal = { ...proposal, ...passthrough, updated_at: Date.now() };
+
+                        if (existing_index === -1) {
+                            this.data.proposals.push(hot_proposal);
+                        } else {
+                            this.data.proposals[existing_index] = hot_proposal;
+                        }
+                        this.checkProposalReady();
+                    } else if (proposal && this.data.proposals.findIndex(p => p.id === proposal.id) === -1) {
                         this.data.proposals.push({ ...proposal, ...passthrough });
                         this.checkProposalReady();
                     }
@@ -148,6 +183,8 @@ export default Engine =>
                 'duration_unit',
                 'prediction',
                 'secondBarrierOffset',
+                'symbol',
+                'contractTypes',
                 'underlying_symbol',
             ].some(value => this.trade_option[value] !== trade_option[value]);
         }

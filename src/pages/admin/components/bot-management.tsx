@@ -1,11 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect,useState } from 'react';
 import { observer } from 'mobx-react-lite';
-import { localize } from '@deriv-com/translations';
-import { fetchAllBots, archiveBot, unarchiveBot, deleteBot } from '@/utils/supabase/bots';
-import { TBotData } from '@/types/bot';
+import { botNotification } from '@/components/bot-notification/bot-notification';
 import Button from '@/components/shared_ui/button';
 import Text from '@/components/shared_ui/text';
-import { botNotification } from '@/components/bot-notification/bot-notification';
+import { TBotData } from '@/types/bot';
+import { archiveBot, deleteBot,fetchAllBots, unarchiveBot } from '@/utils/supabase/bots';
+import { localize } from '@deriv-com/translations';
 import '../admin.scss';
 
 type TBotManagementProps = {
@@ -112,6 +112,9 @@ const BotManagement = observer(({ onRefresh }: TBotManagementProps) => {
                         <div className='admin-management__table-cell admin-management__table-cell--bot-id'>
                             {localize('Bot ID')}
                         </div>
+                        <div className='admin-management__table-cell admin-management__table-cell--category'>
+                            {localize('Category')}
+                        </div>
                         <div className='admin-management__table-cell admin-management__table-cell--status'>
                             {localize('Status')}
                         </div>
@@ -125,10 +128,20 @@ const BotManagement = observer(({ onRefresh }: TBotManagementProps) => {
                                 <Text as='p' size='s' weight='bold'>
                                     {bot.bot_name}
                                 </Text>
+                                {bot.bot_description && (
+                                    <Text as='p' size='xs' color='less-prominent'>
+                                        {bot.bot_description}
+                                    </Text>
+                                )}
                             </div>
                             <div className='admin-management__table-cell admin-management__table-cell--bot-id'>
                                 <Text as='p' size='xs' color='less-prominent'>
                                     {bot.bot_id}
+                                </Text>
+                            </div>
+                            <div className='admin-management__table-cell admin-management__table-cell--category'>
+                                <Text as='p' size='xs' color='less-prominent'>
+                                    {bot.category_name || localize('Uncategorized')}
                                 </Text>
                             </div>
                             <div className='admin-management__table-cell admin-management__table-cell--status'>

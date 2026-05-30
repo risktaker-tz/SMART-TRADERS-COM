@@ -118,7 +118,8 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.market_changer = block =>
                 contractTypes: window.BinaryBotPrivateContractTypes || [],
                 candleInterval: window.BinaryBotPrivateCandleInterval || 'FALSE',
                 shouldRestartOnError: window.BinaryBotPrivateRestartOnError || false,
-                timeMachineEnabled: window.BinaryBotPrivateTimeMachine || false
+                timeMachineEnabled: window.BinaryBotPrivateTimeMachine || false,
+                fastTickExecutionEnabled: window.BinaryBotPrivateFastTickExecutionEnabled || false
             });
         }
     `;

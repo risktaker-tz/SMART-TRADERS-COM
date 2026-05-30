@@ -1,0 +1,223 @@
+<xml xmlns="http://www.w3.org/1999/xhtml" collection="false" is_dbot="true">
+  <variables></variables>
+  <block type="trade_definition" id="trade_definition_main" deletable="false" x="0" y="0">
+    <statement name="TRADE_OPTIONS">
+      <block type="trade_definition_market" id="market_main" deletable="false" movable="false">
+        <field name="MARKET_LIST">synthetic_index</field>
+        <field name="SUBMARKET_LIST">random_index</field>
+        <field name="SYMBOL_LIST">R_100</field>
+        <next>
+          <block type="trade_definition_tradetype" id="tradetype_digits" deletable="false" movable="false">
+            <field name="TRADETYPECAT_LIST">digits</field>
+            <field name="TRADETYPE_LIST">overunder</field>
+            <next>
+              <block type="trade_definition_contracttype" id="contract_type_both" deletable="false" movable="false">
+                <field name="TYPE_LIST">both</field>
+                <next>
+                  <block type="trade_definition_candleinterval" id="candle_interval" deletable="false" movable="false">
+                    <field name="CANDLEINTERVAL_LIST">60</field>
+                    <next>
+                      <block type="trade_definition_restartbuysell" id="restart_buy_sell" deletable="false" movable="false">
+                        <field name="TIME_MACHINE_ENABLED">FALSE</field>
+                        <next>
+                          <block type="trade_definition_restartonerror" id="restart_on_error" deletable="false" movable="false">
+                            <field name="RESTARTONERROR">TRUE</field>
+                          </block>
+                        </next>
+                      </block>
+                    </next>
+                  </block>
+                </next>
+              </block>
+            </next>
+          </block>
+        </next>
+      </block>
+    </statement>
+    <statement name="SUBMARKET">
+      <block type="trade_definition_tradeoptions" id="trade_options_digits">
+        <mutation has_first_barrier="false" has_second_barrier="false" has_prediction="true"></mutation>
+        <field name="DURATIONTYPE_LIST">t</field>
+        <field name="CURRENCY_LIST">USD</field>
+        <value name="DURATION" strategy_value="duration">
+          <shadow type="math_number_positive" id="duration_one_tick">
+            <field name="NUM">1</field>
+          </shadow>
+        </value>
+        <value name="AMOUNT">
+          <shadow type="math_number_positive" id="amount_one_usd">
+            <field name="NUM">1</field>
+          </shadow>
+        </value>
+        <value name="PREDICTION">
+          <shadow type="math_number" id="prediction_five">
+            <field name="NUM">5</field>
+          </shadow>
+        </value>
+      </block>
+    </statement>
+  </block>
+  <block type="during_purchase" id="during_purchase_main" x="760" y="0">
+    <statement name="DURING_PURCHASE_STACK">
+      <block type="controls_if" id="sell_when_available">
+        <value name="IF0">
+          <block type="check_sell" id="check_sell_available"></block>
+        </value>
+      </block>
+    </statement>
+  </block>
+  <block type="after_purchase" id="after_purchase_main" x="760" y="260">
+    <statement name="AFTERPURCHASE_STACK">
+      <block type="hedge_reset_digit_breakout" id="reset_digit_breakout_after_cycle">
+        <next>
+          <block type="trade_again" id="trade_again_after_cycle"></block>
+        </next>
+      </block>
+    </statement>
+  </block>
+  <block type="before_purchase" id="before_purchase_main" deletable="false" x="0" y="580">
+    <statement name="BEFOREPURCHASE_STACK">
+      <block type="controls_if" id="if_45_breakout_and_quality">
+        <value name="IF0">
+          <block type="logic_operation" id="condition_breakout_and_top_filter">
+            <field name="OP">AND</field>
+            <value name="A">
+              <block type="hedge_digit_breakout_from_list" id="breakout_after_two_45">
+                <field name="BREAKOUT_MODE">any</field>
+                <value name="COUNT">
+                  <shadow type="math_number" id="repeat_count_two">
+                    <field name="NUM">2</field>
+                  </shadow>
+                </value>
+                <value name="WATCHED_DIGITS">
+                  <block type="hedge_digit_list" id="watched_digits_45">
+                    <mutation items="2"></mutation>
+                    <value name="DIGIT0">
+                      <shadow type="math_number" id="watched_digit_4">
+                        <field name="NUM">4</field>
+                      </shadow>
+                    </value>
+                    <value name="DIGIT1">
+                      <shadow type="math_number" id="watched_digit_5">
+                        <field name="NUM">5</field>
+                      </shadow>
+                    </value>
+                  </block>
+                </value>
+                <value name="BREAKOUT_DIGITS">
+                  <block type="hedge_digit_list" id="optional_breakout_digits_36">
+                    <mutation items="2"></mutation>
+                    <value name="DIGIT0">
+                      <shadow type="math_number" id="breakout_digit_3">
+                        <field name="NUM">3</field>
+                      </shadow>
+                    </value>
+                    <value name="DIGIT1">
+                      <shadow type="math_number" id="breakout_digit_6">
+                        <field name="NUM">6</field>
+                      </shadow>
+                    </value>
+                  </block>
+                </value>
+              </block>
+            </value>
+            <value name="B">
+              <block type="hedge_digits_in_distribution_rank" id="digits_45_not_top_three">
+                <field name="MATCH_MODE">is_not</field>
+                <field name="RANK_MODE">top</field>
+                <value name="DIGITS">
+                  <block type="hedge_digit_list" id="filter_digits_45">
+                    <mutation items="2"></mutation>
+                    <value name="DIGIT0">
+                      <shadow type="math_number" id="filter_digit_4">
+                        <field name="NUM">4</field>
+                      </shadow>
+                    </value>
+                    <value name="DIGIT1">
+                      <shadow type="math_number" id="filter_digit_5">
+                        <field name="NUM">5</field>
+                      </shadow>
+                    </value>
+                  </block>
+                </value>
+                <value name="RANK_COUNT">
+                  <shadow type="math_number" id="top_rank_count_three">
+                    <field name="NUM">3</field>
+                  </shadow>
+                </value>
+              </block>
+            </value>
+          </block>
+        </value>
+        <statement name="DO0">
+          <block type="notify" id="notify_breakout_confirmed">
+            <field name="NOTIFICATION_TYPE">info</field>
+            <field name="NOTIFICATION_SOUND">silent</field>
+            <value name="MESSAGE">
+              <shadow type="text" id="breakout_message">
+                <field name="TEXT">4/5 breakout confirmed. Preparing UNDER 4 + OVER 5 hedge.</field>
+              </shadow>
+            </value>
+            <next>
+              <block type="purchase_over_under_hedge" id="purchase_under4_over5_pair">
+                <value name="UNDER_BARRIER">
+                  <shadow type="math_number" id="under_barrier_four">
+                    <field name="NUM">4</field>
+                  </shadow>
+                </value>
+                <value name="OVER_BARRIER">
+                  <shadow type="math_number" id="over_barrier_five">
+                    <field name="NUM">5</field>
+                  </shadow>
+                </value>
+                <value name="TOTAL_STAKE">
+                  <shadow type="math_number_positive" id="total_hedge_stake_one">
+                    <field name="NUM">1</field>
+                  </shadow>
+                </value>
+                <statement name="ON_REQUEST">
+                  <block type="notify" id="notify_hedge_request">
+                    <field name="NOTIFICATION_TYPE">info</field>
+                    <field name="NOTIFICATION_SOUND">silent</field>
+                    <value name="MESSAGE">
+                      <shadow type="text" id="hedge_request_message">
+                        <field name="TEXT">Sending hedge pair request.</field>
+                      </shadow>
+                    </value>
+                  </block>
+                </statement>
+                <statement name="ON_SUCCESS">
+                  <block type="notify" id="notify_hedge_success">
+                    <field name="NOTIFICATION_TYPE">success</field>
+                    <field name="NOTIFICATION_SOUND">silent</field>
+                    <value name="MESSAGE">
+                      <block type="hedge_pair_event_title" id="hedge_success_title"></block>
+                    </value>
+                  </block>
+                </statement>
+                <statement name="ON_PARTIAL">
+                  <block type="notify" id="notify_hedge_partial">
+                    <field name="NOTIFICATION_TYPE">warn</field>
+                    <field name="NOTIFICATION_SOUND">silent</field>
+                    <value name="MESSAGE">
+                      <block type="hedge_pair_event_details" id="hedge_partial_details"></block>
+                    </value>
+                  </block>
+                </statement>
+                <statement name="ON_ERROR">
+                  <block type="notify" id="notify_hedge_error">
+                    <field name="NOTIFICATION_TYPE">error</field>
+                    <field name="NOTIFICATION_SOUND">silent</field>
+                    <value name="MESSAGE">
+                      <block type="hedge_pair_event_details" id="hedge_error_details"></block>
+                    </value>
+                  </block>
+                </statement>
+              </block>
+            </next>
+          </block>
+        </statement>
+      </block>
+    </statement>
+  </block>
+</xml>

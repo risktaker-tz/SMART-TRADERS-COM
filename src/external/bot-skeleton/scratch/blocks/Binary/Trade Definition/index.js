@@ -8,6 +8,7 @@ import './trade_definition_restartonerror';
 import './trade_definition_tradeoptions';
 import './market_changer';
 import './contract_changer';
+import './contract_settings_changer';
 import './trade_definition_multiplier';
 import './multiplier_stop_loss';
 import './accumulator_take_profit';

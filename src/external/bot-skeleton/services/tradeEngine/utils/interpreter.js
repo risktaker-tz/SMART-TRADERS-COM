@@ -138,8 +138,93 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'purchaseOverUnderHedge',
+            createAsync(js_interpreter, bot_interface.purchaseOverUnderHedge)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'consumeHedgePairEvent',
+            js_interpreter.nativeToPseudo(bot_interface.consumeHedgePairEvent)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getHedgePairEventTitle',
+            js_interpreter.nativeToPseudo(bot_interface.getHedgePairEventTitle)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getHedgePairEventDetails',
+            js_interpreter.nativeToPseudo(bot_interface.getHedgePairEventDetails)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getHedgePairEventStatus',
+            js_interpreter.nativeToPseudo(bot_interface.getHedgePairEventStatus)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getHedgePairDefaultStake',
+            js_interpreter.nativeToPseudo(bot_interface.getHedgePairDefaultStake)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'isHedgeResult',
+            js_interpreter.nativeToPseudo(bot_interface.isHedgeResult)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getHedgeResult',
+            js_interpreter.nativeToPseudo(bot_interface.getHedgeResult)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getHedgeProfit',
+            js_interpreter.nativeToPseudo(bot_interface.getHedgeProfit)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'isHedgeCompleted',
+            js_interpreter.nativeToPseudo(bot_interface.isHedgeCompleted)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'isHedgePartiallyPlaced',
+            js_interpreter.nativeToPseudo(bot_interface.isHedgePartiallyPlaced)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'resetHedgeResult',
+            js_interpreter.nativeToPseudo(bot_interface.resetHedgeResult)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'sellAtMarket',
             createAsync(js_interpreter, bot_interface.sellAtMarket)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'bollingerBreakoutRecoverySignal',
+            createAsync(js_interpreter, bot_interface.bollingerBreakoutRecoverySignal)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'consumeBollingerBreakoutRecoveryEvent',
+            js_interpreter.nativeToPseudo(bot_interface.consumeBollingerBreakoutRecoveryEvent)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getBollingerBreakoutRecoveryEventTitle',
+            js_interpreter.nativeToPseudo(bot_interface.getBollingerBreakoutRecoveryEventTitle)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getBollingerBreakoutRecoveryLatestTicks',
+            js_interpreter.nativeToPseudo(bot_interface.getBollingerBreakoutRecoveryLatestTicks)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'resetBollingerBreakoutRecovery',
+            js_interpreter.nativeToPseudo(bot_interface.resetBollingerBreakoutRecovery)
         );
         js_interpreter.setProperty(scope, 'Bot', pseudo_bot_interface);
         js_interpreter.setProperty(
