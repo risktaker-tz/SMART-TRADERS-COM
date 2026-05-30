@@ -175,6 +175,9 @@ export const ToolboxItems = () =>
                 <Block type='market_changer'>
                     <Field name='SYMBOL_LIST' />
                 </Block>
+                <Block type='contract_changer'>
+                    <Field name='CONTRACT_TYPE_LIST' />
+                </Block>
             </Category>
             <Category id='purchase_conditions' name={localize('Purchase conditions')}>
                 <Block type='before_purchase' />

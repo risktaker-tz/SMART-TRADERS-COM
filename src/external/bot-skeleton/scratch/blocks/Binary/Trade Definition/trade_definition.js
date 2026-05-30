@@ -211,6 +211,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition = block 
     BinaryBotPrivateInit = function BinaryBotPrivateInit() {
         // Store initialization data globally for market changer and cycling
         window.BinaryBotPrivateOriginalSymbol = '${symbol}';
+        window.BinaryBotPrivateOriginalContractTypes = ${JSON.stringify(contract_type_list)};
         window.BinaryBotPrivateContractTypes = ${JSON.stringify(contract_type_list)};
         window.BinaryBotPrivateCandleInterval = '${candle_interval || 'FALSE'}';
         window.BinaryBotPrivateRestartOnError = ${should_restart_on_error};
