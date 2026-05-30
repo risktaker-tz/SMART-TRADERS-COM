@@ -218,6 +218,12 @@ const upgradeBreakoutNotificationCode = code =>
             "Bot.notify({$1, replace_key: 'bollinger-breakout:$2' });"
         );
 
+const stabilizeRunsHedgeNotificationCode = code =>
+    code.replace(
+        /Bot\.notify\(\{([^}]*block_id:\s*'([^']+)'[^}]*)\}\);/g,
+        "Bot.notify({$1, replace_key: 'bollinger-ma-runs:$2' });"
+    );
+
 window.Blockly.Blocks.custom_bollinger_breakout_statement = {
     init() {
         this.jsonInit({
@@ -632,11 +638,21 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.bollinger_ma_runs_hedge_s
     const id = block.id.replace(/[^a-zA-Z0-9_$]/g, '_');
     const configVar = `bollinger_ma_runs_config_${id}`;
     const eventVar = `bollinger_ma_runs_event_${id}`;
-    const analysisCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_ANALYSIS');
-    const armedCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_ARMED');
-    const pullbackCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_PULLBACK');
-    const entryCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_ENTRY');
-    const invalidatedCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_INVALIDATED');
+    const analysisCode = stabilizeRunsHedgeNotificationCode(
+        window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_ANALYSIS')
+    );
+    const armedCode = stabilizeRunsHedgeNotificationCode(
+        window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_ARMED')
+    );
+    const pullbackCode = stabilizeRunsHedgeNotificationCode(
+        window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_PULLBACK')
+    );
+    const entryCode = stabilizeRunsHedgeNotificationCode(
+        window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_ENTRY')
+    );
+    const invalidatedCode = stabilizeRunsHedgeNotificationCode(
+        window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_INVALIDATED')
+    );
     const nestedCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'DO');
 
     return `var ${configVar} = ${runsHedgeSignalConfigCode(block)};
