@@ -1,6 +1,6 @@
 import { localize } from '@deriv-com/translations';
 import { config } from '../../../../constants/config';
-import { modifyContextMenu } from '../../../utils';
+import { modifyContextMenu, runGroupedEvents } from '../../../utils';
 
 /* eslint-disable */
 const timeframeOptions = [[localize('Default'), 'default'], ...config().candleIntervals.slice(1)];
@@ -43,6 +43,54 @@ const numberCode = (block, inputName, fallback) =>
         inputName,
         window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC
     ) || fallback;
+
+const getBlockNodeFromXml = blockXml => {
+    const dom = window.Blockly.utils.xml.textToDom(blockXml);
+    return dom.nodeName === 'block' ? dom : dom.querySelector?.('block') || dom.firstElementChild || dom.firstChild;
+};
+
+const runsHedgeSignalNotificationXml = {
+    ON_ANALYSIS: `
+        <block type="notify">
+            <field name="NOTIFICATION_TYPE">info</field>
+            <field name="NOTIFICATION_SOUND">silent</field>
+            <value name="MESSAGE">
+                <block type="bollinger_ma_runs_hedge_event_title" />
+            </value>
+        </block>`,
+    ON_ARMED: `
+        <block type="notify">
+            <field name="NOTIFICATION_TYPE">info</field>
+            <field name="NOTIFICATION_SOUND">silent</field>
+            <value name="MESSAGE">
+                <block type="bollinger_ma_runs_hedge_event_title" />
+            </value>
+        </block>`,
+    ON_PULLBACK: `
+        <block type="notify">
+            <field name="NOTIFICATION_TYPE">info</field>
+            <field name="NOTIFICATION_SOUND">silent</field>
+            <value name="MESSAGE">
+                <block type="bollinger_ma_runs_hedge_event_title" />
+            </value>
+        </block>`,
+    ON_ENTRY: `
+        <block type="notify">
+            <field name="NOTIFICATION_TYPE">success</field>
+            <field name="NOTIFICATION_SOUND">silent</field>
+            <value name="MESSAGE">
+                <block type="bollinger_ma_runs_hedge_event_title" />
+            </value>
+        </block>`,
+    ON_INVALIDATED: `
+        <block type="notify">
+            <field name="NOTIFICATION_TYPE">warn</field>
+            <field name="NOTIFICATION_SOUND">silent</field>
+            <value name="MESSAGE">
+                <block type="bollinger_ma_runs_hedge_event_title" />
+            </value>
+        </block>`,
+};
 
 const bollingerConfigCode = block => `{
     direction: '${block.getFieldValue('DIRECTION') || 'both'}',
@@ -358,5 +406,218 @@ window.Blockly.Blocks.custom_bollinger_latest_ticks = {
 
 window.Blockly.JavaScript.javascriptGenerator.forBlock.custom_bollinger_latest_ticks = () => [
     'Bot.getBollingerBreakoutRecoveryLatestTicks()',
+    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+];
+
+const runsHedgeModeOptions = [
+    [localize('Both'), 'both'],
+    [localize('Upper breakout'), 'upper'],
+    [localize('Lower breakout'), 'lower'],
+];
+
+const runsHedgeSignalConfigCode = block => `{
+    mode: '${block.getFieldValue('MODE') || 'both'}',
+    timeframe: '${block.getFieldValue('TIMEFRAME') || 'default'}',
+    applyTo: '${block.getFieldValue('APPLY_TO') || 'close'}',
+    period: ${numberCode(block, 'PERIOD', '10')},
+    deviation: ${numberCode(block, 'DEVIATION', '0.9')},
+    shift: ${numberCode(block, 'SHIFT', '0')},
+    maPeriod: ${numberCode(block, 'MA_PERIOD', '14')},
+    maApplyTo: '${block.getFieldValue('MA_APPLY_TO') || 'close'}',
+    pullbackTicks: ${numberCode(block, 'PULLBACK_TICKS', '3')},
+}`;
+
+window.Blockly.Blocks.bollinger_ma_runs_hedge_signal = {
+    init() {
+        this.jsonInit({
+            message0: localize('set {{ variable }} to BOLLINGER MA ONLY UPS/DOWNS hedge signal', {
+                variable: '%1',
+            }),
+            message1: localize('Signal side: %1'),
+            message2: localize('Timeframe: %1 Apply to: %2'),
+            message3: localize('Bollinger Period: %1 Deviation: %2 Shift: %3'),
+            message4: localize('Moving average Period: %1 Apply to: %2'),
+            message5: localize('Pullback ticks or more before opposite entry tick: %1'),
+            message6: localize('when analysing conditions %1'),
+            message7: localize('when breakout and MA are confirmed %1'),
+            message8: localize('when pullback ticks are ready %1'),
+            message9: localize('when entry tick is confirmed %1'),
+            message10: localize('when setup is invalidated %1'),
+            message11: localize('if hedge signal is true then %1'),
+            args0: [{ type: 'field_variable', name: 'VARIABLE', variable: 'only_runs_hedge_signal' }],
+            args1: [{ type: 'field_dropdown', name: 'MODE', options: runsHedgeModeOptions }],
+            args2: [
+                { type: 'field_dropdown', name: 'TIMEFRAME', options: timeframeOptions },
+                { type: 'field_dropdown', name: 'APPLY_TO', options: applyToOptions },
+            ],
+            args3: [
+                { type: 'input_value', name: 'PERIOD', check: 'Number' },
+                { type: 'input_value', name: 'DEVIATION', check: 'Number' },
+                { type: 'input_value', name: 'SHIFT', check: 'Number' },
+            ],
+            args4: [
+                { type: 'input_value', name: 'MA_PERIOD', check: 'Number' },
+                { type: 'field_dropdown', name: 'MA_APPLY_TO', options: applyToOptions },
+            ],
+            args5: [{ type: 'input_value', name: 'PULLBACK_TICKS', check: 'Number' }],
+            args6: [{ type: 'input_statement', name: 'ON_ANALYSIS' }],
+            args7: [{ type: 'input_statement', name: 'ON_ARMED' }],
+            args8: [{ type: 'input_statement', name: 'ON_PULLBACK' }],
+            args9: [{ type: 'input_statement', name: 'ON_ENTRY' }],
+            args10: [{ type: 'input_statement', name: 'ON_INVALIDATED' }],
+            args11: [{ type: 'input_statement', name: 'DO' }],
+            previousStatement: null,
+            nextStatement: null,
+            colour: window.Blockly.Colours.Base.colour,
+            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
+            tooltip: localize(
+                'Confirms a Bollinger breakout with simple moving-average slope, waits for pullback ticks, then fires on the opposite entry tick for an Only Ups/Only Downs hedge.'
+            ),
+            category: window.Blockly.Categories.Indicators,
+        });
+        this.setInputsInline(false);
+        this.has_loaded_default_notifications = false;
+    },
+    meta() {
+        return {
+            display_name: localize('Bollinger MA Only Ups/Downs hedge signal'),
+            description: localize(
+                'Self-contained Bollinger plus moving-average hedge signal with editable notification sub-blocks.'
+            ),
+            key_words: localize('bollinger, moving average, ma, only ups, only downs, hedge'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    onchange(event) {
+        if (
+            !this.workspace ||
+            this.workspace.options.readOnly ||
+            window.Blockly.derivWorkspace.isFlyoutVisible ||
+            this.has_loaded_default_notifications
+        ) {
+            return;
+        }
+
+        if (event.type !== window.Blockly.Events.BLOCK_CREATE || !event.ids?.includes(this.id)) return;
+
+        this.has_loaded_default_notifications = true;
+        window.setTimeout(() => this.loadDefaultNotifications(), 0);
+    },
+    loadDefaultNotifications() {
+        if (!this.workspace || this.isDisposed?.()) return;
+
+        runGroupedEvents(false, () => {
+            Object.entries(runsHedgeSignalNotificationXml).forEach(([inputName, blockXml]) => {
+                const input = this.getInput(inputName);
+                if (!input?.connection || input.connection.targetBlock()) return;
+
+                const blockNode = getBlockNodeFromXml(blockXml);
+                const block = window.Blockly.Xml.domToBlock(blockNode, this.workspace);
+                input.connection.connect(block.previousConnection);
+                block.initSvg();
+                block.renderEfficiently();
+            });
+        });
+    },
+    getRequiredValueInputs() {
+        return {
+            PERIOD: null,
+            DEVIATION: null,
+            SHIFT: null,
+            MA_PERIOD: null,
+            PULLBACK_TICKS: null,
+        };
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.bollinger_ma_runs_hedge_signal = block => {
+    // eslint-disable-next-line no-underscore-dangle
+    const varName = window.Blockly.JavaScript.variableDB_.getName(
+        block.getFieldValue('VARIABLE'),
+        window.Blockly.Variables.CATEGORY_NAME
+    );
+    const id = block.id.replace(/[^a-zA-Z0-9_$]/g, '_');
+    const configVar = `bollinger_ma_runs_config_${id}`;
+    const eventVar = `bollinger_ma_runs_event_${id}`;
+    const analysisCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_ANALYSIS');
+    const armedCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_ARMED');
+    const pullbackCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_PULLBACK');
+    const entryCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_ENTRY');
+    const invalidatedCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_INVALIDATED');
+    const nestedCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'DO');
+
+    return `var ${configVar} = ${runsHedgeSignalConfigCode(block)};
+${varName} = Bot.bollingerMaRunsHedgeSignal(${configVar});
+var ${eventVar} = Bot.consumeBollingerMaRunsHedgeEvent();
+if (${eventVar} === 'analysis') {
+${analysisCode}}
+if (${eventVar} === 'upper_armed' || ${eventVar} === 'lower_armed') {
+${armedCode}}
+if (${eventVar} === 'pullback') {
+${pullbackCode}}
+if (${eventVar} === 'entry') {
+${entryCode}}
+if (${eventVar} === 'invalidated') {
+${invalidatedCode}}
+if (${varName}) {
+${nestedCode}}\n`;
+};
+
+window.Blockly.Blocks.bollinger_ma_runs_hedge_event_title = {
+    init() {
+        this.jsonInit({
+            message0: localize('Bollinger MA hedge event title'),
+            output: 'String',
+            colour: window.Blockly.Colours.Base.colour,
+            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
+            tooltip: localize('Returns the latest Bollinger MA hedge event title.'),
+            category: window.Blockly.Categories.Indicators,
+        });
+    },
+    meta() {
+        return {
+            display_name: localize('Bollinger MA hedge event title'),
+            description: localize('Use inside notification or text blocks for the Bollinger MA hedge event title.'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.bollinger_ma_runs_hedge_event_title = () => [
+    'Bot.getBollingerMaRunsHedgeEventTitle()',
+    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+];
+
+window.Blockly.Blocks.bollinger_ma_runs_hedge_latest_ticks = {
+    init() {
+        this.jsonInit({
+            message0: localize('Bollinger MA hedge latest 20 R/F ticks'),
+            output: 'String',
+            colour: window.Blockly.Colours.Base.colour,
+            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
+            tooltip: localize('Returns the latest 20 Rise/Fall ticks for the Bollinger MA hedge signal.'),
+            category: window.Blockly.Categories.Indicators,
+        });
+    },
+    meta() {
+        return {
+            display_name: localize('Bollinger MA hedge latest 20 R/F ticks'),
+            description: localize('Use inside notifications to show live R/F pullback and entry tracking.'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.bollinger_ma_runs_hedge_latest_ticks = () => [
+    'Bot.getBollingerMaRunsHedgeLatestTicks()',
     window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
 ];

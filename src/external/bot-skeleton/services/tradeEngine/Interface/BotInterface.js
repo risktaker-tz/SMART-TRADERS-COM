@@ -2,9 +2,14 @@ import { observer as globalObserver } from '../../../utils/observer';
 import { api_base } from '../../api/api-base';
 import {
     bollingerBreakoutRecoverySignal,
+    bollingerMaRunsHedgeSignal,
     consumeBollingerBreakoutRecoveryEvent,
+    consumeBollingerMaRunsHedgeEvent,
+    getBollingerMaRunsHedgeEventTitle,
+    getBollingerMaRunsHedgeLatestTicks,
     getBollingerBreakoutRecoveryEventTitle,
     getBollingerBreakoutRecoveryLatestTicks,
+    resetBollingerMaRunsHedge,
     resetBollingerBreakoutRecovery,
 } from '../utils/bollinger-strategy';
 import { createDetails } from '../utils/helpers';
@@ -19,6 +24,7 @@ const getBotInterface = tradeEngine => {
         purchase: contract_type => tradeEngine.purchase(contract_type),
         purchaseBulk: (contract_type, count) => tradeEngine.purchaseBulk(contract_type, count),
         purchaseOverUnderHedge: config => tradeEngine.purchaseOverUnderHedge(config),
+        purchaseOnlyRunsHedge: config => tradeEngine.purchaseOnlyRunsHedge(config),
         consumeHedgePairEvent: () => tradeEngine.consumeHedgePairEvent(),
         getHedgePairEventTitle: () => tradeEngine.getHedgePairEvent().title,
         getHedgePairEventDetails: () => tradeEngine.getHedgePairEvent().details,
@@ -52,6 +58,11 @@ const getBotInterface = tradeEngine => {
         getBollingerBreakoutRecoveryEventTitle: () => getBollingerBreakoutRecoveryEventTitle(tradeEngine),
         getBollingerBreakoutRecoveryLatestTicks: () => getBollingerBreakoutRecoveryLatestTicks(tradeEngine),
         resetBollingerBreakoutRecovery: () => resetBollingerBreakoutRecovery(tradeEngine),
+        bollingerMaRunsHedgeSignal: config => bollingerMaRunsHedgeSignal(tradeEngine, config),
+        consumeBollingerMaRunsHedgeEvent: () => consumeBollingerMaRunsHedgeEvent(tradeEngine),
+        getBollingerMaRunsHedgeEventTitle: () => getBollingerMaRunsHedgeEventTitle(tradeEngine),
+        getBollingerMaRunsHedgeLatestTicks: () => getBollingerMaRunsHedgeLatestTicks(tradeEngine),
+        resetBollingerMaRunsHedge: () => resetBollingerMaRunsHedge(tradeEngine),
         // CRITICAL: Dynamic token getter that always returns the current active account's token
         // This ensures Bot.init() uses the correct token even after account switches
         getCurrentToken: () => {

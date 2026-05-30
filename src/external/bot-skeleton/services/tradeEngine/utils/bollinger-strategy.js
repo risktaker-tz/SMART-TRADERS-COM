@@ -12,6 +12,15 @@ const eventTitles = {
     reset: 'Recovery/win cycle completed, back to analysis',
 };
 
+const runsHedgeEventTitles = {
+    analysis: 'Analysing Bollinger + MA hedge conditions',
+    upper_armed: 'Upper breakout confirmed, MA trending up',
+    lower_armed: 'Lower breakout confirmed, MA trending down',
+    pullback: 'Pullback complete, waiting for entry tick',
+    entry: 'Entry tick confirmed: Only Ups/Downs hedge ready',
+    invalidated: 'Bollinger + MA hedge setup invalidated',
+};
+
 const setLastEvent = (tradeEngine, state, event, uniqueSuffix = '') => {
     const eventKey = `${event}:${uniqueSuffix}`;
     if (state.lastEventKey === eventKey) return;
@@ -27,9 +36,36 @@ const setLastEvent = (tradeEngine, state, event, uniqueSuffix = '') => {
     tradeEngine._bollingerCustomLatestEventData = eventData;
 };
 
+const setRunsHedgeEvent = (tradeEngine, state, event, uniqueSuffix = '') => {
+    const eventKey = `${event}:${uniqueSuffix}`;
+    if (state.lastRunsHedgeEventKey === eventKey) return;
+
+    state.lastRunsHedgeEventKey = eventKey;
+    const eventData = {
+        event,
+        key: state.stateKey,
+        latestTicks: state.latestTickPattern || '',
+        title: runsHedgeEventTitles[event] || event,
+    };
+    tradeEngine._bollingerRunsHedgeLastEvent = eventData;
+    tradeEngine._bollingerRunsHedgeLatestEventData = eventData;
+};
+
 const getAppliedValue = (candle, field) => {
     const key = ['open', 'high', 'low', 'close'].includes(field) ? field : 'close';
     return Number(candle?.[key]);
+};
+
+const calculateSimpleMaAt = (candles, period, field, targetIndex) => {
+    const safePeriod = Math.max(1, Math.floor(toNumber(period, 14)));
+    const startIndex = targetIndex - safePeriod + 1;
+
+    if (targetIndex < 0 || startIndex < 0) return null;
+
+    const values = candles.slice(startIndex, targetIndex + 1).map(candle => getAppliedValue(candle, field));
+    if (values.some(value => !Number.isFinite(value))) return null;
+
+    return values.reduce((sum, value) => sum + value, 0) / values.length;
 };
 
 const calculateBandsAt = (candles, config, targetIndex) => {
@@ -239,6 +275,16 @@ const getInitialState = () => ({
     winningStreak: 0,
 });
 
+const getInitialRunsHedgeState = () => ({
+    consecutivePullbackTicks: 0,
+    entryArmed: false,
+    lastBreakoutCandleEpoch: null,
+    lastProcessedTickEpoch: null,
+    latestTickPattern: '',
+    side: null,
+    state: 'waiting_breakout',
+});
+
 const resetToFreshAnalysis = state => {
     state.state = 'waiting_breakout';
     state.recoveryTradesUsed = 0;
@@ -402,6 +448,141 @@ export const resetBollingerBreakoutRecovery = tradeEngine => {
     tradeEngine._bollingerCustomConsumedEventData = null;
     return true;
 };
+
+export const bollingerMaRunsHedgeSignal = async (tradeEngine, rawConfig = {}) => {
+    const config = {
+        applyTo: rawConfig.applyTo || 'close',
+        deviation: toNumber(rawConfig.deviation, 0.9),
+        maApplyTo: rawConfig.maApplyTo || 'close',
+        maPeriod: Math.max(1, Math.floor(toNumber(rawConfig.maPeriod, 14))),
+        mode: ['both', 'upper', 'lower'].includes(rawConfig.mode) ? rawConfig.mode : 'both',
+        period: Math.max(1, Math.floor(toNumber(rawConfig.period, 10))),
+        pullbackTicks: Math.max(1, Math.floor(toNumber(rawConfig.pullbackTicks, 3))),
+        shift: Math.max(0, Math.floor(toNumber(rawConfig.shift, 0))),
+        timeframe: rawConfig.timeframe || 'default',
+    };
+    const granularity = config.timeframe === 'default' ? tradeEngine.options?.candleInterval || 60 : config.timeframe;
+    const stateKey = [
+        tradeEngine.symbol,
+        config.mode,
+        config.period,
+        config.deviation,
+        config.shift,
+        config.applyTo,
+        config.timeframe,
+        config.maPeriod,
+        config.maApplyTo,
+        config.pullbackTicks,
+    ].join('|');
+
+    tradeEngine._bollingerRunsHedgeStates = tradeEngine._bollingerRunsHedgeStates || {};
+    const state = tradeEngine._bollingerRunsHedgeStates[stateKey] || getInitialRunsHedgeState();
+    tradeEngine._bollingerRunsHedgeStates[stateKey] = state;
+    state.stateKey = stateKey;
+
+    setRunsHedgeEvent(tradeEngine, state, 'analysis', stateKey);
+
+    const candles = await tradeEngine.getOhlc({ granularity });
+    const bands = calculateBands(candles, config);
+    if (!bands) return false;
+
+    const shift = Math.max(0, Math.floor(toNumber(config.shift, 0)));
+    const targetIndex = candles.length - 2 - shift;
+    const currentMa = calculateSimpleMaAt(candles, config.maPeriod, config.maApplyTo, targetIndex);
+    const previousMa = calculateSimpleMaAt(candles, config.maPeriod, config.maApplyTo, targetIndex - 1);
+    const maUp = Number.isFinite(currentMa) && Number.isFinite(previousMa) && currentMa > previousMa;
+    const maDown = Number.isFinite(currentMa) && Number.isFinite(previousMa) && currentMa < previousMa;
+    const upperConfirmed = config.mode !== 'lower' && bands.price > bands.upper && maUp;
+    const lowerConfirmed = config.mode !== 'upper' && bands.price < bands.lower && maDown;
+    const activeSideStillValid =
+        state.side === 'upper' ? upperConfirmed : state.side === 'lower' ? lowerConfirmed : upperConfirmed || lowerConfirmed;
+
+    if (state.state !== 'waiting_breakout' && !activeSideStillValid) {
+        state.state = 'waiting_breakout';
+        state.side = null;
+        state.consecutivePullbackTicks = 0;
+        state.entryArmed = false;
+        state.lastBreakoutCandleEpoch = null;
+        setRunsHedgeEvent(tradeEngine, state, 'invalidated', bands.targetCandle.epoch);
+        return false;
+    }
+
+    if (state.state === 'waiting_breakout' && (upperConfirmed || lowerConfirmed)) {
+        state.side = upperConfirmed ? 'upper' : 'lower';
+        state.state = 'waiting_entry';
+        state.consecutivePullbackTicks = 0;
+        state.entryArmed = false;
+        state.lastBreakoutCandleEpoch = bands.targetCandle.epoch;
+        setRunsHedgeEvent(
+            tradeEngine,
+            state,
+            state.side === 'upper' ? 'upper_armed' : 'lower_armed',
+            bands.targetCandle.epoch
+        );
+    }
+
+    if (state.state !== 'waiting_entry') return false;
+
+    const [ticks, lastTick] = await Promise.all([tradeEngine.getTicks(), tradeEngine.getLastTick(true)]);
+    state.latestTickPattern = getTickDirectionPattern(ticks);
+
+    if (!lastTick || state.lastProcessedTickEpoch === lastTick.epoch) return false;
+    state.lastProcessedTickEpoch = lastTick.epoch;
+
+    const tickDirection = getTickDirection(ticks);
+    const pullbackDirection = state.side === 'upper' ? 'fall' : 'rise';
+    const entryDirection = state.side === 'upper' ? 'rise' : 'fall';
+
+    if (tickDirection === pullbackDirection) {
+        state.consecutivePullbackTicks += 1;
+        if (state.consecutivePullbackTicks >= config.pullbackTicks) {
+            state.entryArmed = true;
+            setRunsHedgeEvent(tradeEngine, state, 'pullback', `${lastTick.epoch}:${state.latestTickPattern}`);
+        }
+        return false;
+    }
+
+    if (state.entryArmed && tickDirection === entryDirection) {
+        state.state = 'waiting_breakout';
+        state.side = null;
+        state.consecutivePullbackTicks = 0;
+        state.entryArmed = false;
+        state.lastBreakoutCandleEpoch = null;
+        setRunsHedgeEvent(tradeEngine, state, 'entry', `${lastTick.epoch}:${state.latestTickPattern}`);
+        return true;
+    }
+
+    if (tickDirection) {
+        state.consecutivePullbackTicks = 0;
+        state.entryArmed = false;
+    }
+
+    return false;
+};
+
+export const resetBollingerMaRunsHedge = tradeEngine => {
+    tradeEngine._bollingerRunsHedgeStates = {};
+    tradeEngine._bollingerRunsHedgeLastEvent = null;
+    tradeEngine._bollingerRunsHedgeLatestEventData = null;
+    tradeEngine._bollingerRunsHedgeConsumedEventData = null;
+    return true;
+};
+
+export const consumeBollingerMaRunsHedgeEvent = tradeEngine => {
+    const eventData = tradeEngine._bollingerRunsHedgeLastEvent || null;
+    if (eventData) tradeEngine._bollingerRunsHedgeConsumedEventData = eventData;
+    const event = eventData?.event || '';
+    tradeEngine._bollingerRunsHedgeLastEvent = null;
+    return event;
+};
+
+const getBollingerRunsHedgeEventData = tradeEngine =>
+    tradeEngine._bollingerRunsHedgeConsumedEventData || tradeEngine._bollingerRunsHedgeLatestEventData || {};
+
+export const getBollingerMaRunsHedgeEventTitle = tradeEngine => getBollingerRunsHedgeEventData(tradeEngine).title || '';
+
+export const getBollingerMaRunsHedgeLatestTicks = tradeEngine =>
+    getBollingerRunsHedgeEventData(tradeEngine).latestTicks || '';
 
 export const consumeBollingerBreakoutRecoveryEvent = tradeEngine => {
     const eventData = tradeEngine._bollingerCustomLastEvent || null;

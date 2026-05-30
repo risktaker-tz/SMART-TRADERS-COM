@@ -95,18 +95,21 @@ export default Engine =>
             });
         }
 
-        createHedgeLegBuyRequest({ contractType, barrier, amount }) {
+        createDirectHedgeBuyRequest({ contractType, barrier, amount, duration, durationUnit }) {
             const tradeOption = this.tradeOptions;
             const parameters = {
                 amount,
                 basis: tradeOption.basis,
                 contract_type: contractType,
                 currency: tradeOption.currency,
-                duration: tradeOption.duration,
-                duration_unit: tradeOption.duration_unit,
+                duration: duration || tradeOption.duration,
+                duration_unit: durationUnit || tradeOption.duration_unit,
                 symbol: tradeOption.symbol,
-                barrier: String(barrier),
             };
+
+            if (hasValue(barrier)) {
+                parameters.barrier = String(barrier);
+            }
 
             if (hasValue(tradeOption.app_markup_percentage)) {
                 parameters.app_markup_percentage = tradeOption.app_markup_percentage;
@@ -126,6 +129,10 @@ export default Engine =>
                 price: amount,
                 parameters,
             };
+        }
+
+        createHedgeLegBuyRequest({ contractType, barrier, amount }) {
+            return this.createDirectHedgeBuyRequest({ contractType, barrier, amount });
         }
 
         purchaseOverUnderHedge(rawConfig = {}) {
@@ -271,6 +278,163 @@ export default Engine =>
                         this.setHedgePairEvent({
                             status: 'error',
                             title: 'Hedge pair failed',
+                            details: failed
+                                .map(result => result.error?.error?.message || result.error?.message || result.label)
+                                .join(' | '),
+                        });
+                    }
+
+                    return this.getHedgePairEvent();
+                })
+                .finally(() => {
+                    this.isHedgePairExecuting = false;
+                });
+        }
+
+        purchaseOnlyRunsHedge(rawConfig = {}) {
+            if (this.store.getState().scope !== BEFORE_PURCHASE) {
+                return Promise.resolve();
+            }
+
+            if (this.isHedgePairExecuting) {
+                this.setHedgePairEvent({
+                    status: 'blocked',
+                    title: 'Only Ups/Downs hedge blocked',
+                    details: 'Another hedge pair is already executing.',
+                });
+                return Promise.resolve(this.getHedgePairEvent());
+            }
+
+            this.isHedgePairExecuting = true;
+
+            const durationTicks = Math.max(2, Math.floor(toNumber(rawConfig.durationTicks, 2)));
+            const totalStake = Math.max(0, toNumber(rawConfig.totalStake, this.tradeOptions.amount));
+            const currency = this.tradeOptions.currency;
+            const legStake = Number((totalStake / 2).toFixed(2));
+
+            if (legStake < 0.35) {
+                this.isHedgePairExecuting = false;
+                this.setHedgePairEvent({
+                    status: 'error',
+                    title: 'Only Ups/Downs hedge blocked',
+                    details: 'Minimum hedge stake is 0.70 total, split into 0.35 per leg.',
+                });
+                return Promise.resolve(this.getHedgePairEvent());
+            }
+
+            this.accountInfo = api_base.account_info;
+            this.token = api_base.token;
+            this.isSold = false;
+
+            const onlyUpsRequest = this.createDirectHedgeBuyRequest({
+                contractType: 'RUNHIGH',
+                amount: legStake,
+                duration: durationTicks,
+                durationUnit: 't',
+            });
+            const onlyDownsRequest = this.createDirectHedgeBuyRequest({
+                contractType: 'RUNLOW',
+                amount: legStake,
+                duration: durationTicks,
+                durationUnit: 't',
+            });
+
+            contractStatus({
+                id: 'contract.purchase_sent',
+                data: totalStake,
+            });
+
+            const buyLeg = (label, request) =>
+                doUntilDone(() => this.buyWithFastContractStream(request), ['PriceMoved', 'InvalidContractProposal'])
+                    .then(response => ({ label, response }))
+                    .catch(error => ({ label, error }));
+
+            return Promise.all([buyLeg('ONLY UPS', onlyUpsRequest), buyLeg('ONLY DOWNS', onlyDownsRequest)])
+                .then(results => {
+                    const successful = results.filter(result => result.response?.buy);
+                    const failed = results.filter(result => result.error || !result.response?.buy);
+
+                    successful.forEach(result => {
+                        const { buy } = result.response;
+
+                        contractStatus({
+                            id: 'contract.purchase_received',
+                            data: buy.transaction_id,
+                            buy,
+                        });
+
+                        if (!this.options?.fastTickExecutionEnabled) {
+                            doUntilDone(() =>
+                                api_base.api.send({
+                                    proposal_open_contract: 1,
+                                    contract_id: buy.contract_id,
+                                    subscribe: 1,
+                                })
+                            ).catch(() => null);
+                        }
+
+                        log(LogTypes.PURCHASE, { longcode: buy.longcode, transaction_id: buy.transaction_id });
+                        info({
+                            accountID: this.accountInfo.loginid,
+                            totalRuns: this.updateAndReturnTotalRuns(),
+                            transaction_ids: { buy: buy.transaction_id },
+                            contract_type: result.label === 'ONLY UPS' ? 'RUNHIGH' : 'RUNLOW',
+                            buy_price: buy.buy_price,
+                        });
+                    });
+
+                    if (successful.length) {
+                        this.bulkContractIds = successful.map(result => result.response.buy.contract_id);
+                        this.contractId = this.bulkContractIds[this.bulkContractIds.length - 1];
+                    }
+
+                    if (successful.length === 2) {
+                        this.activeHedgePair = {
+                            contractIds: [...this.bulkContractIds],
+                            soldContracts: {},
+                            legs: {
+                                onlyUps: { stake: legStake, durationTicks },
+                                onlyDowns: { stake: legStake, durationTicks },
+                            },
+                        };
+                        this.store.dispatch(purchaseSuccessful());
+                        this.setHedgePairEvent({
+                            status: 'success',
+                            title: 'Only Ups/Downs hedge placed',
+                            details: `ONLY UPS + ONLY DOWNS, ${durationTicks} ticks, ${legStake.toFixed(
+                                2
+                            )} ${currency} each leg.`,
+                        });
+                    } else if (successful.length === 1) {
+                        this.lastHedgeResult = {
+                            completed: false,
+                            partial: true,
+                            result: 'partial',
+                            profit: 0,
+                        };
+                        this.activeHedgePair = null;
+                        this.bulkContractIds = successful.map(result => result.response.buy.contract_id);
+                        this.store.dispatch(purchaseSuccessful());
+                        this.setHedgePairEvent({
+                            status: 'partial',
+                            title: 'Only Ups/Downs hedge partially placed',
+                            details: `${successful[0].label} leg placed, ${failed
+                                .map(result => result.label)
+                                .join(', ')} leg failed. Strategy paused for safety.`,
+                        });
+                    } else {
+                        this.lastHedgeResult = {
+                            completed: false,
+                            partial: false,
+                            result: 'failed',
+                            profit: 0,
+                        };
+                        this.activeHedgePair = null;
+                        this.bulkContractIds = [];
+                        this.contractId = '';
+                        this.setHedgePairEvent({
+                            status: 'error',
+                            title: 'Only Ups/Downs hedge failed',
                             details: failed
                                 .map(result => result.error?.error?.message || result.error?.message || result.label)
                                 .join(' | '),
