@@ -16,6 +16,7 @@ const getTicksInterface = tradeEngine => {
         getDigitZoneEventTitle: (...args) => tradeEngine.getDigitZoneEventTitle(...args),
         getDigitZoneEventDetails: (...args) => tradeEngine.getDigitZoneEventDetails(...args),
         getDigitZoneSetupDigits: (...args) => tradeEngine.getDigitZoneSetupDigits(...args),
+        getDigitZoneLatestDigits: (...args) => tradeEngine.getDigitZoneLatestDigits(...args),
         getDigitZoneWatchedDigits: (...args) => tradeEngine.getDigitZoneWatchedDigits(...args),
         getDigitZoneBreakoutDigit: (...args) => tradeEngine.getDigitZoneBreakoutDigit(...args),
         getDigitZoneAllowedBreakoutDigits: (...args) => tradeEngine.getDigitZoneAllowedBreakoutDigits(...args),

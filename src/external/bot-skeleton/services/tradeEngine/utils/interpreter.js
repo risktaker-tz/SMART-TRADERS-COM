@@ -188,6 +188,11 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'getDigitZoneLatestDigits',
+            js_interpreter.nativeToPseudo(bot_interface.getDigitZoneLatestDigits)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'getDigitZoneWatchedDigits',
             js_interpreter.nativeToPseudo(bot_interface.getDigitZoneWatchedDigits)
         );

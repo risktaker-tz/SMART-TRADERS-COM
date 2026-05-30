@@ -154,6 +154,15 @@
         </value>
         <next>
           <block type="hedge_digit_zone_notifications" id="notify_digit_zone_events">
+            <statement name="ON_MONITORING">
+              <block type="notify" id="notify_digit_zone_monitoring">
+                <field name="NOTIFICATION_TYPE">info</field>
+                <field name="NOTIFICATION_SOUND">silent</field>
+                <value name="MESSAGE">
+                  <block type="hedge_digit_zone_event_details" id="monitoring_digit_zone_details"></block>
+                </value>
+              </block>
+            </statement>
             <statement name="ON_ARMED">
               <block type="notify" id="notify_digit_zone_armed">
                 <field name="NOTIFICATION_TYPE">info</field>

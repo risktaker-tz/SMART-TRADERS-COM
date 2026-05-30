@@ -28,6 +28,7 @@ const getBotInterface = tradeEngine => {
         getDigitZoneEventTitle: () => tradeEngine.getDigitZoneEventTitle(),
         getDigitZoneEventDetails: () => tradeEngine.getDigitZoneEventDetails(),
         getDigitZoneSetupDigits: () => tradeEngine.getDigitZoneSetupDigits(),
+        getDigitZoneLatestDigits: () => tradeEngine.getDigitZoneLatestDigits(),
         getDigitZoneWatchedDigits: () => tradeEngine.getDigitZoneWatchedDigits(),
         getDigitZoneBreakoutDigit: () => tradeEngine.getDigitZoneBreakoutDigit(),
         getDigitZoneAllowedBreakoutDigits: () => tradeEngine.getDigitZoneAllowedBreakoutDigits(),

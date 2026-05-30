@@ -413,6 +413,15 @@ export const ToolboxItems = () =>
                     </Value>
                 </Block>
                 <Block type='hedge_digit_zone_notifications'>
+                    <Statement name='ON_MONITORING'>
+                        <Block type='notify'>
+                            <Field name='NOTIFICATION_TYPE'>info</Field>
+                            <Field name='NOTIFICATION_SOUND'>silent</Field>
+                            <Value name='MESSAGE'>
+                                <Block type='hedge_digit_zone_event_details' />
+                            </Value>
+                        </Block>
+                    </Statement>
                     <Statement name='ON_ARMED'>
                         <Block type='notify'>
                             <Field name='NOTIFICATION_TYPE'>info</Field>
@@ -444,6 +453,7 @@ export const ToolboxItems = () =>
                 <Block type='hedge_digit_zone_event_title' />
                 <Block type='hedge_digit_zone_event_details' />
                 <Block type='hedge_digit_zone_setup_digits' />
+                <Block type='hedge_digit_zone_latest_digits' />
                 <Block type='hedge_digit_zone_watched_digits' />
                 <Block type='hedge_digit_zone_breakout_digit' />
                 <Block type='hedge_digit_zone_allowed_breakout_digits' />

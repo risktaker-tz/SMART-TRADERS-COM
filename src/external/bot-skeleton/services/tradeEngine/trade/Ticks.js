@@ -173,6 +173,7 @@ export default Engine =>
                 title: '',
                 details: '',
                 setupDigits: [],
+                latestDigits: [],
                 watchedDigits: [],
                 breakoutDigit: '',
                 allowedBreakoutDigits: [],
@@ -195,6 +196,10 @@ export default Engine =>
 
         getDigitZoneSetupDigits() {
             return formatDigitList(this.getDigitZoneEvent().setupDigits);
+        }
+
+        getDigitZoneLatestDigits() {
+            return formatDigitList(this.getDigitZoneEvent().latestDigits);
         }
 
         getDigitZoneWatchedDigits() {
@@ -220,12 +225,25 @@ export default Engine =>
 
             const digits = await this.getLastDigitList();
             const recentSetupDigits = digits.slice(-repeatCount).map(String);
+            const latestDigits = digits.slice(-10).map(String);
             const currentDigit = String(digits[digits.length - 1]);
             const signature = digits.slice(-(repeatCount + 1)).join(',');
             const key = `${repeatCount}|${watchedDigits.join(',')}|${allowedBreakoutDigits.join(',')}`;
             const state = this.getDigitPatternState(key);
 
             if (recentSetupDigits.length < repeatCount || !currentDigit) {
+                this.setDigitZoneEvent({
+                    type: 'monitoring',
+                    title: 'Monitoring digit zone',
+                    details: `Latest digits: ${formatDigitList(latestDigits)} | need last ${repeatCount} inside ${formatDigitList(
+                        watchedDigits
+                    )}`,
+                    setupDigits: recentSetupDigits,
+                    latestDigits,
+                    watchedDigits,
+                    breakoutDigit: '',
+                    allowedBreakoutDigits,
+                });
                 return false;
             }
 
@@ -234,10 +252,11 @@ export default Engine =>
                 this.setDigitZoneEvent({
                     type: 'armed',
                     title: 'Digit zone armed',
-                    details: `Last ${repeatCount}: ${formatDigitList(recentSetupDigits)} | watched zone: ${formatDigitList(
-                        watchedDigits
-                    )}`,
+                    details: `Zone armed | latest digits: ${formatDigitList(latestDigits)} | setup: ${formatDigitList(
+                        recentSetupDigits
+                    )} | watched zone: ${formatDigitList(watchedDigits)}`,
                     setupDigits: recentSetupDigits,
+                    latestDigits,
                     watchedDigits,
                     breakoutDigit: '',
                     allowedBreakoutDigits,
@@ -246,6 +265,18 @@ export default Engine =>
             }
 
             if (!state.armed || watchedDigits.includes(currentDigit)) {
+                this.setDigitZoneEvent({
+                    type: 'monitoring',
+                    title: 'Monitoring digit zone',
+                    details: `Latest digits: ${formatDigitList(latestDigits)} | watching for last ${repeatCount} inside ${formatDigitList(
+                        watchedDigits
+                    )}`,
+                    setupDigits: recentSetupDigits,
+                    latestDigits,
+                    watchedDigits,
+                    breakoutDigit: '',
+                    allowedBreakoutDigits,
+                });
                 return false;
             }
 
@@ -253,10 +284,13 @@ export default Engine =>
                 this.setDigitZoneEvent({
                     type: 'ignored',
                     title: 'Breakout ignored',
-                    details: `Breakout digit ${currentDigit} is not in allowed list: ${formatDigitList(
+                    details: `Breakout ignored | latest digits: ${formatDigitList(
+                        latestDigits
+                    )} | breakout ${currentDigit} is not in allowed list: ${formatDigitList(
                         allowedBreakoutDigits
                     )}`,
                     setupDigits: digits.slice(-(repeatCount + 1), -1).map(String),
+                    latestDigits,
                     watchedDigits,
                     breakoutDigit: currentDigit,
                     allowedBreakoutDigits,
@@ -276,13 +310,17 @@ export default Engine =>
                 watchedDigits,
                 allowedBreakoutDigits,
                 setupDigits: digits.slice(-(repeatCount + 1), -1).map(String),
+                latestDigits,
                 signature,
             };
             this.setDigitZoneEvent({
                 type: 'breakout',
                 title: 'Breakout confirmed',
-                details: `Setup: ${formatDigitList(this.lastDigitBreakout.setupDigits)} | breakout digit: ${currentDigit}`,
+                details: `Breakout confirmed | latest digits: ${formatDigitList(
+                    latestDigits
+                )} | setup: ${formatDigitList(this.lastDigitBreakout.setupDigits)} | breakout digit: ${currentDigit}`,
                 setupDigits: this.lastDigitBreakout.setupDigits,
+                latestDigits,
                 watchedDigits,
                 breakoutDigit: currentDigit,
                 allowedBreakoutDigits,

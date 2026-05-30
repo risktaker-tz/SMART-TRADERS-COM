@@ -25,6 +25,14 @@ const breakoutModeOptions = [
 ];
 
 const digitZoneNotificationXml = {
+    ON_MONITORING: `
+        <block type="notify">
+            <field name="NOTIFICATION_TYPE">info</field>
+            <field name="NOTIFICATION_SOUND">silent</field>
+            <value name="MESSAGE">
+                <block type="hedge_digit_zone_event_details" />
+            </value>
+        </block>`,
     ON_ARMED: `
         <block type="notify">
             <field name="NOTIFICATION_TYPE">info</field>
@@ -50,6 +58,12 @@ const digitZoneNotificationXml = {
             </value>
         </block>`,
 };
+
+const addDigitZoneReplaceKey = (code, eventName, blockId) =>
+    code.replace(
+        /Bot\.notify\(\{([^}]*block_id:\s*'([^']+)'[^}]*)\}\);/g,
+        `Bot.notify({$1, replace_key: 'digit-zone:${eventName}:${blockId}' });`
+    );
 
 const MIN_DIGIT_LIST_ITEMS = 1;
 const MAX_DIGIT_LIST_ITEMS = 10;
@@ -301,22 +315,29 @@ window.Blockly.Blocks.hedge_digit_zone_notifications = {
     init() {
         this.jsonInit({
             message0: localize('Digit zone notifications'),
-            message1: localize('when zone is armed %1'),
-            message2: localize('when breakout is confirmed %1'),
-            message3: localize('when breakout is ignored %1'),
+            message1: localize('while monitoring latest digits %1'),
+            message2: localize('when zone is armed %1'),
+            message3: localize('when breakout is confirmed %1'),
+            message4: localize('when breakout is ignored %1'),
             args1: [
                 {
                     type: 'input_statement',
-                    name: 'ON_ARMED',
+                    name: 'ON_MONITORING',
                 },
             ],
             args2: [
                 {
                     type: 'input_statement',
-                    name: 'ON_BREAKOUT',
+                    name: 'ON_ARMED',
                 },
             ],
             args3: [
+                {
+                    type: 'input_statement',
+                    name: 'ON_BREAKOUT',
+                },
+            ],
+            args4: [
                 {
                     type: 'input_statement',
                     name: 'ON_IGNORED',
@@ -388,12 +409,31 @@ window.Blockly.Blocks.hedge_digit_zone_notifications = {
 };
 
 window.Blockly.JavaScript.javascriptGenerator.forBlock.hedge_digit_zone_notifications = block => {
-    const armedCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_ARMED');
-    const breakoutCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_BREAKOUT');
-    const ignoredCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_IGNORED');
+    const monitoringCode = addDigitZoneReplaceKey(
+        window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_MONITORING'),
+        'monitoring',
+        block.id
+    );
+    const armedCode = addDigitZoneReplaceKey(
+        window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_ARMED'),
+        'armed',
+        block.id
+    );
+    const breakoutCode = addDigitZoneReplaceKey(
+        window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_BREAKOUT'),
+        'breakout',
+        block.id
+    );
+    const ignoredCode = addDigitZoneReplaceKey(
+        window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_IGNORED'),
+        'ignored',
+        block.id
+    );
     const eventVar = `digit_zone_event_${block.id.replace(/[^a-zA-Z0-9_$]/g, '_')}`;
 
     return `var ${eventVar} = Bot.consumeDigitZoneEvent();
+if (${eventVar} === 'monitoring') {
+${monitoringCode}}
 if (${eventVar} === 'armed') {
 ${armedCode}}
 if (${eventVar} === 'breakout') {
@@ -483,6 +523,34 @@ window.Blockly.Blocks.hedge_digit_zone_setup_digits = {
 
 window.Blockly.JavaScript.javascriptGenerator.forBlock.hedge_digit_zone_setup_digits = () => [
     'Bot.getDigitZoneSetupDigits()',
+    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+];
+
+window.Blockly.Blocks.hedge_digit_zone_latest_digits = {
+    init() {
+        this.jsonInit({
+            message0: localize('digit zone latest digits'),
+            output: 'String',
+            colour: window.Blockly.Colours.Base.colour,
+            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
+            tooltip: localize('Returns the latest live digit list used by the digit-zone monitor.'),
+            category: window.Blockly.Categories.Hedging,
+        });
+    },
+    meta() {
+        return {
+            display_name: localize('Digit zone latest digits'),
+            description: localize('Use inside custom notifications to show the latest live digits being monitored.'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.hedge_digit_zone_latest_digits = () => [
+    'Bot.getDigitZoneLatestDigits()',
     window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
 ];
 
