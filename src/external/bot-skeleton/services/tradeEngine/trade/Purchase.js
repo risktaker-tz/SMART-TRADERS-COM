@@ -135,6 +135,36 @@ export default Engine =>
             return this.createDirectHedgeBuyRequest({ contractType, barrier, amount });
         }
 
+        normalizeHedgeLegStake(totalStake) {
+            return Number(Math.max(0.35, totalStake / 2).toFixed(2));
+        }
+
+        isRetryableHedgeBuyError(result) {
+            const code = result.error?.error?.code || result.error?.code || '';
+            return ['PriceMoved', 'InvalidContractProposal'].includes(code);
+        }
+
+        buyHedgeLegOnce(label, request) {
+            return this.buyWithFastContractStream(request)
+                .then(response => ({ label, response }))
+                .catch(error => ({ label, error }));
+        }
+
+        buyHedgePairTogether(legs, attempt = 1) {
+            return Promise.all(legs.map(({ label, request }) => this.buyHedgeLegOnce(label, request))).then(results => {
+                const successful = results.filter(result => result.response?.buy);
+                const failed = results.filter(result => result.error || !result.response?.buy);
+                const shouldRetryPair =
+                    attempt < 3 && successful.length === 0 && failed.length === legs.length && failed.every(result => this.isRetryableHedgeBuyError(result));
+
+                if (shouldRetryPair) {
+                    return this.buyHedgePairTogether(legs, attempt + 1);
+                }
+
+                return results;
+            });
+        }
+
         purchaseOverUnderHedge(rawConfig = {}) {
             if (this.store.getState().scope !== BEFORE_PURCHASE) {
                 return Promise.resolve();
@@ -155,17 +185,8 @@ export default Engine =>
             const overBarrier = toNumber(rawConfig.overBarrier, 5);
             const totalStake = Math.max(0, toNumber(rawConfig.totalStake, this.tradeOptions.amount));
             const currency = this.tradeOptions.currency;
-            const legStake = Number((totalStake / 2).toFixed(2));
-
-            if (legStake < 0.35) {
-                this.isHedgePairExecuting = false;
-                this.setHedgePairEvent({
-                    status: 'error',
-                    title: 'Hedge pair blocked',
-                    details: 'Minimum hedge stake is 0.70 total, split into 0.35 per leg.',
-                });
-                return Promise.resolve(this.getHedgePairEvent());
-            }
+            const legStake = this.normalizeHedgeLegStake(totalStake);
+            const effectiveTotalStake = Number((legStake * 2).toFixed(2));
 
             this.accountInfo = api_base.account_info;
             this.token = api_base.token;
@@ -184,15 +205,13 @@ export default Engine =>
 
             contractStatus({
                 id: 'contract.purchase_sent',
-                data: totalStake,
+                data: effectiveTotalStake,
             });
 
-            const buyLeg = (label, request) =>
-                doUntilDone(() => this.buyWithFastContractStream(request), ['PriceMoved', 'InvalidContractProposal'])
-                    .then(response => ({ label, response }))
-                    .catch(error => ({ label, error }));
-
-            return Promise.all([buyLeg('UNDER', underRequest), buyLeg('OVER', overRequest)])
+            return this.buyHedgePairTogether([
+                { label: 'UNDER', request: underRequest },
+                { label: 'OVER', request: overRequest },
+            ])
                 .then(results => {
                     const successful = results.filter(result => result.response?.buy);
                     const failed = results.filter(result => result.error || !result.response?.buy);
@@ -310,17 +329,8 @@ export default Engine =>
             const durationTicks = Math.max(2, Math.floor(toNumber(rawConfig.durationTicks, 2)));
             const totalStake = Math.max(0, toNumber(rawConfig.totalStake, this.tradeOptions.amount));
             const currency = this.tradeOptions.currency;
-            const legStake = Number((totalStake / 2).toFixed(2));
-
-            if (legStake < 0.35) {
-                this.isHedgePairExecuting = false;
-                this.setHedgePairEvent({
-                    status: 'error',
-                    title: 'Only Ups/Downs hedge blocked',
-                    details: 'Minimum hedge stake is 0.70 total, split into 0.35 per leg.',
-                });
-                return Promise.resolve(this.getHedgePairEvent());
-            }
+            const legStake = this.normalizeHedgeLegStake(totalStake);
+            const effectiveTotalStake = Number((legStake * 2).toFixed(2));
 
             this.accountInfo = api_base.account_info;
             this.token = api_base.token;
@@ -341,15 +351,13 @@ export default Engine =>
 
             contractStatus({
                 id: 'contract.purchase_sent',
-                data: totalStake,
+                data: effectiveTotalStake,
             });
 
-            const buyLeg = (label, request) =>
-                doUntilDone(() => this.buyWithFastContractStream(request), ['PriceMoved', 'InvalidContractProposal'])
-                    .then(response => ({ label, response }))
-                    .catch(error => ({ label, error }));
-
-            return Promise.all([buyLeg('ONLY UPS', onlyUpsRequest), buyLeg('ONLY DOWNS', onlyDownsRequest)])
+            return this.buyHedgePairTogether([
+                { label: 'ONLY UPS', request: onlyUpsRequest },
+                { label: 'ONLY DOWNS', request: onlyDownsRequest },
+            ])
                 .then(results => {
                     const successful = results.filter(result => result.response?.buy);
                     const failed = results.filter(result => result.error || !result.response?.buy);

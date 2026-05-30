@@ -77,7 +77,7 @@ window.Blockly.Blocks.purchase_over_under_hedge = {
     init() {
         this.jsonInit({
             message0: localize('Purchase hedge pair UNDER %1 and OVER %2'),
-            message1: localize('Total hedge stake: %1'),
+            message1: localize('Total hedge stake, auto minimum 0.35 each leg: %1'),
             message2: localize('before hedge request %1'),
             message3: localize('when hedge pair is placed %1'),
             message4: localize('when hedge is partial %1'),
@@ -130,7 +130,7 @@ window.Blockly.Blocks.purchase_over_under_hedge = {
             colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
             colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
             tooltip: localize(
-                'Places UNDER and OVER digit contracts together as one hedge pair. The total stake is split equally between both legs.'
+                'Places UNDER and OVER digit contracts together as one hedge pair. The total stake is split equally, and each leg uses at least 0.35.'
             ),
             category: window.Blockly.Categories.Hedging,
         });
@@ -230,7 +230,7 @@ window.Blockly.Blocks.purchase_only_runs_hedge = {
         this.jsonInit({
             message0: localize('Purchase Only Ups/Only Downs hedge'),
             message1: localize('Duration ticks: %1'),
-            message2: localize('Total hedge stake: %1'),
+            message2: localize('Total hedge stake, auto minimum 0.35 each leg: %1'),
             message3: localize('before hedge request %1'),
             message4: localize('when hedge pair is placed %1'),
             message5: localize('when hedge is partial %1'),
@@ -247,7 +247,7 @@ window.Blockly.Blocks.purchase_only_runs_hedge = {
             colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
             colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
             tooltip: localize(
-                'Places Only Ups and Only Downs together as one hedge pair. Duration defaults to 2 ticks and the total stake is split equally.'
+                'Places Only Ups and Only Downs together as one hedge pair. Duration defaults to 2 ticks, the total stake is split equally, and each leg uses at least 0.35.'
             ),
             category: window.Blockly.Categories.Hedging,
         });
