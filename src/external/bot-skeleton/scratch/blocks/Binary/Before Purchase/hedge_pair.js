@@ -288,6 +288,7 @@ window.Blockly.Blocks.purchase_digit_zone_hedge_strategy = {
             TOTAL_STAKE: null,
         };
     },
+    restricted_parents: ['before_purchase'],
 };
 
 window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_digit_zone_hedge_strategy = block => {

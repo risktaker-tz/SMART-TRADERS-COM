@@ -13,6 +13,8 @@ import BlockConversion from '../backward-compatibility';
 import DBotStore from '../dbot-store';
 import { saveAs } from '../shared';
 
+const purchase_block_types = ['purchase', 'purchase_over_under_hedge', 'purchase_digit_zone_hedge_strategy'];
+
 export const inject_workspace_options = {
     media: 'assets/images/',
     zoom: {
@@ -83,6 +85,7 @@ export const validateErrorOnBlockDelete = () => {
         'trade_definition',
         'purchase',
         'purchase_over_under_hedge',
+        'purchase_digit_zone_hedge_strategy',
         'before_purchase',
     ];
     if (required_block_types?.includes(window.Blockly?.getSelected()?.type)) {
@@ -412,10 +415,8 @@ const getAllRequiredBlocks = (workspace, required_block_types) => {
 
 const getMissingBlocks = (workspace, required_block_types) => {
     return required_block_types.filter(blockType => {
-        if (['purchase', 'purchase_over_under_hedge'].includes(blockType)) {
-            return !workspace
-                .getAllBlocks()
-                .some(block => ['purchase', 'purchase_over_under_hedge'].includes(block.type));
+        if (purchase_block_types.includes(blockType)) {
+            return !workspace.getAllBlocks().some(block => purchase_block_types.includes(block.type));
         }
         return !workspace.getAllBlocks().some(block => block.type === blockType);
     });
@@ -427,6 +428,7 @@ const getDisabledBlocks = required_blocks_check => {
         getSelectedTradeType(workspace),
         ...config().mandatoryMainBlocks,
         'purchase_over_under_hedge',
+        'purchase_digit_zone_hedge_strategy',
     ];
     const disabled_blocks = Object.fromEntries(
         workspace
@@ -438,6 +440,7 @@ const getDisabledBlocks = required_blocks_check => {
         'before_purchase',
         'purchase',
         'purchase_over_under_hedge',
+        'purchase_digit_zone_hedge_strategy',
         'trade_definition',
         'trade_definition_tradeoptions',
     ];
@@ -474,7 +477,12 @@ export const isAllRequiredBlocksEnabled = workspace => {
 
     const mandatory_trade_option_block = getSelectedTradeType(workspace);
     const { mandatoryMainBlocks } = config();
-    const required_block_types = [mandatory_trade_option_block, ...mandatoryMainBlocks, 'purchase_over_under_hedge'];
+    const required_block_types = [
+        mandatory_trade_option_block,
+        ...mandatoryMainBlocks,
+        'purchase_over_under_hedge',
+        'purchase_digit_zone_hedge_strategy',
+    ];
 
     const required_blocks_check = getAllRequiredBlocks(workspace, required_block_types);
 

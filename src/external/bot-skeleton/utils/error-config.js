@@ -25,6 +25,7 @@ export const error_message_map = () => ({
     purchase_conditions: generateErrorMessage('Purchase conditions'),
     purchase: generateErrorMessage('Purchase', 'purchase conditions'),
     purchase_over_under_hedge: generateErrorMessage('Purchase hedge pair', 'purchase conditions'),
+    purchase_digit_zone_hedge_strategy: generateErrorMessage('Digit-zone hedge strategy', 'purchase conditions'),
     trade_definition_tradeoptions: generateErrorMessage('Trade options', 'trade parameters'),
     trade_definition_multiplier: generateErrorMessage('Trade options multipliers', 'trade parameters'),
     trade_definition_accumulator: generateErrorMessage('Trade options accumulators', 'trade parameters'),
