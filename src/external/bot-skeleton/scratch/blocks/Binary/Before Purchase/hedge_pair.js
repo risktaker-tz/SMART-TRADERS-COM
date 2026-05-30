@@ -8,6 +8,18 @@ const numberCode = (block, inputName, fallback) =>
         window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC
     ) || fallback;
 
+const valueCode = (block, inputName, fallback) =>
+    window.Blockly.JavaScript.javascriptGenerator.valueToCode(
+        block,
+        inputName,
+        window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC
+    ) || fallback;
+
+const getBlockNodeFromXml = blockXml => {
+    const dom = window.Blockly.utils.xml.textToDom(blockXml);
+    return dom.nodeName === 'block' ? dom : dom.querySelector?.('block') || dom.firstElementChild || dom.firstChild;
+};
+
 const hedgeNotificationXml = {
     ON_REQUEST: `
         <block type="notify">
@@ -152,7 +164,7 @@ window.Blockly.Blocks.purchase_over_under_hedge = {
                     return;
                 }
 
-                const blockNode = window.Blockly.utils.xml.textToDom(blockXml).firstChild;
+                const blockNode = getBlockNodeFromXml(blockXml);
                 const block = window.Blockly.Xml.domToBlock(blockNode, this.workspace);
 
                 input.connection.connect(block.previousConnection);
@@ -195,6 +207,139 @@ ${partialCode}}
 if (${statusVar} === 'blocked' || ${statusVar} === 'error') {
 ${errorCode}}
 Bot.consumeHedgePairEvent();\n`;
+};
+
+window.Blockly.Blocks.purchase_digit_zone_hedge_strategy = {
+    init() {
+        this.jsonInit({
+            message0: localize('Digit-zone hedge after last %1 digit(s) inside %2'),
+            message1: localize('breakout %1 %2'),
+            message2: localize('ignore when watched digits are in top %1 distribution'),
+            message3: localize('buy UNDER %1 and OVER %2'),
+            message4: localize('total hedge stake %1'),
+            message5: localize('while monitoring %1'),
+            message6: localize('when zone is armed %1'),
+            message7: localize('when breakout is confirmed %1'),
+            message8: localize('when breakout is ignored %1'),
+            message9: localize('before hedge request %1'),
+            message10: localize('when hedge pair is placed %1'),
+            message11: localize('when hedge is partial %1'),
+            message12: localize('when hedge is blocked or failed %1'),
+            args0: [
+                { type: 'input_value', name: 'COUNT', check: 'Number' },
+                { type: 'input_value', name: 'WATCHED_DIGITS' },
+            ],
+            args1: [
+                {
+                    type: 'field_dropdown',
+                    name: 'BREAKOUT_MODE',
+                    options: [
+                        [localize('any outside watched'), 'any'],
+                        [localize('only into list'), 'list'],
+                    ],
+                },
+                { type: 'input_value', name: 'BREAKOUT_DIGITS' },
+            ],
+            args2: [{ type: 'input_value', name: 'RANK_COUNT', check: 'Number' }],
+            args3: [
+                { type: 'input_value', name: 'UNDER_BARRIER', check: 'Number' },
+                { type: 'input_value', name: 'OVER_BARRIER', check: 'Number' },
+            ],
+            args4: [{ type: 'input_value', name: 'TOTAL_STAKE', check: 'Number' }],
+            args5: [{ type: 'input_statement', name: 'ON_MONITORING' }],
+            args6: [{ type: 'input_statement', name: 'ON_ARMED' }],
+            args7: [{ type: 'input_statement', name: 'ON_BREAKOUT' }],
+            args8: [{ type: 'input_statement', name: 'ON_IGNORED' }],
+            args9: [{ type: 'input_statement', name: 'ON_REQUEST' }],
+            args10: [{ type: 'input_statement', name: 'ON_SUCCESS' }],
+            args11: [{ type: 'input_statement', name: 'ON_PARTIAL' }],
+            args12: [{ type: 'input_statement', name: 'ON_ERROR' }],
+            previousStatement: 'Purchase',
+            colour: window.Blockly.Colours.Special1.colour,
+            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+            tooltip: localize(
+                'Monitors a repeated digit zone, reports live Journal updates, filters distribution quality, then places one UNDER/OVER hedge pair on breakout.'
+            ),
+            category: window.Blockly.Categories.Before_Purchase,
+        });
+        this.setNextStatement(false);
+        this.setInputsInline(false);
+    },
+    meta() {
+        return {
+            display_name: localize('Digit-zone hedge strategy'),
+            description: localize(
+                'A complete editable purchase-condition block for repeated digit-zone breakout hedging.'
+            ),
+            key_words: localize('digit, zone, breakout, hedge, under, over'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    getRequiredValueInputs() {
+        return {
+            COUNT: null,
+            WATCHED_DIGITS: null,
+            RANK_COUNT: null,
+            UNDER_BARRIER: null,
+            OVER_BARRIER: null,
+            TOTAL_STAKE: null,
+        };
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_digit_zone_hedge_strategy = block => {
+    const count = valueCode(block, 'COUNT', '2');
+    const watchedDigits = valueCode(block, 'WATCHED_DIGITS', '[4, 5]');
+    const breakoutDigits =
+        block.getFieldValue('BREAKOUT_MODE') === 'list' ? valueCode(block, 'BREAKOUT_DIGITS', '[3, 6]') : '[]';
+    const rankCount = valueCode(block, 'RANK_COUNT', '3');
+    const underBarrier = numberCode(block, 'UNDER_BARRIER', '4');
+    const overBarrier = numberCode(block, 'OVER_BARRIER', '5');
+    const totalStake = numberCode(block, 'TOTAL_STAKE', '1');
+    const monitoringCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_MONITORING');
+    const armedCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_ARMED');
+    const breakoutCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_BREAKOUT');
+    const ignoredCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_IGNORED');
+    const requestCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_REQUEST');
+    const successCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_SUCCESS');
+    const partialCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_PARTIAL');
+    const errorCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_ERROR');
+    const id = block.id.replace(/[^a-zA-Z0-9_$]/g, '_');
+
+    return `Bot.highlightBlock('${block.id}');
+var digit_zone_ready_${id} = Bot.isDigitBreakoutFromList(${count}, ${watchedDigits}, ${breakoutDigits});
+var digit_zone_event_${id} = Bot.consumeDigitZoneEvent();
+if (digit_zone_event_${id} === 'monitoring') {
+${monitoringCode}}
+if (digit_zone_event_${id} === 'armed') {
+${armedCode}}
+if (digit_zone_event_${id} === 'breakout') {
+${breakoutCode}}
+if (digit_zone_event_${id} === 'ignored') {
+${ignoredCode}}
+if (digit_zone_ready_${id}) {
+    if (Bot.areDigitsInDistributionRank(${watchedDigits}, ${rankCount}, 'top')) {
+        Bot.notify({ className: 'journal__text--warn', message: 'Signal ignored: watched digits are in top ' + ${rankCount} + ' distribution.', sound: 'silent', block_id: '${block.id}', replace_key: 'digit-zone:rank-filter:${block.id}' });
+    } else {
+${requestCode}
+        Bot.purchaseOverUnderHedge({
+            underBarrier: ${underBarrier},
+            overBarrier: ${overBarrier},
+            totalStake: ${totalStake}
+        });
+        var hedge_status_${id} = Bot.getHedgePairEventStatus();
+        if (hedge_status_${id} === 'success') {
+${successCode}        }
+        if (hedge_status_${id} === 'partial') {
+${partialCode}        }
+        if (hedge_status_${id} === 'blocked' || hedge_status_${id} === 'error') {
+${errorCode}        }
+        Bot.consumeHedgePairEvent();
+    }
+}\n`;
 };
 
 window.Blockly.Blocks.hedge_pair_event_title = {

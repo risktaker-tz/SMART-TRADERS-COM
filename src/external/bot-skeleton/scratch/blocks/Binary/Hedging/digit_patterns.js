@@ -59,6 +59,11 @@ const digitZoneNotificationXml = {
         </block>`,
 };
 
+const getBlockNodeFromXml = blockXml => {
+    const dom = window.Blockly.utils.xml.textToDom(blockXml);
+    return dom.nodeName === 'block' ? dom : dom.querySelector?.('block') || dom.firstElementChild || dom.firstChild;
+};
+
 const addDigitZoneReplaceKey = (code, eventName, blockId) =>
     code.replace(
         /Bot\.notify\(\{([^}]*block_id:\s*'([^']+)'[^}]*)\}\);/g,
@@ -397,7 +402,7 @@ window.Blockly.Blocks.hedge_digit_zone_notifications = {
                     return;
                 }
 
-                const blockNode = window.Blockly.utils.xml.textToDom(blockXml).firstChild;
+                const blockNode = getBlockNodeFromXml(blockXml);
                 const block = window.Blockly.Xml.domToBlock(blockNode, this.workspace);
 
                 input.connection.connect(block.previousConnection);
@@ -780,10 +785,9 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.hedge_breakout_in_distrib
     const mode = block.getFieldValue('RANK_MODE');
     const isNot = block.getFieldValue('MATCH_MODE') === 'is_not';
 
-    return [
-        `${isNot ? '!' : ''}Bot.isLastDigitBreakoutInDistributionRank(${count}, '${mode}')`,
-        window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
-    ];
+    const code = `Bot.isLastDigitBreakoutInDistributionRank(${count}, '${mode}')`;
+
+    return [isNot ? `!(${code})` : code, window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC];
 };
 
 window.Blockly.Blocks.hedge_reset_digit_breakout = {

@@ -122,14 +122,19 @@ export default Engine =>
         getLastDigitList() {
             return new Promise(resolve => this.getTicks().then(ticks => resolve(this.getLastDigitsFromList(ticks))));
         }
+        getCachedLastDigitList() {
+            const ticks = this.$scope?.ticksService?.ticks?.get?.(this.symbol);
+            return ticks ? this.getLastDigitsFromList(ticks) : [];
+        }
         getLastDigitsFromList(ticks) {
             const digits = ticks.map(tick => {
-                return getLastDigit(tick.toFixed(this.getPipSize()));
+                const quote = typeof tick === 'object' && tick !== null ? tick.quote : tick;
+                return getLastDigit(Number(quote).toFixed(this.getPipSize()));
             });
             return digits;
         }
 
-        async areLastDigitsInList(count, digitList) {
+        areLastDigitsInList(count, digitList) {
             const repeatCount = normalizeCount(count, 1);
             const watchedDigits = parseDigitList(digitList);
 
@@ -137,7 +142,7 @@ export default Engine =>
                 return false;
             }
 
-            const digits = await this.getLastDigitList();
+            const digits = this.getCachedLastDigitList();
             const recentDigits = digits.slice(-repeatCount).map(String);
 
             if (recentDigits.length < repeatCount) {
@@ -165,10 +170,11 @@ export default Engine =>
 
         setDigitZoneEvent(event) {
             this.lastDigitZoneEvent = event;
+            this.activeDigitZoneEvent = event;
         }
 
         getDigitZoneEvent() {
-            return this.lastDigitZoneEvent || {
+            return this.activeDigitZoneEvent || this.lastDigitZoneEvent || {
                 type: '',
                 title: '',
                 details: '',
@@ -182,6 +188,7 @@ export default Engine =>
 
         consumeDigitZoneEvent() {
             const event = this.getDigitZoneEvent();
+            this.activeDigitZoneEvent = event;
             this.lastDigitZoneEvent = null;
             return event.type || '';
         }
@@ -214,7 +221,7 @@ export default Engine =>
             return formatDigitList(this.getDigitZoneEvent().allowedBreakoutDigits);
         }
 
-        async isDigitBreakoutFromList(count, digitList, breakoutDigitList = '') {
+        isDigitBreakoutFromList(count, digitList, breakoutDigitList = '') {
             const repeatCount = normalizeCount(count, 1);
             const watchedDigits = parseDigitList(digitList);
             const allowedBreakoutDigits = parseDigitList(breakoutDigitList);
@@ -223,7 +230,7 @@ export default Engine =>
                 return false;
             }
 
-            const digits = await this.getLastDigitList();
+            const digits = this.getCachedLastDigitList();
             const recentSetupDigits = digits.slice(-repeatCount).map(String);
             const latestDigits = digits.slice(-10).map(String);
             const currentDigit = String(digits[digits.length - 1]);
@@ -339,13 +346,14 @@ export default Engine =>
             return allowedDigits.includes(String(this.lastDigitBreakout.digit));
         }
 
-        async resetDigitBreakoutState() {
+        resetDigitBreakoutState() {
             this.digitPatternStates = {};
             this.lastDigitBreakout = null;
             this.lastDigitZoneEvent = null;
+            this.activeDigitZoneEvent = null;
         }
 
-        async areDigitsInDistributionRank(digitList, count, mode = 'top') {
+        areDigitsInDistributionRank(digitList, count, mode = 'top') {
             const watchedDigits = parseDigitList(digitList);
             const rankCount = normalizeCount(count, 3);
 
@@ -353,7 +361,7 @@ export default Engine =>
                 return false;
             }
 
-            const digits = await this.getLastDigitList();
+            const digits = this.getCachedLastDigitList();
             const rankedDigits = getRankedDigits(digits, mode)
                 .slice(0, rankCount)
                 .map(item => item.digit);
@@ -361,7 +369,7 @@ export default Engine =>
             return watchedDigits.some(digit => rankedDigits.includes(String(digit)));
         }
 
-        async isLastDigitBreakoutInDistributionRank(count, mode = 'top') {
+        isLastDigitBreakoutInDistributionRank(count, mode = 'top') {
             const breakoutDigit = this.lastDigitBreakout?.digit;
 
             if (!breakoutDigit) {
@@ -369,7 +377,7 @@ export default Engine =>
             }
 
             const rankCount = normalizeCount(count, 3);
-            const digits = await this.getLastDigitList();
+            const digits = this.getCachedLastDigitList();
             const rankedDigits = getRankedDigits(digits, mode)
                 .slice(0, rankCount)
                 .map(item => item.digit);
