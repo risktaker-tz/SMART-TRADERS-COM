@@ -340,10 +340,12 @@ export default class ToolboxStore {
         ];
 
         if (search_term.length === 0) {
+            flyout.setVisibility(false);
             return;
         } else if (search_term.length <= 1 || search_words.every(term => general_term.includes(term))) {
             flyout.setIsSearchFlyout(true);
             flyout.setContents(flyout_content, search);
+            flyout.setVisibility(true);
             return;
         }
 
@@ -532,5 +534,6 @@ export default class ToolboxStore {
 
         flyout.setIsSearchFlyout(true);
         flyout.setContents(flyout_content, search);
+        flyout.setVisibility(true);
     };
 }

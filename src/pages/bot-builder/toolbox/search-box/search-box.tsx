@@ -1,11 +1,12 @@
 import { Field as FormField, FieldProps, Form, Formik } from 'formik';
+import type { ChangeEvent } from 'react';
 import Input from '@/components/shared_ui/input';
 import { localize } from '@deriv-com/translations';
 import SearchIcon from './search-icon';
 
 type TSearchBox = {
     is_search_loading: boolean;
-    onSearch: () => void;
+    onSearch: (values: TFormValues) => void;
     onSearchBlur: () => void;
     onSearchClear: (param: (field: string, value: number | string, shouldValidate?: boolean) => void) => void;
     onSearchKeyUp: (param: () => void) => void;
@@ -26,6 +27,10 @@ const SearchBox = ({ is_search_loading, onSearch, onSearchBlur, onSearchClear, o
                                 type='text'
                                 name='search'
                                 placeholder={localize('Search')}
+                                onChange={(event: ChangeEvent<HTMLInputElement>) => {
+                                    field.onChange(event);
+                                    onSearch({ search: event.target.value });
+                                }}
                                 onKeyUp={() => onSearchKeyUp(submitForm)}
                                 onFocus={submitForm}
                                 onBlur={onSearchBlur}
