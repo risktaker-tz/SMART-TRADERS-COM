@@ -349,7 +349,7 @@ export const advancedScanMarkets = async (tradeEngine, rawConfig = {}) => {
     };
 };
 
-export const advancedScanBollingerRiseMarkets = async (tradeEngine, rawConfig = {}) => {
+const advancedScanBollingerBreakoutMarkets = async (tradeEngine, rawConfig = {}, direction = 'rise') => {
     const group = rawConfig.group || 'continuous_indices';
     const maxMarkets = normalizePositiveInt(rawConfig.maxMarkets, DEFAULT_SCAN_LIMIT, MAX_SCAN_LIMIT);
     const period = normalizePositiveInt(rawConfig.period, 10, 200);
@@ -359,11 +359,13 @@ export const advancedScanBollingerRiseMarkets = async (tradeEngine, rawConfig = 
     const granularity = timeframe === 'default' ? tradeEngine.options?.candleInterval || 60 : timeframe;
     const candleCount = Math.max(DEFAULT_CANDLE_COUNT, period + shift + 10);
     const state = ensureScannerState(tradeEngine);
+    const isRise = direction !== 'fall';
+    const strategyName = isRise ? 'bollinger_rise_breakout' : 'bollinger_fall_breakout';
 
     if (hasActiveBollingerCycle(tradeEngine) && state.bestSymbol) {
         return {
             scanned: 0,
-            matched: state.bestStrategy === 'bollinger_rise_breakout' ? 1 : 0,
+            matched: state.bestStrategy === strategyName ? 1 : 0,
             bestSymbol: state.bestSymbol,
             bestDisplayName: state.bestDisplayName,
             errors: 0,
@@ -391,17 +393,22 @@ export const advancedScanBollingerRiseMarkets = async (tradeEngine, rawConfig = 
                     period,
                     shift,
                 });
-                const breakoutConfirmed = Boolean(bands && bands.price > bands.upper);
-                const breakoutDistance = breakoutConfirmed ? bands.price - bands.upper : 0;
+                const breakoutConfirmed = Boolean(bands && (isRise ? bands.price > bands.upper : bands.price < bands.lower));
+                const breakoutDistance = breakoutConfirmed
+                    ? Math.abs(bands.price - (isRise ? bands.upper : bands.lower))
+                    : 0;
                 const priorClose = Number(candles[candles.length - 3 - shift]?.close);
                 const momentumScore =
-                    breakoutConfirmed && Number.isFinite(priorClose) ? Math.max(0, bands.price - priorClose) : 0;
+                    breakoutConfirmed && Number.isFinite(priorClose)
+                        ? Math.max(0, isRise ? bands.price - priorClose : priorClose - bands.price)
+                        : 0;
 
                 return {
                     ...market,
                     candles,
                     historyCount: candles.length,
-                    bollingerRiseConfirmed: breakoutConfirmed,
+                    bollingerRiseConfirmed: isRise ? breakoutConfirmed : false,
+                    bollingerFallConfirmed: isRise ? false : breakoutConfirmed,
                     breakoutDistance,
                     movementScore: breakoutDistance + momentumScore,
                     lastEpoch: Number(bands?.targetCandle?.epoch) || 0,
@@ -413,6 +420,7 @@ export const advancedScanBollingerRiseMarkets = async (tradeEngine, rawConfig = 
                     candles: [],
                     historyCount: 0,
                     bollingerRiseConfirmed: false,
+                    bollingerFallConfirmed: false,
                     breakoutDistance: 0,
                     movementScore: 0,
                     lastEpoch: 0,
@@ -433,7 +441,7 @@ export const advancedScanBollingerRiseMarkets = async (tradeEngine, rawConfig = 
     };
 
     const best = marketEntries
-        .filter(market => market.bollingerRiseConfirmed)
+        .filter(market => (isRise ? market.bollingerRiseConfirmed : market.bollingerFallConfirmed))
         .sort((first, second) => {
             if (second.movementScore !== first.movementScore) {
                 return second.movementScore - first.movementScore;
@@ -444,16 +452,22 @@ export const advancedScanBollingerRiseMarkets = async (tradeEngine, rawConfig = 
 
     state.bestSymbol = best?.symbol || '';
     state.bestDisplayName = best?.displayName || state.bestSymbol;
-    state.bestStrategy = best ? 'bollinger_rise_breakout' : '';
+    state.bestStrategy = best ? strategyName : '';
 
     return {
         scanned: marketEntries.length,
-        matched: marketEntries.filter(market => market.bollingerRiseConfirmed).length,
+        matched: marketEntries.filter(market => (isRise ? market.bollingerRiseConfirmed : market.bollingerFallConfirmed)).length,
         bestSymbol: state.bestSymbol,
         bestDisplayName: state.bestDisplayName,
         errors: state.errors.length,
     };
 };
+
+export const advancedScanBollingerRiseMarkets = (tradeEngine, rawConfig = {}) =>
+    advancedScanBollingerBreakoutMarkets(tradeEngine, rawConfig, 'rise');
+
+export const advancedScanBollingerFallMarkets = (tradeEngine, rawConfig = {}) =>
+    advancedScanBollingerBreakoutMarkets(tradeEngine, rawConfig, 'fall');
 
 const getMarketState = (tradeEngine, symbol) => {
     const state = ensureScannerState(tradeEngine);

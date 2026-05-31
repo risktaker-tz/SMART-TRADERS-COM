@@ -10,9 +10,19 @@ import '../admin.scss';
 
 type TBotManagementProps = {
     onRefresh?: () => void;
+    onEditBot?: (bot: TBotData) => void;
 };
 
-const BotManagement = observer(({ onRefresh }: TBotManagementProps) => {
+const getActiveDisplayNumbers = (bots: TBotData[]) => {
+    const activeBots = bots
+        .filter(bot => !bot.is_archived)
+        .slice()
+        .sort((first, second) => new Date(first.created_at).getTime() - new Date(second.created_at).getTime());
+
+    return new Map(activeBots.map((bot, index) => [bot.uuid, index + 1]));
+};
+
+const BotManagement = observer(({ onRefresh, onEditBot }: TBotManagementProps) => {
     const [bots, setBots] = useState<TBotData[]>([]);
     const [isLoading, setIsLoading] = useState(true);
 
@@ -88,6 +98,8 @@ const BotManagement = observer(({ onRefresh }: TBotManagementProps) => {
         );
     }
 
+    const activeDisplayNumbers = getActiveDisplayNumbers(bots);
+
     return (
         <div className='admin-management'>
             <div className='admin-management__header'>
@@ -95,7 +107,7 @@ const BotManagement = observer(({ onRefresh }: TBotManagementProps) => {
                     {localize('Bot Management')}
                 </Text>
                 <Text as='p' size='xs' color='less-prominent'>
-                    {localize('Use the Add Bot tab to create new entries.')}
+                    {localize('Edit bot details, archive old bots, or restore them without affecting live users.')}
                 </Text>
             </div>
 
@@ -110,7 +122,7 @@ const BotManagement = observer(({ onRefresh }: TBotManagementProps) => {
                             {localize('Bot Name')}
                         </div>
                         <div className='admin-management__table-cell admin-management__table-cell--bot-id'>
-                            {localize('Bot ID')}
+                            {localize('Public No.')}
                         </div>
                         <div className='admin-management__table-cell admin-management__table-cell--category'>
                             {localize('Category')}
@@ -135,8 +147,13 @@ const BotManagement = observer(({ onRefresh }: TBotManagementProps) => {
                                 )}
                             </div>
                             <div className='admin-management__table-cell admin-management__table-cell--bot-id'>
-                                <Text as='p' size='xs' color='less-prominent'>
-                                    {bot.bot_id}
+                                <Text as='p' size='xs' color={bot.is_archived ? 'less-prominent' : 'prominent'}>
+                                    {bot.is_archived
+                                        ? localize('Archived')
+                                        : localize('No. {{ number }}', { number: activeDisplayNumbers.get(bot.uuid) || '-' })}
+                                </Text>
+                                <Text as='p' size='xxs' color='less-prominent'>
+                                    {localize('ID: {{ id }}', { id: bot.bot_id })}
                                 </Text>
                             </div>
                             <div className='admin-management__table-cell admin-management__table-cell--category'>
@@ -151,6 +168,13 @@ const BotManagement = observer(({ onRefresh }: TBotManagementProps) => {
                             </div>
                             <div className='admin-management__table-cell admin-management__table-cell--actions'>
                                 <div className='admin-management__actions'>
+                                    <Button
+                                        text={localize('Edit')}
+                                        onClick={() => onEditBot?.(bot)}
+                                        primary
+                                        small
+                                        has_effect
+                                    />
                                     <Button
                                         text={bot.is_archived ? localize('Unarchive') : localize('Archive')}
                                         onClick={() => handleArchive(bot)}

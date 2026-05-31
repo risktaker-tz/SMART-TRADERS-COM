@@ -14,6 +14,7 @@ import {
 } from '../utils/bollinger-strategy';
 import {
     advancedScanMarket,
+    advancedScanBollingerFallMarkets,
     advancedScanBollingerRiseMarkets,
     advancedScanMarkets,
     getAdvancedBestMarketName,
@@ -76,6 +77,7 @@ const getBotInterface = tradeEngine => {
         getBollingerMaRunsHedgeLatestTicks: () => getBollingerMaRunsHedgeLatestTicks(tradeEngine),
         resetBollingerMaRunsHedge: () => resetBollingerMaRunsHedge(tradeEngine),
         advancedScanMarket: config => advancedScanMarket(tradeEngine, config),
+        advancedScanBollingerFallMarkets: config => advancedScanBollingerFallMarkets(tradeEngine, config),
         advancedScanBollingerRiseMarkets: config => advancedScanBollingerRiseMarkets(tradeEngine, config),
         advancedScanMarkets: config => advancedScanMarkets(tradeEngine, config),
         getAdvancedBestMarketSymbol: () => getAdvancedBestMarketSymbol(tradeEngine),

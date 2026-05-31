@@ -361,6 +361,81 @@ window.Blockly.Blocks.advanced_scan_bollinger_rise_markets = {
     ),
 };
 
+window.Blockly.Blocks.advanced_scan_bollinger_fall_markets = {
+    init() {
+        this.jsonInit({
+            message0: localize('scan Bollinger Fall breakout markets in group %1'),
+            message1: localize('limit %1 markets'),
+            message2: localize('Bollinger period %1 deviation %2 shift %3'),
+            message3: localize('timeframe %1'),
+            args0: [
+                {
+                    type: 'input_value',
+                    name: 'GROUP',
+                    check: 'String',
+                },
+            ],
+            args1: [
+                {
+                    type: 'input_value',
+                    name: 'MAX_MARKETS',
+                    check: 'Number',
+                },
+            ],
+            args2: [
+                {
+                    type: 'input_value',
+                    name: 'PERIOD',
+                    check: 'Number',
+                },
+                {
+                    type: 'input_value',
+                    name: 'DEVIATION',
+                    check: 'Number',
+                },
+                {
+                    type: 'input_value',
+                    name: 'SHIFT',
+                    check: 'Number',
+                },
+            ],
+            args3: [
+                {
+                    type: 'field_dropdown',
+                    name: 'TIMEFRAME',
+                    options: [
+                        [localize('default'), 'default'],
+                        [localize('1 minute'), '60'],
+                        [localize('2 minutes'), '120'],
+                        [localize('3 minutes'), '180'],
+                        [localize('5 minutes'), '300'],
+                        [localize('10 minutes'), '600'],
+                        [localize('15 minutes'), '900'],
+                    ],
+                },
+            ],
+            previousStatement: null,
+            nextStatement: null,
+            colour: window.Blockly.Colours.Special1.colour,
+            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+            tooltip: localize(
+                'Scans markets in a group and selects the best market that already has a confirmed candle close below the lower Bollinger Band.'
+            ),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+        this.setInputsInline(false);
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    meta: makeMeta(
+        'Scan Bollinger Fall breakout markets',
+        'Finds the best scanned market whose candle has already closed below the lower Bollinger Band.',
+        'advanced, bollinger, fall, breakout, scan'
+    ),
+};
+
 window.Blockly.Blocks.advanced_lock_market = {
     init() {
         this.jsonInit({
@@ -578,6 +653,27 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_scan_bollinger_r
 
     return `Bot.highlightBlock('${block.id}');
 Bot.advancedScanBollingerRiseMarkets({
+    group: ${group},
+    maxMarkets: ${maxMarkets},
+    period: ${period},
+    deviation: ${deviation},
+    shift: ${shift},
+    timeframe: '${timeframe}',
+    applyTo: 'close'
+});
+`;
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_scan_bollinger_fall_markets = block => {
+    const group = valueCode(block, 'GROUP', "'continuous_indices'");
+    const maxMarkets = numberCode(block, 'MAX_MARKETS', '8');
+    const period = numberCode(block, 'PERIOD', '10');
+    const deviation = numberCode(block, 'DEVIATION', '0.9');
+    const shift = numberCode(block, 'SHIFT', '0');
+    const timeframe = block.getFieldValue('TIMEFRAME') || 'default';
+
+    return `Bot.highlightBlock('${block.id}');
+Bot.advancedScanBollingerFallMarkets({
     group: ${group},
     maxMarkets: ${maxMarkets},
     period: ${period},

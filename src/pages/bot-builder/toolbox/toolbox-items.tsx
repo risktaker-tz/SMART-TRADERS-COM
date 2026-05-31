@@ -513,6 +513,33 @@ export const ToolboxItems = () =>
                             </Shadow>
                         </Value>
                     </Block>
+                    <Block type='advanced_scan_bollinger_fall_markets'>
+                        <Value name='GROUP'>
+                            <Block type='advanced_market_group'>
+                                <Field name='GROUP'>continuous_indices</Field>
+                            </Block>
+                        </Value>
+                        <Value name='MAX_MARKETS'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>8</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='PERIOD'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>10</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='DEVIATION'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>0.9</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='SHIFT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>0</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
                     <Block type='advanced_lock_market'>
                         <Value name='SYMBOL'>
                             <Block type='advanced_market_from_group'>

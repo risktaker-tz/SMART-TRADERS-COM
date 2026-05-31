@@ -38,10 +38,15 @@ const BotForm = observer(({ bot, onSuccess, onCancel }: TBotFormProps) => {
             setCategories(loadedCategories);
 
             if (!isEditing) {
-                const nextId = loadedBots.reduce((highest, currentBot) => {
-                    const numericId = Number(currentBot.bot_id);
-                    return Number.isFinite(numericId) ? Math.max(highest, numericId) : highest;
-                }, 0) + 1;
+                const activeNumericIds = loadedBots
+                    .filter(currentBot => !currentBot.is_archived)
+                    .map(currentBot => Number(currentBot.bot_id))
+                    .filter(Number.isFinite);
+                let nextId = 1;
+
+                while (activeNumericIds.includes(nextId)) {
+                    nextId += 1;
+                }
 
                 setFormData(prev => ({
                     ...prev,

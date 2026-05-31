@@ -6,6 +6,7 @@ import Tabs from '@/components/shared_ui/tabs/tabs';
 import AdminLogin from './components/admin-login';
 import BotForm from './components/bot-form';
 import BotManagement from './components/bot-management';
+import { TBotData } from '@/types/bot';
 import { clearAdminSession, validateAdminSession } from '@/utils/supabase/adminSession';
 import './admin.scss';
 
@@ -13,6 +14,7 @@ const Admin = observer(() => {
     const { isDesktop } = useDevice();
     const [isLoggedIn, setIsLoggedIn] = useState(false);
     const [activeTab, setActiveTab] = useState(0);
+    const [editingBot, setEditingBot] = useState<TBotData | null>(null);
 
     useEffect(() => {
         validateAdminSession().then(setIsLoggedIn);
@@ -33,21 +35,28 @@ const Admin = observer(() => {
     }
 
     const handleFormSuccess = () => {
+        setEditingBot(null);
         setActiveTab(1); // Switch to Manage Bots tab
     };
 
-    const handleManagementRefresh = () => {
-        // Refresh handled internally by BotManagement component
+    const handleEditBot = (bot: TBotData) => {
+        setEditingBot(bot);
+        setActiveTab(0);
+    };
+
+    const handleCancelEdit = () => {
+        setEditingBot(null);
+        setActiveTab(1);
     };
 
     const tabs = [
         {
-            label: localize('Add Bot'),
-            content: <BotForm onSuccess={handleFormSuccess} />,
+            label: editingBot ? localize('Edit Bot') : localize('Add Bot'),
+            content: <BotForm bot={editingBot} onSuccess={handleFormSuccess} onCancel={editingBot ? handleCancelEdit : undefined} />,
         },
         {
             label: localize('Manage Bots'),
-            content: <BotManagement onRefresh={handleManagementRefresh} />,
+            content: <BotManagement onEditBot={handleEditBot} />,
         },
     ];
 
