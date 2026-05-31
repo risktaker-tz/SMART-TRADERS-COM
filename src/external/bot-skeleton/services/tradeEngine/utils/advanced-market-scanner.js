@@ -143,7 +143,13 @@ const ensureScannerState = tradeEngine => {
             bestDisplayName: '',
             bestReason: '',
             bestScore: 0,
+            cyclePhase: 'idle',
             matchedCount: 0,
+            lockedAt: null,
+            lockedDisplayName: '',
+            lockedReason: '',
+            lockedScore: 0,
+            lockedSymbol: '',
             scannedAt: null,
             markets: {},
             errors: [],
@@ -158,6 +164,63 @@ const hasActiveBollingerCycle = tradeEngine => {
 
     return states.some(state => ['looking_entry', 'trading_wins', 'recovery'].includes(state?.state));
 };
+
+const getLatestBollingerEvent = tradeEngine => tradeEngine?._bollingerCustomLatestEventData?.event || '';
+
+const shouldReleaseScannerLock = tradeEngine => ['invalidated', 'reset'].includes(getLatestBollingerEvent(tradeEngine));
+
+const isScannerLockStale = (tradeEngine, state) => {
+    if (!state.lockedSymbol || hasActiveBollingerCycle(tradeEngine)) {
+        return false;
+    }
+
+    const latestEvent = getLatestBollingerEvent(tradeEngine);
+    const lockAge = Date.now() - Number(state.lockedAt || 0);
+
+    return latestEvent === 'analysis' && lockAge > 15000;
+};
+
+const lockBestMarket = (state, best) => {
+    if (!best?.symbol) return;
+
+    state.bestSymbol = best.symbol;
+    state.bestDisplayName = best.displayName || best.symbol;
+    state.bestReason = best.qualityReason || '';
+    state.bestScore = Number(best.qualityScore) || 0;
+    state.bestStrategy = best.quality || '';
+    state.cyclePhase = 'locked';
+    state.lockedAt = Date.now();
+    state.lockedDisplayName = state.bestDisplayName;
+    state.lockedReason = state.bestReason;
+    state.lockedScore = state.bestScore;
+    state.lockedSymbol = state.bestSymbol;
+};
+
+const releaseScannerLock = state => {
+    state.cyclePhase = 'scanning';
+    state.lockedAt = null;
+    state.lockedDisplayName = '';
+    state.lockedReason = '';
+    state.lockedScore = 0;
+    state.lockedSymbol = '';
+    state.bestSymbol = '';
+    state.bestDisplayName = '';
+    state.bestReason = '';
+    state.bestScore = 0;
+    state.bestStrategy = '';
+};
+
+const getLockedScanResult = state => ({
+    scanned: 0,
+    matched: state.matchedCount || 0,
+    bestSymbol: state.bestSymbol,
+    bestDisplayName: state.bestDisplayName,
+    bestReason: state.bestReason,
+    bestScore: state.bestScore,
+    errors: 0,
+    locked: true,
+    sleeping: true,
+});
 
 const fetchTickHistory = async ({ symbol, count }) => {
     const response = await api_base.api?.send?.({
@@ -458,21 +521,18 @@ export const advancedScanMarketGroupQuality = async (tradeEngine, rawConfig = {}
     const granularity = timeframe === 'default' ? tradeEngine.options?.candleInterval || 60 : timeframe;
     const state = ensureScannerState(tradeEngine);
 
-    if (hasActiveBollingerCycle(tradeEngine) && state.bestSymbol && rawConfig.sleepDuringTrade !== false) {
-        return {
-            scanned: 0,
-            matched: state.matchedCount || 0,
-            bestSymbol: state.bestSymbol,
-            bestDisplayName: state.bestDisplayName,
-            bestReason: state.bestReason,
-            bestScore: state.bestScore,
-            errors: 0,
-            sleeping: true,
-        };
+    if (shouldReleaseScannerLock(tradeEngine) || isScannerLockStale(tradeEngine, state)) {
+        releaseScannerLock(state);
+    } else if (state.lockedSymbol && rawConfig.sleepDuringTrade !== false) {
+        return getLockedScanResult(state);
+    } else if (hasActiveBollingerCycle(tradeEngine) && state.bestSymbol && rawConfig.sleepDuringTrade !== false) {
+        state.cyclePhase = 'trading';
+        return getLockedScanResult(state);
     }
 
     const symbols = (await getAdvancedMarketGroupSymbols(group)).slice(0, maxMarkets);
 
+    state.cyclePhase = 'scanning';
     state.lastGroup = group;
     state.lastQuality = rawConfig.quality || 'strongest_movement';
     state.scannedAt = Date.now();
@@ -520,12 +580,18 @@ export const advancedScanMarketGroupQuality = async (tradeEngine, rawConfig = {}
         return second.lastEpoch - first.lastEpoch;
     })[0];
 
-    state.bestSymbol = best?.symbol || '';
-    state.bestDisplayName = best?.displayName || state.bestSymbol;
-    state.bestReason = best?.qualityReason || `${ADVANCED_MARKET_GROUPS[group] || group}: no market matched the selected quality`;
-    state.bestScore = Number(best?.qualityScore) || 0;
-    state.bestStrategy = best?.quality || '';
     state.matchedCount = matchedMarkets.length;
+
+    if (best) {
+        lockBestMarket(state, best);
+    } else {
+        state.bestSymbol = '';
+        state.bestDisplayName = '';
+        state.bestReason = `${ADVANCED_MARKET_GROUPS[group] || group}: no market matched the selected quality`;
+        state.bestScore = 0;
+        state.bestStrategy = '';
+        state.cyclePhase = 'scanning';
+    }
 
     return {
         scanned: marketEntries.length,
@@ -678,6 +744,10 @@ export const getAdvancedScanSummary = tradeEngine => {
     const state = ensureScannerState(tradeEngine);
     const marketCount = Object.keys(state.markets || {}).length;
     const groupName = ADVANCED_MARKET_GROUPS[state.lastGroup] || state.lastGroup || 'Markets';
+
+    if (state.lockedSymbol) {
+        return `${groupName}: locked ${state.lockedDisplayName || state.lockedSymbol}, scanner sleeping`;
+    }
 
     if (!marketCount) {
         return `${groupName}: no scanned markets yet`;
