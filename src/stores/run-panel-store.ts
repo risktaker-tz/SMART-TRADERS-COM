@@ -179,7 +179,6 @@ export default class RunPanelStore {
         const { summary_card } = this.root_store;
         const { client, ui } = this.core;
         const is_ios = mobileOSDetect() === 'iOS';
-        this.dbot.saveRecentWorkspace();
         this.dbot.unHighlightAllBlocks();
         if (!client.is_logged_in) {
             this.showLoginDialog();
@@ -233,6 +232,12 @@ export default class RunPanelStore {
             this.setContractStage(contract_stages.STARTING);
             this.dbot.runBot();
         });
+        const saveWorkspaceWhenIdle = () => this.dbot.saveRecentWorkspace();
+        if ('requestIdleCallback' in window) {
+            window.requestIdleCallback(saveWorkspaceWhenIdle, { timeout: 2000 });
+        } else {
+            setTimeout(saveWorkspaceWhenIdle, 0);
+        }
         this.setShowBotStopMessage(false);
     };
 

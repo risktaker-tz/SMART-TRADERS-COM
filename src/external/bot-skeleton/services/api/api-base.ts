@@ -301,7 +301,7 @@ class APIBase {
             
             // CRITICAL: Verify authorized account matches expected account
             if (expectedActiveLoginid && authorize?.loginid !== expectedActiveLoginid) {
-                console.error('🚨 MISMATCH DETECTED ON PAGE LOAD!');
+                console.error('ðŸš¨ MISMATCH DETECTED ON PAGE LOAD!');
                 console.error('  Navbar expects:', expectedActiveLoginid);
                 console.error('  But authorized:', authorize?.loginid);
                 console.error('  This means V2GetActiveToken() returned wrong token!');
@@ -369,7 +369,7 @@ class APIBase {
 
             // CRITICAL: Verify authorized account matches expected account (storage consistency check)
             if (expectedActiveLoginid && authorize?.loginid !== expectedActiveLoginid) {
-                console.error('🚨 CRITICAL: Token/account mismatch detected!');
+                console.error('ðŸš¨ CRITICAL: Token/account mismatch detected!');
                 console.error('  Expected account:', expectedActiveLoginid);
                 console.error('  But authorized:', authorize?.loginid);
                 console.error('  This indicates storage corruption - triggering cleanup');
@@ -437,6 +437,8 @@ class APIBase {
     }
 
     async subscribe() {
+        this.unsubscribeAllSubscriptions();
+
         const subscribeToStream = (streamName: string) => {
             return doUntilDone(
                 () => {

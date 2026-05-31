@@ -19,7 +19,7 @@ const subscriptions: TSubscription = {};
 
 const PriceDisplay = observer(() => {
     const { isAuthorized } = useApiBase();
-    const { chart_store } = useStore() ?? {};
+    const { chart_store, run_panel } = useStore() ?? {};
     const [currentPrice, setCurrentPrice] = useState<number | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [formattedPrice, setFormattedPrice] = useState<string>('');
@@ -32,6 +32,7 @@ const PriceDisplay = observer(() => {
 
     // Get symbol from chart_store (already synced with workspace)
     const symbol = chart_store?.symbol;
+    const isBotRunning = Boolean(run_panel?.is_running);
 
     // Get decimal places for formatting from pip_size (like chart does)
     // Note: api_base.pip_sizes[symbol] already contains the decimal places number directly
@@ -167,7 +168,7 @@ const PriceDisplay = observer(() => {
 
     // Subscribe to ticks when symbol changes
     useEffect(() => {
-        if (!isAuthorized || !symbol) {
+        if (!isAuthorized || !symbol || isBotRunning) {
             setCurrentPrice(null);
             setIsLoading(false);
             requestForgetStream(chartSubscriptionIdRef.current);
@@ -210,12 +211,13 @@ const PriceDisplay = observer(() => {
             clearInterval(subscriptionCheckIntervalRef.current);
         }
         subscriptionCheckIntervalRef.current = setInterval(() => {
-            // Check if we haven't received updates in 5 seconds and we have an active subscription
+            // Check if we haven't received updates in 20 seconds and we have an active subscription.
+            // Keep this conservative so the header never competes with active bot streams.
             const timeSinceLastUpdate = Date.now() - lastUpdateTimeRef.current;
             if (
                 chartSubscriptionIdRef.current &&
                 symbolRef.current === symbol &&
-                timeSinceLastUpdate > 5000 &&
+                timeSinceLastUpdate > 20000 &&
                 lastUpdateTimeRef.current > 0
             ) {
                 // Subscription appears dead, resubscribe
@@ -228,7 +230,7 @@ const PriceDisplay = observer(() => {
                 } as unknown as TicksStreamRequest;
                 requestSubscribe(resubRequest, symbol);
             }
-        }, 3000); // Check every 3 seconds
+        }, 15000); // Check every 15 seconds
 
         // Cleanup on unmount or symbol change
         return () => {
@@ -248,7 +250,7 @@ const PriceDisplay = observer(() => {
             }
             chartSubscriptionIdRef.current = null;
         };
-    }, [isAuthorized, symbol]);
+    }, [isAuthorized, symbol, isBotRunning]);
 
     // Format price when it updates
     useEffect(() => {
@@ -267,7 +269,7 @@ const PriceDisplay = observer(() => {
     }, [currentPrice, symbol]);
 
     // Don't render if not logged in or no symbol
-    if (!isAuthorized || !symbol) {
+    if (!isAuthorized || !symbol || isBotRunning) {
         return null;
     }
 

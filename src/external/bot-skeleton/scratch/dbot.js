@@ -479,7 +479,10 @@ class DBot {
     }
 
     unHighlightAllBlocks() {
-        this.workspace?.getAllBlocks().forEach(block => block.setErrorHighlighted(false));
+        this.workspace
+            ?.getAllBlocks()
+            .filter(block => block.is_error_highlighted || block.hasErrorHighlightedDescendant?.())
+            .forEach(block => block.setErrorHighlighted(false));
     }
 
     /**
