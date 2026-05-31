@@ -97,13 +97,15 @@ const getActiveSymbols = async () => {
 
 export const getAdvancedMarketGroupSymbols = async group => {
     const activeSymbols = await getActiveSymbols();
-    return activeSymbols.filter(symbol => isSymbolOpen(symbol) && groupMatches(symbol, group)).map(symbol => ({
-        symbol: getSymbolCode(symbol),
-        displayName: symbol.display_name || symbol.symbol_display_name || getSymbolCode(symbol),
-        market: symbol.market_display_name || symbol.market || '',
-        submarket: symbol.submarket_display_name || symbol.submarket || '',
-        pipSize: Number(symbol.pip_size ?? symbol.pip ?? 2),
-    }));
+    return activeSymbols
+        .filter(symbol => isSymbolOpen(symbol) && groupMatches(symbol, group))
+        .map(symbol => ({
+            symbol: getSymbolCode(symbol),
+            displayName: symbol.display_name || symbol.symbol_display_name || getSymbolCode(symbol),
+            market: symbol.market_display_name || symbol.market || '',
+            submarket: symbol.submarket_display_name || symbol.submarket || '',
+            pipSize: Number(symbol.pip_size ?? symbol.pip ?? 2),
+        }));
 };
 
 const getLastDigit = (quote, pipSize = 2) => {
@@ -267,11 +269,9 @@ const candleValue = (candle, applyTo = 'close') => {
     return Number(candle?.[key]);
 };
 
-const calculateBollingerAt = (candles, config) => {
+const calculateBollingerAtIndex = (candles, config, targetIndex) => {
     const period = normalizePositiveInt(config.period, 10, 200);
     const deviation = Number.isFinite(Number(config.deviation)) ? Number(config.deviation) : 0.9;
-    const shift = Math.max(0, Math.floor(Number(config.shift) || 0));
-    const targetIndex = candles.length - 2 - shift;
     const start = targetIndex - period + 1;
 
     if (targetIndex < 0 || start < 0) {
@@ -298,6 +298,114 @@ const calculateBollingerAt = (candles, config) => {
         price,
         targetCandle,
         upper,
+    };
+};
+
+const calculateBollingerAt = (candles, config) => {
+    const shift = Math.max(0, Math.floor(Number(config.shift) || 0));
+    const targetIndex = candles.length - 2 - shift;
+
+    return calculateBollingerAtIndex(candles, config, targetIndex);
+};
+
+const isBullishCandle = candle => Number(candle?.close) > Number(candle?.open);
+
+const isBearishCandle = candle => Number(candle?.close) < Number(candle?.open);
+
+const isBreakoutCandle = (bands, isRise) =>
+    Boolean(bands && (isRise ? bands.price > bands.upper : bands.price < bands.lower));
+
+const getBollingerFollowThroughCount = (candles, config, isRise) => {
+    const shift = Math.max(0, Math.floor(Number(config.shift) || 0));
+    const targetIndex = candles.length - 2 - shift;
+    let count = 0;
+
+    for (let index = targetIndex; index >= 0; index -= 1) {
+        const candle = candles[index];
+        const bands = calculateBollingerAtIndex(candles, config, index);
+        const isDirectional = isRise ? isBullishCandle(candle) : isBearishCandle(candle);
+
+        if (!isBreakoutCandle(bands, isRise) || !isDirectional) {
+            break;
+        }
+
+        count += 1;
+    }
+
+    return count;
+};
+
+const calculatePivotSupportResistance = candles => {
+    const closedCandles = candles.slice(0, -1);
+    const pivotCandle = closedCandles[closedCandles.length - 2];
+
+    if (!pivotCandle) {
+        return null;
+    }
+
+    const high = Number(pivotCandle.high);
+    const low = Number(pivotCandle.low);
+    const close = Number(pivotCandle.close);
+
+    if (![high, low, close].every(Number.isFinite) || high <= low) {
+        return null;
+    }
+
+    const pivot = (high + low + close) / 3;
+    const range = high - low;
+    const r1 = 2 * pivot - low;
+    const s1 = 2 * pivot - high;
+    const r2 = pivot + range;
+    const s2 = pivot - range;
+    const r3 = high + 2 * (pivot - low);
+    const s3 = low - 2 * (high - pivot);
+
+    return {
+        pivot,
+        range,
+        resistance: [r1, r2, r3].filter(Number.isFinite).sort((a, b) => a - b),
+        support: [s1, s2, s3].filter(Number.isFinite).sort((a, b) => b - a),
+    };
+};
+
+const getSupportResistanceQuality = (price, candles, isRise) => {
+    const levels = calculatePivotSupportResistance(candles);
+
+    if (!levels || !Number.isFinite(price)) {
+        return {
+            bonus: 0,
+            label: 'pivot S/R unavailable',
+        };
+    }
+
+    const threshold = Math.max(levels.range * 0.2, Math.abs(price) * 0.00005);
+
+    if (isRise) {
+        const nearestResistance = levels.resistance.find(level => level > price);
+        const strongestResistance = levels.resistance[levels.resistance.length - 1];
+        const resistanceBroken = Number.isFinite(strongestResistance) && price > strongestResistance;
+        const nearResistance = Number.isFinite(nearestResistance) && Math.abs(nearestResistance - price) <= threshold;
+
+        return {
+            bonus: (resistanceBroken ? 25 : 0) - (nearResistance ? 20 : 0),
+            label: resistanceBroken
+                ? 'resistance broken'
+                : nearResistance
+                  ? 'near resistance'
+                  : 'clear above nearest resistance',
+            nearestResistance,
+        };
+    }
+
+    const nearestSupport = levels.support.find(level => level < price);
+    const strongestSupport = levels.support[levels.support.length - 1];
+    const supportBroken = Number.isFinite(strongestSupport) && price < strongestSupport;
+    const nearSupport = Number.isFinite(nearestSupport) && Math.abs(price - nearestSupport) <= threshold;
+
+    return {
+        bonus: (supportBroken ? 25 : 0) - (nearSupport ? 20 : 0),
+        label: supportBroken ? 'support broken' : nearSupport ? 'near support' : 'clear below nearest support',
+        nearestSupport,
     };
 };
 
@@ -348,33 +456,48 @@ const scoreQualityMarket = async (market, rawConfig, historyCount, granularity) 
         reason = `${entry.displayName}: digit balance score ${score.toFixed(2)} from ${entry.historyCount} ticks`;
     }
 
-    if (quality === 'bollinger_rise_breakout' || quality === 'bollinger_fall_breakout') {
+    if (
+        quality === 'bollinger_rise_breakout' ||
+        quality === 'bollinger_fall_breakout' ||
+        quality === 'bollinger_rise_breakout_sr' ||
+        quality === 'bollinger_fall_breakout_sr'
+    ) {
         const candles = await fetchCandleHistory({
             symbol: market.symbol,
             count: candleCount,
             granularity,
         });
-        const bands = calculateBollingerAt(candles, {
+        const bollingerConfig = {
             applyTo: rawConfig.applyTo || 'close',
             deviation,
             period,
             shift,
-        });
-        const isRise = quality === 'bollinger_rise_breakout';
-        const breakoutConfirmed = Boolean(bands && (isRise ? bands.price > bands.upper : bands.price < bands.lower));
-        const breakoutDistance = breakoutConfirmed
-            ? Math.abs(bands.price - (isRise ? bands.upper : bands.lower))
-            : 0;
+        };
+        const bands = calculateBollingerAt(candles, bollingerConfig);
+        const isRise = quality === 'bollinger_rise_breakout' || quality === 'bollinger_rise_breakout_sr';
+        const usesSupportResistance =
+            quality === 'bollinger_rise_breakout_sr' || quality === 'bollinger_fall_breakout_sr';
+        const breakoutConfirmed = isBreakoutCandle(bands, isRise);
+        const breakoutDistance = breakoutConfirmed ? Math.abs(bands.price - (isRise ? bands.upper : bands.lower)) : 0;
         const priorClose = Number(candles[candles.length - 3 - shift]?.close);
         const momentumScore =
             breakoutConfirmed && Number.isFinite(priorClose)
                 ? Math.max(0, isRise ? bands.price - priorClose : priorClose - bands.price)
                 : 0;
+        const followThroughCount = breakoutConfirmed
+            ? getBollingerFollowThroughCount(candles, bollingerConfig, isRise)
+            : 0;
+        const supportResistance = usesSupportResistance
+            ? getSupportResistanceQuality(Number(bands?.price), candles, isRise)
+            : { bonus: 0, label: '' };
+        const followThroughBonus = followThroughCount > 1 ? followThroughCount * 10 : 0;
 
-        score = breakoutDistance + momentumScore + entry.movementScore;
+        score = breakoutDistance + momentumScore + entry.movementScore + followThroughBonus + supportResistance.bonus;
         matched = breakoutConfirmed;
         reason = breakoutConfirmed
-            ? `${entry.displayName}: ${isRise ? 'closed above upper' : 'closed below lower'} Bollinger Band, score ${score.toFixed(5)}`
+            ? `${entry.displayName}: ${isRise ? 'closed above upper' : 'closed below lower'} Bollinger Band${
+                  usesSupportResistance ? `, follow-through ${followThroughCount}, ${supportResistance.label}` : ''
+              }, score ${score.toFixed(5)}`
             : `${entry.displayName}: no confirmed ${isRise ? 'Rise' : 'Fall'} Bollinger breakout`;
 
         return {
@@ -383,12 +506,16 @@ const scoreQualityMarket = async (market, rawConfig, historyCount, granularity) 
             bollingerRiseConfirmed: isRise ? breakoutConfirmed : false,
             bollingerFallConfirmed: isRise ? false : breakoutConfirmed,
             breakoutDistance,
+            followThroughCount,
             lastEpoch: Number(bands?.targetCandle?.epoch) || entry.lastEpoch,
             matched,
             movementScore: score,
+            nearestResistance: supportResistance.nearestResistance,
+            nearestSupport: supportResistance.nearestSupport,
             quality,
             qualityReason: reason,
             qualityScore: score,
+            supportResistanceStatus: supportResistance.label,
         };
     }
 
@@ -648,7 +775,9 @@ const advancedScanBollingerBreakoutMarkets = async (tradeEngine, rawConfig = {},
                     period,
                     shift,
                 });
-                const breakoutConfirmed = Boolean(bands && (isRise ? bands.price > bands.upper : bands.price < bands.lower));
+                const breakoutConfirmed = Boolean(
+                    bands && (isRise ? bands.price > bands.upper : bands.price < bands.lower)
+                );
                 const breakoutDistance = breakoutConfirmed
                     ? Math.abs(bands.price - (isRise ? bands.upper : bands.lower))
                     : 0;
@@ -711,7 +840,9 @@ const advancedScanBollingerBreakoutMarkets = async (tradeEngine, rawConfig = {},
 
     return {
         scanned: marketEntries.length,
-        matched: marketEntries.filter(market => (isRise ? market.bollingerRiseConfirmed : market.bollingerFallConfirmed)).length,
+        matched: marketEntries.filter(market =>
+            isRise ? market.bollingerRiseConfirmed : market.bollingerFallConfirmed
+        ).length,
         bestSymbol: state.bestSymbol,
         bestDisplayName: state.bestDisplayName,
         errors: state.errors.length,
@@ -802,4 +933,5 @@ export const switchToAdvancedMarket = (tradeEngine, symbol) => {
     return true;
 };
 
-export const switchToAdvancedBestMarket = tradeEngine => switchToAdvancedMarket(tradeEngine, getAdvancedBestMarketSymbol(tradeEngine));
+export const switchToAdvancedBestMarket = tradeEngine =>
+    switchToAdvancedMarket(tradeEngine, getAdvancedBestMarketSymbol(tradeEngine));

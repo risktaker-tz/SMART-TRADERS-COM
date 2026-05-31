@@ -18,6 +18,8 @@ const qualityOptions = [
     [localize('clean digit balance'), 'digit_balance'],
     [localize('Bollinger Rise breakout'), 'bollinger_rise_breakout'],
     [localize('Bollinger Fall breakout'), 'bollinger_fall_breakout'],
+    [localize('Bollinger Rise breakout + pivot S/R'), 'bollinger_rise_breakout_sr'],
+    [localize('Bollinger Fall breakout + pivot S/R'), 'bollinger_fall_breakout_sr'],
 ];
 
 const numberCode = (block, inputName, fallback) =>
@@ -115,11 +117,13 @@ const updateMarketDropdown = (block, event) => {
     });
 };
 
-const makeMeta = (displayName, description, keyWords = '') => () => ({
-    display_name: localize(displayName),
-    description: localize(description),
-    key_words: localize(keyWords),
-});
+const makeMeta =
+    (displayName, description, keyWords = '') =>
+    () => ({
+        display_name: localize(displayName),
+        description: localize(description),
+        key_words: localize(keyWords),
+    });
 
 window.Blockly.Blocks.advanced_market_group = {
     init() {
@@ -200,7 +204,9 @@ window.Blockly.Blocks.advanced_market_from_group = {
 
         if (
             (event.type === window.Blockly.Events.BLOCK_CREATE && event.ids?.includes(this.id)) ||
-            (event.type === window.Blockly.Events.BLOCK_CHANGE && event.blockId === this.id && event.name === 'GROUP') ||
+            (event.type === window.Blockly.Events.BLOCK_CHANGE &&
+                event.blockId === this.id &&
+                event.name === 'GROUP') ||
             (event.type === window.Blockly.Events.BLOCK_DRAG && !event.isStart && event.blockId === this.id)
         ) {
             updateMarketDropdown(this, event);
@@ -240,7 +246,11 @@ window.Blockly.Blocks.advanced_scan_market = {
     customContextMenu(menu) {
         modifyContextMenu(menu);
     },
-    meta: makeMeta('Scan market', 'Scans one selected market and stores its latest tick, digit, and R/F data.', 'advanced, scan, market'),
+    meta: makeMeta(
+        'Scan market',
+        'Scans one selected market and stores its latest tick, digit, and R/F data.',
+        'advanced, scan, market'
+    ),
 };
 
 window.Blockly.Blocks.advanced_scan_group_markets = {
@@ -559,7 +569,11 @@ window.Blockly.Blocks.advanced_lock_market = {
     customContextMenu(menu) {
         modifyContextMenu(menu);
     },
-    meta: makeMeta('Lock bot on market', 'Switches the bot to a selected market symbol.', 'advanced, lock, switch, market'),
+    meta: makeMeta(
+        'Lock bot on market',
+        'Switches the bot to a selected market symbol.',
+        'advanced, lock, switch, market'
+    ),
 };
 
 window.Blockly.Blocks.advanced_switch_to_best_market = {
@@ -632,7 +646,9 @@ window.Blockly.Blocks.advanced_latest_rf_ticks = {
             colour: window.Blockly.Colours.Base.colour,
             colourSecondary: window.Blockly.Colours.Base.colourSecondary,
             colourTertiary: window.Blockly.Colours.Base.colourTertiary,
-            tooltip: localize('Returns the user-defined number of latest Rise/Fall tick movements for a scanned market.'),
+            tooltip: localize(
+                'Returns the user-defined number of latest Rise/Fall tick movements for a scanned market.'
+            ),
             category: window.Blockly.Categories.Advanced_Market,
         });
         this.setInputsInline(true);
@@ -880,7 +896,8 @@ Bot.switchToAdvancedMarket(${symbol});
 `;
 };
 
-window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_switch_to_best_market = block => `Bot.highlightBlock('${block.id}');
+window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_switch_to_best_market =
+    block => `Bot.highlightBlock('${block.id}');
 Bot.switchToAdvancedBestMarket();
 `;
 
