@@ -353,10 +353,21 @@ export default class ToolboxStore {
             .filter(category => category instanceof HTMLElement && !this.hasSubCategory(category.children))
             .map(category => {
                 const contents = this.getCategoryContents(category);
+                const category_name = [
+                    category.getAttribute('name') || '',
+                    category.getAttribute('id') || '',
+                    category.parentElement?.getAttribute('name') || '',
+                    category.parentElement?.getAttribute('id') || '',
+                ]
+                    .filter(Boolean)
+                    .join(' ');
 
                 const only_block_contents = Array.from(contents).filter(
                     (content): content is HTMLElement => content instanceof HTMLElement && content.tagName.toUpperCase() === 'BLOCK'
                 );
+                only_block_contents.forEach(block => {
+                    block.setAttribute('data-search-category', category_name);
+                });
                 return only_block_contents;
             })
             .flat();
@@ -373,9 +384,21 @@ export default class ToolboxStore {
                 const block = window.Blockly.Blocks[block_type];
                 const block_meta = block?.meta instanceof Function ? block.meta() : {};
                 const block_definitions = block?.definition instanceof Function ? block.definition() : {};
-                const block_name = block_meta.display_name;
+                const block_name =
+                    typeof block_meta.display_name === 'string' && block_meta.display_name
+                        ? block_meta.display_name
+                        : block_type.replace(/_/g, ' ');
+                const block_visible_text = [
+                    block_content.textContent || '',
+                    block_content.getAttribute('data-search-category') || '',
+                    ...Array.from(block_content.querySelectorAll('field')).map(field => field.textContent || ''),
+                ]
+                    .join(' ')
+                    .toUpperCase()
+                    .replace(/[^\w\s]/gi, ' ');
                 const block_type_terms = block_type.toUpperCase().split('_');
                 const block_name_terms = block_name.toUpperCase().split(' ');
+                const block_visible_terms = block_visible_text.split(/\s+/).filter(Boolean);
                 const definition_key_to_search = /^((message)|(tooltip)|(category))/;
 
                 switch (priority) {
@@ -400,7 +423,8 @@ export default class ToolboxStore {
                     case 'block_term': {
                         if (
                             block_type_terms.some((term: string) => search_words.some(word => term.includes(word))) ||
-                            block_name_terms.some((term: string) => search_words.some(word => term.includes(word)))
+                            block_name_terms.some((term: string) => search_words.some(word => term.includes(word))) ||
+                            block_visible_terms.some((term: string) => search_words.some(word => term.includes(word)))
                         ) {
                             pushIfNotExists(flyout_content, block_content);
                         }
@@ -410,10 +434,14 @@ export default class ToolboxStore {
                         // eslint-disable-next-line consistent-return
                         Object.keys(block_definitions).forEach(key => {
                             const definition = block_definitions[key];
+                            const definition_string =
+                                typeof definition === 'string'
+                                    ? definition.toUpperCase()
+                                    : JSON.stringify(definition || '').toUpperCase();
 
                             if (
                                 definition_key_to_search.test(key) &&
-                                search_words.some(word => definition.includes(word))
+                                search_words.some(word => definition_string.includes(word))
                             ) {
                                 pushIfNotExists(flyout_content, block_content);
                             }
