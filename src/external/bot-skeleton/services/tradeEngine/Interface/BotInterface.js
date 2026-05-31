@@ -16,6 +16,7 @@ import {
     advancedScanMarket,
     advancedScanBollingerFallMarkets,
     advancedScanBollingerRiseMarkets,
+    advancedScanDigitZoneHedgeMarkets,
     advancedScanMarketGroupQuality,
     advancedScanMarkets,
     getAdvancedBestMarketFound,
@@ -27,6 +28,7 @@ import {
     getAdvancedLatestRfTicks,
     getAdvancedQualityScanDetails,
     getAdvancedScanSummary,
+    resetAdvancedDigitZoneHedgeSignals,
     switchToAdvancedMarket,
     switchToAdvancedBestMarket,
 } from '../utils/advanced-market-scanner';
@@ -94,6 +96,7 @@ const getBotInterface = tradeEngine => {
         advancedScanMarket: config => advancedScanMarket(tradeEngine, config),
         advancedScanBollingerFallMarkets: config => advancedScanBollingerFallMarkets(tradeEngine, config),
         advancedScanBollingerRiseMarkets: config => advancedScanBollingerRiseMarkets(tradeEngine, config),
+        advancedScanDigitZoneHedgeMarkets: config => advancedScanDigitZoneHedgeMarkets(tradeEngine, config),
         advancedScanMarketGroupQuality: config => advancedScanMarketGroupQuality(tradeEngine, config),
         advancedScanMarkets: config => advancedScanMarkets(tradeEngine, config),
         getAdvancedBestMarketFound: () => getAdvancedBestMarketFound(tradeEngine),
@@ -107,6 +110,7 @@ const getBotInterface = tradeEngine => {
         getAdvancedLatestDigits: (count, symbol) => getAdvancedLatestDigits(tradeEngine, count, symbol),
         switchToAdvancedMarket: symbol => switchToAdvancedMarket(tradeEngine, symbol),
         switchToAdvancedBestMarket: () => switchToAdvancedBestMarket(tradeEngine),
+        resetAdvancedDigitZoneHedgeSignals: () => resetAdvancedDigitZoneHedgeSignals(tradeEngine),
         // CRITICAL: Dynamic token getter that always returns the current active account's token
         // This ensures Bot.init() uses the correct token even after account switches
         getCurrentToken: () => {

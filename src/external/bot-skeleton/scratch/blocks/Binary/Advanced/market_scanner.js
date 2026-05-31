@@ -546,6 +546,89 @@ window.Blockly.Blocks.advanced_scan_market_group_quality = {
     ),
 };
 
+window.Blockly.Blocks.advanced_scan_digit_zone_hedge_markets = {
+    init() {
+        this.jsonInit({
+            message0: localize('scan digit-zone hedge markets in group %1'),
+            message1: localize('limit %1 markets history %2 ticks each batch %3'),
+            message2: localize('after last %1 digit(s) inside %2 breakout %3 %4'),
+            message3: localize('prefer watched digits between top/least %1 distribution'),
+            args0: [
+                {
+                    type: 'input_value',
+                    name: 'GROUP',
+                    check: 'String',
+                },
+            ],
+            args1: [
+                {
+                    type: 'input_value',
+                    name: 'MAX_MARKETS',
+                    check: 'Number',
+                },
+                {
+                    type: 'input_value',
+                    name: 'HISTORY_COUNT',
+                    check: 'Number',
+                },
+                {
+                    type: 'input_value',
+                    name: 'BATCH_SIZE',
+                    check: 'Number',
+                },
+            ],
+            args2: [
+                {
+                    type: 'input_value',
+                    name: 'COUNT',
+                    check: 'Number',
+                },
+                {
+                    type: 'input_value',
+                    name: 'WATCHED_DIGITS',
+                },
+                {
+                    type: 'field_dropdown',
+                    name: 'BREAKOUT_MODE',
+                    options: [
+                        [localize('any outside watched'), 'any'],
+                        [localize('only if in list'), 'list'],
+                    ],
+                },
+                {
+                    type: 'input_value',
+                    name: 'BREAKOUT_DIGITS',
+                },
+            ],
+            args3: [
+                {
+                    type: 'input_value',
+                    name: 'RANK_COUNT',
+                    check: 'Number',
+                },
+            ],
+            previousStatement: null,
+            nextStatement: null,
+            colour: window.Blockly.Colours.Special1.colour,
+            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+            tooltip: localize(
+                'Scans markets in controlled parallel batches, finds fresh digit-zone breakouts, and ranks simultaneous signals by whether watched digits sit between top and least distribution.'
+            ),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+        this.setInputsInline(false);
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    meta: makeMeta(
+        'Scan digit-zone hedge markets',
+        'Finds the best fresh multi-market Over/Under digit-zone hedge signal while keeping each market history independent.',
+        'advanced, hedge, digit, all markets, parallel, scanner'
+    ),
+};
+
 window.Blockly.Blocks.advanced_lock_market = {
     init() {
         this.jsonInit({
@@ -884,6 +967,32 @@ Bot.advancedScanMarketGroupQuality({
     shift: ${shift},
     timeframe: '${timeframe}',
     applyTo: 'close'
+});
+`;
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_scan_digit_zone_hedge_markets = block => {
+    const group = valueCode(block, 'GROUP', "'continuous_indices'");
+    const maxMarkets = numberCode(block, 'MAX_MARKETS', '64');
+    const historyCount = numberCode(block, 'HISTORY_COUNT', '1000');
+    const batchSize = numberCode(block, 'BATCH_SIZE', '4');
+    const repeatCount = numberCode(block, 'COUNT', '2');
+    const watchedDigits = valueCode(block, 'WATCHED_DIGITS', '[4, 5]');
+    const breakoutMode = block.getFieldValue('BREAKOUT_MODE') || 'any';
+    const breakoutDigits = breakoutMode === 'list' ? valueCode(block, 'BREAKOUT_DIGITS', '[3, 6]') : '[]';
+    const rankCount = numberCode(block, 'RANK_COUNT', '3');
+
+    return `Bot.highlightBlock('${block.id}');
+Bot.advancedScanDigitZoneHedgeMarkets({
+    group: ${group},
+    maxMarkets: ${maxMarkets},
+    historyCount: ${historyCount},
+    batchSize: ${batchSize},
+    repeatCount: ${repeatCount},
+    watchedDigits: ${watchedDigits},
+    breakoutMode: '${breakoutMode}',
+    breakoutDigits: ${breakoutDigits},
+    rankCount: ${rankCount}
 });
 `;
 };

@@ -368,6 +368,11 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'advancedScanDigitZoneHedgeMarkets',
+            createAsync(js_interpreter, bot_interface.advancedScanDigitZoneHedgeMarkets)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'advancedScanMarketGroupQuality',
             createAsync(js_interpreter, bot_interface.advancedScanMarketGroupQuality)
         );
@@ -425,6 +430,11 @@ const Interpreter = () => {
             pseudo_bot_interface,
             'switchToAdvancedBestMarket',
             js_interpreter.nativeToPseudo(bot_interface.switchToAdvancedBestMarket)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'resetAdvancedDigitZoneHedgeSignals',
+            js_interpreter.nativeToPseudo(bot_interface.resetAdvancedDigitZoneHedgeSignals)
         );
         js_interpreter.setProperty(scope, 'Bot', pseudo_bot_interface);
         js_interpreter.setProperty(

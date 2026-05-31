@@ -802,6 +802,45 @@ export const ToolboxItems = () =>
                             </Shadow>
                         </Value>
                     </Block>
+                    <Block type='advanced_scan_digit_zone_hedge_markets'>
+                        <Value name='GROUP'>
+                            <Block type='advanced_market_group'>
+                                <Field name='GROUP'>continuous_indices</Field>
+                            </Block>
+                        </Value>
+                        <Value name='MAX_MARKETS'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>64</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='HISTORY_COUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1000</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='BATCH_SIZE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>4</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='COUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>2</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='WATCHED_DIGITS'>
+                            <DigitListBlock />
+                        </Value>
+                        <Field name='BREAKOUT_MODE'>any</Field>
+                        <Value name='BREAKOUT_DIGITS'>
+                            <DigitListBlock values={[3, 6]} />
+                        </Value>
+                        <Value name='RANK_COUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>3</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
                     <Block type='advanced_lock_market'>
                         <Value name='SYMBOL'>
                             <Block type='advanced_market_from_group'>

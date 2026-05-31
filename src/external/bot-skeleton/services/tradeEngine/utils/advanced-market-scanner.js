@@ -445,6 +445,247 @@ const scoreDigitBalance = digits => {
     return Math.max(0, 100 - distance);
 };
 
+const parseDigitList = value => {
+    if (Array.isArray(value)) {
+        return value.map(Number).filter(Number.isFinite).map(String);
+    }
+
+    if (typeof value === 'number') {
+        return [String(value)];
+    }
+
+    if (typeof value === 'string') {
+        return value
+            .split(/[^0-9.-]+/)
+            .map(item => item.trim())
+            .filter(Boolean)
+            .map(Number)
+            .filter(Number.isFinite)
+            .map(String);
+    }
+
+    return [];
+};
+
+const getRankedDigits = (digits, mode = 'top') => {
+    const frequency = Array.from({ length: 10 }, (_, digit) => ({
+        digit: String(digit),
+        count: digits.filter(item => String(item) === String(digit)).length,
+    }));
+
+    return frequency.sort((a, b) => {
+        const countSort = mode === 'least' ? a.count - b.count : b.count - a.count;
+        return countSort || Number(a.digit) - Number(b.digit);
+    });
+};
+
+const formatDigitList = digits => (Array.isArray(digits) && digits.length ? digits.join(',') : '-');
+
+const ensureDigitZoneSignalState = state => {
+    if (!state.digitZoneHedge) {
+        state.digitZoneHedge = {
+            lastExecutedSignals: {},
+            lastSignal: null,
+        };
+    }
+
+    return state.digitZoneHedge;
+};
+
+const scoreDigitZoneHedgeCandidate = (entry, config, state) => {
+    const repeatCount = normalizePositiveInt(config.repeatCount, 2, 20);
+    const rankCount = normalizePositiveInt(config.rankCount, 3, 10);
+    const watchedDigits = parseDigitList(config.watchedDigits).length ? parseDigitList(config.watchedDigits) : ['4', '5'];
+    const breakoutDigits = parseDigitList(config.breakoutDigits);
+    const breakoutMode = config.breakoutMode === 'list' ? 'list' : 'any';
+    const digits = (entry.digits || []).map(String);
+    const currentDigit = digits[digits.length - 1];
+    const setupDigits = digits.slice(-(repeatCount + 1), -1);
+    const latestDigits = digits.slice(-12);
+
+    if (setupDigits.length < repeatCount || !currentDigit) {
+        return {
+            ...entry,
+            digitZoneMatched: false,
+            qualityReason: `${entry.displayName}: waiting for ${repeatCount} digits inside ${formatDigitList(watchedDigits)}`,
+            qualityScore: 0,
+        };
+    }
+
+    const setupValid = setupDigits.every(digit => watchedDigits.includes(digit));
+    const outsideWatchedZone = !watchedDigits.includes(currentDigit);
+    const breakoutAllowed = breakoutMode === 'list' ? breakoutDigits.includes(currentDigit) : outsideWatchedZone;
+    const signalKey = `${entry.symbol}:${entry.lastEpoch}:${setupDigits.join(',')}:${currentDigit}`;
+    const alreadyExecuted = state.digitZoneHedge?.lastExecutedSignals?.[entry.symbol] === signalKey;
+
+    if (!setupValid || !outsideWatchedZone || !breakoutAllowed || alreadyExecuted) {
+        return {
+            ...entry,
+            digitZoneMatched: false,
+            qualityReason: `${entry.displayName}: latest ${formatDigitList(latestDigits)} has no fresh ${formatDigitList(
+                watchedDigits
+            )} breakout`,
+            qualityScore: 0,
+        };
+    }
+
+    const topDigits = getRankedDigits(digits, 'top')
+        .slice(0, rankCount)
+        .map(item => item.digit);
+    const leastDigits = getRankedDigits(digits, 'least')
+        .slice(0, rankCount)
+        .map(item => item.digit);
+    const watchedInTop = watchedDigits.some(digit => topDigits.includes(String(digit)));
+    const watchedInLeast = watchedDigits.some(digit => leastDigits.includes(String(digit)));
+    const middleDistribution = !watchedInTop && !watchedInLeast;
+    const topPenalty = watchedInTop ? 35 : 0;
+    const leastPenalty = watchedInLeast ? 35 : 0;
+    const middleBonus = middleDistribution ? 100 : 0;
+    const freshnessScore = Number(entry.lastEpoch || 0) / 1000000000;
+    const score = middleBonus + entry.movementScore + freshnessScore - topPenalty - leastPenalty;
+
+    return {
+        ...entry,
+        breakoutDigit: currentDigit,
+        digitZoneMatched: true,
+        latestDigits,
+        middleDistribution,
+        qualityReason: `${entry.displayName}: fresh breakout ${currentDigit} after ${formatDigitList(
+            setupDigits
+        )}; ${formatDigitList(watchedDigits)} ${middleDistribution ? 'between' : 'touching'} top/least ${rankCount}`,
+        qualityScore: score,
+        signalKey,
+        setupDigits,
+        watchedDigits,
+    };
+};
+
+export const advancedScanDigitZoneHedgeMarkets = async (tradeEngine, rawConfig = {}) => {
+    const group = rawConfig.group || 'continuous_indices';
+    const maxMarkets = normalizePositiveInt(rawConfig.maxMarkets, MAX_SCAN_LIMIT, MAX_SCAN_LIMIT);
+    const historyCount = normalizePositiveInt(rawConfig.historyCount, DEFAULT_QUALITY_HISTORY_COUNT, MAX_HISTORY_COUNT);
+    const batchSize = normalizePositiveInt(rawConfig.batchSize, DEFAULT_SCAN_BATCH_SIZE, 10);
+    const state = ensureScannerState(tradeEngine);
+    ensureDigitZoneSignalState(state);
+    const symbols = (await getAdvancedMarketGroupSymbols(group)).slice(0, maxMarkets);
+
+    state.cyclePhase = 'scanning_digit_zone_hedge';
+    state.lastGroup = group;
+    state.lastQuality = 'digit_zone_hedge_breakout';
+    state.scannedAt = Date.now();
+    state.errors = [];
+
+    const marketEntries = await runInBatches(symbols, batchSize, async market => {
+        try {
+            const entry = await scanOneMarket(market, historyCount);
+            return scoreDigitZoneHedgeCandidate(entry, rawConfig, state);
+        } catch (error) {
+            const reason = `${market.symbol}: ${error?.message || 'digit-zone scan unavailable'}`;
+            state.errors.push(reason);
+            return {
+                ...market,
+                digitZoneMatched: false,
+                digits: [],
+                historyCount: 0,
+                latestDigits: [],
+                prices: [],
+                qualityReason: reason,
+                qualityScore: 0,
+                rfTicks: [],
+            };
+        }
+    });
+
+    state.markets = {
+        ...(state.markets || {}),
+        ...marketEntries.reduce((accumulator, market) => {
+            accumulator[market.symbol] = {
+                ...(state.markets?.[market.symbol] || {}),
+                ...market,
+            };
+            return accumulator;
+        }, {}),
+    };
+
+    const matchedMarkets = marketEntries.filter(market => market.digitZoneMatched && market.historyCount > 1);
+    const best = matchedMarkets.sort((first, second) => {
+        if (Number(second.middleDistribution) !== Number(first.middleDistribution)) {
+            return Number(second.middleDistribution) - Number(first.middleDistribution);
+        }
+        if (second.qualityScore !== first.qualityScore) {
+            return second.qualityScore - first.qualityScore;
+        }
+        return second.lastEpoch - first.lastEpoch;
+    })[0];
+
+    state.matchedCount = matchedMarkets.length;
+
+    if (best) {
+        lockBestMarket(state, {
+            ...best,
+            quality: 'digit_zone_hedge_breakout',
+        });
+        state.digitZoneHedge.lastSignal = {
+            breakoutDigit: best.breakoutDigit,
+            latestDigits: best.latestDigits,
+            setupDigits: best.setupDigits,
+            signalKey: best.signalKey,
+            symbol: best.symbol,
+            watchedDigits: best.watchedDigits,
+        };
+        state.digitZoneHedge.lastExecutedSignals[best.symbol] = best.signalKey;
+
+        tradeEngine.setDigitZoneEvent?.({
+            type: 'breakout',
+            title: 'Multi-market digit hedge breakout',
+            details: `${best.qualityReason} | latest digits: ${formatDigitList(best.latestDigits)}`,
+            setupDigits: best.setupDigits,
+            latestDigits: best.latestDigits,
+            watchedDigits: best.watchedDigits,
+            breakoutDigit: best.breakoutDigit,
+            allowedBreakoutDigits: parseDigitList(rawConfig.breakoutDigits),
+        });
+    } else {
+        state.bestSymbol = '';
+        state.bestDisplayName = '';
+        state.bestReason = `${ADVANCED_MARKET_GROUPS[group] || group}: no fresh digit-zone hedge breakout yet`;
+        state.bestScore = 0;
+        state.bestStrategy = '';
+        state.cyclePhase = 'scanning_digit_zone_hedge';
+
+        tradeEngine.setDigitZoneEvent?.({
+            type: 'monitoring',
+            title: 'Scanning digit hedge markets',
+            details: state.bestReason,
+            setupDigits: [],
+            latestDigits: [],
+            watchedDigits: parseDigitList(rawConfig.watchedDigits).length
+                ? parseDigitList(rawConfig.watchedDigits)
+                : ['4', '5'],
+            breakoutDigit: '',
+            allowedBreakoutDigits: parseDigitList(rawConfig.breakoutDigits),
+        });
+    }
+
+    return {
+        scanned: marketEntries.length,
+        matched: matchedMarkets.length,
+        bestSymbol: state.bestSymbol,
+        bestDisplayName: state.bestDisplayName,
+        bestReason: state.bestReason,
+        bestScore: state.bestScore,
+        errors: state.errors.length,
+    };
+};
+
+export const resetAdvancedDigitZoneHedgeSignals = tradeEngine => {
+    const state = ensureScannerState(tradeEngine);
+    state.digitZoneHedge = {
+        lastExecutedSignals: {},
+        lastSignal: null,
+    };
+};
+
 const scoreQualityMarket = async (market, rawConfig, historyCount, granularity) => {
     const quality = rawConfig.quality || 'strongest_movement';
     const entry = await scanOneMarket(market, historyCount);
@@ -936,6 +1177,13 @@ export const switchToAdvancedMarket = (tradeEngine, symbol) => {
         fastTickExecutionEnabled:
             tradeEngine.options?.fastTickExecutionEnabled || window.BinaryBotPrivateFastTickExecutionEnabled || false,
     });
+
+    if (tradeEngine.tradeOptions) {
+        tradeEngine.tradeOptions = {
+            ...tradeEngine.tradeOptions,
+            symbol: marketSymbol,
+        };
+    }
 
     return true;
 };
