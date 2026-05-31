@@ -12,6 +12,7 @@ const getTicksInterface = tradeEngine => {
         getLastDigitList: (...args) => tradeEngine.getLastDigitList(...args),
         areLastDigitsInList: (...args) => tradeEngine.areLastDigitsInList(...args),
         isDigitBreakoutFromList: (...args) => tradeEngine.isDigitBreakoutFromList(...args),
+        isDistinctDigitBreakoutFromList: (...args) => tradeEngine.isDistinctDigitBreakoutFromList(...args),
         consumeDigitZoneEvent: (...args) => tradeEngine.consumeDigitZoneEvent(...args),
         getDigitZoneEventTitle: (...args) => tradeEngine.getDigitZoneEventTitle(...args),
         getDigitZoneEventDetails: (...args) => tradeEngine.getDigitZoneEventDetails(...args),

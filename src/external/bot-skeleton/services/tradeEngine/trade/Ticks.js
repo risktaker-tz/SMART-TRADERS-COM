@@ -336,6 +336,140 @@ export default Engine =>
             return true;
         }
 
+        isDistinctDigitBreakoutFromList(count, digitList, breakoutDigitList = '') {
+            const distinctCount = normalizeCount(count, 1);
+            const watchedDigits = parseDigitList(digitList);
+            const allowedBreakoutDigits = parseDigitList(breakoutDigitList);
+
+            if (!watchedDigits.length) {
+                return false;
+            }
+
+            const digits = this.getCachedLastDigitList().map(String);
+            const latestDigits = digits.slice(-10);
+            const currentDigit = digits[digits.length - 1];
+            const key = `distinct|${distinctCount}|${watchedDigits.join(',')}|${allowedBreakoutDigits.join(',')}`;
+            const state = this.getDigitPatternState(key);
+
+            if (!currentDigit) {
+                this.setDigitZoneEvent({
+                    type: 'monitoring',
+                    title: 'Monitoring distinct digit zone',
+                    details: `Latest digits: ${formatDigitList(latestDigits)} | need ${distinctCount} different digits inside ${formatDigitList(
+                        watchedDigits
+                    )}`,
+                    setupDigits: [],
+                    latestDigits,
+                    watchedDigits,
+                    breakoutDigit: '',
+                    allowedBreakoutDigits,
+                });
+                return false;
+            }
+
+            const setupRun = [];
+            for (let index = digits.length - 1; index >= 0; index--) {
+                const digit = digits[index];
+
+                if (!watchedDigits.includes(digit)) {
+                    break;
+                }
+
+                setupRun.unshift(digit);
+            }
+
+            const uniqueSetupDigits = [...new Set(setupRun)];
+
+            if (watchedDigits.includes(currentDigit)) {
+                state.armed = uniqueSetupDigits.length >= distinctCount;
+                state.setupDigits = setupRun;
+
+                this.setDigitZoneEvent({
+                    type: state.armed ? 'armed' : 'monitoring',
+                    title: state.armed ? 'Distinct digit zone armed' : 'Monitoring distinct digit zone',
+                    details: `${state.armed ? 'Zone armed' : 'Monitoring'} | latest digits: ${formatDigitList(
+                        latestDigits
+                    )} | distinct setup: ${formatDigitList(uniqueSetupDigits)} | need ${distinctCount} different digits inside ${formatDigitList(
+                        watchedDigits
+                    )}`,
+                    setupDigits: setupRun,
+                    latestDigits,
+                    watchedDigits,
+                    breakoutDigit: '',
+                    allowedBreakoutDigits,
+                });
+                return false;
+            }
+
+            if (!state.armed) {
+                this.setDigitZoneEvent({
+                    type: 'monitoring',
+                    title: 'Monitoring distinct digit zone',
+                    details: `Latest digits: ${formatDigitList(latestDigits)} | waiting for ${distinctCount} different digits inside ${formatDigitList(
+                        watchedDigits
+                    )}`,
+                    setupDigits: state.setupDigits || [],
+                    latestDigits,
+                    watchedDigits,
+                    breakoutDigit: '',
+                    allowedBreakoutDigits,
+                });
+                return false;
+            }
+
+            if (allowedBreakoutDigits.length && !allowedBreakoutDigits.includes(currentDigit)) {
+                state.armed = false;
+                this.setDigitZoneEvent({
+                    type: 'ignored',
+                    title: 'Distinct breakout ignored',
+                    details: `Breakout ignored | latest digits: ${formatDigitList(
+                        latestDigits
+                    )} | breakout ${currentDigit} is not in allowed list: ${formatDigitList(
+                        allowedBreakoutDigits
+                    )}`,
+                    setupDigits: state.setupDigits || [],
+                    latestDigits,
+                    watchedDigits,
+                    breakoutDigit: currentDigit,
+                    allowedBreakoutDigits,
+                });
+                return false;
+            }
+
+            const setupSignature = (state.setupDigits || []).join(',');
+            const signature = `${setupSignature}|${currentDigit}|${digits.length}`;
+
+            if (state.lastBreakoutSignature === signature) {
+                return false;
+            }
+
+            state.armed = false;
+            state.lastBreakoutDigit = currentDigit;
+            state.lastBreakoutSignature = signature;
+            this.lastDigitBreakout = {
+                digit: currentDigit,
+                watchedDigits,
+                allowedBreakoutDigits,
+                setupDigits: state.setupDigits || [],
+                latestDigits,
+                signature,
+            };
+            this.setDigitZoneEvent({
+                type: 'breakout',
+                title: 'Distinct breakout confirmed',
+                details: `Distinct breakout confirmed | latest digits: ${formatDigitList(
+                    latestDigits
+                )} | setup: ${formatDigitList(this.lastDigitBreakout.setupDigits)} | breakout digit: ${currentDigit}`,
+                setupDigits: this.lastDigitBreakout.setupDigits,
+                latestDigits,
+                watchedDigits,
+                breakoutDigit: currentDigit,
+                allowedBreakoutDigits,
+            });
+
+            return true;
+        }
+
         isLastDigitBreakoutInList(digitList) {
             const allowedDigits = parseDigitList(digitList);
 

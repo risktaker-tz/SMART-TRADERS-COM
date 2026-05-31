@@ -316,6 +316,72 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.hedge_digit_breakout_from
     ];
 };
 
+window.Blockly.Blocks.hedge_distinct_digit_breakout_from_list = {
+    init() {
+        this.jsonInit({
+            message0: localize('after %1 different digit(s) from %2 wait for breakout %3 %4'),
+            args0: [
+                {
+                    type: 'input_value',
+                    name: 'COUNT',
+                    check: 'Number',
+                },
+                {
+                    type: 'input_value',
+                    name: 'WATCHED_DIGITS',
+                },
+                {
+                    type: 'field_dropdown',
+                    name: 'BREAKOUT_MODE',
+                    options: breakoutModeOptions,
+                },
+                {
+                    type: 'input_value',
+                    name: 'BREAKOUT_DIGITS',
+                },
+            ],
+            output: 'Boolean',
+            outputShape: window.Blockly.OUTPUT_SHAPE_ROUND,
+            colour: window.Blockly.Colours.Base.colour,
+            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
+            tooltip: localize(
+                'Arms only after the live setup contains the required number of different digits. Repeated identical digits count as one.'
+            ),
+            category: window.Blockly.Categories.Hedging,
+        });
+    },
+    meta() {
+        return {
+            display_name: localize('Distinct Digit Breakout'),
+            description: localize(
+                'Requires different setup digits before breakout. Example: 0,0,0 counts as one, but 0,2,1 counts as three.'
+            ),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    getRequiredValueInputs() {
+        return {
+            COUNT: null,
+            WATCHED_DIGITS: null,
+        };
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.hedge_distinct_digit_breakout_from_list = block => {
+    const count = valueCode(block, 'COUNT', '3');
+    const watchedDigits = valueCode(block, 'WATCHED_DIGITS', '[0, 1, 2, 8, 9]');
+    const breakoutDigits =
+        block.getFieldValue('BREAKOUT_MODE') === 'list' ? valueCode(block, 'BREAKOUT_DIGITS', '[3, 4, 5, 6, 7]') : '[]';
+
+    return [
+        `Bot.isDistinctDigitBreakoutFromList(${count}, ${watchedDigits}, ${breakoutDigits})`,
+        window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+    ];
+};
+
 window.Blockly.Blocks.hedge_digit_zone_notifications = {
     init() {
         this.jsonInit({
