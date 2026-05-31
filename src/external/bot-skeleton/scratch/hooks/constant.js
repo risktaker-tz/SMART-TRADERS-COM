@@ -6,6 +6,7 @@ window.Blockly.Categories = {
     Trade_Definition: 'trade_parameters',
     Before_Purchase: 'purchase_conditions',
     Hedging: 'hedging',
+    Advanced_Market: 'advanced_market',
     During_Purchase: 'sell_conditions',
     After_Purchase: 'trade_results',
     Mathematical: 'math',

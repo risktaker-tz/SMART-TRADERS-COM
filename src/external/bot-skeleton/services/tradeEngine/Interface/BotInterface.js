@@ -12,6 +12,15 @@ import {
     resetBollingerMaRunsHedge,
     resetBollingerBreakoutRecovery,
 } from '../utils/bollinger-strategy';
+import {
+    advancedScanMarkets,
+    getAdvancedBestMarketName,
+    getAdvancedBestMarketSymbol,
+    getAdvancedLatestDigits,
+    getAdvancedLatestRfTicks,
+    getAdvancedScanSummary,
+    switchToAdvancedBestMarket,
+} from '../utils/advanced-market-scanner';
 import { createDetails } from '../utils/helpers';
 
 const getBotInterface = tradeEngine => {
@@ -63,6 +72,13 @@ const getBotInterface = tradeEngine => {
         getBollingerMaRunsHedgeEventTitle: () => getBollingerMaRunsHedgeEventTitle(tradeEngine),
         getBollingerMaRunsHedgeLatestTicks: () => getBollingerMaRunsHedgeLatestTicks(tradeEngine),
         resetBollingerMaRunsHedge: () => resetBollingerMaRunsHedge(tradeEngine),
+        advancedScanMarkets: config => advancedScanMarkets(tradeEngine, config),
+        getAdvancedBestMarketSymbol: () => getAdvancedBestMarketSymbol(tradeEngine),
+        getAdvancedBestMarketName: () => getAdvancedBestMarketName(tradeEngine),
+        getAdvancedScanSummary: () => getAdvancedScanSummary(tradeEngine),
+        getAdvancedLatestRfTicks: (count, symbol) => getAdvancedLatestRfTicks(tradeEngine, count, symbol),
+        getAdvancedLatestDigits: (count, symbol) => getAdvancedLatestDigits(tradeEngine, count, symbol),
+        switchToAdvancedBestMarket: () => switchToAdvancedBestMarket(tradeEngine),
         // CRITICAL: Dynamic token getter that always returns the current active account's token
         // This ensures Bot.init() uses the correct token even after account switches
         getCurrentToken: () => {

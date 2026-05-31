@@ -296,6 +296,41 @@ const Interpreter = () => {
             'resetBollingerMaRunsHedge',
             js_interpreter.nativeToPseudo(bot_interface.resetBollingerMaRunsHedge)
         );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'advancedScanMarkets',
+            createAsync(js_interpreter, bot_interface.advancedScanMarkets)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getAdvancedBestMarketSymbol',
+            js_interpreter.nativeToPseudo(bot_interface.getAdvancedBestMarketSymbol)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getAdvancedBestMarketName',
+            js_interpreter.nativeToPseudo(bot_interface.getAdvancedBestMarketName)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getAdvancedScanSummary',
+            js_interpreter.nativeToPseudo(bot_interface.getAdvancedScanSummary)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getAdvancedLatestRfTicks',
+            js_interpreter.nativeToPseudo(bot_interface.getAdvancedLatestRfTicks)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getAdvancedLatestDigits',
+            js_interpreter.nativeToPseudo(bot_interface.getAdvancedLatestDigits)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'switchToAdvancedBestMarket',
+            js_interpreter.nativeToPseudo(bot_interface.switchToAdvancedBestMarket)
+        );
         js_interpreter.setProperty(scope, 'Bot', pseudo_bot_interface);
         js_interpreter.setProperty(
             scope,

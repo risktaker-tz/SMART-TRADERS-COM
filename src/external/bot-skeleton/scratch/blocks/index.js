@@ -3,6 +3,7 @@ import './Advanced/List';
 import './Advanced/Loops';
 import './Advanced/Variable';
 import './Binary/After Purchase';
+import './Binary/Advanced';
 import './Binary/Before Purchase';
 import './Binary/During Purchase';
 import './Binary/Hedging';

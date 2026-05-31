@@ -445,6 +445,58 @@ export const ToolboxItems = () =>
                     <Block type='hedge_reset_result' />
                 </Category>
             </Category>
+            <Category id='advanced_market' name={localize('Advanced')}>
+                <Category id='advanced_market_groups' name={localize('Market groups')}>
+                    <Block type='advanced_market_group'>
+                        <Field name='GROUP'>continuous_indices</Field>
+                    </Block>
+                </Category>
+                <Category id='advanced_market_scanner' name={localize('Market scanner')}>
+                    <Block type='advanced_scan_markets'>
+                        <Value name='GROUP'>
+                            <Block type='advanced_market_group'>
+                                <Field name='GROUP'>continuous_indices</Field>
+                            </Block>
+                        </Value>
+                        <Value name='MAX_MARKETS'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>8</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='HISTORY_COUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>80</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='advanced_switch_to_best_market' />
+                    <Block type='advanced_scan_summary' />
+                    <Block type='advanced_best_market_symbol' />
+                    <Block type='advanced_best_market_name' />
+                </Category>
+                <Category id='advanced_market_data' name={localize('Scanned market data')}>
+                    <Block type='advanced_latest_rf_ticks'>
+                        <Value name='COUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>20</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='SYMBOL'>
+                            <Block type='advanced_best_market_symbol' />
+                        </Value>
+                    </Block>
+                    <Block type='advanced_latest_digits'>
+                        <Value name='COUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>20</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='SYMBOL'>
+                            <Block type='advanced_best_market_symbol' />
+                        </Value>
+                    </Block>
+                </Category>
+            </Category>
             <Category id='sell_conditions' name={localize('Sell conditions (optional)')}>
                 <Block type='during_purchase' />
                 <Block type='sell_at_market' />
