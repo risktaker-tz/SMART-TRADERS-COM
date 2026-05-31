@@ -353,6 +353,43 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.money_limit_stake_variabl
     return `Bot.limitManagedStake(${maxStake});\n${stakeVar} = Bot.applyManagedStake(Number(${stakeVar}) || Bot.getManagedStake());\n`;
 };
 
+window.Blockly.Blocks.money_stake_variable_value = {
+    init() {
+        this.jsonInit({
+            message0: localize('stake variable %1'),
+            args0: [
+                {
+                    type: 'field_variable',
+                    name: 'VAR',
+                    variable: localize('stake'),
+                },
+            ],
+            output: 'Number',
+            outputShape: window.Blockly.OUTPUT_SHAPE_ROUND,
+            ...moneyBlockColours,
+            tooltip: localize('Use this round value block inside stake inputs. It reads the selected stake variable and falls back to managed stake.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+    },
+    meta: makeMoneyMeta(
+        'Stake variable',
+        'Round stake value block for purchase and hedge stake inputs. Defaults to the stake variable.',
+        'money, stake, variable, round, amount'
+    ),
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.money_stake_variable_value = block => {
+    const stakeVar = variableName(block);
+
+    return [
+        `(Number(${stakeVar}) || Bot.getManagedStake())`,
+        window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+    ];
+};
+
 window.Blockly.Blocks.money_current_stake = {
     init() {
         this.jsonInit({

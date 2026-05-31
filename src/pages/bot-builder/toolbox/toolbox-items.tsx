@@ -639,6 +639,9 @@ export const ToolboxItems = () =>
                             </Shadow>
                         </Value>
                     </Block>
+                    <Block type='money_stake_variable_value'>
+                        <Field name='VAR'>stake</Field>
+                    </Block>
                     <Block type='money_current_stake' />
                     <Block type='money_save_current_stake_to_variable'>
                         <Field name='VAR'>stake</Field>
