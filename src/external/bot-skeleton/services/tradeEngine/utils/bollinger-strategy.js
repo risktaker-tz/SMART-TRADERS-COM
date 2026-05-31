@@ -21,19 +21,46 @@ const runsHedgeEventTitles = {
     invalidated: 'Bollinger + MA hedge setup invalidated',
 };
 
+const wakeAdvancedMarketScanner = (tradeEngine, event, title) => {
+    if (!['invalidated', 'reset'].includes(event)) return;
+
+    tradeEngine._advancedMarketScannerWake = {
+        event,
+        title,
+        timestamp: Date.now(),
+    };
+
+    const scanner = tradeEngine.advancedMarketScanner;
+    if (!scanner?.lockedSymbol) return;
+
+    scanner.cyclePhase = 'scanning';
+    scanner.lockedAt = null;
+    scanner.lockedDisplayName = '';
+    scanner.lockedReason = '';
+    scanner.lockedScore = 0;
+    scanner.lockedSymbol = '';
+    scanner.bestSymbol = '';
+    scanner.bestDisplayName = '';
+    scanner.bestReason = title || 'Market setup changed, scanner rechecking markets';
+    scanner.bestScore = 0;
+    scanner.bestStrategy = '';
+};
+
 const setLastEvent = (tradeEngine, state, event, uniqueSuffix = '') => {
     const eventKey = `${event}:${uniqueSuffix}`;
     if (state.lastEventKey === eventKey) return;
 
     state.lastEventKey = eventKey;
+    const title = eventTitles[event] || event;
     const eventData = {
         event,
         key: state.stateKey,
         latestTicks: state.latestTickPattern || '',
-        title: eventTitles[event] || event,
+        title,
     };
     tradeEngine._bollingerCustomLastEvent = eventData;
     tradeEngine._bollingerCustomLatestEventData = eventData;
+    wakeAdvancedMarketScanner(tradeEngine, event, title);
 };
 
 const setRunsHedgeEvent = (tradeEngine, state, event, uniqueSuffix = '') => {
@@ -41,14 +68,16 @@ const setRunsHedgeEvent = (tradeEngine, state, event, uniqueSuffix = '') => {
     if (state.lastRunsHedgeEventKey === eventKey) return;
 
     state.lastRunsHedgeEventKey = eventKey;
+    const title = runsHedgeEventTitles[event] || event;
     const eventData = {
         event,
         key: state.stateKey,
         latestTicks: state.latestTickPattern || '',
-        title: runsHedgeEventTitles[event] || event,
+        title,
     };
     tradeEngine._bollingerRunsHedgeLastEvent = eventData;
     tradeEngine._bollingerRunsHedgeLatestEventData = eventData;
+    wakeAdvancedMarketScanner(tradeEngine, event, title);
 };
 
 const getAppliedValue = (candle, field) => {
@@ -213,9 +242,20 @@ const evaluateCombinedBreakout = (bands, config, effectiveDirection) => {
     }
 
     if (conditionMode === 'or') {
-        if (primary) return { confirmed: true, direction: effectiveDirection === 'both' ? getRuleSide(primaryRule) : effectiveDirection };
-        if (extra) return { confirmed: true, direction: effectiveDirection === 'both' ? getRuleSide(extraRule) : effectiveDirection };
-        return { confirmed: false, direction: effectiveDirection === 'both' ? getRuleSide(primaryRule) : effectiveDirection };
+        if (primary)
+            return {
+                confirmed: true,
+                direction: effectiveDirection === 'both' ? getRuleSide(primaryRule) : effectiveDirection,
+            };
+        if (extra)
+            return {
+                confirmed: true,
+                direction: effectiveDirection === 'both' ? getRuleSide(extraRule) : effectiveDirection,
+            };
+        return {
+            confirmed: false,
+            direction: effectiveDirection === 'both' ? getRuleSide(primaryRule) : effectiveDirection,
+        };
     }
 
     return {
@@ -495,7 +535,11 @@ export const bollingerMaRunsHedgeSignal = async (tradeEngine, rawConfig = {}) =>
     const upperConfirmed = config.mode !== 'lower' && bands.price > bands.upper && maUp;
     const lowerConfirmed = config.mode !== 'upper' && bands.price < bands.lower && maDown;
     const activeSideStillValid =
-        state.side === 'upper' ? upperConfirmed : state.side === 'lower' ? lowerConfirmed : upperConfirmed || lowerConfirmed;
+        state.side === 'upper'
+            ? upperConfirmed
+            : state.side === 'lower'
+              ? lowerConfirmed
+              : upperConfirmed || lowerConfirmed;
 
     if (state.state !== 'waiting_breakout' && !activeSideStillValid) {
         state.state = 'waiting_breakout';
@@ -597,4 +641,5 @@ const getBollingerEventData = tradeEngine =>
 
 export const getBollingerBreakoutRecoveryEventTitle = tradeEngine => getBollingerEventData(tradeEngine).title || '';
 
-export const getBollingerBreakoutRecoveryLatestTicks = tradeEngine => getBollingerEventData(tradeEngine).latestTicks || '';
+export const getBollingerBreakoutRecoveryLatestTicks = tradeEngine =>
+    getBollingerEventData(tradeEngine).latestTicks || '';

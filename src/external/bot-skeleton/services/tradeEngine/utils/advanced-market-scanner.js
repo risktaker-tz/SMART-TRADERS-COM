@@ -167,7 +167,13 @@ const hasActiveBollingerCycle = tradeEngine => {
     return states.some(state => ['looking_entry', 'trading_wins', 'recovery'].includes(state?.state));
 };
 
-const getLatestBollingerEvent = tradeEngine => tradeEngine?._bollingerCustomLatestEventData?.event || '';
+const getLatestBollingerEvent = tradeEngine =>
+    tradeEngine?._advancedMarketScannerWake?.event ||
+    tradeEngine?._bollingerCustomLatestEventData?.event ||
+    tradeEngine?._bollingerCustomConsumedEventData?.event ||
+    tradeEngine?._bollingerRunsHedgeLatestEventData?.event ||
+    tradeEngine?._bollingerRunsHedgeConsumedEventData?.event ||
+    '';
 
 const shouldReleaseScannerLock = tradeEngine => ['invalidated', 'reset'].includes(getLatestBollingerEvent(tradeEngine));
 
@@ -650,6 +656,7 @@ export const advancedScanMarketGroupQuality = async (tradeEngine, rawConfig = {}
 
     if (shouldReleaseScannerLock(tradeEngine) || isScannerLockStale(tradeEngine, state)) {
         releaseScannerLock(state);
+        tradeEngine._advancedMarketScannerWake = null;
     } else if (state.lockedSymbol && rawConfig.sleepDuringTrade !== false) {
         return getLockedScanResult(state);
     } else if (hasActiveBollingerCycle(tradeEngine) && state.bestSymbol && rawConfig.sleepDuringTrade !== false) {
