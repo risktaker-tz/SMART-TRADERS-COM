@@ -198,6 +198,10 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return mode === 'stop_loss' ? profit <= -threshold : profit >= threshold;
     }
 
+    isLastContractResult(result) {
+        return this.lastContractResult === result;
+    }
+
     loginAndGetBalance(token) {
         if (this.token === token) {
             return Promise.resolve();

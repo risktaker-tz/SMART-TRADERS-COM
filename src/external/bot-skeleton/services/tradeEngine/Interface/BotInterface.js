@@ -56,6 +56,7 @@ const getBotInterface = tradeEngine => {
         limitManagedStake: maxStake => tradeEngine.limitManagedStake(maxStake),
         getManagedStake: () => tradeEngine.getManagedStake(),
         isSessionProfitTargetReached: (mode, amount) => tradeEngine.isSessionProfitTargetReached(mode, amount),
+        isLastContractResult: result => tradeEngine.isLastContractResult(result),
         consumeDigitZoneEvent: () => tradeEngine.consumeDigitZoneEvent(),
         getDigitZoneEventTitle: () => tradeEngine.getDigitZoneEventTitle(),
         getDigitZoneEventDetails: () => tradeEngine.getDigitZoneEventDetails(),

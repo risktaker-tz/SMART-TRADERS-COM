@@ -213,6 +213,11 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'isLastContractResult',
+            js_interpreter.nativeToPseudo(bot_interface.isLastContractResult)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'consumeDigitZoneEvent',
             js_interpreter.nativeToPseudo(bot_interface.consumeDigitZoneEvent)
         );

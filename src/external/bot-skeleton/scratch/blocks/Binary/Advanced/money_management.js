@@ -53,19 +53,19 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.money_set_base_stake = bl
 window.Blockly.Blocks.money_apply_martingale = {
     init() {
         this.jsonInit({
-            message0: localize('Apply martingale factor %1'),
+            message0: localize('Multiply managed stake by %1'),
             args0: [{ type: 'input_value', name: 'FACTOR', check: 'Number' }],
             previousStatement: null,
             nextStatement: null,
             ...moneyBlockColours,
-            tooltip: localize('Multiplies the current stake by the factor. Default is 2.'),
+            tooltip: localize('Multiplies the current managed stake by the factor. Place it anywhere your bot logic needs it.'),
             category: window.Blockly.Categories.Advanced_Market,
         });
     },
     meta: makeMoneyMeta(
-        'Apply martingale',
-        'Multiplies the current stake after a loss. The factor can be a number or variable.',
-        'money, martingale, loss, factor'
+        'Multiply managed stake',
+        'Multiplies the current managed stake. The factor can be a number or variable.',
+        'money, martingale, multiply, stake, factor'
     ),
     customContextMenu(menu) {
         modifyContextMenu(menu);
@@ -186,14 +186,14 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.money_current_stake = () 
 window.Blockly.Blocks.money_session_profit_check = {
     init() {
         this.jsonInit({
-            message0: localize('session P/L is %1 %2'),
+            message0: localize('session %1 reached at %2'),
             args0: [
                 {
                     type: 'field_dropdown',
                     name: 'MODE',
                     options: [
-                        [localize('at or above profit'), 'take_profit'],
-                        [localize('at or below loss'), 'stop_loss'],
+                        [localize('profit'), 'take_profit'],
+                        [localize('loss'), 'stop_loss'],
                     ],
                 },
                 { type: 'input_value', name: 'AMOUNT', check: 'Number' },
@@ -226,4 +226,41 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.money_session_profit_chec
         `Bot.isSessionProfitTargetReached('${mode}', ${amount})`,
         window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
     ];
+};
+
+window.Blockly.Blocks.money_last_result_is = {
+    init() {
+        this.jsonInit({
+            message0: localize('last result is %1'),
+            args0: [
+                {
+                    type: 'field_dropdown',
+                    name: 'RESULT',
+                    options: [
+                        [localize('win'), 'win'],
+                        [localize('loss'), 'loss'],
+                    ],
+                },
+            ],
+            output: 'Boolean',
+            outputShape: window.Blockly.OUTPUT_SHAPE_HEXAGONAL,
+            ...moneyBlockColours,
+            tooltip: localize('Use in if blocks to check whether the latest settled contract result was win or loss.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+    },
+    meta: makeMoneyMeta(
+        'If last result is win/loss',
+        'Boolean condition for checking the latest settled contract result.',
+        'money, result, win, loss, condition'
+    ),
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.money_last_result_is = block => {
+    const result = block.getFieldValue('RESULT') || 'win';
+
+    return [`Bot.isLastContractResult('${result}')`, window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC];
 };

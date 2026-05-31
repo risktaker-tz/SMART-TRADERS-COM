@@ -605,6 +605,12 @@ export const ToolboxItems = () =>
                         </Value>
                     </Block>
                     <Block type='money_current_stake' />
+                    <Block type='money_last_result_is'>
+                        <Field name='RESULT'>win</Field>
+                    </Block>
+                    <Block type='money_last_result_is'>
+                        <Field name='RESULT'>loss</Field>
+                    </Block>
                     <Block type='money_session_profit_check'>
                         <Field name='MODE'>take_profit</Field>
                         <Value name='AMOUNT'>

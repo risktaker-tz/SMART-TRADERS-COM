@@ -40,6 +40,8 @@ export default Engine =>
             const profit = getRoundedNumber(Number(sellPrice) - Number(buyPrice), currency);
 
             const win = profit > 0;
+            this.lastContractResult = win ? 'win' : 'loss';
+            this.lastContractProfit = profit;
 
             const accountStat = this.getAccountStat();
 
