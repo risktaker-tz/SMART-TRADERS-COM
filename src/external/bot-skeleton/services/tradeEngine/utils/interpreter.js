@@ -178,6 +178,11 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'applyManagedStake',
+            js_interpreter.nativeToPseudo(bot_interface.applyManagedStake)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'setManagedBaseStake',
             js_interpreter.nativeToPseudo(bot_interface.setManagedBaseStake)
         );

@@ -49,6 +49,7 @@ const getBotInterface = tradeEngine => {
         getHedgePairEventDetails: () => tradeEngine.getHedgePairEvent().details,
         getHedgePairEventStatus: () => tradeEngine.getHedgePairEvent().status,
         getHedgePairDefaultStake: () => Number(tradeEngine.tradeOptions?.amount || 1),
+        applyManagedStake: amount => tradeEngine.applyManagedStake(amount),
         setManagedBaseStake: amount => tradeEngine.setManagedBaseStake(amount),
         applyManagedMartingale: factor => tradeEngine.applyManagedMartingale(factor),
         setManagedStakeFromBalancePercent: percent => tradeEngine.setManagedStakeFromBalancePercent(percent),

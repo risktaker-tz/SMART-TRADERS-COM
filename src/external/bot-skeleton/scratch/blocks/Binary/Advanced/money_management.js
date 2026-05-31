@@ -8,6 +8,12 @@ const numberCode = (block, inputName, fallback) =>
         window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC
     ) || fallback;
 
+const variableName = (block, fieldName = 'VAR') =>
+    window.Blockly.JavaScript.variableDB_.getName(
+        block.getFieldValue(fieldName),
+        window.Blockly.Variables.CATEGORY_NAME
+    );
+
 const makeMoneyMeta =
     (displayName, description, keyWords = '') =>
     () => ({
@@ -50,6 +56,45 @@ window.Blockly.Blocks.money_set_base_stake = {
 window.Blockly.JavaScript.javascriptGenerator.forBlock.money_set_base_stake = block =>
     `Bot.setManagedBaseStake(${numberCode(block, 'AMOUNT', '0.35')});\n`;
 
+window.Blockly.Blocks.money_set_stake_variable = {
+    init() {
+        this.jsonInit({
+            message0: localize('Set stake variable %1 to %2'),
+            args0: [
+                {
+                    type: 'field_variable',
+                    name: 'VAR',
+                    variable: localize('stake'),
+                },
+                { type: 'input_value', name: 'AMOUNT', check: 'Number' },
+            ],
+            previousStatement: null,
+            nextStatement: null,
+            ...moneyBlockColours,
+            tooltip: localize('Sets a stake variable and syncs the same value into managed stake.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+    },
+    meta: makeMoneyMeta(
+        'Set stake variable',
+        'Sets a user stake variable and makes purchase/hedge blocks able to reuse that value.',
+        'money, stake, variable, set'
+    ),
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    getRequiredValueInputs() {
+        return { AMOUNT: null };
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.money_set_stake_variable = block => {
+    const stakeVar = variableName(block);
+    const amount = numberCode(block, 'AMOUNT', '0.35');
+
+    return `${stakeVar} = Bot.setManagedBaseStake(${amount});\n`;
+};
+
 window.Blockly.Blocks.money_apply_martingale = {
     init() {
         this.jsonInit({
@@ -77,6 +122,45 @@ window.Blockly.Blocks.money_apply_martingale = {
 
 window.Blockly.JavaScript.javascriptGenerator.forBlock.money_apply_martingale = block =>
     `Bot.applyManagedMartingale(${numberCode(block, 'FACTOR', '2')});\n`;
+
+window.Blockly.Blocks.money_multiply_stake_variable = {
+    init() {
+        this.jsonInit({
+            message0: localize('Multiply stake variable %1 by %2'),
+            args0: [
+                {
+                    type: 'field_variable',
+                    name: 'VAR',
+                    variable: localize('stake'),
+                },
+                { type: 'input_value', name: 'FACTOR', check: 'Number' },
+            ],
+            previousStatement: null,
+            nextStatement: null,
+            ...moneyBlockColours,
+            tooltip: localize('Multiplies a stake variable and syncs the result into managed stake.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+    },
+    meta: makeMoneyMeta(
+        'Multiply stake variable',
+        'Multiplies a chosen stake variable by a factor. Useful for martingale or any custom stake progression.',
+        'money, stake, variable, martingale, multiply'
+    ),
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    getRequiredValueInputs() {
+        return { FACTOR: null };
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.money_multiply_stake_variable = block => {
+    const stakeVar = variableName(block);
+    const factor = numberCode(block, 'FACTOR', '2');
+
+    return `${stakeVar} = Bot.applyManagedStake((Number(${stakeVar}) || Bot.getManagedStake()) * (${factor}));\n`;
+};
 
 window.Blockly.Blocks.money_stake_from_balance_percent = {
     init() {
@@ -106,6 +190,45 @@ window.Blockly.Blocks.money_stake_from_balance_percent = {
 window.Blockly.JavaScript.javascriptGenerator.forBlock.money_stake_from_balance_percent = block =>
     `Bot.setManagedStakeFromBalancePercent(${numberCode(block, 'PERCENT', '10')});\n`;
 
+window.Blockly.Blocks.money_set_stake_variable_from_balance_percent = {
+    init() {
+        this.jsonInit({
+            message0: localize('Set stake variable %1 from balance % %2'),
+            args0: [
+                {
+                    type: 'field_variable',
+                    name: 'VAR',
+                    variable: localize('stake'),
+                },
+                { type: 'input_value', name: 'PERCENT', check: 'Number' },
+            ],
+            previousStatement: null,
+            nextStatement: null,
+            ...moneyBlockColours,
+            tooltip: localize('Calculates stake from balance percentage, saves it to a variable, and syncs managed stake.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+    },
+    meta: makeMoneyMeta(
+        'Set stake variable from balance percent',
+        'Calculates a stake from account balance and stores it in the chosen variable.',
+        'money, balance, percent, stake, variable'
+    ),
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    getRequiredValueInputs() {
+        return { PERCENT: null };
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.money_set_stake_variable_from_balance_percent = block => {
+    const stakeVar = variableName(block);
+    const percent = numberCode(block, 'PERCENT', '10');
+
+    return `${stakeVar} = Bot.setManagedStakeFromBalancePercent(${percent});\n`;
+};
+
 window.Blockly.Blocks.money_reset_stake_to_base = {
     init() {
         this.jsonInit({
@@ -128,6 +251,40 @@ window.Blockly.Blocks.money_reset_stake_to_base = {
 };
 
 window.Blockly.JavaScript.javascriptGenerator.forBlock.money_reset_stake_to_base = () => 'Bot.resetManagedStake();\n';
+
+window.Blockly.Blocks.money_reset_stake_variable_to_base = {
+    init() {
+        this.jsonInit({
+            message0: localize('Reset stake variable %1 to base'),
+            args0: [
+                {
+                    type: 'field_variable',
+                    name: 'VAR',
+                    variable: localize('stake'),
+                },
+            ],
+            previousStatement: null,
+            nextStatement: null,
+            ...moneyBlockColours,
+            tooltip: localize('Resets managed stake to base and saves the value into the chosen stake variable.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+    },
+    meta: makeMoneyMeta(
+        'Reset stake variable to base',
+        'Resets the chosen stake variable back to the saved base stake.',
+        'money, stake, variable, reset, base'
+    ),
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.money_reset_stake_variable_to_base = block => {
+    const stakeVar = variableName(block);
+
+    return `${stakeVar} = Bot.resetManagedStake();\n`;
+};
 
 window.Blockly.Blocks.money_limit_max_stake = {
     init() {
@@ -157,6 +314,45 @@ window.Blockly.Blocks.money_limit_max_stake = {
 window.Blockly.JavaScript.javascriptGenerator.forBlock.money_limit_max_stake = block =>
     `Bot.limitManagedStake(${numberCode(block, 'MAX_STAKE', '10')});\n`;
 
+window.Blockly.Blocks.money_limit_stake_variable = {
+    init() {
+        this.jsonInit({
+            message0: localize('Limit stake variable %1 max to %2'),
+            args0: [
+                {
+                    type: 'field_variable',
+                    name: 'VAR',
+                    variable: localize('stake'),
+                },
+                { type: 'input_value', name: 'MAX_STAKE', check: 'Number' },
+            ],
+            previousStatement: null,
+            nextStatement: null,
+            ...moneyBlockColours,
+            tooltip: localize('Caps the chosen stake variable and syncs the capped value into managed stake.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+    },
+    meta: makeMoneyMeta(
+        'Limit stake variable',
+        'Caps a stake variable at a maximum value.',
+        'money, stake, variable, max, cap'
+    ),
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    getRequiredValueInputs() {
+        return { MAX_STAKE: null };
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.money_limit_stake_variable = block => {
+    const stakeVar = variableName(block);
+    const maxStake = numberCode(block, 'MAX_STAKE', '10');
+
+    return `Bot.limitManagedStake(${maxStake});\n${stakeVar} = Bot.applyManagedStake(Number(${stakeVar}) || Bot.getManagedStake());\n`;
+};
+
 window.Blockly.Blocks.money_current_stake = {
     init() {
         this.jsonInit({
@@ -182,6 +378,40 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.money_current_stake = () 
     'Bot.getManagedStake()',
     window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
 ];
+
+window.Blockly.Blocks.money_save_current_stake_to_variable = {
+    init() {
+        this.jsonInit({
+            message0: localize('Save current managed stake to %1'),
+            args0: [
+                {
+                    type: 'field_variable',
+                    name: 'VAR',
+                    variable: localize('stake'),
+                },
+            ],
+            previousStatement: null,
+            nextStatement: null,
+            ...moneyBlockColours,
+            tooltip: localize('Copies the current managed stake into a variable so other blocks can use it.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+    },
+    meta: makeMoneyMeta(
+        'Save current managed stake to variable',
+        'Copies current managed stake into a chosen variable.',
+        'money, stake, variable, current'
+    ),
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.money_save_current_stake_to_variable = block => {
+    const stakeVar = variableName(block);
+
+    return `${stakeVar} = Bot.getManagedStake();\n`;
+};
 
 window.Blockly.Blocks.money_session_profit_check = {
     init() {
