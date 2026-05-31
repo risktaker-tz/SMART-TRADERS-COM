@@ -4,6 +4,7 @@ const DEFAULT_SCAN_LIMIT = 8;
 const DEFAULT_HISTORY_COUNT = 80;
 const MAX_SCAN_LIMIT = 24;
 const MAX_HISTORY_COUNT = 1000;
+const DEFAULT_CANDLE_COUNT = 120;
 
 export const ADVANCED_MARKET_GROUPS = {
     continuous_indices: 'Continuous Indices',
@@ -147,6 +148,12 @@ const ensureScannerState = tradeEngine => {
     return tradeEngine.advancedMarketScanner;
 };
 
+const hasActiveBollingerCycle = tradeEngine => {
+    const states = Object.values(tradeEngine?._bollingerCustomStates || {});
+
+    return states.some(state => ['looking_entry', 'trading_wins', 'recovery'].includes(state?.state));
+};
+
 const fetchTickHistory = async ({ symbol, count }) => {
     const response = await api_base.api?.send?.({
         ticks_history: symbol,
@@ -158,6 +165,59 @@ const fetchTickHistory = async ({ symbol, count }) => {
     });
 
     return response?.history || {};
+};
+
+const fetchCandleHistory = async ({ symbol, count, granularity }) => {
+    const response = await api_base.api?.send?.({
+        ticks_history: symbol,
+        end: 'latest',
+        start: 1,
+        style: 'candles',
+        count,
+        granularity,
+        adjust_start_time: 1,
+    });
+
+    return response?.candles || [];
+};
+
+const candleValue = (candle, applyTo = 'close') => {
+    const key = ['open', 'high', 'low', 'close'].includes(applyTo) ? applyTo : 'close';
+    return Number(candle?.[key]);
+};
+
+const calculateBollingerAt = (candles, config) => {
+    const period = normalizePositiveInt(config.period, 10, 200);
+    const deviation = Number.isFinite(Number(config.deviation)) ? Number(config.deviation) : 0.9;
+    const shift = Math.max(0, Math.floor(Number(config.shift) || 0));
+    const targetIndex = candles.length - 2 - shift;
+    const start = targetIndex - period + 1;
+
+    if (targetIndex < 0 || start < 0) {
+        return null;
+    }
+
+    const values = candles.slice(start, targetIndex + 1).map(candle => candleValue(candle, config.applyTo));
+
+    if (values.length !== period || values.some(value => !Number.isFinite(value))) {
+        return null;
+    }
+
+    const middle = values.reduce((total, value) => total + value, 0) / period;
+    const variance = values.reduce((total, value) => total + (value - middle) ** 2, 0) / period;
+    const standardDeviation = Math.sqrt(variance);
+    const upper = middle + standardDeviation * deviation;
+    const lower = middle - standardDeviation * deviation;
+    const price = values[values.length - 1];
+    const targetCandle = candles[targetIndex];
+
+    return {
+        lower,
+        middle,
+        price,
+        targetCandle,
+        upper,
+    };
 };
 
 const scanOneMarket = async (market, historyCount) => {
@@ -283,6 +343,112 @@ export const advancedScanMarkets = async (tradeEngine, rawConfig = {}) => {
 
     return {
         scanned: marketEntries.length,
+        bestSymbol: state.bestSymbol,
+        bestDisplayName: state.bestDisplayName,
+        errors: state.errors.length,
+    };
+};
+
+export const advancedScanBollingerRiseMarkets = async (tradeEngine, rawConfig = {}) => {
+    const group = rawConfig.group || 'continuous_indices';
+    const maxMarkets = normalizePositiveInt(rawConfig.maxMarkets, DEFAULT_SCAN_LIMIT, MAX_SCAN_LIMIT);
+    const period = normalizePositiveInt(rawConfig.period, 10, 200);
+    const deviation = Number.isFinite(Number(rawConfig.deviation)) ? Number(rawConfig.deviation) : 0.9;
+    const shift = Math.max(0, Math.floor(Number(rawConfig.shift) || 0));
+    const timeframe = rawConfig.timeframe || 'default';
+    const granularity = timeframe === 'default' ? tradeEngine.options?.candleInterval || 60 : timeframe;
+    const candleCount = Math.max(DEFAULT_CANDLE_COUNT, period + shift + 10);
+    const state = ensureScannerState(tradeEngine);
+
+    if (hasActiveBollingerCycle(tradeEngine) && state.bestSymbol) {
+        return {
+            scanned: 0,
+            matched: state.bestStrategy === 'bollinger_rise_breakout' ? 1 : 0,
+            bestSymbol: state.bestSymbol,
+            bestDisplayName: state.bestDisplayName,
+            errors: 0,
+            sleeping: true,
+        };
+    }
+
+    const symbols = (await getAdvancedMarketGroupSymbols(group)).slice(0, maxMarkets);
+
+    state.lastGroup = group;
+    state.scannedAt = Date.now();
+    state.errors = [];
+
+    const marketEntries = await Promise.all(
+        symbols.map(async market => {
+            try {
+                const candles = await fetchCandleHistory({
+                    symbol: market.symbol,
+                    count: candleCount,
+                    granularity,
+                });
+                const bands = calculateBollingerAt(candles, {
+                    applyTo: rawConfig.applyTo || 'close',
+                    deviation,
+                    period,
+                    shift,
+                });
+                const breakoutConfirmed = Boolean(bands && bands.price > bands.upper);
+                const breakoutDistance = breakoutConfirmed ? bands.price - bands.upper : 0;
+                const priorClose = Number(candles[candles.length - 3 - shift]?.close);
+                const momentumScore =
+                    breakoutConfirmed && Number.isFinite(priorClose) ? Math.max(0, bands.price - priorClose) : 0;
+
+                return {
+                    ...market,
+                    candles,
+                    historyCount: candles.length,
+                    bollingerRiseConfirmed: breakoutConfirmed,
+                    breakoutDistance,
+                    movementScore: breakoutDistance + momentumScore,
+                    lastEpoch: Number(bands?.targetCandle?.epoch) || 0,
+                };
+            } catch (error) {
+                state.errors.push(`${market.symbol}: ${error?.message || 'candle history unavailable'}`);
+                return {
+                    ...market,
+                    candles: [],
+                    historyCount: 0,
+                    bollingerRiseConfirmed: false,
+                    breakoutDistance: 0,
+                    movementScore: 0,
+                    lastEpoch: 0,
+                };
+            }
+        })
+    );
+
+    state.markets = {
+        ...(state.markets || {}),
+        ...marketEntries.reduce((accumulator, market) => {
+            accumulator[market.symbol] = {
+                ...(state.markets?.[market.symbol] || {}),
+                ...market,
+            };
+            return accumulator;
+        }, {}),
+    };
+
+    const best = marketEntries
+        .filter(market => market.bollingerRiseConfirmed)
+        .sort((first, second) => {
+            if (second.movementScore !== first.movementScore) {
+                return second.movementScore - first.movementScore;
+            }
+
+            return second.lastEpoch - first.lastEpoch;
+        })[0];
+
+    state.bestSymbol = best?.symbol || '';
+    state.bestDisplayName = best?.displayName || state.bestSymbol;
+    state.bestStrategy = best ? 'bollinger_rise_breakout' : '';
+
+    return {
+        scanned: marketEntries.length,
+        matched: marketEntries.filter(market => market.bollingerRiseConfirmed).length,
         bestSymbol: state.bestSymbol,
         bestDisplayName: state.bestDisplayName,
         errors: state.errors.length,
