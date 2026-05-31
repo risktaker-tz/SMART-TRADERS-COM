@@ -18,6 +18,9 @@ const purchase_block_types = [
     'purchase_over_under_hedge',
     'purchase_digit_zone_hedge_strategy',
     'purchase_only_runs_hedge',
+    'purchase_dual_timed_hedge',
+    'purchase_dual_single_barrier_hedge',
+    'purchase_dual_symmetric_barrier_hedge',
 ];
 
 export const inject_workspace_options = {
@@ -92,6 +95,9 @@ export const validateErrorOnBlockDelete = () => {
         'purchase_over_under_hedge',
         'purchase_digit_zone_hedge_strategy',
         'purchase_only_runs_hedge',
+        'purchase_dual_timed_hedge',
+        'purchase_dual_single_barrier_hedge',
+        'purchase_dual_symmetric_barrier_hedge',
         'before_purchase',
     ];
     if (required_block_types?.includes(window.Blockly?.getSelected()?.type)) {
@@ -436,6 +442,9 @@ const getDisabledBlocks = required_blocks_check => {
         'purchase_over_under_hedge',
         'purchase_digit_zone_hedge_strategy',
         'purchase_only_runs_hedge',
+        'purchase_dual_timed_hedge',
+        'purchase_dual_single_barrier_hedge',
+        'purchase_dual_symmetric_barrier_hedge',
     ];
     const disabled_blocks = Object.fromEntries(
         workspace
@@ -449,6 +458,9 @@ const getDisabledBlocks = required_blocks_check => {
         'purchase_over_under_hedge',
         'purchase_digit_zone_hedge_strategy',
         'purchase_only_runs_hedge',
+        'purchase_dual_timed_hedge',
+        'purchase_dual_single_barrier_hedge',
+        'purchase_dual_symmetric_barrier_hedge',
         'trade_definition',
         'trade_definition_tradeoptions',
     ];
@@ -491,6 +503,9 @@ export const isAllRequiredBlocksEnabled = workspace => {
         'purchase_over_under_hedge',
         'purchase_digit_zone_hedge_strategy',
         'purchase_only_runs_hedge',
+        'purchase_dual_timed_hedge',
+        'purchase_dual_single_barrier_hedge',
+        'purchase_dual_symmetric_barrier_hedge',
     ];
 
     const required_blocks_check = getAllRequiredBlocks(workspace, required_block_types);

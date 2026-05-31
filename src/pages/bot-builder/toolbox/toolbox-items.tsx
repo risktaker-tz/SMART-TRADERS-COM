@@ -444,6 +444,90 @@ export const ToolboxItems = () =>
                     <Block type='hedge_partially_placed' />
                     <Block type='hedge_reset_result' />
                 </Category>
+                <Category id='hedging_dual_timed' name={localize('Timed contract hedge')}>
+                    <Block type='purchase_dual_timed_hedge'>
+                        <Field name='CONTRACT_A'>CALL</Field>
+                        <Value name='DURATION_A'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>2</Field>
+                            </Shadow>
+                        </Value>
+                        <Field name='CONTRACT_B'>PUT</Field>
+                        <Value name='DURATION_B'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>2</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='TOTAL_STAKE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='hedge_pair_event_title' />
+                    <Block type='hedge_pair_event_details' />
+                </Category>
+                <Category id='hedging_single_barrier' name={localize('Single-barrier hedge')}>
+                    <Block type='purchase_dual_single_barrier_hedge'>
+                        <Field name='CONTRACT_A'>DIGITUNDER</Field>
+                        <Value name='BARRIER_A'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>4</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='DURATION_A'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                        <Field name='CONTRACT_B'>DIGITOVER</Field>
+                        <Value name='BARRIER_B'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>5</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='DURATION_B'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='TOTAL_STAKE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='hedge_pair_event_title' />
+                    <Block type='hedge_pair_event_details' />
+                </Category>
+                <Category id='hedging_symmetric_barrier' name={localize('Symmetric barrier hedge')}>
+                    <Block type='purchase_dual_symmetric_barrier_hedge'>
+                        <Field name='CONTRACT_A'>EXPIRYRANGE</Field>
+                        <Field name='CONTRACT_B'>EXPIRYMISS</Field>
+                        <Value name='POSITIVE_BARRIER'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='DURATION_A'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>5</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='DURATION_B'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>5</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='TOTAL_STAKE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='hedge_pair_event_title' />
+                    <Block type='hedge_pair_event_details' />
+                </Category>
             </Category>
             <Category id='advanced_market' name={localize('Advanced')}>
                 <Category id='advanced_market_groups' name={localize('Market groups')}>
