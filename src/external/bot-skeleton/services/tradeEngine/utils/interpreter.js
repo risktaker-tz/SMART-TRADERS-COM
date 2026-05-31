@@ -308,6 +308,26 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'advancedScanBollingerRiseMarkets',
+            createAsync(js_interpreter, bot_interface.advancedScanBollingerRiseMarkets)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'advancedScanBollingerFallMarkets',
+            createAsync(js_interpreter, bot_interface.advancedScanBollingerFallMarkets)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'advancedScanMarketGroupQuality',
+            createAsync(js_interpreter, bot_interface.advancedScanMarketGroupQuality)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getAdvancedBestMarketFound',
+            js_interpreter.nativeToPseudo(bot_interface.getAdvancedBestMarketFound)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'getAdvancedBestMarketSymbol',
             js_interpreter.nativeToPseudo(bot_interface.getAdvancedBestMarketSymbol)
         );
@@ -318,8 +338,23 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'getAdvancedBestMarketReason',
+            js_interpreter.nativeToPseudo(bot_interface.getAdvancedBestMarketReason)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getAdvancedBestMarketScore',
+            js_interpreter.nativeToPseudo(bot_interface.getAdvancedBestMarketScore)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'getAdvancedScanSummary',
             js_interpreter.nativeToPseudo(bot_interface.getAdvancedScanSummary)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getAdvancedQualityScanDetails',
+            js_interpreter.nativeToPseudo(bot_interface.getAdvancedQualityScanDetails)
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
