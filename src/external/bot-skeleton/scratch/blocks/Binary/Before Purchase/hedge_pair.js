@@ -73,6 +73,104 @@ const runsHedgeNotificationXml = {
     ON_ERROR: hedgeNotificationXml.ON_ERROR,
 };
 
+const dualHedgeNotificationXml = {
+    ON_REQUEST: `
+        <block type="notify">
+            <field name="NOTIFICATION_TYPE">info</field>
+            <field name="NOTIFICATION_SOUND">silent</field>
+            <value name="MESSAGE">
+                <shadow type="text">
+                    <field name="TEXT">Dual hedge: sending both contracts together</field>
+                </shadow>
+            </value>
+        </block>`,
+    ON_SUCCESS: hedgeNotificationXml.ON_SUCCESS,
+    ON_PARTIAL: hedgeNotificationXml.ON_PARTIAL,
+    ON_ERROR: hedgeNotificationXml.ON_ERROR,
+};
+
+const timedHedgeContractOptions = [
+    [localize('Rise'), 'CALL'],
+    [localize('Fall'), 'PUT'],
+    [localize('Only Ups'), 'RUNHIGH'],
+    [localize('Only Downs'), 'RUNLOW'],
+    [localize('High Tick'), 'TICKHIGH'],
+    [localize('Low Tick'), 'TICKLOW'],
+    [localize('Asian Up'), 'ASIANU'],
+    [localize('Asian Down'), 'ASIAND'],
+];
+
+const singleBarrierHedgeContractOptions = [
+    [localize('Digit Over'), 'DIGITOVER'],
+    [localize('Digit Under'), 'DIGITUNDER'],
+    [localize('Digit Matches'), 'DIGITMATCH'],
+    [localize('Digit Differs'), 'DIGITDIFF'],
+    [localize('Touch'), 'ONETOUCH'],
+    [localize('No Touch'), 'NOTOUCH'],
+    [localize('Higher'), 'CALL'],
+    [localize('Lower'), 'PUT'],
+    [localize('Reset Call'), 'RESETCALL'],
+    [localize('Reset Put'), 'RESETPUT'],
+];
+
+const doubleBarrierHedgeContractOptions = [
+    [localize('Ends Between'), 'EXPIRYRANGE'],
+    [localize('Ends Outside'), 'EXPIRYMISS'],
+    [localize('Stays Between'), 'RANGE'],
+    [localize('Goes Outside'), 'UPORDOWN'],
+];
+
+const shouldLoadDefaultNotifications = (block, event) =>
+    block.workspace &&
+    !block.workspace.options.readOnly &&
+    !window.Blockly.derivWorkspace.isFlyoutVisible &&
+    !block.has_loaded_default_notifications &&
+    event.type === window.Blockly.Events.BLOCK_CREATE &&
+    event.ids?.includes(block.id);
+
+const loadDefaultNotificationsForBlock = (block, notificationXml) => {
+    if (!block.workspace || block.isDisposed?.()) {
+        return;
+    }
+
+    runGroupedEvents(false, () => {
+        Object.entries(notificationXml).forEach(([inputName, blockXml]) => {
+            const input = block.getInput(inputName);
+
+            if (!input?.connection || input.connection.targetBlock()) {
+                return;
+            }
+
+            const blockNode = getBlockNodeFromXml(blockXml);
+            const notificationBlock = window.Blockly.Xml.domToBlock(blockNode, block.workspace);
+
+            input.connection.connect(notificationBlock.previousConnection);
+            notificationBlock.initSvg();
+            notificationBlock.renderEfficiently();
+        });
+    });
+};
+
+const dualHedgeGenerator = ({ block, configCode, statusPrefix }) => {
+    const requestCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_REQUEST');
+    const successCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_SUCCESS');
+    const partialCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_PARTIAL');
+    const errorCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_ERROR');
+    const statusVar = `${statusPrefix}_${block.id.replace(/[^a-zA-Z0-9_$]/g, '_')}`;
+
+    return `Bot.highlightBlock('${block.id}');
+${requestCode}
+Bot.purchaseDualContractHedge(${configCode});
+var ${statusVar} = Bot.getHedgePairEventStatus();
+if (${statusVar} === 'success') {
+${successCode}}
+if (${statusVar} === 'partial') {
+${partialCode}}
+if (${statusVar} === 'blocked' || ${statusVar} === 'error') {
+${errorCode}}
+Bot.consumeHedgePairEvent();\n`;
+};
+
 window.Blockly.Blocks.purchase_over_under_hedge = {
     init() {
         this.jsonInit({
@@ -465,6 +563,275 @@ ${errorCode}        }
         Bot.consumeHedgePairEvent();
     }
 }\n`;
+};
+
+window.Blockly.Blocks.purchase_dual_timed_hedge = {
+    init() {
+        this.jsonInit({
+            message0: localize('Purchase timed hedge %1 for %2 ticks and %3 for %4 ticks'),
+            message1: localize('Total hedge stake, auto minimum 0.35 each leg: %1'),
+            message2: localize('before hedge request %1'),
+            message3: localize('when hedge pair is placed %1'),
+            message4: localize('when hedge is partial %1'),
+            message5: localize('when hedge is blocked or failed %1'),
+            args0: [
+                { type: 'field_dropdown', name: 'CONTRACT_A', options: timedHedgeContractOptions },
+                { type: 'input_value', name: 'DURATION_A', check: 'Number' },
+                { type: 'field_dropdown', name: 'CONTRACT_B', options: timedHedgeContractOptions },
+                { type: 'input_value', name: 'DURATION_B', check: 'Number' },
+            ],
+            args1: [{ type: 'input_value', name: 'TOTAL_STAKE', check: 'Number' }],
+            args2: [{ type: 'input_statement', name: 'ON_REQUEST' }],
+            args3: [{ type: 'input_statement', name: 'ON_SUCCESS' }],
+            args4: [{ type: 'input_statement', name: 'ON_PARTIAL' }],
+            args5: [{ type: 'input_statement', name: 'ON_ERROR' }],
+            previousStatement: 'Purchase',
+            colour: window.Blockly.Colours.Special1.colour,
+            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+            tooltip: localize(
+                'Places two no-barrier contracts at the same entry. Each leg can have its own tick duration and the total stake is split equally.'
+            ),
+            category: window.Blockly.Categories.Hedging,
+        });
+        this.setNextStatement(false);
+        this.setInputsInline(false);
+        this.has_loaded_default_notifications = false;
+    },
+    meta() {
+        return {
+            display_name: localize('Timed dual hedge'),
+            description: localize(
+                'Buys two duration-only contracts together, such as Rise/Fall, Only Ups/Only Downs, or High/Low Tick.'
+            ),
+            key_words: localize('hedge, rise, fall, only ups, only downs, high tick, low tick'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    onchange(event) {
+        if (!shouldLoadDefaultNotifications(this, event)) return;
+        this.has_loaded_default_notifications = true;
+        window.setTimeout(() => loadDefaultNotificationsForBlock(this, dualHedgeNotificationXml), 0);
+    },
+    getRequiredValueInputs() {
+        return {
+            DURATION_A: null,
+            DURATION_B: null,
+            TOTAL_STAKE: null,
+        };
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_dual_timed_hedge = block => {
+    const contractA = block.getFieldValue('CONTRACT_A') || 'CALL';
+    const contractB = block.getFieldValue('CONTRACT_B') || 'PUT';
+    const durationA = numberCode(block, 'DURATION_A', '1');
+    const durationB = numberCode(block, 'DURATION_B', '1');
+    const totalStake = numberCode(block, 'TOTAL_STAKE', 'Bot.getHedgePairDefaultStake()');
+
+    return dualHedgeGenerator({
+        block,
+        statusPrefix: 'timed_dual_hedge_status',
+        configCode: `{
+    labelA: '${contractA}',
+    contractTypeA: '${contractA}',
+    durationA: ${durationA},
+    durationUnitA: 't',
+    labelB: '${contractB}',
+    contractTypeB: '${contractB}',
+    durationB: ${durationB},
+    durationUnitB: 't',
+    totalStake: ${totalStake}
+}`,
+    });
+};
+
+window.Blockly.Blocks.purchase_dual_single_barrier_hedge = {
+    init() {
+        this.jsonInit({
+            message0: localize('Purchase barrier hedge %1 barrier %2 for %3 ticks and %4 barrier %5 for %6 ticks'),
+            message1: localize('Total hedge stake, auto minimum 0.35 each leg: %1'),
+            message2: localize('before hedge request %1'),
+            message3: localize('when hedge pair is placed %1'),
+            message4: localize('when hedge is partial %1'),
+            message5: localize('when hedge is blocked or failed %1'),
+            args0: [
+                { type: 'field_dropdown', name: 'CONTRACT_A', options: singleBarrierHedgeContractOptions },
+                { type: 'input_value', name: 'BARRIER_A' },
+                { type: 'input_value', name: 'DURATION_A', check: 'Number' },
+                { type: 'field_dropdown', name: 'CONTRACT_B', options: singleBarrierHedgeContractOptions },
+                { type: 'input_value', name: 'BARRIER_B' },
+                { type: 'input_value', name: 'DURATION_B', check: 'Number' },
+            ],
+            args1: [{ type: 'input_value', name: 'TOTAL_STAKE', check: 'Number' }],
+            args2: [{ type: 'input_statement', name: 'ON_REQUEST' }],
+            args3: [{ type: 'input_statement', name: 'ON_SUCCESS' }],
+            args4: [{ type: 'input_statement', name: 'ON_PARTIAL' }],
+            args5: [{ type: 'input_statement', name: 'ON_ERROR' }],
+            previousStatement: 'Purchase',
+            colour: window.Blockly.Colours.Special1.colour,
+            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+            tooltip: localize(
+                'Places two single-barrier or prediction contracts at the same entry. Useful for Over/Under, Match/Differs, Touch/No Touch, Higher/Lower, and Reset hedges.'
+            ),
+            category: window.Blockly.Categories.Hedging,
+        });
+        this.setNextStatement(false);
+        this.setInputsInline(false);
+        this.has_loaded_default_notifications = false;
+    },
+    meta() {
+        return {
+            display_name: localize('Single-barrier dual hedge'),
+            description: localize(
+                'Buys two contracts together where each leg has one editable barrier or prediction value.'
+            ),
+            key_words: localize('hedge, barrier, prediction, match, differs, touch, over, under'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    onchange(event) {
+        if (!shouldLoadDefaultNotifications(this, event)) return;
+        this.has_loaded_default_notifications = true;
+        window.setTimeout(() => loadDefaultNotificationsForBlock(this, dualHedgeNotificationXml), 0);
+    },
+    getRequiredValueInputs() {
+        return {
+            BARRIER_A: null,
+            DURATION_A: null,
+            BARRIER_B: null,
+            DURATION_B: null,
+            TOTAL_STAKE: null,
+        };
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_dual_single_barrier_hedge = block => {
+    const contractA = block.getFieldValue('CONTRACT_A') || 'DIGITUNDER';
+    const contractB = block.getFieldValue('CONTRACT_B') || 'DIGITOVER';
+    const barrierA = valueCode(block, 'BARRIER_A', '4');
+    const barrierB = valueCode(block, 'BARRIER_B', '5');
+    const durationA = numberCode(block, 'DURATION_A', '1');
+    const durationB = numberCode(block, 'DURATION_B', '1');
+    const totalStake = numberCode(block, 'TOTAL_STAKE', 'Bot.getHedgePairDefaultStake()');
+
+    return dualHedgeGenerator({
+        block,
+        statusPrefix: 'single_barrier_dual_hedge_status',
+        configCode: `{
+    labelA: '${contractA}',
+    contractTypeA: '${contractA}',
+    barrierA: ${barrierA},
+    durationA: ${durationA},
+    durationUnitA: 't',
+    labelB: '${contractB}',
+    contractTypeB: '${contractB}',
+    barrierB: ${barrierB},
+    durationB: ${durationB},
+    durationUnitB: 't',
+    totalStake: ${totalStake}
+}`,
+    });
+};
+
+window.Blockly.Blocks.purchase_dual_symmetric_barrier_hedge = {
+    init() {
+        this.jsonInit({
+            message0: localize('Purchase +/- barrier hedge %1 and %2 with positive barrier %3'),
+            message1: localize('Duration ticks: %1 and %2'),
+            message2: localize('Total hedge stake, auto minimum 0.35 each leg: %1'),
+            message3: localize('before hedge request %1'),
+            message4: localize('when hedge pair is placed %1'),
+            message5: localize('when hedge is partial %1'),
+            message6: localize('when hedge is blocked or failed %1'),
+            args0: [
+                { type: 'field_dropdown', name: 'CONTRACT_A', options: doubleBarrierHedgeContractOptions },
+                { type: 'field_dropdown', name: 'CONTRACT_B', options: doubleBarrierHedgeContractOptions },
+                { type: 'input_value', name: 'POSITIVE_BARRIER' },
+            ],
+            args1: [
+                { type: 'input_value', name: 'DURATION_A', check: 'Number' },
+                { type: 'input_value', name: 'DURATION_B', check: 'Number' },
+            ],
+            args2: [{ type: 'input_value', name: 'TOTAL_STAKE', check: 'Number' }],
+            args3: [{ type: 'input_statement', name: 'ON_REQUEST' }],
+            args4: [{ type: 'input_statement', name: 'ON_SUCCESS' }],
+            args5: [{ type: 'input_statement', name: 'ON_PARTIAL' }],
+            args6: [{ type: 'input_statement', name: 'ON_ERROR' }],
+            previousStatement: 'Purchase',
+            colour: window.Blockly.Colours.Special1.colour,
+            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+            tooltip: localize(
+                'Places two double-barrier contracts at the same entry. Enter one positive barrier; the opposite barrier is generated automatically as the negative value.'
+            ),
+            category: window.Blockly.Categories.Hedging,
+        });
+        this.setNextStatement(false);
+        this.setInputsInline(false);
+        this.has_loaded_default_notifications = false;
+    },
+    meta() {
+        return {
+            display_name: localize('Symmetric +/- barrier hedge'),
+            description: localize(
+                'Buys two double-barrier contracts together using +barrier and -barrier automatically.'
+            ),
+            key_words: localize('hedge, ends between, ends outside, stays between, goes outside, barrier2'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    onchange(event) {
+        if (!shouldLoadDefaultNotifications(this, event)) return;
+        this.has_loaded_default_notifications = true;
+        window.setTimeout(() => loadDefaultNotificationsForBlock(this, dualHedgeNotificationXml), 0);
+    },
+    getRequiredValueInputs() {
+        return {
+            POSITIVE_BARRIER: null,
+            DURATION_A: null,
+            DURATION_B: null,
+            TOTAL_STAKE: null,
+        };
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_dual_symmetric_barrier_hedge = block => {
+    const contractA = block.getFieldValue('CONTRACT_A') || 'EXPIRYRANGE';
+    const contractB = block.getFieldValue('CONTRACT_B') || 'EXPIRYMISS';
+    const positiveBarrier = valueCode(block, 'POSITIVE_BARRIER', '1');
+    const durationA = numberCode(block, 'DURATION_A', '5');
+    const durationB = numberCode(block, 'DURATION_B', '5');
+    const totalStake = numberCode(block, 'TOTAL_STAKE', 'Bot.getHedgePairDefaultStake()');
+    const barrierVar = `dual_symmetric_barrier_${block.id.replace(/[^a-zA-Z0-9_$]/g, '_')}`;
+
+    return `var ${barrierVar} = Math.abs(Number(${positiveBarrier}) || 0);
+${dualHedgeGenerator({
+    block,
+    statusPrefix: 'symmetric_dual_hedge_status',
+    configCode: `{
+    labelA: '${contractA}',
+    contractTypeA: '${contractA}',
+    barrierA: '+' + ${barrierVar},
+    barrier2A: '-' + ${barrierVar},
+    durationA: ${durationA},
+    durationUnitA: 't',
+    labelB: '${contractB}',
+    contractTypeB: '${contractB}',
+    barrierB: '+' + ${barrierVar},
+    barrier2B: '-' + ${barrierVar},
+    durationB: ${durationB},
+    durationUnitB: 't',
+    totalStake: ${totalStake}
+}`,
+})}`;
 };
 
 window.Blockly.Blocks.hedge_pair_event_title = {

@@ -148,6 +148,11 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'purchaseDualContractHedge',
+            createAsync(js_interpreter, bot_interface.purchaseDualContractHedge)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'consumeHedgePairEvent',
             js_interpreter.nativeToPseudo(bot_interface.consumeHedgePairEvent)
         );
