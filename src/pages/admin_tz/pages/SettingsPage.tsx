@@ -788,8 +788,8 @@ const AdminCredentialsSection: React.FC = () => {
             return;
         }
 
-        if (newPassword.length < 4) {
-            setPasswordError(localize('Password must be at least 4 characters'));
+        if (newPassword.length < 8) {
+            setPasswordError(localize('Password must be at least 8 characters'));
             return;
         }
 
