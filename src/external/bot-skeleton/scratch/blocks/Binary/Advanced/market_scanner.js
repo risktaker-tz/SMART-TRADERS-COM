@@ -108,6 +108,12 @@ const updateMarketDropdown = (block, event) => {
     });
 };
 
+const makeMeta = (displayName, description, keyWords = '') => () => ({
+    display_name: localize(displayName),
+    description: localize(description),
+    key_words: localize(keyWords),
+});
+
 window.Blockly.Blocks.advanced_market_group = {
     init() {
         this.jsonInit({
@@ -131,6 +137,11 @@ window.Blockly.Blocks.advanced_market_group = {
     customContextMenu(menu) {
         modifyContextMenu(menu);
     },
+    meta: makeMeta(
+        'Market group',
+        'Outputs a Deriv market group such as Continuous Indices, Jump Indices, Crash/Boom, Range, or Step.',
+        'advanced, market, group'
+    ),
 };
 
 window.Blockly.Blocks.advanced_market_from_group = {
@@ -222,6 +233,7 @@ window.Blockly.Blocks.advanced_scan_market = {
     customContextMenu(menu) {
         modifyContextMenu(menu);
     },
+    meta: makeMeta('Scan market', 'Scans one selected market and stores its latest tick, digit, and R/F data.', 'advanced, scan, market'),
 };
 
 window.Blockly.Blocks.advanced_scan_group_markets = {
@@ -264,6 +276,11 @@ window.Blockly.Blocks.advanced_scan_group_markets = {
     customContextMenu(menu) {
         modifyContextMenu(menu);
     },
+    meta: makeMeta(
+        'Scan markets in group',
+        'Scans several markets in a selected Deriv group with controlled limits for speed and rate safety.',
+        'advanced, scan, group, markets'
+    ),
 };
 
 // Backward-compatible alias for any workspace that already contains the first scanner block.
@@ -292,6 +309,7 @@ window.Blockly.Blocks.advanced_lock_market = {
     customContextMenu(menu) {
         modifyContextMenu(menu);
     },
+    meta: makeMeta('Lock bot on market', 'Switches the bot to a selected market symbol.', 'advanced, lock, switch, market'),
 };
 
 window.Blockly.Blocks.advanced_switch_to_best_market = {
@@ -310,6 +328,11 @@ window.Blockly.Blocks.advanced_switch_to_best_market = {
     customContextMenu(menu) {
         modifyContextMenu(menu);
     },
+    meta: makeMeta(
+        'Lock bot on best scanned market',
+        'Switches the bot to the best market found by the latest advanced scan.',
+        'advanced, best market, switch'
+    ),
 };
 
 const stringOutputBlock = (type, message0, tooltip, code) => {
@@ -329,6 +352,7 @@ const stringOutputBlock = (type, message0, tooltip, code) => {
         customContextMenu(menu) {
             modifyContextMenu(menu);
         },
+        meta: makeMeta(message0, tooltip, 'advanced, market data'),
     };
 
     window.Blockly.JavaScript.javascriptGenerator.forBlock[type] = () => [
@@ -366,6 +390,11 @@ window.Blockly.Blocks.advanced_latest_rf_ticks = {
     customContextMenu(menu) {
         modifyContextMenu(menu);
     },
+    meta: makeMeta(
+        'Latest R/F ticks of market',
+        'Returns a user-defined number of latest Rise/Fall tick movements for a scanned market.',
+        'advanced, rf ticks, scanned market'
+    ),
 };
 
 window.Blockly.Blocks.advanced_latest_digits = {
@@ -397,6 +426,11 @@ window.Blockly.Blocks.advanced_latest_digits = {
     customContextMenu(menu) {
         modifyContextMenu(menu);
     },
+    meta: makeMeta(
+        'Latest digits of market',
+        'Returns a user-defined number of latest digits for a scanned market.',
+        'advanced, digits, scanned market'
+    ),
 };
 
 stringOutputBlock(
