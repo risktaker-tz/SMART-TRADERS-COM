@@ -30,6 +30,14 @@ export default Engine =>
 
                         if (this.activeHedgePair?.contractIds?.includes(contract.contract_id)) {
                             is_hedge_contract = true;
+                            const has_processed_hedge_contract =
+                                this.activeHedgePair.soldContracts?.[contract.contract_id];
+
+                            if (has_processed_hedge_contract) {
+                                this.store.dispatch(openContractReceived());
+                                return;
+                            }
+
                             this.activeHedgePair.soldContracts[contract.contract_id] = contract;
                             clearTimeout(this.transaction_recovery_timeout);
                             this.updateTotals(contract);

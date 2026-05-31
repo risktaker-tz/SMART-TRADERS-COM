@@ -1,5 +1,6 @@
 import { LogTypes } from '../../../constants/messages';
 import { api_base } from '../../api/api-base';
+import { observer as globalObserver } from '../../../utils/observer';
 import { contractStatus, info, log } from '../utils/broadcast';
 import { doUntilDone, getUUID, recoverFromError, tradeOptionToBuy } from '../utils/helpers';
 import { purchaseSuccessful } from './state/actions';
@@ -42,6 +43,13 @@ export default Engine =>
                 title: event.title || '',
                 details: event.details || '',
             };
+        }
+
+        stopAfterFailedHedge() {
+            contractStatus({
+                id: 'contract.purchase_failed',
+            });
+            setTimeout(() => globalObserver.emit('bot.click_stop'), 0);
         }
 
         resetHedgeResult() {
@@ -349,6 +357,7 @@ export default Engine =>
                                 .map(result => result.error?.error?.message || result.error?.message || result.label)
                                 .join(' | '),
                         });
+                        this.stopAfterFailedHedge();
                     }
 
                     return this.getHedgePairEvent();
@@ -494,6 +503,7 @@ export default Engine =>
                                 .map(result => result.error?.error?.message || result.error?.message || result.label)
                                 .join(' | '),
                         });
+                        this.stopAfterFailedHedge();
                     }
 
                     return this.getHedgePairEvent();
@@ -640,6 +650,7 @@ export default Engine =>
                                 .map(result => result.error?.error?.message || result.error?.message || result.label)
                                 .join(' | '),
                         });
+                        this.stopAfterFailedHedge();
                     }
 
                     return this.getHedgePairEvent();

@@ -623,6 +623,13 @@ export default class RunPanelStore {
                 this.setContractStage(contract_stages.PURCHASE_RECEIVED);
                 break;
             }
+            case 'contract.purchase_failed': {
+                this.is_contracy_buying_in_progress = false;
+                this.setHasOpenContract(false);
+                this.setContractStage(contract_stages.NOT_RUNNING);
+                this.setIsRunning(false);
+                break;
+            }
             case 'contract.sold': {
                 this.is_sell_requested = false;
                 this.setContractStage(contract_stages.CONTRACT_CLOSED);
