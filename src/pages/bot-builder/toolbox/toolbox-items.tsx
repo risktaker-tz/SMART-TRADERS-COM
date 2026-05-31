@@ -63,6 +63,19 @@ const DigitListBlock = ({ values = [4, 5] }: { values?: number[] }) => (
     </Block>
 );
 
+const HedgeContractTypeBlock = ({
+    tradeType = 'callput',
+    contractType = 'CALL',
+}: {
+    tradeType?: string;
+    contractType?: string;
+}) => (
+    <Block type='hedge_contract_type_value'>
+        <Field name='TRADE_TYPE'>{tradeType}</Field>
+        <Field name='CONTRACT_TYPE'>{contractType}</Field>
+    </Block>
+);
+
 export const ToolboxItems = () =>
     ReactDomServer.renderToStaticMarkup(
         <Xml xmlns='http://www.w3.org/1999/xhtml' id='toolbox'>
@@ -445,19 +458,36 @@ export const ToolboxItems = () =>
                     <Block type='hedge_reset_result' />
                 </Category>
                 <Category id='hedging_dual_timed' name={localize('Timed contract hedge')}>
+                    <Block type='hedge_trade_type_value'>
+                        <Field name='TRADE_TYPE'>callput</Field>
+                    </Block>
+                    <HedgeContractTypeBlock tradeType='callput' contractType='CALL' />
+                    <Block type='hedge_contract_type_is'>
+                        <Value name='CONTRACT'>
+                            <HedgeContractTypeBlock tradeType='callput' contractType='CALL' />
+                        </Value>
+                        <Field name='TRADE_TYPE'>callput</Field>
+                        <Field name='CONTRACT_TYPE'>CALL</Field>
+                    </Block>
                     <Block type='purchase_dual_timed_hedge'>
-                        <Field name='CONTRACT_A'>CALL</Field>
+                        <Value name='CONTRACT_A'>
+                            <HedgeContractTypeBlock tradeType='callput' contractType='CALL' />
+                        </Value>
                         <Value name='DURATION_A'>
                             <Shadow type='math_number'>
                                 <Field name='NUM'>2</Field>
                             </Shadow>
                         </Value>
-                        <Field name='CONTRACT_B'>PUT</Field>
+                        <Field name='DURATION_UNIT_A'>t</Field>
+                        <Value name='CONTRACT_B'>
+                            <HedgeContractTypeBlock tradeType='callput' contractType='PUT' />
+                        </Value>
                         <Value name='DURATION_B'>
                             <Shadow type='math_number'>
                                 <Field name='NUM'>2</Field>
                             </Shadow>
                         </Value>
+                        <Field name='DURATION_UNIT_B'>t</Field>
                         <Value name='TOTAL_STAKE'>
                             <Shadow type='math_number'>
                                 <Field name='NUM'>1</Field>
@@ -468,8 +498,11 @@ export const ToolboxItems = () =>
                     <Block type='hedge_pair_event_details' />
                 </Category>
                 <Category id='hedging_single_barrier' name={localize('Single-barrier hedge')}>
+                    <HedgeContractTypeBlock tradeType='digits' contractType='DIGITUNDER' />
                     <Block type='purchase_dual_single_barrier_hedge'>
-                        <Field name='CONTRACT_A'>DIGITUNDER</Field>
+                        <Value name='CONTRACT_A'>
+                            <HedgeContractTypeBlock tradeType='digits' contractType='DIGITUNDER' />
+                        </Value>
                         <Value name='BARRIER_A'>
                             <Shadow type='math_number'>
                                 <Field name='NUM'>4</Field>
@@ -480,7 +513,10 @@ export const ToolboxItems = () =>
                                 <Field name='NUM'>1</Field>
                             </Shadow>
                         </Value>
-                        <Field name='CONTRACT_B'>DIGITOVER</Field>
+                        <Field name='DURATION_UNIT_A'>t</Field>
+                        <Value name='CONTRACT_B'>
+                            <HedgeContractTypeBlock tradeType='digits' contractType='DIGITOVER' />
+                        </Value>
                         <Value name='BARRIER_B'>
                             <Shadow type='math_number'>
                                 <Field name='NUM'>5</Field>
@@ -491,6 +527,7 @@ export const ToolboxItems = () =>
                                 <Field name='NUM'>1</Field>
                             </Shadow>
                         </Value>
+                        <Field name='DURATION_UNIT_B'>t</Field>
                         <Value name='TOTAL_STAKE'>
                             <Shadow type='math_number'>
                                 <Field name='NUM'>1</Field>
@@ -501,9 +538,14 @@ export const ToolboxItems = () =>
                     <Block type='hedge_pair_event_details' />
                 </Category>
                 <Category id='hedging_symmetric_barrier' name={localize('Symmetric barrier hedge')}>
+                    <HedgeContractTypeBlock tradeType='inout' contractType='EXPIRYRANGE' />
                     <Block type='purchase_dual_symmetric_barrier_hedge'>
-                        <Field name='CONTRACT_A'>EXPIRYRANGE</Field>
-                        <Field name='CONTRACT_B'>EXPIRYMISS</Field>
+                        <Value name='CONTRACT_A'>
+                            <HedgeContractTypeBlock tradeType='inout' contractType='EXPIRYRANGE' />
+                        </Value>
+                        <Value name='CONTRACT_B'>
+                            <HedgeContractTypeBlock tradeType='inout' contractType='EXPIRYMISS' />
+                        </Value>
                         <Value name='POSITIVE_BARRIER'>
                             <Shadow type='math_number'>
                                 <Field name='NUM'>1</Field>
@@ -514,11 +556,13 @@ export const ToolboxItems = () =>
                                 <Field name='NUM'>5</Field>
                             </Shadow>
                         </Value>
+                        <Field name='DURATION_UNIT_A'>t</Field>
                         <Value name='DURATION_B'>
                             <Shadow type='math_number'>
                                 <Field name='NUM'>5</Field>
                             </Shadow>
                         </Value>
+                        <Field name='DURATION_UNIT_B'>t</Field>
                         <Value name='TOTAL_STAKE'>
                             <Shadow type='math_number'>
                                 <Field name='NUM'>1</Field>
