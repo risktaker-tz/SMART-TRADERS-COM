@@ -153,6 +153,11 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'purchaseDigitMatchHedge',
+            createAsync(js_interpreter, bot_interface.purchaseDigitMatchHedge)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'consumeHedgePairEvent',
             js_interpreter.nativeToPseudo(bot_interface.consumeHedgePairEvent)
         );

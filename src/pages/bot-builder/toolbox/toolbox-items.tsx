@@ -400,6 +400,56 @@ export const ToolboxItems = () =>
                 </Block>
                     <Block type='hedge_reset_digit_breakout' />
                 </Category>
+                <Category id='hedging_digit_match' name={localize('Digit Match hedge')}>
+                    <Block type='purchase_digit_match_hedge'>
+                        <Mutation items='5' />
+                        <Value name='PREDICTION0'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>3</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='PREDICTION1'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>4</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='PREDICTION2'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>5</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='PREDICTION3'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>6</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='PREDICTION4'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>7</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='STAKE_PER_PREDICTION'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>0.35</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='DURATION'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                        <Field name='DURATION_UNIT'>t</Field>
+                    </Block>
+                    <Block type='hedge_pair_event_title' />
+                    <Block type='hedge_pair_event_details' />
+                    <Block type='hedge_result_is'>
+                        <Field name='HEDGE_RESULT'>loss</Field>
+                    </Block>
+                    <Block type='hedge_profit_loss' />
+                    <Block type='hedge_completed' />
+                    <Block type='hedge_partially_placed' />
+                    <Block type='hedge_reset_result' />
+                </Category>
                 <Category id='hedging_only_runs' name={localize('Only Ups/Only Downs hedge')}>
                     <Block type='bollinger_ma_runs_hedge_signal'>
                         <Field name='VARIABLE'>only_runs_hedge_signal</Field>

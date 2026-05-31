@@ -21,7 +21,10 @@ const purchase_block_types = [
     'purchase_dual_timed_hedge',
     'purchase_dual_single_barrier_hedge',
     'purchase_dual_symmetric_barrier_hedge',
+    'purchase_digit_match_hedge',
 ];
+
+const getWorkspaceBlocks = workspace => workspace.getAllBlocks().filter(block => block.isInFlyout !== true);
 
 export const inject_workspace_options = {
     media: 'assets/images/',
@@ -91,13 +94,7 @@ export const validateErrorOnBlockDelete = () => {
     const required_block_types = [
         mandatory_trade_option_block,
         'trade_definition',
-        'purchase',
-        'purchase_over_under_hedge',
-        'purchase_digit_zone_hedge_strategy',
-        'purchase_only_runs_hedge',
-        'purchase_dual_timed_hedge',
-        'purchase_dual_single_barrier_hedge',
-        'purchase_dual_symmetric_barrier_hedge',
+        ...purchase_block_types,
         'before_purchase',
     ];
     if (required_block_types?.includes(window.Blockly?.getSelected()?.type)) {
@@ -415,7 +412,7 @@ export const addDomAsBlock = (el_block, parent_block = null) => {
 };
 
 const getAllRequiredBlocks = (workspace, required_block_types) => {
-    return workspace.getAllBlocks().filter(block => {
+    return getWorkspaceBlocks(workspace).filter(block => {
         if (required_block_types.includes(block.type)) {
             return (
                 (block.childBlocks_.length === 0 && required_block_types.includes(block.category_)) ||
@@ -428,9 +425,9 @@ const getAllRequiredBlocks = (workspace, required_block_types) => {
 const getMissingBlocks = (workspace, required_block_types) => {
     return required_block_types.filter(blockType => {
         if (purchase_block_types.includes(blockType)) {
-            return !workspace.getAllBlocks().some(block => purchase_block_types.includes(block.type));
+            return !getWorkspaceBlocks(workspace).some(block => purchase_block_types.includes(block.type));
         }
-        return !workspace.getAllBlocks().some(block => block.type === blockType);
+        return !getWorkspaceBlocks(workspace).some(block => block.type === blockType);
     });
 };
 
@@ -439,28 +436,16 @@ const getDisabledBlocks = required_blocks_check => {
     const required_block_types = [
         getSelectedTradeType(workspace),
         ...config().mandatoryMainBlocks,
-        'purchase_over_under_hedge',
-        'purchase_digit_zone_hedge_strategy',
-        'purchase_only_runs_hedge',
-        'purchase_dual_timed_hedge',
-        'purchase_dual_single_barrier_hedge',
-        'purchase_dual_symmetric_barrier_hedge',
+        ...purchase_block_types,
     ];
     const disabled_blocks = Object.fromEntries(
-        workspace
-            .getAllBlocks()
+        getWorkspaceBlocks(workspace)
             .filter(block => required_block_types.includes(block.type))
             .map(block => [block.type, block.disabled])
     );
     const mandatory_blocks = [
         'before_purchase',
-        'purchase',
-        'purchase_over_under_hedge',
-        'purchase_digit_zone_hedge_strategy',
-        'purchase_only_runs_hedge',
-        'purchase_dual_timed_hedge',
-        'purchase_dual_single_barrier_hedge',
-        'purchase_dual_symmetric_barrier_hedge',
+        ...purchase_block_types,
         'trade_definition',
         'trade_definition_tradeoptions',
     ];
@@ -500,12 +485,7 @@ export const isAllRequiredBlocksEnabled = workspace => {
     const required_block_types = [
         mandatory_trade_option_block,
         ...mandatoryMainBlocks,
-        'purchase_over_under_hedge',
-        'purchase_digit_zone_hedge_strategy',
-        'purchase_only_runs_hedge',
-        'purchase_dual_timed_hedge',
-        'purchase_dual_single_barrier_hedge',
-        'purchase_dual_symmetric_barrier_hedge',
+        ...purchase_block_types,
     ];
 
     const required_blocks_check = getAllRequiredBlocks(workspace, required_block_types);

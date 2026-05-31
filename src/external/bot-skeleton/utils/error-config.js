@@ -30,6 +30,7 @@ export const error_message_map = () => ({
     purchase_dual_timed_hedge: generateErrorMessage('Timed dual hedge', 'purchase conditions'),
     purchase_dual_single_barrier_hedge: generateErrorMessage('Single-barrier dual hedge', 'purchase conditions'),
     purchase_dual_symmetric_barrier_hedge: generateErrorMessage('Symmetric barrier dual hedge', 'purchase conditions'),
+    purchase_digit_match_hedge: generateErrorMessage('Digit Match hedge', 'purchase conditions'),
     trade_definition_tradeoptions: generateErrorMessage('Trade options', 'trade parameters'),
     trade_definition_multiplier: generateErrorMessage('Trade options multipliers', 'trade parameters'),
     trade_definition_accumulator: generateErrorMessage('Trade options accumulators', 'trade parameters'),

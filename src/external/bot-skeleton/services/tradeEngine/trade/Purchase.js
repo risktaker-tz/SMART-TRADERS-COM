@@ -513,6 +513,165 @@ export default Engine =>
                 });
         }
 
+        purchaseDigitMatchHedge(rawConfig = {}) {
+            if (this.store.getState().scope !== BEFORE_PURCHASE) {
+                return Promise.resolve();
+            }
+
+            if (this.isHedgePairExecuting) {
+                this.setHedgePairEvent({
+                    status: 'blocked',
+                    title: 'Digit match hedge blocked',
+                    details: 'Another hedge is already executing.',
+                });
+                return Promise.resolve(this.getHedgePairEvent());
+            }
+
+            const predictions = [...new Set((rawConfig.predictions || [])
+                .map(prediction => Math.floor(toNumber(prediction, NaN)))
+                .filter(prediction => Number.isFinite(prediction) && prediction >= 0 && prediction <= 9))]
+                .slice(0, 10);
+
+            if (!predictions.length) {
+                this.setHedgePairEvent({
+                    status: 'error',
+                    title: 'Digit match hedge failed',
+                    details: 'No valid digit predictions were provided.',
+                });
+                return Promise.resolve(this.getHedgePairEvent());
+            }
+
+            this.isHedgePairExecuting = true;
+
+            const currency = this.tradeOptions.currency;
+            const legStake = Number(Math.max(0.35, toNumber(rawConfig.stakePerPrediction, this.tradeOptions.amount)).toFixed(2));
+            const duration = this.normalizeHedgeDuration(rawConfig.duration);
+            const durationUnit = rawConfig.durationUnit || this.tradeOptions.duration_unit || 't';
+            const effectiveTotalStake = Number((legStake * predictions.length).toFixed(2));
+
+            this.accountInfo = api_base.account_info;
+            this.token = api_base.token;
+            this.isSold = false;
+
+            const requests = predictions.map(prediction => ({
+                label: `MATCH ${prediction}`,
+                leg: { contractType: 'DIGITMATCH', barrier: prediction, stake: legStake },
+                request: this.createDirectHedgeBuyRequest({
+                    contractType: 'DIGITMATCH',
+                    barrier: prediction,
+                    amount: legStake,
+                    duration,
+                    durationUnit,
+                }),
+            }));
+
+            contractStatus({
+                id: 'contract.purchase_sent',
+                data: effectiveTotalStake,
+            });
+
+            return this.buyHedgePairTogether(requests)
+                .then(results => {
+                    const successful = results.filter(result => result.response?.buy);
+                    const failed = results.filter(result => result.error || !result.response?.buy);
+
+                    successful.forEach(result => {
+                        const { buy } = result.response;
+                        const sourceLeg = requests.find(request => request.label === result.label)?.leg || {};
+
+                        contractStatus({
+                            id: 'contract.purchase_received',
+                            data: buy.transaction_id,
+                            buy,
+                        });
+
+                        if (!this.options?.fastTickExecutionEnabled) {
+                            doUntilDone(() =>
+                                api_base.api.send({
+                                    proposal_open_contract: 1,
+                                    contract_id: buy.contract_id,
+                                    subscribe: 1,
+                                })
+                            ).catch(() => null);
+                        }
+
+                        log(LogTypes.PURCHASE, { longcode: buy.longcode, transaction_id: buy.transaction_id });
+                        info({
+                            accountID: this.accountInfo.loginid,
+                            totalRuns: this.updateAndReturnTotalRuns(),
+                            transaction_ids: { buy: buy.transaction_id },
+                            contract_type: 'DIGITMATCH',
+                            buy_price: buy.buy_price,
+                            barrier: sourceLeg.barrier,
+                        });
+                    });
+
+                    if (successful.length) {
+                        this.bulkContractIds = successful.map(result => result.response.buy.contract_id);
+                        this.contractId = this.bulkContractIds[this.bulkContractIds.length - 1];
+                    }
+
+                    const predictionSummary = predictions.join(', ');
+
+                    if (successful.length === predictions.length) {
+                        this.activeHedgePair = {
+                            contractIds: [...this.bulkContractIds],
+                            soldContracts: {},
+                            legs: Object.fromEntries(
+                                predictions.map(prediction => [
+                                    `match_${prediction}`,
+                                    { contractType: 'DIGITMATCH', barrier: prediction, stake: legStake },
+                                ])
+                            ),
+                        };
+                        this.store.dispatch(purchaseSuccessful());
+                        this.setHedgePairEvent({
+                            status: 'success',
+                            title: 'Digit match hedge placed',
+                            details: `MATCH ${predictionSummary}, ${legStake.toFixed(2)} ${currency} each prediction.`,
+                        });
+                    } else if (successful.length > 0) {
+                        this.lastHedgeResult = {
+                            completed: false,
+                            partial: true,
+                            result: 'partial',
+                            profit: 0,
+                        };
+                        this.activeHedgePair = null;
+                        this.bulkContractIds = successful.map(result => result.response.buy.contract_id);
+                        this.store.dispatch(purchaseSuccessful());
+                        this.setHedgePairEvent({
+                            status: 'partial',
+                            title: 'Digit match hedge partially placed',
+                            details: `${successful.length}/${predictions.length} predictions placed. Strategy paused for safety.`,
+                        });
+                    } else {
+                        this.lastHedgeResult = {
+                            completed: false,
+                            partial: false,
+                            result: 'failed',
+                            profit: 0,
+                        };
+                        this.activeHedgePair = null;
+                        this.bulkContractIds = [];
+                        this.contractId = '';
+                        this.setHedgePairEvent({
+                            status: 'error',
+                            title: 'Digit match hedge failed',
+                            details: failed
+                                .map(result => result.error?.error?.message || result.error?.message || result.label)
+                                .join(' | '),
+                        });
+                        this.stopAfterFailedHedge();
+                    }
+
+                    return this.getHedgePairEvent();
+                })
+                .finally(() => {
+                    this.isHedgePairExecuting = false;
+                });
+        }
+
         purchaseOnlyRunsHedge(rawConfig = {}) {
             if (this.store.getState().scope !== BEFORE_PURCHASE) {
                 return Promise.resolve();

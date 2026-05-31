@@ -46,6 +46,7 @@ const getBotInterface = tradeEngine => {
         purchaseOverUnderHedge: config => tradeEngine.purchaseOverUnderHedge(config),
         purchaseOnlyRunsHedge: config => tradeEngine.purchaseOnlyRunsHedge(config),
         purchaseDualContractHedge: config => tradeEngine.purchaseDualContractHedge(config),
+        purchaseDigitMatchHedge: config => tradeEngine.purchaseDigitMatchHedge(config),
         consumeHedgePairEvent: () => tradeEngine.consumeHedgePairEvent(),
         getHedgePairEventTitle: () => tradeEngine.getHedgePairEvent().title,
         getHedgePairEventDetails: () => tradeEngine.getHedgePairEvent().details,

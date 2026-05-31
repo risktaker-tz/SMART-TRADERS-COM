@@ -1,6 +1,7 @@
 import { localize } from '@deriv-com/translations';
 import { config } from '../../../../constants/config';
 import { modifyContextMenu, runGroupedEvents } from '../../../utils';
+import { minusIconDark, plusIconDark } from '../../images';
 
 const numberCode = (block, inputName, fallback) =>
     window.Blockly.JavaScript.javascriptGenerator.valueToCode(
@@ -122,6 +123,8 @@ const doubleBarrierHedgeContractOptions = [
 ];
 
 const durationUnitOptions = config().DEFAULT_DURATION_DROPDOWN_OPTIONS;
+const MIN_MATCH_PREDICTIONS = 1;
+const MAX_MATCH_PREDICTIONS = 10;
 
 const hedgeTradeTypeOptions = Object.entries(config().TRADE_TYPE_CATEGORY_NAMES).map(([value, label]) => [label, value]);
 
@@ -193,7 +196,35 @@ const loadDefaultNotificationsForBlock = (block, notificationXml) => {
     });
 };
 
-const dualHedgeGenerator = ({ block, configCode, statusPrefix }) => {
+const appendMatchPredictionInput = (block, index) => {
+    block
+        .appendValueInput(`PREDICTION${index}`)
+        .setCheck('Number')
+        .appendField(index === 0 ? localize('prediction') : localize('or prediction'));
+};
+
+const appendMatchPredictionControls = block => {
+    if (block.getInput('MATCH_PREDICTION_CONTROLS')) {
+        block.removeInput('MATCH_PREDICTION_CONTROLS');
+    }
+
+    const addImage = new window.Blockly.FieldImage(plusIconDark, 25, 25, '+', block.addPredictionInput.bind(block));
+    const removeImage = new window.Blockly.FieldImage(
+        minusIconDark,
+        25,
+        25,
+        '-',
+        block.removeLastPredictionInput.bind(block)
+    );
+
+    block
+        .appendDummyInput('MATCH_PREDICTION_CONTROLS')
+        .appendField(addImage)
+        .appendField(removeImage)
+        .appendField(localize('add/remove prediction'));
+};
+
+const dualHedgeGenerator = ({ block, configCode, statusPrefix, purchaseMethod = 'purchaseDualContractHedge' }) => {
     const requestCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_REQUEST');
     const successCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_SUCCESS');
     const partialCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_PARTIAL');
@@ -202,7 +233,7 @@ const dualHedgeGenerator = ({ block, configCode, statusPrefix }) => {
 
     return `Bot.highlightBlock('${block.id}');
 ${requestCode}
-Bot.purchaseDualContractHedge(${configCode});
+Bot.${purchaseMethod}(${configCode});
 var ${statusVar} = Bot.getHedgePairEventStatus();
 if (${statusVar} === 'success') {
 ${successCode}}
@@ -363,6 +394,153 @@ ${partialCode}}
 if (${statusVar} === 'blocked' || ${statusVar} === 'error') {
 ${errorCode}}
 Bot.consumeHedgePairEvent();\n`;
+};
+
+window.Blockly.Blocks.purchase_digit_match_hedge = {
+    init() {
+        this.itemCount_ = 1;
+        this.jsonInit({
+            message0: localize('Purchase DIGIT MATCH hedge predictions'),
+            message1: localize('Stake per prediction, auto minimum 0.35: %1'),
+            message2: localize('Duration: %1 %2'),
+            message3: localize('before hedge request %1'),
+            message4: localize('when hedge is placed %1'),
+            message5: localize('when hedge is partial %1'),
+            message6: localize('when hedge is blocked or failed %1'),
+            args1: [{ type: 'input_value', name: 'STAKE_PER_PREDICTION', check: 'Number' }],
+            args2: [
+                { type: 'input_value', name: 'DURATION', check: 'Number' },
+                { type: 'field_dropdown', name: 'DURATION_UNIT', options: durationUnitOptions },
+            ],
+            args3: [{ type: 'input_statement', name: 'ON_REQUEST' }],
+            args4: [{ type: 'input_statement', name: 'ON_SUCCESS' }],
+            args5: [{ type: 'input_statement', name: 'ON_PARTIAL' }],
+            args6: [{ type: 'input_statement', name: 'ON_ERROR' }],
+            previousStatement: 'Purchase',
+            colour: window.Blockly.Colours.Special1.colour,
+            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+            tooltip: localize(
+                'Buys multiple DIGITMATCH predictions at the same entry. Use + or - to add/remove prediction barriers. Each prediction uses the same editable stake.'
+            ),
+            category: window.Blockly.Categories.Hedging,
+        });
+        appendMatchPredictionInput(this, 0);
+        appendMatchPredictionControls(this);
+        this.setNextStatement(false);
+        this.setInputsInline(false);
+        this.has_loaded_default_notifications = false;
+    },
+    mutationToDom() {
+        const container = document.createElement('mutation');
+        container.setAttribute('items', this.itemCount_);
+        return container;
+    },
+    domToMutation(xmlElement) {
+        const items = Math.min(
+            MAX_MATCH_PREDICTIONS,
+            Math.max(MIN_MATCH_PREDICTIONS, Number(xmlElement.getAttribute('items')) || 1)
+        );
+
+        if (this.getInput('MATCH_PREDICTION_CONTROLS')) {
+            this.removeInput('MATCH_PREDICTION_CONTROLS');
+        }
+        for (let i = 0; this.getInput(`PREDICTION${i}`); i++) {
+            this.removeInput(`PREDICTION${i}`);
+        }
+
+        this.itemCount_ = items;
+        for (let i = 0; i < this.itemCount_; i++) {
+            appendMatchPredictionInput(this, i);
+        }
+        appendMatchPredictionControls(this);
+    },
+    addPredictionInput() {
+        if (this.workspace.options.readOnly || window.Blockly.derivWorkspace.isFlyoutVisible) {
+            return;
+        }
+        if (this.itemCount_ >= MAX_MATCH_PREDICTIONS) {
+            return;
+        }
+
+        runGroupedEvents(false, () => {
+            if (this.getInput('MATCH_PREDICTION_CONTROLS')) {
+                this.removeInput('MATCH_PREDICTION_CONTROLS');
+            }
+            appendMatchPredictionInput(this, this.itemCount_);
+            this.itemCount_ += 1;
+            appendMatchPredictionControls(this);
+            this.renderEfficiently();
+        });
+    },
+    removeLastPredictionInput() {
+        if (this.workspace.options.readOnly || window.Blockly.derivWorkspace.isFlyoutVisible) {
+            return;
+        }
+        if (this.itemCount_ <= MIN_MATCH_PREDICTIONS) {
+            return;
+        }
+
+        runGroupedEvents(false, () => {
+            if (this.getInput('MATCH_PREDICTION_CONTROLS')) {
+                this.removeInput('MATCH_PREDICTION_CONTROLS');
+            }
+            this.itemCount_ -= 1;
+            this.removeInput(`PREDICTION${this.itemCount_}`);
+            appendMatchPredictionControls(this);
+            this.renderEfficiently();
+        });
+    },
+    meta() {
+        return {
+            display_name: localize('Multi-prediction Match hedge'),
+            description: localize(
+                'Buys multiple DIGITMATCH predictions together at one entry, treating the set as one hedge cycle.'
+            ),
+            key_words: localize('digit, match, hedge, prediction, multi prediction'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    onchange(event) {
+        if (!shouldLoadDefaultNotifications(this, event)) return;
+        this.has_loaded_default_notifications = true;
+        window.setTimeout(() => loadDefaultNotificationsForBlock(this, dualHedgeNotificationXml), 0);
+    },
+    getRequiredValueInputs() {
+        const inputs = {
+            STAKE_PER_PREDICTION: null,
+            DURATION: null,
+        };
+        for (let i = 0; i < this.itemCount_; i++) {
+            inputs[`PREDICTION${i}`] = null;
+        }
+        return inputs;
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_digit_match_hedge = block => {
+    const predictions = [];
+    for (let i = 0; i < block.itemCount_; i++) {
+        predictions.push(valueCode(block, `PREDICTION${i}`, '0'));
+    }
+
+    const stakePerPrediction = numberCode(block, 'STAKE_PER_PREDICTION', 'Bot.getHedgePairDefaultStake()');
+    const duration = numberCode(block, 'DURATION', '1');
+    const durationUnit = block.getFieldValue('DURATION_UNIT') || 't';
+
+    return dualHedgeGenerator({
+        block,
+        statusPrefix: 'digit_match_hedge_status',
+        purchaseMethod: 'purchaseDigitMatchHedge',
+        configCode: `{
+    predictions: [${predictions.join(', ')}],
+    stakePerPrediction: ${stakePerPrediction},
+    duration: ${duration},
+    durationUnit: '${durationUnit}'
+}`,
+    });
 };
 
 window.Blockly.Blocks.purchase_only_runs_hedge = {
