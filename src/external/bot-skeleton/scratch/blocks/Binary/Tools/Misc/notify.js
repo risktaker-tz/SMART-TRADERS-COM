@@ -66,7 +66,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.notify = block => {
     const message_block = block.getInputTargetBlock('MESSAGE');
     let variable_name = null;
 
-    if (message_block.type === 'variables_get') {
+    if (message_block?.type === 'variables_get') {
         const variable_id = message_block.getFieldValue('VAR');
         variable_name = window.Blockly.derivWorkspace.getVariableById(variable_id).name;
     }
@@ -78,6 +78,9 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.notify = block => {
             window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC
         ) || `"${localize('<empty message>')}"`;
 
-    const code = `Bot.notify({ className: 'journal__text--${notificationType}', message: ${message}, sound: '${sound}', block_id: '${block.id}', variable_name: '${variable_name}' });\n`;
+    const replaceKey = String(message).includes('Bot.getAdvancedQualityScanDetails()')
+        ? ", replace_key: 'advanced-market-scanner'"
+        : '';
+    const code = `Bot.notify({ className: 'journal__text--${notificationType}', message: ${message}, sound: '${sound}', block_id: '${block.id}', variable_name: '${variable_name}'${replaceKey} });\n`;
     return code;
 };
