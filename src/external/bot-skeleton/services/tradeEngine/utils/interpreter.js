@@ -178,6 +178,41 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'setManagedBaseStake',
+            js_interpreter.nativeToPseudo(bot_interface.setManagedBaseStake)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'applyManagedMartingale',
+            js_interpreter.nativeToPseudo(bot_interface.applyManagedMartingale)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'setManagedStakeFromBalancePercent',
+            js_interpreter.nativeToPseudo(bot_interface.setManagedStakeFromBalancePercent)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'resetManagedStake',
+            js_interpreter.nativeToPseudo(bot_interface.resetManagedStake)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'limitManagedStake',
+            js_interpreter.nativeToPseudo(bot_interface.limitManagedStake)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getManagedStake',
+            js_interpreter.nativeToPseudo(bot_interface.getManagedStake)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'isSessionProfitTargetReached',
+            js_interpreter.nativeToPseudo(bot_interface.isSessionProfitTargetReached)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'consumeDigitZoneEvent',
             js_interpreter.nativeToPseudo(bot_interface.consumeDigitZoneEvent)
         );

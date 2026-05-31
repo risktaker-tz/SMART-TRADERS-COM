@@ -574,6 +574,54 @@ export const ToolboxItems = () =>
                 </Category>
             </Category>
             <Category id='advanced_market' name={localize('Advanced')}>
+                <Category id='advanced_money_management' name={localize('Money management')}>
+                    <Block type='money_set_base_stake'>
+                        <Value name='AMOUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>0.35</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='money_apply_martingale'>
+                        <Value name='FACTOR'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>2</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='money_stake_from_balance_percent'>
+                        <Value name='PERCENT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>10</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='money_reset_stake_to_base' />
+                    <Block type='money_limit_max_stake'>
+                        <Value name='MAX_STAKE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>10</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='money_current_stake' />
+                    <Block type='money_session_profit_check'>
+                        <Field name='MODE'>take_profit</Field>
+                        <Value name='AMOUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>10</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='money_session_profit_check'>
+                        <Field name='MODE'>stop_loss</Field>
+                        <Value name='AMOUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>10</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                </Category>
                 <Category id='advanced_market_groups' name={localize('Market groups')}>
                     <Block type='advanced_market_group'>
                         <Field name='GROUP'>continuous_indices</Field>

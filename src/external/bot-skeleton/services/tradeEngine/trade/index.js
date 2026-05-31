@@ -121,6 +121,83 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.token = api_base.token;
     }
 
+    ensureManagedStakeState() {
+        const currentAmount = Number(this.tradeOptions?.amount || 1);
+        if (!this.moneyManagement) {
+            this.moneyManagement = {
+                baseStake: currentAmount,
+                currentStake: currentAmount,
+                maxStake: null,
+            };
+        }
+        return this.moneyManagement;
+    }
+
+    applyManagedStake(amount) {
+        const state = this.ensureManagedStakeState();
+        const numericAmount = Number(amount);
+        if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+            return this.getManagedStake();
+        }
+        const cappedAmount = state.maxStake ? Math.min(numericAmount, state.maxStake) : numericAmount;
+        state.currentStake = Number(cappedAmount.toFixed(8));
+        if (this.tradeOptions) {
+            this.tradeOptions.amount = state.currentStake;
+        }
+        return state.currentStake;
+    }
+
+    setManagedBaseStake(amount) {
+        const state = this.ensureManagedStakeState();
+        const numericAmount = Number(amount);
+        if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+            return this.getManagedStake();
+        }
+        state.baseStake = numericAmount;
+        return this.applyManagedStake(numericAmount);
+    }
+
+    applyManagedMartingale(factor = 2) {
+        const state = this.ensureManagedStakeState();
+        const numericFactor = Number(factor);
+        const safeFactor = Number.isFinite(numericFactor) && numericFactor > 0 ? numericFactor : 2;
+        return this.applyManagedStake((state.currentStake || state.baseStake || Number(this.tradeOptions?.amount || 1)) * safeFactor);
+    }
+
+    setManagedStakeFromBalancePercent(percent = 10) {
+        const numericPercent = Number(percent);
+        const safePercent = Number.isFinite(numericPercent) && numericPercent > 0 ? numericPercent : 10;
+        const balance = Number(this.getBalance('NUM') || 0);
+        if (!balance) {
+            return this.getManagedStake();
+        }
+        return this.applyManagedStake((balance * safePercent) / 100);
+    }
+
+    resetManagedStake() {
+        const state = this.ensureManagedStakeState();
+        return this.applyManagedStake(state.baseStake || Number(this.tradeOptions?.amount || 1));
+    }
+
+    limitManagedStake(maxStake) {
+        const state = this.ensureManagedStakeState();
+        const numericMaxStake = Number(maxStake);
+        state.maxStake = Number.isFinite(numericMaxStake) && numericMaxStake > 0 ? numericMaxStake : null;
+        return this.applyManagedStake(state.currentStake || state.baseStake || Number(this.tradeOptions?.amount || 1));
+    }
+
+    getManagedStake() {
+        const state = this.ensureManagedStakeState();
+        return Number(state.currentStake || this.tradeOptions?.amount || 1);
+    }
+
+    isSessionProfitTargetReached(mode, amount) {
+        const threshold = Math.abs(Number(amount) || 0);
+        if (!threshold) return false;
+        const profit = Number(this.sessionProfit || 0);
+        return mode === 'stop_loss' ? profit <= -threshold : profit >= threshold;
+    }
+
     loginAndGetBalance(token) {
         if (this.token === token) {
             return Promise.resolve();
