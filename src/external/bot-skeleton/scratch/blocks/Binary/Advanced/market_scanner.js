@@ -13,6 +13,13 @@ const groupOptions = [
     [localize('Commodity Basket'), 'commodity_basket'],
 ];
 
+const qualityOptions = [
+    [localize('strongest movement'), 'strongest_movement'],
+    [localize('clean digit balance'), 'digit_balance'],
+    [localize('Bollinger Rise breakout'), 'bollinger_rise_breakout'],
+    [localize('Bollinger Fall breakout'), 'bollinger_fall_breakout'],
+];
+
 const numberCode = (block, inputName, fallback) =>
     window.Blockly.JavaScript.javascriptGenerator.valueToCode(
         block,
@@ -436,6 +443,99 @@ window.Blockly.Blocks.advanced_scan_bollinger_fall_markets = {
     ),
 };
 
+window.Blockly.Blocks.advanced_scan_market_group_quality = {
+    init() {
+        this.jsonInit({
+            message0: localize('scan market group quality %1'),
+            message1: localize('group %1 limit %2 markets'),
+            message2: localize('history %1 ticks each batch %2'),
+            message3: localize('Bollinger period %1 deviation %2 shift %3'),
+            message4: localize('timeframe %1'),
+            args0: [
+                {
+                    type: 'field_dropdown',
+                    name: 'QUALITY',
+                    options: qualityOptions,
+                },
+            ],
+            args1: [
+                {
+                    type: 'input_value',
+                    name: 'GROUP',
+                    check: 'String',
+                },
+                {
+                    type: 'input_value',
+                    name: 'MAX_MARKETS',
+                    check: 'Number',
+                },
+            ],
+            args2: [
+                {
+                    type: 'input_value',
+                    name: 'HISTORY_COUNT',
+                    check: 'Number',
+                },
+                {
+                    type: 'input_value',
+                    name: 'BATCH_SIZE',
+                    check: 'Number',
+                },
+            ],
+            args3: [
+                {
+                    type: 'input_value',
+                    name: 'PERIOD',
+                    check: 'Number',
+                },
+                {
+                    type: 'input_value',
+                    name: 'DEVIATION',
+                    check: 'Number',
+                },
+                {
+                    type: 'input_value',
+                    name: 'SHIFT',
+                    check: 'Number',
+                },
+            ],
+            args4: [
+                {
+                    type: 'field_dropdown',
+                    name: 'TIMEFRAME',
+                    options: [
+                        [localize('default'), 'default'],
+                        [localize('1 minute'), '60'],
+                        [localize('2 minutes'), '120'],
+                        [localize('3 minutes'), '180'],
+                        [localize('5 minutes'), '300'],
+                        [localize('10 minutes'), '600'],
+                        [localize('15 minutes'), '900'],
+                    ],
+                },
+            ],
+            previousStatement: null,
+            nextStatement: null,
+            colour: window.Blockly.Colours.Special1.colour,
+            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+            tooltip: localize(
+                'Scans every selected-group market in controlled parallel batches, keeps each market data independent, scores each market, and stores the best market for locking or logic checks.'
+            ),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+        this.setInputsInline(false);
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    meta: makeMeta(
+        'Scan market group quality',
+        'Controlled parallel scanner that compares markets by user-selected quality and stores the best market.',
+        'advanced, quality, scanner, all markets, parallel'
+    ),
+};
+
 window.Blockly.Blocks.advanced_lock_market = {
     init() {
         this.jsonInit({
@@ -597,11 +697,71 @@ stringOutputBlock(
     'Bot.getAdvancedBestMarketName()'
 );
 
+window.Blockly.Blocks.advanced_best_market_found = {
+    init() {
+        this.jsonInit({
+            message0: localize('best scanned market found'),
+            output: 'Boolean',
+            outputShape: window.Blockly.OUTPUT_SHAPE_HEXAGONAL,
+            colour: window.Blockly.Colours.Special1.colour,
+            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+            tooltip: localize('Returns true when the latest quality scan found a matching best market.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    meta: makeMeta(
+        'Best scanned market found',
+        'Boolean output for if/logic blocks after a market quality scan.',
+        'advanced, boolean, market found'
+    ),
+};
+
+window.Blockly.Blocks.advanced_best_market_score = {
+    init() {
+        this.jsonInit({
+            message0: localize('best scanned market score'),
+            output: 'Number',
+            outputShape: window.Blockly.OUTPUT_SHAPE_ROUND,
+            colour: window.Blockly.Colours.Base.colour,
+            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
+            tooltip: localize('Returns the latest best market quality score.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    meta: makeMeta(
+        'Best scanned market score',
+        'Number output for comparing or saving the quality score from the latest scan.',
+        'advanced, score, market'
+    ),
+};
+
+stringOutputBlock(
+    'advanced_best_market_reason',
+    'best scanned market reason',
+    'Returns the reason why the latest best market was selected or why no market qualified.',
+    'Bot.getAdvancedBestMarketReason()'
+);
+
 stringOutputBlock(
     'advanced_scan_summary',
     'advanced scan summary',
     'Returns a short readable summary of the latest advanced market scan.',
     'Bot.getAdvancedScanSummary()'
+);
+
+stringOutputBlock(
+    'advanced_quality_scan_details',
+    'advanced quality scan details',
+    'Returns the latest scan summary plus the best-market reason.',
+    'Bot.getAdvancedQualityScanDetails()'
 );
 
 window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_market_group = block => [
@@ -685,6 +845,33 @@ Bot.advancedScanBollingerFallMarkets({
 `;
 };
 
+window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_scan_market_group_quality = block => {
+    const group = valueCode(block, 'GROUP', "'continuous_indices'");
+    const maxMarkets = numberCode(block, 'MAX_MARKETS', '64');
+    const historyCount = numberCode(block, 'HISTORY_COUNT', '1000');
+    const batchSize = numberCode(block, 'BATCH_SIZE', '4');
+    const period = numberCode(block, 'PERIOD', '10');
+    const deviation = numberCode(block, 'DEVIATION', '0.9');
+    const shift = numberCode(block, 'SHIFT', '0');
+    const timeframe = block.getFieldValue('TIMEFRAME') || 'default';
+    const quality = block.getFieldValue('QUALITY') || 'strongest_movement';
+
+    return `Bot.highlightBlock('${block.id}');
+Bot.advancedScanMarketGroupQuality({
+    group: ${group},
+    maxMarkets: ${maxMarkets},
+    historyCount: ${historyCount},
+    batchSize: ${batchSize},
+    quality: '${quality}',
+    period: ${period},
+    deviation: ${deviation},
+    shift: ${shift},
+    timeframe: '${timeframe}',
+    applyTo: 'close'
+});
+`;
+};
+
 window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_lock_market = block => {
     const symbol = valueCode(block, 'SYMBOL', 'Bot.getAdvancedBestMarketSymbol()');
 
@@ -716,3 +903,13 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_latest_digits = 
         window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
     ];
 };
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_best_market_found = () => [
+    'Bot.getAdvancedBestMarketFound()',
+    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+];
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_best_market_score = () => [
+    'Bot.getAdvancedBestMarketScore()',
+    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+];

@@ -2,7 +2,9 @@ import { api_base } from '../../api/api-base';
 
 const DEFAULT_SCAN_LIMIT = 8;
 const DEFAULT_HISTORY_COUNT = 80;
-const MAX_SCAN_LIMIT = 24;
+const DEFAULT_QUALITY_HISTORY_COUNT = 1000;
+const DEFAULT_SCAN_BATCH_SIZE = 4;
+const MAX_SCAN_LIMIT = 64;
 const MAX_HISTORY_COUNT = 1000;
 const DEFAULT_CANDLE_COUNT = 120;
 
@@ -139,6 +141,9 @@ const ensureScannerState = tradeEngine => {
             lastGroup: '',
             bestSymbol: '',
             bestDisplayName: '',
+            bestReason: '',
+            bestScore: 0,
+            matchedCount: 0,
             scannedAt: null,
             markets: {},
             errors: [],
@@ -179,6 +184,19 @@ const fetchCandleHistory = async ({ symbol, count, granularity }) => {
     });
 
     return response?.candles || [];
+};
+
+const runInBatches = async (items, batchSize, worker) => {
+    const results = [];
+    const safeBatchSize = normalizePositiveInt(batchSize, DEFAULT_SCAN_BATCH_SIZE, 10);
+
+    for (let index = 0; index < items.length; index += safeBatchSize) {
+        const batch = items.slice(index, index + safeBatchSize);
+        const batchResults = await Promise.all(batch.map(worker));
+        results.push(...batchResults);
+    }
+
+    return results;
 };
 
 const candleValue = (candle, applyTo = 'close') => {
@@ -235,6 +253,88 @@ const scanOneMarket = async (market, historyCount) => {
         lastEpoch: Number(times[times.length - 1]) || 0,
         movementScore: getMovementScore(prices),
         historyCount: prices.length,
+    };
+};
+
+const scoreDigitBalance = digits => {
+    if (!digits.length) {
+        return 0;
+    }
+
+    const counts = Array.from({ length: 10 }, (_, digit) => digits.filter(value => Number(value) === digit).length);
+    const ideal = digits.length / 10;
+    const distance = counts.reduce((total, count) => total + Math.abs(count - ideal), 0);
+
+    return Math.max(0, 100 - distance);
+};
+
+const scoreQualityMarket = async (market, rawConfig, historyCount, granularity) => {
+    const quality = rawConfig.quality || 'strongest_movement';
+    const entry = await scanOneMarket(market, historyCount);
+    const period = normalizePositiveInt(rawConfig.period, 10, 200);
+    const deviation = Number.isFinite(Number(rawConfig.deviation)) ? Number(rawConfig.deviation) : 0.9;
+    const shift = Math.max(0, Math.floor(Number(rawConfig.shift) || 0));
+    const candleCount = Math.max(DEFAULT_CANDLE_COUNT, period + shift + 10);
+    let score = entry.movementScore;
+    let matched = entry.historyCount > 1;
+    let reason = `${entry.displayName}: movement score ${score.toFixed(5)}`;
+
+    if (quality === 'digit_balance') {
+        score = scoreDigitBalance(entry.digits);
+        matched = entry.historyCount > 1;
+        reason = `${entry.displayName}: digit balance score ${score.toFixed(2)} from ${entry.historyCount} ticks`;
+    }
+
+    if (quality === 'bollinger_rise_breakout' || quality === 'bollinger_fall_breakout') {
+        const candles = await fetchCandleHistory({
+            symbol: market.symbol,
+            count: candleCount,
+            granularity,
+        });
+        const bands = calculateBollingerAt(candles, {
+            applyTo: rawConfig.applyTo || 'close',
+            deviation,
+            period,
+            shift,
+        });
+        const isRise = quality === 'bollinger_rise_breakout';
+        const breakoutConfirmed = Boolean(bands && (isRise ? bands.price > bands.upper : bands.price < bands.lower));
+        const breakoutDistance = breakoutConfirmed
+            ? Math.abs(bands.price - (isRise ? bands.upper : bands.lower))
+            : 0;
+        const priorClose = Number(candles[candles.length - 3 - shift]?.close);
+        const momentumScore =
+            breakoutConfirmed && Number.isFinite(priorClose)
+                ? Math.max(0, isRise ? bands.price - priorClose : priorClose - bands.price)
+                : 0;
+
+        score = breakoutDistance + momentumScore + entry.movementScore;
+        matched = breakoutConfirmed;
+        reason = breakoutConfirmed
+            ? `${entry.displayName}: ${isRise ? 'closed above upper' : 'closed below lower'} Bollinger Band, score ${score.toFixed(5)}`
+            : `${entry.displayName}: no confirmed ${isRise ? 'Rise' : 'Fall'} Bollinger breakout`;
+
+        return {
+            ...entry,
+            candles,
+            bollingerRiseConfirmed: isRise ? breakoutConfirmed : false,
+            bollingerFallConfirmed: isRise ? false : breakoutConfirmed,
+            breakoutDistance,
+            lastEpoch: Number(bands?.targetCandle?.epoch) || entry.lastEpoch,
+            matched,
+            movementScore: score,
+            quality,
+            qualityReason: reason,
+            qualityScore: score,
+        };
+    }
+
+    return {
+        ...entry,
+        matched,
+        quality,
+        qualityReason: reason,
+        qualityScore: score,
     };
 };
 
@@ -345,6 +445,95 @@ export const advancedScanMarkets = async (tradeEngine, rawConfig = {}) => {
         scanned: marketEntries.length,
         bestSymbol: state.bestSymbol,
         bestDisplayName: state.bestDisplayName,
+        errors: state.errors.length,
+    };
+};
+
+export const advancedScanMarketGroupQuality = async (tradeEngine, rawConfig = {}) => {
+    const group = rawConfig.group || 'continuous_indices';
+    const maxMarkets = normalizePositiveInt(rawConfig.maxMarkets, MAX_SCAN_LIMIT, MAX_SCAN_LIMIT);
+    const historyCount = normalizePositiveInt(rawConfig.historyCount, DEFAULT_QUALITY_HISTORY_COUNT, MAX_HISTORY_COUNT);
+    const batchSize = normalizePositiveInt(rawConfig.batchSize, DEFAULT_SCAN_BATCH_SIZE, 10);
+    const timeframe = rawConfig.timeframe || 'default';
+    const granularity = timeframe === 'default' ? tradeEngine.options?.candleInterval || 60 : timeframe;
+    const state = ensureScannerState(tradeEngine);
+
+    if (hasActiveBollingerCycle(tradeEngine) && state.bestSymbol && rawConfig.sleepDuringTrade !== false) {
+        return {
+            scanned: 0,
+            matched: state.matchedCount || 0,
+            bestSymbol: state.bestSymbol,
+            bestDisplayName: state.bestDisplayName,
+            bestReason: state.bestReason,
+            bestScore: state.bestScore,
+            errors: 0,
+            sleeping: true,
+        };
+    }
+
+    const symbols = (await getAdvancedMarketGroupSymbols(group)).slice(0, maxMarkets);
+
+    state.lastGroup = group;
+    state.lastQuality = rawConfig.quality || 'strongest_movement';
+    state.scannedAt = Date.now();
+    state.errors = [];
+
+    const marketEntries = await runInBatches(symbols, batchSize, async market => {
+        try {
+            return await scoreQualityMarket(market, rawConfig, historyCount, granularity);
+        } catch (error) {
+            const reason = `${market.symbol}: ${error?.message || 'quality scan unavailable'}`;
+            state.errors.push(reason);
+            return {
+                ...market,
+                prices: [],
+                digits: [],
+                rfTicks: [],
+                lastEpoch: 0,
+                matched: false,
+                movementScore: 0,
+                quality: rawConfig.quality || 'strongest_movement',
+                qualityReason: reason,
+                qualityScore: 0,
+                historyCount: 0,
+            };
+        }
+    });
+
+    state.markets = {
+        ...(state.markets || {}),
+        ...marketEntries.reduce((accumulator, market) => {
+            accumulator[market.symbol] = {
+                ...(state.markets?.[market.symbol] || {}),
+                ...market,
+            };
+            return accumulator;
+        }, {}),
+    };
+
+    const matchedMarkets = marketEntries.filter(market => market.matched && market.historyCount > 1);
+    const best = matchedMarkets.sort((first, second) => {
+        if (second.qualityScore !== first.qualityScore) {
+            return second.qualityScore - first.qualityScore;
+        }
+
+        return second.lastEpoch - first.lastEpoch;
+    })[0];
+
+    state.bestSymbol = best?.symbol || '';
+    state.bestDisplayName = best?.displayName || state.bestSymbol;
+    state.bestReason = best?.qualityReason || `${ADVANCED_MARKET_GROUPS[group] || group}: no market matched the selected quality`;
+    state.bestScore = Number(best?.qualityScore) || 0;
+    state.bestStrategy = best?.quality || '';
+    state.matchedCount = matchedMarkets.length;
+
+    return {
+        scanned: marketEntries.length,
+        matched: matchedMarkets.length,
+        bestSymbol: state.bestSymbol,
+        bestDisplayName: state.bestDisplayName,
+        bestReason: state.bestReason,
+        bestScore: state.bestScore,
         errors: state.errors.length,
     };
 };
@@ -479,6 +668,12 @@ export const getAdvancedBestMarketSymbol = tradeEngine => ensureScannerState(tra
 
 export const getAdvancedBestMarketName = tradeEngine => ensureScannerState(tradeEngine).bestDisplayName || '';
 
+export const getAdvancedBestMarketFound = tradeEngine => Boolean(ensureScannerState(tradeEngine).bestSymbol);
+
+export const getAdvancedBestMarketScore = tradeEngine => ensureScannerState(tradeEngine).bestScore || 0;
+
+export const getAdvancedBestMarketReason = tradeEngine => ensureScannerState(tradeEngine).bestReason || '';
+
 export const getAdvancedScanSummary = tradeEngine => {
     const state = ensureScannerState(tradeEngine);
     const marketCount = Object.keys(state.markets || {}).length;
@@ -488,7 +683,17 @@ export const getAdvancedScanSummary = tradeEngine => {
         return `${groupName}: no scanned markets yet`;
     }
 
-    return `${groupName}: scanned ${marketCount}, best ${state.bestDisplayName || state.bestSymbol || 'none'}`;
+    return `${groupName}: scanned ${marketCount}, matched ${state.matchedCount || 0}, best ${
+        state.bestDisplayName || state.bestSymbol || 'none'
+    }`;
+};
+
+export const getAdvancedQualityScanDetails = tradeEngine => {
+    const state = ensureScannerState(tradeEngine);
+    const summary = getAdvancedScanSummary(tradeEngine);
+    const reason = state.bestReason || 'No quality reason yet';
+
+    return `${summary}. ${reason}`;
 };
 
 export const getAdvancedLatestRfTicks = (tradeEngine, count, symbol = '') => {

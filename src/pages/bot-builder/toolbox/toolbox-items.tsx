@@ -540,6 +540,45 @@ export const ToolboxItems = () =>
                             </Shadow>
                         </Value>
                     </Block>
+                    <Block type='advanced_scan_market_group_quality'>
+                        <Field name='QUALITY'>bollinger_rise_breakout</Field>
+                        <Field name='TIMEFRAME'>default</Field>
+                        <Value name='GROUP'>
+                            <Block type='advanced_market_group'>
+                                <Field name='GROUP'>continuous_indices</Field>
+                            </Block>
+                        </Value>
+                        <Value name='MAX_MARKETS'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>64</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='HISTORY_COUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1000</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='BATCH_SIZE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>4</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='PERIOD'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>10</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='DEVIATION'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>0.9</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='SHIFT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>0</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
                     <Block type='advanced_lock_market'>
                         <Value name='SYMBOL'>
                             <Block type='advanced_market_from_group'>
@@ -550,8 +589,12 @@ export const ToolboxItems = () =>
                     </Block>
                     <Block type='advanced_switch_to_best_market' />
                     <Block type='advanced_scan_summary' />
+                    <Block type='advanced_quality_scan_details' />
                     <Block type='advanced_best_market_symbol' />
                     <Block type='advanced_best_market_name' />
+                    <Block type='advanced_best_market_reason' />
+                    <Block type='advanced_best_market_found' />
+                    <Block type='advanced_best_market_score' />
                 </Category>
                 <Category id='advanced_market_data' name={localize('Scanned market data')}>
                     <Block type='advanced_latest_rf_ticks'>

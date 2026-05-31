@@ -66,7 +66,9 @@
   <statement name="AFTERPURCHASE_STACK"><block type="variables_set" id="set_21"><field name="VAR" id="mm_session_pl" variabletype="">MM: Session P/L</field><value name="VALUE"><block type="math_arithmetic" id="math_20"><field name="OP">ADD</field><value name="A"><block type="variables_get" id="get_18"><field name="VAR" id="mm_session_pl" variabletype="">MM: Session P/L</field></block></value><value name="B"><block type="read_details" id="read_19"><field name="DETAIL_INDEX">4</field></block></value></block></value><next><block type="controls_if" id="if_25"><value name="IF0"><block type="contract_check_result" id="cr_22"><field name="CHECK_RESULT">win</field></block></value><statement name="DO0"><block type="variables_set" id="set_24"><field name="VAR" id="mm_current_stake" variabletype="">MM: Current Stake</field><value name="VALUE"><block type="variables_get" id="get_23"><field name="VAR" id="mm_base_stake" variabletype="">MM: Base Stake</field></block></value></block></statement><next><block type="controls_if" id="if_31"><value name="IF0"><block type="contract_check_result" id="cr_26"><field name="CHECK_RESULT">loss</field></block></value><statement name="DO0"><block type="variables_set" id="set_30"><field name="VAR" id="mm_current_stake" variabletype="">MM: Current Stake</field><value name="VALUE"><block type="math_arithmetic" id="math_29"><field name="OP">MULTIPLY</field><value name="A"><block type="variables_get" id="get_27"><field name="VAR" id="mm_current_stake" variabletype="">MM: Current Stake</field></block></value><value name="B"><block type="variables_get" id="get_28"><field name="VAR" id="mm_martingale_factor" variabletype="">MM: Martingale Factor</field></block></value></block></value></block></statement><next><block type="controls_if" id="if_37"><value name="IF0"><block type="logic_compare" id="cmp_34"><field name="OP">GTE</field><value name="A"><block type="variables_get" id="get_32"><field name="VAR" id="mm_session_pl" variabletype="">MM: Session P/L</field></block></value><value name="B"><block type="variables_get" id="get_33"><field name="VAR" id="mm_take_profit" variabletype="">MM: Take Profit</field></block></value></block></value><statement name="DO0"><block type="notify" id="notify_35"><field name="NOTIFICATION_TYPE">success</field><field name="NOTIFICATION_SOUND">silent</field><value name="MESSAGE"><shadow type="text" id="txt_36"><field name="TEXT">Take profit reached. Bot stopped.</field></shadow></value></block></statement><next><block type="controls_if" id="if_45"><value name="IF0"><block type="logic_compare" id="cmp_42"><field name="OP">LTE</field><value name="A"><block type="variables_get" id="get_38"><field name="VAR" id="mm_session_pl" variabletype="">MM: Session P/L</field></block></value><value name="B"><block type="math_arithmetic" id="math_41"><field name="OP">MINUS</field><value name="A"><shadow type="math_number" id="num_39"><field name="NUM">0</field></shadow></value><value name="B"><block type="variables_get" id="get_40"><field name="VAR" id="mm_stop_loss" variabletype="">MM: Stop Loss</field></block></value></block></value></block></value><statement name="DO0"><block type="notify" id="notify_43"><field name="NOTIFICATION_TYPE">error</field><field name="NOTIFICATION_SOUND">silent</field><value name="MESSAGE"><shadow type="text" id="txt_44"><field name="TEXT">Stop loss reached. Bot stopped.</field></shadow></value></block></statement><next><block type="controls_if" id="if_56"><value name="IF0"><block type="logic_operation" id="logic_54"><field name="OP">AND</field><value name="A"><block type="logic_compare" id="cmp_48"><field name="OP">LT</field><value name="A"><block type="variables_get" id="get_46"><field name="VAR" id="mm_session_pl" variabletype="">MM: Session P/L</field></block></value><value name="B"><block type="variables_get" id="get_47"><field name="VAR" id="mm_take_profit" variabletype="">MM: Take Profit</field></block></value></block></value><value name="B"><block type="logic_compare" id="cmp_53"><field name="OP">GT</field><value name="A"><block type="variables_get" id="get_49"><field name="VAR" id="mm_session_pl" variabletype="">MM: Session P/L</field></block></value><value name="B"><block type="math_arithmetic" id="math_52"><field name="OP">MINUS</field><value name="A"><shadow type="math_number" id="num_50"><field name="NUM">0</field></shadow></value><value name="B"><block type="variables_get" id="get_51"><field name="VAR" id="mm_stop_loss" variabletype="">MM: Stop Loss</field></block></value></block></value></block></value></block></value><statement name="DO0"><block type="trade_again" id="again_55"></block></statement></block></next></block></next></block></next></block></next></block></next></block></statement></block>
   <block type="before_purchase" x="0" y="576">
     <statement name="BEFOREPURCHASE_STACK">
-      <block type="advanced_scan_bollinger_rise_markets">
+      <block type="advanced_scan_market_group_quality">
+        <field name="QUALITY">bollinger_rise_breakout</field>
+        <field name="TIMEFRAME">default</field>
         <value name="GROUP">
           <block type="advanced_market_group">
             <field name="GROUP">continuous_indices</field>
@@ -74,7 +76,17 @@
         </value>
         <value name="MAX_MARKETS">
           <shadow type="math_number">
-            <field name="NUM">8</field>
+            <field name="NUM">64</field>
+          </shadow>
+        </value>
+        <value name="HISTORY_COUNT">
+          <shadow type="math_number">
+            <field name="NUM">1000</field>
+          </shadow>
+        </value>
+        <value name="BATCH_SIZE">
+          <shadow type="math_number">
+            <field name="NUM">4</field>
           </shadow>
         </value>
         <value name="PERIOD">
@@ -97,7 +109,7 @@
             <field name="NOTIFICATION_TYPE">info</field>
             <field name="NOTIFICATION_SOUND">silent</field>
             <value name="MESSAGE">
-              <block type="advanced_scan_summary"></block>
+              <block type="advanced_quality_scan_details"></block>
             </value>
             <next>
               <block type="controls_if">
