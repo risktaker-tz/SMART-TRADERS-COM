@@ -450,9 +450,26 @@ export const ToolboxItems = () =>
                     <Block type='advanced_market_group'>
                         <Field name='GROUP'>continuous_indices</Field>
                     </Block>
+                    <Block type='advanced_market_from_group'>
+                        <Field name='GROUP'>continuous_indices</Field>
+                        <Field name='SYMBOL' />
+                    </Block>
                 </Category>
                 <Category id='advanced_market_scanner' name={localize('Market scanner')}>
-                    <Block type='advanced_scan_markets'>
+                    <Block type='advanced_scan_market'>
+                        <Value name='SYMBOL'>
+                            <Block type='advanced_market_from_group'>
+                                <Field name='GROUP'>continuous_indices</Field>
+                                <Field name='SYMBOL' />
+                            </Block>
+                        </Value>
+                        <Value name='HISTORY_COUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>80</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='advanced_scan_group_markets'>
                         <Value name='GROUP'>
                             <Block type='advanced_market_group'>
                                 <Field name='GROUP'>continuous_indices</Field>
@@ -467,6 +484,14 @@ export const ToolboxItems = () =>
                             <Shadow type='math_number'>
                                 <Field name='NUM'>80</Field>
                             </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='advanced_lock_market'>
+                        <Value name='SYMBOL'>
+                            <Block type='advanced_market_from_group'>
+                                <Field name='GROUP'>continuous_indices</Field>
+                                <Field name='SYMBOL' />
+                            </Block>
                         </Value>
                     </Block>
                     <Block type='advanced_switch_to_best_market' />

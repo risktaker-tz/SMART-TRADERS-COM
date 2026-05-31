@@ -160,6 +160,79 @@ const fetchTickHistory = async ({ symbol, count }) => {
     return response?.history || {};
 };
 
+const scanOneMarket = async (market, historyCount) => {
+    const history = await fetchTickHistory({ symbol: market.symbol, count: historyCount });
+    const prices = (history.prices || []).map(Number).filter(Number.isFinite);
+    const times = history.times || [];
+    const digits = prices.map(price => getLastDigit(price, market.pipSize));
+    const rfTicks = toRfTicks(prices);
+
+    return {
+        ...market,
+        prices,
+        digits,
+        rfTicks,
+        lastEpoch: Number(times[times.length - 1]) || 0,
+        movementScore: getMovementScore(prices),
+        historyCount: prices.length,
+    };
+};
+
+export const advancedScanMarket = async (tradeEngine, rawConfig = {}) => {
+    const requestedSymbol = rawConfig.symbol || tradeEngine.options?.symbol || tradeEngine.symbol;
+    const historyCount = normalizePositiveInt(rawConfig.historyCount, DEFAULT_HISTORY_COUNT, MAX_HISTORY_COUNT);
+    const state = ensureScannerState(tradeEngine);
+
+    if (!requestedSymbol) {
+        state.errors = ['No market symbol selected'];
+        return {
+            scanned: 0,
+            bestSymbol: state.bestSymbol || '',
+            bestDisplayName: state.bestDisplayName || '',
+            errors: 1,
+        };
+    }
+
+    const activeSymbols = await getActiveSymbols();
+    const activeSymbol = activeSymbols.find(symbol => getSymbolCode(symbol) === requestedSymbol) || {};
+    const market = {
+        symbol: requestedSymbol,
+        displayName: activeSymbol.display_name || activeSymbol.symbol_display_name || requestedSymbol,
+        market: activeSymbol.market_display_name || activeSymbol.market || '',
+        submarket: activeSymbol.submarket_display_name || activeSymbol.submarket || '',
+        pipSize: Number(activeSymbol.pip_size ?? activeSymbol.pip ?? 2),
+    };
+
+    state.scannedAt = Date.now();
+    state.errors = [];
+
+    try {
+        const entry = await scanOneMarket(market, historyCount);
+        state.markets = {
+            ...state.markets,
+            [entry.symbol]: entry,
+        };
+        state.bestSymbol = entry.symbol;
+        state.bestDisplayName = entry.displayName;
+
+        return {
+            scanned: 1,
+            bestSymbol: state.bestSymbol,
+            bestDisplayName: state.bestDisplayName,
+            errors: 0,
+        };
+    } catch (error) {
+        state.errors = [`${requestedSymbol}: ${error?.message || 'history unavailable'}`];
+
+        return {
+            scanned: 0,
+            bestSymbol: state.bestSymbol || '',
+            bestDisplayName: state.bestDisplayName || '',
+            errors: 1,
+        };
+    }
+};
+
 export const advancedScanMarkets = async (tradeEngine, rawConfig = {}) => {
     const group = rawConfig.group || 'continuous_indices';
     const maxMarkets = normalizePositiveInt(rawConfig.maxMarkets, DEFAULT_SCAN_LIMIT, MAX_SCAN_LIMIT);
@@ -174,21 +247,7 @@ export const advancedScanMarkets = async (tradeEngine, rawConfig = {}) => {
     const marketEntries = await Promise.all(
         symbols.map(async market => {
             try {
-                const history = await fetchTickHistory({ symbol: market.symbol, count: historyCount });
-                const prices = (history.prices || []).map(Number).filter(Number.isFinite);
-                const times = history.times || [];
-                const digits = prices.map(price => getLastDigit(price, market.pipSize));
-                const rfTicks = toRfTicks(prices);
-
-                return {
-                    ...market,
-                    prices,
-                    digits,
-                    rfTicks,
-                    lastEpoch: Number(times[times.length - 1]) || 0,
-                    movementScore: getMovementScore(prices),
-                    historyCount: prices.length,
-                };
+                return await scanOneMarket(market, historyCount);
             } catch (error) {
                 state.errors.push(`${market.symbol}: ${error?.message || 'history unavailable'}`);
                 return {
@@ -266,16 +325,16 @@ export const getAdvancedLatestDigits = (tradeEngine, count, symbol = '') => {
     return (market?.digits || []).slice(-limit).join(' ');
 };
 
-export const switchToAdvancedBestMarket = tradeEngine => {
-    const symbol = getAdvancedBestMarketSymbol(tradeEngine);
+export const switchToAdvancedMarket = (tradeEngine, symbol) => {
+    const marketSymbol = symbol || getAdvancedBestMarketSymbol(tradeEngine);
 
-    if (!symbol) {
+    if (!marketSymbol) {
         return false;
     }
 
     tradeEngine.init(api_base.token, {
         ...tradeEngine.options,
-        symbol,
+        symbol: marketSymbol,
         contractTypes: tradeEngine.options?.contractTypes || window.BinaryBotPrivateContractTypes || [],
         candleInterval: tradeEngine.options?.candleInterval || window.BinaryBotPrivateCandleInterval || 'FALSE',
         shouldRestartOnError:
@@ -287,3 +346,5 @@ export const switchToAdvancedBestMarket = tradeEngine => {
 
     return true;
 };
+
+export const switchToAdvancedBestMarket = tradeEngine => switchToAdvancedMarket(tradeEngine, getAdvancedBestMarketSymbol(tradeEngine));

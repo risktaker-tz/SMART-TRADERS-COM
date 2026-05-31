@@ -298,6 +298,11 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'advancedScanMarket',
+            createAsync(js_interpreter, bot_interface.advancedScanMarket)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'advancedScanMarkets',
             createAsync(js_interpreter, bot_interface.advancedScanMarkets)
         );
@@ -325,6 +330,11 @@ const Interpreter = () => {
             pseudo_bot_interface,
             'getAdvancedLatestDigits',
             js_interpreter.nativeToPseudo(bot_interface.getAdvancedLatestDigits)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'switchToAdvancedMarket',
+            js_interpreter.nativeToPseudo(bot_interface.switchToAdvancedMarket)
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,

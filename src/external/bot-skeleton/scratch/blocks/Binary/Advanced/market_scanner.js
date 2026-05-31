@@ -1,4 +1,5 @@
 import { localize } from '@deriv-com/translations';
+import ApiHelpers from '../../../../services/api/api-helpers';
 import { modifyContextMenu } from '../../../utils';
 
 const groupOptions = [
@@ -26,6 +27,87 @@ const valueCode = (block, inputName, fallback) =>
         window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC
     ) || fallback;
 
+const getSymbolCode = symbol => symbol?.underlying_symbol || symbol?.symbol || symbol?.symbol_code || '';
+
+const normalizeSymbolText = symbol =>
+    [
+        symbol?.market,
+        symbol?.market_display_name,
+        symbol?.submarket,
+        symbol?.submarket_display_name,
+        symbol?.display_name,
+        symbol?.symbol,
+        symbol?.underlying_symbol,
+    ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+
+const groupMatches = (symbol, group) => {
+    const text = normalizeSymbolText(symbol);
+    const code = getSymbolCode(symbol);
+
+    switch (group) {
+        case 'continuous_indices':
+            return (
+                text.includes('continuous') ||
+                text.includes('random_index') ||
+                text.includes('volatility') ||
+                /^r_\d+/i.test(code) ||
+                /^1hz\d+v$/i.test(code)
+            );
+        case 'daily_reset_indices':
+            return text.includes('daily') || text.includes('reset_index') || text.includes('daily_reset');
+        case 'crash_boom':
+            return text.includes('crash') || text.includes('boom');
+        case 'jump_indices':
+            return text.includes('jump');
+        case 'range_index':
+            return text.includes('range');
+        case 'step_indices':
+            return text.includes('step');
+        case 'forex_basket':
+            return text.includes('forex') && text.includes('basket');
+        case 'commodity_basket':
+            return text.includes('commodity') && text.includes('basket');
+        default:
+            return true;
+    }
+};
+
+const getActiveSymbolRows = () => {
+    const activeSymbols = ApiHelpers?.instance?.active_symbols?.active_symbols || [];
+
+    return activeSymbols.length ? activeSymbols : [];
+};
+
+const getMarketOptionsForGroup = group => {
+    const rows = getActiveSymbolRows();
+    const options = rows
+        .filter(symbol => groupMatches(symbol, group))
+        .map(symbol => {
+            const code = getSymbolCode(symbol);
+            return [symbol.display_name || symbol.symbol_display_name || code, code];
+        })
+        .filter(option => option[1]);
+
+    return options.length ? options : [[localize('No markets loaded yet'), '']];
+};
+
+const updateMarketDropdown = (block, event) => {
+    const group = block.getFieldValue('GROUP');
+    const marketDropdown = block.getField('SYMBOL');
+    const currentSymbol = marketDropdown?.getValue();
+    const options = getMarketOptionsForGroup(group);
+    const hasCurrent = options.some(option => option[1] === currentSymbol);
+
+    marketDropdown?.updateOptions(options, {
+        default_value: hasCurrent ? currentSymbol : options[0]?.[1],
+        should_pretend_empty: true,
+        event_group: event?.group,
+    });
+};
+
 window.Blockly.Blocks.advanced_market_group = {
     init() {
         this.jsonInit({
@@ -42,27 +124,112 @@ window.Blockly.Blocks.advanced_market_group = {
             colour: window.Blockly.Colours.Base.colour,
             colourSecondary: window.Blockly.Colours.Base.colourSecondary,
             colourTertiary: window.Blockly.Colours.Base.colourTertiary,
-            tooltip: localize('Selects a Deriv market group for advanced scanning. Closed markets are ignored.'),
+            tooltip: localize('Outputs the selected Deriv market group. Use it with scanner and filter blocks.'),
             category: window.Blockly.Categories.Advanced_Market,
         });
-    },
-    meta() {
-        return {
-            display_name: localize('Market group'),
-            description: localize('Outputs a Deriv market group such as Continuous Indices, Jump Indices, or Crash/Boom.'),
-        };
     },
     customContextMenu(menu) {
         modifyContextMenu(menu);
     },
 };
 
-window.Blockly.Blocks.advanced_scan_markets = {
+window.Blockly.Blocks.advanced_market_from_group = {
     init() {
         this.jsonInit({
-            message0: localize('scan %1'),
-            message1: localize('max markets %1'),
-            message2: localize('history per market %1 ticks'),
+            message0: localize('market group %1 market %2'),
+            args0: [
+                {
+                    type: 'field_dropdown',
+                    name: 'GROUP',
+                    options: groupOptions,
+                },
+                {
+                    type: 'field_dropdown',
+                    name: 'SYMBOL',
+                    options: getMarketOptionsForGroup('continuous_indices'),
+                },
+            ],
+            output: 'String',
+            outputShape: window.Blockly.OUTPUT_SHAPE_ROUND,
+            colour: window.Blockly.Colours.Base.colour,
+            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
+            tooltip: localize('Pick a market from the selected group. The market list changes when the group changes.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+    },
+    meta() {
+        return {
+            display_name: localize('Market from group'),
+            description: localize('Selects a market from a Deriv group with a filtered market dropdown.'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    onchange(event) {
+        const allowedEvents = ['BLOCK_CREATE', 'BLOCK_CHANGE', 'BLOCK_DRAG'];
+        const isAllowed = allowedEvents.some(eventName => event.type === window.Blockly.Events[eventName]);
+
+        if (
+            !this.workspace ||
+            window.Blockly.derivWorkspace.isFlyoutVisible ||
+            this.workspace.isDragging() ||
+            !isAllowed
+        ) {
+            return;
+        }
+
+        if (
+            (event.type === window.Blockly.Events.BLOCK_CREATE && event.ids?.includes(this.id)) ||
+            (event.type === window.Blockly.Events.BLOCK_CHANGE && event.blockId === this.id && event.name === 'GROUP') ||
+            (event.type === window.Blockly.Events.BLOCK_DRAG && !event.isStart && event.blockId === this.id)
+        ) {
+            updateMarketDropdown(this, event);
+        }
+    },
+};
+
+window.Blockly.Blocks.advanced_scan_market = {
+    init() {
+        this.jsonInit({
+            message0: localize('scan market %1'),
+            message1: localize('history %1 ticks'),
+            args0: [
+                {
+                    type: 'input_value',
+                    name: 'SYMBOL',
+                    check: 'String',
+                },
+            ],
+            args1: [
+                {
+                    type: 'input_value',
+                    name: 'HISTORY_COUNT',
+                    check: 'Number',
+                },
+            ],
+            previousStatement: null,
+            nextStatement: null,
+            colour: window.Blockly.Colours.Special1.colour,
+            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+            tooltip: localize('Scans one market and stores its independent tick, digit, and R/F movement data.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+        this.setInputsInline(false);
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.Blocks.advanced_scan_group_markets = {
+    init() {
+        this.jsonInit({
+            message0: localize('scan markets in group %1'),
+            message1: localize('limit %1 markets'),
+            message2: localize('history %1 ticks each'),
             args0: [
                 {
                     type: 'input_value',
@@ -89,153 +256,38 @@ window.Blockly.Blocks.advanced_scan_markets = {
             colour: window.Blockly.Colours.Special1.colour,
             colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
             colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
-            tooltip: localize(
-                'Scans each open market in the chosen group with independent tick and digit history. Increase limits carefully to protect API speed.'
-            ),
+            tooltip: localize('Scans a group in controlled batches. Use small limits first for speed and rate safety.'),
             category: window.Blockly.Categories.Advanced_Market,
         });
         this.setInputsInline(false);
     },
-    meta() {
-        return {
-            display_name: localize('Scan market group'),
-            description: localize(
-                'Builds an independent market snapshot for each market in a Deriv group. Later blocks can read the best scanned market, latest R/F ticks, and latest digits.'
-            ),
-            key_words: localize('advanced, scan, markets, auto switch, monitor'),
-        };
-    },
     customContextMenu(menu) {
         modifyContextMenu(menu);
     },
 };
 
-window.Blockly.Blocks.advanced_best_market_symbol = {
-    init() {
-        this.jsonInit({
-            message0: localize('best scanned market symbol'),
-            output: 'String',
-            outputShape: window.Blockly.OUTPUT_SHAPE_ROUND,
-            colour: window.Blockly.Colours.Base.colour,
-            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
-            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
-            tooltip: localize('Returns the symbol of the current best market from the latest advanced scan.'),
-            category: window.Blockly.Categories.Advanced_Market,
-        });
-    },
-    customContextMenu(menu) {
-        modifyContextMenu(menu);
-    },
-};
+// Backward-compatible alias for any workspace that already contains the first scanner block.
+window.Blockly.Blocks.advanced_scan_markets = window.Blockly.Blocks.advanced_scan_group_markets;
 
-window.Blockly.Blocks.advanced_best_market_name = {
+window.Blockly.Blocks.advanced_lock_market = {
     init() {
         this.jsonInit({
-            message0: localize('best scanned market name'),
-            output: 'String',
-            outputShape: window.Blockly.OUTPUT_SHAPE_ROUND,
-            colour: window.Blockly.Colours.Base.colour,
-            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
-            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
-            tooltip: localize('Returns the display name of the current best market from the latest advanced scan.'),
-            category: window.Blockly.Categories.Advanced_Market,
-        });
-    },
-    customContextMenu(menu) {
-        modifyContextMenu(menu);
-    },
-};
-
-window.Blockly.Blocks.advanced_scan_summary = {
-    init() {
-        this.jsonInit({
-            message0: localize('advanced scan summary'),
-            output: 'String',
-            outputShape: window.Blockly.OUTPUT_SHAPE_ROUND,
-            colour: window.Blockly.Colours.Base.colour,
-            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
-            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
-            tooltip: localize('Returns a short readable summary of the latest advanced market scan.'),
-            category: window.Blockly.Categories.Advanced_Market,
-        });
-    },
-    customContextMenu(menu) {
-        modifyContextMenu(menu);
-    },
-};
-
-window.Blockly.Blocks.advanced_latest_rf_ticks = {
-    init() {
-        this.jsonInit({
-            message0: localize('latest %1 R/F ticks of scanned market %2'),
+            message0: localize('lock bot on market %1'),
             args0: [
-                {
-                    type: 'input_value',
-                    name: 'COUNT',
-                    check: 'Number',
-                },
                 {
                     type: 'input_value',
                     name: 'SYMBOL',
                     check: 'String',
                 },
             ],
-            output: 'String',
-            outputShape: window.Blockly.OUTPUT_SHAPE_ROUND,
-            colour: window.Blockly.Colours.Base.colour,
-            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
-            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
-            tooltip: localize(
-                'Shows the latest user-defined number of Rise/Fall tick movements for a scanned market. Use a variable if you want the count from run once at start.'
-            ),
+            previousStatement: null,
+            nextStatement: null,
+            colour: window.Blockly.Colours.Special1.colour,
+            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+            tooltip: localize('Switches the bot to the selected market symbol.'),
             category: window.Blockly.Categories.Advanced_Market,
         });
-        this.setInputsInline(true);
-    },
-    meta() {
-        return {
-            display_name: localize('Latest R/F ticks of scanned market'),
-            description: localize('Returns R/F tick movement history from a scanned market with an editable count.'),
-        };
-    },
-    customContextMenu(menu) {
-        modifyContextMenu(menu);
-    },
-};
-
-window.Blockly.Blocks.advanced_latest_digits = {
-    init() {
-        this.jsonInit({
-            message0: localize('latest %1 digits of scanned market %2'),
-            args0: [
-                {
-                    type: 'input_value',
-                    name: 'COUNT',
-                    check: 'Number',
-                },
-                {
-                    type: 'input_value',
-                    name: 'SYMBOL',
-                    check: 'String',
-                },
-            ],
-            output: 'String',
-            outputShape: window.Blockly.OUTPUT_SHAPE_ROUND,
-            colour: window.Blockly.Colours.Base.colour,
-            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
-            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
-            tooltip: localize(
-                'Shows the latest user-defined number of last digits for a scanned market. Use a variable if you want the count from run once at start.'
-            ),
-            category: window.Blockly.Categories.Advanced_Market,
-        });
-        this.setInputsInline(true);
-    },
-    meta() {
-        return {
-            display_name: localize('Latest digits of scanned market'),
-            description: localize('Returns digit history from a scanned market with an editable count.'),
-        };
     },
     customContextMenu(menu) {
         modifyContextMenu(menu);
@@ -251,29 +303,146 @@ window.Blockly.Blocks.advanced_switch_to_best_market = {
             colour: window.Blockly.Colours.Special1.colour,
             colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
             colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
-            tooltip: localize(
-                'Switches the running bot to the best market from the latest advanced scan. Use this after scan/filter blocks, before entry logic.'
-            ),
+            tooltip: localize('Switches the bot to the best market from the latest scan.'),
             category: window.Blockly.Categories.Advanced_Market,
         });
-    },
-    meta() {
-        return {
-            display_name: localize('Lock on best scanned market'),
-            description: localize('Changes the active bot market to the current best scanned market.'),
-        };
     },
     customContextMenu(menu) {
         modifyContextMenu(menu);
     },
 };
 
+const stringOutputBlock = (type, message0, tooltip, code) => {
+    window.Blockly.Blocks[type] = {
+        init() {
+            this.jsonInit({
+                message0: localize(message0),
+                output: 'String',
+                outputShape: window.Blockly.OUTPUT_SHAPE_ROUND,
+                colour: window.Blockly.Colours.Base.colour,
+                colourSecondary: window.Blockly.Colours.Base.colourSecondary,
+                colourTertiary: window.Blockly.Colours.Base.colourTertiary,
+                tooltip: localize(tooltip),
+                category: window.Blockly.Categories.Advanced_Market,
+            });
+        },
+        customContextMenu(menu) {
+            modifyContextMenu(menu);
+        },
+    };
+
+    window.Blockly.JavaScript.javascriptGenerator.forBlock[type] = () => [
+        code,
+        window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+    ];
+};
+
+window.Blockly.Blocks.advanced_latest_rf_ticks = {
+    init() {
+        this.jsonInit({
+            message0: localize('latest %1 R/F ticks of market %2'),
+            args0: [
+                {
+                    type: 'input_value',
+                    name: 'COUNT',
+                    check: 'Number',
+                },
+                {
+                    type: 'input_value',
+                    name: 'SYMBOL',
+                    check: 'String',
+                },
+            ],
+            output: 'String',
+            outputShape: window.Blockly.OUTPUT_SHAPE_ROUND,
+            colour: window.Blockly.Colours.Base.colour,
+            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
+            tooltip: localize('Returns the user-defined number of latest Rise/Fall tick movements for a scanned market.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+        this.setInputsInline(true);
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.Blocks.advanced_latest_digits = {
+    init() {
+        this.jsonInit({
+            message0: localize('latest %1 digits of market %2'),
+            args0: [
+                {
+                    type: 'input_value',
+                    name: 'COUNT',
+                    check: 'Number',
+                },
+                {
+                    type: 'input_value',
+                    name: 'SYMBOL',
+                    check: 'String',
+                },
+            ],
+            output: 'String',
+            outputShape: window.Blockly.OUTPUT_SHAPE_ROUND,
+            colour: window.Blockly.Colours.Base.colour,
+            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
+            tooltip: localize('Returns the user-defined number of latest digits for a scanned market.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+        this.setInputsInline(true);
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+stringOutputBlock(
+    'advanced_best_market_symbol',
+    'best scanned market symbol',
+    'Returns the symbol of the current best market from the latest group scan.',
+    'Bot.getAdvancedBestMarketSymbol()'
+);
+
+stringOutputBlock(
+    'advanced_best_market_name',
+    'best scanned market name',
+    'Returns the display name of the current best market from the latest group scan.',
+    'Bot.getAdvancedBestMarketName()'
+);
+
+stringOutputBlock(
+    'advanced_scan_summary',
+    'advanced scan summary',
+    'Returns a short readable summary of the latest advanced market scan.',
+    'Bot.getAdvancedScanSummary()'
+);
+
 window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_market_group = block => [
     `'${block.getFieldValue('GROUP')}'`,
     window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
 ];
 
-window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_scan_markets = block => {
+window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_market_from_group = block => [
+    `'${block.getFieldValue('SYMBOL')}'`,
+    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+];
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_scan_market = block => {
+    const symbol = valueCode(block, 'SYMBOL', 'Bot.getAdvancedBestMarketSymbol()');
+    const historyCount = numberCode(block, 'HISTORY_COUNT', '80');
+
+    return `Bot.highlightBlock('${block.id}');
+Bot.advancedScanMarket({
+    symbol: ${symbol},
+    historyCount: ${historyCount}
+});
+`;
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_scan_group_markets = block => {
     const group = valueCode(block, 'GROUP', "'continuous_indices'");
     const maxMarkets = numberCode(block, 'MAX_MARKETS', '8');
     const historyCount = numberCode(block, 'HISTORY_COUNT', '80');
@@ -287,20 +456,20 @@ Bot.advancedScanMarkets({
 `;
 };
 
-window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_best_market_symbol = () => [
-    'Bot.getAdvancedBestMarketSymbol()',
-    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
-];
+window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_scan_markets =
+    window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_scan_group_markets;
 
-window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_best_market_name = () => [
-    'Bot.getAdvancedBestMarketName()',
-    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
-];
+window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_lock_market = block => {
+    const symbol = valueCode(block, 'SYMBOL', 'Bot.getAdvancedBestMarketSymbol()');
 
-window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_scan_summary = () => [
-    'Bot.getAdvancedScanSummary()',
-    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
-];
+    return `Bot.highlightBlock('${block.id}');
+Bot.switchToAdvancedMarket(${symbol});
+`;
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_switch_to_best_market = block => `Bot.highlightBlock('${block.id}');
+Bot.switchToAdvancedBestMarket();
+`;
 
 window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_latest_rf_ticks = block => {
     const count = numberCode(block, 'COUNT', '20');
@@ -321,7 +490,3 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_latest_digits = 
         window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
     ];
 };
-
-window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_switch_to_best_market = block => `Bot.highlightBlock('${block.id}');
-Bot.switchToAdvancedBestMarket();
-`;
