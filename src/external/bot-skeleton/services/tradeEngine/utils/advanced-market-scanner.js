@@ -523,6 +523,20 @@ const areWatchedDigitsFalling = (digits, watchedDigits) => {
     });
 };
 
+const hasAlternatingWatchedPair = (setupDigits, watchedDigits) => {
+    if (!Array.isArray(setupDigits) || setupDigits.length !== 2 || watchedDigits.length < 2) {
+        return false;
+    }
+
+    const [firstWatchedDigit, secondWatchedDigit] = watchedDigits.map(String);
+    const [firstSetupDigit, secondSetupDigit] = setupDigits.map(String);
+
+    return (
+        (firstSetupDigit === firstWatchedDigit && secondSetupDigit === secondWatchedDigit) ||
+        (firstSetupDigit === secondWatchedDigit && secondSetupDigit === firstWatchedDigit)
+    );
+};
+
 const ensureDigitZoneSignalState = state => {
     if (!state.digitZoneHedge) {
         state.digitZoneHedge = {
@@ -541,6 +555,7 @@ const scoreDigitZoneHedgeCandidate = (entry, config, state) => {
     const breakoutDigits = parseDigitList(config.breakoutDigits);
     const breakoutMode = config.breakoutMode === 'list' ? 'list' : 'any';
     const requireWatchedDigitsFalling = Boolean(config.requireWatchedDigitsFalling);
+    const requireAlternatingWatchedPair = Boolean(config.requireAlternatingWatchedPair);
     const digits = (entry.digits || []).map(String);
     const currentDigit = digits[digits.length - 1];
     const setupDigits = digits.slice(-(repeatCount + 1), -1);
@@ -560,6 +575,7 @@ const scoreDigitZoneHedgeCandidate = (entry, config, state) => {
     const breakoutAllowed = breakoutMode === 'list' ? breakoutDigits.includes(currentDigit) : outsideWatchedZone;
     const signalKey = `${entry.symbol}:${entry.lastEpoch}:${setupDigits.join(',')}:${currentDigit}`;
     const alreadyExecuted = state.digitZoneHedge?.lastExecutedSignals?.[entry.symbol] === signalKey;
+    const alternatingWatchedPair = hasAlternatingWatchedPair(setupDigits, watchedDigits);
 
     if (!setupValid || !outsideWatchedZone || !breakoutAllowed || alreadyExecuted) {
         return {
@@ -568,6 +584,18 @@ const scoreDigitZoneHedgeCandidate = (entry, config, state) => {
             qualityReason: `${entry.displayName}: latest ${formatDigitList(latestDigits)} has no fresh ${formatDigitList(
             watchedDigits
         )} breakout`,
+            qualityScore: 0,
+        };
+    }
+
+    if (requireAlternatingWatchedPair && !alternatingWatchedPair) {
+        return {
+            ...entry,
+            digitZoneMatched: false,
+            latestDigits,
+            qualityReason: `${entry.displayName}: fresh breakout found, but setup is ${formatDigitList(
+                setupDigits
+            )}; waiting for ${formatDigitList(watchedDigits)} alternating as 4,5 or 5,4`,
             qualityScore: 0,
         };
     }
@@ -608,9 +636,12 @@ const scoreDigitZoneHedgeCandidate = (entry, config, state) => {
         latestDigits,
         middleDistribution,
         watchedDigitsFalling,
+        alternatingWatchedPair,
         qualityReason: `${entry.displayName}: fresh breakout ${currentDigit} after ${formatDigitList(
             setupDigits
-        )}; ${formatDigitList(watchedDigits)} ${middleDistribution ? 'between' : 'touching'} top/least ${rankCount}; ${
+        )}; ${alternatingWatchedPair ? 'alternating pair confirmed; ' : ''}${formatDigitList(watchedDigits)} ${
+            middleDistribution ? 'between' : 'touching'
+        } top/least ${rankCount}; ${
             watchedDigitsFalling ? '4/5 percentages falling' : '4/5 percentages not both falling'
         }`,
         qualityScore: score,

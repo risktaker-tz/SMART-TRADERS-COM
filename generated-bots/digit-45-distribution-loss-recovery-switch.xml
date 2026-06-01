@@ -122,6 +122,7 @@
             <value name="RANK_COUNT"><shadow type="math_number" id="rank_dlr"><field name="NUM">3</field></shadow></value>
             <field name="EXCLUDE_CURRENT">TRUE</field>
             <field name="REQUIRE_WATCHED_FALLING">TRUE</field>
+            <field name="REQUIRE_ALTERNATING_WATCHED_PAIR">TRUE</field>
             <next>
               <block type="notify" id="notify_scan_dlr">
                 <field name="NOTIFICATION_TYPE">info</field>
@@ -147,7 +148,7 @@
                                     <value name="UNDER_BARRIER"><shadow type="math_number" id="under_recovery_dlr"><field name="NUM">4</field></shadow></value>
                                     <value name="OVER_BARRIER"><shadow type="math_number" id="over_recovery_dlr"><field name="NUM">5</field></shadow></value>
                                     <value name="TOTAL_STAKE"><block type="money_stake_variable_value" id="get_recovery_stake_dlr"><field name="VAR" id="mm_current_stake" variabletype="">MM: Current Stake</field></block></value>
-                                    <statement name="ON_REQUEST"><block type="notify" id="notify_recovery_request_dlr"><field name="NOTIFICATION_TYPE">info</field><field name="NOTIFICATION_SOUND">silent</field><value name="MESSAGE"><shadow type="text" id="txt_recovery_request_dlr"><field name="TEXT">Recovery market qualified: other market with fresh 4/5 breakout and both 4/5 falling. Sending UNDER 4 + OVER 5.</field></shadow></value></block></statement>
+                                    <statement name="ON_REQUEST"><block type="notify" id="notify_recovery_request_dlr"><field name="NOTIFICATION_TYPE">info</field><field name="NOTIFICATION_SOUND">silent</field><value name="MESSAGE"><shadow type="text" id="txt_recovery_request_dlr"><field name="TEXT">Recovery market qualified: 4-to-5 or 5-to-4 setup, breakout away from 4/5, and both 4/5 falling. Sending UNDER 4 + OVER 5.</field></shadow></value></block></statement>
                                     <statement name="ON_SUCCESS"><block type="notify" id="notify_recovery_success_dlr"><field name="NOTIFICATION_TYPE">success</field><field name="NOTIFICATION_SOUND">silent</field><value name="MESSAGE"><block type="hedge_pair_event_details" id="recovery_success_details_dlr"></block></value></block></statement>
                                     <statement name="ON_PARTIAL"><block type="notify" id="notify_recovery_partial_dlr"><field name="NOTIFICATION_TYPE">warn</field><field name="NOTIFICATION_SOUND">silent</field><value name="MESSAGE"><block type="hedge_pair_event_details" id="recovery_partial_details_dlr"></block></value></block></statement>
                                     <statement name="ON_ERROR"><block type="notify" id="notify_recovery_error_dlr"><field name="NOTIFICATION_TYPE">error</field><field name="NOTIFICATION_SOUND">silent</field><value name="MESSAGE"><block type="hedge_pair_event_details" id="recovery_error_details_dlr"></block></value></block></statement>
@@ -163,7 +164,7 @@
                       <block type="notify" id="notify_recovery_wait_dlr">
                         <field name="NOTIFICATION_TYPE">warn</field>
                         <field name="NOTIFICATION_SOUND">silent</field>
-                        <value name="MESSAGE"><shadow type="text" id="txt_recovery_wait_dlr"><field name="TEXT">Recovery scan waiting: no other market has fresh 4/5 breakout with both 4 and 5 falling yet.</field></shadow></value>
+                        <value name="MESSAGE"><shadow type="text" id="txt_recovery_wait_dlr"><field name="TEXT">Recovery scan waiting: no other market has 4-to-5 or 5-to-4, breakout away from 4/5, and both 4/5 falling yet.</field></shadow></value>
                       </block>
                     </statement>
                   </block>
@@ -198,48 +199,104 @@
               <block type="controls_if" id="if_win_dlr">
                 <value name="IF0"><block type="hedge_result_is" id="win_result_dlr"><field name="HEDGE_RESULT">win</field></block></value>
                 <statement name="DO0">
-                  <block type="money_reset_stake_variable_to_base" id="reset_managed_stake_win_dlr">
-                    <field name="VAR" id="mm_current_stake" variabletype="">MM: Current Stake</field>
-                    <next>
-                      <block type="variables_set" id="reset_stake_win_dlr">
-                        <field name="VAR" id="mm_current_stake" variabletype="">MM: Current Stake</field>
-                        <value name="VALUE"><block type="money_stake_variable_value" id="get_base_win_dlr"><field name="VAR" id="mm_current_stake" variabletype="">MM: Current Stake</field></block></value>
-                        <next>
-                          <block type="variables_set" id="clear_recovery_win_dlr">
-                            <field name="VAR" id="recovery_mode" variabletype="">DLR: Recovery Market Scan</field>
-                            <value name="VALUE"><block type="logic_boolean" id="false_win_dlr"><field name="BOOL">FALSE</field></block></value>
-                          </block>
-                        </next>
-                      </block>
-                    </next>
-                  </block>
-                </statement>
-                <next>
-                  <block type="controls_if" id="if_loss_dlr">
-                    <value name="IF0"><block type="hedge_result_is" id="loss_result_dlr"><field name="HEDGE_RESULT">loss</field></block></value>
+                  <block type="controls_if" id="if_win_session_recovered_dlr">
+                    <mutation else="1"></mutation>
+                    <value name="IF0"><block type="logic_compare" id="cmp_win_pl_recovered_dlr"><field name="OP">GTE</field><value name="A"><block type="variables_get" id="get_pl_win_recovered_dlr"><field name="VAR" id="mm_session_pl" variabletype="">MM: Session P/L</field></block></value><value name="B"><shadow type="math_number" id="zero_win_recovered_dlr"><field name="NUM">0</field></shadow></value></block></value>
                     <statement name="DO0">
-                      <block type="money_multiply_stake_variable" id="martingale_loss_dlr">
+                      <block type="money_reset_stake_variable_to_base" id="reset_managed_stake_win_dlr">
                         <field name="VAR" id="mm_current_stake" variabletype="">MM: Current Stake</field>
-                        <value name="FACTOR"><block type="variables_get" id="get_factor_loss_dlr"><field name="VAR" id="mm_martingale_factor" variabletype="">MM: Martingale Factor</field></block></value>
                         <next>
-                          <block type="variables_set" id="sync_stake_loss_dlr">
+                          <block type="variables_set" id="reset_stake_win_dlr">
                             <field name="VAR" id="mm_current_stake" variabletype="">MM: Current Stake</field>
-                            <value name="VALUE"><block type="money_stake_variable_value" id="get_stake_loss_dlr"><field name="VAR" id="mm_current_stake" variabletype="">MM: Current Stake</field></block></value>
+                            <value name="VALUE"><block type="money_stake_variable_value" id="get_base_win_dlr"><field name="VAR" id="mm_current_stake" variabletype="">MM: Current Stake</field></block></value>
                             <next>
-                              <block type="variables_set" id="enable_recovery_loss_dlr">
+                              <block type="variables_set" id="clear_recovery_win_dlr">
                                 <field name="VAR" id="recovery_mode" variabletype="">DLR: Recovery Market Scan</field>
-                                <value name="VALUE"><block type="logic_boolean" id="true_loss_dlr"><field name="BOOL">TRUE</field></block></value>
+                                <value name="VALUE"><block type="logic_boolean" id="false_win_dlr"><field name="BOOL">FALSE</field></block></value>
                                 <next>
-                                  <block type="notify" id="notify_loss_scan_dlr">
-                                    <field name="NOTIFICATION_TYPE">warn</field>
+                                  <block type="notify" id="notify_session_recovered_dlr">
+                                    <field name="NOTIFICATION_TYPE">success</field>
                                     <field name="NOTIFICATION_SOUND">silent</field>
-                                    <value name="MESSAGE"><shadow type="text" id="txt_loss_scan_dlr"><field name="TEXT">Hedge loss detected. Martingale active; scanning other markets only for fresh 4/5 breakout with both 4 and 5 falling.</field></shadow></value>
+                                    <value name="MESSAGE"><shadow type="text" id="txt_session_recovered_dlr"><field name="TEXT">Session P/L recovered to zero or profit. Stake reset to base.</field></shadow></value>
                                   </block>
                                 </next>
                               </block>
                             </next>
                           </block>
                         </next>
+                      </block>
+                    </statement>
+                    <statement name="ELSE">
+                      <block type="variables_set" id="keep_recovery_win_negative_dlr">
+                        <field name="VAR" id="recovery_mode" variabletype="">DLR: Recovery Market Scan</field>
+                        <value name="VALUE"><block type="logic_boolean" id="true_win_negative_dlr"><field name="BOOL">TRUE</field></block></value>
+                        <next>
+                          <block type="notify" id="notify_win_still_negative_dlr">
+                            <field name="NOTIFICATION_TYPE">warn</field>
+                            <field name="NOTIFICATION_SOUND">silent</field>
+                            <value name="MESSAGE"><shadow type="text" id="txt_win_still_negative_dlr"><field name="TEXT">Hedge win received, but session P/L is still negative. Recovery remains active.</field></shadow></value>
+                          </block>
+                        </next>
+                      </block>
+                    </statement>
+                  </block>
+                </statement>
+                <next>
+                  <block type="controls_if" id="if_loss_dlr">
+                    <value name="IF0"><block type="hedge_result_is" id="loss_result_dlr"><field name="HEDGE_RESULT">loss</field></block></value>
+                    <statement name="DO0">
+                      <block type="controls_if" id="if_loss_drawdown_dlr">
+                        <mutation else="1"></mutation>
+                        <value name="IF0"><block type="logic_compare" id="cmp_loss_pl_negative_dlr"><field name="OP">LT</field><value name="A"><block type="variables_get" id="get_pl_loss_negative_dlr"><field name="VAR" id="mm_session_pl" variabletype="">MM: Session P/L</field></block></value><value name="B"><shadow type="math_number" id="zero_loss_negative_dlr"><field name="NUM">0</field></shadow></value></block></value>
+                        <statement name="DO0">
+                          <block type="money_multiply_stake_variable" id="martingale_loss_dlr">
+                            <field name="VAR" id="mm_current_stake" variabletype="">MM: Current Stake</field>
+                            <value name="FACTOR"><block type="variables_get" id="get_factor_loss_dlr"><field name="VAR" id="mm_martingale_factor" variabletype="">MM: Martingale Factor</field></block></value>
+                            <next>
+                              <block type="variables_set" id="sync_stake_loss_dlr">
+                                <field name="VAR" id="mm_current_stake" variabletype="">MM: Current Stake</field>
+                                <value name="VALUE"><block type="money_stake_variable_value" id="get_stake_loss_dlr"><field name="VAR" id="mm_current_stake" variabletype="">MM: Current Stake</field></block></value>
+                                <next>
+                                  <block type="variables_set" id="enable_recovery_loss_dlr">
+                                    <field name="VAR" id="recovery_mode" variabletype="">DLR: Recovery Market Scan</field>
+                                    <value name="VALUE"><block type="logic_boolean" id="true_loss_dlr"><field name="BOOL">TRUE</field></block></value>
+                                    <next>
+                                      <block type="notify" id="notify_loss_scan_dlr">
+                                        <field name="NOTIFICATION_TYPE">warn</field>
+                                        <field name="NOTIFICATION_SOUND">silent</field>
+                                        <value name="MESSAGE"><shadow type="text" id="txt_loss_scan_dlr"><field name="TEXT">Hedge loss pushed session P/L negative. Martingale active; scanning other markets for 4-to-5 or 5-to-4 breakout with both 4/5 falling.</field></shadow></value>
+                                      </block>
+                                    </next>
+                                  </block>
+                                </next>
+                              </block>
+                            </next>
+                          </block>
+                        </statement>
+                        <statement name="ELSE">
+                          <block type="money_reset_stake_variable_to_base" id="reset_managed_stake_loss_covered_dlr">
+                            <field name="VAR" id="mm_current_stake" variabletype="">MM: Current Stake</field>
+                            <next>
+                              <block type="variables_set" id="sync_stake_loss_covered_dlr">
+                                <field name="VAR" id="mm_current_stake" variabletype="">MM: Current Stake</field>
+                                <value name="VALUE"><block type="money_stake_variable_value" id="get_stake_loss_covered_dlr"><field name="VAR" id="mm_current_stake" variabletype="">MM: Current Stake</field></block></value>
+                                <next>
+                                  <block type="variables_set" id="clear_recovery_loss_covered_dlr">
+                                    <field name="VAR" id="recovery_mode" variabletype="">DLR: Recovery Market Scan</field>
+                                    <value name="VALUE"><block type="logic_boolean" id="false_loss_covered_dlr"><field name="BOOL">FALSE</field></block></value>
+                                    <next>
+                                      <block type="notify" id="notify_loss_covered_dlr">
+                                        <field name="NOTIFICATION_TYPE">info</field>
+                                        <field name="NOTIFICATION_SOUND">silent</field>
+                                        <value name="MESSAGE"><shadow type="text" id="txt_loss_covered_dlr"><field name="TEXT">Hedge loss covered by accumulated profit. Keeping base stake and continuing on locked market.</field></shadow></value>
+                                      </block>
+                                    </next>
+                                  </block>
+                                </next>
+                              </block>
+                            </next>
+                          </block>
+                        </statement>
                       </block>
                     </statement>
                     <next>

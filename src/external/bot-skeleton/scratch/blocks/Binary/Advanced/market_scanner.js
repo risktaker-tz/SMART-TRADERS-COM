@@ -553,7 +553,9 @@ window.Blockly.Blocks.advanced_scan_digit_zone_hedge_markets = {
             message1: localize('limit %1 markets history %2 ticks each batch %3'),
             message2: localize('after last %1 digit(s) inside %2 breakout %3 %4'),
             message3: localize('prefer watched digits between top/least %1 distribution'),
-            message4: localize('recovery scan exclude current market %1 require watched digits falling %2'),
+            message4: localize(
+                'recovery scan exclude current market %1 require watched digits falling %2 require 4/5 alternating pair %3'
+            ),
             args0: [
                 {
                     type: 'input_value',
@@ -617,6 +619,11 @@ window.Blockly.Blocks.advanced_scan_digit_zone_hedge_markets = {
                 {
                     type: 'field_checkbox',
                     name: 'REQUIRE_WATCHED_FALLING',
+                    checked: false,
+                },
+                {
+                    type: 'field_checkbox',
+                    name: 'REQUIRE_ALTERNATING_WATCHED_PAIR',
                     checked: false,
                 },
             ],
@@ -1059,6 +1066,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_scan_digit_zone_
     const rankCount = numberCode(block, 'RANK_COUNT', '3');
     const excludeCurrentSymbol = block.getFieldValue('EXCLUDE_CURRENT') === 'TRUE';
     const requireWatchedDigitsFalling = block.getFieldValue('REQUIRE_WATCHED_FALLING') === 'TRUE';
+    const requireAlternatingWatchedPair = block.getFieldValue('REQUIRE_ALTERNATING_WATCHED_PAIR') === 'TRUE';
 
     return `Bot.highlightBlock('${block.id}');
 Bot.advancedScanDigitZoneHedgeMarkets({
@@ -1072,7 +1080,8 @@ Bot.advancedScanDigitZoneHedgeMarkets({
     breakoutDigits: ${breakoutDigits},
     rankCount: ${rankCount},
     excludeCurrentSymbol: ${excludeCurrentSymbol},
-    requireWatchedDigitsFalling: ${requireWatchedDigitsFalling}
+    requireWatchedDigitsFalling: ${requireWatchedDigitsFalling},
+    requireAlternatingWatchedPair: ${requireAlternatingWatchedPair}
 });
 `;
 };
