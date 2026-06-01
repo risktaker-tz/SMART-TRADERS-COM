@@ -26,6 +26,7 @@ const purchase_block_types = [
     'purchase_independent_even_odd_hedge',
     'purchase_independent_rise_fall_recovery_v2_strategy',
     'purchase_even_odd_streak_hedge_strategy',
+    'purchase_outer_zone_over_under_recovery_strategy',
 ];
 
 const getWorkspaceBlocks = workspace => workspace.getAllBlocks().filter(block => block.isInFlyout !== true);

@@ -109,6 +109,8 @@ const hedgeLegOptions = [
     [localize('Fall'), 'fall'],
     [localize('Even'), 'even'],
     [localize('Odd'), 'odd'],
+    [localize('Under'), 'under'],
+    [localize('Over'), 'over'],
 ];
 
 window.Blockly.Blocks.hedge_leg_result_is = {
@@ -1005,3 +1007,229 @@ if (Bot.isHedgeCompleted()) {
 }
 `;
 };
+
+window.Blockly.Blocks.outer_zone_over_under_recovery_startup = {
+    init() {
+        this.jsonInit({
+            message0: localize('Outer-zone Over/Under recovery startup'),
+            message1: localize('base stake %1 multiplier %2 max steps %3'),
+            message2: localize('take profit %1 stop loss %2 profit cycles %3'),
+            message3: localize('barriers OVER %1 UNDER %2'),
+            args1: [
+                { type: 'input_value', name: 'BASE_STAKE', check: 'Number' },
+                { type: 'input_value', name: 'MULTIPLIER', check: 'Number' },
+                { type: 'input_value', name: 'MAX_STEPS', check: 'Number' },
+            ],
+            args2: [
+                { type: 'input_value', name: 'TP_AMOUNT', check: 'Number' },
+                { type: 'input_value', name: 'SL_AMOUNT', check: 'Number' },
+                { type: 'input_value', name: 'CYCLE_TARGET', check: 'Number' },
+            ],
+            args3: [
+                { type: 'input_value', name: 'OVER_BARRIER', check: 'Number' },
+                { type: 'input_value', name: 'UNDER_BARRIER', check: 'Number' },
+            ],
+            previousStatement: null,
+            nextStatement: null,
+            colour: window.Blockly.Colours.Special1.colour,
+            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+            tooltip: localize('Initializes the outer-zone Over/Under hedge variables.'),
+            category: window.Blockly.Categories.After_Purchase,
+        });
+        this.setInputsInline(false);
+    },
+    getRequiredValueInputs() {
+        return {
+            BASE_STAKE: null,
+            MULTIPLIER: null,
+            MAX_STEPS: null,
+            TP_AMOUNT: null,
+            SL_AMOUNT: null,
+            CYCLE_TARGET: null,
+            OVER_BARRIER: null,
+            UNDER_BARRIER: null,
+        };
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.outer_zone_over_under_recovery_startup = block => {
+    const baseStake = window.Blockly.JavaScript.javascriptGenerator.valueToCode(
+        block,
+        'BASE_STAKE',
+        window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC
+    ) || '0.35';
+    const multiplier = window.Blockly.JavaScript.javascriptGenerator.valueToCode(
+        block,
+        'MULTIPLIER',
+        window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC
+    ) || '2';
+    const maxSteps = window.Blockly.JavaScript.javascriptGenerator.valueToCode(
+        block,
+        'MAX_STEPS',
+        window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC
+    ) || '6';
+    const tpAmount = window.Blockly.JavaScript.javascriptGenerator.valueToCode(
+        block,
+        'TP_AMOUNT',
+        window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC
+    ) || '20';
+    const slAmount = window.Blockly.JavaScript.javascriptGenerator.valueToCode(
+        block,
+        'SL_AMOUNT',
+        window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC
+    ) || '150';
+    const cycleTarget = window.Blockly.JavaScript.javascriptGenerator.valueToCode(
+        block,
+        'CYCLE_TARGET',
+        window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC
+    ) || '1';
+    const overBarrier = window.Blockly.JavaScript.javascriptGenerator.valueToCode(
+        block,
+        'OVER_BARRIER',
+        window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC
+    ) || '1';
+    const underBarrier = window.Blockly.JavaScript.javascriptGenerator.valueToCode(
+        block,
+        'UNDER_BARRIER',
+        window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC
+    ) || '8';
+
+    return `outer_base_stake = Math.max(0.35, Number(${baseStake} || 0.35));
+outer_multiplier = Math.max(1, Number(${multiplier} || 2));
+outer_max_steps = Math.max(1, Number(${maxSteps} || 6));
+outer_take_profit = Math.max(0, Number(${tpAmount} || 20));
+outer_stop_loss = Math.max(0, Number(${slAmount} || 150));
+outer_profit_cycle_target = Math.max(1, Number(${cycleTarget} || 1));
+outer_over_barrier = Number(${overBarrier} || 1);
+outer_under_barrier = Number(${underBarrier} || 8);
+outer_under_stage = 0;
+outer_over_stage = 0;
+outer_under_stake = outer_base_stake;
+outer_over_stake = outer_base_stake;
+outer_session_pl = 0;
+outer_profit_cycles = 0;
+outer_force_switch = true;
+Bot.notify({ className: 'journal__text--info', message: 'Outer-zone Over/Under hedge initialized. Scanner will lock the best 0/1/8/9 distribution market.', sound: 'silent', block_id: '${block.id}' });\n`;
+};
+
+window.Blockly.Blocks.outer_zone_over_under_recovery_accounting = {
+    init() {
+        this.jsonInit({
+            message0: localize('Outer-zone Over/Under staged recovery accounting'),
+            previousStatement: null,
+            nextStatement: null,
+            colour: window.Blockly.Colours.Special1.colour,
+            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+            tooltip: localize(
+                'Applies staged recovery: first loss boosts the winning leg, failed recovery advances both legs until both close in profit.'
+            ),
+            category: window.Blockly.Categories.After_Purchase,
+        });
+    },
+    ...afterPurchaseOnly,
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.outer_zone_over_under_recovery_accounting = block => `
+if (Bot.isHedgePartiallyPlaced()) {
+    Bot.notify({ className: 'journal__text--error', message: 'Outer-zone hedge partially placed. Bot stopped for safety.', sound: 'silent', block_id: '${block.id}' });
+    Bot.resetHedgeResult();
+    Bot.isTradeAgain(false);
+    return false;
+}
+if (Bot.isHedgeCompleted()) {
+    var outerUnderPl = Number(Bot.getHedgeLegProfit('under') || 0);
+    var outerOverPl = Number(Bot.getHedgeLegProfit('over') || 0);
+    var outerHedgePl = Number(Bot.getHedgeProfit() || 0);
+    outer_session_pl = Number((Number(outer_session_pl || 0) + outerHedgePl).toFixed(2));
+    var outerStop = false;
+    var outerBothProfit = outerUnderPl > 0 && outerOverPl > 0;
+    var outerUnderLost = outerUnderPl < 0;
+    var outerOverLost = outerOverPl < 0;
+    var outerUnderWon = outerUnderPl > 0;
+    var outerOverWon = outerOverPl > 0;
+    var outerWasRecovery = Number(outer_under_stage || 0) > 0 || Number(outer_over_stage || 0) > 0;
+    var outerNotify = function(type, text) {
+        Bot.notify({ className: 'journal__text--' + type, message: text, sound: 'silent', block_id: '${block.id}' });
+    };
+
+    outerNotify('info', 'Outer-zone hedge settled | UNDER P/L ' + outerUnderPl.toFixed(2) + ' | OVER P/L ' + outerOverPl.toFixed(2) + ' | session P/L ' + outer_session_pl.toFixed(2) + '.');
+
+    if (outerBothProfit) {
+        outer_under_stage = 0;
+        outer_over_stage = 0;
+        outer_under_stake = outer_base_stake;
+        outer_over_stake = outer_base_stake;
+        outer_force_switch = true;
+        outer_profit_cycles = Number(outer_profit_cycles || 0) + 1;
+        outerNotify('success', 'Both hedge legs closed in profit. Stakes reset and scanner will switch to the next best market.');
+    } else if (outerUnderLost && outerOverWon) {
+        if (!outerWasRecovery) {
+            outer_over_stage = 1;
+            outer_under_stage = 0;
+            outerNotify('warn', 'UNDER lost, OVER won. First recovery boosts the winning OVER leg only.');
+        } else {
+            outer_under_stage = Math.max(1, Number(outer_under_stage || 0) + 1);
+            outer_over_stage = Math.max(1, Number(outer_over_stage || 0) + 1);
+            outerNotify('warn', 'Recovery failed on UNDER side. Advancing staged recovery on both legs.');
+        }
+        outer_under_stake = Number((outer_base_stake * Math.pow(outer_multiplier, Number(outer_under_stage || 0))).toFixed(2));
+        outer_over_stake = Number((outer_base_stake * Math.pow(outer_multiplier, Number(outer_over_stage || 0))).toFixed(2));
+        outer_force_switch = false;
+        outer_profit_cycles = 0;
+    } else if (outerOverLost && outerUnderWon) {
+        if (!outerWasRecovery) {
+            outer_under_stage = 1;
+            outer_over_stage = 0;
+            outerNotify('warn', 'OVER lost, UNDER won. First recovery boosts the winning UNDER leg only.');
+        } else {
+            outer_under_stage = Math.max(1, Number(outer_under_stage || 0) + 1);
+            outer_over_stage = Math.max(1, Number(outer_over_stage || 0) + 1);
+            outerNotify('warn', 'Recovery failed on OVER side. Advancing staged recovery on both legs.');
+        }
+        outer_under_stake = Number((outer_base_stake * Math.pow(outer_multiplier, Number(outer_under_stage || 0))).toFixed(2));
+        outer_over_stake = Number((outer_base_stake * Math.pow(outer_multiplier, Number(outer_over_stage || 0))).toFixed(2));
+        outer_force_switch = false;
+        outer_profit_cycles = 0;
+    } else {
+        outer_under_stage = Math.max(1, Number(outer_under_stage || 0) + 1);
+        outer_over_stage = Math.max(1, Number(outer_over_stage || 0) + 1);
+        outer_under_stake = Number((outer_base_stake * Math.pow(outer_multiplier, Number(outer_under_stage || 0))).toFixed(2));
+        outer_over_stake = Number((outer_base_stake * Math.pow(outer_multiplier, Number(outer_over_stage || 0))).toFixed(2));
+        outer_force_switch = false;
+        outer_profit_cycles = 0;
+        outerNotify('warn', 'Outer-zone hedge did not fully recover. Advancing both recovery stages.');
+    }
+
+    outer_under_stake = Math.max(0.35, Number(outer_under_stake || outer_base_stake || 0.35));
+    outer_over_stake = Math.max(0.35, Number(outer_over_stake || outer_base_stake || 0.35));
+    outerNotify('info', 'Next stakes | UNDER ' + outer_under_stake.toFixed(2) + ' stage ' + Number(outer_under_stage || 0) + ' | OVER ' + outer_over_stake.toFixed(2) + ' stage ' + Number(outer_over_stage || 0) + '.');
+
+    if (Number(outer_under_stage || 0) > Number(outer_max_steps || 6) || Number(outer_over_stage || 0) > Number(outer_max_steps || 6)) {
+        outerNotify('error', 'Maximum martingale stage reached. Bot stopped.');
+        outerStop = true;
+    }
+    if (outer_session_pl >= Number(outer_take_profit || 20)) {
+        outerNotify('success', 'Take Profit reached.');
+        outerStop = true;
+    }
+    if (Math.abs(Math.min(0, outer_session_pl)) >= Number(outer_stop_loss || 150)) {
+        outerNotify('error', 'Stop Loss reached.');
+        outerStop = true;
+    }
+    if (Number(outer_profit_cycles || 0) >= Number(outer_profit_cycle_target || 1)) {
+        outerNotify('success', 'Profit cycle target achieved.');
+        outerStop = true;
+    }
+
+    Bot.resetHedgeResult();
+    if (outerStop) {
+        outerNotify('error', 'Bot Stopped.');
+        Bot.isTradeAgain(false);
+        return false;
+    }
+    Bot.isTradeAgain(true);
+    return true;
+}
+`;

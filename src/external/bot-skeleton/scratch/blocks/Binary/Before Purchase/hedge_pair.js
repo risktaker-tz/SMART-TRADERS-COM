@@ -1348,6 +1348,143 @@ if (v2_status_${id} === 'blocked' || v2_status_${id} === 'error') {
 Bot.consumeHedgePairEvent();\n`;
 };
 
+window.Blockly.Blocks.purchase_outer_zone_over_under_recovery_strategy = {
+    init() {
+        this.jsonInit({
+            message0: localize('Outer-zone Over/Under recovery hedge'),
+            message1: localize('UNDER barrier %1 stake %2 OVER barrier %3 stake %4'),
+            message2: localize('scan group %1 max markets %2 history ticks %3 rank filter top %4 batch %5'),
+            message3: localize('force next-market scan variable %1'),
+            args1: [
+                { type: 'input_value', name: 'UNDER_BARRIER', check: 'Number' },
+                { type: 'input_value', name: 'UNDER_STAKE', check: 'Number' },
+                { type: 'input_value', name: 'OVER_BARRIER', check: 'Number' },
+                { type: 'input_value', name: 'OVER_STAKE', check: 'Number' },
+            ],
+            args2: [
+                { type: 'input_value', name: 'GROUP' },
+                { type: 'input_value', name: 'MAX_MARKETS', check: 'Number' },
+                { type: 'input_value', name: 'HISTORY_COUNT', check: 'Number' },
+                { type: 'input_value', name: 'RANK_COUNT', check: 'Number' },
+                { type: 'input_value', name: 'BATCH_SIZE', check: 'Number' },
+            ],
+            args3: [{ type: 'field_variable', name: 'FORCE_SWITCH', variable: 'outer_force_switch' }],
+            previousStatement: 'Purchase',
+            colour: window.Blockly.Colours.Special1.colour,
+            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+            tooltip: localize(
+                'Scans digit-compatible markets for outer-zone quality, then buys UNDER and OVER together with independent staged recovery stakes.'
+            ),
+            category: window.Blockly.Categories.Hedging,
+        });
+        this.setNextStatement(false);
+        this.setInputsInline(false);
+    },
+    meta() {
+        return {
+            display_name: localize('Outer-zone Over/Under recovery hedge'),
+            description: localize(
+                'Locks the best market where outer digits are not top-ranked and are losing percentage, then buys UNDER/OVER together.'
+            ),
+            key_words: localize('over under, hedge, outer zone, recovery, martingale, market scan'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    getRequiredValueInputs() {
+        return {
+            UNDER_BARRIER: null,
+            UNDER_STAKE: null,
+            OVER_BARRIER: null,
+            OVER_STAKE: null,
+            GROUP: null,
+            MAX_MARKETS: null,
+            HISTORY_COUNT: null,
+            RANK_COUNT: null,
+            BATCH_SIZE: null,
+        };
+    },
+    restricted_parents: ['before_purchase'],
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_outer_zone_over_under_recovery_strategy = block => {
+    const underBarrier = numberCode(block, 'UNDER_BARRIER', '8');
+    const underStake = numberCode(block, 'UNDER_STAKE', 'outer_under_stake');
+    const overBarrier = numberCode(block, 'OVER_BARRIER', '1');
+    const overStake = numberCode(block, 'OVER_STAKE', 'outer_over_stake');
+    const group = valueCode(block, 'GROUP', "'digit_supported_indices'");
+    const maxMarkets = numberCode(block, 'MAX_MARKETS', '64');
+    const historyCount = numberCode(block, 'HISTORY_COUNT', '1000');
+    const rankCount = numberCode(block, 'RANK_COUNT', '3');
+    const batchSize = numberCode(block, 'BATCH_SIZE', '64');
+    const forceSwitch = window.Blockly.JavaScript.variableDB_.getName(
+        block.getFieldValue('FORCE_SWITCH'),
+        window.Blockly.Variables.CATEGORY_NAME
+    );
+    const id = block.id.replace(/[^a-zA-Z0-9_$]/g, '_');
+
+    return `Bot.highlightBlock('${block.id}');
+var outer_should_scan_${id} = Boolean(${forceSwitch}) || !Bot.getAdvancedBestMarketFound();
+if (outer_should_scan_${id}) {
+    Bot.advancedScanOuterZoneHedgeMarkets({
+        group: ${group},
+        maxMarkets: ${maxMarkets},
+        historyCount: ${historyCount},
+        batchSize: ${batchSize},
+        rankCount: ${rankCount},
+        watchedDigits: '0,1,8,9',
+        preferredDigits: '0,9',
+        parallelAllMarkets: true
+    });
+    Bot.notify({
+        className: 'journal__text--info',
+        message: 'Outer-zone scanner | ' + Bot.getAdvancedQualityScanDetails(),
+        sound: 'silent',
+        block_id: '${block.id}',
+        replace_key: 'outer-zone:scan:${block.id}'
+    });
+    if (Bot.getAdvancedBestMarketFound()) {
+        Bot.switchToAdvancedBestMarket();
+        ${forceSwitch} = false;
+        Bot.notify({
+            className: 'journal__text--success',
+            message: 'Outer-zone market locked | ' + Bot.getAdvancedQualityScanDetails(),
+            sound: 'silent',
+            block_id: '${block.id}'
+        });
+    }
+} else {
+    Bot.notify({
+        className: 'journal__text--info',
+        message: 'Outer-zone hedge active | ' + Bot.getAdvancedBestMarketName() + ' | digit chain: ' + Bot.getAdvancedLatestDigits(20),
+        sound: 'silent',
+        block_id: '${block.id}',
+        replace_key: 'outer-zone:active:${block.id}'
+    });
+}
+if (Bot.getAdvancedBestMarketFound()) {
+    Bot.purchaseOverUnderHedge({
+        underBarrier: ${underBarrier},
+        overBarrier: ${overBarrier},
+        underStake: ${underStake},
+        overStake: ${overStake}
+    });
+}
+var outer_status_${id} = Bot.getHedgePairEventStatus();
+if (outer_status_${id} === 'success') {
+    Bot.notify({ className: 'journal__text--success', message: Bot.getHedgePairEventTitle(), sound: 'silent', block_id: '${block.id}' });
+}
+if (outer_status_${id} === 'partial') {
+    Bot.notify({ className: 'journal__text--warn', message: Bot.getHedgePairEventTitle(), sound: 'silent', block_id: '${block.id}' });
+}
+if (outer_status_${id} === 'blocked' || outer_status_${id} === 'error') {
+    Bot.notify({ className: 'journal__text--error', message: Bot.getHedgePairEventTitle(), sound: 'silent', block_id: '${block.id}' });
+}
+Bot.consumeHedgePairEvent();\n`;
+};
+
 window.Blockly.Blocks.purchase_even_odd_streak_hedge_strategy = {
     init() {
         this.jsonInit({

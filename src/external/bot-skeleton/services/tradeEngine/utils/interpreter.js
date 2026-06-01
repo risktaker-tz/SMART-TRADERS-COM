@@ -458,6 +458,11 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'advancedScanOuterZoneHedgeMarkets',
+            createAsync(js_interpreter, bot_interface.advancedScanOuterZoneHedgeMarkets)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'advancedScanMarketGroupQuality',
             createAsync(js_interpreter, bot_interface.advancedScanMarketGroupQuality)
         );

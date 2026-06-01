@@ -291,6 +291,53 @@ export const ToolboxItems = () =>
                             </Shadow>
                         </Value>
                     </Block>
+                    <Block type='purchase_outer_zone_over_under_recovery_strategy'>
+                        <Value name='UNDER_BARRIER'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>8</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='UNDER_STAKE'>
+                            <Shadow type='variables_get'>
+                                <Field name='VAR'>outer_under_stake</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='OVER_BARRIER'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='OVER_STAKE'>
+                            <Shadow type='variables_get'>
+                                <Field name='VAR'>outer_over_stake</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='GROUP'>
+                            <Shadow type='advanced_market_group'>
+                                <Field name='GROUP'>digit_supported_indices</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='MAX_MARKETS'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>64</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='HISTORY_COUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1000</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='RANK_COUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>3</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='BATCH_SIZE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>64</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
                     <Block type='hedge_pair_event_title' />
                     <Block type='hedge_pair_event_details' />
                     <Block type='hedge_result_is'>

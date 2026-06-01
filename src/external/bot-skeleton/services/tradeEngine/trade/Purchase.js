@@ -750,8 +750,15 @@ export default Engine =>
             const overBarrier = toNumber(rawConfig.overBarrier, 5);
             const totalStake = Math.max(0, toNumber(rawConfig.totalStake, this.tradeOptions.amount));
             const currency = this.tradeOptions.currency;
-            const legStake = this.normalizeHedgeLegStake(totalStake);
-            const effectiveTotalStake = Number((legStake * 2).toFixed(2));
+            const hasCustomLegStakes = hasValue(rawConfig.underStake) || hasValue(rawConfig.overStake);
+            const defaultLegStake = this.normalizeHedgeLegStake(totalStake);
+            const underStake = hasCustomLegStakes
+                ? this.normalizeHedgeLegStake(toNumber(rawConfig.underStake, defaultLegStake) * 2)
+                : defaultLegStake;
+            const overStake = hasCustomLegStakes
+                ? this.normalizeHedgeLegStake(toNumber(rawConfig.overStake, defaultLegStake) * 2)
+                : defaultLegStake;
+            const effectiveTotalStake = Number((underStake + overStake).toFixed(2));
 
             this.accountInfo = api_base.account_info;
             this.token = api_base.token;
@@ -760,12 +767,12 @@ export default Engine =>
             const underRequest = this.createHedgeLegBuyRequest({
                 contractType: 'DIGITUNDER',
                 barrier: underBarrier,
-                amount: legStake,
+                amount: underStake,
             });
             const overRequest = this.createHedgeLegBuyRequest({
                 contractType: 'DIGITOVER',
                 barrier: overBarrier,
-                amount: legStake,
+                amount: overStake,
             });
 
             contractStatus({
@@ -816,21 +823,25 @@ export default Engine =>
                     }
 
                     if (successful.length === 2) {
+                        const legsByContractId = {};
+                        successful.forEach(result => {
+                            legsByContractId[result.response.buy.contract_id] =
+                                result.label === 'UNDER' ? 'under' : 'over';
+                        });
                         this.activeHedgePair = {
                             contractIds: [...this.bulkContractIds],
                             soldContracts: {},
+                            legsByContractId,
                             legs: {
-                                under: { barrier: underBarrier, stake: legStake },
-                                over: { barrier: overBarrier, stake: legStake },
+                                under: { barrier: underBarrier, stake: underStake },
+                                over: { barrier: overBarrier, stake: overStake },
                             },
                         };
                         this.store.dispatch(purchaseSuccessful());
                         this.setHedgePairEvent({
                             status: 'success',
                             title: 'Hedge pair placed',
-                            details: `UNDER ${underBarrier} + OVER ${overBarrier}, ${legStake.toFixed(
-                                2
-                            )} ${currency} each leg.`,
+                            details: `UNDER ${underBarrier} ${underStake.toFixed(2)} ${currency} + OVER ${overBarrier} ${overStake.toFixed(2)} ${currency}.`,
                         });
                     } else if (successful.length === 1) {
                         this.lastHedgeResult = {
