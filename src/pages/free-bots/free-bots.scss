@@ -141,10 +141,14 @@
     }
 
     &__card {
-        background: var(--general-main-1);
-        border: 1px solid var(--border-normal);
+        background:
+            radial-gradient(circle at 100% 0%, rgba(255, 68, 79, 0.1), transparent 30%),
+            linear-gradient(180deg, rgba(255, 68, 79, 0.055), rgba(255, 68, 79, 0) 45%),
+            var(--general-main-1);
+        border: 1px solid rgba(255, 68, 79, 0.16);
         border-radius: $BORDER_RADIUS;
-        transition: box-shadow 0.2s ease, border-color 0.2s ease;
+        box-shadow: 0 0.8rem 2.4rem rgba(0, 0, 0, 0.06);
+        transition: box-shadow 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
         display: flex;
         flex-direction: column;
         align-items: stretch;
@@ -153,10 +157,22 @@
         gap: 1.6rem;
         min-width: 0;
         overflow: hidden;
+        position: relative;
+
+        &::before {
+            content: '';
+            background: linear-gradient(90deg, var(--brand-red-coral), rgba(255, 68, 79, 0.12));
+            height: 0.25rem;
+            left: 0;
+            position: absolute;
+            right: 0;
+            top: 0;
+        }
 
         &:hover {
-            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
-            border-color: var(--brand-success);
+            box-shadow: 0 1.2rem 3rem rgba(0, 0, 0, 0.1);
+            border-color: rgba(255, 68, 79, 0.36);
+            transform: translateY(-0.1rem);
         }
     }
 
@@ -206,9 +222,17 @@
 
     &__card-description {
         color: var(--text-general);
+        display: -webkit-box;
         line-height: 1.5;
         min-height: 4.2rem;
+        overflow: hidden;
         overflow-wrap: anywhere;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 5;
+
+        @include mobile-screen {
+            -webkit-line-clamp: 4;
+        }
     }
 
     &__card-button {
