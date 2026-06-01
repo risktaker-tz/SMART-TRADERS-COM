@@ -1,11 +1,11 @@
-import { load } from '@/external/bot-skeleton/scratch/utils';
 import { saveWorkspaceToRecent } from '@/external/bot-skeleton/utils/local-storage';
 import { save_types } from '@/external/bot-skeleton/constants/save-type';
 import { DBOT_TABS } from '@/constants/bot-contents';
 import DBotStore from '@/external/bot-skeleton/scratch/dbot-store';
 
 const WORKSPACE_READY_TIMEOUT_MS = 7000;
-const BOT_BUILDER_MOUNT_DELAY_MS = 150;
+const BOT_BUILDER_MOUNT_DELAY_MS = 650;
+const BLOCK_REGISTRY_READY_TIMEOUT_MS = 5000;
 
 const wait = (delay_ms: number) => new Promise(resolve => setTimeout(resolve, delay_ms));
 
@@ -28,7 +28,11 @@ const isWorkspaceVisible = () => {
     if (!scratch_div) return false;
 
     const rect = scratch_div.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
+    return (
+        rect.width > 0 &&
+        rect.height > 0 &&
+        document.querySelector('.bot-builder--active')?.contains(scratch_div)
+    );
 };
 
 const waitForWorkspace = async () => {
@@ -47,22 +51,150 @@ const waitForWorkspace = async () => {
     throw new Error('Blockly workspace not initialized');
 };
 
+const getBotBlockTypes = (block_string: string) => {
+    const xmlDoc = new DOMParser().parseFromString(block_string, 'application/xml');
+    return Array.from(xmlDoc.querySelectorAll('block, shadow'))
+        .map(block => block.getAttribute('type'))
+        .filter((block_type): block_type is string => Boolean(block_type));
+};
+
+const waitForBlockRegistry = async (block_types: string[]) => {
+    const uniqueBlockTypes = Array.from(new Set(block_types));
+    const started_at = Date.now();
+    let missingBlockTypes: string[] = [];
+
+    while (Date.now() - started_at < BLOCK_REGISTRY_READY_TIMEOUT_MS) {
+        missingBlockTypes = uniqueBlockTypes.filter(block_type => !window.Blockly?.Blocks?.[block_type]);
+        if (!missingBlockTypes.length) return;
+
+        await wait(100);
+    }
+
+    if (missingBlockTypes.length) {
+        throw new Error(`Bot file contains unsupported blocks: ${missingBlockTypes.join(', ')}`);
+    }
+};
+
 const refreshWorkspaceLayout = (workspace: ReturnType<typeof getBlocklyWorkspace>) => {
     if (!workspace) return;
 
+    const resetViewport = () => resetWorkspaceViewport(workspace);
+
+    const revealWorkspaceStart = () => {
+        try {
+            resetViewport();
+            workspace.scrollbar?.set?.(0, 0);
+        } catch (error) {
+            console.warn('Failed to reveal Blockly workspace after load:', error);
+        }
+    };
+
     const resize = () => {
         try {
+            resetViewport();
             window.dispatchEvent(new Event('resize'));
             window.Blockly?.svgResize?.(workspace);
             workspace.resizeContents?.();
             workspace.scrollbar?.resize?.();
+            resetViewport();
+            revealWorkspaceStart();
         } catch (error) {
             console.warn('Failed to refresh Blockly workspace layout:', error);
         }
     };
 
     requestAnimationFrame(resize);
-    [120, 350, 800].forEach(delay_ms => setTimeout(resize, delay_ms));
+    [120, 350, 800, 1400, 2200].forEach(delay_ms => setTimeout(resize, delay_ms));
+};
+
+const keepLoadedWorkspaceInView = (workspace: ReturnType<typeof getBlocklyWorkspace>) => {
+    if (!workspace) return;
+
+    const startedAt = Date.now();
+    const intervalId = window.setInterval(() => {
+        resetWorkspaceViewport(workspace);
+
+        if (Date.now() - startedAt > 10000) {
+            window.clearInterval(intervalId);
+        }
+    }, 250);
+};
+
+const normalizeBlockCanvas = (blockCanvas: SVGGElement | null | undefined) => {
+    if (!blockCanvas) return;
+
+    const transform = blockCanvas.getAttribute('transform') || '';
+    const transformMatch = transform.match(
+        /translate\((-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\)\s*scale\((-?\d+(?:\.\d+)?)\)/
+    );
+    const translateX = transformMatch ? Number(transformMatch[1]) : 0;
+    const translateY = transformMatch ? Number(transformMatch[2]) : 0;
+    const scale = transformMatch ? Number(transformMatch[3]) : 1;
+
+    if (!Number.isFinite(scale) || scale <= 0.05 || translateX > 360 || translateY > 180) {
+        const canvasX = window.innerWidth < 768 ? 16 : 240;
+        blockCanvas.setAttribute('transform', `translate(${canvasX}, 20) scale(1)`);
+    }
+};
+
+const resetWorkspaceViewport = (workspace: ReturnType<typeof getBlocklyWorkspace>) => {
+    if (!workspace) return;
+
+    const workspaceWithViewport = workspace as typeof workspace & {
+        scale?: number;
+        setScale?: (scale: number) => void;
+        svgBlockCanvas_?: SVGGElement;
+        translate?: (x: number, y: number) => void;
+    };
+
+    try {
+        if (!Number.isFinite(workspaceWithViewport.scale) || Number(workspaceWithViewport.scale) <= 0.05) {
+            if (typeof workspaceWithViewport.setScale === 'function') {
+                workspaceWithViewport.setScale(1);
+            } else {
+                workspaceWithViewport.scale = 1;
+            }
+        }
+
+        if (typeof workspaceWithViewport.translate === 'function') {
+            workspaceWithViewport.translate(0, 0);
+        }
+        workspace.scrollbar?.set?.(0, 0);
+
+        normalizeBlockCanvas(workspaceWithViewport.svgBlockCanvas_);
+        document
+            .querySelectorAll<SVGGElement>('.blocklyBlockCanvas')
+            .forEach(blockCanvas => normalizeBlockCanvas(blockCanvas));
+    } catch (error) {
+        console.warn('Failed to reset Blockly viewport:', error);
+    }
+};
+
+const positionLoadedBlocks = (workspace: ReturnType<typeof getBlocklyWorkspace>) => {
+    if (!workspace) return;
+
+    try {
+        resetWorkspaceViewport(workspace);
+        const topBlocks = workspace.getTopBlocks?.(false) || [];
+        if (topBlocks.length) {
+            workspace.cleanUp?.(20, 20, topBlocks);
+        }
+        resetWorkspaceViewport(workspace);
+    } catch (error) {
+        console.warn('Failed to position imported bot blocks:', error);
+    }
+};
+
+const loadBlocksIntoVisibleWorkspace = (block_string: string, workspace: ReturnType<typeof getBlocklyWorkspace>) => {
+    if (!workspace) return null;
+
+    const xml = window.Blockly.utils.xml.textToDom(block_string);
+    resetWorkspaceViewport(workspace);
+    workspace.clear?.();
+    window.Blockly.Xml.clearWorkspaceAndLoadFromXml(xml, workspace);
+    positionLoadedBlocks(workspace);
+
+    return xml;
 };
 
 /**
@@ -92,26 +224,38 @@ export const loadBotFromUrl = async (
         }
 
         const workspace = await waitForWorkspace();
+        await waitForBlockRegistry(getBotBlockTypes(block_string));
 
-        // Use the existing load function from the bot skeleton
-        await load({
-            block_string,
-            drop_event: null,
-            file_name: bot_name,
-            strategy_id: window.Blockly.utils.idGenerator.genUid(),
-            from: save_types.LOCAL,
-            workspace,
-            showIncompatibleStrategyDialog: false,
-            show_snackbar: true,
-        });
+        const strategyId = window.Blockly.utils.idGenerator.genUid();
+        window.Blockly.Events.setGroup(`smart-trader-load${Date.now()}`);
+        const loadedXml = loadBlocksIntoVisibleWorkspace(block_string, workspace);
+        const visibleWorkspace = await waitForWorkspace();
 
-        // Save to local storage for recent files
-        const xmlValues = window.Blockly.xmlValues;
-        if (xmlValues?.convertedDom) {
-            await saveWorkspaceToRecent(xmlValues.convertedDom, save_types.LOCAL);
+        if (!visibleWorkspace.getAllBlocks?.().length) {
+            throw new Error('Bot file imported without visible blocks');
         }
 
-        refreshWorkspaceLayout(workspace);
+        positionLoadedBlocks(visibleWorkspace);
+        window.Blockly.Events.setGroup(false);
+
+        // Save to local storage for recent files
+        if (loadedXml) {
+            const { save_modal } = DBotStore.instance || {};
+            save_modal?.updateBotName?.(bot_name);
+            visibleWorkspace.clearUndo?.();
+            visibleWorkspace.current_strategy_id = strategyId;
+            window.Blockly.xmlValues = {
+                ...(window.Blockly.xmlValues || {}),
+                convertedDom: loadedXml,
+                file_name: bot_name,
+                from: save_types.LOCAL,
+                strategy_id: strategyId,
+            };
+            await saveWorkspaceToRecent(loadedXml, save_types.LOCAL);
+        }
+
+        refreshWorkspaceLayout(visibleWorkspace);
+        keepLoadedWorkspaceInView(visibleWorkspace);
     } catch (error) {
         console.error('Failed to load bot from URL:', error);
         throw error;
