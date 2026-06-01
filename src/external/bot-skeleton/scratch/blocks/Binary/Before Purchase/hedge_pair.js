@@ -400,7 +400,7 @@ window.Blockly.Blocks.purchase_digit_match_hedge = {
     init() {
         this.itemCount_ = 1;
         this.jsonInit({
-            message0: localize('Purchase DIGIT MATCH hedge predictions'),
+            message0: localize('Purchase multi-prediction hedge entry'),
             message1: localize('Stake per prediction, auto minimum 0.35: %1'),
             message2: localize('Duration: %1 %2'),
             message3: localize('before hedge request %1'),
@@ -493,11 +493,11 @@ window.Blockly.Blocks.purchase_digit_match_hedge = {
     },
     meta() {
         return {
-            display_name: localize('Multi-prediction Match hedge'),
+            display_name: localize('Multi-prediction hedge entry'),
             description: localize(
-                'Buys multiple DIGITMATCH predictions together at one entry, treating the set as one hedge cycle.'
+                'Buys multiple prediction legs together at one entry, treating the set as one hedge cycle.'
             ),
-            key_words: localize('digit, match, hedge, prediction, multi prediction'),
+            key_words: localize('hedge, prediction, multi prediction, match, digit'),
         };
     },
     customContextMenu(menu) {
@@ -1415,7 +1415,7 @@ var even_odd_ready_${id} = Boolean(${recoveryActive});
 if (even_odd_ready_${id}) {
     Bot.notify({
         className: 'journal__text--info',
-        message: 'Even/Odd recovery active | Latest digits: ' + Bot.getEvenOddLatestDigits() + ' | Chain: ' + Bot.getEvenOddLatestParityChain(),
+        message: 'Even/Odd recovery active | Chain: ' + Bot.getEvenOddLatestParityChain(),
         sound: 'silent',
         block_id: '${block.id}',
         replace_key: 'even-odd-streak:recovery:${block.id}'
