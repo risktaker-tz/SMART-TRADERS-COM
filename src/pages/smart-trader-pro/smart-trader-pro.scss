@@ -93,8 +93,8 @@
     &__recommendations {
         display: flex;
         flex-direction: column;
-        gap: 1.6rem;
-        padding: 1.6rem 0;
+        gap: 2rem;
+        padding: 1.6rem 0 2.4rem;
         width: 100%;
     }
 
@@ -109,6 +109,15 @@
         h2,
         p {
             margin: 0;
+        }
+
+        h2 {
+            font-size: 1.8rem;
+            line-height: 1.25;
+        }
+
+        p {
+            max-width: 62rem;
         }
     }
 
@@ -133,7 +142,7 @@
 
     &__recommendation-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(28rem, 34rem));
+        grid-template-columns: repeat(auto-fit, minmax(30rem, 38rem));
         gap: 1.6rem;
         width: 100%;
 
@@ -143,19 +152,35 @@
     }
 
     &__recommendation-card {
-        background: var(--general-main-1);
-        border: 1px solid var(--border-normal);
+        background:
+            linear-gradient(180deg, rgba(255, 68, 79, 0.08), rgba(255, 68, 79, 0) 34%),
+            var(--general-main-1);
+        border: 1px solid rgba(255, 68, 79, 0.18);
         border-radius: 0.8rem;
+        box-shadow: 0 0.8rem 2.4rem rgba(0, 0, 0, 0.08);
         display: flex;
         flex-direction: column;
-        gap: 1.2rem;
-        min-height: 18rem;
-        padding: 1.6rem;
-        transition: border-color 0.2s ease, box-shadow 0.2s ease;
+        gap: 1.4rem;
+        min-height: 22rem;
+        overflow: hidden;
+        padding: 1.8rem;
+        position: relative;
+        transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+
+        &::before {
+            content: '';
+            background: linear-gradient(90deg, #ff444f, rgba(255, 68, 79, 0.12));
+            height: 0.3rem;
+            left: 0;
+            position: absolute;
+            right: 0;
+            top: 0;
+        }
 
         &:hover {
             border-color: var(--brand-red-coral);
-            box-shadow: 0 0.4rem 1.2rem rgba(0, 0, 0, 0.1);
+            box-shadow: 0 1.2rem 3.2rem rgba(0, 0, 0, 0.12);
+            transform: translateY(-0.1rem);
         }
 
         p,
@@ -170,6 +195,13 @@
         gap: 1rem;
         justify-content: space-between;
         min-width: 0;
+    }
+
+    &__recommendation-title-group {
+        display: flex;
+        flex-direction: column;
+        gap: 0.4rem;
+        min-width: 0;
 
         h3 {
             min-width: 0;
@@ -180,7 +212,8 @@
     }
 
     &__recommendation-badge {
-        border: 1px solid rgba(255, 68, 79, 0.35);
+        background: rgba(255, 68, 79, 0.08);
+        border: 1px solid rgba(255, 68, 79, 0.28);
         border-radius: 0.4rem;
         color: #ff444f;
         flex: 0 0 auto;
@@ -190,19 +223,20 @@
         padding: 0.4rem 0.7rem;
 
         &--favorite {
+            background: var(--general-section-1);
             border-color: var(--border-normal);
-            color: var(--text-general);
+            color: var(--text-prominent);
         }
     }
 
     &__recommendation-action {
         border: none;
         border-radius: 0.4rem;
-        background: var(--brand-red-coral);
+        background: linear-gradient(135deg, #ff444f, #d9293f);
         color: var(--text-colored-background);
         font-size: 1.3rem;
         font-weight: 800;
-        min-height: 3.8rem;
+        min-height: 4rem;
         margin-top: auto;
         padding: 0 1.4rem;
 

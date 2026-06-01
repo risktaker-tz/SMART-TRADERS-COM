@@ -1253,7 +1253,20 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     }, []);
 
     useEffect(() => {
-        return subscribeToFavoriteBots(() => setFavoriteBotIds(getFavoriteBotIds()));
+        const refreshFavoriteBotIds = () => setFavoriteBotIds(getFavoriteBotIds());
+        const unsubscribe = subscribeToFavoriteBots(refreshFavoriteBotIds);
+
+        window.addEventListener('hashchange', refreshFavoriteBotIds);
+        window.addEventListener('focus', refreshFavoriteBotIds);
+        document.addEventListener('visibilitychange', refreshFavoriteBotIds);
+        refreshFavoriteBotIds();
+
+        return () => {
+            unsubscribe();
+            window.removeEventListener('hashchange', refreshFavoriteBotIds);
+            window.removeEventListener('focus', refreshFavoriteBotIds);
+            document.removeEventListener('visibilitychange', refreshFavoriteBotIds);
+        };
     }, []);
 
     const recommendedSmartTraderBots = useMemo(() => {
@@ -1299,7 +1312,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
                                 {localize('Smart Trader Pro')}
                             </Text>
                             <Text as='p' size='xs' color='less-prominent'>
-                                {localize('Admin picks appear first. Your favorite free bots appear here for quick access.')}
+                                {localize("Today’s recommended bots and your saved favorites are shown here for faster access.")}
                             </Text>
                         </div>
                     </div>
@@ -1317,25 +1330,32 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
                                 {localize('No recommended bots yet.')}
                             </Text>
                             <Text as='p' size='xs' color='less-prominent'>
-                                {localize('Star a bot in admin or favorite a bot from Free Bots to show it here.')}
+                                {localize('Save bots from Free Bots or check back for fresh recommendations.')}
                             </Text>
                         </div>
                     ) : (
                         <div className='smart-trader-pro__recommendation-grid'>
                             {recommendedSmartTraderBots.map(bot => {
-                                const isAdminPick = Boolean(bot.is_featured);
+                                const isRecommended = Boolean(bot.is_featured);
                                 return (
                                     <article className='smart-trader-pro__recommendation-card' key={bot.uuid}>
                                         <div className='smart-trader-pro__recommendation-card-header'>
-                                            <Text as='h3' size='s' weight='bold'>
-                                                {bot.bot_name}
-                                            </Text>
+                                            <div className='smart-trader-pro__recommendation-title-group'>
+                                                <Text as='h3' size='s' weight='bold'>
+                                                    {bot.bot_name}
+                                                </Text>
+                                                {bot.category_name && (
+                                                    <Text as='p' size='xxs' color='less-prominent'>
+                                                        {bot.category_name}
+                                                    </Text>
+                                                )}
+                                            </div>
                                             <span
                                                 className={classNames('smart-trader-pro__recommendation-badge', {
-                                                    'smart-trader-pro__recommendation-badge--favorite': !isAdminPick,
+                                                    'smart-trader-pro__recommendation-badge--favorite': !isRecommended,
                                                 })}
                                             >
-                                                {isAdminPick ? localize('Admin pick') : localize('Favorite')}
+                                                {isRecommended ? localize('Recommended') : localize('Saved')}
                                             </span>
                                         </div>
                                         {bot.bot_description && (
