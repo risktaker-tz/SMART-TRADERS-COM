@@ -78,46 +78,20 @@ const waitForBlockRegistry = async (block_types: string[]) => {
 const refreshWorkspaceLayout = (workspace: ReturnType<typeof getBlocklyWorkspace>) => {
     if (!workspace) return;
 
-    const resetViewport = () => resetWorkspaceViewport(workspace);
-
-    const revealWorkspaceStart = () => {
-        try {
-            resetViewport();
-            workspace.scrollbar?.set?.(0, 0);
-        } catch (error) {
-            console.warn('Failed to reveal Blockly workspace after load:', error);
-        }
-    };
-
     const resize = () => {
         try {
-            resetViewport();
             window.dispatchEvent(new Event('resize'));
             window.Blockly?.svgResize?.(workspace);
             workspace.resizeContents?.();
             workspace.scrollbar?.resize?.();
-            resetViewport();
-            revealWorkspaceStart();
+            resetWorkspaceViewport(workspace);
         } catch (error) {
             console.warn('Failed to refresh Blockly workspace layout:', error);
         }
     };
 
     requestAnimationFrame(resize);
-    [120, 350, 800, 1400, 2200].forEach(delay_ms => setTimeout(resize, delay_ms));
-};
-
-const keepLoadedWorkspaceInView = (workspace: ReturnType<typeof getBlocklyWorkspace>) => {
-    if (!workspace) return;
-
-    const startedAt = Date.now();
-    const intervalId = window.setInterval(() => {
-        resetWorkspaceViewport(workspace);
-
-        if (Date.now() - startedAt > 10000) {
-            window.clearInterval(intervalId);
-        }
-    }, 250);
+    [160, 420].forEach(delay_ms => setTimeout(resize, delay_ms));
 };
 
 const normalizeBlockCanvas = (blockCanvas: SVGGElement | null | undefined) => {
@@ -131,9 +105,14 @@ const normalizeBlockCanvas = (blockCanvas: SVGGElement | null | undefined) => {
     const translateY = transformMatch ? Number(transformMatch[2]) : 0;
     const scale = transformMatch ? Number(transformMatch[3]) : 1;
 
-    if (!Number.isFinite(scale) || scale <= 0.05 || translateX > 360 || translateY > 180) {
-        const canvasX = window.innerWidth < 768 ? 16 : 240;
-        blockCanvas.setAttribute('transform', `translate(${canvasX}, 20) scale(1)`);
+    const canvasX = window.innerWidth < 768 ? 16 : 240;
+    const canvasY = 20;
+    const isOffscreen = translateX < -40 || translateY < -40 || translateX > 360 || translateY > 180;
+    const isZoomed = !Number.isFinite(scale) || Math.abs(scale - 1) > 0.01;
+    const isNotAnchored = Math.abs(translateX - canvasX) > 1 || Math.abs(translateY - canvasY) > 1;
+
+    if (isZoomed || isOffscreen || isNotAnchored) {
+        blockCanvas.setAttribute('transform', `translate(${canvasX}, ${canvasY}) scale(1)`);
     }
 };
 
@@ -148,12 +127,10 @@ const resetWorkspaceViewport = (workspace: ReturnType<typeof getBlocklyWorkspace
     };
 
     try {
-        if (!Number.isFinite(workspaceWithViewport.scale) || Number(workspaceWithViewport.scale) <= 0.05) {
-            if (typeof workspaceWithViewport.setScale === 'function') {
-                workspaceWithViewport.setScale(1);
-            } else {
-                workspaceWithViewport.scale = 1;
-            }
+        if (typeof workspaceWithViewport.setScale === 'function') {
+            workspaceWithViewport.setScale(1);
+        } else {
+            workspaceWithViewport.scale = 1;
         }
 
         if (typeof workspaceWithViewport.translate === 'function') {
@@ -207,6 +184,7 @@ export const loadBotFromUrl = async (
     handleTabChange?: (tab_index: number) => void
 ): Promise<void> => {
     try {
+        document.body.classList.add('bot-loader-is-importing');
         switchToBotBuilder(handleTabChange);
         await wait(BOT_BUILDER_MOUNT_DELAY_MS);
 
@@ -255,9 +233,11 @@ export const loadBotFromUrl = async (
         }
 
         refreshWorkspaceLayout(visibleWorkspace);
-        keepLoadedWorkspaceInView(visibleWorkspace);
     } catch (error) {
         console.error('Failed to load bot from URL:', error);
         throw error;
+    } finally {
+        window.Blockly?.Events?.setGroup(false);
+        setTimeout(() => document.body.classList.remove('bot-loader-is-importing'), 500);
     }
 };

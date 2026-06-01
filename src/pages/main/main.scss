@@ -489,6 +489,15 @@
     }
 }
 
+.bot-loader-is-importing {
+    .blocklyBlockCanvas,
+    .blocklyBubbleCanvas,
+    .blocklyScrollbarHandle,
+    .blocklyScrollbarBackground {
+        transition: none !important;
+    }
+}
+
 #react-joyride-step-6 {
     .onboard__label {
         margin-bottom: 1.6rem;
