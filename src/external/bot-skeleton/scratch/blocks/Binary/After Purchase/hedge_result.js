@@ -371,6 +371,7 @@ Take_Profit_Amount = ${Number(values.TP_AMOUNT_DEFAULT) || 20};
 Stop_Loss_Amount = ${Number(values.SL_AMOUNT_DEFAULT) || 150};
 Profit_Cycle_Target = ${Number(values.CYCLE_TARGET_DEFAULT) || 1};
 Martingale_Limit_Action = '${values.LIMIT_ACTION_DEFAULT || 'RESET_SIDE'}';
+Bot.resetHedgeStrategyStop();
 var independentStartupStake = Math.max(0.35, Base_Stake);
 rise_current_stake = independentStartupStake;
 fall_current_stake = independentStartupStake;
@@ -553,7 +554,7 @@ if (Bot.isHedgeCompleted()) {
 
     if (stopBotNow) {
         notifyIndependentHedge('error', 'Bot Stopped.');
-        Bot.isTradeAgain(false);
+        Bot.requestHedgeStrategyStop();
         return false;
     }
 
@@ -736,7 +737,7 @@ if (Bot.isHedgeCompleted()) {
     Bot.resetHedgeResult();
     if (stopRiseFallV2) {
         notifyRiseFallV2('error', 'Bot Stopped.');
-        Bot.isTradeAgain(false);
+        Bot.requestHedgeStrategyStop();
         return false;
     }
     Bot.isTradeAgain(true);
