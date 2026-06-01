@@ -27,7 +27,7 @@ const parseGuides = (rawValue: string | null): TAdminGuide[] => {
                 created_at: guide.created_at || new Date().toISOString(),
                 updated_at: guide.updated_at || guide.created_at || new Date().toISOString(),
             }))
-            .sort((first, second) => second.id - first.id);
+            .sort((first, second) => first.id - second.id);
     } catch {
         return [];
     }

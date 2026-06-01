@@ -84,7 +84,7 @@ const refreshWorkspaceLayout = (workspace: ReturnType<typeof getBlocklyWorkspace
             window.Blockly?.svgResize?.(workspace);
             workspace.resizeContents?.();
             workspace.scrollbar?.resize?.();
-            resetWorkspaceViewport(workspace);
+            revealLoadedWorkspace(workspace);
         } catch (error) {
             console.warn('Failed to refresh Blockly workspace layout:', error);
         }
@@ -94,54 +94,45 @@ const refreshWorkspaceLayout = (workspace: ReturnType<typeof getBlocklyWorkspace
     [160, 420].forEach(delay_ms => setTimeout(resize, delay_ms));
 };
 
-const normalizeBlockCanvas = (blockCanvas: SVGGElement | null | undefined) => {
+const getCanvasScale = (blockCanvas: SVGGElement | null | undefined, workspace?: ReturnType<typeof getBlocklyWorkspace>) => {
+    const workspace_scale = Number((workspace as typeof workspace & { scale?: number })?.scale);
+    if (Number.isFinite(workspace_scale) && workspace_scale > 0 && workspace_scale !== 1) {
+        return workspace_scale;
+    }
+
+    const transform = blockCanvas?.getAttribute('transform') || '';
+    const scaleMatch = transform.match(/scale\((-?\d+(?:\.\d+)?)\)/);
+    const scale = scaleMatch ? Number(scaleMatch[1]) : 1;
+
+    if (Number.isFinite(scale) && scale > 0 && scale !== 1) {
+        return scale;
+    }
+
+    return window.innerWidth < 768 ? 0.6 : 0.65;
+};
+
+const revealLoadedWorkspace = (workspace: ReturnType<typeof getBlocklyWorkspace>) => {
+    if (!workspace) return;
+
+    const workspaceWithCanvas = workspace as typeof workspace & {
+        svgBlockCanvas_?: SVGGElement;
+    };
+    const blockCanvas = workspaceWithCanvas.svgBlockCanvas_;
     if (!blockCanvas) return;
 
-    const transform = blockCanvas.getAttribute('transform') || '';
-    const transformMatch = transform.match(
-        /translate\((-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\)\s*scale\((-?\d+(?:\.\d+)?)\)/
-    );
-    const translateX = transformMatch ? Number(transformMatch[1]) : 0;
-    const translateY = transformMatch ? Number(transformMatch[2]) : 0;
-    const scale = transformMatch ? Number(transformMatch[3]) : 1;
+    const scale = getCanvasScale(blockCanvas, workspace);
+    const targetX = window.innerWidth < 768 ? 16 : 240;
+    const targetY = window.innerWidth < 768 ? 60 : 20;
 
-    const canvasX = window.innerWidth < 768 ? 16 : 240;
-    const canvasY = 20;
-    const isOffscreen = translateX < -40 || translateY < -40 || translateX > 360 || translateY > 180;
-    const isZoomed = !Number.isFinite(scale) || Math.abs(scale - 1) > 0.01;
-    const isNotAnchored = Math.abs(translateX - canvasX) > 1 || Math.abs(translateY - canvasY) > 1;
-
-    if (isZoomed || isOffscreen || isNotAnchored) {
-        blockCanvas.setAttribute('transform', `translate(${canvasX}, ${canvasY}) scale(1)`);
-    }
+    blockCanvas.setAttribute('transform', `translate(${targetX}, ${targetY}) scale(${scale})`);
 };
 
 const resetWorkspaceViewport = (workspace: ReturnType<typeof getBlocklyWorkspace>) => {
     if (!workspace) return;
 
-    const workspaceWithViewport = workspace as typeof workspace & {
-        scale?: number;
-        setScale?: (scale: number) => void;
-        svgBlockCanvas_?: SVGGElement;
-        translate?: (x: number, y: number) => void;
-    };
-
     try {
-        if (typeof workspaceWithViewport.setScale === 'function') {
-            workspaceWithViewport.setScale(1);
-        } else {
-            workspaceWithViewport.scale = 1;
-        }
-
-        if (typeof workspaceWithViewport.translate === 'function') {
-            workspaceWithViewport.translate(0, 0);
-        }
         workspace.scrollbar?.set?.(0, 0);
-
-        normalizeBlockCanvas(workspaceWithViewport.svgBlockCanvas_);
-        document
-            .querySelectorAll<SVGGElement>('.blocklyBlockCanvas')
-            .forEach(blockCanvas => normalizeBlockCanvas(blockCanvas));
+        revealLoadedWorkspace(workspace);
     } catch (error) {
         console.warn('Failed to reset Blockly viewport:', error);
     }
@@ -151,7 +142,6 @@ const positionLoadedBlocks = (workspace: ReturnType<typeof getBlocklyWorkspace>)
     if (!workspace) return;
 
     try {
-        resetWorkspaceViewport(workspace);
         const topBlocks = workspace.getTopBlocks?.(false) || [];
         if (topBlocks.length) {
             workspace.cleanUp?.(20, 20, topBlocks);
