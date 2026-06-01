@@ -43,6 +43,7 @@
         border-bottom: 2px solid transparent;
         transition: all 0.2s ease;
         text-align: center;
+        text-transform: uppercase;
 
         &:hover {
             color: var(--text-prominent);
@@ -247,6 +248,68 @@
         flex-direction: column;
         gap: 2.4rem;
         padding: 0;
+    }
+
+    &__guides {
+        display: flex;
+        flex-direction: column;
+        gap: 2rem;
+        padding-bottom: 5.6rem;
+    }
+
+    &__guides-grid {
+        display: grid;
+        gap: 1.6rem;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 30rem), 1fr));
+        width: 100%;
+
+        @include mobile-screen {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
+
+    &__guide-card {
+        background:
+            radial-gradient(circle at 100% 0%, rgba(255, 68, 79, 0.12), transparent 32%),
+            var(--general-main-1);
+        border: 1px solid rgba(255, 68, 79, 0.16);
+        border-radius: $BORDER_RADIUS;
+        box-shadow: 0 0.8rem 2.4rem rgba(0, 0, 0, 0.06);
+        display: flex;
+        flex-direction: column;
+        gap: 1rem;
+        min-width: 0;
+        overflow-wrap: anywhere;
+        padding: 1.8rem;
+        position: relative;
+
+        &::before {
+            content: '';
+            background: linear-gradient(90deg, var(--brand-red-coral), transparent);
+            height: 0.25rem;
+            left: 0;
+            position: absolute;
+            right: 0;
+            top: 0;
+        }
+    }
+
+    &__guide-id {
+        color: var(--brand-red-coral);
+        margin: 0;
+        text-transform: uppercase;
+    }
+
+    &__guide-title {
+        color: var(--text-prominent);
+        margin: 0;
+    }
+
+    &__guide-content {
+        color: var(--text-general);
+        line-height: 1.55;
+        margin: 0;
+        white-space: pre-wrap;
     }
 
     &__strategy-panel {
