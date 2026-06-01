@@ -499,6 +499,30 @@ const getRankedDigits = (digits, mode = 'top') => {
 
 const formatDigitList = digits => (Array.isArray(digits) && digits.length ? digits.join(',') : '-');
 
+const areWatchedDigitsFalling = (digits, watchedDigits) => {
+    if (!Array.isArray(digits) || digits.length < 2) {
+        return false;
+    }
+
+    const beforeBreakout = digits.slice(0, -1).map(String);
+    const afterBreakout = digits.map(String);
+
+    return watchedDigits.every(digit => {
+        const targetDigit = String(digit);
+        const beforeCount = beforeBreakout.filter(item => item === targetDigit).length;
+        const afterCount = afterBreakout.filter(item => item === targetDigit).length;
+
+        if (beforeCount <= 0) {
+            return false;
+        }
+
+        const beforePercent = beforeCount / beforeBreakout.length;
+        const afterPercent = afterCount / afterBreakout.length;
+
+        return afterPercent < beforePercent;
+    });
+};
+
 const ensureDigitZoneSignalState = state => {
     if (!state.digitZoneHedge) {
         state.digitZoneHedge = {
@@ -516,6 +540,7 @@ const scoreDigitZoneHedgeCandidate = (entry, config, state) => {
     const watchedDigits = parseDigitList(config.watchedDigits).length ? parseDigitList(config.watchedDigits) : ['4', '5'];
     const breakoutDigits = parseDigitList(config.breakoutDigits);
     const breakoutMode = config.breakoutMode === 'list' ? 'list' : 'any';
+    const requireWatchedDigitsFalling = Boolean(config.requireWatchedDigitsFalling);
     const digits = (entry.digits || []).map(String);
     const currentDigit = digits[digits.length - 1];
     const setupDigits = digits.slice(-(repeatCount + 1), -1);
@@ -541,8 +566,22 @@ const scoreDigitZoneHedgeCandidate = (entry, config, state) => {
             ...entry,
             digitZoneMatched: false,
             qualityReason: `${entry.displayName}: latest ${formatDigitList(latestDigits)} has no fresh ${formatDigitList(
+            watchedDigits
+        )} breakout`,
+            qualityScore: 0,
+        };
+    }
+
+    const watchedDigitsFalling = areWatchedDigitsFalling(digits, watchedDigits);
+
+    if (requireWatchedDigitsFalling && !watchedDigitsFalling) {
+        return {
+            ...entry,
+            digitZoneMatched: false,
+            latestDigits,
+            qualityReason: `${entry.displayName}: fresh breakout found, but ${formatDigitList(
                 watchedDigits
-            )} breakout`,
+            )} percentages are not both falling`,
             qualityScore: 0,
         };
     }
@@ -568,9 +607,12 @@ const scoreDigitZoneHedgeCandidate = (entry, config, state) => {
         digitZoneMatched: true,
         latestDigits,
         middleDistribution,
+        watchedDigitsFalling,
         qualityReason: `${entry.displayName}: fresh breakout ${currentDigit} after ${formatDigitList(
             setupDigits
-        )}; ${formatDigitList(watchedDigits)} ${middleDistribution ? 'between' : 'touching'} top/least ${rankCount}`,
+        )}; ${formatDigitList(watchedDigits)} ${middleDistribution ? 'between' : 'touching'} top/least ${rankCount}; ${
+            watchedDigitsFalling ? '4/5 percentages falling' : '4/5 percentages not both falling'
+        }`,
         qualityScore: score,
         signalKey,
         setupDigits,
@@ -585,7 +627,10 @@ export const advancedScanDigitZoneHedgeMarkets = async (tradeEngine, rawConfig =
     const batchSize = normalizePositiveInt(rawConfig.batchSize, DEFAULT_SCAN_BATCH_SIZE, 10);
     const state = ensureScannerState(tradeEngine);
     ensureDigitZoneSignalState(state);
-    const symbols = (await getAdvancedMarketGroupSymbols(group)).slice(0, maxMarkets);
+    const currentSymbol = rawConfig.currentSymbol || tradeEngine.options?.symbol || tradeEngine.symbol || '';
+    const symbols = (await getAdvancedMarketGroupSymbols(group))
+        .filter(market => !rawConfig.excludeCurrentSymbol || market.symbol !== currentSymbol)
+        .slice(0, maxMarkets);
 
     state.cyclePhase = 'scanning_digit_zone_hedge';
     state.lastGroup = group;
