@@ -10,6 +10,7 @@ const MAX_HISTORY_COUNT = 1000;
 const DEFAULT_CANDLE_COUNT = 120;
 
 export const ADVANCED_MARKET_GROUPS = {
+    digit_supported_indices: 'Digit-Compatible Indices',
     continuous_indices: 'Continuous Indices',
     daily_reset_indices: 'Daily Reset Indices',
     crash_boom: 'Crash/Boom',
@@ -52,6 +53,12 @@ const groupMatches = (symbol, group) => {
     const text = normalizeSymbolText(symbol);
 
     switch (group) {
+        case 'digit_supported_indices':
+            return (
+                groupMatches(symbol, 'continuous_indices') ||
+                groupMatches(symbol, 'daily_reset_indices') ||
+                groupMatches(symbol, 'jump_indices')
+            );
         case 'continuous_indices':
             return (
                 text.includes('continuous') ||

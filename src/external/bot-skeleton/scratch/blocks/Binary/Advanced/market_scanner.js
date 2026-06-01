@@ -3,6 +3,7 @@ import ApiHelpers from '../../../../services/api/api-helpers';
 import { modifyContextMenu } from '../../../utils';
 
 const groupOptions = [
+    [localize('Digit-Compatible Indices'), 'digit_supported_indices'],
     [localize('Continuous Indices'), 'continuous_indices'],
     [localize('Daily Reset Indices'), 'daily_reset_indices'],
     [localize('Crash/Boom'), 'crash_boom'],
@@ -57,6 +58,12 @@ const groupMatches = (symbol, group) => {
     const code = getSymbolCode(symbol);
 
     switch (group) {
+        case 'digit_supported_indices':
+            return (
+                groupMatches(symbol, 'continuous_indices') ||
+                groupMatches(symbol, 'daily_reset_indices') ||
+                groupMatches(symbol, 'jump_indices')
+            );
         case 'continuous_indices':
             return (
                 text.includes('continuous') ||

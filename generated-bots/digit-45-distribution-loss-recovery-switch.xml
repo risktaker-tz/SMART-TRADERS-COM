@@ -111,7 +111,7 @@
         <value name="IF0"><block type="variables_get" id="get_recovery_mode_dlr"><field name="VAR" id="recovery_mode" variabletype="">DLR: Recovery Market Scan</field></block></value>
         <statement name="DO0">
           <block type="advanced_scan_digit_zone_hedge_markets" id="scan_recovery_markets_dlr">
-            <value name="GROUP"><block type="advanced_market_group" id="group_continuous_dlr"><field name="GROUP">continuous_indices</field></block></value>
+            <value name="GROUP"><block type="advanced_market_group" id="group_digit_supported_dlr"><field name="GROUP">digit_supported_indices</field></block></value>
             <value name="MAX_MARKETS"><shadow type="math_number" id="max_markets_dlr"><field name="NUM">64</field></shadow></value>
             <value name="HISTORY_COUNT"><shadow type="math_number" id="history_dlr"><field name="NUM">1000</field></shadow></value>
             <value name="BATCH_SIZE"><shadow type="math_number" id="batch_dlr"><field name="NUM">64</field></shadow></value>
@@ -202,7 +202,7 @@
                 <statement name="DO0">
                   <block type="controls_if" id="if_win_session_recovered_dlr">
                     <mutation else="1"></mutation>
-                    <value name="IF0"><block type="logic_boolean" id="always_reset_on_win_dlr"><field name="BOOL">TRUE</field></block></value>
+                    <value name="IF0"><block type="logic_compare" id="cmp_win_session_recovered_dlr"><field name="OP">GTE</field><value name="A"><block type="variables_get" id="get_pl_win_recovered_dlr"><field name="VAR" id="mm_session_pl" variabletype="">MM: Session P/L</field></block></value><value name="B"><shadow type="math_number" id="zero_win_recovered_dlr"><field name="NUM">0</field></shadow></value></block></value>
                     <statement name="DO0">
                       <block type="money_reset_stake_variable_to_base" id="reset_managed_stake_win_dlr">
                         <field name="VAR" id="mm_current_stake" variabletype="">MM: Current Stake</field>
@@ -235,7 +235,7 @@
                           <block type="notify" id="notify_win_still_negative_dlr">
                             <field name="NOTIFICATION_TYPE">warn</field>
                             <field name="NOTIFICATION_SOUND">silent</field>
-                            <value name="MESSAGE"><shadow type="text" id="txt_win_still_negative_dlr"><field name="TEXT">Hedge win received, but session P/L is still negative. Recovery remains active.</field></shadow></value>
+                            <value name="MESSAGE"><shadow type="text" id="txt_win_still_negative_dlr"><field name="TEXT">Hedge win reduced drawdown, but session P/L is still negative. Keeping current recovery stake.</field></shadow></value>
                           </block>
                         </next>
                       </block>
