@@ -1,14 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import classNames from 'classnames';
 import { observer } from 'mobx-react-lite';
+import { botNotification } from '@/components/bot-notification/bot-notification';
+import CustomLoader from '@/components/shared_ui/custom-loader';
 import { Text } from '@/components/shared_ui';
 import { api_base } from '@/external/bot-skeleton';
 import { V2GetActiveToken } from '@/external/bot-skeleton/services/api/appId';
 import { observer as globalObserver } from '@/external/bot-skeleton/utils/observer';
 import { useDigitStream } from '@/hooks/useDigitStream';
 import { useStore } from '@/hooks/useStore';
-import { AI_BOTS, TAIBot } from '@/types/ai-bot';
-import AIBotCard from '../free-bots/components/ai-bot-card';
-import LaunchAIBotModal from '../free-bots/components/launch-ai-bot-modal';
+import { TBotData } from '@/types/bot';
+import { loadBotFromUrl } from '@/utils/bot-loader';
+import { getFavoriteBotIds, subscribeToFavoriteBots } from '@/utils/bot-favorites';
+import { fetchBots } from '@/utils/supabase/bots';
+import { localize } from '@deriv-com/translations';
 import './smart-trader-pro.scss';
 
 type TTradeType = 'matches-differs' | 'over-under' | 'even-odd';
@@ -101,8 +106,6 @@ const DEFAULT_DIGIT_MARKETS: TDigitMarket[] = [
     { display_name: 'Volatility 75 (1s) Index', symbol: '1HZ75V' },
     { display_name: 'Volatility 100 (1s) Index', symbol: '1HZ100V' },
 ];
-const FEATURED_SMART_TRADER_BOT = AI_BOTS.find(bot => bot.id === 'over-under-premium') || AI_BOTS[2];
-
 const TRADE_TYPES: Array<{ label: string; value: TTradeType }> = [
     { label: 'Matches/Differs', value: 'matches-differs' },
     { label: 'Over/Under', value: 'over-under' },
@@ -300,7 +303,7 @@ const withTimeout = async <T,>(promise: Promise<T>, timeoutMs: number, message: 
     }
 };
 
-const SmartTraderPro = observer(({}: TSmartTraderProProps) => {
+const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     const { chart_store } = useStore();
     const { digits: streamDigits = [], quotes: streamQuotes = [], decimalPlaces, isLoading, error } = useDigitStream();
     const [markets, setMarkets] = useState<TDigitMarket[]>(() => getDigitMarkets(api_base.active_symbols));
@@ -322,8 +325,10 @@ const SmartTraderPro = observer(({}: TSmartTraderProProps) => {
     const [allMarketsStatus, setAllMarketsStatus] = useState('All-market monitor idle.');
     const [sessionProfit, setSessionProfit] = useState(0);
     const [lastHedgeLost, setLastHedgeLost] = useState(false);
-    const [selectedSmartBot, setSelectedSmartBot] = useState<TAIBot | null>(null);
-    const [isSmartBotModalOpen, setIsSmartBotModalOpen] = useState(false);
+    const [smartTraderBots, setSmartTraderBots] = useState<TBotData[]>([]);
+    const [favoriteBotIds, setFavoriteBotIds] = useState<string[]>(() => getFavoriteBotIds());
+    const [isSmartTraderBotsLoading, setIsSmartTraderBotsLoading] = useState(true);
+    const [loadingSmartTraderBotId, setLoadingSmartTraderBotId] = useState<string | null>(null);
     const [overUnderSettings, setOverUnderSettings] = useState<TOverUnderSettings>({
         allMarkets: false,
         balanceBasePercent: '',
@@ -1232,38 +1237,129 @@ const SmartTraderPro = observer(({}: TSmartTraderProProps) => {
         tradeType,
     ]);
 
-    const handleLaunchSmartBot = (bot: TAIBot) => {
-        setSelectedSmartBot(bot);
-        setIsSmartBotModalOpen(true);
-    };
+    useEffect(() => {
+        const loadSmartTraderBots = async () => {
+            setIsSmartTraderBotsLoading(true);
+            try {
+                setSmartTraderBots(await fetchBots());
+            } catch (loadError) {
+                console.error('Failed to load Smart Trader Pro bots:', loadError);
+            } finally {
+                setIsSmartTraderBotsLoading(false);
+            }
+        };
 
-    const handleCloseSmartBotModal = () => {
-        setIsSmartBotModalOpen(false);
-        setSelectedSmartBot(null);
+        loadSmartTraderBots();
+    }, []);
+
+    useEffect(() => {
+        return subscribeToFavoriteBots(() => setFavoriteBotIds(getFavoriteBotIds()));
+    }, []);
+
+    const recommendedSmartTraderBots = useMemo(() => {
+        const featuredBots = smartTraderBots.filter(bot => bot.is_featured);
+        const userFavoriteBots = smartTraderBots.filter(
+            bot => favoriteBotIds.includes(bot.bot_id) && !bot.is_featured
+        );
+
+        return [...featuredBots, ...userFavoriteBots];
+    }, [favoriteBotIds, smartTraderBots]);
+
+    const handleLoadSmartTraderBot = async (bot: TBotData) => {
+        if (!bot.bot_file_url) {
+            botNotification(localize('Bot file is not available.'), undefined, {
+                className: 'error-toast',
+            });
+            return;
+        }
+
+        setLoadingSmartTraderBotId(bot.bot_id);
+        try {
+            await loadBotFromUrl(bot.bot_file_url, bot.bot_name, onNavigate);
+            botNotification(localize('Bot loaded successfully!'), undefined, {
+                className: 'success-toast',
+            });
+        } catch (loadError) {
+            console.error('Failed to load Smart Trader Pro bot:', loadError);
+            botNotification(localize('Failed to load bot. Please try again.'), undefined, {
+                className: 'error-toast',
+            });
+        } finally {
+            setLoadingSmartTraderBotId(null);
+        }
     };
 
     return (
         <main className='smart-trader-pro smart-trader-pro--digits-app smart-trader-pro--clean smart-trader-pro--tab-canvas'>
             <section className='smart-trader-pro__clean-workspace' aria-label='Smart Trader Pro workspace'>
-                <div className='smart-trader-pro__ai-card-grid'>
-                    <AIBotCard bot={FEATURED_SMART_TRADER_BOT} onLaunchBot={handleLaunchSmartBot} />
+                <div className='smart-trader-pro__recommendations'>
+                    <div className='smart-trader-pro__recommendations-header'>
+                        <div>
+                            <Text as='h2' size='s' weight='bold'>
+                                {localize('Smart Trader Pro')}
+                            </Text>
+                            <Text as='p' size='xs' color='less-prominent'>
+                                {localize('Admin picks appear first. Your favorite free bots appear here for quick access.')}
+                            </Text>
+                        </div>
+                    </div>
+
+                    {isSmartTraderBotsLoading ? (
+                        <div className='smart-trader-pro__recommendations-state'>
+                            <CustomLoader size='medium' />
+                            <Text as='p' size='xs'>
+                                {localize('Loading recommendations...')}
+                            </Text>
+                        </div>
+                    ) : recommendedSmartTraderBots.length === 0 ? (
+                        <div className='smart-trader-pro__recommendations-state'>
+                            <Text as='p' size='s' weight='bold'>
+                                {localize('No recommended bots yet.')}
+                            </Text>
+                            <Text as='p' size='xs' color='less-prominent'>
+                                {localize('Star a bot in admin or favorite a bot from Free Bots to show it here.')}
+                            </Text>
+                        </div>
+                    ) : (
+                        <div className='smart-trader-pro__recommendation-grid'>
+                            {recommendedSmartTraderBots.map(bot => {
+                                const isAdminPick = Boolean(bot.is_featured);
+                                return (
+                                    <article className='smart-trader-pro__recommendation-card' key={bot.uuid}>
+                                        <div className='smart-trader-pro__recommendation-card-header'>
+                                            <Text as='h3' size='s' weight='bold'>
+                                                {bot.bot_name}
+                                            </Text>
+                                            <span
+                                                className={classNames('smart-trader-pro__recommendation-badge', {
+                                                    'smart-trader-pro__recommendation-badge--favorite': !isAdminPick,
+                                                })}
+                                            >
+                                                {isAdminPick ? localize('Admin pick') : localize('Favorite')}
+                                            </span>
+                                        </div>
+                                        {bot.bot_description && (
+                                            <Text as='p' size='xs' color='less-prominent'>
+                                                {bot.bot_description}
+                                            </Text>
+                                        )}
+                                        <button
+                                            className='smart-trader-pro__recommendation-action'
+                                            type='button'
+                                            disabled={loadingSmartTraderBotId === bot.bot_id}
+                                            onClick={() => handleLoadSmartTraderBot(bot)}
+                                        >
+                                            {loadingSmartTraderBotId === bot.bot_id
+                                                ? localize('Loading...')
+                                                : localize('Load Bot')}
+                                        </button>
+                                    </article>
+                                );
+                            })}
+                        </div>
+                    )}
                 </div>
             </section>
-
-            {selectedSmartBot && (
-                <LaunchAIBotModal
-                    analysisData={{
-                        decimalPlaces,
-                        digits,
-                        error,
-                        isLoading,
-                        quotes,
-                    }}
-                    isOpen={isSmartBotModalOpen}
-                    bot={selectedSmartBot}
-                    onClose={handleCloseSmartBotModal}
-                />
-            )}
 
             <div className='smart-trader-pro__trade-types' aria-label='Digit trade types'>
                 {TRADE_TYPES.map(option => (

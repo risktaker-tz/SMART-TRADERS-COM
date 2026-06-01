@@ -9,6 +9,9 @@ export type TBotData = {
     created_at: string;
     updated_at: string;
     is_archived: boolean;
+    is_featured?: boolean;
+    featured_order?: number | null;
+    featured_at?: string | null;
 };
 
 export type TBotFormData = {
@@ -17,6 +20,8 @@ export type TBotFormData = {
     bot_description?: string;
     category_id?: string | null;
     bot_file_url?: string;
+    is_featured?: boolean;
+    featured_order?: number | null;
 };
 
 export type TBotCategory = {
@@ -32,4 +37,6 @@ export type TBotCardProps = {
     bot: TBotData;
     onLoadBot: (bot: TBotData) => void;
     isLoading: boolean;
+    isFavorite?: boolean;
+    onToggleFavorite?: (bot: TBotData) => void;
 };

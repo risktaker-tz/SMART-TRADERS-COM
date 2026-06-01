@@ -4,7 +4,7 @@ import { botNotification } from '@/components/bot-notification/bot-notification'
 import Button from '@/components/shared_ui/button';
 import Text from '@/components/shared_ui/text';
 import { TBotData } from '@/types/bot';
-import { archiveBot, deleteBot,fetchAllBots, unarchiveBot } from '@/utils/supabase/bots';
+import { archiveBot, deleteBot, fetchAllBots, setBotFeatured, unarchiveBot } from '@/utils/supabase/bots';
 import { localize } from '@deriv-com/translations';
 import '../admin.scss';
 
@@ -90,6 +90,31 @@ const BotManagement = observer(({ onRefresh, onEditBot }: TBotManagementProps) =
         }
     };
 
+    const handleToggleFeatured = async (bot: TBotData) => {
+        try {
+            const nextFeaturedState = !bot.is_featured;
+            const nextOrder = nextFeaturedState
+                ? bots.filter(currentBot => currentBot.is_featured && !currentBot.is_archived).length + 1
+                : null;
+
+            await setBotFeatured(bot.bot_id, nextFeaturedState, nextOrder);
+            botNotification(
+                nextFeaturedState
+                    ? localize('Bot added to Smart Trader Pro.')
+                    : localize('Bot removed from Smart Trader Pro.'),
+                undefined,
+                { className: 'success-toast' }
+            );
+            loadBots();
+            if (onRefresh) onRefresh();
+        } catch (error) {
+            console.error('Failed to update featured bot:', error);
+            botNotification(localize('Failed to update Smart Trader Pro recommendation.'), undefined, {
+                className: 'error-toast',
+            });
+        }
+    };
+
     if (isLoading) {
         return (
             <div className='admin-management__loading'>
@@ -165,9 +190,23 @@ const BotManagement = observer(({ onRefresh, onEditBot }: TBotManagementProps) =
                                 <Text as='p' size='xs' color={bot.is_archived ? 'less-prominent' : 'prominent'}>
                                     {bot.is_archived ? localize('Archived') : localize('Active')}
                                 </Text>
+                                {bot.is_featured && !bot.is_archived && (
+                                    <Text as='p' size='xxs' color='profit-success'>
+                                        {localize('Smart Trader Pro')}
+                                    </Text>
+                                )}
                             </div>
                             <div className='admin-management__table-cell admin-management__table-cell--actions'>
                                 <div className='admin-management__actions'>
+                                    <Button
+                                        text={bot.is_featured ? localize('Unstar') : localize('Star')}
+                                        onClick={() => handleToggleFeatured(bot)}
+                                        primary={!bot.is_featured}
+                                        secondary={bot.is_featured}
+                                        small
+                                        has_effect
+                                        disabled={bot.is_archived}
+                                    />
                                     <Button
                                         text={localize('Edit')}
                                         onClick={() => onEditBot?.(bot)}

@@ -157,6 +157,14 @@
         }
     }
 
+    &__card-header {
+        align-items: center;
+        display: flex;
+        gap: 1rem;
+        justify-content: space-between;
+        min-width: 0;
+    }
+
     &__card-title {
         color: var(--text-prominent);
         margin: 0;
@@ -164,6 +172,29 @@
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
+    }
+
+    &__favorite-button {
+        align-items: center;
+        background: var(--general-main-2);
+        border: 1px solid var(--border-normal);
+        border-radius: 0.4rem;
+        color: var(--text-less-prominent);
+        display: inline-flex;
+        flex: 0 0 3.2rem;
+        font-size: 1.8rem;
+        height: 3.2rem;
+        justify-content: center;
+        line-height: 1;
+        padding: 0;
+        transition: border-color 0.2s ease, color 0.2s ease, background 0.2s ease;
+
+        &:hover,
+        &.is-active {
+            background: var(--general-section-1);
+            border-color: var(--brand-red-coral);
+            color: var(--brand-red-coral);
+        }
     }
 
     &__card-description {

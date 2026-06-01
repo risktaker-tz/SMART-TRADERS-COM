@@ -8,6 +8,7 @@ import usePublicFeatureFlags from '@/hooks/usePublicFeatureFlags';
 import { AI_BOTS, TAIBot } from '@/types/ai-bot';
 import { TBotCategory, TBotData } from '@/types/bot';
 import { loadBotFromUrl } from '@/utils/bot-loader';
+import { getFavoriteBotIds, subscribeToFavoriteBots, toggleFavoriteBot } from '@/utils/bot-favorites';
 import { fetchActiveBotCategories, fetchBots } from '@/utils/supabase/bots';
 import { localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
@@ -35,6 +36,7 @@ const FreeBots = observer(({ handleTabChange }: TFreeBotsProps) => {
     const [activeCategoryId, setActiveCategoryId] = useState<string>('all');
     const [isLoading, setIsLoading] = useState(true);
     const [loadingBotId, setLoadingBotId] = useState<string | null>(null);
+    const [favoriteBotIds, setFavoriteBotIds] = useState<string[]>(() => getFavoriteBotIds());
     const [selectedBot, setSelectedBot] = useState<TAIBot | null>(null);
     const [isModalOpen, setIsModalOpen] = useState(false);
 
@@ -53,6 +55,10 @@ const FreeBots = observer(({ handleTabChange }: TFreeBotsProps) => {
             setActiveTab('freebots');
         }
     }, [activeTab, flags.ai_bot_enabled]);
+
+    useEffect(() => {
+        return subscribeToFavoriteBots(() => setFavoriteBotIds(getFavoriteBotIds()));
+    }, []);
 
     useEffect(() => {
         const loadBots = async () => {
@@ -97,6 +103,18 @@ const FreeBots = observer(({ handleTabChange }: TFreeBotsProps) => {
         } finally {
             setLoadingBotId(null);
         }
+    };
+
+    const handleToggleFavorite = (bot: TBotData) => {
+        const nextFavoriteIds = toggleFavoriteBot(bot.bot_id);
+        setFavoriteBotIds(nextFavoriteIds);
+        botNotification(
+            nextFavoriteIds.includes(bot.bot_id)
+                ? localize('Bot added to Smart Trader Pro.')
+                : localize('Bot removed from Smart Trader Pro.'),
+            undefined,
+            { className: 'success-toast' }
+        );
     };
 
     const renderFreeBotsContent = () => {
@@ -152,7 +170,14 @@ const FreeBots = observer(({ handleTabChange }: TFreeBotsProps) => {
                 ) : (
                 <div className={`free-bots__grid ${isDesktop ? 'free-bots__grid--desktop' : 'free-bots__grid--mobile'}`}>
                     {visibleBots.map(bot => (
-                        <BotCard key={bot.uuid} bot={bot} onLoadBot={handleLoadBot} isLoading={loadingBotId === bot.bot_id} />
+                        <BotCard
+                            key={bot.uuid}
+                            bot={bot}
+                            onLoadBot={handleLoadBot}
+                            isLoading={loadingBotId === bot.bot_id}
+                            isFavorite={favoriteBotIds.includes(bot.bot_id)}
+                            onToggleFavorite={handleToggleFavorite}
+                        />
                     ))}
                 </div>
                 )}

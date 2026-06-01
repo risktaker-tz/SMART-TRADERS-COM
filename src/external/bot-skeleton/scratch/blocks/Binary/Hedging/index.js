@@ -1,1 +1,0 @@
-import './digit_patterns';

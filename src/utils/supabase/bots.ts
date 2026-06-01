@@ -12,6 +12,26 @@ const withCategoryNames = async (bots: TBotData[]): Promise<TBotData[]> => {
     }));
 };
 
+const getSortTime = (bot: TBotData) =>
+    new Date(bot.featured_at || bot.updated_at || bot.created_at).getTime();
+
+const sortBotsForDisplay = (bots: TBotData[]) =>
+    bots.slice().sort((first, second) => {
+        if (Boolean(first.is_featured) !== Boolean(second.is_featured)) {
+            return first.is_featured ? -1 : 1;
+        }
+
+        if (first.is_featured && second.is_featured) {
+            const firstOrder = first.featured_order ?? Number.MAX_SAFE_INTEGER;
+            const secondOrder = second.featured_order ?? Number.MAX_SAFE_INTEGER;
+
+            if (firstOrder !== secondOrder) return firstOrder - secondOrder;
+            return getSortTime(second) - getSortTime(first);
+        }
+
+        return new Date(second.created_at).getTime() - new Date(first.created_at).getTime();
+    });
+
 /**
  * Fetch all non-archived bots from the database (for public Free Bots page)
  */
@@ -28,7 +48,8 @@ export const fetchBots = async (): Promise<TBotData[]> => {
             throw error;
         }
 
-        return withCategoryNames((data || []) as TBotData[]);
+        const botsWithCategories = await withCategoryNames((data || []) as TBotData[]);
+        return sortBotsForDisplay(botsWithCategories);
     } catch (error) {
         console.error('Failed to fetch bots:', error);
         return [];
@@ -50,7 +71,8 @@ export const fetchAllBots = async (): Promise<TBotData[]> => {
             throw error;
         }
 
-        return withCategoryNames((data || []) as TBotData[]);
+        const botsWithCategories = await withCategoryNames((data || []) as TBotData[]);
+        return sortBotsForDisplay(botsWithCategories);
     } catch (error) {
         console.error('Failed to fetch all bots:', error);
         return [];
@@ -128,6 +150,16 @@ export const updateBot = async (
         throw error;
     }
 };
+
+export const setBotFeatured = async (
+    bot_id: string,
+    is_featured: boolean,
+    featured_order?: number | null
+): Promise<TBotData | null> =>
+    updateBot(bot_id, {
+        is_featured,
+        featured_order: featured_order ?? null,
+    });
 
 /**
  * Archive a bot (set is_archived to true)
