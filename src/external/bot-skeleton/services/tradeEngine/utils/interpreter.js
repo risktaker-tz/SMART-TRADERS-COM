@@ -153,6 +153,11 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'purchaseIndependentRiseFallHedge',
+            createAsync(js_interpreter, bot_interface.purchaseIndependentRiseFallHedge)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'purchaseDigitMatchHedge',
             createAsync(js_interpreter, bot_interface.purchaseDigitMatchHedge)
         );
@@ -283,6 +288,21 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'getHedgeLegProfit',
+            js_interpreter.nativeToPseudo(bot_interface.getHedgeLegProfit)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getHedgeLegResult',
+            js_interpreter.nativeToPseudo(bot_interface.getHedgeLegResult)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'isHedgeLegResult',
+            js_interpreter.nativeToPseudo(bot_interface.isHedgeLegResult)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'isHedgeCompleted',
             js_interpreter.nativeToPseudo(bot_interface.isHedgeCompleted)
         );
@@ -378,6 +398,11 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'advancedScanIndependentDualHedgeMarkets',
+            createAsync(js_interpreter, bot_interface.advancedScanIndependentDualHedgeMarkets)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'advancedScanMarketGroupQuality',
             createAsync(js_interpreter, bot_interface.advancedScanMarketGroupQuality)
         );
@@ -405,6 +430,16 @@ const Interpreter = () => {
             pseudo_bot_interface,
             'getAdvancedBestMarketScore',
             js_interpreter.nativeToPseudo(bot_interface.getAdvancedBestMarketScore)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getAdvancedBestMarketStrategy',
+            js_interpreter.nativeToPseudo(bot_interface.getAdvancedBestMarketStrategy)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getAdvancedBestMarketTrend',
+            js_interpreter.nativeToPseudo(bot_interface.getAdvancedBestMarketTrend)
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,

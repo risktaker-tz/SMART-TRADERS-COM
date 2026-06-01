@@ -56,6 +56,42 @@ export default Engine =>
                             }
 
                             const contracts = Object.values(this.activeHedgePair.soldContracts);
+                            const legResults = Object.entries(this.activeHedgePair.legs || {}).reduce(
+                                (accumulator, [key, leg]) => ({
+                                    ...accumulator,
+                                    [key]: {
+                                        ...leg,
+                                        profit: 0,
+                                        result: '',
+                                    },
+                                }),
+                                {}
+                            );
+
+                            contracts.forEach(item => {
+                                const legKey = this.activeHedgePair.legsByContractId?.[item.contract_id];
+
+                                if (!legKey || !legResults[legKey]) {
+                                    return;
+                                }
+
+                                const legProfit = Number(item.sell_price || 0) - Number(item.buy_price || 0);
+                                const roundedLegProfit = getRoundedNumber(legProfit, item.currency || contract.currency);
+                                const numericLegProfit = Number(roundedLegProfit);
+
+                                legResults[legKey] = {
+                                    ...legResults[legKey],
+                                    contractId: item.contract_id,
+                                    profit: roundedLegProfit,
+                                    result:
+                                        numericLegProfit > 0
+                                            ? 'win'
+                                            : numericLegProfit < 0
+                                              ? 'loss'
+                                              : 'break_even',
+                                };
+                            });
+
                             const combined_profit = contracts.reduce(
                                 (total, item) => total + Number(item.sell_price || 0) - Number(item.buy_price || 0),
                                 0
@@ -73,6 +109,7 @@ export default Engine =>
                                 currency: contract.currency,
                                 contractIds: [...this.activeHedgePair.contractIds],
                                 contracts,
+                                legs: legResults,
                             };
 
                             this.setHedgePairEvent({

@@ -629,6 +629,62 @@ window.Blockly.Blocks.advanced_scan_digit_zone_hedge_markets = {
     ),
 };
 
+window.Blockly.Blocks.advanced_scan_independent_dual_hedge_markets = {
+    init() {
+        this.jsonInit({
+            message0: localize('scan independent Rise/Fall hedge markets in group %1'),
+            message1: localize('limit %1 markets history %2 candles each batch %3'),
+            message2: localize('Bollinger period %1 deviation %2 shift %3 timeframe %4'),
+            message3: localize('moving averages fast %1 slow %2'),
+            args0: [{ type: 'input_value', name: 'GROUP', check: 'String' }],
+            args1: [
+                { type: 'input_value', name: 'MAX_MARKETS', check: 'Number' },
+                { type: 'input_value', name: 'HISTORY_COUNT', check: 'Number' },
+                { type: 'input_value', name: 'BATCH_SIZE', check: 'Number' },
+            ],
+            args2: [
+                { type: 'input_value', name: 'PERIOD', check: 'Number' },
+                { type: 'input_value', name: 'DEVIATION', check: 'Number' },
+                { type: 'input_value', name: 'SHIFT', check: 'Number' },
+                {
+                    type: 'field_dropdown',
+                    name: 'TIMEFRAME',
+                    options: [
+                        [localize('default candle time'), 'default'],
+                        [localize('1 minute'), '60'],
+                        [localize('2 minutes'), '120'],
+                        [localize('3 minutes'), '180'],
+                        [localize('5 minutes'), '300'],
+                        [localize('15 minutes'), '900'],
+                    ],
+                },
+            ],
+            args3: [
+                { type: 'input_value', name: 'FAST_MA', check: 'Number' },
+                { type: 'input_value', name: 'SLOW_MA', check: 'Number' },
+            ],
+            previousStatement: null,
+            nextStatement: null,
+            colour: window.Blockly.Colours.Special1.colour,
+            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+            tooltip: localize(
+                'Scans all markets in controlled batches, locks the best market whose MA trend and Bollinger close qualify, then sleeps while the bot trades that market.'
+            ),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+        this.setInputsInline(false);
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    meta: makeMeta(
+        'Scan independent Rise/Fall hedge markets',
+        'Finds the best market for the independent dual-hedge Rise/Fall recovery system.',
+        'advanced, hedge, rise, fall, bollinger, ma, scanner'
+    ),
+};
+
 window.Blockly.Blocks.advanced_lock_market = {
     init() {
         this.jsonInit({
@@ -850,6 +906,13 @@ stringOutputBlock(
 );
 
 stringOutputBlock(
+    'advanced_best_market_trend',
+    'best scanned market trend',
+    'Returns uptrend or downtrend from the independent dual-hedge scan.',
+    'Bot.getAdvancedBestMarketTrend()'
+);
+
+stringOutputBlock(
     'advanced_scan_summary',
     'advanced scan summary',
     'Returns a short readable summary of the latest advanced market scan.',
@@ -993,6 +1056,35 @@ Bot.advancedScanDigitZoneHedgeMarkets({
     breakoutMode: '${breakoutMode}',
     breakoutDigits: ${breakoutDigits},
     rankCount: ${rankCount}
+});
+`;
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_scan_independent_dual_hedge_markets = block => {
+    const group = valueCode(block, 'GROUP', "'continuous_indices'");
+    const maxMarkets = numberCode(block, 'MAX_MARKETS', '64');
+    const historyCount = numberCode(block, 'HISTORY_COUNT', '1000');
+    const batchSize = numberCode(block, 'BATCH_SIZE', '4');
+    const period = numberCode(block, 'PERIOD', '10');
+    const deviation = numberCode(block, 'DEVIATION', '0.9');
+    const shift = numberCode(block, 'SHIFT', '0');
+    const fastMa = numberCode(block, 'FAST_MA', '14');
+    const slowMa = numberCode(block, 'SLOW_MA', '50');
+    const timeframe = block.getFieldValue('TIMEFRAME') || 'default';
+
+    return `Bot.highlightBlock('${block.id}');
+Bot.advancedScanIndependentDualHedgeMarkets({
+    group: ${group},
+    maxMarkets: ${maxMarkets},
+    historyCount: ${historyCount},
+    batchSize: ${batchSize},
+    period: ${period},
+    deviation: ${deviation},
+    shift: ${shift},
+    timeframe: '${timeframe}',
+    applyTo: 'close',
+    fastMaPeriod: ${fastMa},
+    slowMaPeriod: ${slowMa}
 });
 `;
 };

@@ -341,6 +341,24 @@ const getBollingerFollowThroughCount = (candles, config, isRise) => {
     return count;
 };
 
+const calculateSimpleMa = (candles, period, applyTo = 'close', shift = 0) => {
+    const safePeriod = normalizePositiveInt(period, 14, 300);
+    const targetIndex = candles.length - 2 - Math.max(0, Math.floor(Number(shift) || 0));
+    const start = targetIndex - safePeriod + 1;
+
+    if (targetIndex < 0 || start < 0) {
+        return null;
+    }
+
+    const values = candles.slice(start, targetIndex + 1).map(candle => candleValue(candle, applyTo));
+
+    if (values.length !== safePeriod || values.some(value => !Number.isFinite(value))) {
+        return null;
+    }
+
+    return values.reduce((total, value) => total + value, 0) / safePeriod;
+};
+
 const calculatePivotSupportResistance = candles => {
     const closedCandles = candles.slice(0, -1);
     const pivotCandle = closedCandles[closedCandles.length - 2];
@@ -1103,6 +1121,151 @@ export const advancedScanBollingerRiseMarkets = (tradeEngine, rawConfig = {}) =>
 export const advancedScanBollingerFallMarkets = (tradeEngine, rawConfig = {}) =>
     advancedScanBollingerBreakoutMarkets(tradeEngine, rawConfig, 'fall');
 
+export const advancedScanIndependentDualHedgeMarkets = async (tradeEngine, rawConfig = {}) => {
+    const group = rawConfig.group || 'continuous_indices';
+    const maxMarkets = normalizePositiveInt(rawConfig.maxMarkets, MAX_SCAN_LIMIT, MAX_SCAN_LIMIT);
+    const historyCount = normalizePositiveInt(rawConfig.historyCount, DEFAULT_QUALITY_HISTORY_COUNT, MAX_HISTORY_COUNT);
+    const batchSize = normalizePositiveInt(rawConfig.batchSize, DEFAULT_SCAN_BATCH_SIZE, 10);
+    const period = normalizePositiveInt(rawConfig.period, 10, 200);
+    const fastMaPeriod = normalizePositiveInt(rawConfig.fastMaPeriod, 14, 300);
+    const slowMaPeriod = normalizePositiveInt(rawConfig.slowMaPeriod, 50, 500);
+    const deviation = Number.isFinite(Number(rawConfig.deviation)) ? Number(rawConfig.deviation) : 0.9;
+    const shift = Math.max(0, Math.floor(Number(rawConfig.shift) || 0));
+    const timeframe = rawConfig.timeframe || 'default';
+    const granularity = timeframe === 'default' ? tradeEngine.options?.candleInterval || 60 : timeframe;
+    const candleCount = Math.max(DEFAULT_CANDLE_COUNT, historyCount, slowMaPeriod + period + shift + 10);
+    const state = ensureScannerState(tradeEngine);
+
+    if (shouldReleaseScannerLock(tradeEngine) || isScannerLockStale(tradeEngine, state)) {
+        releaseScannerLock(state);
+        tradeEngine._advancedMarketScannerWake = null;
+    } else if (state.lockedSymbol && rawConfig.sleepDuringTrade !== false) {
+        return getLockedScanResult(state);
+    }
+
+    const symbols = (await getAdvancedMarketGroupSymbols(group)).slice(0, maxMarkets);
+    const bollingerConfig = {
+        applyTo: rawConfig.applyTo || 'close',
+        deviation,
+        period,
+        shift,
+    };
+
+    state.cyclePhase = 'scanning_independent_dual_hedge';
+    state.lastGroup = group;
+    state.lastQuality = 'independent_dual_hedge';
+    state.scannedAt = Date.now();
+    state.errors = [];
+
+    const marketEntries = await runInBatches(symbols, batchSize, async market => {
+        try {
+            const candles = await fetchCandleHistory({
+                symbol: market.symbol,
+                count: candleCount,
+                granularity,
+            });
+            const bands = calculateBollingerAt(candles, bollingerConfig);
+            const fastMa = calculateSimpleMa(candles, fastMaPeriod, rawConfig.applyTo || 'close', shift);
+            const slowMa = calculateSimpleMa(candles, slowMaPeriod, rawConfig.applyTo || 'close', shift);
+            const isUptrend = Number.isFinite(fastMa) && Number.isFinite(slowMa) && fastMa > slowMa;
+            const isDowntrend = Number.isFinite(fastMa) && Number.isFinite(slowMa) && fastMa < slowMa;
+            const riseBreakout = isBreakoutCandle(bands, true);
+            const fallBreakout = isBreakoutCandle(bands, false);
+            const riseMatched = isUptrend && riseBreakout;
+            const fallMatched = isDowntrend && fallBreakout;
+            const riseFollowThrough = riseMatched ? getBollingerFollowThroughCount(candles, bollingerConfig, true) : 0;
+            const fallFollowThrough = fallMatched ? getBollingerFollowThroughCount(candles, bollingerConfig, false) : 0;
+            const breakoutDistance = riseMatched
+                ? Math.abs(bands.price - bands.upper)
+                : fallMatched
+                  ? Math.abs(bands.price - bands.lower)
+                  : 0;
+            const score =
+                breakoutDistance +
+                Math.abs(Number(fastMa || 0) - Number(slowMa || 0)) +
+                Math.max(riseFollowThrough, fallFollowThrough) * 10;
+            const direction = riseMatched ? 'uptrend' : fallMatched ? 'downtrend' : '';
+            const reason = direction
+                ? `${market.displayName}: ${direction}, MA${fastMaPeriod} ${
+                      direction === 'uptrend' ? '>' : '<'
+                  } MA${slowMaPeriod}, confirmed Bollinger ${
+                      direction === 'uptrend' ? 'upper' : 'lower'
+                  } close, follow-through ${Math.max(riseFollowThrough, fallFollowThrough)}, score ${score.toFixed(5)}`
+                : `${market.displayName}: waiting for MA${fastMaPeriod}/MA${slowMaPeriod} + Bollinger close`;
+
+            return {
+                ...market,
+                candles,
+                historyCount: candles.length,
+                matched: Boolean(direction),
+                movementScore: score,
+                lastEpoch: Number(bands?.targetCandle?.epoch) || 0,
+                quality: direction ? `independent_dual_hedge_${direction}` : 'independent_dual_hedge',
+                qualityReason: reason,
+                qualityScore: score,
+                independentDualHedgeTrend: direction,
+            };
+        } catch (error) {
+            const reason = `${market.symbol}: ${error?.message || 'independent dual hedge scan unavailable'}`;
+            state.errors.push(reason);
+            return {
+                ...market,
+                candles: [],
+                historyCount: 0,
+                matched: false,
+                movementScore: 0,
+                lastEpoch: 0,
+                quality: 'independent_dual_hedge',
+                qualityReason: reason,
+                qualityScore: 0,
+                independentDualHedgeTrend: '',
+            };
+        }
+    });
+
+    state.markets = {
+        ...(state.markets || {}),
+        ...marketEntries.reduce((accumulator, market) => {
+            accumulator[market.symbol] = {
+                ...(state.markets?.[market.symbol] || {}),
+                ...market,
+            };
+            return accumulator;
+        }, {}),
+    };
+
+    const matchedMarkets = marketEntries.filter(market => market.matched);
+    const best = matchedMarkets.sort((first, second) => {
+        if (second.qualityScore !== first.qualityScore) {
+            return second.qualityScore - first.qualityScore;
+        }
+
+        return second.lastEpoch - first.lastEpoch;
+    })[0];
+
+    state.matchedCount = matchedMarkets.length;
+
+    if (best) {
+        lockBestMarket(state, best);
+        state.bestTrend = best.independentDualHedgeTrend || '';
+    } else {
+        releaseScannerLock(state);
+        state.bestReason = `${ADVANCED_MARKET_GROUPS[group] || group}: no independent dual-hedge market qualified yet`;
+        state.bestTrend = '';
+    }
+
+    return {
+        scanned: marketEntries.length,
+        matched: matchedMarkets.length,
+        bestSymbol: state.bestSymbol,
+        bestDisplayName: state.bestDisplayName,
+        bestReason: state.bestReason,
+        bestScore: state.bestScore,
+        bestTrend: state.bestTrend,
+        errors: state.errors.length,
+    };
+};
+
 const getMarketState = (tradeEngine, symbol) => {
     const state = ensureScannerState(tradeEngine);
     const marketSymbol = symbol || state.bestSymbol;
@@ -1118,6 +1281,10 @@ export const getAdvancedBestMarketFound = tradeEngine => Boolean(ensureScannerSt
 export const getAdvancedBestMarketScore = tradeEngine => ensureScannerState(tradeEngine).bestScore || 0;
 
 export const getAdvancedBestMarketReason = tradeEngine => ensureScannerState(tradeEngine).bestReason || '';
+
+export const getAdvancedBestMarketStrategy = tradeEngine => ensureScannerState(tradeEngine).bestStrategy || '';
+
+export const getAdvancedBestMarketTrend = tradeEngine => ensureScannerState(tradeEngine).bestTrend || '';
 
 export const getAdvancedScanSummary = tradeEngine => {
     const state = ensureScannerState(tradeEngine);

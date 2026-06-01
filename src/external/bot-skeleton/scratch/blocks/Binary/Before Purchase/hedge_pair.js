@@ -994,6 +994,97 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_dual_timed_hedge
     });
 };
 
+window.Blockly.Blocks.purchase_independent_rise_fall_hedge = {
+    init() {
+        this.jsonInit({
+            message0: localize('Purchase independent Rise/Fall hedge trend %1'),
+            message1: localize('Rise stake %1 duration %2 %3'),
+            message2: localize('Fall stake %1 duration %2 %3'),
+            message3: localize('before hedge request %1'),
+            message4: localize('when hedge pair is placed %1'),
+            message5: localize('when hedge is partial %1'),
+            message6: localize('when hedge is blocked or failed %1'),
+            args0: [{ type: 'input_value', name: 'TREND', check: 'String' }],
+            args1: [
+                { type: 'input_value', name: 'RISE_STAKE', check: 'Number' },
+                { type: 'input_value', name: 'RISE_DURATION', check: 'Number' },
+                { type: 'field_dropdown', name: 'RISE_DURATION_UNIT', options: durationUnitOptions },
+            ],
+            args2: [
+                { type: 'input_value', name: 'FALL_STAKE', check: 'Number' },
+                { type: 'input_value', name: 'FALL_DURATION', check: 'Number' },
+                { type: 'field_dropdown', name: 'FALL_DURATION_UNIT', options: durationUnitOptions },
+            ],
+            args3: [{ type: 'input_statement', name: 'ON_REQUEST' }],
+            args4: [{ type: 'input_statement', name: 'ON_SUCCESS' }],
+            args5: [{ type: 'input_statement', name: 'ON_PARTIAL' }],
+            args6: [{ type: 'input_statement', name: 'ON_ERROR' }],
+            previousStatement: 'Purchase',
+            colour: window.Blockly.Colours.Special1.colour,
+            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+            tooltip: localize(
+                'Places Rise and Fall together at the same entry while keeping separate stake, duration, and recovery tracking for each side.'
+            ),
+            category: window.Blockly.Categories.Hedging,
+        });
+        this.setNextStatement(false);
+        this.setInputsInline(false);
+        this.has_loaded_default_notifications = false;
+    },
+    meta() {
+        return {
+            display_name: localize('Independent Rise/Fall hedge'),
+            description: localize(
+                'Buys Rise and Fall at the same entry with independent Rise stake and Fall stake. Use this for separate martingale engines.'
+            ),
+            key_words: localize('hedge, rise, fall, independent, martingale, recovery'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    onchange(event) {
+        if (!shouldLoadDefaultNotifications(this, event)) return;
+        this.has_loaded_default_notifications = true;
+        window.setTimeout(() => loadDefaultNotificationsForBlock(this, dualHedgeNotificationXml), 0);
+    },
+    getRequiredValueInputs() {
+        return {
+            TREND: null,
+            RISE_STAKE: null,
+            RISE_DURATION: null,
+            FALL_STAKE: null,
+            FALL_DURATION: null,
+        };
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_independent_rise_fall_hedge = block => {
+    const trend = valueCode(block, 'TREND', "'uptrend'");
+    const riseStake = numberCode(block, 'RISE_STAKE', 'Bot.getHedgePairDefaultStake()');
+    const fallStake = numberCode(block, 'FALL_STAKE', 'Bot.getHedgePairDefaultStake()');
+    const riseDuration = numberCode(block, 'RISE_DURATION', '1');
+    const fallDuration = numberCode(block, 'FALL_DURATION', '2');
+    const riseDurationUnit = block.getFieldValue('RISE_DURATION_UNIT') || 't';
+    const fallDurationUnit = block.getFieldValue('FALL_DURATION_UNIT') || 't';
+
+    return dualHedgeGenerator({
+        block,
+        purchaseMethod: 'purchaseIndependentRiseFallHedge',
+        statusPrefix: 'independent_rise_fall_hedge_status',
+        configCode: `{
+    trend: ${trend},
+    riseStake: ${riseStake},
+    fallStake: ${fallStake},
+    riseDuration: ${riseDuration},
+    riseDurationUnit: '${riseDurationUnit}',
+    fallDuration: ${fallDuration},
+    fallDurationUnit: '${fallDurationUnit}'
+}`,
+    });
+};
+
 window.Blockly.Blocks.purchase_dual_single_barrier_hedge = {
     init() {
         this.jsonInit({
