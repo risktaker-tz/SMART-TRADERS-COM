@@ -11,14 +11,8 @@
     <variable id="rise_duration_downtrend">Rise Duration Downtrend</variable>
     <variable id="take_profit_amount">Take Profit Amount</variable>
     <variable id="stop_loss_amount">Stop Loss Amount</variable>
-    <variable id="take_profit_percentage">Take Profit Percentage</variable>
-    <variable id="stop_loss_percentage">Stop Loss Percentage</variable>
-    <variable id="risk_mode">Risk Mode</variable>
     <variable id="profit_cycle_target">Profit Cycle Target</variable>
-    <variable id="money_management_mode">Money Management Mode</variable>
-    <variable id="balance_stake_percentage">Balance Stake Percentage</variable>
     <variable id="martingale_limit_action">Martingale Limit Action</variable>
-    <variable id="use_smart_recovery">Use Smart Recovery</variable>
     <variable id="rise_current_stake">rise_current_stake</variable>
     <variable id="rise_loss_count">rise_loss_count</variable>
     <variable id="rise_martingale_step">rise_martingale_step</variable>
@@ -66,12 +60,9 @@
     </statement>
     <statement name="INITIALIZATION">
       <block type="independent_rise_fall_recovery_startup" id="startup_independent_dual">
-        <field name="MONEY_MODE_DEFAULT">MARTINGALE_MODE</field>
         <field name="BASE_STAKE_DEFAULT">1</field>
-        <field name="BALANCE_STAKE_PERCENT_DEFAULT">10</field>
         <field name="MULTIPLIER_DEFAULT">2</field>
         <field name="MAX_STEPS_DEFAULT">5</field>
-        <field name="SMART_RECOVERY_DEFAULT">FALSE</field>
         <field name="LIMIT_ACTION_DEFAULT">RESET_SIDE</field>
         <field name="FAST_MA_DEFAULT">14</field>
         <field name="SLOW_MA_DEFAULT">50</field>
@@ -81,9 +72,6 @@
         <field name="RISE_DOWN_DEFAULT">2</field>
         <field name="TP_AMOUNT_DEFAULT">20</field>
         <field name="SL_AMOUNT_DEFAULT">150</field>
-        <field name="TP_PERCENT_DEFAULT">10</field>
-        <field name="SL_PERCENT_DEFAULT">5</field>
-        <field name="RISK_MODE_DEFAULT">ACCOUNT_MODE</field>
         <field name="CYCLE_TARGET_DEFAULT">1</field>
       </block>
     </statement>
@@ -193,16 +181,10 @@
         <field name="DRAWDOWN" id="running_drawdown">Running Drawdown</field>
         <field name="START_BALANCE" id="starting_balance">Starting Balance</field>
         <field name="PROFIT_CYCLES" id="profit_cycle_counter">profit_cycle_counter</field>
-        <field name="RISK_MODE" id="risk_mode">Risk Mode</field>
         <field name="TP_AMOUNT" id="take_profit_amount">Take Profit Amount</field>
         <field name="SL_AMOUNT" id="stop_loss_amount">Stop Loss Amount</field>
-        <field name="TP_PERCENT" id="take_profit_percentage">Take Profit Percentage</field>
-        <field name="SL_PERCENT" id="stop_loss_percentage">Stop Loss Percentage</field>
         <field name="CYCLE_TARGET" id="profit_cycle_target">Profit Cycle Target</field>
-        <field name="MONEY_MODE" id="money_management_mode">Money Management Mode</field>
-        <field name="BALANCE_STAKE_PERCENT" id="balance_stake_percentage">Balance Stake Percentage</field>
         <field name="LIMIT_ACTION" id="martingale_limit_action">Martingale Limit Action</field>
-        <field name="SMART_RECOVERY" id="use_smart_recovery">Use Smart Recovery</field>
       </block>
     </statement>
   </block>
