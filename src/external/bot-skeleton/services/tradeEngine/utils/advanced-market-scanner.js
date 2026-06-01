@@ -5,6 +5,7 @@ const DEFAULT_HISTORY_COUNT = 80;
 const DEFAULT_QUALITY_HISTORY_COUNT = 1000;
 const DEFAULT_SCAN_BATCH_SIZE = 4;
 const MAX_SCAN_LIMIT = 64;
+const MAX_SCAN_BATCH_SIZE = 64;
 const MAX_HISTORY_COUNT = 1000;
 const DEFAULT_CANDLE_COUNT = 120;
 
@@ -259,7 +260,7 @@ const fetchCandleHistory = async ({ symbol, count, granularity }) => {
 
 const runInBatches = async (items, batchSize, worker) => {
     const results = [];
-    const safeBatchSize = normalizePositiveInt(batchSize, DEFAULT_SCAN_BATCH_SIZE, 10);
+    const safeBatchSize = normalizePositiveInt(batchSize, DEFAULT_SCAN_BATCH_SIZE, MAX_SCAN_BATCH_SIZE);
 
     for (let index = 0; index < items.length; index += safeBatchSize) {
         const batch = items.slice(index, index + safeBatchSize);
@@ -655,7 +656,9 @@ export const advancedScanDigitZoneHedgeMarkets = async (tradeEngine, rawConfig =
     const group = rawConfig.group || 'continuous_indices';
     const maxMarkets = normalizePositiveInt(rawConfig.maxMarkets, MAX_SCAN_LIMIT, MAX_SCAN_LIMIT);
     const historyCount = normalizePositiveInt(rawConfig.historyCount, DEFAULT_QUALITY_HISTORY_COUNT, MAX_HISTORY_COUNT);
-    const batchSize = normalizePositiveInt(rawConfig.batchSize, DEFAULT_SCAN_BATCH_SIZE, 10);
+    const batchSize = rawConfig.parallelAllMarkets
+        ? MAX_SCAN_BATCH_SIZE
+        : normalizePositiveInt(rawConfig.batchSize, DEFAULT_SCAN_BATCH_SIZE, MAX_SCAN_BATCH_SIZE);
     const state = ensureScannerState(tradeEngine);
     ensureDigitZoneSignalState(state);
     const currentSymbol = rawConfig.currentSymbol || tradeEngine.options?.symbol || tradeEngine.symbol || '';

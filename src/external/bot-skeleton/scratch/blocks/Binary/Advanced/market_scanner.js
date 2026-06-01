@@ -554,7 +554,7 @@ window.Blockly.Blocks.advanced_scan_digit_zone_hedge_markets = {
             message2: localize('after last %1 digit(s) inside %2 breakout %3 %4'),
             message3: localize('prefer watched digits between top/least %1 distribution'),
             message4: localize(
-                'recovery scan exclude current market %1 require watched digits falling %2 require 4/5 alternating pair %3'
+                'recovery scan exclude current market %1 require watched digits falling %2 require 4/5 alternating pair %3 scan all markets together %4'
             ),
             args0: [
                 {
@@ -624,6 +624,11 @@ window.Blockly.Blocks.advanced_scan_digit_zone_hedge_markets = {
                 {
                     type: 'field_checkbox',
                     name: 'REQUIRE_ALTERNATING_WATCHED_PAIR',
+                    checked: false,
+                },
+                {
+                    type: 'field_checkbox',
+                    name: 'PARALLEL_ALL_MARKETS',
                     checked: false,
                 },
             ],
@@ -1067,6 +1072,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_scan_digit_zone_
     const excludeCurrentSymbol = block.getFieldValue('EXCLUDE_CURRENT') === 'TRUE';
     const requireWatchedDigitsFalling = block.getFieldValue('REQUIRE_WATCHED_FALLING') === 'TRUE';
     const requireAlternatingWatchedPair = block.getFieldValue('REQUIRE_ALTERNATING_WATCHED_PAIR') === 'TRUE';
+    const parallelAllMarkets = block.getFieldValue('PARALLEL_ALL_MARKETS') === 'TRUE';
 
     return `Bot.highlightBlock('${block.id}');
 Bot.advancedScanDigitZoneHedgeMarkets({
@@ -1081,7 +1087,8 @@ Bot.advancedScanDigitZoneHedgeMarkets({
     rankCount: ${rankCount},
     excludeCurrentSymbol: ${excludeCurrentSymbol},
     requireWatchedDigitsFalling: ${requireWatchedDigitsFalling},
-    requireAlternatingWatchedPair: ${requireAlternatingWatchedPair}
+    requireAlternatingWatchedPair: ${requireAlternatingWatchedPair},
+    parallelAllMarkets: ${parallelAllMarkets}
 });
 `;
 };
