@@ -1,0 +1,1481 @@
+import { LogTypes } from '../../../constants/messages';
+import { api_base } from '../../api/api-base';
+import { observer as globalObserver } from '../../../utils/observer';
+import { contractStatus, info, log } from '../utils/broadcast';
+import { doUntilDone, getUUID, recoverFromError, tradeOptionToBuy } from '../utils/helpers';
+import { purchaseSuccessful } from './state/actions';
+import { BEFORE_PURCHASE } from './state/constants';
+
+let delayIndex = 0;
+let purchase_reference;
+
+const toNumber = (value, fallback) => {
+    const number = Number(value);
+    return Number.isFinite(number) ? number : fallback;
+};
+
+const hasValue = value =>
+    value !== undefined && value !== null && !(typeof value === 'object' && Object.keys(value).length === 0);
+
+export default Engine =>
+    class Purchase extends Engine {
+        getHedgePairEvent() {
+            return this.hedgePairEvent || {
+                status: 'idle',
+                title: 'Hedge pair idle',
+                details: '',
+            };
+        }
+
+        consumeHedgePairEvent() {
+            const event = this.getHedgePairEvent();
+            this.hedgePairEvent = {
+                status: 'idle',
+                title: 'Hedge pair idle',
+                details: '',
+            };
+            return event;
+        }
+
+        setHedgePairEvent(event) {
+            this.hedgePairEvent = {
+                status: event.status || 'idle',
+                title: event.title || '',
+                details: event.details || '',
+            };
+        }
+
+        stopAfterFailedHedge() {
+            contractStatus({
+                id: 'contract.purchase_failed',
+            });
+            setTimeout(() => globalObserver.emit('bot.click_stop'), 0);
+        }
+
+        resetHedgeResult() {
+            this.lastHedgeResult = null;
+            this.activeHedgePair = null;
+            this.setHedgePairEvent({
+                status: 'idle',
+                title: 'Hedge result reset',
+                details: '',
+            });
+        }
+
+        getHedgeResult() {
+            return this.lastHedgeResult?.result || '';
+        }
+
+        isHedgeResult(result) {
+            return this.getHedgeResult() === result;
+        }
+
+        isHedgeCompleted() {
+            return Boolean(this.lastHedgeResult?.completed);
+        }
+
+        isHedgePartiallyPlaced() {
+            return Boolean(this.lastHedgeResult?.partial);
+        }
+
+        getHedgeProfit() {
+            return Number(this.lastHedgeResult?.profit || 0);
+        }
+
+        getHedgeLeg(side) {
+            const normalizedSide = String(side || '').toLowerCase();
+            return this.lastHedgeResult?.legs?.[normalizedSide] || null;
+        }
+
+        getHedgeLegProfit(side) {
+            return Number(this.getHedgeLeg(side)?.profit || 0);
+        }
+
+        getHedgeLegResult(side) {
+            return this.getHedgeLeg(side)?.result || '';
+        }
+
+        isHedgeLegResult(side, result) {
+            return this.getHedgeLegResult(side) === result;
+        }
+
+        buyWithFastContractStream(request) {
+            const should_subscribe_contract = Boolean(this.options?.fastTickExecutionEnabled);
+
+            if (!should_subscribe_contract) {
+                return api_base.api.send(request);
+            }
+
+            const fast_request = { ...request, subscribe: 1 };
+
+            return api_base.api.send(fast_request).catch(error => {
+                const error_text = `${error?.error?.code ?? ''} ${error?.error?.message ?? ''}`.toLowerCase();
+                const is_subscribe_rejected = error_text.includes('subscribe');
+
+                if (is_subscribe_rejected) {
+                    return api_base.api.send(request);
+                }
+
+                throw error;
+            });
+        }
+
+        createDirectHedgeBuyRequest({ contractType, barrier, barrier2, amount, duration, durationUnit, selectedTick }) {
+            const tradeOption = this.tradeOptions;
+            const parameters = {
+                amount,
+                basis: tradeOption.basis,
+                contract_type: contractType,
+                currency: tradeOption.currency,
+                duration: duration || tradeOption.duration,
+                duration_unit: durationUnit || tradeOption.duration_unit,
+                symbol: tradeOption.symbol,
+            };
+
+            if (hasValue(barrier)) {
+                parameters.barrier = String(barrier);
+            }
+            if (hasValue(barrier2)) {
+                parameters.barrier2 = String(barrier2);
+            }
+            if (hasValue(selectedTick)) {
+                parameters.selected_tick = String(selectedTick);
+            }
+
+            if (hasValue(tradeOption.app_markup_percentage)) {
+                parameters.app_markup_percentage = tradeOption.app_markup_percentage;
+            }
+            if (hasValue(tradeOption.product_type)) {
+                parameters.product_type = tradeOption.product_type;
+            }
+            if (hasValue(tradeOption.date_start)) {
+                parameters.date_start = tradeOption.date_start;
+            }
+            if (hasValue(tradeOption.date_expiry)) {
+                parameters.date_expiry = tradeOption.date_expiry;
+            }
+
+            return {
+                buy: '1',
+                price: amount,
+                parameters,
+            };
+        }
+
+        createHedgeLegBuyRequest({ contractType, barrier, amount }) {
+            return this.createDirectHedgeBuyRequest({ contractType, barrier, amount });
+        }
+
+        normalizeHedgeLegStake(totalStake) {
+            return Number(Math.max(0.35, totalStake / 2).toFixed(2));
+        }
+
+        isRetryableHedgeBuyError(result) {
+            const code = result.error?.error?.code || result.error?.code || '';
+            return ['PriceMoved', 'InvalidContractProposal'].includes(code);
+        }
+
+        buyHedgeLegOnce(label, request) {
+            return this.buyWithFastContractStream(request)
+                .then(response => ({ label, response }))
+                .catch(error => ({ label, error }));
+        }
+
+        buyHedgePairTogether(legs, attempt = 1) {
+            return Promise.all(legs.map(({ label, request }) => this.buyHedgeLegOnce(label, request))).then(results => {
+                const successful = results.filter(result => result.response?.buy);
+                const failed = results.filter(result => result.error || !result.response?.buy);
+                const shouldRetryPair =
+                    attempt < 3 && successful.length === 0 && failed.length === legs.length && failed.every(result => this.isRetryableHedgeBuyError(result));
+
+                if (shouldRetryPair) {
+                    return this.buyHedgePairTogether(legs, attempt + 1);
+                }
+
+                return results;
+            });
+        }
+
+        normalizeHedgeDuration(value, fallback = this.tradeOptions.duration) {
+            return Math.max(1, Math.floor(toNumber(value, fallback || 1)));
+        }
+
+        formatHedgeBarrierDetails({ barrier, barrier2, selectedTick }) {
+            const details = [];
+
+            if (hasValue(barrier)) {
+                details.push(`barrier ${barrier}`);
+            }
+            if (hasValue(barrier2)) {
+                details.push(`barrier2 ${barrier2}`);
+            }
+            if (hasValue(selectedTick)) {
+                details.push(`selected tick ${selectedTick}`);
+            }
+
+            return details.length ? ` (${details.join(', ')})` : '';
+        }
+
+        purchaseDualContractHedge(rawConfig = {}) {
+            if (this.store.getState().scope !== BEFORE_PURCHASE) {
+                return Promise.resolve();
+            }
+
+            if (this.isHedgePairExecuting) {
+                this.setHedgePairEvent({
+                    status: 'blocked',
+                    title: 'Dual hedge blocked',
+                    details: 'Another hedge pair is already executing.',
+                });
+                return Promise.resolve(this.getHedgePairEvent());
+            }
+
+            this.isHedgePairExecuting = true;
+
+            const currency = this.tradeOptions.currency;
+            const totalStake = Math.max(0, toNumber(rawConfig.totalStake, this.tradeOptions.amount));
+            const legStake = this.normalizeHedgeLegStake(totalStake);
+            const effectiveTotalStake = Number((legStake * 2).toFixed(2));
+            const firstLeg = {
+                label: rawConfig.labelA || rawConfig.contractTypeA || 'FIRST LEG',
+                contractType: rawConfig.contractTypeA || 'CALL',
+                barrier: rawConfig.barrierA,
+                barrier2: rawConfig.barrier2A,
+                selectedTick: rawConfig.selectedTickA,
+                duration: this.normalizeHedgeDuration(rawConfig.durationA),
+                durationUnit: rawConfig.durationUnitA || 't',
+            };
+            const secondLeg = {
+                label: rawConfig.labelB || rawConfig.contractTypeB || 'SECOND LEG',
+                contractType: rawConfig.contractTypeB || 'PUT',
+                barrier: rawConfig.barrierB,
+                barrier2: rawConfig.barrier2B,
+                selectedTick: rawConfig.selectedTickB,
+                duration: this.normalizeHedgeDuration(rawConfig.durationB),
+                durationUnit: rawConfig.durationUnitB || 't',
+            };
+
+            this.accountInfo = api_base.account_info;
+            this.token = api_base.token;
+            this.isSold = false;
+
+            const requests = [firstLeg, secondLeg].map(leg => ({
+                label: leg.label,
+                leg,
+                request: this.createDirectHedgeBuyRequest({
+                    contractType: leg.contractType,
+                    barrier: leg.barrier,
+                    barrier2: leg.barrier2,
+                    selectedTick: leg.selectedTick,
+                    amount: legStake,
+                    duration: leg.duration,
+                    durationUnit: leg.durationUnit,
+                }),
+            }));
+
+            contractStatus({
+                id: 'contract.purchase_sent',
+                data: effectiveTotalStake,
+            });
+
+            return this.buyHedgePairTogether(requests)
+                .then(results => {
+                    const successful = results.filter(result => result.response?.buy);
+                    const failed = results.filter(result => result.error || !result.response?.buy);
+
+                    successful.forEach(result => {
+                        const { buy } = result.response;
+                        const sourceLeg = requests.find(request => request.label === result.label)?.leg || {};
+
+                        contractStatus({
+                            id: 'contract.purchase_received',
+                            data: buy.transaction_id,
+                            buy,
+                        });
+
+                        if (!this.options?.fastTickExecutionEnabled) {
+                            doUntilDone(() =>
+                                api_base.api.send({
+                                    proposal_open_contract: 1,
+                                    contract_id: buy.contract_id,
+                                    subscribe: 1,
+                                })
+                            ).catch(() => null);
+                        }
+
+                        log(LogTypes.PURCHASE, { longcode: buy.longcode, transaction_id: buy.transaction_id });
+                        info({
+                            accountID: this.accountInfo.loginid,
+                            totalRuns: this.updateAndReturnTotalRuns(),
+                            transaction_ids: { buy: buy.transaction_id },
+                            contract_type: sourceLeg.contractType || result.label,
+                            buy_price: buy.buy_price,
+                        });
+                    });
+
+                    if (successful.length) {
+                        this.bulkContractIds = successful.map(result => result.response.buy.contract_id);
+                        this.contractId = this.bulkContractIds[this.bulkContractIds.length - 1];
+                    }
+
+                    const legSummary = requests
+                        .map(({ leg }) => {
+                            const barrierDetails = this.formatHedgeBarrierDetails(leg);
+                            return `${leg.label}: ${leg.contractType}${barrierDetails}, ${leg.duration}${leg.durationUnit}`;
+                        })
+                        .join(' + ');
+
+                    if (successful.length === 2) {
+                        this.activeHedgePair = {
+                            contractIds: [...this.bulkContractIds],
+                            soldContracts: {},
+                            legs: {
+                                first: { ...firstLeg, stake: legStake },
+                                second: { ...secondLeg, stake: legStake },
+                            },
+                        };
+                        this.store.dispatch(purchaseSuccessful());
+                        this.setHedgePairEvent({
+                            status: 'success',
+                            title: 'Dual hedge placed',
+                            details: `${legSummary}, ${legStake.toFixed(2)} ${currency} each leg.`,
+                        });
+                    } else if (successful.length === 1) {
+                        this.lastHedgeResult = {
+                            completed: false,
+                            partial: true,
+                            result: 'partial',
+                            profit: 0,
+                        };
+                        this.activeHedgePair = null;
+                        this.bulkContractIds = successful.map(result => result.response.buy.contract_id);
+                        this.store.dispatch(purchaseSuccessful());
+                        this.setHedgePairEvent({
+                            status: 'partial',
+                            title: 'Dual hedge partially placed',
+                            details: `${successful[0].label} leg placed, ${failed
+                                .map(result => result.label)
+                                .join(', ')} leg failed. Strategy paused for safety.`,
+                        });
+                    } else {
+                        this.lastHedgeResult = {
+                            completed: false,
+                            partial: false,
+                            result: 'failed',
+                            profit: 0,
+                        };
+                        this.activeHedgePair = null;
+                        this.bulkContractIds = [];
+                        this.contractId = '';
+                        this.setHedgePairEvent({
+                            status: 'error',
+                            title: 'Dual hedge failed',
+                            details: failed
+                                .map(result => result.error?.error?.message || result.error?.message || result.label)
+                                .join(' | '),
+                        });
+                        this.stopAfterFailedHedge();
+                    }
+
+                    return this.getHedgePairEvent();
+                })
+                .finally(() => {
+                    this.isHedgePairExecuting = false;
+                });
+        }
+
+        purchaseIndependentRiseFallHedge(rawConfig = {}) {
+            if (this.store.getState().scope !== BEFORE_PURCHASE) {
+                return Promise.resolve();
+            }
+
+            if (this.isHedgePairExecuting) {
+                this.setHedgePairEvent({
+                    status: 'blocked',
+                    title: 'Independent Rise/Fall hedge blocked',
+                    details: 'Another hedge pair is already executing.',
+                });
+                return Promise.resolve(this.getHedgePairEvent());
+            }
+
+            this.isHedgePairExecuting = true;
+
+            const currency = this.tradeOptions.currency;
+            const riseStake = Number(Math.max(0.35, toNumber(rawConfig.riseStake, this.tradeOptions.amount)).toFixed(2));
+            const fallStake = Number(Math.max(0.35, toNumber(rawConfig.fallStake, this.tradeOptions.amount)).toFixed(2));
+            const riseDuration = this.normalizeHedgeDuration(rawConfig.riseDuration, 1);
+            const fallDuration = this.normalizeHedgeDuration(rawConfig.fallDuration, 1);
+            const riseDurationUnit = rawConfig.riseDurationUnit || 't';
+            const fallDurationUnit = rawConfig.fallDurationUnit || 't';
+            const trend = rawConfig.trend === 'downtrend' ? 'downtrend' : 'uptrend';
+            const effectiveTotalStake = Number((riseStake + fallStake).toFixed(2));
+
+            this.accountInfo = api_base.account_info;
+            this.token = api_base.token;
+            this.isSold = false;
+
+            const riseLeg = {
+                key: 'rise',
+                label: 'RISE',
+                contractType: 'CALL',
+                stake: riseStake,
+                duration: riseDuration,
+                durationUnit: riseDurationUnit,
+                trend,
+            };
+            const fallLeg = {
+                key: 'fall',
+                label: 'FALL',
+                contractType: 'PUT',
+                stake: fallStake,
+                duration: fallDuration,
+                durationUnit: fallDurationUnit,
+                trend,
+            };
+            const orderedLegs = trend === 'downtrend' ? [fallLeg, riseLeg] : [riseLeg, fallLeg];
+            const requests = orderedLegs.map(leg => ({
+                label: leg.label,
+                leg,
+                request: this.createDirectHedgeBuyRequest({
+                    contractType: leg.contractType,
+                    amount: leg.stake,
+                    duration: leg.duration,
+                    durationUnit: leg.durationUnit,
+                }),
+            }));
+
+            contractStatus({
+                id: 'contract.purchase_sent',
+                data: effectiveTotalStake,
+            });
+
+            return this.buyHedgePairTogether(requests)
+                .then(results => {
+                    const successful = results.filter(result => result.response?.buy);
+                    const failed = results.filter(result => result.error || !result.response?.buy);
+
+                    successful.forEach(result => {
+                        const { buy } = result.response;
+                        const sourceLeg = requests.find(request => request.label === result.label)?.leg || {};
+
+                        contractStatus({
+                            id: 'contract.purchase_received',
+                            data: buy.transaction_id,
+                            buy,
+                        });
+
+                        if (!this.options?.fastTickExecutionEnabled) {
+                            doUntilDone(() =>
+                                api_base.api.send({
+                                    proposal_open_contract: 1,
+                                    contract_id: buy.contract_id,
+                                    subscribe: 1,
+                                })
+                            ).catch(() => null);
+                        }
+
+                        log(LogTypes.PURCHASE, { longcode: buy.longcode, transaction_id: buy.transaction_id });
+                        info({
+                            accountID: this.accountInfo.loginid,
+                            totalRuns: this.updateAndReturnTotalRuns(),
+                            transaction_ids: { buy: buy.transaction_id },
+                            contract_type: sourceLeg.contractType || result.label,
+                            buy_price: buy.buy_price,
+                        });
+                    });
+
+                    if (successful.length) {
+                        this.bulkContractIds = successful.map(result => result.response.buy.contract_id);
+                        this.contractId = this.bulkContractIds[this.bulkContractIds.length - 1];
+                    }
+
+                    if (successful.length === 2) {
+                        const legsByContractId = {};
+
+                        successful.forEach(result => {
+                            const sourceLeg = requests.find(request => request.label === result.label)?.leg;
+                            if (sourceLeg) {
+                                legsByContractId[result.response.buy.contract_id] = sourceLeg.key;
+                            }
+                        });
+
+                        this.activeHedgePair = {
+                            contractIds: [...this.bulkContractIds],
+                            soldContracts: {},
+                            legsByContractId,
+                            legs: {
+                                rise: { ...riseLeg },
+                                fall: { ...fallLeg },
+                            },
+                        };
+                        this.store.dispatch(purchaseSuccessful());
+                        this.setHedgePairEvent({
+                            status: 'success',
+                            title: 'Independent Rise/Fall hedge placed',
+                            details: `${trend}: RISE ${riseDuration}${riseDurationUnit} @ ${riseStake.toFixed(
+                                2
+                            )} ${currency} + FALL ${fallDuration}${fallDurationUnit} @ ${fallStake.toFixed(2)} ${currency}.`,
+                        });
+                    } else if (successful.length === 1) {
+                        this.lastHedgeResult = {
+                            completed: false,
+                            partial: true,
+                            result: 'partial',
+                            profit: 0,
+                        };
+                        this.activeHedgePair = null;
+                        this.bulkContractIds = successful.map(result => result.response.buy.contract_id);
+                        this.store.dispatch(purchaseSuccessful());
+                        this.setHedgePairEvent({
+                            status: 'partial',
+                            title: 'Independent hedge partially placed',
+                            details: `${successful[0].label} leg placed, ${failed
+                                .map(result => result.label)
+                                .join(', ')} leg failed. Strategy paused for safety.`,
+                        });
+                    } else {
+                        this.lastHedgeResult = {
+                            completed: false,
+                            partial: false,
+                            result: 'failed',
+                            profit: 0,
+                        };
+                        this.activeHedgePair = null;
+                        this.bulkContractIds = [];
+                        this.contractId = '';
+                        this.setHedgePairEvent({
+                            status: 'error',
+                            title: 'Independent Rise/Fall hedge failed',
+                            details: failed
+                                .map(result => result.error?.error?.message || result.error?.message || result.label)
+                                .join(' | '),
+                        });
+                        this.stopAfterFailedHedge();
+                    }
+
+                    return this.getHedgePairEvent();
+                })
+                .finally(() => {
+                    this.isHedgePairExecuting = false;
+                });
+        }
+
+        purchaseIndependentEvenOddHedge(rawConfig = {}) {
+            if (this.store.getState().scope !== BEFORE_PURCHASE) {
+                return Promise.resolve();
+            }
+
+            if (this.isHedgePairExecuting) {
+                this.setHedgePairEvent({
+                    status: 'blocked',
+                    title: 'Independent Even/Odd hedge blocked',
+                    details: 'Another hedge pair is already executing.',
+                });
+                return Promise.resolve(this.getHedgePairEvent());
+            }
+
+            this.isHedgePairExecuting = true;
+
+            const currency = this.tradeOptions.currency;
+            const evenStake = Number(Math.max(0.35, toNumber(rawConfig.evenStake, this.tradeOptions.amount)).toFixed(2));
+            const oddStake = Number(Math.max(0.35, toNumber(rawConfig.oddStake, this.tradeOptions.amount)).toFixed(2));
+            const duration = this.normalizeHedgeDuration(rawConfig.duration, 1);
+            const durationUnit = rawConfig.durationUnit || 't';
+            const effectiveTotalStake = Number((evenStake + oddStake).toFixed(2));
+
+            this.accountInfo = api_base.account_info;
+            this.token = api_base.token;
+            this.isSold = false;
+
+            const evenLeg = {
+                key: 'even',
+                label: 'EVEN',
+                contractType: 'DIGITEVEN',
+                stake: evenStake,
+                duration,
+                durationUnit,
+            };
+            const oddLeg = {
+                key: 'odd',
+                label: 'ODD',
+                contractType: 'DIGITODD',
+                stake: oddStake,
+                duration,
+                durationUnit,
+            };
+            const requests = [evenLeg, oddLeg].map(leg => ({
+                label: leg.label,
+                leg,
+                request: this.createDirectHedgeBuyRequest({
+                    contractType: leg.contractType,
+                    amount: leg.stake,
+                    duration: leg.duration,
+                    durationUnit: leg.durationUnit,
+                }),
+            }));
+
+            contractStatus({
+                id: 'contract.purchase_sent',
+                data: effectiveTotalStake,
+            });
+
+            return this.buyHedgePairTogether(requests)
+                .then(results => {
+                    const successful = results.filter(result => result.response?.buy);
+                    const failed = results.filter(result => result.error || !result.response?.buy);
+
+                    successful.forEach(result => {
+                        const { buy } = result.response;
+                        const sourceLeg = requests.find(request => request.label === result.label)?.leg || {};
+
+                        contractStatus({
+                            id: 'contract.purchase_received',
+                            data: buy.transaction_id,
+                            buy,
+                        });
+
+                        if (!this.options?.fastTickExecutionEnabled) {
+                            doUntilDone(() =>
+                                api_base.api.send({
+                                    proposal_open_contract: 1,
+                                    contract_id: buy.contract_id,
+                                    subscribe: 1,
+                                })
+                            ).catch(() => null);
+                        }
+
+                        log(LogTypes.PURCHASE, { longcode: buy.longcode, transaction_id: buy.transaction_id });
+                        info({
+                            accountID: this.accountInfo.loginid,
+                            totalRuns: this.updateAndReturnTotalRuns(),
+                            transaction_ids: { buy: buy.transaction_id },
+                            contract_type: sourceLeg.contractType || result.label,
+                            buy_price: buy.buy_price,
+                        });
+                    });
+
+                    if (successful.length) {
+                        this.bulkContractIds = successful.map(result => result.response.buy.contract_id);
+                        this.contractId = this.bulkContractIds[this.bulkContractIds.length - 1];
+                    }
+
+                    if (successful.length === 2) {
+                        const legsByContractId = {};
+
+                        successful.forEach(result => {
+                            const sourceLeg = requests.find(request => request.label === result.label)?.leg;
+                            if (sourceLeg) {
+                                legsByContractId[result.response.buy.contract_id] = sourceLeg.key;
+                            }
+                        });
+
+                        this.activeHedgePair = {
+                            contractIds: [...this.bulkContractIds],
+                            soldContracts: {},
+                            legsByContractId,
+                            legs: {
+                                even: { ...evenLeg },
+                                odd: { ...oddLeg },
+                            },
+                        };
+                        this.store.dispatch(purchaseSuccessful());
+                        this.setHedgePairEvent({
+                            status: 'success',
+                            title: 'Independent Even/Odd hedge placed',
+                            details: `EVEN ${duration}${durationUnit} @ ${evenStake.toFixed(
+                                2
+                            )} ${currency} + ODD ${duration}${durationUnit} @ ${oddStake.toFixed(2)} ${currency}.`,
+                        });
+                    } else if (successful.length === 1) {
+                        this.lastHedgeResult = {
+                            completed: false,
+                            partial: true,
+                            result: 'partial',
+                            profit: 0,
+                        };
+                        this.activeHedgePair = null;
+                        this.bulkContractIds = successful.map(result => result.response.buy.contract_id);
+                        this.store.dispatch(purchaseSuccessful());
+                        this.setHedgePairEvent({
+                            status: 'partial',
+                            title: 'Independent Even/Odd hedge partially placed',
+                            details: `${successful[0].label} leg placed, ${failed
+                                .map(result => result.label)
+                                .join(', ')} leg failed. Strategy paused for safety.`,
+                        });
+                    } else {
+                        this.lastHedgeResult = {
+                            completed: false,
+                            partial: false,
+                            result: 'failed',
+                            profit: 0,
+                        };
+                        this.activeHedgePair = null;
+                        this.bulkContractIds = [];
+                        this.contractId = '';
+                        this.setHedgePairEvent({
+                            status: 'error',
+                            title: 'Independent Even/Odd hedge failed',
+                            details: failed
+                                .map(result => result.error?.error?.message || result.error?.message || result.label)
+                                .join(' | '),
+                        });
+                        this.stopAfterFailedHedge();
+                    }
+
+                    return this.getHedgePairEvent();
+                })
+                .finally(() => {
+                    this.isHedgePairExecuting = false;
+                });
+        }
+
+        purchaseOverUnderHedge(rawConfig = {}) {
+            if (this.store.getState().scope !== BEFORE_PURCHASE) {
+                return Promise.resolve();
+            }
+
+            if (this.isHedgePairExecuting) {
+                this.setHedgePairEvent({
+                    status: 'blocked',
+                    title: 'Hedge pair blocked',
+                    details: 'Another hedge pair is already executing.',
+                });
+                return Promise.resolve(this.getHedgePairEvent());
+            }
+
+            this.isHedgePairExecuting = true;
+
+            const underBarrier = toNumber(rawConfig.underBarrier, 4);
+            const overBarrier = toNumber(rawConfig.overBarrier, 5);
+            const totalStake = Math.max(0, toNumber(rawConfig.totalStake, this.tradeOptions.amount));
+            const currency = this.tradeOptions.currency;
+            const legStake = this.normalizeHedgeLegStake(totalStake);
+            const effectiveTotalStake = Number((legStake * 2).toFixed(2));
+
+            this.accountInfo = api_base.account_info;
+            this.token = api_base.token;
+            this.isSold = false;
+
+            const underRequest = this.createHedgeLegBuyRequest({
+                contractType: 'DIGITUNDER',
+                barrier: underBarrier,
+                amount: legStake,
+            });
+            const overRequest = this.createHedgeLegBuyRequest({
+                contractType: 'DIGITOVER',
+                barrier: overBarrier,
+                amount: legStake,
+            });
+
+            contractStatus({
+                id: 'contract.purchase_sent',
+                data: effectiveTotalStake,
+            });
+
+            return this.buyHedgePairTogether([
+                { label: 'UNDER', request: underRequest },
+                { label: 'OVER', request: overRequest },
+            ])
+                .then(results => {
+                    const successful = results.filter(result => result.response?.buy);
+                    const failed = results.filter(result => result.error || !result.response?.buy);
+
+                    successful.forEach(result => {
+                        const { buy } = result.response;
+
+                        contractStatus({
+                            id: 'contract.purchase_received',
+                            data: buy.transaction_id,
+                            buy,
+                        });
+
+                        if (!this.options?.fastTickExecutionEnabled) {
+                            doUntilDone(() =>
+                                api_base.api.send({
+                                    proposal_open_contract: 1,
+                                    contract_id: buy.contract_id,
+                                    subscribe: 1,
+                                })
+                            ).catch(() => null);
+                        }
+
+                        log(LogTypes.PURCHASE, { longcode: buy.longcode, transaction_id: buy.transaction_id });
+                        info({
+                            accountID: this.accountInfo.loginid,
+                            totalRuns: this.updateAndReturnTotalRuns(),
+                            transaction_ids: { buy: buy.transaction_id },
+                            contract_type: result.label === 'UNDER' ? 'DIGITUNDER' : 'DIGITOVER',
+                            buy_price: buy.buy_price,
+                        });
+                    });
+
+                    if (successful.length) {
+                        this.bulkContractIds = successful.map(result => result.response.buy.contract_id);
+                        this.contractId = this.bulkContractIds[this.bulkContractIds.length - 1];
+                    }
+
+                    if (successful.length === 2) {
+                        this.activeHedgePair = {
+                            contractIds: [...this.bulkContractIds],
+                            soldContracts: {},
+                            legs: {
+                                under: { barrier: underBarrier, stake: legStake },
+                                over: { barrier: overBarrier, stake: legStake },
+                            },
+                        };
+                        this.store.dispatch(purchaseSuccessful());
+                        this.setHedgePairEvent({
+                            status: 'success',
+                            title: 'Hedge pair placed',
+                            details: `UNDER ${underBarrier} + OVER ${overBarrier}, ${legStake.toFixed(
+                                2
+                            )} ${currency} each leg.`,
+                        });
+                    } else if (successful.length === 1) {
+                        this.lastHedgeResult = {
+                            completed: false,
+                            partial: true,
+                            result: 'partial',
+                            profit: 0,
+                        };
+                        this.activeHedgePair = null;
+                        this.bulkContractIds = successful.map(result => result.response.buy.contract_id);
+                        this.store.dispatch(purchaseSuccessful());
+                        this.setHedgePairEvent({
+                            status: 'partial',
+                            title: 'Hedge pair partially placed',
+                            details: `${successful[0].label} leg placed, ${failed
+                                .map(result => result.label)
+                                .join(', ')} leg failed. Strategy paused for safety.`,
+                        });
+                    } else {
+                        this.lastHedgeResult = {
+                            completed: false,
+                            partial: false,
+                            result: 'failed',
+                            profit: 0,
+                        };
+                        this.activeHedgePair = null;
+                        this.bulkContractIds = [];
+                        this.contractId = '';
+                        this.setHedgePairEvent({
+                            status: 'error',
+                            title: 'Hedge pair failed',
+                            details: failed
+                                .map(result => result.error?.error?.message || result.error?.message || result.label)
+                                .join(' | '),
+                        });
+                        this.stopAfterFailedHedge();
+                    }
+
+                    return this.getHedgePairEvent();
+                })
+                .finally(() => {
+                    this.isHedgePairExecuting = false;
+                });
+        }
+
+        purchaseDigitMatchHedge(rawConfig = {}) {
+            if (this.store.getState().scope !== BEFORE_PURCHASE) {
+                return Promise.resolve();
+            }
+
+            if (this.isHedgePairExecuting) {
+                this.setHedgePairEvent({
+                    status: 'blocked',
+                    title: 'Digit match hedge blocked',
+                    details: 'Another hedge is already executing.',
+                });
+                return Promise.resolve(this.getHedgePairEvent());
+            }
+
+            const predictions = [...new Set((rawConfig.predictions || [])
+                .map(prediction => Math.floor(toNumber(prediction, NaN)))
+                .filter(prediction => Number.isFinite(prediction) && prediction >= 0 && prediction <= 9))]
+                .slice(0, 10);
+
+            if (!predictions.length) {
+                this.setHedgePairEvent({
+                    status: 'error',
+                    title: 'Digit match hedge failed',
+                    details: 'No valid digit predictions were provided.',
+                });
+                return Promise.resolve(this.getHedgePairEvent());
+            }
+
+            this.isHedgePairExecuting = true;
+
+            const currency = this.tradeOptions.currency;
+            const legStake = Number(Math.max(0.35, toNumber(rawConfig.stakePerPrediction, this.tradeOptions.amount)).toFixed(2));
+            const duration = this.normalizeHedgeDuration(rawConfig.duration);
+            const durationUnit = rawConfig.durationUnit || this.tradeOptions.duration_unit || 't';
+            const effectiveTotalStake = Number((legStake * predictions.length).toFixed(2));
+
+            this.accountInfo = api_base.account_info;
+            this.token = api_base.token;
+            this.isSold = false;
+
+            const requests = predictions.map(prediction => ({
+                label: `MATCH ${prediction}`,
+                leg: { contractType: 'DIGITMATCH', barrier: prediction, stake: legStake },
+                request: this.createDirectHedgeBuyRequest({
+                    contractType: 'DIGITMATCH',
+                    barrier: prediction,
+                    amount: legStake,
+                    duration,
+                    durationUnit,
+                }),
+            }));
+
+            contractStatus({
+                id: 'contract.purchase_sent',
+                data: effectiveTotalStake,
+            });
+
+            return this.buyHedgePairTogether(requests)
+                .then(results => {
+                    const successful = results.filter(result => result.response?.buy);
+                    const failed = results.filter(result => result.error || !result.response?.buy);
+
+                    successful.forEach(result => {
+                        const { buy } = result.response;
+                        const sourceLeg = requests.find(request => request.label === result.label)?.leg || {};
+
+                        contractStatus({
+                            id: 'contract.purchase_received',
+                            data: buy.transaction_id,
+                            buy,
+                        });
+
+                        if (!this.options?.fastTickExecutionEnabled) {
+                            doUntilDone(() =>
+                                api_base.api.send({
+                                    proposal_open_contract: 1,
+                                    contract_id: buy.contract_id,
+                                    subscribe: 1,
+                                })
+                            ).catch(() => null);
+                        }
+
+                        log(LogTypes.PURCHASE, { longcode: buy.longcode, transaction_id: buy.transaction_id });
+                        info({
+                            accountID: this.accountInfo.loginid,
+                            totalRuns: this.updateAndReturnTotalRuns(),
+                            transaction_ids: { buy: buy.transaction_id },
+                            contract_type: 'DIGITMATCH',
+                            buy_price: buy.buy_price,
+                            barrier: sourceLeg.barrier,
+                        });
+                    });
+
+                    if (successful.length) {
+                        this.bulkContractIds = successful.map(result => result.response.buy.contract_id);
+                        this.contractId = this.bulkContractIds[this.bulkContractIds.length - 1];
+                    }
+
+                    const predictionSummary = predictions.join(', ');
+
+                    if (successful.length === predictions.length) {
+                        this.activeHedgePair = {
+                            contractIds: [...this.bulkContractIds],
+                            soldContracts: {},
+                            legs: Object.fromEntries(
+                                predictions.map(prediction => [
+                                    `match_${prediction}`,
+                                    { contractType: 'DIGITMATCH', barrier: prediction, stake: legStake },
+                                ])
+                            ),
+                        };
+                        this.store.dispatch(purchaseSuccessful());
+                        this.setHedgePairEvent({
+                            status: 'success',
+                            title: 'Digit match hedge placed',
+                            details: `MATCH ${predictionSummary}, ${legStake.toFixed(2)} ${currency} each prediction.`,
+                        });
+                    } else if (successful.length > 0) {
+                        this.lastHedgeResult = {
+                            completed: false,
+                            partial: true,
+                            result: 'partial',
+                            profit: 0,
+                        };
+                        this.activeHedgePair = null;
+                        this.bulkContractIds = successful.map(result => result.response.buy.contract_id);
+                        this.store.dispatch(purchaseSuccessful());
+                        this.setHedgePairEvent({
+                            status: 'partial',
+                            title: 'Digit match hedge partially placed',
+                            details: `${successful.length}/${predictions.length} predictions placed. Strategy paused for safety.`,
+                        });
+                    } else {
+                        this.lastHedgeResult = {
+                            completed: false,
+                            partial: false,
+                            result: 'failed',
+                            profit: 0,
+                        };
+                        this.activeHedgePair = null;
+                        this.bulkContractIds = [];
+                        this.contractId = '';
+                        this.setHedgePairEvent({
+                            status: 'error',
+                            title: 'Digit match hedge failed',
+                            details: failed
+                                .map(result => result.error?.error?.message || result.error?.message || result.label)
+                                .join(' | '),
+                        });
+                        this.stopAfterFailedHedge();
+                    }
+
+                    return this.getHedgePairEvent();
+                })
+                .finally(() => {
+                    this.isHedgePairExecuting = false;
+                });
+        }
+
+        purchaseOnlyRunsHedge(rawConfig = {}) {
+            if (this.store.getState().scope !== BEFORE_PURCHASE) {
+                return Promise.resolve();
+            }
+
+            if (this.isHedgePairExecuting) {
+                this.setHedgePairEvent({
+                    status: 'blocked',
+                    title: 'Only Ups/Downs hedge blocked',
+                    details: 'Another hedge pair is already executing.',
+                });
+                return Promise.resolve(this.getHedgePairEvent());
+            }
+
+            this.isHedgePairExecuting = true;
+
+            const durationTicks = Math.max(2, Math.floor(toNumber(rawConfig.durationTicks, 2)));
+            const totalStake = Math.max(0, toNumber(rawConfig.totalStake, this.tradeOptions.amount));
+            const currency = this.tradeOptions.currency;
+            const legStake = this.normalizeHedgeLegStake(totalStake);
+            const effectiveTotalStake = Number((legStake * 2).toFixed(2));
+
+            this.accountInfo = api_base.account_info;
+            this.token = api_base.token;
+            this.isSold = false;
+
+            const onlyUpsRequest = this.createDirectHedgeBuyRequest({
+                contractType: 'RUNHIGH',
+                amount: legStake,
+                duration: durationTicks,
+                durationUnit: 't',
+            });
+            const onlyDownsRequest = this.createDirectHedgeBuyRequest({
+                contractType: 'RUNLOW',
+                amount: legStake,
+                duration: durationTicks,
+                durationUnit: 't',
+            });
+
+            contractStatus({
+                id: 'contract.purchase_sent',
+                data: effectiveTotalStake,
+            });
+
+            return this.buyHedgePairTogether([
+                { label: 'ONLY UPS', request: onlyUpsRequest },
+                { label: 'ONLY DOWNS', request: onlyDownsRequest },
+            ])
+                .then(results => {
+                    const successful = results.filter(result => result.response?.buy);
+                    const failed = results.filter(result => result.error || !result.response?.buy);
+
+                    successful.forEach(result => {
+                        const { buy } = result.response;
+
+                        contractStatus({
+                            id: 'contract.purchase_received',
+                            data: buy.transaction_id,
+                            buy,
+                        });
+
+                        if (!this.options?.fastTickExecutionEnabled) {
+                            doUntilDone(() =>
+                                api_base.api.send({
+                                    proposal_open_contract: 1,
+                                    contract_id: buy.contract_id,
+                                    subscribe: 1,
+                                })
+                            ).catch(() => null);
+                        }
+
+                        log(LogTypes.PURCHASE, { longcode: buy.longcode, transaction_id: buy.transaction_id });
+                        info({
+                            accountID: this.accountInfo.loginid,
+                            totalRuns: this.updateAndReturnTotalRuns(),
+                            transaction_ids: { buy: buy.transaction_id },
+                            contract_type: result.label === 'ONLY UPS' ? 'RUNHIGH' : 'RUNLOW',
+                            buy_price: buy.buy_price,
+                        });
+                    });
+
+                    if (successful.length) {
+                        this.bulkContractIds = successful.map(result => result.response.buy.contract_id);
+                        this.contractId = this.bulkContractIds[this.bulkContractIds.length - 1];
+                    }
+
+                    if (successful.length === 2) {
+                        this.activeHedgePair = {
+                            contractIds: [...this.bulkContractIds],
+                            soldContracts: {},
+                            legs: {
+                                onlyUps: { stake: legStake, durationTicks },
+                                onlyDowns: { stake: legStake, durationTicks },
+                            },
+                        };
+                        this.store.dispatch(purchaseSuccessful());
+                        this.setHedgePairEvent({
+                            status: 'success',
+                            title: 'Only Ups/Downs hedge placed',
+                            details: `ONLY UPS + ONLY DOWNS, ${durationTicks} ticks, ${legStake.toFixed(
+                                2
+                            )} ${currency} each leg.`,
+                        });
+                    } else if (successful.length === 1) {
+                        this.lastHedgeResult = {
+                            completed: false,
+                            partial: true,
+                            result: 'partial',
+                            profit: 0,
+                        };
+                        this.activeHedgePair = null;
+                        this.bulkContractIds = successful.map(result => result.response.buy.contract_id);
+                        this.store.dispatch(purchaseSuccessful());
+                        this.setHedgePairEvent({
+                            status: 'partial',
+                            title: 'Only Ups/Downs hedge partially placed',
+                            details: `${successful[0].label} leg placed, ${failed
+                                .map(result => result.label)
+                                .join(', ')} leg failed. Strategy paused for safety.`,
+                        });
+                    } else {
+                        this.lastHedgeResult = {
+                            completed: false,
+                            partial: false,
+                            result: 'failed',
+                            profit: 0,
+                        };
+                        this.activeHedgePair = null;
+                        this.bulkContractIds = [];
+                        this.contractId = '';
+                        this.setHedgePairEvent({
+                            status: 'error',
+                            title: 'Only Ups/Downs hedge failed',
+                            details: failed
+                                .map(result => result.error?.error?.message || result.error?.message || result.label)
+                                .join(' | '),
+                        });
+                        this.stopAfterFailedHedge();
+                    }
+
+                    return this.getHedgePairEvent();
+                })
+                .finally(() => {
+                    this.isHedgePairExecuting = false;
+                });
+        }
+
+        purchase(contract_type) {
+            // Prevent calling purchase twice
+            if (this.store.getState().scope !== BEFORE_PURCHASE) {
+                return Promise.resolve();
+            }
+
+            const onSuccess = response => {
+                // Don't unnecessarily send a forget request for a purchased contract.
+                const { buy } = response;
+
+                contractStatus({
+                    id: 'contract.purchase_received',
+                    data: buy.transaction_id,
+                    buy,
+                });
+
+                // Ported from protrades: set contractId and dispatch; no explicit POC subscribe (OpenContract onMessage receives updates)
+                this.contractId = buy.contract_id;
+                this.bulkContractIds = [];
+                this.store.dispatch(purchaseSuccessful());
+
+                if (this.is_proposal_subscription_required) {
+                    this.renewProposalsAfterPurchase();
+                }
+
+                delayIndex = 0;
+                log(LogTypes.PURCHASE, { longcode: buy.longcode, transaction_id: buy.transaction_id });
+                info({
+                    accountID: this.accountInfo.loginid,
+                    totalRuns: this.updateAndReturnTotalRuns(),
+                    transaction_ids: { buy: buy.transaction_id },
+                    contract_type,
+                    buy_price: buy.buy_price,
+                });
+            };
+
+            if (this.is_proposal_subscription_required) {
+                const { id, askPrice } = this.selectProposal(contract_type);
+
+                const action = () => {
+                // Update accountInfo and token to ensure we use the current active account
+                this.accountInfo = api_base.account_info;
+                this.token = api_base.token;
+                return this.buyWithFastContractStream({ buy: id, price: askPrice });
+            };
+
+                this.isSold = false;
+
+                contractStatus({
+                    id: 'contract.purchase_sent',
+                    data: askPrice,
+                });
+
+                if (!this.options.timeMachineEnabled) {
+                    return doUntilDone(action).then(onSuccess);
+                }
+
+                return recoverFromError(
+                    action,
+                    (errorCode, makeDelay) => {
+                        // if disconnected no need to resubscription (handled by live-api)
+                        if (errorCode !== 'DisconnectError') {
+                            this.renewProposalsAfterPurchase();
+                        } else {
+                            this.clearProposals();
+                        }
+
+                        const unsubscribe = this.store.subscribe(() => {
+                            const { scope, proposalsReady } = this.store.getState();
+                            if (scope === BEFORE_PURCHASE && proposalsReady) {
+                                makeDelay().then(() => this.observer.emit('REVERT', 'before'));
+                                unsubscribe();
+                            }
+                        });
+                    },
+                    ['PriceMoved', 'InvalidContractProposal'],
+                    delayIndex++
+                ).then(onSuccess);
+            }
+            const trade_option = tradeOptionToBuy(contract_type, this.tradeOptions);
+            const action = () => {
+                return this.buyWithFastContractStream(trade_option);
+            };
+
+            this.isSold = false;
+
+            contractStatus({
+                id: 'contract.purchase_sent',
+                data: this.tradeOptions.amount,
+            });
+
+            if (!this.options.timeMachineEnabled) {
+                return doUntilDone(action).then(onSuccess);
+            }
+
+            return recoverFromError(
+                action,
+                (errorCode, makeDelay) => {
+                    if (errorCode === 'DisconnectError') {
+                        this.clearProposals();
+                    }
+                    const unsubscribe = this.store.subscribe(() => {
+                        const { scope } = this.store.getState();
+                        if (scope === BEFORE_PURCHASE) {
+                            makeDelay().then(() => this.observer.emit('REVERT', 'before'));
+                            unsubscribe();
+                        }
+                    });
+                },
+                ['PriceMoved', 'InvalidContractProposal'],
+                delayIndex++
+            ).then(onSuccess);
+        }
+        purchaseBulk(contract_type, count) {
+            // Validate count
+            const bulkCount = Math.max(1, Math.min(1000, Math.floor(Number(count) || 1)));
+            
+            // Prevent calling purchase twice
+            if (this.store.getState().scope !== BEFORE_PURCHASE) {
+                return Promise.resolve();
+            }
+
+            // For single contract, use regular purchase
+            if (bulkCount === 1) {
+                return this.purchase(contract_type);
+            }
+
+            // Store contract IDs for tracking
+            const contractIds = [];
+            
+            // Create purchase function that can be called multiple times
+            const createPurchasePromise = (index) => {
+                return new Promise((resolve, reject) => {
+                    const onSuccess = response => {
+                        const { buy } = response;
+
+                        contractStatus({
+                            id: 'contract.purchase_received',
+                            data: buy.transaction_id,
+                            buy,
+                        });
+
+                        if (!this.options?.fastTickExecutionEnabled) {
+                            // Subscribe to this specific contract's updates
+                            doUntilDone(() => {
+                                return api_base.api.send({
+                                    proposal_open_contract: 1,
+                                    contract_id: buy.contract_id,
+                                    subscribe: 1,
+                                });
+                            }).catch(() => {
+                                // Subscription error handled silently
+                            });
+                        }
+
+                        log(LogTypes.PURCHASE, { longcode: buy.longcode, transaction_id: buy.transaction_id });
+                        // CRITICAL: Each contract counts as a separate run
+                        // 5 contracts = 5 runs (not 1 run with 5 contracts)
+                        info({
+                            accountID: this.accountInfo.loginid,
+                            totalRuns: this.updateAndReturnTotalRuns(),
+                            transaction_ids: { buy: buy.transaction_id },
+                            contract_type,
+                            buy_price: buy.buy_price,
+                        });
+
+                        contractIds.push(buy.contract_id);
+                        resolve(response);
+                    };
+
+                    const onError = (error) => {
+                        reject(error);
+                    };
+
+                    // Execute the purchase
+                    if (this.is_proposal_subscription_required) {
+                        const { id, askPrice } = this.selectProposal(contract_type);
+
+                        const action = () => {
+                            this.accountInfo = api_base.account_info;
+                            this.token = api_base.token;
+                            return this.buyWithFastContractStream({ buy: id, price: askPrice });
+                        };
+
+                        if (index === 0) {
+                            this.isSold = false;
+                            contractStatus({
+                                id: 'contract.purchase_sent',
+                                data: askPrice,
+                            });
+                        }
+
+                        if (!this.options.timeMachineEnabled) {
+                            doUntilDone(action).then(onSuccess).catch(onError);
+                        } else {
+                            recoverFromError(
+                                action,
+                                (errorCode, makeDelay) => {
+                                    if (errorCode !== 'DisconnectError') {
+                                        this.renewProposalsAfterPurchase();
+                                    } else {
+                                        this.clearProposals();
+                                    }
+
+                                    const unsubscribe = this.store.subscribe(() => {
+                                        const { scope, proposalsReady } = this.store.getState();
+                                        if (scope === BEFORE_PURCHASE && proposalsReady) {
+                                            makeDelay().then(() => this.observer.emit('REVERT', 'before'));
+                                            unsubscribe();
+                                        }
+                                    });
+                                },
+                                ['PriceMoved', 'InvalidContractProposal'],
+                                delayIndex++
+                            ).then(onSuccess).catch(onError);
+                        }
+                    } else {
+                        const trade_option = tradeOptionToBuy(contract_type, this.tradeOptions);
+                        const action = () => {
+                            return this.buyWithFastContractStream(trade_option);
+                        };
+
+                        if (index === 0) {
+                            this.isSold = false;
+                            contractStatus({
+                                id: 'contract.purchase_sent',
+                                data: this.tradeOptions.amount,
+                            });
+                        }
+
+                        if (!this.options.timeMachineEnabled) {
+                            doUntilDone(action).then(onSuccess).catch(onError);
+                        } else {
+                            recoverFromError(
+                                action,
+                                (errorCode, makeDelay) => {
+                                    if (errorCode === 'DisconnectError') {
+                                        this.clearProposals();
+                                    }
+                                    const unsubscribe = this.store.subscribe(() => {
+                                        const { scope } = this.store.getState();
+                                        if (scope === BEFORE_PURCHASE) {
+                                            makeDelay().then(() => this.observer.emit('REVERT', 'before'));
+                                            unsubscribe();
+                                        }
+                                    });
+                                },
+                                ['PriceMoved', 'InvalidContractProposal'],
+                                delayIndex++
+                            ).then(onSuccess).catch(onError);
+                        }
+                    }
+                });
+            };
+
+            // Create all purchase promises
+            const purchasePromises = [];
+            for (let i = 0; i < bulkCount; i++) {
+                purchasePromises.push(createPurchasePromise(i));
+            }
+
+            // Wait for all purchases to complete
+            return Promise.all(purchasePromises).then(responses => {
+                // After all purchases complete, mark as ready for proposals
+                this.store.dispatch(purchaseSuccessful());
+                
+                if (this.is_proposal_subscription_required) {
+                    this.renewProposalsAfterPurchase();
+                }
+
+                delayIndex = 0;
+                
+                // Store ALL contract IDs for bulk purchases
+                if (responses.length > 0) {
+                    // Clear previous bulk contracts
+                    this.bulkContractIds = [];
+                    
+                    // Add all contract IDs
+                    responses.forEach(response => {
+                        this.bulkContractIds.push(response.buy.contract_id);
+                    });
+                    
+                    // Set main contractId to the last one (for backward compatibility)
+                    const lastResponse = responses[responses.length - 1];
+                    this.contractId = lastResponse.buy.contract_id;
+                }
+
+                return responses;
+            }).catch(error => {
+                throw error;
+            });
+        }
+        getPurchaseReference = () => purchase_reference;
+        regeneratePurchaseReference = () => {
+            purchase_reference = getUUID();
+        };
+    };
