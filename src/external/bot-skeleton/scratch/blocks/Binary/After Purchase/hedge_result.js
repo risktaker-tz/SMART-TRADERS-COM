@@ -280,12 +280,24 @@ window.Blockly.Blocks.independent_rise_fall_recovery_startup = {
     init() {
         this.jsonInit({
             message0: localize('Independent Rise/Fall startup inputs'),
-            message1: localize('Base %1 Multiplier %2 Max steps %3 Smart recovery %4 Limit action %5'),
-            message2: localize('MA fast %1 slow %2'),
-            message3: localize('Uptrend durations Rise %1 Fall %2 Downtrend durations Fall %3 Rise %4'),
-            message4: localize('TP amount %1 SL amount %2 TP % %3 SL % %4 Risk mode %5 Profit cycle target %6'),
+            message1: localize('Money mode %1 Base stake %2 Balance stake % %3'),
+            message2: localize('Martingale multiplier %1 Max steps %2 Smart recovery %3 Limit action %4'),
+            message3: localize('MA fast %1 slow %2'),
+            message4: localize('Uptrend durations Rise %1 Fall %2 Downtrend durations Fall %3 Rise %4'),
+            message5: localize('TP amount %1 SL amount %2 TP % %3 SL % %4 Risk mode %5 Profit cycle target %6'),
             args1: [
+                {
+                    type: 'field_dropdown',
+                    name: 'MONEY_MODE_DEFAULT',
+                    options: [
+                        [localize('MARTINGALE_MODE'), 'MARTINGALE_MODE'],
+                        [localize('PERCENTAGE_STAKE_MODE'), 'PERCENTAGE_STAKE_MODE'],
+                    ],
+                },
                 { type: 'field_number', name: 'BASE_STAKE_DEFAULT', value: 1, min: 0.35 },
+                { type: 'field_number', name: 'BALANCE_STAKE_PERCENT_DEFAULT', value: 10, min: 0 },
+            ],
+            args2: [
                 { type: 'field_number', name: 'MULTIPLIER_DEFAULT', value: 2, min: 1 },
                 { type: 'field_number', name: 'MAX_STEPS_DEFAULT', value: 5, min: 1, precision: 1 },
                 {
@@ -305,17 +317,17 @@ window.Blockly.Blocks.independent_rise_fall_recovery_startup = {
                     ],
                 },
             ],
-            args2: [
+            args3: [
                 { type: 'field_number', name: 'FAST_MA_DEFAULT', value: 14, min: 1, precision: 1 },
                 { type: 'field_number', name: 'SLOW_MA_DEFAULT', value: 50, min: 1, precision: 1 },
             ],
-            args3: [
+            args4: [
                 { type: 'field_number', name: 'RISE_UP_DEFAULT', value: 1, min: 1, precision: 1 },
                 { type: 'field_number', name: 'FALL_UP_DEFAULT', value: 2, min: 1, precision: 1 },
                 { type: 'field_number', name: 'FALL_DOWN_DEFAULT', value: 1, min: 1, precision: 1 },
                 { type: 'field_number', name: 'RISE_DOWN_DEFAULT', value: 2, min: 1, precision: 1 },
             ],
-            args4: [
+            args5: [
                 { type: 'field_number', name: 'TP_AMOUNT_DEFAULT', value: 20 },
                 { type: 'field_number', name: 'SL_AMOUNT_DEFAULT', value: 150 },
                 { type: 'field_number', name: 'TP_PERCENT_DEFAULT', value: 10 },
@@ -355,7 +367,9 @@ window.Blockly.Blocks.independent_rise_fall_recovery_startup = {
 window.Blockly.JavaScript.javascriptGenerator.forBlock.independent_rise_fall_recovery_startup = block => {
     const values = Object.fromEntries(
         [
+            'MONEY_MODE_DEFAULT',
             'BASE_STAKE_DEFAULT',
+            'BALANCE_STAKE_PERCENT_DEFAULT',
             'MULTIPLIER_DEFAULT',
             'MAX_STEPS_DEFAULT',
             'SMART_RECOVERY_DEFAULT',
@@ -376,7 +390,9 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.independent_rise_fall_rec
     );
 
     return `
+Money_Management_Mode = '${values.MONEY_MODE_DEFAULT || 'MARTINGALE_MODE'}';
 Base_Stake = ${Number(values.BASE_STAKE_DEFAULT) || 1};
+Balance_Stake_Percentage = ${Number(values.BALANCE_STAKE_PERCENT_DEFAULT) || 10};
 Martingale_Multiplier = ${Number(values.MULTIPLIER_DEFAULT) || 2};
 Maximum_Martingale_Steps = ${Number(values.MAX_STEPS_DEFAULT) || 5};
 Fast_MA_Period = ${Number(values.FAST_MA_DEFAULT) || 14};
@@ -393,8 +409,11 @@ Risk_Mode = '${values.RISK_MODE_DEFAULT || 'ACCOUNT_MODE'}';
 Profit_Cycle_Target = ${Number(values.CYCLE_TARGET_DEFAULT) || 1};
 Martingale_Limit_Action = '${values.LIMIT_ACTION_DEFAULT || 'RESET_SIDE'}';
 Use_Smart_Recovery = '${values.SMART_RECOVERY_DEFAULT || 'FALSE'}';
-rise_current_stake = Math.max(0.35, Base_Stake);
-fall_current_stake = Math.max(0.35, Base_Stake);
+var independentStartupStake = String(Money_Management_Mode).toUpperCase() === 'PERCENTAGE_STAKE_MODE'
+    ? Math.max(0.35, Number((Number(Bot.getBalance('NUM') || 0) * Number(Balance_Stake_Percentage || 10) / 100).toFixed(2)))
+    : Math.max(0.35, Base_Stake);
+rise_current_stake = independentStartupStake;
+fall_current_stake = independentStartupStake;
 rise_loss_count = 0;
 rise_martingale_step = 0;
 fall_loss_count = 0;
@@ -414,7 +433,7 @@ window.Blockly.Blocks.independent_rise_fall_recovery_accounting = {
             message2: localize('steps Rise %1 Fall %2 loss counters Rise %3 Fall %4'),
             message3: localize('session P/L %1 drawdown %2 start balance %3 profit cycles %4'),
             message4: localize('risk mode %1 TP amount %2 SL amount %3 TP % %4 SL % %5 cycle target %6'),
-            message5: localize('martingale limit action %1 smart recovery %2'),
+            message5: localize('money mode %1 balance stake % %2 martingale limit action %3 smart recovery %4'),
             args1: [
                 { type: 'field_variable', name: 'RISE_STAKE', variable: 'rise_current_stake' },
                 { type: 'field_variable', name: 'FALL_STAKE', variable: 'fall_current_stake' },
@@ -443,6 +462,8 @@ window.Blockly.Blocks.independent_rise_fall_recovery_accounting = {
                 { type: 'field_variable', name: 'CYCLE_TARGET', variable: 'Profit Cycle Target' },
             ],
             args5: [
+                { type: 'field_variable', name: 'MONEY_MODE', variable: 'Money Management Mode' },
+                { type: 'field_variable', name: 'BALANCE_STAKE_PERCENT', variable: 'Balance Stake Percentage' },
                 { type: 'field_variable', name: 'LIMIT_ACTION', variable: 'Martingale Limit Action' },
                 { type: 'field_variable', name: 'SMART_RECOVERY', variable: 'Use Smart Recovery' },
             ],
@@ -493,6 +514,8 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.independent_rise_fall_rec
     const tpPercent = variableName(block, 'TP_PERCENT');
     const slPercent = variableName(block, 'SL_PERCENT');
     const cycleTarget = variableName(block, 'CYCLE_TARGET');
+    const moneyMode = variableName(block, 'MONEY_MODE');
+    const balanceStakePercent = variableName(block, 'BALANCE_STAKE_PERCENT');
     const limitAction = variableName(block, 'LIMIT_ACTION');
     const smartRecovery = variableName(block, 'SMART_RECOVERY');
 
@@ -507,6 +530,12 @@ if (Bot.isHedgeCompleted()) {
     var notifyIndependentHedge = function(type, message) {
         Bot.notify({ className: 'journal__text--' + type, message: message, sound: 'silent', block_id: '${block.id}' });
     };
+    var usePercentageStakeMode = String(${moneyMode}).toUpperCase() === 'PERCENTAGE_STAKE_MODE';
+    var getPercentageStake = function() {
+        var currentBalance = Number(Bot.getBalance('NUM') || 0);
+        var percent = Number(${balanceStakePercent} || 10);
+        return Number(Math.max(0.35, currentBalance * percent / 100).toFixed(2));
+    };
     var estimateRecoveryStake = function(lossCounter, targetProfit, fallbackStake) {
         var payoutRate = 0.95;
         try {
@@ -520,39 +549,51 @@ if (Bot.isHedgeCompleted()) {
     };
 
     if (riseProfitLoss > 0) {
-        ${riseStake} = Math.max(0.35, Number(${baseStake} || 1));
+        ${riseStake} = usePercentageStakeMode ? getPercentageStake() : Math.max(0.35, Number(${baseStake} || 1));
         ${riseStep} = 0;
         ${riseLossCount} = 0;
-        notifyIndependentHedge('success', 'Rise Win: Rise stake reset to base.');
+        notifyIndependentHedge('success', 'Rise Win: Rise stake reset by active money mode.');
     } else if (riseProfitLoss < 0) {
         ${riseLossCount} = Number(${riseLossCount} || 0) + 1;
-        ${riseStep} = Number(${riseStep} || 0) + 1;
-        if (String(${smartRecovery}).toUpperCase() === 'TRUE') {
+        if (usePercentageStakeMode) {
+            ${riseStep} = 0;
+            ${riseStake} = getPercentageStake();
+            notifyIndependentHedge('warn', 'Rise Loss: percentage stake mode active, martingale idle. Next Rise stake ' + ${riseStake});
+        } else if (String(${smartRecovery}).toUpperCase() === 'TRUE') {
+            ${riseStep} = Number(${riseStep} || 0) + 1;
             ${riseStake} = estimateRecoveryStake(${riseLossCount} * Math.max(0.35, Number(${baseStake} || 1)), Number(${baseStake} || 1), ${riseStake});
+            notifyIndependentHedge('warn', 'Rise Loss: smart recovery step ' + ${riseStep} + ', next Rise stake ' + ${riseStake});
         } else {
+            ${riseStep} = Number(${riseStep} || 0) + 1;
             ${riseStake} = Number(Math.max(0.35, Number(${riseStake} || ${baseStake} || 1) * Number(${multiplier} || 2)).toFixed(2));
+            notifyIndependentHedge('warn', 'Rise Loss: Rise martingale step ' + ${riseStep} + ', next Rise stake ' + ${riseStake});
         }
-        notifyIndependentHedge('warn', 'Rise Loss: Rise martingale step ' + ${riseStep} + ', next Rise stake ' + ${riseStake});
     }
 
     if (fallProfitLoss > 0) {
-        ${fallStake} = Math.max(0.35, Number(${baseStake} || 1));
+        ${fallStake} = usePercentageStakeMode ? getPercentageStake() : Math.max(0.35, Number(${baseStake} || 1));
         ${fallStep} = 0;
         ${fallLossCount} = 0;
-        notifyIndependentHedge('success', 'Fall Win: Fall stake reset to base.');
+        notifyIndependentHedge('success', 'Fall Win: Fall stake reset by active money mode.');
     } else if (fallProfitLoss < 0) {
         ${fallLossCount} = Number(${fallLossCount} || 0) + 1;
-        ${fallStep} = Number(${fallStep} || 0) + 1;
-        if (String(${smartRecovery}).toUpperCase() === 'TRUE') {
+        if (usePercentageStakeMode) {
+            ${fallStep} = 0;
+            ${fallStake} = getPercentageStake();
+            notifyIndependentHedge('warn', 'Fall Loss: percentage stake mode active, martingale idle. Next Fall stake ' + ${fallStake});
+        } else if (String(${smartRecovery}).toUpperCase() === 'TRUE') {
+            ${fallStep} = Number(${fallStep} || 0) + 1;
             ${fallStake} = estimateRecoveryStake(${fallLossCount} * Math.max(0.35, Number(${baseStake} || 1)), Number(${baseStake} || 1), ${fallStake});
+            notifyIndependentHedge('warn', 'Fall Loss: smart recovery step ' + ${fallStep} + ', next Fall stake ' + ${fallStake});
         } else {
+            ${fallStep} = Number(${fallStep} || 0) + 1;
             ${fallStake} = Number(Math.max(0.35, Number(${fallStake} || ${baseStake} || 1) * Number(${multiplier} || 2)).toFixed(2));
+            notifyIndependentHedge('warn', 'Fall Loss: Fall martingale step ' + ${fallStep} + ', next Fall stake ' + ${fallStake});
         }
-        notifyIndependentHedge('warn', 'Fall Loss: Fall martingale step ' + ${fallStep} + ', next Fall stake ' + ${fallStake});
     }
 
     var stopBotNow = false;
-    if (Number(${riseStep} || 0) >= Number(${maxSteps} || 5)) {
+    if (!usePercentageStakeMode && Number(${riseStep} || 0) >= Number(${maxSteps} || 5)) {
         notifyIndependentHedge('error', 'Maximum Martingale Reached on Rise.');
         if (String(${limitAction}).toUpperCase() === 'STOP_BOT') {
             stopBotNow = true;
@@ -561,7 +602,7 @@ if (Bot.isHedgeCompleted()) {
             ${riseStep} = 0;
         }
     }
-    if (Number(${fallStep} || 0) >= Number(${maxSteps} || 5)) {
+    if (!usePercentageStakeMode && Number(${fallStep} || 0) >= Number(${maxSteps} || 5)) {
         notifyIndependentHedge('error', 'Maximum Martingale Reached on Fall.');
         if (String(${limitAction}).toUpperCase() === 'STOP_BOT') {
             stopBotNow = true;

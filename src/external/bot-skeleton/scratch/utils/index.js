@@ -22,6 +22,7 @@ const purchase_block_types = [
     'purchase_dual_single_barrier_hedge',
     'purchase_dual_symmetric_barrier_hedge',
     'purchase_digit_match_hedge',
+    'purchase_independent_rise_fall_hedge',
 ];
 
 const getWorkspaceBlocks = workspace => workspace.getAllBlocks().filter(block => block.isInFlyout !== true);
