@@ -1123,7 +1123,7 @@ window.Blockly.Blocks.outer_zone_over_under_recovery_accounting = {
             colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
             colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
             tooltip: localize(
-                'Applies staged recovery: first loss boosts the winning leg, failed recovery advances both legs until both close in profit.'
+                'Applies adaptive recovery: first loss boosts the winning leg, then only the leg that loses advances until total recovery is positive.'
             ),
             category: window.Blockly.Categories.After_Purchase,
         });
@@ -1157,22 +1157,27 @@ if (Bot.isHedgeCompleted()) {
     outerNotify('info', 'Outer-zone hedge settled | UNDER P/L ' + outerUnderPl.toFixed(2) + ' | OVER P/L ' + outerOverPl.toFixed(2) + ' | session P/L ' + outer_session_pl.toFixed(2) + '.');
 
     if (outerBothProfit) {
-        outer_under_stage = 0;
-        outer_over_stage = 0;
-        outer_under_stake = outer_base_stake;
-        outer_over_stake = outer_base_stake;
-        outer_force_switch = true;
-        outer_profit_cycles = Number(outer_profit_cycles || 0) + 1;
-        outerNotify('success', 'Both hedge legs closed in profit. Stakes reset and scanner will switch to the next best market.');
+        if (outer_session_pl > 0) {
+            outer_under_stage = 0;
+            outer_over_stage = 0;
+            outer_under_stake = outer_base_stake;
+            outer_over_stake = outer_base_stake;
+            outer_force_switch = true;
+            outer_profit_cycles = Number(outer_profit_cycles || 0) + 1;
+            outerNotify('success', 'Both hedge legs closed in profit and total recovery is positive. Stakes reset and scanner will switch to the next best market.');
+        } else {
+            outer_force_switch = false;
+            outer_profit_cycles = 0;
+            outerNotify('success', 'Both hedge legs closed in profit, but total recovery is not positive yet. Current stakes are held for the next hedge.');
+        }
     } else if (outerUnderLost && outerOverWon) {
         if (!outerWasRecovery) {
             outer_over_stage = 1;
             outer_under_stage = 0;
             outerNotify('warn', 'UNDER lost, OVER won. First recovery boosts the winning OVER leg only.');
         } else {
-            outer_under_stage = Math.max(1, Number(outer_under_stage || 0) + 1);
-            outer_over_stage = Math.max(1, Number(outer_over_stage || 0) + 1);
-            outerNotify('warn', 'Recovery failed on UNDER side. Advancing staged recovery on both legs.');
+            outer_under_stage = Number(outer_under_stage || 0) + 1;
+            outerNotify('warn', 'UNDER lost during recovery. Only the UNDER leg advances; OVER keeps its current stake.');
         }
         outer_under_stake = Number((outer_base_stake * Math.pow(outer_multiplier, Number(outer_under_stage || 0))).toFixed(2));
         outer_over_stake = Number((outer_base_stake * Math.pow(outer_multiplier, Number(outer_over_stage || 0))).toFixed(2));
@@ -1184,9 +1189,8 @@ if (Bot.isHedgeCompleted()) {
             outer_over_stage = 0;
             outerNotify('warn', 'OVER lost, UNDER won. First recovery boosts the winning UNDER leg only.');
         } else {
-            outer_under_stage = Math.max(1, Number(outer_under_stage || 0) + 1);
-            outer_over_stage = Math.max(1, Number(outer_over_stage || 0) + 1);
-            outerNotify('warn', 'Recovery failed on OVER side. Advancing staged recovery on both legs.');
+            outer_over_stage = Number(outer_over_stage || 0) + 1;
+            outerNotify('warn', 'OVER lost during recovery. Only the OVER leg advances; UNDER keeps its current stake.');
         }
         outer_under_stake = Number((outer_base_stake * Math.pow(outer_multiplier, Number(outer_under_stage || 0))).toFixed(2));
         outer_over_stake = Number((outer_base_stake * Math.pow(outer_multiplier, Number(outer_over_stage || 0))).toFixed(2));
@@ -1199,7 +1203,7 @@ if (Bot.isHedgeCompleted()) {
         outer_over_stake = Number((outer_base_stake * Math.pow(outer_multiplier, Number(outer_over_stage || 0))).toFixed(2));
         outer_force_switch = false;
         outer_profit_cycles = 0;
-        outerNotify('warn', 'Outer-zone hedge did not fully recover. Advancing both recovery stages.');
+        outerNotify('warn', 'Both hedge legs lost or mixed without a winning recovery leg. Advancing both recovery stages.');
     }
 
     outer_under_stake = Math.max(0.35, Number(outer_under_stake || outer_base_stake || 0.35));
