@@ -3,6 +3,7 @@ import { observer } from 'mobx-react-lite';
 import Text from '@/components/shared_ui/text';
 import { DBOT_TABS } from '@/constants/bot-contents';
 import { getSavedWorkspaces } from '@/external/bot-skeleton';
+import main_xml from '@/external/bot-skeleton/scratch/xml/main.xml';
 import { useStore } from '@/hooks/useStore';
 import { Localize, localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
@@ -30,6 +31,20 @@ const HEADERS: THeader[] = [
     },
 ];
 
+const getBlockTypeSignature = (xml: string) => {
+    try {
+        const xmlDoc = new DOMParser().parseFromString(xml, 'text/xml');
+        return Array.from(xmlDoc.getElementsByTagName('block'))
+            .map(block => block.getAttribute('type') || '')
+            .sort()
+            .join('|');
+    } catch {
+        return '';
+    }
+};
+
+const defaultWorkspaceSignature = getBlockTypeSignature(main_xml);
+
 export const getDashboardManageableStrategies = (strategies: { [key: string]: string }[] = []) =>
     strategies.filter(strategy => {
         const name = (strategy?.name || '').trim();
@@ -38,9 +53,10 @@ export const getDashboardManageableStrategies = (strategies: { [key: string]: st
 
         if (!xml) return false;
         if (!name) return false;
-        if (saveType === 'unsaved') return false;
+        if (!saveType || saveType === 'null' || saveType === 'undefined') return false;
 
-        const isDefaultUntitledWorkspace = name === localize('Untitled Bot') && saveType === 'unsaved';
+        const isDefaultShell = getBlockTypeSignature(xml) === defaultWorkspaceSignature;
+        const isDefaultUntitledWorkspace = name === localize('Untitled Bot') && saveType === 'unsaved' && isDefaultShell;
         return !isDefaultUntitledWorkspace;
     });
 
