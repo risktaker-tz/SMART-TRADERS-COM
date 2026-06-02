@@ -389,7 +389,10 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const chainCount = this.normalizeAccumulatorTickTarget(count, 20);
 
         try {
-            const stats = await this.fetchStatsForAccumulators();
+            const stats = await Promise.race([
+                this.fetchStatsForAccumulators(),
+                new Promise(resolve => setTimeout(() => resolve(null), 2500)),
+            ]);
             state.marketStats = Array.isArray(stats) ? stats.slice(0, chainCount).map(item => Number(item || 0)) : [];
             return state.marketStats;
         } catch (error) {
@@ -403,8 +406,9 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return this.getAccumulatorLastHistoryTickCount() === Number(countValue);
     }
 
-    notifyAccumulatorTickHistory(title = 'Accumulator tick history', count = 20, blockId = '') {
+    async notifyAccumulatorTickHistory(title = 'Accumulator tick history', count = 20, blockId = '') {
         const state = this.ensureAccumulatorRuntime();
+        await this.refreshAccumulatorMarketStats(count);
         const chain = this.getAccumulatorTickHistoryChain(count);
         const message = `${String(title || 'Accumulator tick history')}: ${chain}`;
         const notifyKey = `${blockId}:${message}`;
