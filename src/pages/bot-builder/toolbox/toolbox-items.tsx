@@ -977,6 +977,62 @@ export const ToolboxItems = () =>
                         </Value>
                     </Block>
                 </Category>
+                <Category id='advanced_accumulators' name={localize('Accumulators')}>
+                    <Block type='accumulator_growth_rate'>
+                        <Field name='GROWTH_RATE'>1</Field>
+                    </Block>
+                    <Block type='accumulator_prepare_live_range'>
+                        <Value name='GROWTH_RATE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='STAKE'>
+                            <Block type='money_current_stake' />
+                        </Value>
+                    </Block>
+                    <Block type='accumulator_current_tick_count' />
+                    <Block type='accumulator_tick_history_chain'>
+                        <Value name='COUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>20</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='accumulator_notify_tick_history_chain'>
+                        <Value name='TITLE'>
+                            <Shadow type='text'>
+                                <Field name='TEXT'>Accumulator tick history</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='COUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>20</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='accumulator_survived_at_least_ticks'>
+                        <Value name='COUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>20</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='accumulator_sell_at_ticks'>
+                        <Value name='COUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>20</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='accumulator_knocked_out' />
+                    <Block type='accumulator_closed_result_is'>
+                        <Field name='RESULT'>profit</Field>
+                    </Block>
+                    <Block type='accumulator_closed_result_is'>
+                        <Field name='RESULT'>loss</Field>
+                    </Block>
+                </Category>
             </Category>
             <Category id='sell_conditions' name={localize('Sell conditions (optional)')}>
                 <Block type='during_purchase' />
