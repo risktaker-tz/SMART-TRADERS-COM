@@ -101,7 +101,11 @@ if (Bot.isCandleOpenEntry({
     customInterval: ${customInterval},
     blockId: '${block.id}'
 })) {
-    Bot.purchase('${direction}');
+    if (window.BinaryBotPurchaseAllConfiguredContracts) {
+        Bot.purchaseConfiguredContracts('${direction}');
+    } else {
+        Bot.purchase('${direction}');
+    }
 }
 `;
 };

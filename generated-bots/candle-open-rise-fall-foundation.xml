@@ -36,6 +36,11 @@
         </next>
       </block>
     </statement>
+    <statement name="INITIALIZATION">
+      <block type="advanced_simultaneous_configured_contracts" id="simultaneous_configured_contracts_candle_open">
+        <field name="ENABLED">TRUE</field>
+      </block>
+    </statement>
     <statement name="SUBMARKET">
       <block type="trade_definition_stable_tradeoptions" id="trade_options_candle_open">
         <mutation has_first_barrier="false" has_second_barrier="false" has_prediction="false"></mutation>

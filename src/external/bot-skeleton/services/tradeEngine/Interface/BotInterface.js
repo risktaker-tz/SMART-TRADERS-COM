@@ -46,6 +46,7 @@ const getBotInterface = tradeEngine => {
         start: (...args) => tradeEngine.start(...args),
         stop: (...args) => tradeEngine.stop(...args),
         purchase: contract_type => tradeEngine.purchase(contract_type),
+        purchaseConfiguredContracts: fallback_contract_type => tradeEngine.purchaseConfiguredContracts(fallback_contract_type),
         purchaseBulk: (contract_type, count) => tradeEngine.purchaseBulk(contract_type, count),
         purchaseOverUnderHedge: config => tradeEngine.purchaseOverUnderHedge(config),
         purchaseOnlyRunsHedge: config => tradeEngine.purchaseOnlyRunsHedge(config),

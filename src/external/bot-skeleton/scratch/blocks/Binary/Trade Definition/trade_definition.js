@@ -221,6 +221,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition = block 
         window.BinaryBotPrivateFastTickExecutionEnabled = ${fast_tick_execution_enabled};
         window.BinaryBotPrivateMarketList = ${JSON.stringify(symbol_list)};
         window.BinaryBotPrivateMarketIndex = 0;
+        window.BinaryBotPurchaseAllConfiguredContracts = false;
 
         Bot.init(Bot.getCurrentToken(), {
           symbol              : '${symbol}',

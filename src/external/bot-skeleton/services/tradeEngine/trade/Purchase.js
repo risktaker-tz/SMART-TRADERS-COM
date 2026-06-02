@@ -1494,6 +1494,145 @@ export default Engine =>
                 throw error;
             });
         }
+        purchaseConfiguredContracts(fallback_contract_type) {
+            if (this.store.getState().scope !== BEFORE_PURCHASE) {
+                return Promise.resolve();
+            }
+
+            const configuredContractTypes = Array.isArray(this.options?.contractTypes)
+                ? this.options.contractTypes
+                : [];
+            const contractTypes = [...new Set(configuredContractTypes.filter(Boolean))];
+
+            if (contractTypes.length <= 1) {
+                return this.purchase(contractTypes[0] || fallback_contract_type);
+            }
+
+            this.isSold = false;
+
+            contractStatus({
+                id: 'contract.purchase_sent',
+                data: this.tradeOptions.amount,
+            });
+
+            const createPurchasePromise = contract_type =>
+                new Promise((resolve, reject) => {
+                    const onSuccess = response => {
+                        const { buy } = response;
+
+                        contractStatus({
+                            id: 'contract.purchase_received',
+                            data: buy.transaction_id,
+                            buy,
+                        });
+
+                        if (!this.options?.fastTickExecutionEnabled) {
+                            doUntilDone(() =>
+                                api_base.api.send({
+                                    proposal_open_contract: 1,
+                                    contract_id: buy.contract_id,
+                                    subscribe: 1,
+                                })
+                            ).catch(() => {});
+                        }
+
+                        log(LogTypes.PURCHASE, { longcode: buy.longcode, transaction_id: buy.transaction_id });
+                        info({
+                            accountID: this.accountInfo.loginid,
+                            totalRuns: this.updateAndReturnTotalRuns(),
+                            transaction_ids: { buy: buy.transaction_id },
+                            contract_type,
+                            buy_price: buy.buy_price,
+                        });
+
+                        resolve(response);
+                    };
+
+                    const onError = error => reject(error);
+
+                    if (this.is_proposal_subscription_required) {
+                        const { id, askPrice } = this.selectProposal(contract_type);
+                        const action = () => {
+                            this.accountInfo = api_base.account_info;
+                            this.token = api_base.token;
+                            return this.buyWithFastContractStream({ buy: id, price: askPrice });
+                        };
+
+                        if (!this.options.timeMachineEnabled) {
+                            doUntilDone(action).then(onSuccess).catch(onError);
+                        } else {
+                            recoverFromError(
+                                action,
+                                (errorCode, makeDelay) => {
+                                    if (errorCode !== 'DisconnectError') {
+                                        this.renewProposalsAfterPurchase();
+                                    } else {
+                                        this.clearProposals();
+                                    }
+
+                                    const unsubscribe = this.store.subscribe(() => {
+                                        const { scope, proposalsReady } = this.store.getState();
+                                        if (scope === BEFORE_PURCHASE && proposalsReady) {
+                                            makeDelay().then(() => this.observer.emit('REVERT', 'before'));
+                                            unsubscribe();
+                                        }
+                                    });
+                                },
+                                ['PriceMoved', 'InvalidContractProposal'],
+                                delayIndex++
+                            )
+                                .then(onSuccess)
+                                .catch(onError);
+                        }
+                    } else {
+                        const trade_option = tradeOptionToBuy(contract_type, this.tradeOptions);
+                        const action = () => this.buyWithFastContractStream(trade_option);
+
+                        if (!this.options.timeMachineEnabled) {
+                            doUntilDone(action).then(onSuccess).catch(onError);
+                        } else {
+                            recoverFromError(
+                                action,
+                                (errorCode, makeDelay) => {
+                                    if (errorCode === 'DisconnectError') {
+                                        this.clearProposals();
+                                    }
+                                    const unsubscribe = this.store.subscribe(() => {
+                                        const { scope } = this.store.getState();
+                                        if (scope === BEFORE_PURCHASE) {
+                                            makeDelay().then(() => this.observer.emit('REVERT', 'before'));
+                                            unsubscribe();
+                                        }
+                                    });
+                                },
+                                ['PriceMoved', 'InvalidContractProposal'],
+                                delayIndex++
+                            )
+                                .then(onSuccess)
+                                .catch(onError);
+                        }
+                    }
+                });
+
+            return Promise.all(contractTypes.map(createPurchasePromise))
+                .then(responses => {
+                    this.store.dispatch(purchaseSuccessful());
+
+                    if (this.is_proposal_subscription_required) {
+                        this.renewProposalsAfterPurchase();
+                    }
+
+                    delayIndex = 0;
+                    this.bulkContractIds = responses.map(response => response.buy.contract_id);
+                    const lastResponse = responses[responses.length - 1];
+                    this.contractId = lastResponse.buy.contract_id;
+
+                    return responses;
+                })
+                .catch(error => {
+                    throw error;
+                });
+        }
         getPurchaseReference = () => purchase_reference;
         regeneratePurchaseReference = () => {
             purchase_reference = getUUID();

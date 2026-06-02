@@ -161,7 +161,11 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase = block => {
         const code = `Bot.purchaseBulk(${purchaseContract}, Math.min(Math.max(1, Math.floor(${bulkCount})), 10));\n`;
         return code;
     } else {
-        const code = `Bot.purchase(${purchaseContract});\n`;
+        const code = `if (window.BinaryBotPurchaseAllConfiguredContracts) {
+    Bot.purchaseConfiguredContracts(${purchaseContract});
+} else {
+    Bot.purchase(${purchaseContract});
+}\n`;
         return code;
     }
 };
