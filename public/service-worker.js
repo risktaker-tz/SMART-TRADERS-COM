@@ -1,7 +1,6 @@
 // Service Worker for The smart Traders PWA
-const CACHE_NAME = 'dsmart-traders-secure-v6';
+const CACHE_NAME = 'dsmart-traders-secure-v8';
 const urlsToCache = [
-  '/',
   '/manifest.json',
   '/custom-logos/512X512-TST.png'
 ];
@@ -36,41 +35,39 @@ self.addEventListener('activate', (event) => {
   return self.clients.claim();
 });
 
-// Fetch event - Network First for navigation, Cache First for others
+const notifyClients = async (payload) => {
+  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  clients.forEach((client) => client.postMessage(payload));
+};
+
+// Fetch event - Network First for navigation, Cache First for stable assets
 self.addEventListener('fetch', (event) => {
-  // Navigation requests (HTML) - Network First
+  const requestUrl = new URL(event.request.url);
+
+  if (requestUrl.origin !== self.location.origin) {
+    return;
+  }
+
+  // Navigation requests (HTML) - always use network so deployed app shell stays fresh.
   if (event.request.mode === 'navigate') {
     event.respondWith(
       fetch(event.request)
         .then((response) => {
-          // Check if we received a valid response
-          if (!response || response.status !== 200 || response.type !== 'basic') {
-            return response;
-          }
-
-          // Clone the response to cache it
-          const responseToCache = response.clone();
-          caches.open(CACHE_NAME)
-            .then((cache) => {
-              cache.put(event.request, responseToCache);
-            });
-
           return response;
         })
         .catch(() => {
-          // Network failed, try cache
-          return caches.match(event.request)
-            .then((response) => {
-              return response || caches.match('/');
-            });
+          return caches.match('/offline.html').then((response) => response || Response.error());
         })
     );
   } else if (['script', 'style', 'worker'].includes(event.request.destination)) {
-    // JS/CSS - Network First so existing admins receive fresh dashboard updates
+    // JS/CSS - network only. Serving stale hashed chunks is worse than failing fast.
     event.respondWith(
-      fetch(event.request, { cache: 'reload' })
-        .then((response) => response)
-        .catch(() => caches.match(event.request))
+      fetch(event.request, { cache: 'reload' }).then((response) => {
+        if (!response.ok) {
+          notifyClients({ type: 'DS_CHUNK_LOAD_FAILED', url: event.request.url });
+        }
+        return response;
+      })
     );
   } else {
     // Other requests (Assets) - Cache First

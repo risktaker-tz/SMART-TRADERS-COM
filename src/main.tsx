@@ -1,12 +1,15 @@
 import { configure } from 'mobx';
 import ReactDOM from 'react-dom/client';
 import { AuthWrapper } from './app/AuthWrapper';
+import { installChunkRecovery } from './utils/chunk-recovery';
 import { performVersionCheck } from './utils/version-check';
 import { DEFAULT_APP_SETTINGS, getAppSetting } from './utils/supabase/appSettings';
 import './styles/index.scss';
 
 // Configure MobX to handle multiple instances in production builds
 configure({ isolateGlobalState: true });
+
+installChunkRecovery();
 
 // Perform version check FIRST - before any other operations
 performVersionCheck();
