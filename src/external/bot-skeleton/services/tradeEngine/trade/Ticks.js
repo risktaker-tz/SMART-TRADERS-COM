@@ -701,10 +701,11 @@ export default Engine =>
         }
 
         async requestAccumulatorStats() {
-            const subscription_id = this.subscription_id_for_accumulators;
-            const is_proposal_requested = this.is_proposal_requested_for_accumulators;
+            const { underlying_symbol: _legacyUnderlyingSymbol, ...accumulatorsRequest } = window.Blockly.accumulators_request || {};
+            const req_id = Math.floor(Date.now() % 1000000000);
+            this.accumulator_stats_req_id = req_id;
             const proposal_request = {
-                ...window.Blockly.accumulators_request,
+                ...accumulatorsRequest,
                 amount: this?.tradeOptions?.amount,
                 basis: this?.tradeOptions?.basis,
                 contract_type: 'ACCU',
@@ -714,30 +715,23 @@ export default Engine =>
                         ? this.normalizeAccumulatorGrowthRate(this?.tradeOptions?.growth_rate)
                         : this?.tradeOptions?.growth_rate,
                 proposal: 1,
+                req_id,
                 subscribe: 1,
                 symbol: this?.tradeOptions?.symbol,
             };
-            if (!subscription_id && !is_proposal_requested) {
-                this.is_proposal_requested_for_accumulators = true;
-                if (proposal_request) {
-                    await api_base?.api?.send(proposal_request);
-                }
+            this.is_proposal_requested_for_accumulators = true;
+            if (proposal_request) {
+                await api_base?.api?.send(proposal_request);
             }
         }
 
         async handleOnMessageForAccumulators(targetCount = 20) {
             let ticks_stayed_in_list = [];
             const normalizeStats = stats =>
-                stats.reduce((list, item) => {
-                    const value = Number(item || 0);
-                    if (!Number.isFinite(value)) {
-                        return list;
-                    }
-                    if (list[list.length - 1] !== value) {
-                        list.push(value);
-                    }
-                    return list;
-                }, []);
+                stats
+                    .map(item => Number(item || 0))
+                    .filter(item => Number.isFinite(item))
+                    .slice(0, Math.max(Number(targetCount || 20), 1));
 
             return new Promise(resolve => {
                 let has_resolved = false;
@@ -751,6 +745,9 @@ export default Engine =>
                 const timeout = setTimeout(finish, 2200);
                 const subscription = api_base.api.onMessage().subscribe(({ data }) => {
                     if (data.msg_type === 'proposal') {
+                        if (this.accumulator_stats_req_id && data.req_id !== this.accumulator_stats_req_id) {
+                            return;
+                        }
                         try {
                             this.subscription_id_for_accumulators = data.subscription.id;
                             if (typeof this.ensureAccumulatorRuntime === 'function') {
@@ -758,7 +755,7 @@ export default Engine =>
                             }
                             // this was done because we can multile arrays in the respone and the list comes in reverse order
                             const stat_list = (data.proposal.contract_details.ticks_stayed_in || []).flat().reverse();
-                            ticks_stayed_in_list = normalizeStats([...stat_list, ...ticks_stayed_in_list]).slice(0, 100);
+                            ticks_stayed_in_list = normalizeStats(stat_list);
                             if (ticks_stayed_in_list.length >= Number(targetCount || 20)) {
                                 clearTimeout(timeout);
                                 finish();
@@ -788,6 +785,7 @@ export default Engine =>
                 await api_base?.api?.send({ forget_all: 'proposal' });
                 this.is_proposal_requested_for_accumulators = false;
                 this.subscription_id_for_accumulators = null;
+                this.accumulator_stats_req_id = null;
             }
         }
 

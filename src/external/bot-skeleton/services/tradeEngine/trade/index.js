@@ -38,7 +38,6 @@ const watchDuring = store =>
  * which leads to the same problem we try to solve. So prevTick is isolated
  */
 let prevTick;
-const accumulatorStatsHistory = [];
 const watchScope = ({ store, stopScope, passScope, passFlag }) => {
     // in case watch is called after stop is fired
     if (store.getState().scope === stopScope) {
@@ -374,55 +373,9 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return Number(this.ensureAccumulatorRuntime().lastProfit || 0);
     }
 
-    getAccumulatorStatsStorageKey() {
-        const state = this.ensureAccumulatorRuntime();
-        const symbol = this.tradeOptions?.symbol || this.symbol || this.options?.symbol || 'market';
-        const growthRate = this.normalizeAccumulatorGrowthRate(state.growthRate ?? this.tradeOptions?.growth_rate);
-        return `smart_accumulator_tick_history:${symbol}:${growthRate}`;
-    }
-
-    readAccumulatorStoredStats() {
-        try {
-            const storage = globalThis?.localStorage;
-            if (!storage) {
-                return [];
-            }
-            const parsed = JSON.parse(storage.getItem(this.getAccumulatorStatsStorageKey()) || '[]');
-            return Array.isArray(parsed) ? parsed.map(item => Number(item || 0)).filter(item => Number.isFinite(item)) : [];
-        } catch (error) {
-            return [];
-        }
-    }
-
-    writeAccumulatorStoredStats(history = []) {
-        try {
-            const storage = globalThis?.localStorage;
-            if (!storage) {
-                return;
-            }
-            storage.setItem(this.getAccumulatorStatsStorageKey(), JSON.stringify(history.slice(-100)));
-        } catch (error) {
-            // Storage is best-effort; the live proposal still supplies the current value.
-        }
-    }
-
     getAccumulatorTickHistoryChain(count = 20) {
         const state = this.ensureAccumulatorRuntime();
         const chainCount = this.normalizeAccumulatorTickTarget(count, 20);
-        const storedStats = this.readAccumulatorStoredStats();
-        const historyStats = (
-            storedStats.length
-                ? storedStats
-                : accumulatorStatsHistory.length
-                  ? accumulatorStatsHistory
-                  : state.marketStatsHistory
-        ).slice(-chainCount);
-        if (historyStats.length) {
-            const liveStat = historyStats[historyStats.length - 1];
-            const previousStats = historyStats.slice(0, -1).map(item => String(item));
-            return [...previousStats, `LIVE ${liveStat}`].join(' > ');
-        }
-
         const marketStats = state.marketStats.slice(0, chainCount);
         if (marketStats.length) {
             const liveStat = marketStats[0];
@@ -487,13 +440,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             ]);
             state.marketStats = Array.isArray(stats) ? stats.slice(0, chainCount).map(item => Number(item || 0)) : [];
             if (state.marketStats.length) {
-                const latestStat = state.marketStats[0];
-                const storedStats = this.readAccumulatorStoredStats();
-                const nextHistory = [...storedStats, latestStat].slice(-100);
-                this.writeAccumulatorStoredStats(nextHistory);
-                state.marketStatsHistory = nextHistory.slice();
-                accumulatorStatsHistory.push(latestStat);
-                accumulatorStatsHistory.splice(0, Math.max(0, accumulatorStatsHistory.length - 100));
+                state.marketStatsHistory = state.marketStats.slice();
             }
             return state.marketStats;
         } catch (error) {
