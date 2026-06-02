@@ -393,6 +393,46 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'prepareAccumulatorLiveRange',
+            createAsync(js_interpreter, bot_interface.prepareAccumulatorLiveRange)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getAccumulatorCurrentTickCount',
+            js_interpreter.nativeToPseudo(bot_interface.getAccumulatorCurrentTickCount)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getAccumulatorTickHistoryChain',
+            js_interpreter.nativeToPseudo(bot_interface.getAccumulatorTickHistoryChain)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'notifyAccumulatorTickHistory',
+            js_interpreter.nativeToPseudo(bot_interface.notifyAccumulatorTickHistory)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'isAccumulatorSurvivedAtLeastTicks',
+            js_interpreter.nativeToPseudo(bot_interface.isAccumulatorSurvivedAtLeastTicks)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'sellAccumulatorAtTicks',
+            createAsync(js_interpreter, bot_interface.sellAccumulatorAtTicks)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'isAccumulatorKnockedOut',
+            js_interpreter.nativeToPseudo(bot_interface.isAccumulatorKnockedOut)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'isAccumulatorClosedResult',
+            js_interpreter.nativeToPseudo(bot_interface.isAccumulatorClosedResult)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'bollingerBreakoutRecoverySignal',
             createAsync(js_interpreter, bot_interface.bollingerBreakoutRecoverySignal)
         );

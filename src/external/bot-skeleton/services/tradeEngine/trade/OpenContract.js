@@ -22,6 +22,7 @@ export default Engine =>
                     this.setContractFlags(contract);
 
                     this.data.contract = contract;
+                    this.recordAccumulatorContract?.(contract);
 
                     broadcastContract({ accountID: api_base.account_info.loginid, ...contract });
 
