@@ -46,11 +46,11 @@ export const CONTEXT_MENU = [
 
 type TRecentWorkspace = {
     index: number;
+    manageable_count: number;
     workspace: { [key: string]: string };
-    updateBotName: (name: string) => void;
 };
 
-const RecentWorkspace = observer(({ workspace, index }: TRecentWorkspace) => {
+const RecentWorkspace = observer(({ workspace, index, manageable_count }: TRecentWorkspace) => {
     const { dashboard, load_modal, save_modal } = useStore();
     const { setActiveTab } = dashboard;
     const { toggleSaveModal, updateBotName } = save_modal;
@@ -75,7 +75,7 @@ const RecentWorkspace = observer(({ workspace, index }: TRecentWorkspace) => {
     React.useEffect(() => {
         let timer: ReturnType<typeof setTimeout>;
 
-        const select_first_strategy = dashboard_strategies?.length && index === 0 && !is_div_triggered_once.current;
+        const select_first_strategy = manageable_count > 0 && index === 0 && !is_div_triggered_once.current;
 
         if (select_first_strategy) {
             timer = setTimeout(() => {
@@ -86,7 +86,7 @@ const RecentWorkspace = observer(({ workspace, index }: TRecentWorkspace) => {
         return () => {
             if (timer) clearTimeout(timer);
         };
-    }, [dashboard_strategies, index]);
+    }, [index, manageable_count]);
 
     const onToggleDropdown = (e: React.MouseEvent<HTMLElement>) => {
         e.stopPropagation();
@@ -132,8 +132,8 @@ const RecentWorkspace = observer(({ workspace, index }: TRecentWorkspace) => {
         <div
             className={classnames('bot-list__item', {
                 'bot-list__item--selected': previewed_strategy_id === workspace.id,
-                'bot-list__item--loaded': dashboard_strategies,
-                'bot-list__item--min': !!dashboard_strategies?.length && !isDesktop,
+                'bot-list__item--loaded': manageable_count > 0,
+                'bot-list__item--min': manageable_count > 0 && !isDesktop,
             })}
             key={workspace.id}
             ref={trigger_div_ref}
@@ -191,7 +191,7 @@ const RecentWorkspace = observer(({ workspace, index }: TRecentWorkspace) => {
                     <div
                         className={classnames('bot-list__item__responsive', {
                             'bot-list__item__responsive--active': is_active_mobile,
-                            'bot-list__item__responsive--min': dashboard_strategies.length <= 5,
+                            'bot-list__item__responsive--min': manageable_count <= 5,
                         })}
                     >
                         {CONTEXT_MENU.map(item => (

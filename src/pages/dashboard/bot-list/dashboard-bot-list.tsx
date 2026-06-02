@@ -37,6 +37,8 @@ export const getDashboardManageableStrategies = (strategies: { [key: string]: st
         const saveType = (strategy?.save_type || '').trim().toLowerCase();
 
         if (!xml) return false;
+        if (!name) return false;
+        if (saveType === 'unsaved') return false;
 
         const isDefaultUntitledWorkspace = name === localize('Untitled Bot') && saveType === 'unsaved';
         return !isDefaultUntitledWorkspace;
@@ -117,8 +119,13 @@ const DashboardBotList = observer(() => {
                     })}
                 </div>
                 <div className='bot-list__table'>
-                    {manageableStrategies.map(workspace => (
-                        <RecentWorkspace key={workspace.id} workspace={workspace} />
+                    {manageableStrategies.map((workspace, index) => (
+                        <RecentWorkspace
+                            key={workspace.id}
+                            workspace={workspace}
+                            index={index}
+                            manageable_count={manageableStrategies.length}
+                        />
                     ))}
                 </div>
             </div>
