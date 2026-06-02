@@ -38,6 +38,7 @@ const watchDuring = store =>
  * which leads to the same problem we try to solve. So prevTick is isolated
  */
 let prevTick;
+const accumulatorStatsHistory = [];
 const watchScope = ({ store, stopScope, passScope, passFlag }) => {
     // in case watch is called after stop is fired
     if (store.getState().scope === stopScope) {
@@ -214,6 +215,8 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                 lastProfit: 0,
                 liveProfit: 0,
                 marketStats: [],
+                marketStatsHistory: [],
+                latestStatsProposal: null,
                 knockedOut: false,
                 lastSoldAtTicksKey: '',
                 lastSoldAtProfitKey: '',
@@ -228,9 +231,10 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
     normalizeAccumulatorGrowthRate(growthRate) {
         const numericGrowthRate = Number(growthRate);
         if (!Number.isFinite(numericGrowthRate) || numericGrowthRate <= 0) {
-            return 1;
+            return 0.01;
         }
-        return Math.min(5, Math.max(1, numericGrowthRate));
+        const decimalGrowthRate = numericGrowthRate >= 1 ? numericGrowthRate / 100 : numericGrowthRate;
+        return Math.min(0.05, Math.max(0.01, decimalGrowthRate));
     }
 
     normalizeAccumulatorTickTarget(count, fallback = 20) {
@@ -325,7 +329,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             growth_rate: growthRate,
             proposal: 1,
             subscribe: 1,
-            underlying_symbol: symbol,
+            symbol,
         };
 
         try {
@@ -370,12 +374,60 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return Number(this.ensureAccumulatorRuntime().lastProfit || 0);
     }
 
+    getAccumulatorStatsStorageKey() {
+        const state = this.ensureAccumulatorRuntime();
+        const symbol = this.tradeOptions?.symbol || this.symbol || this.options?.symbol || 'market';
+        const growthRate = this.normalizeAccumulatorGrowthRate(state.growthRate ?? this.tradeOptions?.growth_rate);
+        return `smart_accumulator_tick_history:${symbol}:${growthRate}`;
+    }
+
+    readAccumulatorStoredStats() {
+        try {
+            const storage = globalThis?.localStorage;
+            if (!storage) {
+                return [];
+            }
+            const parsed = JSON.parse(storage.getItem(this.getAccumulatorStatsStorageKey()) || '[]');
+            return Array.isArray(parsed) ? parsed.map(item => Number(item || 0)).filter(item => Number.isFinite(item)) : [];
+        } catch (error) {
+            return [];
+        }
+    }
+
+    writeAccumulatorStoredStats(history = []) {
+        try {
+            const storage = globalThis?.localStorage;
+            if (!storage) {
+                return;
+            }
+            storage.setItem(this.getAccumulatorStatsStorageKey(), JSON.stringify(history.slice(-100)));
+        } catch (error) {
+            // Storage is best-effort; the live proposal still supplies the current value.
+        }
+    }
+
     getAccumulatorTickHistoryChain(count = 20) {
         const state = this.ensureAccumulatorRuntime();
         const chainCount = this.normalizeAccumulatorTickTarget(count, 20);
-        const marketStats = state.marketStats.slice(0, chainCount).map(item => String(item));
+        const storedStats = this.readAccumulatorStoredStats();
+        const historyStats = (
+            storedStats.length
+                ? storedStats
+                : accumulatorStatsHistory.length
+                  ? accumulatorStatsHistory
+                  : state.marketStatsHistory
+        ).slice(-chainCount);
+        if (historyStats.length) {
+            const liveStat = historyStats[historyStats.length - 1];
+            const previousStats = historyStats.slice(0, -1).map(item => String(item));
+            return [...previousStats, `LIVE ${liveStat}`].join(' > ');
+        }
+
+        const marketStats = state.marketStats.slice(0, chainCount);
         if (marketStats.length) {
-            return marketStats.join(' > ');
+            const liveStat = marketStats[0];
+            const previousStats = marketStats.slice(1).reverse().map(item => String(item));
+            return [...previousStats, `LIVE ${liveStat}`].join(' > ');
         }
         const completed = state.history.slice(-(chainCount - 1)).map(item => String(item.ticks));
         const liveLabel = state.currentContractId ? `LIVE ${state.currentTickCount || 0}` : '';
@@ -384,16 +436,65 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return chain.length ? chain.join(' > ') : 'Waiting for accumulator history';
     }
 
+    formatAccumulatorValue(value, fallback = 'pending') {
+        if (value === null || value === undefined || value === '') {
+            return fallback;
+        }
+
+        if (typeof value === 'number') {
+            return Number.isFinite(value) ? String(value) : fallback;
+        }
+
+        return String(value);
+    }
+
+    getAccumulatorBarrierSnapshot() {
+        const state = this.ensureAccumulatorRuntime();
+        const proposal = state.latestStatsProposal || state.liveProposal || {};
+        const details = proposal.contract_details || {};
+        const displayValue = proposal.display_value || details.display_value;
+        const lowBarrier =
+            details.low_barrier ?? details.lower_barrier ?? details.barrier_low ?? proposal.low_barrier ?? proposal.lower_barrier;
+        const highBarrier =
+            details.high_barrier ?? details.upper_barrier ?? details.barrier_high ?? proposal.high_barrier ?? proposal.upper_barrier;
+        const barrier = details.barrier ?? proposal.barrier;
+        const spot = details.spot ?? proposal.spot ?? proposal.current_spot ?? displayValue;
+        const growthRate = proposal.growth_rate ?? details.growth_rate ?? state.growthRate;
+        const symbol = proposal.underlying_symbol || details.underlying_symbol || this.tradeOptions?.symbol || this.symbol || this.options?.symbol;
+        const growthLabel = Number.isFinite(Number(growthRate))
+            ? `${Number(growthRate) > 1 ? Number(growthRate) : Number(growthRate) * 100}%`
+            : this.formatAccumulatorValue(growthRate);
+
+        if (lowBarrier !== undefined || highBarrier !== undefined) {
+            return `Market ${this.formatAccumulatorValue(symbol)} | growth ${growthLabel} | barrier now: lower ${this.formatAccumulatorValue(
+                lowBarrier
+            )} / upper ${this.formatAccumulatorValue(highBarrier)} | spot ${this.formatAccumulatorValue(spot)}`;
+        }
+
+        return `Market ${this.formatAccumulatorValue(symbol)} | growth ${growthLabel} | barrier now: ${this.formatAccumulatorValue(
+            barrier
+        )} | spot ${this.formatAccumulatorValue(spot)}`;
+    }
+
     async refreshAccumulatorMarketStats(count = 20) {
         const state = this.ensureAccumulatorRuntime();
         const chainCount = this.normalizeAccumulatorTickTarget(count, 20);
 
         try {
             const stats = await Promise.race([
-                this.fetchStatsForAccumulators(),
-                new Promise(resolve => setTimeout(() => resolve(null), 2500)),
+                this.fetchStatsForAccumulators(chainCount),
+                new Promise(resolve => setTimeout(() => resolve(null), 6000)),
             ]);
             state.marketStats = Array.isArray(stats) ? stats.slice(0, chainCount).map(item => Number(item || 0)) : [];
+            if (state.marketStats.length) {
+                const latestStat = state.marketStats[0];
+                const storedStats = this.readAccumulatorStoredStats();
+                const nextHistory = [...storedStats, latestStat].slice(-100);
+                this.writeAccumulatorStoredStats(nextHistory);
+                state.marketStatsHistory = nextHistory.slice();
+                accumulatorStatsHistory.push(latestStat);
+                accumulatorStatsHistory.splice(0, Math.max(0, accumulatorStatsHistory.length - 100));
+            }
             return state.marketStats;
         } catch (error) {
             notify('journal__text--warn', `Accumulator stats unavailable: ${error?.message || 'waiting for proposal stats'}`);
@@ -410,7 +511,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const state = this.ensureAccumulatorRuntime();
         await this.refreshAccumulatorMarketStats(count);
         const chain = this.getAccumulatorTickHistoryChain(count);
-        const message = `${String(title || 'Accumulator tick history')}: ${chain}`;
+        const message = `${String(title || 'Accumulator tick history')}: ${chain} | ${this.getAccumulatorBarrierSnapshot()}`;
         const notifyKey = `${blockId}:${message}`;
 
         if (state.lastNotifyKey === notifyKey) {

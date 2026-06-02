@@ -709,10 +709,13 @@ export default Engine =>
                 basis: this?.tradeOptions?.basis,
                 contract_type: 'ACCU',
                 currency: this?.tradeOptions?.currency,
-                growth_rate: this?.tradeOptions?.growth_rate,
+                growth_rate:
+                    typeof this.normalizeAccumulatorGrowthRate === 'function'
+                        ? this.normalizeAccumulatorGrowthRate(this?.tradeOptions?.growth_rate)
+                        : this?.tradeOptions?.growth_rate,
                 proposal: 1,
                 subscribe: 1,
-                underlying_symbol: this?.tradeOptions?.symbol,
+                symbol: this?.tradeOptions?.symbol,
             };
             if (!subscription_id && !is_proposal_requested) {
                 this.is_proposal_requested_for_accumulators = true;
@@ -722,17 +725,44 @@ export default Engine =>
             }
         }
 
-        async handleOnMessageForAccumulators() {
+        async handleOnMessageForAccumulators(targetCount = 20) {
             let ticks_stayed_in_list = [];
+            const normalizeStats = stats =>
+                stats.reduce((list, item) => {
+                    const value = Number(item || 0);
+                    if (!Number.isFinite(value)) {
+                        return list;
+                    }
+                    if (list[list.length - 1] !== value) {
+                        list.push(value);
+                    }
+                    return list;
+                }, []);
+
             return new Promise(resolve => {
+                let has_resolved = false;
+                const finish = () => {
+                    if (has_resolved) {
+                        return;
+                    }
+                    has_resolved = true;
+                    resolve(ticks_stayed_in_list.slice(0, Math.max(Number(targetCount || 20), 1)));
+                };
+                const timeout = setTimeout(finish, 2200);
                 const subscription = api_base.api.onMessage().subscribe(({ data }) => {
                     if (data.msg_type === 'proposal') {
                         try {
                             this.subscription_id_for_accumulators = data.subscription.id;
+                            if (typeof this.ensureAccumulatorRuntime === 'function') {
+                                this.ensureAccumulatorRuntime().latestStatsProposal = data.proposal;
+                            }
                             // this was done because we can multile arrays in the respone and the list comes in reverse order
                             const stat_list = (data.proposal.contract_details.ticks_stayed_in || []).flat().reverse();
-                            ticks_stayed_in_list = [...stat_list, ...ticks_stayed_in_list];
-                            if (ticks_stayed_in_list.length > 0) resolve(ticks_stayed_in_list);
+                            ticks_stayed_in_list = normalizeStats([...stat_list, ...ticks_stayed_in_list]).slice(0, 100);
+                            if (ticks_stayed_in_list.length >= Number(targetCount || 20)) {
+                                clearTimeout(timeout);
+                                finish();
+                            }
                         } catch (error) {
                             globalObserver.emit('Unexpected message type or no proposal found:', error);
                         }
@@ -742,13 +772,13 @@ export default Engine =>
             });
         }
 
-        async fetchStatsForAccumulators() {
+        async fetchStatsForAccumulators(targetCount = 20) {
             try {
                 // request stats for accumulators
                 const debouncedAccumulatorsRequest = debounce(() => this.requestAccumulatorStats(), 300);
                 debouncedAccumulatorsRequest();
                 // wait for proposal response
-                const ticks_stayed_in_list = await this.handleOnMessageForAccumulators();
+                const ticks_stayed_in_list = await this.handleOnMessageForAccumulators(targetCount);
                 return ticks_stayed_in_list;
             } catch (error) {
                 globalObserver.emit('Error in subscription promise:', error);
@@ -772,7 +802,7 @@ export default Engine =>
 
         async getStatList() {
             try {
-                const ticks_stayed_in = await this.fetchStatsForAccumulators();
+                const ticks_stayed_in = await this.fetchStatsForAccumulators(100);
                 // we need to send only lastest 100 ticks
                 return ticks_stayed_in?.slice(0, 100);
             } catch (error) {

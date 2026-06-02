@@ -162,19 +162,31 @@
   </block>
   <block type="before_purchase" id="acc_before_purchase" x="0" y="820">
     <statement name="BEFOREPURCHASE_STACK">
-      <block type="accumulator_notify_tick_history_chain" id="acc_scan_chain">
-        <value name="TITLE">
-          <shadow type="text" id="scan_title">
-            <field name="TEXT">Accumulator scan: latest tick-count history</field>
-          </shadow>
+      <block type="accumulator_prepare_live_range" id="acc_prepare_live_range_5pct">
+        <value name="GROWTH_RATE">
+          <block type="accumulator_growth_rate" id="acc_prepare_growth_5">
+            <field name="GROWTH_RATE">5</field>
+          </block>
         </value>
-        <value name="COUNT">
-          <block type="variables_get" id="get_history_for_notify">
-            <field name="VAR" id="acc_history_count">ACC History Chain Count</field>
+        <value name="STAKE">
+          <block type="variables_get" id="get_current_stake_for_prepare">
+            <field name="VAR" id="acc_current_stake">ACC Current Stake</field>
           </block>
         </value>
         <next>
-          <block type="controls_if" id="if_base_reentry_buy">
+          <block type="accumulator_notify_tick_history_chain" id="acc_scan_chain">
+            <value name="TITLE">
+              <shadow type="text" id="scan_title">
+                <field name="TEXT">Accumulator scan: latest tick-count history</field>
+              </shadow>
+            </value>
+            <value name="COUNT">
+              <block type="variables_get" id="get_history_for_notify">
+                <field name="VAR" id="acc_history_count">ACC History Chain Count</field>
+              </block>
+            </value>
+            <next>
+              <block type="controls_if" id="if_base_reentry_buy">
             <value name="IF0">
               <block type="logic_compare" id="cmp_phase_base_reentry">
                 <field name="OP">EQ</field>
@@ -275,6 +287,8 @@
           </block>
         </next>
       </block>
+    </next>
+  </block>
     </statement>
   </block>
   <block type="during_purchase" id="acc_during_purchase" x="760" y="0">
