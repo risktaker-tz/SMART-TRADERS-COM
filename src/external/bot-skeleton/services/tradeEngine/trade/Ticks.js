@@ -54,6 +54,25 @@ const formatDigitList = digits => (Array.isArray(digits) && digits.length ? digi
 
 const getParity = digit => (Number(digit) % 2 === 0 ? 'even' : 'odd');
 
+const formatCandleInterval = seconds => {
+    const value = Math.max(1, Math.floor(Number(seconds) || 1));
+
+    if (value % 3600 === 0) return `${value / 3600}h`;
+    if (value % 60 === 0) return `${value / 60}m`;
+    return `${value}s`;
+};
+
+const getSecondsToCandleClose = (epoch, granularity) => {
+    const tickEpoch = Math.floor(Number(epoch) || 0);
+    const interval = Math.max(1, Math.floor(Number(granularity) || 1));
+
+    if (!tickEpoch) return interval;
+
+    const secondsIntoCandle = ((tickEpoch % interval) + interval) % interval;
+
+    return secondsIntoCandle === 0 ? interval : interval - secondsIntoCandle;
+};
+
 const toRfTicks = prices =>
     prices.slice(1).map((price, index) => {
         const previous = Number(prices[index]);
@@ -190,29 +209,34 @@ export default Engine =>
             const state = this.candleOpenEntryStates[stateKey];
             const candleKey = Math.floor(epoch / granularity);
             const candleOpenEpoch = candleKey * granularity;
+            const secondsToNextCandle = getSecondsToCandleClose(epoch, granularity);
+            const intervalLabel = formatCandleInterval(granularity);
+            const replaceKey = `candle-open-entry:${rawConfig.blockId || stateKey}`;
             const directionLabel = direction === 'PUT' ? 'Fall' : 'Rise';
+            const notifyWaitingCountdown = () => {
+                if (state.lastWaitingCountdownSecond === secondsToNextCandle) {
+                    return;
+                }
+
+                state.lastWaitingCountdownSecond = secondsToNextCandle;
+                notify(
+                    'journal__text--info',
+                    `Candle-open monitor (${intervalLabel}): next candle opens in ${secondsToNextCandle}s. Direction: ${directionLabel}.`,
+                    {
+                        block_id: rawConfig.blockId,
+                        replace_key: replaceKey,
+                    }
+                );
+            };
 
             if (state.lastCandleKey === null) {
                 state.lastCandleKey = candleKey;
-                notify('journal__text--info', `Candle-open bot active: waiting for next ${granularity}s candle to buy ${directionLabel}.`, {
-                    block_id: rawConfig.blockId,
-                    replace_key: `candle-open-entry:${rawConfig.blockId || stateKey}`,
-                });
+                notifyWaitingCountdown();
                 return false;
             }
 
             if (state.lastCandleKey === candleKey) {
-                if (Date.now() - state.lastWaitingNotifyAt > 15000) {
-                    state.lastWaitingNotifyAt = Date.now();
-                    notify(
-                        'journal__text--info',
-                        `Candle-open monitor: current ${granularity}s candle is active, waiting for the next candle open.`,
-                        {
-                            block_id: rawConfig.blockId,
-                            replace_key: `candle-open-entry:${rawConfig.blockId || stateKey}`,
-                        }
-                    );
-                }
+                notifyWaitingCountdown();
                 return false;
             }
 
@@ -222,11 +246,59 @@ export default Engine =>
             }
 
             state.lastEntryCandleKey = candleKey;
-            notify('journal__text--success', `New candle detected (${candleOpenEpoch}): buying ${directionLabel}.`, {
+            state.lastWaitingCountdownSecond = null;
+            this.activeCandleOpenTradeCountdown = {
+                blockId: rawConfig.blockId,
+                candleKey,
+                directionLabel,
+                granularity,
+                replaceKey: `candle-open-trade:${rawConfig.blockId || stateKey}`,
+                stateKey,
+                closeEpoch: candleOpenEpoch + granularity,
+                lastSecond: null,
+            };
+            notify('journal__text--success', `New ${intervalLabel} candle opened: buying ${directionLabel}. Candle closes in ${granularity}s.`, {
                 block_id: rawConfig.blockId,
-                replace_key: `candle-open-entry:${rawConfig.blockId || stateKey}`,
+                replace_key: replaceKey,
             });
             return true;
+        }
+
+        updateCandleOpenTradeCountdown(contract = {}) {
+            const countdown = this.activeCandleOpenTradeCountdown;
+
+            if (!countdown) {
+                return;
+            }
+
+            const epoch = Math.floor(
+                Number(
+                    contract.current_spot_time ||
+                        contract.exit_tick_time ||
+                        contract.date_expiry ||
+                        this.getCachedLastTickRaw()?.epoch ||
+                        Date.now() / 1000
+                )
+            );
+            const secondsToClose = Math.max(0, Math.ceil(Number(countdown.closeEpoch || 0) - epoch));
+
+            if (countdown.lastSecond === secondsToClose) {
+                return;
+            }
+
+            countdown.lastSecond = secondsToClose;
+            notify(
+                'journal__text--info',
+                `Trade active on ${formatCandleInterval(countdown.granularity)} candle: candle closes in ${secondsToClose}s.`,
+                {
+                    block_id: countdown.blockId,
+                    replace_key: countdown.replaceKey,
+                }
+            );
+        }
+
+        clearCandleOpenTradeCountdown() {
+            this.activeCandleOpenTradeCountdown = null;
         }
 
         getLatestRfTicks(count = 20) {

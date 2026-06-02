@@ -23,6 +23,7 @@ export default Engine =>
 
                     this.data.contract = contract;
                     this.recordAccumulatorContract?.(contract);
+                    this.updateCandleOpenTradeCountdown?.(contract);
 
                     broadcastContract({ accountID: api_base.account_info.loginid, ...contract });
 
@@ -120,6 +121,7 @@ export default Engine =>
                             });
 
                             this.updateConfiguredHedgeLegRecovery?.(this.lastHedgeResult);
+                            this.clearCandleOpenTradeCountdown?.();
 
                             this.activeHedgePair = null;
                             this.bulkContractIds = [];
@@ -135,6 +137,7 @@ export default Engine =>
                                 data: contract.transaction_ids.sell,
                                 contract,
                             });
+                            this.clearCandleOpenTradeCountdown?.();
                         }
 
                         if (this.afterPromise) {
