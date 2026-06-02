@@ -68,9 +68,24 @@ const getSecondsToCandleClose = (epoch, granularity) => {
 
     if (!tickEpoch) return interval;
 
-    const secondsIntoCandle = ((tickEpoch % interval) + interval) % interval;
+    const secondsIntoCandle = getSecondsIntoCandle(tickEpoch, interval);
 
     return secondsIntoCandle === 0 ? interval : interval - secondsIntoCandle;
+};
+
+const getSecondsIntoCandle = (epoch, granularity) => {
+    const tickEpoch = Math.floor(Number(epoch) || 0);
+    const interval = Math.max(1, Math.floor(Number(granularity) || 1));
+
+    if (!tickEpoch) return 0;
+
+    return ((tickEpoch % interval) + interval) % interval;
+};
+
+const getCandleEntryWindowSeconds = granularity => {
+    const interval = Math.max(1, Math.floor(Number(granularity) || 1));
+
+    return Math.max(1, Math.min(5, Math.floor(interval * 0.08) || 1));
 };
 
 const toRfTicks = prices =>
@@ -210,9 +225,12 @@ export default Engine =>
             const candleKey = Math.floor(epoch / granularity);
             const candleOpenEpoch = candleKey * granularity;
             const secondsToNextCandle = getSecondsToCandleClose(epoch, granularity);
+            const secondsIntoCandle = getSecondsIntoCandle(epoch, granularity);
+            const entryWindowSeconds = getCandleEntryWindowSeconds(granularity);
             const intervalLabel = formatCandleInterval(granularity);
             const replaceKey = `candle-open-entry:${rawConfig.blockId || stateKey}`;
             const directionLabel = direction === 'PUT' ? 'Fall' : 'Rise';
+            const isInsideEntryWindow = secondsIntoCandle <= entryWindowSeconds;
             const notifyWaitingCountdown = () => {
                 if (state.lastWaitingCountdownSecond === secondsToNextCandle) {
                     return;
@@ -228,9 +246,52 @@ export default Engine =>
                     }
                 );
             };
+            const markMissedAndWait = () => {
+                if (state.lastMissedCandleKey !== candleKey) {
+                    state.lastMissedCandleKey = candleKey;
+                    state.lastWaitingCountdownSecond = null;
+                    notify(
+                        'journal__text--warn',
+                        `Candle entry window missed for this ${intervalLabel} candle; armed for the next candle open.`,
+                        {
+                            block_id: rawConfig.blockId,
+                            replace_key: replaceKey,
+                        }
+                    );
+                } else {
+                    notifyWaitingCountdown();
+                }
+            };
+            const prepareCandleEntry = () => {
+                state.lastEntryCandleKey = candleKey;
+                state.lastWaitingCountdownSecond = null;
+                this.activeCandleOpenTradeCountdown = {
+                    blockId: rawConfig.blockId,
+                    candleKey,
+                    directionLabel,
+                    granularity,
+                    replaceKey: `candle-open-trade:${rawConfig.blockId || stateKey}`,
+                    stateKey,
+                    closeEpoch: candleOpenEpoch + granularity,
+                    lastSecond: null,
+                };
+                notify(
+                    'journal__text--success',
+                    `New ${intervalLabel} candle opened: buying ${directionLabel}. Candle closes in ${granularity}s.`,
+                    {
+                        block_id: rawConfig.blockId,
+                        replace_key: replaceKey,
+                    }
+                );
+
+                return true;
+            };
 
             if (state.lastCandleKey === null) {
                 state.lastCandleKey = candleKey;
+                if (isInsideEntryWindow && state.lastEntryCandleKey !== candleKey) {
+                    return prepareCandleEntry();
+                }
                 notifyWaitingCountdown();
                 return false;
             }
@@ -245,23 +306,12 @@ export default Engine =>
                 return false;
             }
 
-            state.lastEntryCandleKey = candleKey;
-            state.lastWaitingCountdownSecond = null;
-            this.activeCandleOpenTradeCountdown = {
-                blockId: rawConfig.blockId,
-                candleKey,
-                directionLabel,
-                granularity,
-                replaceKey: `candle-open-trade:${rawConfig.blockId || stateKey}`,
-                stateKey,
-                closeEpoch: candleOpenEpoch + granularity,
-                lastSecond: null,
-            };
-            notify('journal__text--success', `New ${intervalLabel} candle opened: buying ${directionLabel}. Candle closes in ${granularity}s.`, {
-                block_id: rawConfig.blockId,
-                replace_key: replaceKey,
-            });
-            return true;
+            if (!isInsideEntryWindow) {
+                markMissedAndWait();
+                return false;
+            }
+
+            return prepareCandleEntry();
         }
 
         updateCandleOpenTradeCountdown(contract = {}) {
