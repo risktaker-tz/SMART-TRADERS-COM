@@ -1508,6 +1508,11 @@ export default Engine =>
                 return this.purchase(contractTypes[0] || fallback_contract_type);
             }
 
+            const coordinatedStartEpoch =
+                this.tradeOptions?.duration_unit && this.tradeOptions.duration_unit !== 't'
+                    ? Math.floor(Date.now() / 1000) + 3
+                    : undefined;
+
             this.isSold = false;
 
             contractStatus({
@@ -1550,82 +1555,74 @@ export default Engine =>
 
                     const onError = error => reject(error);
 
-                    if (this.is_proposal_subscription_required) {
-                        const { id, askPrice } = this.selectProposal(contract_type);
-                        const action = () => {
-                            this.accountInfo = api_base.account_info;
-                            this.token = api_base.token;
-                            return this.buyWithFastContractStream({ buy: id, price: askPrice });
-                        };
+                    const coordinatedTradeOptions = {
+                        ...this.tradeOptions,
+                        date_start: coordinatedStartEpoch,
+                    };
+                    const trade_option = tradeOptionToBuy(contract_type, coordinatedTradeOptions);
+                    const action = () => this.buyWithFastContractStream(trade_option);
 
-                        if (!this.options.timeMachineEnabled) {
-                            doUntilDone(action).then(onSuccess).catch(onError);
-                        } else {
-                            recoverFromError(
-                                action,
-                                (errorCode, makeDelay) => {
-                                    if (errorCode !== 'DisconnectError') {
-                                        this.renewProposalsAfterPurchase();
-                                    } else {
-                                        this.clearProposals();
-                                    }
-
-                                    const unsubscribe = this.store.subscribe(() => {
-                                        const { scope, proposalsReady } = this.store.getState();
-                                        if (scope === BEFORE_PURCHASE && proposalsReady) {
-                                            makeDelay().then(() => this.observer.emit('REVERT', 'before'));
-                                            unsubscribe();
-                                        }
-                                    });
-                                },
-                                ['PriceMoved', 'InvalidContractProposal'],
-                                delayIndex++
-                            )
-                                .then(onSuccess)
-                                .catch(onError);
-                        }
+                    if (!this.options.timeMachineEnabled) {
+                        doUntilDone(action).then(onSuccess).catch(onError);
                     } else {
-                        const trade_option = tradeOptionToBuy(contract_type, this.tradeOptions);
-                        const action = () => this.buyWithFastContractStream(trade_option);
-
-                        if (!this.options.timeMachineEnabled) {
-                            doUntilDone(action).then(onSuccess).catch(onError);
-                        } else {
-                            recoverFromError(
-                                action,
-                                (errorCode, makeDelay) => {
-                                    if (errorCode === 'DisconnectError') {
-                                        this.clearProposals();
+                        recoverFromError(
+                            action,
+                            (errorCode, makeDelay) => {
+                                if (errorCode === 'DisconnectError') {
+                                    this.clearProposals();
+                                }
+                                const unsubscribe = this.store.subscribe(() => {
+                                    const { scope } = this.store.getState();
+                                    if (scope === BEFORE_PURCHASE) {
+                                        makeDelay().then(() => this.observer.emit('REVERT', 'before'));
+                                        unsubscribe();
                                     }
-                                    const unsubscribe = this.store.subscribe(() => {
-                                        const { scope } = this.store.getState();
-                                        if (scope === BEFORE_PURCHASE) {
-                                            makeDelay().then(() => this.observer.emit('REVERT', 'before'));
-                                            unsubscribe();
-                                        }
-                                    });
-                                },
-                                ['PriceMoved', 'InvalidContractProposal'],
-                                delayIndex++
-                            )
-                                .then(onSuccess)
-                                .catch(onError);
-                        }
+                                });
+                            },
+                            ['PriceMoved', 'InvalidContractProposal'],
+                            delayIndex++
+                        )
+                            .then(onSuccess)
+                            .catch(onError);
                     }
                 });
 
             return Promise.all(contractTypes.map(createPurchasePromise))
                 .then(responses => {
-                    this.store.dispatch(purchaseSuccessful());
-
-                    if (this.is_proposal_subscription_required) {
-                        this.renewProposalsAfterPurchase();
-                    }
-
                     delayIndex = 0;
-                    this.bulkContractIds = responses.map(response => response.buy.contract_id);
+                    const legs = {};
+                    const legsByContractId = {};
+                    const contractIds = responses.map((response, index) => {
+                        const contract_type = contractTypes[index];
+                        const contractId = response.buy.contract_id;
+                        const legKey = `${contract_type}_${index}`;
+
+                        legs[legKey] = {
+                            contractType: contract_type,
+                            label: contract_type,
+                            stake: Number(response.buy.buy_price || this.tradeOptions.amount || 0),
+                            result: '',
+                            profit: 0,
+                            contractId,
+                        };
+                        legsByContractId[contractId] = legKey;
+
+                        return contractId;
+                    });
+
+                    this.activeHedgePair = {
+                        type: 'configured_contracts',
+                        startedAt: Date.now(),
+                        coordinatedStartEpoch,
+                        contractIds,
+                        soldContracts: {},
+                        legs,
+                        legsByContractId,
+                    };
+                    this.bulkContractIds = contractIds;
                     const lastResponse = responses[responses.length - 1];
                     this.contractId = lastResponse.buy.contract_id;
+                    this.store.dispatch(purchaseSuccessful());
 
                     return responses;
                 })
