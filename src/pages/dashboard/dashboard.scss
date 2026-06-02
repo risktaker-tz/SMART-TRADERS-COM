@@ -228,6 +228,12 @@
 
             .announcements {
                 position: static;
+
+                @include mobile-or-tablet-screen {
+                    &__label {
+                        display: none;
+                    }
+                }
             }
         }
 

@@ -392,6 +392,7 @@
         min-height: 16rem;
         overflow: auto;
         overscroll-behavior: contain;
+        width: 100%;
 
         @include mobile-screen {
             min-height: 18rem;
@@ -413,6 +414,8 @@
         @extend .flex-align-center;
 
         flex: 0 0 auto;
+        box-sizing: border-box;
+        width: 100%;
         border-bottom: 1px solid var(--border-divider);
 
         @include mobile-or-tablet-screen {
@@ -420,30 +423,37 @@
         }
 
         &__label {
+            box-sizing: border-box;
+            min-width: 0;
             padding: 0.8rem 1.6rem;
             width: 34%;
 
             @include mobile-or-tablet-screen {
-                width: 40%;
+                width: 42%;
                 padding: 0;
             }
         }
 
         &__time-stamp {
+            box-sizing: border-box;
+            min-width: 0;
             width: 20%;
             padding: 0.8rem 1.6rem;
 
             @include mobile-or-tablet-screen {
-                width: 25%;
+                width: 28%;
                 padding: 0;
             }
         }
 
         &__load-type {
+            box-sizing: border-box;
+            min-width: 0;
             width: 25%;
             padding: 0.8rem 1.6rem;
 
             @include mobile-or-tablet-screen {
+                width: 30%;
                 padding: 0;
             }
         }
@@ -453,11 +463,15 @@
         @extend .flex-align-center;
 
         min-height: 4.8rem;
+        box-sizing: border-box;
+        width: 100%;
         border-bottom: 1px solid var(--border-divider);
         user-select: none;
         position: relative;
 
         &__label {
+            box-sizing: border-box;
+            min-width: 0;
             padding: 0.8rem 1.6rem;
             width: 35%;
 
@@ -472,17 +486,19 @@
             }
 
             @include mobile-or-tablet-screen {
-                width: 40%;
+                width: 42%;
                 padding-inline-start: 0;
             }
         }
 
         &__time-stamp {
+            box-sizing: border-box;
+            min-width: 0;
             width: 20%;
             padding: 0.8rem 1.6rem;
 
             @include mobile-or-tablet-screen {
-                width: 25%;
+                width: 22%;
                 padding: 0;
             }
         }
@@ -490,10 +506,13 @@
         &__load-type {
             @extend .flex-align-center;
 
+            box-sizing: border-box;
+            min-width: 0;
             width: 25%;
             padding: 0.8rem 1.6rem;
 
             @include mobile-or-tablet-screen {
+                width: 18%;
                 padding: 0;
             }
 
@@ -505,6 +524,8 @@
         &__actions {
             @include flex-center(center);
 
+            box-sizing: border-box;
+            flex-shrink: 0;
             width: 20%;
             padding: 0.8rem 1.6rem;
 
@@ -521,7 +542,8 @@
             }
 
             @include mobile-or-tablet-screen {
-                width: 10%;
+                justify-content: flex-end;
+                width: 18%;
                 padding: 0;
             }
 
