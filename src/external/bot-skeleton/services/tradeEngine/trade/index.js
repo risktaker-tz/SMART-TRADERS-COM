@@ -47,18 +47,20 @@ const watchScope = ({ store, stopScope, passScope, passFlag }) => {
         const unsubscribe = store.subscribe(() => {
             const newState = store.getState();
 
-            if (newState.newTick === prevTick) return;
-            prevTick = newState.newTick;
+            if (newState.scope === stopScope) {
+                unsubscribe();
+                resolve(false);
+                return;
+            }
 
             if (newState.scope === passScope && newState[passFlag]) {
                 unsubscribe();
                 resolve(true);
+                return;
             }
 
-            if (newState.scope === stopScope) {
-                unsubscribe();
-                resolve(false);
-            }
+            if (newState.newTick === prevTick) return;
+            prevTick = newState.newTick;
         });
     });
 };
