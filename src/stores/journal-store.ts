@@ -176,7 +176,8 @@ export default class JournalStore {
         const time = formatDate(this.getServerTime(), 'HH:mm:ss [GMT]');
 
         if (replace_key) {
-            const existing_message = this.unfiltered_messages.find(item => item.unique_id === replace_key);
+            const existing_message_index = this.unfiltered_messages.findIndex(item => item.unique_id === replace_key);
+            const existing_message = this.unfiltered_messages[existing_message_index];
             if (existing_message) {
                 existing_message.date = date;
                 existing_message.time = time;
@@ -184,7 +185,9 @@ export default class JournalStore {
                 existing_message.message_type = message_type;
                 existing_message.className = className;
                 existing_message.extra = extra;
-                this.unfiltered_messages = this.unfiltered_messages.slice();
+                const updated_messages = this.unfiltered_messages.slice();
+                updated_messages.splice(existing_message_index, 1);
+                this.unfiltered_messages = [existing_message, ...updated_messages];
                 return;
             }
         }
