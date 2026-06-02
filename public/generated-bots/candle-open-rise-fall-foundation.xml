@@ -37,13 +37,13 @@
       </block>
     </statement>
     <statement name="SUBMARKET">
-      <block type="trade_definition_tradeoptions" id="trade_options_candle_open">
+      <block type="trade_definition_stable_tradeoptions" id="trade_options_candle_open">
         <mutation has_first_barrier="false" has_second_barrier="false" has_prediction="false"></mutation>
-        <field name="DURATIONTYPE_LIST">t</field>
+        <field name="DURATIONTYPE_LIST">s</field>
         <field name="CURRENCY_LIST">USD</field>
         <value name="DURATION">
           <shadow type="math_number_positive" id="duration_candle_open">
-            <field name="NUM">1</field>
+            <field name="NUM">58</field>
           </shadow>
         </value>
         <value name="AMOUNT">

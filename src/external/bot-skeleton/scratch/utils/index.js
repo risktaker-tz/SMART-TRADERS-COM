@@ -30,6 +30,8 @@ const purchase_block_types = [
     'purchase_outer_zone_over_under_recovery_strategy',
 ];
 
+const normal_trade_options_block_types = ['trade_definition_tradeoptions', 'trade_definition_stable_tradeoptions'];
+
 const getWorkspaceBlocks = workspace => workspace.getAllBlocks().filter(block => block.isInFlyout !== true);
 
 const hasAncestorType = (block, blockType) => {
@@ -75,6 +77,11 @@ export const getSelectedTradeType = (workspace = window.Blockly.derivWorkspace) 
     return mandatory_tradeoptions_block;
 };
 
+const isNormalTradeOptionsBlock = blockType => normal_trade_options_block_types.includes(blockType);
+
+const hasNormalTradeOptionsBlock = workspace =>
+    getWorkspaceBlocks(workspace).some(block => isNormalTradeOptionsBlock(block.type));
+
 export const matchTranslateAttribute = translateString => {
     const match = translateString.match(/translate\((-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\)/);
     if (match && match.length > 2) {
@@ -114,7 +121,11 @@ export const validateErrorOnBlockDelete = () => {
         ...purchase_block_types,
         'before_purchase',
     ];
-    if (required_block_types?.includes(window.Blockly?.getSelected()?.type)) {
+    if (
+        required_block_types?.includes(window.Blockly?.getSelected()?.type) ||
+        (mandatory_trade_option_block === 'trade_definition_tradeoptions' &&
+            isNormalTradeOptionsBlock(window.Blockly?.getSelected()?.type))
+    ) {
         if (
             blockY >= translate_Y - translate_offset &&
             blockY <= translate_Y + translate_offset &&
@@ -430,7 +441,10 @@ export const addDomAsBlock = (el_block, parent_block = null) => {
 
 const getAllRequiredBlocks = (workspace, required_block_types) => {
     return getWorkspaceBlocks(workspace).filter(block => {
-        if (required_block_types.includes(block.type)) {
+        if (
+            required_block_types.includes(block.type) ||
+            (required_block_types.includes('trade_definition_tradeoptions') && isNormalTradeOptionsBlock(block.type))
+        ) {
             return (
                 (block.childBlocks_.length === 0 && required_block_types.includes(block.category_)) ||
                 block.parentBlock_ === null
@@ -441,6 +455,9 @@ const getAllRequiredBlocks = (workspace, required_block_types) => {
 
 const getMissingBlocks = (workspace, required_block_types) => {
     return required_block_types.filter(blockType => {
+        if (blockType === 'trade_definition_tradeoptions') {
+            return !hasNormalTradeOptionsBlock(workspace);
+        }
         if (purchase_block_types.includes(blockType)) {
             return blockType === 'purchase' && !getWorkspaceBlocks(workspace).some(isMainPurchaseBlock);
         }
@@ -457,7 +474,9 @@ const getDisabledBlocks = required_blocks_check => {
         'purchase',
     ];
     const has_disabled_blocks = workspace_blocks.some(block => {
-        const is_required_main_block = required_block_types.includes(block.type);
+        const is_required_main_block =
+            required_block_types.includes(block.type) ||
+            (required_block_types.includes('trade_definition_tradeoptions') && isNormalTradeOptionsBlock(block.type));
         const is_purchase_block = isMainPurchaseBlock(block);
         return (is_required_main_block || is_purchase_block) && block.disabled;
     });

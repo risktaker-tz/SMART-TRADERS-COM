@@ -700,7 +700,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
             prediction         : ${prediction_value || 'undefined'},
             barrierOffset      : ${barrier_offset_value || 'undefined'},
             secondBarrierOffset: ${second_barrier_offset_value || 'undefined'},
-            basis              : '${block.type === 'trade_definition_tradeoptions' ? 'stake' : 'payout'}',
+            basis              : '${block.type === 'trade_definition_tradeoptions_payout' ? 'payout' : 'stake'}',
         };
 
         if (window.BinaryBotDynamicTradeOptions) {
