@@ -83,7 +83,7 @@
                         <field name="VAR" id="acc_history_count">ACC History Chain Count</field>
                         <value name="VALUE">
                           <shadow type="math_number" id="history_count_shadow">
-                            <field name="NUM">20</field>
+                            <field name="NUM">10</field>
                           </shadow>
                         </value>
                         <next>
@@ -749,3 +749,4 @@
     </statement>
   </block>
 </xml>
+

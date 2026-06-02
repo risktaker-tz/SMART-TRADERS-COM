@@ -704,6 +704,7 @@ export default Engine =>
             const { underlying_symbol: _legacyUnderlyingSymbol, ...accumulatorsRequest } = window.Blockly.accumulators_request || {};
             const req_id = Math.floor(Date.now() % 1000000000);
             this.accumulator_stats_req_id = req_id;
+            const configuredGrowthRate = accumulatorsRequest.growth_rate ?? this?.tradeOptions?.growth_rate;
             const proposal_request = {
                 ...accumulatorsRequest,
                 amount: this?.tradeOptions?.amount,
@@ -712,8 +713,8 @@ export default Engine =>
                 currency: this?.tradeOptions?.currency,
                 growth_rate:
                     typeof this.normalizeAccumulatorGrowthRate === 'function'
-                        ? this.normalizeAccumulatorGrowthRate(this?.tradeOptions?.growth_rate)
-                        : this?.tradeOptions?.growth_rate,
+                        ? this.normalizeAccumulatorGrowthRate(configuredGrowthRate)
+                        : configuredGrowthRate,
                 proposal: 1,
                 req_id,
                 subscribe: 1,

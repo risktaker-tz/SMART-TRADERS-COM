@@ -272,7 +272,7 @@ window.Blockly.Blocks.accumulator_tick_history_chain = {
 };
 
 window.Blockly.JavaScript.javascriptGenerator.forBlock.accumulator_tick_history_chain = block => [
-    `Bot.getAccumulatorTickHistoryChain(${numberCode(block, 'COUNT', '20')})`,
+    `Bot.getAccumulatorTickHistoryChain(${numberCode(block, 'COUNT', '10')})`,
     window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
 ];
 
@@ -309,7 +309,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.accumulator_notify_tick_h
         block,
         'TITLE',
         "'Accumulator tick history'"
-    )}, ${numberCode(block, 'COUNT', '20')}, '${block.id}');\n`;
+    )}, ${numberCode(block, 'COUNT', '10')}, '${block.id}');\n`;
 
 window.Blockly.Blocks.accumulator_survived_at_least_ticks = {
     init() {

@@ -373,7 +373,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return Number(this.ensureAccumulatorRuntime().lastProfit || 0);
     }
 
-    getAccumulatorTickHistoryChain(count = 20) {
+    getAccumulatorTickHistoryChain(count = 10) {
         const state = this.ensureAccumulatorRuntime();
         const chainCount = this.normalizeAccumulatorTickTarget(count, 20);
         const marketStats = state.marketStats.slice(0, chainCount);
@@ -429,7 +429,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         )} | spot ${this.formatAccumulatorValue(spot)}`;
     }
 
-    async refreshAccumulatorMarketStats(count = 20) {
+    async refreshAccumulatorMarketStats(count = 10) {
         const state = this.ensureAccumulatorRuntime();
         const chainCount = this.normalizeAccumulatorTickTarget(count, 20);
 
@@ -454,10 +454,11 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return this.getAccumulatorLastHistoryTickCount() === Number(countValue);
     }
 
-    async notifyAccumulatorTickHistory(title = 'Accumulator tick history', count = 20, blockId = '') {
+    async notifyAccumulatorTickHistory(title = 'Accumulator tick history', count = 10, blockId = '') {
         const state = this.ensureAccumulatorRuntime();
-        await this.refreshAccumulatorMarketStats(count);
-        const chain = this.getAccumulatorTickHistoryChain(count);
+        const displayCount = Math.min(this.normalizeAccumulatorTickTarget(count, 10), 10);
+        await this.refreshAccumulatorMarketStats(displayCount);
+        const chain = this.getAccumulatorTickHistoryChain(displayCount);
         const message = `${String(title || 'Accumulator tick history')}: ${chain} | ${this.getAccumulatorBarrierSnapshot()}`;
         const notifyKey = `${blockId}:${message}`;
 
@@ -466,7 +467,10 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         }
 
         state.lastNotifyKey = notifyKey;
-        notify('journal__text--info', message);
+        notify('journal__text--info', message, {
+            block_id: blockId,
+            replace_key: `accumulator-history:${blockId || 'default'}`,
+        });
         return message;
     }
 
