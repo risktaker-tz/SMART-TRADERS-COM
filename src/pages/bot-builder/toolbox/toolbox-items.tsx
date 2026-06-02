@@ -992,6 +992,21 @@ export const ToolboxItems = () =>
                         </Value>
                     </Block>
                     <Block type='accumulator_current_tick_count' />
+                    <Block type='accumulator_last_history_tick_count' />
+                    <Block type='accumulator_live_profit' />
+                    <Block type='accumulator_last_profit' />
+                    <Block type='accumulator_last_market_stat_is'>
+                        <Value name='COUNT_VALUE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>0</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='HISTORY_COUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>20</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
                     <Block type='accumulator_tick_history_chain'>
                         <Value name='COUNT'>
                             <Shadow type='math_number'>
@@ -1022,6 +1037,13 @@ export const ToolboxItems = () =>
                         <Value name='COUNT'>
                             <Shadow type='math_number'>
                                 <Field name='NUM'>20</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
+                    <Block type='accumulator_sell_at_profit'>
+                        <Value name='TARGET_PROFIT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
                             </Shadow>
                         </Value>
                     </Block>

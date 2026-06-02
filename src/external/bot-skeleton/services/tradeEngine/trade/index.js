@@ -212,8 +212,11 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                 history: [],
                 lastResult: '',
                 lastProfit: 0,
+                liveProfit: 0,
+                marketStats: [],
                 knockedOut: false,
                 lastSoldAtTicksKey: '',
+                lastSoldAtProfitKey: '',
                 lastNotifyKey: '',
                 liveProposal: null,
                 growthRate: Number(this.tradeOptions?.growth_rate || 1),
@@ -271,10 +274,13 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             state.currentContractId = contractId;
             state.currentTickCount = 0;
             state.lastSoldAtTicksKey = '';
+            state.lastSoldAtProfitKey = '';
+            state.liveProfit = 0;
             state.knockedOut = false;
         }
 
         state.currentTickCount = Math.max(Number(state.currentTickCount || 0), Number(tickCount || 0));
+        state.liveProfit = Number(contract.bid_price || 0) - Number(contract.buy_price || 0);
 
         const isClosed = Boolean(contract.is_sold || contract.is_expired || contract.status === 'sold');
         if (!isClosed || !contractId) {
@@ -347,14 +353,54 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return Number(this.ensureAccumulatorRuntime().currentTickCount || 0);
     }
 
+    getAccumulatorLastHistoryTickCount() {
+        const state = this.ensureAccumulatorRuntime();
+        if (state.marketStats.length) {
+            return Number(state.marketStats[0] || 0);
+        }
+        const history = state.history;
+        return history.length ? Number(history[history.length - 1].ticks || 0) : -1;
+    }
+
+    getAccumulatorLiveProfit() {
+        return Number(this.ensureAccumulatorRuntime().liveProfit || 0);
+    }
+
+    getAccumulatorLastProfit() {
+        return Number(this.ensureAccumulatorRuntime().lastProfit || 0);
+    }
+
     getAccumulatorTickHistoryChain(count = 20) {
         const state = this.ensureAccumulatorRuntime();
         const chainCount = this.normalizeAccumulatorTickTarget(count, 20);
+        const marketStats = state.marketStats.slice(0, chainCount).map(item => String(item));
+        if (marketStats.length) {
+            return marketStats.join(' > ');
+        }
         const completed = state.history.slice(-(chainCount - 1)).map(item => String(item.ticks));
         const liveLabel = state.currentContractId ? `LIVE ${state.currentTickCount || 0}` : '';
         const chain = liveLabel ? [...completed, liveLabel] : state.history.slice(-chainCount).map(item => String(item.ticks));
 
         return chain.length ? chain.join(' > ') : 'Waiting for accumulator history';
+    }
+
+    async refreshAccumulatorMarketStats(count = 20) {
+        const state = this.ensureAccumulatorRuntime();
+        const chainCount = this.normalizeAccumulatorTickTarget(count, 20);
+
+        try {
+            const stats = await this.fetchStatsForAccumulators();
+            state.marketStats = Array.isArray(stats) ? stats.slice(0, chainCount).map(item => Number(item || 0)) : [];
+            return state.marketStats;
+        } catch (error) {
+            notify('journal__text--warn', `Accumulator stats unavailable: ${error?.message || 'waiting for proposal stats'}`);
+            return state.marketStats;
+        }
+    }
+
+    async isAccumulatorLastMarketStat(countValue = 0, historyCount = 20) {
+        await this.refreshAccumulatorMarketStats(historyCount);
+        return this.getAccumulatorLastHistoryTickCount() === Number(countValue);
     }
 
     notifyAccumulatorTickHistory(title = 'Accumulator tick history', count = 20, blockId = '') {
@@ -388,6 +434,26 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
 
         state.lastSoldAtTicksKey = sellKey;
         notify('journal__text--success', `Accumulator tick target reached: selling at ${target} ticks.`);
+        await this.sellAtMarket();
+        return true;
+    }
+
+    async sellAccumulatorAtProfit(targetProfit = 0) {
+        const state = this.ensureAccumulatorRuntime();
+        const target = Number(targetProfit);
+        const contractId = state.currentContractId || this.contractId;
+        const sellKey = `${contractId}:profit:${target}`;
+
+        if (!contractId || state.lastSoldAtProfitKey === sellKey || !Number.isFinite(target) || target <= 0) {
+            return false;
+        }
+
+        if (this.getAccumulatorLiveProfit() < target || !this.isSellAtMarketAvailable()) {
+            return false;
+        }
+
+        state.lastSoldAtProfitKey = sellKey;
+        notify('journal__text--success', `Accumulator profit target reached: selling at ${target.toFixed(2)}.`);
         await this.sellAtMarket();
         return true;
     }

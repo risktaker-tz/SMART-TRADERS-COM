@@ -131,6 +131,121 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.accumulator_current_tick_
     window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
 ];
 
+window.Blockly.Blocks.accumulator_last_history_tick_count = {
+    init() {
+        this.jsonInit({
+            message0: localize('last completed accumulator tick count'),
+            output: 'Number',
+            outputShape: window.Blockly.OUTPUT_SHAPE_ROUND,
+            ...accumulatorColours,
+            tooltip: localize('Returns the tick count from the latest completed accumulator contract history.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+    },
+    meta: makeAccumulatorMeta(
+        'Last completed accumulator tick count',
+        'Reads the latest completed accumulator history tick count for entry-pattern checks.',
+        'accumulator, history, last, tick count, breakout'
+    ),
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.accumulator_last_history_tick_count = () => [
+    'Bot.getAccumulatorLastHistoryTickCount()',
+    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+];
+
+window.Blockly.Blocks.accumulator_live_profit = {
+    init() {
+        this.jsonInit({
+            message0: localize('current accumulator live profit'),
+            output: 'Number',
+            outputShape: window.Blockly.OUTPUT_SHAPE_ROUND,
+            ...accumulatorColours,
+            tooltip: localize('Returns the current live profit/loss of the open accumulator contract.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+    },
+    meta: makeAccumulatorMeta(
+        'Current accumulator live profit',
+        'Reads the current live profit of the open accumulator contract for recovery close logic.',
+        'accumulator, live, profit, recovery, break even'
+    ),
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.accumulator_live_profit = () => [
+    'Bot.getAccumulatorLiveProfit()',
+    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+];
+
+window.Blockly.Blocks.accumulator_last_profit = {
+    init() {
+        this.jsonInit({
+            message0: localize('last accumulator profit/loss'),
+            output: 'Number',
+            outputShape: window.Blockly.OUTPUT_SHAPE_ROUND,
+            ...accumulatorColours,
+            tooltip: localize('Returns the profit or loss from the latest closed accumulator contract.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+    },
+    meta: makeAccumulatorMeta(
+        'Last accumulator profit/loss',
+        'Reads the latest accumulator result amount for recovery, break-even, take-profit, and stop-loss logic.',
+        'accumulator, profit, loss, recovery'
+    ),
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.accumulator_last_profit = () => [
+    'Bot.getAccumulatorLastProfit()',
+    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+];
+
+window.Blockly.Blocks.accumulator_last_market_stat_is = {
+    init() {
+        this.jsonInit({
+            message0: localize('if latest accumulator market tick count is %1 using history %2'),
+            args0: [
+                { type: 'input_value', name: 'COUNT_VALUE', check: 'Number' },
+                { type: 'input_value', name: 'HISTORY_COUNT', check: 'Number' },
+            ],
+            output: 'Boolean',
+            outputShape: window.Blockly.OUTPUT_SHAPE_ROUND,
+            ...accumulatorColours,
+            tooltip: localize('Refreshes Deriv accumulator stats and checks whether the latest market tick-count history value matches the selected value.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+    },
+    meta: makeAccumulatorMeta(
+        'If latest accumulator market tick count is',
+        'Entry condition block for accumulator stats such as latest tick-count breakout equals 0.',
+        'accumulator, market stats, ticks stayed in, breakout, zero'
+    ),
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    getRequiredValueInputs() {
+        return { COUNT_VALUE: null, HISTORY_COUNT: null };
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.accumulator_last_market_stat_is = block => [
+    `Bot.isAccumulatorLastMarketStat(${numberCode(block, 'COUNT_VALUE', '0')}, ${numberCode(
+        block,
+        'HISTORY_COUNT',
+        '20'
+    )})`,
+    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+];
+
 window.Blockly.Blocks.accumulator_tick_history_chain = {
     init() {
         this.jsonInit({
@@ -253,6 +368,34 @@ window.Blockly.Blocks.accumulator_sell_at_ticks = {
 
 window.Blockly.JavaScript.javascriptGenerator.forBlock.accumulator_sell_at_ticks = block =>
     `Bot.sellAccumulatorAtTicks(${numberCode(block, 'COUNT', '20')});\n`;
+
+window.Blockly.Blocks.accumulator_sell_at_profit = {
+    init() {
+        this.jsonInit({
+            message0: localize('sell accumulator at live profit %1'),
+            args0: [{ type: 'input_value', name: 'TARGET_PROFIT', check: 'Number' }],
+            previousStatement: null,
+            nextStatement: null,
+            ...accumulatorColours,
+            tooltip: localize('Closes the open accumulator when live profit reaches the editable target amount.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+    },
+    meta: makeAccumulatorMeta(
+        'Sell accumulator at live profit',
+        'Break-even/recovery helper that sells the open accumulator once live profit reaches a target amount.',
+        'accumulator, sell, profit, break even, recovery'
+    ),
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    getRequiredValueInputs() {
+        return { TARGET_PROFIT: null };
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.accumulator_sell_at_profit = block =>
+    `Bot.sellAccumulatorAtProfit(${numberCode(block, 'TARGET_PROFIT', '1')});\n`;
 
 window.Blockly.Blocks.accumulator_knocked_out = {
     init() {

@@ -403,6 +403,31 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'getAccumulatorLastHistoryTickCount',
+            js_interpreter.nativeToPseudo(bot_interface.getAccumulatorLastHistoryTickCount)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getAccumulatorLiveProfit',
+            js_interpreter.nativeToPseudo(bot_interface.getAccumulatorLiveProfit)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getAccumulatorLastProfit',
+            js_interpreter.nativeToPseudo(bot_interface.getAccumulatorLastProfit)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'refreshAccumulatorMarketStats',
+            createAsync(js_interpreter, bot_interface.refreshAccumulatorMarketStats)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'isAccumulatorLastMarketStat',
+            createAsync(js_interpreter, bot_interface.isAccumulatorLastMarketStat)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'getAccumulatorTickHistoryChain',
             js_interpreter.nativeToPseudo(bot_interface.getAccumulatorTickHistoryChain)
         );
@@ -420,6 +445,11 @@ const Interpreter = () => {
             pseudo_bot_interface,
             'sellAccumulatorAtTicks',
             createAsync(js_interpreter, bot_interface.sellAccumulatorAtTicks)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'sellAccumulatorAtProfit',
+            createAsync(js_interpreter, bot_interface.sellAccumulatorAtProfit)
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,

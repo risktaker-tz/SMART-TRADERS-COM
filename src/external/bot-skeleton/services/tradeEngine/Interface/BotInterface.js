@@ -111,11 +111,18 @@ const getBotInterface = tradeEngine => {
         getSellPrice: () => getSellPrice(tradeEngine),
         prepareAccumulatorLiveRange: config => tradeEngine.prepareAccumulatorLiveRange(config),
         getAccumulatorCurrentTickCount: () => tradeEngine.getAccumulatorCurrentTickCount(),
+        getAccumulatorLastHistoryTickCount: () => tradeEngine.getAccumulatorLastHistoryTickCount(),
+        getAccumulatorLiveProfit: () => tradeEngine.getAccumulatorLiveProfit(),
+        getAccumulatorLastProfit: () => tradeEngine.getAccumulatorLastProfit(),
+        refreshAccumulatorMarketStats: count => tradeEngine.refreshAccumulatorMarketStats(count),
+        isAccumulatorLastMarketStat: (countValue, historyCount) =>
+            tradeEngine.isAccumulatorLastMarketStat(countValue, historyCount),
         getAccumulatorTickHistoryChain: count => tradeEngine.getAccumulatorTickHistoryChain(count),
         notifyAccumulatorTickHistory: (title, count, blockId) =>
             tradeEngine.notifyAccumulatorTickHistory(title, count, blockId),
         isAccumulatorSurvivedAtLeastTicks: count => tradeEngine.isAccumulatorSurvivedAtLeastTicks(count),
         sellAccumulatorAtTicks: count => tradeEngine.sellAccumulatorAtTicks(count),
+        sellAccumulatorAtProfit: targetProfit => tradeEngine.sellAccumulatorAtProfit(targetProfit),
         isAccumulatorKnockedOut: () => tradeEngine.isAccumulatorKnockedOut(),
         isAccumulatorClosedResult: result => tradeEngine.isAccumulatorClosedResult(result),
         isResult: result => getDetail(10) === result,
