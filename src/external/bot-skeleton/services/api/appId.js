@@ -1,0 +1,91 @@
+import { getAppId, getSocketURL } from '@/components/shared';
+import { website_name } from '@/utils/site-config';
+import DerivAPIBasic from '@deriv/deriv-api/dist/DerivAPIBasic';
+import { getInitialLanguage } from '@deriv-com/translations';
+import APIMiddleware from './api-middleware';
+import DerivV1CompatibilityClient from './deriv-api-compat';
+import { USE_DERIV_V1_API, getDerivLegacyAppId } from './deriv-api-config';
+
+export const generateDerivApiInstance = () => {
+    const auth_api_mode = window.localStorage.getItem('auth.api_mode');
+
+    if (USE_DERIV_V1_API && auth_api_mode !== 'legacy_ws') {
+        return new DerivV1CompatibilityClient({
+            token: V2GetActiveToken(),
+            accountId: V2GetActiveClientId(),
+        });
+    }
+
+    const cleanedServer = getSocketURL().replace(/[^a-zA-Z0-9.]/g, '');
+    const appId = auth_api_mode === 'legacy_ws' ? getDerivLegacyAppId() : getAppId();
+    const cleanedAppId = appId?.replace?.(/[^a-zA-Z0-9]/g, '') ?? appId;
+    const socket_url = `wss://${cleanedServer}/websockets/v3?app_id=${cleanedAppId}&l=${getInitialLanguage()}&brand=${website_name.toLowerCase()}`;
+    const deriv_socket = new WebSocket(socket_url);
+    const deriv_api = new DerivAPIBasic({
+        connection: deriv_socket,
+        middleware: new APIMiddleware({}),
+    });
+    return deriv_api;
+};
+
+export const getLoginId = () => {
+    const login_id = localStorage.getItem('active_loginid');
+    if (login_id && login_id !== 'null') return login_id;
+    return null;
+};
+
+export const V2GetActiveToken = () => {
+    // CRITICAL: active_loginid is the SINGLE SOURCE OF TRUTH
+    // Fail fast if storage is corrupted - no fallbacks
+    const activeLoginid = localStorage.getItem('active_loginid');
+    
+    if (!activeLoginid) {
+        return null;
+    }
+    
+    // Get token from accountsList (single source of truth)
+    const accountsListStr = localStorage.getItem('accountsList');
+    if (!accountsListStr) {
+        console.error('No accountsList found - storage corrupted');
+        return null;
+    }
+    
+    try {
+        const accountsList = JSON.parse(accountsListStr);
+        const token = accountsList[activeLoginid];
+        
+        if (!token) {
+            console.error('Token not found for active account:', activeLoginid);
+            console.error('Storage is corrupted - trigger reauth');
+            return null;
+        }
+        
+        return token;
+    } catch (error) {
+        console.error('Error parsing accountsList:', error);
+        console.error('Storage is corrupted - trigger reauth');
+        return null;
+    }
+};
+
+export const V2GetActiveClientId = () => {
+    const token = V2GetActiveToken();
+
+    if (!token) return null;
+    const account_list = JSON.parse(localStorage.getItem('accountsList'));
+    if (account_list && account_list !== 'null') {
+        const active_clientId = Object.keys(account_list).find(key => account_list[key] === token);
+        return active_clientId;
+    }
+    return null;
+};
+
+export const getToken = () => {
+    const active_loginid = getLoginId();
+    const client_accounts = JSON.parse(localStorage.getItem('accountsList')) ?? undefined;
+    const active_account = (client_accounts && client_accounts[active_loginid]) || {};
+    return {
+        token: active_account ?? undefined,
+        account_id: active_loginid ?? undefined,
+    };
+};

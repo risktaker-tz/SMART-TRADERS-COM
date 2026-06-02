@@ -1,207 +1,64 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React from 'react';
 import classNames from 'classnames';
 import { observer } from 'mobx-react-lite';
-import { DBOT_TABS } from '@/constants/bot-contents';
+import Text from '@/components/shared_ui/text';
 import { useStore } from '@/hooks/useStore';
-import { fetchAdminGuides, getActiveNotifications, TAdminGuide } from '@/utils/supabase/adminGuides';
-import { localize } from '@deriv-com/translations';
+import { Localize } from '@deriv-com/translations';
+import { useDevice } from '@deriv-com/ui';
+import Announcements from './announcements';
+import Cards from './cards';
+import InfoPanel from './info-panel';
 
-type THomeProps = {
+type TDashboardProps = {
     handleTabChange: (active_number: number) => void;
-    handleMoreTabClick?: (active_number: number) => void;
 };
 
-type THomeNotification = TAdminGuide & {
-    notification_id: string;
-};
-
-const getReadNotificationKey = (loginid?: string) => `smart_traders_read_notifications_${loginid || 'guest'}`;
-
-const DashboardComponent = observer(({ handleTabChange, handleMoreTabClick }: THomeProps) => {
-    const { client } = useStore();
-    const loginid = (client as { loginid?: string }).loginid || (client as { active_loginid?: string }).active_loginid || 'guest';
-    const balance = Number((client as { balance?: number | string }).balance || 0).toLocaleString(undefined, {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-    });
-    const currency = client.getCurrency?.() || '';
-    const [adminPosts, setAdminPosts] = useState<TAdminGuide[]>([]);
-    const [isBellOpen, setIsBellOpen] = useState(false);
-    const [readIds, setReadIds] = useState<string[]>(() => {
-        try {
-            return JSON.parse(localStorage.getItem(getReadNotificationKey(loginid)) || '[]');
-        } catch {
-            return [];
-        }
-    });
-
-    useEffect(() => {
-        let isMounted = true;
-        fetchAdminGuides()
-            .then(posts => {
-                if (isMounted) setAdminPosts(posts);
-            })
-            .catch(error => console.error('Failed to load home notifications:', error));
-
-        return () => {
-            isMounted = false;
-        };
-    }, []);
-
-    useEffect(() => {
-        try {
-            const savedIds = JSON.parse(localStorage.getItem(getReadNotificationKey(loginid)) || '[]');
-            setReadIds(Array.isArray(savedIds) ? savedIds : []);
-        } catch {
-            setReadIds([]);
-        }
-    }, [loginid]);
-
-    const notifications = useMemo<THomeNotification[]>(() => {
-        const welcomePost: THomeNotification = {
-            id: 0,
-            notification_id: `welcome-${loginid}`,
-            title: localize('Welcome to SMART TRADERS'),
-            content: localize(
-                'You are in a focused trading workspace built to help every trader move with more clarity, control, and confidence.'
-            ),
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-            post_type: 'notification',
-            priority: 'important',
-            expires_at: null,
-            is_published: true,
-        };
-
-        return [
-            welcomePost,
-            ...getActiveNotifications(adminPosts).map(post => ({
-                ...post,
-                notification_id: `admin-${post.id}`,
-            })),
-        ];
-    }, [adminPosts, loginid]);
-
-    const unreadNotifications = notifications.filter(notification => !readIds.includes(notification.notification_id));
-
-    const persistReadIds = (nextReadIds: string[]) => {
-        setReadIds(nextReadIds);
-        localStorage.setItem(getReadNotificationKey(loginid), JSON.stringify(nextReadIds));
-    };
-
-    const markNotificationRead = (notificationId: string) => {
-        if (readIds.includes(notificationId)) return;
-        persistReadIds([...readIds, notificationId]);
-    };
-
-    const markAllRead = () => {
-        persistReadIds(Array.from(new Set([...readIds, ...notifications.map(notification => notification.notification_id)])));
-    };
-
-    const openMoreTab = (tabIndex: number, targetFreeBotsTab?: string) => {
-        if (targetFreeBotsTab) sessionStorage.setItem('smart-traders-free-bots-tab', targetFreeBotsTab);
-        if (handleMoreTabClick) {
-            handleMoreTabClick(tabIndex);
-            return;
-        }
-        handleTabChange(tabIndex);
-    };
-
-    const cards = [
-        {
-            title: localize('Builder'),
-            caption: localize('Open workspace'),
-            action: () => handleTabChange(DBOT_TABS.BOT_BUILDER),
-        },
-        {
-            title: localize('Smart Pro'),
-            caption: localize('Saved bots'),
-            action: () => handleTabChange(DBOT_TABS.SMART_TRADER_PRO),
-        },
-        {
-            title: localize('Free Bots'),
-            caption: localize('Browse'),
-            action: () => openMoreTab(DBOT_TABS.FREE_BOTS, 'freebots'),
-        },
-        {
-            title: localize('Guides'),
-            caption: localize('Read updates'),
-            action: () => openMoreTab(DBOT_TABS.FREE_BOTS, 'strategy'),
-        },
-    ];
+const Dashboard = observer(({ handleTabChange }: TDashboardProps) => {
+    const { isDesktop, isMobile, isTablet } = useDevice();
+    const { dashboard, load_modal } = useStore();
+    const { active_tour } = dashboard;
+    const { dashboard_strategies } = load_modal;
+    const has_dashboard_strategies = dashboard_strategies.length > 0;
 
     return (
-        <section className='smart-home' aria-label={localize('SMART TRADERS home')}>
-            <div className='smart-home__topbar'>
-                <div className='smart-home__brand-line'>
-                    <span className='smart-home__brand-mark'>ds</span>
-                    <span className='smart-home__brand-name'>SMART TRADERS</span>
-                </div>
-                <div className='smart-home__account-line'>
-                    <button
-                        className='smart-home__bell'
-                        type='button'
-                        aria-label={localize('Open notifications')}
-                        onClick={() => setIsBellOpen(previousState => !previousState)}
-                    >
-                        <span aria-hidden='true'>🔔</span>
-                        {unreadNotifications.length > 0 && (
-                            <span className='smart-home__bell-count'>{unreadNotifications.length}</span>
-                        )}
-                    </button>
-                    <span className='smart-home__balance'>{`${balance} ${currency}`.trim()}</span>
-                </div>
-                {isBellOpen && (
-                    <div className='smart-home__notifications'>
-                        <div className='smart-home__notifications-header'>
-                            <strong>{localize('Notifications')}</strong>
-                            {notifications.length > 0 && (
-                                <button type='button' onClick={markAllRead}>
-                                    {localize('Mark all read')}
-                                </button>
-                            )}
-                        </div>
-                        {notifications.length === 0 ? (
-                            <p className='smart-home__empty-note'>{localize('No notifications yet.')}</p>
-                        ) : (
-                            <div className='smart-home__notification-list'>
-                                {notifications.map(notification => {
-                                    const isUnread = !readIds.includes(notification.notification_id);
-                                    return (
-                                        <button
-                                            key={notification.notification_id}
-                                            type='button'
-                                            className={classNames('smart-home__notification-card', {
-                                                'smart-home__notification-card--unread': isUnread,
-                                            })}
-                                            onClick={() => markNotificationRead(notification.notification_id)}
-                                        >
-                                            <span>{notification.title}</span>
-                                            <small>{notification.content}</small>
-                                        </button>
-                                    );
-                                })}
+        <div className='bot-dashboard'>
+            <div
+                className={classNames('tab__dashboard', {
+                    'tab__dashboard--tour-active': active_tour && isDesktop,
+                })}
+            >
+                <div className='tab__dashboard__content' id='id-dbot-dashboard-content'>
+                    <div className='quick-panel'>
+                        <div
+                            className={classNames('tab__dashboard__header', {
+                                'tab__dashboard__header--listed': has_dashboard_strategies,
+                            })}
+                        >
+                            <div className='tab__dashboard__mobile-container'>
+                                <Announcements
+                                    is_mobile={isMobile}
+                                    is_tablet={isTablet}
+                                    handleTabChange={handleTabChange}
+                                />
                             </div>
-                        )}
+                            <div className='title'>
+                                <Text as='h1' color='prominent' weight='bold' size={isDesktop ? 'l' : 's'}>
+                                    <Localize i18n_default_text='Choose how to start' />
+                                </Text>
+                            </div>
+                            <div className='subtitle'>
+                                <Text color='less-prominent' size={isDesktop ? 's' : 'xs'}>
+                                    <Localize i18n_default_text='Load a bot, open your builder, or continue from your saved bots.' />
+                                </Text>
+                            </div>
+                        </div>
+                        <Cards is_mobile={!isDesktop} has_dashboard_strategies={has_dashboard_strategies} />
                     </div>
-                )}
-            </div>
-
-            <div className='smart-home__content'>
-                <div className='smart-home__logo'>ds</div>
-                <p className='smart-home__eyebrow'>SMART TRADERS</p>
-                <h1>A Home for Every Smart Trader</h1>
-                <div className='smart-home__cards'>
-                    {cards.map(card => (
-                        <button className='smart-home__card' key={card.title} type='button' onClick={card.action}>
-                            <strong>{card.title}</strong>
-                            <span>{card.caption}</span>
-                        </button>
-                    ))}
                 </div>
+                <InfoPanel />
             </div>
-        </section>
+        </div>
     );
 });
 
-export default DashboardComponent;
+export default Dashboard;

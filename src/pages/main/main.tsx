@@ -40,11 +40,13 @@ import {
     LabelPairedCircleEllipsisCaptionRegularIcon,
     LabelPairedCopySmRegularIcon,
 } from '@deriv/quill-icons/LabelPaired';
+import { LegacyHomeNewIcon } from '@deriv/quill-icons/Legacy';
 import { Localize, localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
 import RunPanel from '../../components/run-panel';
 import ChartModal from '../chart/chart-modal';
 import Dashboard from '../dashboard';
+import Home from '../home';
 import RunStrategy from '../dashboard/run-strategy';
 import Icon from '@/components/shared_ui/icon/icon';
 import MoreDropdown from '@/components/more-dropdown/more-dropdown';
@@ -87,9 +89,10 @@ const AppWrapper = observer(() => {
         [key: string]: string;
     };
     const { clear } = summary_card;
-    const { DASHBOARD, BOT_BUILDER, SMART_TRADER_PRO } = DBOT_TABS;
+    const { HOME, DASHBOARD, BOT_BUILDER, SMART_TRADER_PRO } = DBOT_TABS;
     const init_render = React.useRef(true);
     const hash = [
+        'home',
         'dashboard',
         'bot_builder',
         'smart_trader_pro',
@@ -110,7 +113,7 @@ const AppWrapper = observer(() => {
     const [is_more_dropdown_visible, setMoreDropdownVisible] = useState(false);
     const [open_tabs_after_more, setOpenTabsAfterMore] = useState<number[]>([]);
     const is_smart_trader_focused = active_tab === SMART_TRADER_PRO;
-    const is_home_focused = active_tab === DASHBOARD;
+    const is_home_focused = active_tab === HOME;
 
     const handleMoreClick = () => {
         setMoreDropdownVisible(!is_more_dropdown_visible);
@@ -452,7 +455,7 @@ const AppWrapper = observer(() => {
 
     React.useEffect(() => {
         const handleGoHome = () => {
-            setActiveTab(DBOT_TABS.DASHBOARD);
+            setActiveTab(DBOT_TABS.HOME);
         };
 
         window.addEventListener('smart-traders:go-home', handleGoHome);
@@ -540,7 +543,7 @@ const AppWrapper = observer(() => {
                             <div
                                 label={
                                     <>
-                                        <LabelPairedObjectsColumnCaptionRegularIcon
+                                        <LegacyHomeNewIcon
                                             height='24px'
                                             width='24px'
                                             fill='var(--text-general)'
@@ -548,9 +551,24 @@ const AppWrapper = observer(() => {
                                         <Localize i18n_default_text='Home' />
                                     </>
                                 }
+                                id='id-smart-home'
+                            >
+                                <Home handleTabChange={handleTabChange} handleMoreTabClick={handleMoreNavbarTabClick} />
+                            </div>
+                            <div
+                                label={
+                                    <>
+                                        <LabelPairedObjectsColumnCaptionRegularIcon
+                                            height='24px'
+                                            width='24px'
+                                            fill='var(--text-general)'
+                                        />
+                                        <Localize i18n_default_text='Dashboard' />
+                                    </>
+                                }
                                 id='id-dbot-dashboard'
                             >
-                                <Dashboard handleTabChange={handleTabChange} handleMoreTabClick={handleMoreNavbarTabClick} />
+                                <Dashboard handleTabChange={handleTabChange} />
                             </div>
                             <div
                                 label={

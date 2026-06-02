@@ -1,0 +1,1188 @@
+import { action, computed, makeObservable, observable, runInAction } from 'mobx';
+import { isEmptyObject } from '@/components/shared';
+import { isMultipliersOnly, isOptionsBlocked } from '@/components/shared/common/utility';
+import { removeCookies } from '@/components/shared/utils/storage/storage';
+import { observer } from '@/external/bot-skeleton';
+import { api_base } from '@/external/bot-skeleton/services/api/api-base';
+import {
+    authData$,
+    setAccountList,
+    setAuthData,
+    setIsAuthorized,
+} from '@/external/bot-skeleton/services/api/observables/connection-status-stream';
+import type { TAuthData } from '@/types/api-types';
+import { getSessionToken, removeSessionToken, setSessionToken } from '@/utils/session-token-utils';
+import type { Balance } from '@deriv/api-types';
+
+export default class ClientStore {
+    loginid = '';
+    account_list: TAuthData['account_list'] = [];
+    balance = '';
+    currency = 'AUD';
+    is_logged_in = false;
+
+    accounts: Record<string, TAuthData['account_list'][number]> = {};
+    all_accounts_balance: Balance | null = null;
+    is_logging_out = false;
+
+    private authDataSubscription: { unsubscribe: () => void } | null = null;
+    private is_balance_observer_registered = false;
+
+    // TODO: fix with self exclusion
+
+    removeTokenFromUrl() {
+        const url = new URL(window.location.href);
+        if (url.searchParams.has('token')) {
+            url.searchParams.delete('token');
+            window.history.replaceState({}, document.title, url.toString());
+        }
+    }
+
+    storeSessionToken(token: string) {
+        if (token) {
+            setSessionToken(token);
+        }
+    }
+
+    getSessionToken(): string | null {
+        return getSessionToken();
+    }
+
+    clearSessionToken() {
+        removeSessionToken();
+    }
+
+    onAuthorizeEvent = async (data: {
+        account_list?: TAuthData['account_list'];
+        current_account?: { loginid: string; currency: string; is_virtual: number; balance?: number };
+    }) => {
+        if (data?.account_list) {
+            this.setAccountList(data.account_list);
+        }
+
+        // With true single source of truth, authorized account WILL ALWAYS match active_loginid
+        // because V2GetActiveToken() uses active_loginid to find the token
+        if (data?.current_account) {
+            this.setLoginId(data.current_account.loginid);
+            this.setCurrency(data.current_account.currency);
+            this.setIsLoggedIn(true);
+
+            if (typeof data.current_account.balance === 'number') {
+                this.setBalance(data.current_account.balance.toString());
+            }
+        }
+        
+        // Fetch balances for all accounts immediately after authorization
+        // This ensures the navbar shows the correct balance
+        try {
+            await this.fetchAllBalances();
+        } catch (error) {
+            console.error('Error fetching balances after authorization:', error);
+        }
+    };
+
+    // Method to populate accounts from stored authorization data (Deriv's approach)
+    populateAccountsFromAuthData = async () => {
+        try {
+            // Check multiple storage locations like Deriv does
+            const clientAccountDetails = localStorage.getItem('client_account_details') || 
+                                       localStorage.getItem('client.accounts') ||
+                                       localStorage.getItem('clientAccounts');
+            
+            if (clientAccountDetails) {
+                const accountData = JSON.parse(clientAccountDetails);
+                
+                // Handle both array format and object format
+                const accountList = Array.isArray(accountData) ? accountData : Object.values(accountData);
+                
+                // Ensure we have a valid array of accounts
+                if (Array.isArray(accountList) && accountList.length > 0) {
+                    this.setAccountList(accountList);
+                    
+                    // Update the accounts object
+                    const accounts: Record<string, any> = {};
+                    accountList.forEach((account: any) => {
+                        if (account && account.loginid) {
+                            accounts[account.loginid] = {
+                                ...account,
+                                balance: account.balance,
+                                currency: account.currency,
+                                is_virtual: account.is_virtual === 1 || account.is_virtual === true
+                            };
+                        }
+                    });
+                    
+                    this.accounts = accounts;
+                    this.setIsLoggedIn(true);
+                    
+                    console.log(`Successfully loaded ${accountList.length} accounts from localStorage`);
+                    
+                    // Set the active account with persistent currency
+                    const activeLoginid = localStorage.getItem('active_loginid') || 
+                                        localStorage.getItem('active_wallet_loginid');
+                    if (activeLoginid && accounts[activeLoginid]) {
+                        this.setLoginId(activeLoginid);
+                        this.setCurrency(accounts[activeLoginid].currency);
+                        // Only set balance if it's a valid number
+                        if (typeof accounts[activeLoginid].balance === 'number') {
+                            this.setBalance(accounts[activeLoginid].balance.toString());
+                        }
+                    }
+                    
+                    // Store accounts persistently like Deriv does
+                    this.persistAccounts();
+                    
+                    // Fetch fresh balances for all accounts after populating
+                    try {
+                        await this.fetchAllBalances();
+                    } catch (error) {
+                        console.error('Error fetching balances after populating accounts:', error);
+                    }
+                    
+                    // Validate token consistency after account population
+                    setTimeout(() => {
+                        this.validateActiveTokenSync();
+                    }, 1000); // Small delay to ensure all storage operations are complete
+                } else {
+                    console.warn('No valid account data found in localStorage');
+                }
+            } else {
+                console.warn('No account details found in localStorage');
+            }
+        } catch (error) {
+            console.error('Error populating accounts from auth data:', error);
+            // Don't clear existing data on error, just log the issue
+        }
+    };
+
+    // Persist accounts to localStorage like Deriv does
+    persistAccounts = () => {
+        try {
+            // Store in multiple locations for compatibility
+            localStorage.setItem('client_account_details', JSON.stringify(this.account_list));
+            localStorage.setItem('client.accounts', JSON.stringify(this.accounts));
+            localStorage.setItem('clientAccounts', JSON.stringify(this.accounts));
+            
+            // Store active account info
+            if (this.loginid) {
+                localStorage.setItem('active_loginid', this.loginid);
+                localStorage.setItem('active_wallet_loginid', this.loginid);
+            }
+            
+            // Store currency for persistence
+            if (this.currency) {
+                localStorage.setItem('currency', this.currency);
+            }
+        } catch (error) {
+            console.error('Error persisting accounts:', error);
+        }
+    };
+
+    // Method to fetch account data from Deriv APIs
+    fetchAccountData = async () => {
+        try {
+            // Call account_list API to get all accounts
+            const accountListResponse = await api_base?.api?.send('account_list', {});
+            if (accountListResponse?.account_list) {
+                const updated_accounts: Record<string, any> = {};
+                const updated_account_list = accountListResponse.account_list.map((account: any) => {
+                    const accountData = {
+                        ...account,
+                        balance: account.balance || null, // Keep original balance or null if not available
+                        is_virtual: Boolean(account.is_virtual),
+                        is_disabled: Boolean(account.is_disabled),
+                    };
+                    updated_accounts[account.loginid] = accountData;
+                    return accountData;
+                });
+
+                this.setAccountList(updated_account_list);
+                this.accounts = updated_accounts;
+            }
+
+            // Call balance API to get account balances
+            const balanceResponse = await api_base?.api?.send({ balance: 1, account: 'all' });
+            if (balanceResponse?.balance?.accounts) {
+                const balanceAccounts = balanceResponse.balance.accounts;
+                
+                // Update account balances
+                Object.keys(this.accounts).forEach(loginid => {
+                    if (balanceAccounts[loginid] && balanceAccounts[loginid].balance !== undefined) {
+                        this.accounts[loginid].balance = balanceAccounts[loginid].balance;
+                    }
+                });
+
+                // Update current account balance
+                if (this.loginid && balanceAccounts[this.loginid] && balanceAccounts[this.loginid].balance !== undefined) {
+                    this.setBalance(balanceAccounts[this.loginid].balance.toString());
+                }
+            }
+        } catch (error) {
+            console.error('Error fetching account data:', error);
+        }
+    };
+
+    constructor() {
+        // Subscribe to auth data changes
+        this.authDataSubscription = authData$.subscribe(() => {});
+
+        observer.register('api.authorize', this.onAuthorizeEvent);
+        
+        // Subscribe to real-time balance updates
+        this.subscribeToBalanceUpdates();
+
+        makeObservable(this, {
+            accounts: observable,
+            account_list: observable,
+
+            all_accounts_balance: observable,
+            balance: observable,
+            currency: observable,
+
+            is_logged_in: observable,
+            loginid: observable,
+            is_logging_out: observable,
+            active_accounts: computed,
+            is_bot_allowed: computed,
+
+            is_eu_or_multipliers_only: computed,
+            is_low_risk: computed,
+            is_multipliers_only: computed,
+            is_options_blocked: computed,
+            is_virtual: computed,
+
+            residence: computed,
+
+            logout: action,
+            onAuthorizeEvent: action,
+            setAccountList: action,
+
+            setAllAccountsBalance: action,
+            setBalance: action,
+            setCurrency: action,
+            setIsLoggedIn: action,
+            setIsLoggingOut: action,
+            setLoginId: action,
+            switchAccount: action,
+            populateAccountsFromAuthData: action,
+            fetchAccountData: action,
+            persistAccounts: action,
+            subscribeToBalanceUpdates: action,
+            handleBalanceUpdate: action,
+            updateAccountListWithBalances: action,
+            fetchAllBalances: action,
+            refreshBalances: action,
+            resetVirtualBalance: action,
+            canResetBalance: action,
+
+            is_trading_experience_incomplete: computed,
+            is_cr_account: computed,
+            account_open_date: computed,
+        });
+    }
+
+    get active_accounts() {
+        return this.accounts instanceof Object
+            ? Object.values(this.accounts).filter(account => !(account as any).is_disabled)
+            : [];
+    }
+
+    get is_bot_allowed() {
+        return this.isBotAllowed();
+    }
+    get is_trading_experience_incomplete() {
+        return false;
+    }
+
+    get is_low_risk() {
+        return false;
+    }
+
+    get residence() {
+        return '';
+    }
+
+    get is_options_blocked() {
+        return isOptionsBlocked(this.residence);
+    }
+
+    get is_multipliers_only() {
+        return isMultipliersOnly(this.residence);
+    }
+
+    get is_eu_or_multipliers_only() {
+        // Always return false - EU restrictions now handled by backend
+        return false;
+    }
+
+    get is_virtual() {
+        return !isEmptyObject(this.accounts) && this.accounts[this.loginid] && !!this.accounts[this.loginid].is_virtual;
+    }
+
+    get all_loginids() {
+        return !isEmptyObject(this.accounts) ? Object.keys(this.accounts) : [];
+    }
+
+    get virtual_account_loginid() {
+        return this.all_loginids.find(loginid => !!this.accounts[loginid].is_virtual);
+    }
+
+    get is_cr_account() {
+        return this.loginid?.startsWith('CR');
+    }
+
+    get should_hide_header() {
+        return false;
+    }
+
+    get account_open_date() {
+        if (isEmptyObject(this.accounts) || !this.accounts[this.loginid]) return undefined;
+        return Object.keys(this.accounts[this.loginid]).includes('created_at')
+            ? (this.accounts[this.loginid] as any).created_at
+            : undefined;
+    }
+
+    isBotAllowed = () => {
+        return this.is_virtual ? this.is_eu_or_multipliers_only : !this.is_options_blocked;
+    };
+
+    setLoginId = (loginid: string) => {
+        this.loginid = loginid;
+    };
+
+    setAccountList = (account_list?: TAuthData['account_list']) => {
+        this.accounts = {};
+        account_list?.forEach(account => {
+            this.accounts[account.loginid] = account;
+        });
+        if (account_list) this.account_list = account_list;
+    };
+
+    setBalance = (balance: string) => {
+        this.balance = balance;
+    };
+
+    setCurrency = (currency: string) => {
+        this.currency = currency;
+    };
+
+    setIsLoggedIn = (is_logged_in: boolean) => {
+        this.is_logged_in = is_logged_in;
+    };
+
+    getCurrency = () => {
+        const clientAccounts = JSON.parse(localStorage.getItem('clientAccounts') ?? '{}');
+        return clientAccounts[this.loginid]?.currency ?? '';
+    };
+
+    getToken = (loginid?: string) => {
+        const accountList = JSON.parse(localStorage.getItem('accountsList') ?? '{}');
+        const targetLoginid = loginid || this.loginid;
+        
+        // Debug logging to help identify the issue
+        console.log('getToken debug:', {
+            targetLoginid,
+            currentLoginid: this.loginid,
+            accountListKeys: Object.keys(accountList),
+            accountList,
+            token: accountList[targetLoginid]
+        });
+        
+        return accountList[targetLoginid] ?? '';
+    };
+
+    setAllAccountsBalance = (all_accounts_balance: Balance | undefined) => {
+        this.all_accounts_balance = all_accounts_balance ?? null;
+    };
+
+    setIsLoggingOut = (is_logging_out: boolean) => {
+        this.is_logging_out = is_logging_out;
+    };
+
+    switchAccount = async (loginid: string) => {
+        if (this.loginid === loginid) {
+            return;
+        }
+        
+        try {
+            // Comprehensive token lookup with validation
+            let token = null;
+            let tokenSource = '';
+            
+            // Strategy 1: Check sessionStorage (active session tokens)
+            try {
+                const accountTokenMap = JSON.parse(sessionStorage.getItem('account_token_map') ?? '{}');
+                if (accountTokenMap[loginid]) {
+                    token = accountTokenMap[loginid];
+                    tokenSource = 'sessionStorage:account_token_map';
+                }
+            } catch (e) {
+                console.warn('⚠️ Error parsing sessionStorage account_token_map:', e);
+            }
+            
+            // Strategy 2: Check accountsList (primary token storage)
+            if (!token) {
+                try {
+                    const accountsList = JSON.parse(localStorage.getItem('accountsList') ?? '{}');
+                    if (accountsList[loginid]) {
+                        token = accountsList[loginid];
+                        tokenSource = 'localStorage:accountsList';
+                    }
+                } catch (e) {
+                    console.warn('⚠️ Error parsing accountsList:', e);
+                }
+            }
+            
+            // Strategy 3: Check clientAccounts (OAuth flow storage)
+            if (!token) {
+                try {
+                    const clientAccounts = JSON.parse(localStorage.getItem('clientAccounts') ?? '{}');
+                    const account = clientAccounts[loginid];
+                    if (account?.token) {
+                        token = account.token;
+                        tokenSource = 'localStorage:clientAccounts';
+                    }
+                } catch (e) {
+                    console.warn('⚠️ Error parsing clientAccounts:', e);
+                }
+            }
+            
+            if (!token) {
+                console.error(`🚨 switchAccount: No token found for account ${loginid}`);
+                console.error('  Searched in:');
+                console.error('    - sessionStorage:account_token_map');
+                console.error('    - localStorage:accountsList');
+                console.error('    - localStorage:clientAccounts');
+                return;
+            }
+            
+            // Validate token before proceeding
+            if (typeof token !== 'string' || token.length < 10) {
+                console.error('🚨 switchAccount: Invalid token format for account', loginid);
+                return;
+            }
+            
+            // Mark this as an explicit account switch to prevent App.tsx interference
+            sessionStorage.setItem('explicit_account_switch', 'true');
+            
+            // Re-authorize first (protrades-aligned): client.loginid is set only after re-auth
+            // so run-panel's reaction runs after API is on the new session (fixes ticks_history retries)
+            if (api_base?.api) {
+                try {
+                    const { authorize, error } = await api_base.api.authorize(token);
+                    
+                    if (error) {
+                        console.error('🚨 switchAccount: Authorization failed:', error);
+                        sessionStorage.removeItem('explicit_account_switch');
+                        return;
+                    }
+                    
+                    if (authorize) {
+                        // Validate that authorized account matches requested account
+                        if (authorize.loginid !== loginid) {
+                            console.error('🚨 CRITICAL: Authorization mismatch!');
+                            console.error('  Requested:', loginid);
+                            console.error('  Authorized:', authorize.loginid);
+                            console.error('  This indicates a token mismatch issue');
+                            sessionStorage.removeItem('explicit_account_switch');
+                            return;
+                        }
+                        
+                        // Update account information
+                        this.setCurrency(authorize.currency);
+                        this.setBalance(authorize.balance?.toString() || '0');
+                        
+                        // Update the account in our accounts object
+                        if (this.accounts[loginid]) {
+                            this.accounts[loginid] = {
+                                ...this.accounts[loginid],
+                                balance: authorize.balance,
+                                currency: authorize.currency,
+                                is_virtual: authorize.is_virtual,
+                            };
+                        }
+                        
+                        // Build token map from existing storage
+                        const existingAccountsList = JSON.parse(localStorage.getItem('accountsList') || '{}');
+                        existingAccountsList[loginid] = token; // Update/add the switched account's token
+                        
+                        // Sync to storage atomically using centralized method
+                        this.syncToStorage(loginid, authorize.currency, existingAccountsList, this.account_list);
+                        
+                        // CRITICAL: Update api_base with new account info
+                        // This ensures the trade engine always has the correct account
+                        const { api_base: apiBase } = require('@/external/bot-skeleton/services/api/api-base');
+                        if (apiBase) {
+                            apiBase.token = token;
+                            apiBase.account_info = authorize;
+                            apiBase.account_id = authorize.loginid;
+                            
+                            // CRITICAL FIX: Unsubscribe from old account's subscriptions and subscribe to new account
+                            // This ensures balance updates are received for the switched account
+                            try {
+                                // Unsubscribe from previous account's balance/transaction subscriptions
+                                apiBase.unsubscribeAllSubscriptions();
+                                
+                                // Subscribe to new account's balance/transaction updates
+                                await apiBase.subscribe();
+                            } catch (subscriptionError) {
+                                // Don't fail the account switch, but log the error
+                            }
+                        }
+                        
+                        // Emit api.authorize event for other components (including TradeEngine listeners)
+                        const { observer } = require('@/external/bot-skeleton/utils/observer');
+                        observer.emit('api.authorize', {
+                            account_list: this.account_list,
+                            current_account: {
+                                loginid: authorize.loginid,
+                                currency: authorize.currency,
+                                is_virtual: authorize.is_virtual,
+                                balance: authorize.balance,
+                            },
+                        });
+                        
+                        // Emit manual login success event to trigger WebSocket re-authorization
+                        observer.emit('manual_login_success', {
+                            loginid: authorize.loginid,
+                            token: token
+                        });
+                    }
+                } catch (authError) {
+                    console.error('🚨 switchAccount: Authorization error:', authError);
+                    sessionStorage.removeItem('explicit_account_switch');
+                    return;
+                }
+            } else {
+                console.warn('⚠️ switchAccount: No API instance available for re-authorization');
+                
+                // Fallback: just update the account details from our stored data
+                const account = this.accounts[loginid];
+                if (account) {
+                    this.setCurrency(account.currency);
+                    if (typeof account.balance === 'number') {
+                        this.setBalance(account.balance.toString());
+                    }
+                    
+                    // Build token map from existing storage
+                    const existingAccountsList = JSON.parse(localStorage.getItem('accountsList') || '{}');
+                    existingAccountsList[loginid] = token;
+                    
+                    // Sync to storage atomically
+                    this.syncToStorage(loginid, account.currency, existingAccountsList, this.account_list);
+                    
+                    // CRITICAL: Update api_base even in fallback path
+                    const { api_base: apiBase } = require('@/external/bot-skeleton/services/api/api-base');
+                    if (apiBase) {
+                        apiBase.token = token;
+                        apiBase.account_info = {
+                            loginid: loginid,
+                            currency: account.currency,
+                            balance: account.balance,
+                            is_virtual: account.is_virtual,
+                        };
+                        apiBase.account_id = loginid;
+                    }
+                }
+            }
+
+            // Update client store state only after re-auth and subscribe (protrades-aligned)
+            this.setLoginId(loginid);
+            
+            // Trigger account change event
+            window.dispatchEvent(new CustomEvent('accountChanged', { detail: { loginid } }));
+            
+            // Clear the explicit switch flag after successful completion
+            sessionStorage.removeItem('explicit_account_switch');
+            
+        } catch (error) {
+            console.error('🚨 switchAccount: Unexpected error:', error);
+            // Clear any flags on error
+            sessionStorage.removeItem('explicit_account_switch');
+        }
+    };
+
+    // ==========================================
+    // CENTRALIZED ACCOUNT MANAGEMENT METHODS
+    // Single source of truth for all account operations
+    // ==========================================
+
+    /**
+     * Initialize accounts from OAuth authorization response
+     * Called by AuthWrapper after successful login
+     * This is the ONLY way to set up accounts on initial login
+     */
+    initializeAccountsFromAuth = (authDataArray: TAuthData[], tokenMap: Record<string, string>) => {
+        console.log('🏁 initializeAccountsFromAuth - Starting account initialization');
+        console.log('  Received', authDataArray.length, 'authorized accounts');
+        console.log('  Token map contains', Object.keys(tokenMap).length, 'tokens');
+
+        if (!authDataArray || authDataArray.length === 0) {
+            console.error('❌ No accounts provided to initialize');
+            return null;
+        }
+
+        // Select first account as active (as per requirements)
+        const activeAccount = authDataArray[0];
+        const activeToken = tokenMap[activeAccount.loginid];
+
+        if (!activeToken) {
+            console.error('❌ No token found for first account:', activeAccount.loginid);
+            return null;
+        }
+
+        console.log('✅ Selected first account as active:', activeAccount.loginid);
+
+        // Build account list from all authorized accounts
+        const accountList: TAuthData['account_list'] = [];
+        const accountListMap: Record<string, any> = {};
+
+        // Helper function to check if account is a wallet account (VRW or CRW)
+        // Wallet accounts cannot perform trading transactions via API
+        const isWalletAccount = (account: string): boolean => {
+            const upperAccount = account.toUpperCase();
+            return upperAccount.startsWith('VRW') || upperAccount.startsWith('CRW');
+        };
+
+        authDataArray.forEach(authData => {
+            if (authData.account_list && Array.isArray(authData.account_list)) {
+                authData.account_list.forEach((acc: any) => {
+                    // Filter out wallet accounts (VRW/CRW) as they cannot trade via API
+                    if (!isWalletAccount(acc.loginid) && !accountListMap[acc.loginid]) {
+                        const accountInfo = {
+                            loginid: acc.loginid,
+                            currency: acc.currency || authData.currency,
+                            is_virtual: acc.is_virtual || 0,
+                            account_type: acc.account_type,
+                            broker: acc.broker,
+                            landing_company_name: acc.landing_company_name,
+                            account_category: acc.account_category,
+                            balance: 0,
+                        };
+                        accountListMap[acc.loginid] = accountInfo;
+                        accountList.push(accountInfo);
+                    }
+                });
+            } else {
+                // Fallback: use authData directly if no account_list
+                // Filter out wallet accounts (VRW/CRW) as they cannot trade via API
+                if (!isWalletAccount(authData.loginid) && !accountListMap[authData.loginid]) {
+                    const accountInfo = {
+                        loginid: authData.loginid,
+                        currency: authData.currency,
+                        is_virtual: authData.is_virtual || 0,
+                        account_type: authData.account_type,
+                        broker: authData.broker,
+                        landing_company_name: authData.landing_company_name,
+                        balance: 0,
+                    };
+                    accountListMap[authData.loginid] = accountInfo;
+                    accountList.push(accountInfo);
+                }
+            }
+        });
+
+        // Update MobX state
+        this.setLoginId(activeAccount.loginid);
+        this.setCurrency(activeAccount.currency);
+        this.setBalance(activeAccount.balance?.toString() || '0');
+        this.setAccountList(accountList);
+        this.setIsLoggedIn(true);
+
+        // Update accounts object
+        accountList.forEach(account => {
+            this.accounts[account.loginid] = account;
+        });
+
+        // Sync to storage atomically
+        this.syncToStorage(activeAccount.loginid, activeAccount.currency, tokenMap, accountList);
+
+        // Set global state for other components
+        setAccountList(accountList);
+        setAuthData(activeAccount);
+        setIsAuthorized(true);
+
+        console.log('✅ Account initialization complete');
+        console.log('  Active account:', activeAccount.loginid);
+        console.log('  Total accounts:', accountList.length);
+
+        return {
+            activeAccount: activeAccount.loginid,
+            totalAccounts: accountList.length,
+        };
+    };
+
+    /**
+     * Restore accounts from localStorage on page refresh
+     * Returns status indicating if restoration was successful
+     */
+    restoreAccountsFromStorage = (): { success: boolean; needsReauth: boolean } => {
+        console.log('🔄 restoreAccountsFromStorage - Attempting to restore from storage');
+
+        try {
+            // Get active loginid
+            const activeLoginid = localStorage.getItem('active_loginid');
+            if (!activeLoginid) {
+                console.log('  ℹ️ No active_loginid found - user not logged in');
+                return { success: false, needsReauth: false };
+            }
+
+            // Get accountsList (contains all tokens)
+            const accountsListStr = localStorage.getItem('accountsList');
+            if (!accountsListStr) {
+                console.warn('  ⚠️ No accountsList found - storage may be corrupted');
+                return { success: false, needsReauth: true };
+            }
+
+            const accountsList = JSON.parse(accountsListStr);
+            const activeToken = accountsList[activeLoginid];
+
+            if (!activeToken) {
+                console.error('  ❌ No token found for active account - storage corrupted');
+                this.handleStorageCorruption();
+                return { success: false, needsReauth: true };
+            }
+
+            // Get account details
+            const clientAccountDetails = localStorage.getItem('client_account_details') ||
+                                        localStorage.getItem('client.accounts') ||
+                                        localStorage.getItem('clientAccounts');
+
+            if (!clientAccountDetails) {
+                console.warn('  ⚠️ No account details found - needs reauth');
+                return { success: false, needsReauth: true };
+            }
+
+            const accountData = JSON.parse(clientAccountDetails);
+            const accountList = Array.isArray(accountData) ? accountData : Object.values(accountData);
+
+            if (accountList.length === 0) {
+                console.warn('  ⚠️ Empty account list - needs reauth');
+                return { success: false, needsReauth: true };
+            }
+
+            // Find active account
+            const activeAccountData = accountList.find((acc: any) => acc.loginid === activeLoginid);
+            if (!activeAccountData) {
+                console.error('  ❌ Active account not found in account list - storage corrupted');
+                this.handleStorageCorruption();
+                return { success: false, needsReauth: true };
+            }
+
+            // Restore state
+            this.setLoginId(activeLoginid);
+            this.setCurrency(activeAccountData.currency);
+            this.setAccountList(accountList);
+            this.setIsLoggedIn(true);
+
+            // Update accounts object
+            accountList.forEach((account: any) => {
+                this.accounts[account.loginid] = account;
+            });
+
+            console.log('✅ Successfully restored accounts from storage');
+            console.log('  Active account:', activeLoginid);
+            console.log('  Total accounts:', accountList.length);
+
+            // Validate token consistency
+            const isValid = this.validateActiveTokenSync();
+            if (!isValid) {
+                console.log('  🔧 Token inconsistencies were fixed during restoration');
+            }
+
+            return { success: true, needsReauth: false };
+        } catch (error) {
+            console.error('❌ Error restoring accounts from storage:', error);
+            this.handleStorageCorruption();
+            return { success: false, needsReauth: true };
+        }
+    };
+
+    /**
+     * PRIVATE: Sync all account data to storage atomically
+     * This is the ONLY method that writes to localStorage
+     */
+    private syncToStorage = (
+        activeLoginid: string,
+        currency: string,
+        tokenMap: Record<string, string>,
+        accountList: TAuthData['account_list']
+    ) => {
+        try {
+            // Write all account tokens to localStorage for persistence
+            localStorage.setItem('accountsList', JSON.stringify(tokenMap));
+
+            // Write active account details
+            localStorage.setItem('active_loginid', activeLoginid);
+            localStorage.setItem('currency', currency);
+
+            // Write active account token to multiple locations for compatibility
+            const activeToken = tokenMap[activeLoginid];
+            if (activeToken) {
+                localStorage.setItem('session_token', activeToken);
+                localStorage.setItem('authToken', activeToken);
+            }
+
+            // Write account list to multiple locations for compatibility
+            localStorage.setItem('client_account_details', JSON.stringify(accountList));
+            localStorage.setItem('client.accounts', JSON.stringify(accountList));
+            
+            // Convert array to object format for clientAccounts
+            const accountsObj: Record<string, any> = {};
+            accountList.forEach(account => {
+                accountsObj[account.loginid] = account;
+            });
+            localStorage.setItem('clientAccounts', JSON.stringify(accountsObj));
+        } catch (error) {
+            console.error('Error syncing to storage:', error);
+            throw error;
+        }
+    };
+
+    /**
+     * Handle storage corruption - clear everything and force reauth
+     */
+    handleStorageCorruption = () => {
+        console.error('🚨 handleStorageCorruption - Clearing corrupted storage');
+
+        try {
+            // Clear all account-related localStorage
+            const keysToRemove = [
+                'active_loginid',
+                'accountsList',
+                'client_account_details',
+                'client.accounts',
+                'clientAccounts',
+                'currency',
+                'session_token',
+                'authToken',
+                'client.country',
+                'callback_token',
+            ];
+
+            keysToRemove.forEach(key => {
+                localStorage.removeItem(key);
+            });
+
+            // Clear all account-related sessionStorage
+            sessionStorage.removeItem('account_token_map');
+            sessionStorage.removeItem('active_loginid');
+            sessionStorage.removeItem('first_account_selected');
+            sessionStorage.removeItem('first_account_loginid');
+            sessionStorage.removeItem('explicit_account_switch');
+
+            // Clear cookies
+            removeCookies('client_information');
+
+            // Reset MobX state
+            this.account_list = [];
+            this.accounts = {};
+            this.is_logged_in = false;
+            this.loginid = '';
+            this.balance = '';
+            this.currency = 'USD';
+
+            // Clear global state
+            setIsAuthorized(false);
+            setAccountList([]);
+            setAuthData(null);
+
+            console.log('✅ Storage cleared - redirecting to login');
+
+            // Emit event to trigger logout flow
+            const { observer } = require('@/external/bot-skeleton/utils/observer');
+            observer.emit('storage_corruption', { message: 'Storage corrupted, forcing logout' });
+
+            // Redirect to OAuth login
+            setTimeout(() => {
+                window.location.href = window.location.origin;
+            }, 100);
+        } catch (error) {
+            console.error('❌ Error handling storage corruption:', error);
+            // Force page reload as last resort
+            window.location.href = window.location.origin;
+        }
+    };
+
+    // Validate and fix token mismatches between active_loginid and stored tokens
+    validateActiveTokenSync = () => {
+        const activeLoginid = localStorage.getItem('active_loginid');
+        if (!activeLoginid) {
+            return true; // No validation needed
+        }
+        
+        // Get the expected token for the active account from accountsList (single source)
+        let expectedToken = null;
+        
+        try {
+            const accountsList = JSON.parse(localStorage.getItem('accountsList') ?? '{}');
+            if (accountsList[activeLoginid]) {
+                expectedToken = accountsList[activeLoginid];
+            }
+        } catch (e) {
+            console.warn('Error parsing accountsList:', e);
+        }
+        
+        if (!expectedToken) {
+            console.warn('No expected token found for active account:', activeLoginid);
+            return false;
+        }
+        
+        // Check all token storage locations for consistency
+        const currentTokens: {
+            session_token: string | null;
+            authToken: string | null;
+        } = {
+            session_token: localStorage.getItem('session_token'),
+            authToken: localStorage.getItem('authToken'),
+        };
+        
+        // Check for mismatches and fix them
+        let hasMismatch = false;
+        const fixes = [];
+        
+        if (currentTokens.session_token !== expectedToken) {
+            hasMismatch = true;
+            fixes.push('session_token');
+            console.warn('MISMATCH: session_token does not match expected token');
+        }
+        
+        if (currentTokens.authToken !== expectedToken) {
+            hasMismatch = true;
+            fixes.push('authToken');
+            console.warn('MISMATCH: authToken does not match expected token');
+        }
+        
+        if (hasMismatch) {
+            // Fix all mismatched tokens
+            if (fixes.includes('session_token')) {
+                localStorage.setItem('session_token', expectedToken);
+            }
+            
+            if (fixes.includes('authToken')) {
+                localStorage.setItem('authToken', expectedToken);
+            }
+            
+            return false; // Mismatches were found and fixed
+        }
+        
+        return true; // No mismatches found
+    };
+
+    // Subscribe to real-time balance updates via WebSocket (like Deriv does)
+    subscribeToBalanceUpdates = () => {
+        try {
+            if (!api_base?.api) {
+                console.warn('API not available for balance subscription');
+                return;
+            }
+
+            // The WebSocket subscription is owned by api_base.authorizeAndSubscribe().
+            // ClientStore should only consume balance messages, otherwise the app opens
+            // duplicate Deriv balance subscriptions and the browser logs noisy errors.
+            if (!this.is_balance_observer_registered) {
+                observer.register('balance', this.handleBalanceUpdate);
+                this.is_balance_observer_registered = true;
+            }
+            
+        } catch (error) {
+            console.error('Error setting up balance subscription:', error);
+        }
+    };
+
+    // Handle real-time balance updates
+    handleBalanceUpdate = (balanceData: any) => {
+        try {
+            if (balanceData.accounts) {
+                // Update all account balances using MobX action
+                Object.keys(balanceData.accounts).forEach(loginid => {
+                    if (this.accounts[loginid] && balanceData.accounts[loginid].balance !== undefined) {
+                        // Create a new account object to trigger MobX reactivity
+                        this.accounts[loginid] = {
+                            ...this.accounts[loginid],
+                            balance: balanceData.accounts[loginid].balance
+                        };
+                    }
+                });
+
+                // Update current account balance
+                if (this.loginid && balanceData.accounts[this.loginid] && balanceData.accounts[this.loginid].balance !== undefined) {
+                    this.setBalance(balanceData.accounts[this.loginid].balance.toString());
+                }
+            } else if (balanceData.balance !== undefined && balanceData.loginid && balanceData.currency) {
+                // Single account balance update
+                if (this.accounts[balanceData.loginid]) {
+                    // Create a new account object to trigger MobX reactivity
+                    this.accounts[balanceData.loginid] = {
+                        ...this.accounts[balanceData.loginid],
+                        balance: balanceData.balance
+                    };
+                }
+                
+                if (this.loginid === balanceData.loginid) {
+                    this.setBalance(balanceData.balance.toString());
+                }
+            }
+
+            // Update account_list to reflect balance changes
+            this.updateAccountListWithBalances();
+            
+        } catch (error) {
+            console.error('Error handling balance update:', error);
+        }
+    };
+
+
+    // Update account_list with current balance data
+    updateAccountListWithBalances = () => {
+        try {
+            const updatedAccountList = this.account_list.map(account => ({
+                ...account,
+                balance: this.accounts[account.loginid]?.balance || account.balance
+            }));
+            
+            this.setAccountList(updatedAccountList);
+        } catch (error) {
+            console.error('Error updating account list with balances:', error);
+        }
+    };
+
+    // Fetch fresh balance data for all accounts
+    fetchAllBalances = async () => {
+        try {
+            if (!api_base?.api) {
+                console.warn('API not available for balance fetch');
+                return;
+            }
+            
+            // Fetch balance for all accounts
+            const response = await api_base.api.send({ balance: 1, account: 'all' });
+            
+            if (response.balance?.accounts) {
+                // Update balances for all accounts
+                const balanceAccounts = response.balance.accounts;
+                
+                runInAction(() => {
+                    // Update each account's balance
+                    Object.keys(balanceAccounts).forEach(loginid => {
+                        if (this.accounts[loginid]) {
+                            this.accounts[loginid] = {
+                                ...this.accounts[loginid],
+                                balance: balanceAccounts[loginid].balance
+                            };
+                        }
+                    });
+                });
+                
+                // Update the account_list with new balances
+                this.updateAccountListWithBalances();
+                
+                // Update current account balance if it exists
+                if (this.loginid && balanceAccounts[this.loginid]) {
+                    this.setBalance(balanceAccounts[this.loginid].balance.toString());
+                }
+            }
+        } catch (error) {
+            console.error('Error fetching balances:', error);
+        }
+    };
+
+    // Method to manually refresh balances (useful for account switcher)
+    refreshBalances = async () => {
+        try {
+            if (!api_base?.api) {
+                console.warn('API not available for balance refresh');
+                return;
+            }
+
+            // Call balance API to get fresh account balances
+            const balanceResponse = await api_base.api.send({ balance: 1, account: 'all' });
+            if (balanceResponse?.balance?.accounts) {
+                this.handleBalanceUpdate(balanceResponse.balance);
+            }
+        } catch (error) {
+            console.error('Error refreshing balances:', error);
+        }
+    };
+
+    // Reset virtual balance - simple API call
+    resetVirtualBalance = async () => {
+        if (!api_base?.api) return;
+        
+        try {
+            await api_base.api.send({ topup_virtual: 1 });
+        } catch (error) {
+            console.error('Error resetting virtual balance:', error);
+        }
+    };
+
+    // Check if virtual balance can be reset (like Deriv does)
+    canResetBalance = (account: any) => {
+        if (!account?.is_virtual) return false;
+        const balance = parseFloat(account.balance);
+        return balance !== 10000.00;
+    };
+
+    logout = async () => {
+        // reset all the states
+        this.account_list = [];
+
+        this.accounts = {};
+        this.is_logged_in = false;
+        this.loginid = '';
+        this.balance = '';
+        this.currency = 'USD';
+
+        this.all_accounts_balance = null;
+
+        localStorage.removeItem('active_loginid');
+        removeSessionToken(); // Also clears from cookies
+        localStorage.removeItem('authToken');
+        removeCookies('client_information');
+        
+        // Clear sessionStorage token mapping
+        sessionStorage.removeItem('account_token_map');
+        sessionStorage.removeItem('active_loginid');
+
+        // Clear copy trading data on logout (includes connection cleanup)
+        // This disables all enabled copier tokens and trader tokens
+        try {
+            const { clearAllCopyTradingData } = await import('@/services/copy-trading-service');
+            const { clearAllTraderData } = await import('@/services/trader-copy-trading-service');
+            // Don't await - cleanup happens in background
+            clearAllCopyTradingData().catch(() => {
+                // Silent failure
+            });
+            clearAllTraderData().catch(() => {
+                // Silent failure
+            });
+        } catch (error) {
+            // Silent failure if imports fail
+            console.error('Error importing copy trading cleanup functions:', error);
+        }
+
+        setIsAuthorized(false);
+        setAccountList([]);
+        setAuthData(null);
+
+        this.setIsLoggingOut(false);
+
+        // shutdown and initialize intercom
+        if (window.Intercom) {
+            window.Intercom('shutdown');
+            window.DerivInterCom.initialize({
+                hideLauncher: true,
+                token: null,
+            });
+        }
+    };
+
+    destroy() {
+        this.authDataSubscription?.unsubscribe();
+        observer.unregister('api.authorize', this.onAuthorizeEvent);
+        if (this.is_balance_observer_registered) {
+            observer.unregister('balance', this.handleBalanceUpdate);
+            this.is_balance_observer_registered = false;
+        }
+    }
+}

@@ -1,0 +1,152 @@
+import React, { useMemo, useState, useEffect } from 'react';
+import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import ThemeSelector, { getActiveThemePresetId } from '@/components/layout/footer/ThemeSelector';
+import Tabs from '@/components/shared_ui/tabs/tabs';
+import Button from '@/components/shared_ui/button';
+import useThemeSwitcher from '@/hooks/useThemeSwitcher';
+import { Localize, useTranslations } from '@deriv-com/translations';
+import { LabelPairedBriefcaseCaptionRegularIcon, LabelPairedChartMixedCaptionRegularIcon, LabelPairedGearCaptionRegularIcon } from '@deriv/quill-icons';
+import { ADMIN_TABS, ADMIN_TAB_IDS, ADMIN_TAB_NAMES } from '@/constants/admin-contents';
+import { clearAdminSession, hasAdminSession, validateAdminSession } from '@/utils/supabase/adminSession';
+import AdminLogin from '@/pages/admin/components/admin-login';
+import BotsManagementPage from './pages/BotsManagementPage';
+import StatisticsPage from './pages/StatisticsPage';
+import SettingsPage from './pages/SettingsPage';
+import '../admin/admin.scss';
+import './admin-layout.scss';
+
+const ADMIN_ROUTE = '/admin_tz';
+
+const AdminLayout: React.FC = () => {
+	const navigate = useNavigate();
+	const location = useLocation();
+    const { localize } = useTranslations();
+    const [activeTab, setActiveTab] = useState(0);
+    const [isThemeSelectorOpen, setIsThemeSelectorOpen] = useState(false);
+    const [activePresetId, setActivePresetId] = useState(getActiveThemePresetId);
+    const [isLoggedIn, setIsLoggedIn] = useState(hasAdminSession);
+    const { setThemePreset } = useThemeSwitcher();
+
+	const onLogout = () => {
+		clearAdminSession();
+        setIsLoggedIn(false);
+		navigate(ADMIN_ROUTE);
+		navigate(`${ADMIN_ROUTE}#bots_management`);
+	};
+
+	const onDownloadApk = () => {
+		window.open('/downloads/smart-traders-admin.apk', '_blank', 'noopener,noreferrer');
+	};
+
+    const onSelectThemePreset = (preset_id: string) => {
+        setThemePreset(preset_id);
+        setActivePresetId(preset_id);
+    };
+
+	// Handle tab changes with hash-based navigation
+	const handleTabChange = (tab_index: number) => {
+		setActiveTab(tab_index);
+		const tab_name = ADMIN_TAB_NAMES[tab_index];
+		navigateToTab(tab_name, tab_index);
+	};
+
+	// Navigate to specific admin tab with hash-based routing
+	const navigateToTab = (tab_name: string, tab_index: number) => {
+		navigate(`${ADMIN_ROUTE}#${tab_name}`, { replace: true });
+	};
+
+	// Update active tab based on current hash
+	useEffect(() => {
+		const current_hash = location.hash.replace('#', '');
+		if (current_hash === 'bots_management') {
+			setActiveTab(ADMIN_TABS.BOTS_MANAGEMENT);
+		} else if (current_hash === 'statics') {
+			setActiveTab(ADMIN_TABS.STATICS);
+		} else if (current_hash === 'settings') {
+			setActiveTab(ADMIN_TABS.SETTINGS);
+		} else {
+			// Default to bots management if no hash
+			setActiveTab(ADMIN_TABS.BOTS_MANAGEMENT);
+			navigate(`${ADMIN_ROUTE}#bots_management`, { replace: true });
+		}
+	}, [location.hash, navigate]);
+
+    useEffect(() => {
+        validateAdminSession().then(setIsLoggedIn);
+    }, []);
+
+    if (!isLoggedIn) {
+        return <AdminLogin onLoginSuccess={() => setIsLoggedIn(true)} />;
+    }
+
+	return (
+		<div className='admin admin-layout'>
+            {/* Fixed Header */}
+            <div className='admin-layout__header'>
+                <div className='admin-layout__header-left'>
+                    <h1 className='admin__title'>{localize('Admin Panel')}</h1>
+                </div>
+                <div className='admin-layout__header-right'>
+                    <Button onClick={() => setIsThemeSelectorOpen(true)} text={localize('Color Themes')} secondary small />
+                    <Button onClick={onDownloadApk} text={localize('Download APK')} secondary small />
+                    <Button onClick={onLogout} text={localize('Logout')} secondary small />
+                </div>
+            </div>
+            {isThemeSelectorOpen && (
+                <ThemeSelector
+                    activePresetId={activePresetId}
+                    onClose={() => setIsThemeSelectorOpen(false)}
+                    onSelect={onSelectThemePreset}
+                />
+            )}
+
+            {/* Fixed Navigation Tabs */}
+            <div className='admin-layout__navigation'>
+                <div className='admin-layout__tabs'>
+                    <div 
+                        className={`admin-layout__tab ${activeTab === ADMIN_TABS.BOTS_MANAGEMENT ? 'admin-layout__tab--active' : ''}`}
+                        onClick={() => handleTabChange(ADMIN_TABS.BOTS_MANAGEMENT)}
+                    >
+                        <LabelPairedBriefcaseCaptionRegularIcon
+                            height='20px'
+                            width='20px'
+                            fill='var(--text-general)'
+                        />
+                        <span>{localize('Bots Management')}</span>
+                    </div>
+                    <div 
+                        className={`admin-layout__tab ${activeTab === ADMIN_TABS.STATICS ? 'admin-layout__tab--active' : ''}`}
+                        onClick={() => handleTabChange(ADMIN_TABS.STATICS)}
+                    >
+                        <LabelPairedChartMixedCaptionRegularIcon
+                            height='20px'
+                            width='20px'
+                            fill='var(--text-general)'
+                        />
+                        <span>{localize('Statistics')}</span>
+                    </div>
+                    <div 
+                        className={`admin-layout__tab ${activeTab === ADMIN_TABS.SETTINGS ? 'admin-layout__tab--active' : ''}`}
+                        onClick={() => handleTabChange(ADMIN_TABS.SETTINGS)}
+                    >
+                        <LabelPairedGearCaptionRegularIcon
+                            height='20px'
+                            width='20px'
+                            fill='var(--text-general)'
+                        />
+                        <span>{localize('Settings')}</span>
+                    </div>
+                </div>
+            </div>
+
+            {/* Scrollable Content Area */}
+            <div className='admin-layout__content'>
+                {activeTab === ADMIN_TABS.BOTS_MANAGEMENT && <BotsManagementPage />}
+                {activeTab === ADMIN_TABS.STATICS && <StatisticsPage />}
+                {activeTab === ADMIN_TABS.SETTINGS && <SettingsPage />}
+            </div>
+		</div>
+	);
+};
+
+export default AdminLayout;

@@ -1,0 +1,388 @@
+import { DERIV_PUBLIC_WS_URL, DERIV_REST_BASE_URL, getDerivAppIds } from './deriv-api-config';
+
+const READY_STATE = {
+    CONNECTING: 0,
+    OPEN: 1,
+    CLOSING: 2,
+    CLOSED: 3,
+};
+
+const app_id_missing_error = {
+    code: 'AppIdMissing',
+    message: 'Deriv App ID is missing. Create a new App ID at developers.deriv.com and save it as config.app_id.',
+};
+
+const normalizeError = response => {
+    const error = response?.error || response?.errors?.[0];
+
+    if (!error) return null;
+
+    return {
+        code: error.code || error.error_code || 'DerivAPIError',
+        message: error.message || error.detail || 'Deriv API request failed',
+        status: error.status,
+    };
+};
+
+const normalizeActiveSymbols = response => {
+    if (!response?.active_symbols || !Array.isArray(response.active_symbols)) {
+        return response;
+    }
+
+    return {
+        ...response,
+        active_symbols: response.active_symbols.map(symbol => ({
+            ...symbol,
+            symbol: symbol.symbol || symbol.underlying_symbol,
+            symbol_type: symbol.symbol_type || symbol.underlying_symbol_type,
+            display_name: symbol.display_name || symbol.underlying_symbol_name,
+            pip: symbol.pip || symbol.pip_size,
+        })),
+    };
+};
+
+const normalizeResponse = response => {
+    if (!response || typeof response !== 'object') return response;
+    return normalizeActiveSymbols(response);
+};
+
+const toMessageEvent = data => ({ data: normalizeResponse(data) });
+
+const getAccountsFromResponse = response => {
+    const payload = response?.data || response;
+    if (Array.isArray(payload)) return payload;
+    if (Array.isArray(payload?.accounts)) return payload.accounts;
+    if (Array.isArray(payload?.account_list)) return payload.account_list;
+    if (payload?.account) return [payload.account];
+    return [];
+};
+
+const getAccountId = account => account?.account_id || account?.id || account?.loginid || account?.login_id;
+
+const getAccountLoginId = account => account?.loginid || account?.login_id || account?.account_id || account?.id;
+
+const getAccountCurrency = account => account?.currency || account?.currency_code || 'USD';
+
+const isVirtualAccount = account => {
+    const type = `${account?.account_type || account?.type || account?.group || ''}`.toLowerCase();
+    return account?.is_virtual === 1 || account?.is_virtual === true || type.includes('demo');
+};
+
+class DerivV1CompatibilityClient {
+    constructor({ token, accountId } = {}) {
+        this.token = token || '';
+        this.accountId = accountId || '';
+        this.nextReqId = 1;
+        this.pendingRequests = new Map();
+        this.messageListeners = new Set();
+        this.connectionListeners = {
+            open: new Set(),
+            close: new Set(),
+            error: new Set(),
+            message: new Set(),
+        };
+        this.connection = this.createConnectionFacade();
+        this.socket = null;
+        this.openPromise = null;
+        this.connect(DERIV_PUBLIC_WS_URL);
+    }
+
+    createConnectionFacade() {
+        return {
+            get readyState() {
+                return this.owner?.socket?.readyState ?? READY_STATE.CLOSED;
+            },
+            addEventListener: (event, callback) => {
+                if (this.connectionListeners[event]) {
+                    this.connectionListeners[event].add(callback);
+                }
+            },
+            removeEventListener: (event, callback) => {
+                if (this.connectionListeners[event]) {
+                    this.connectionListeners[event].delete(callback);
+                }
+            },
+            owner: this,
+        };
+    }
+
+    emitConnectionEvent(event, payload) {
+        this.connectionListeners[event]?.forEach(callback => callback(payload));
+    }
+
+    emitMessage(data) {
+        const message = toMessageEvent(data);
+        this.connectionListeners.message.forEach(callback => callback(message));
+        this.messageListeners.forEach(callback => callback(message));
+    }
+
+    connect(url) {
+        this.socket = new WebSocket(url);
+        const current_socket = this.socket;
+        this.connection.owner = this;
+
+        this.openPromise = new Promise((resolve, reject) => {
+            current_socket.addEventListener('open', event => {
+                this.emitConnectionEvent('open', event);
+                resolve(event);
+            });
+            current_socket.addEventListener('error', event => {
+                this.emitConnectionEvent('error', event);
+                reject(event);
+            });
+        });
+
+        current_socket.addEventListener('close', event => {
+            if (current_socket !== this.socket) {
+                return;
+            }
+
+            this.rejectPendingRequests({
+                code: 'SocketClosed',
+                message: 'Deriv WebSocket connection was closed.',
+            });
+            this.emitConnectionEvent('close', event);
+        });
+
+        current_socket.addEventListener('message', event => {
+            let data;
+            try {
+                data = JSON.parse(event.data);
+            } catch (error) {
+                return;
+            }
+
+            const req_id = data?.req_id;
+            const pending = req_id ? this.pendingRequests.get(req_id) : null;
+
+            if (pending) {
+                this.pendingRequests.delete(req_id);
+                pending.resolve(normalizeResponse(data));
+            }
+
+            this.emitMessage(data);
+        });
+    }
+
+    rejectPendingRequests(error) {
+        this.pendingRequests.forEach(({ resolve }) => resolve({ error }));
+        this.pendingRequests.clear();
+    }
+
+    async ensureOpen() {
+        if (this.socket?.readyState === READY_STATE.OPEN) {
+            return;
+        }
+
+        await this.openPromise;
+    }
+
+    async reconnect(url) {
+        const old_socket = this.socket;
+        if (old_socket && old_socket.readyState < READY_STATE.CLOSING) {
+            old_socket.close();
+        }
+        this.connect(url);
+        await this.ensureOpen();
+    }
+
+    send(request) {
+        return this.sendRaw(request);
+    }
+
+    async sendRaw(request) {
+        await this.ensureOpen();
+
+        const req_id = request.req_id || this.nextReqId++;
+        const request_with_id = { ...request, req_id };
+
+        const response_promise = new Promise(resolve => {
+            this.pendingRequests.set(req_id, { resolve, request: request_with_id });
+        });
+
+        this.socket.send(JSON.stringify(request_with_id));
+
+        return response_promise;
+    }
+
+    async authorize(token) {
+        this.token = token || this.token;
+
+        if (!this.token) {
+            return {
+                authorize: null,
+                error: {
+                    code: 'TokenMissing',
+                    message: 'Deriv authorization token is missing.',
+                },
+            };
+        }
+
+        const app_ids = getDerivAppIds();
+        if (!app_ids.length) {
+            return { authorize: null, error: app_id_missing_error };
+        }
+
+        let last_error = null;
+        for (const app_id of app_ids) {
+            const result = await this.authorizeWithAppId(app_id);
+            if (!result.error) {
+                this.authorizedAppId = app_id;
+                return result;
+            }
+            last_error = result.error;
+        }
+
+        return { authorize: null, error: last_error };
+    }
+
+    async authorizeWithAppId(app_id) {
+        const account = await this.resolveAccount(app_id);
+        if (account?.error) {
+            return { authorize: null, error: account.error };
+        }
+
+        const account_id = getAccountId(account);
+        const otp_response = await this.fetchJson(`${DERIV_REST_BASE_URL}/trading/v1/options/accounts/${account_id}/otp`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${this.token}`,
+                'Deriv-App-ID': app_id,
+                'Content-Type': 'application/json',
+            },
+        });
+
+        const otp_error = normalizeError(otp_response);
+        const websocket_url = otp_response?.data?.url || otp_response?.url;
+
+        if (otp_error || !websocket_url) {
+            return {
+                authorize: null,
+                error: otp_error || {
+                    code: 'WebSocketOtpMissing',
+                    message: 'Deriv did not return an authenticated WebSocket URL.',
+                },
+            };
+        }
+
+        await this.reconnect(websocket_url);
+
+        const authorize_response = await this.sendRaw({ authorize: this.token });
+        const authorize_error = normalizeError(authorize_response);
+
+        if (authorize_error) {
+            return { authorize: null, error: authorize_error };
+        }
+
+        const authorize = authorize_response?.authorize || this.buildAuthorizeFromAccount(account);
+        return { authorize, error: null };
+    }
+
+    async resolveAccount(app_id) {
+        if (this.accountId && /^DOT/i.test(this.accountId)) {
+            return { account_id: this.accountId, loginid: this.accountId };
+        }
+
+        const accounts_response = await this.fetchJson(`${DERIV_REST_BASE_URL}/trading/v1/options/accounts`, {
+            method: 'GET',
+            headers: {
+                Authorization: `Bearer ${this.token}`,
+                'Deriv-App-ID': app_id,
+                'Content-Type': 'application/json',
+            },
+        });
+
+        const accounts_error = normalizeError(accounts_response);
+        if (accounts_error) {
+            return { error: accounts_error };
+        }
+
+        const accounts = getAccountsFromResponse(accounts_response);
+        if (!accounts.length) {
+            return {
+                error: {
+                    code: 'OptionsAccountMissing',
+                    message: 'No Deriv Options account was returned for this token.',
+                },
+            };
+        }
+
+        const preferred = accounts.find(account => getAccountLoginId(account) === this.accountId) || accounts[0];
+        return preferred;
+    }
+
+    buildAuthorizeFromAccount(account) {
+        const account_id = getAccountLoginId(account);
+        return {
+            balance: account?.balance,
+            country: account?.country,
+            currency: getAccountCurrency(account),
+            is_virtual: isVirtualAccount(account) ? 1 : 0,
+            loginid: account_id,
+            account_list: [account],
+        };
+    }
+
+    async fetchJson(url, options) {
+        try {
+            const response = await fetch(url, options);
+            const data = await response.json().catch(() => ({}));
+
+            if (!response.ok && !data.errors && !data.error) {
+                return {
+                    errors: [
+                        {
+                            status: response.status,
+                            code: 'HttpError',
+                            message: response.statusText || 'Deriv REST request failed',
+                        },
+                    ],
+                };
+            }
+
+            return data;
+        } catch (error) {
+            return {
+                errors: [
+                    {
+                        code: 'NetworkError',
+                        message: error?.message || 'Deriv REST request failed',
+                    },
+                ],
+            };
+        }
+    }
+
+    onMessage() {
+        return {
+            subscribe: callback => {
+                this.messageListeners.add(callback);
+                return {
+                    unsubscribe: () => {
+                        this.messageListeners.delete(callback);
+                    },
+                };
+            },
+        };
+    }
+
+    forget(id) {
+        return this.sendRaw({ forget: id });
+    }
+
+    forgetAll(type) {
+        return this.sendRaw({ forget_all: type });
+    }
+
+    disconnect() {
+        if (this.socket && this.socket.readyState < READY_STATE.CLOSING) {
+            this.socket.close();
+        }
+        this.rejectPendingRequests({
+            code: 'SocketClosed',
+            message: 'Deriv WebSocket connection was closed.',
+        });
+    }
+}
+
+export default DerivV1CompatibilityClient;

@@ -1,0 +1,183 @@
+export type TThemeMode = 'light' | 'dark';
+
+export type TThemePreset = {
+    accent: string;
+    accent2: string;
+    bg: string;
+    category: string;
+    glow: string;
+    id: string;
+    mode: TThemeMode;
+    name: string;
+    panel: string;
+    text: string;
+};
+
+export const THEME_PRESET_STORAGE_KEY = 'theme_preset';
+
+export const DEFAULT_THEME_PRESETS: TThemePreset[] = [
+    {
+        id: 'default-light',
+        name: 'Default Light',
+        category: 'Default',
+        mode: 'light',
+        bg: '#ffffff',
+        panel: '#f2f3f4',
+        accent: '#ff444f',
+        accent2: '#2bbade',
+        glow: 'rgba(255, 68, 79, 0.14)',
+        text: '#151717',
+    },
+    {
+        id: 'default-dark',
+        name: 'Default Dark',
+        category: 'Default',
+        mode: 'dark',
+        bg: '#0e0e0e',
+        panel: '#151717',
+        accent: '#ff444f',
+        accent2: '#2bbade',
+        glow: 'rgba(255, 68, 79, 0.18)',
+        text: '#ffffff',
+    },
+];
+
+export const THEME_PRESETS: TThemePreset[] = [
+    ...DEFAULT_THEME_PRESETS,
+    { id: 'ice-ruby', name: 'Ice Ruby', category: 'Neon Glass Light', mode: 'light', bg: '#ffffff', panel: '#f5f8ff', accent: '#ff2d55', accent2: '#00d4ff', glow: 'rgba(255,45,85,.18)', text: '#111827' },
+    { id: 'crystal-mint', name: 'Crystal Mint', category: 'Neon Glass Light', mode: 'light', bg: '#fbfffd', panel: '#effaf6', accent: '#00e5a8', accent2: '#0066ff', glow: 'rgba(0,229,168,.18)', text: '#102018' },
+    { id: 'solar-cyan', name: 'Solar Cyan', category: 'Neon Glass Light', mode: 'light', bg: '#fffdf7', panel: '#f2fbff', accent: '#00c8ff', accent2: '#ffb000', glow: 'rgba(0,200,255,.2)', text: '#111827' },
+    { id: 'pearl-violet', name: 'Pearl Violet', category: 'Neon Glass Light', mode: 'light', bg: '#ffffff', panel: '#f7f3ff', accent: '#8b5cf6', accent2: '#ff2d8d', glow: 'rgba(139,92,246,.18)', text: '#171026' },
+    { id: 'frost-lime', name: 'Frost Lime', category: 'Neon Glass Light', mode: 'light', bg: '#fcfffb', panel: '#f2fff1', accent: '#5acf00', accent2: '#00a3ff', glow: 'rgba(124,255,0,.16)', text: '#13200f' },
+    { id: 'aurora-rose', name: 'Aurora Rose', category: 'Neon Glass Light', mode: 'light', bg: '#fffafa', panel: '#fff1f6', accent: '#ff3b7f', accent2: '#00f0ff', glow: 'rgba(255,59,127,.18)', text: '#1f1117' },
+    { id: 'diamond-blue', name: 'Diamond Blue', category: 'Neon Glass Light', mode: 'light', bg: '#ffffff', panel: '#eef7ff', accent: '#147cff', accent2: '#00ffd1', glow: 'rgba(20,124,255,.18)', text: '#0f172a' },
+    { id: 'champagne-neon', name: 'Champagne Neon', category: 'Neon Glass Light', mode: 'light', bg: '#fffdf8', panel: '#fff5df', accent: '#c99a00', accent2: '#ff3355', glow: 'rgba(255,204,0,.2)', text: '#1f2937' },
+    { id: 'opal-green', name: 'Opal Green', category: 'Neon Glass Light', mode: 'light', bg: '#fbfffc', panel: '#edfdf5', accent: '#00c878', accent2: '#7b61ff', glow: 'rgba(0,200,120,.18)', text: '#10201d' },
+    { id: 'cloud-magenta', name: 'Cloud Magenta', category: 'Neon Glass Light', mode: 'light', bg: '#ffffff', panel: '#f8f4ff', accent: '#d946ef', accent2: '#00eaff', glow: 'rgba(217,70,239,.16)', text: '#160d1f' },
+    { id: 'carbon-ruby', name: 'Carbon Ruby', category: 'Neon Glass Dark', mode: 'dark', bg: '#07080c', panel: '#11131a', accent: '#ff2d55', accent2: '#00d4ff', glow: 'rgba(255,45,85,.22)', text: '#f8fafc' },
+    { id: 'midnight-mint', name: 'Midnight Mint', category: 'Neon Glass Dark', mode: 'dark', bg: '#050b0a', panel: '#0e1715', accent: '#00ffb3', accent2: '#1f8bff', glow: 'rgba(0,255,179,.2)', text: '#ecfdf5' },
+    { id: 'deep-cyan', name: 'Deep Cyan', category: 'Neon Glass Dark', mode: 'dark', bg: '#050914', panel: '#0b1324', accent: '#00d9ff', accent2: '#ffb000', glow: 'rgba(0,217,255,.22)', text: '#e0faff' },
+    { id: 'royal-violet', name: 'Royal Violet', category: 'Neon Glass Dark', mode: 'dark', bg: '#090713', panel: '#151026', accent: '#9b5cff', accent2: '#ff2dc4', glow: 'rgba(155,92,255,.22)', text: '#eef2ff' },
+    { id: 'black-lime', name: 'Black Lime', category: 'Neon Glass Dark', mode: 'dark', bg: '#070a07', panel: '#101710', accent: '#8dff00', accent2: '#00b7ff', glow: 'rgba(141,255,0,.18)', text: '#ecfdf5' },
+    { id: 'neon-rose', name: 'Neon Rose', category: 'Neon Glass Dark', mode: 'dark', bg: '#0c0508', panel: '#1a0d13', accent: '#ff3b7f', accent2: '#00f0ff', glow: 'rgba(255,59,127,.22)', text: '#fff1f2' },
+    { id: 'trader-blue', name: 'Trader Blue', category: 'Neon Glass Dark', mode: 'dark', bg: '#05070d', panel: '#0d1320', accent: '#248bff', accent2: '#00ffd1', glow: 'rgba(36,139,255,.22)', text: '#eef7ff' },
+    { id: 'gold-circuit', name: 'Gold Circuit', category: 'Neon Glass Dark', mode: 'dark', bg: '#0b0904', panel: '#181306', accent: '#ffd000', accent2: '#ff3b55', glow: 'rgba(255,208,0,.2)', text: '#fff8e1' },
+    { id: 'emerald-night', name: 'Emerald Night', category: 'Neon Glass Dark', mode: 'dark', bg: '#040a07', panel: '#0c1811', accent: '#00d47e', accent2: '#8b5cff', glow: 'rgba(0,212,126,.2)', text: '#ecfdf5' },
+    { id: 'plasma-magenta', name: 'Plasma Magenta', category: 'Neon Glass Dark', mode: 'dark', bg: '#09050d', panel: '#160d1f', accent: '#e044ff', accent2: '#00eaff', glow: 'rgba(224,68,255,.2)', text: '#f8f4ff' },
+    { id: 'clean-deriv-red', name: 'Clean Deriv Red', category: 'Premium Light', mode: 'light', bg: '#ffffff', panel: '#f7f8fa', accent: '#ff444f', accent2: '#111827', glow: 'rgba(255,68,79,.14)', text: '#111827' },
+    { id: 'fintech-blue', name: 'Fintech Blue', category: 'Premium Light', mode: 'light', bg: '#ffffff', panel: '#eef6ff', accent: '#2563eb', accent2: '#0f172a', glow: 'rgba(37,99,235,.14)', text: '#0f172a' },
+    { id: 'success-green', name: 'Success Green', category: 'Premium Light', mode: 'light', bg: '#ffffff', panel: '#effaf4', accent: '#00a86b', accent2: '#102018', glow: 'rgba(0,168,107,.14)', text: '#102018' },
+    { id: 'platinum-slate', name: 'Platinum Slate', category: 'Premium Light', mode: 'light', bg: '#ffffff', panel: '#f2f4f7', accent: '#475569', accent2: '#0f172a', glow: 'rgba(71,85,105,.14)', text: '#0f172a' },
+    { id: 'executive-gold', name: 'Executive Gold', category: 'Premium Light', mode: 'light', bg: '#fffdf7', panel: '#f8f1df', accent: '#c28b00', accent2: '#1f2937', glow: 'rgba(194,139,0,.16)', text: '#1f2937' },
+    { id: 'signal-cyan', name: 'Signal Cyan', category: 'Premium Light', mode: 'light', bg: '#ffffff', panel: '#eefcff', accent: '#0891b2', accent2: '#111827', glow: 'rgba(8,145,178,.14)', text: '#111827' },
+    { id: 'soft-rose', name: 'Soft Rose', category: 'Premium Light', mode: 'light', bg: '#fffafa', panel: '#fff1f3', accent: '#e11d48', accent2: '#1f2937', glow: 'rgba(225,29,72,.14)', text: '#1f2937' },
+    { id: 'trust-indigo', name: 'Trust Indigo', category: 'Premium Light', mode: 'light', bg: '#ffffff', panel: '#f3f4ff', accent: '#4f46e5', accent2: '#111827', glow: 'rgba(79,70,229,.14)', text: '#111827' },
+    { id: 'market-teal', name: 'Market Teal', category: 'Premium Light', mode: 'light', bg: '#ffffff', panel: '#eefcf8', accent: '#0f766e', accent2: '#10201d', glow: 'rgba(15,118,110,.14)', text: '#10201d' },
+    { id: 'minimal-red-black', name: 'Minimal Red Black', category: 'Premium Light', mode: 'light', bg: '#ffffff', panel: '#f5f5f5', accent: '#e31b2f', accent2: '#111111', glow: 'rgba(227,27,47,.14)', text: '#111111' },
+    { id: 'deriv-dark-red', name: 'Deriv Dark Red', category: 'Premium Dark', mode: 'dark', bg: '#08090b', panel: '#121417', accent: '#ff444f', accent2: '#f8fafc', glow: 'rgba(255,68,79,.18)', text: '#f8fafc' },
+    { id: 'graphite-blue', name: 'Graphite Blue', category: 'Premium Dark', mode: 'dark', bg: '#070b12', panel: '#101827', accent: '#3b82f6', accent2: '#e5e7eb', glow: 'rgba(59,130,246,.18)', text: '#e5e7eb' },
+    { id: 'wealth-green', name: 'Wealth Green', category: 'Premium Dark', mode: 'dark', bg: '#050b08', panel: '#101812', accent: '#10b981', accent2: '#ecfdf5', glow: 'rgba(16,185,129,.18)', text: '#ecfdf5' },
+    { id: 'black-platinum', name: 'Black Platinum', category: 'Premium Dark', mode: 'dark', bg: '#070707', panel: '#141414', accent: '#94a3b8', accent2: '#f8fafc', glow: 'rgba(148,163,184,.18)', text: '#f8fafc' },
+    { id: 'dark-gold', name: 'Dark Gold', category: 'Premium Dark', mode: 'dark', bg: '#0b0905', panel: '#171308', accent: '#f5b700', accent2: '#fff8e1', glow: 'rgba(245,183,0,.18)', text: '#fff8e1' },
+    { id: 'cyber-teal', name: 'Cyber Teal', category: 'Premium Dark', mode: 'dark', bg: '#050b0c', panel: '#0d181a', accent: '#06b6d4', accent2: '#e0faff', glow: 'rgba(6,182,212,.18)', text: '#e0faff' },
+    { id: 'red-velvet', name: 'Red Velvet', category: 'Premium Dark', mode: 'dark', bg: '#0c0507', panel: '#190c10', accent: '#e11d48', accent2: '#fff1f2', glow: 'rgba(225,29,72,.18)', text: '#fff1f2' },
+    { id: 'indigo-pro', name: 'Indigo Pro', category: 'Premium Dark', mode: 'dark', bg: '#080713', panel: '#121026', accent: '#6366f1', accent2: '#eef2ff', glow: 'rgba(99,102,241,.18)', text: '#eef2ff' },
+    { id: 'emerald-pro', name: 'Emerald Pro', category: 'Premium Dark', mode: 'dark', bg: '#050907', panel: '#0e1712', accent: '#059669', accent2: '#ecfdf5', glow: 'rgba(5,150,105,.18)', text: '#ecfdf5' },
+    { id: 'black-red-elite', name: 'Black Red Elite', category: 'Premium Dark', mode: 'dark', bg: '#050505', panel: '#111111', accent: '#dc2626', accent2: '#f5f5f5', glow: 'rgba(220,38,38,.18)', text: '#f5f5f5' },
+];
+
+const CUSTOM_THEME_VARIABLES = [
+    '--brand-primary',
+    '--brand-secondary',
+    '--brand-red-coral',
+    '--button-primary-default',
+    '--button-primary-hover',
+    '--button-primary-light-default',
+    '--button-primary-light-hover',
+    '--button-tertiary-hover',
+    '--border-active',
+    '--fill-active',
+    '--text-profit-success',
+    '--general-main-1',
+    '--general-main-2',
+    '--general-main-3',
+    '--general-section-1',
+    '--general-section-2',
+    '--general-section-3',
+    '--general-hover',
+    '--state-hover',
+    '--border-normal',
+    '--border-divider',
+    '--text-general',
+    '--text-prominent',
+    '--text-less-prominent',
+    '--theme-premium-glow',
+];
+
+const mixWithWhite = (hex: string) => hex;
+
+export const getThemePresetById = (id?: string | null) =>
+    THEME_PRESETS.find(preset => preset.id === id) || DEFAULT_THEME_PRESETS[0];
+
+export const getThemePresetCategories = () =>
+    THEME_PRESETS.reduce<Record<string, TThemePreset[]>>((categories, preset) => {
+        categories[preset.category] = categories[preset.category] || [];
+        categories[preset.category].push(preset);
+        return categories;
+    }, {});
+
+export const clearCustomThemeVariables = (target: HTMLElement) => {
+    CUSTOM_THEME_VARIABLES.forEach(variable => target.style.removeProperty(variable));
+    target.removeAttribute('data-theme-preset');
+};
+
+export const applyThemePreset = (presetId?: string | null) => {
+    if (typeof document === 'undefined') return DEFAULT_THEME_PRESETS[0];
+
+    const preset = getThemePresetById(presetId || localStorage.getItem(THEME_PRESET_STORAGE_KEY));
+    const target = document.body;
+    clearCustomThemeVariables(target);
+
+    target.classList.toggle('theme--light', preset.mode === 'light');
+    target.classList.toggle('theme--dark', preset.mode === 'dark');
+    target.dataset.themePreset = preset.id;
+    localStorage.setItem('theme', preset.mode);
+    localStorage.setItem(THEME_PRESET_STORAGE_KEY, preset.id);
+
+    if (preset.id.startsWith('default-')) {
+        return preset;
+    }
+
+    const mutedText = preset.mode === 'dark' ? 'rgba(248, 250, 252, 0.72)' : 'rgba(17, 24, 39, 0.72)';
+    const border = preset.mode === 'dark' ? 'rgba(255, 255, 255, 0.14)' : 'rgba(17, 24, 39, 0.12)';
+    const hover = preset.mode === 'dark' ? 'rgba(255, 255, 255, 0.08)' : 'rgba(17, 24, 39, 0.06)';
+    const lightAccent = preset.mode === 'dark' ? `${preset.accent}33` : `${preset.accent}1f`;
+
+    target.style.setProperty('--brand-primary', preset.accent);
+    target.style.setProperty('--brand-secondary', preset.accent2);
+    target.style.setProperty('--brand-red-coral', preset.accent);
+    target.style.setProperty('--button-primary-default', preset.accent);
+    target.style.setProperty('--button-primary-hover', preset.accent);
+    target.style.setProperty('--button-primary-light-default', lightAccent);
+    target.style.setProperty('--button-primary-light-hover', lightAccent);
+    target.style.setProperty('--button-tertiary-hover', lightAccent);
+    target.style.setProperty('--border-active', preset.accent2);
+    target.style.setProperty('--fill-active', preset.accent2);
+    target.style.setProperty('--text-profit-success', preset.accent2);
+    target.style.setProperty('--general-main-1', preset.bg);
+    target.style.setProperty('--general-main-2', preset.bg);
+    target.style.setProperty('--general-main-3', preset.panel);
+    target.style.setProperty('--general-section-1', preset.panel);
+    target.style.setProperty('--general-section-2', preset.panel);
+    target.style.setProperty('--general-section-3', preset.panel);
+    target.style.setProperty('--general-hover', hover);
+    target.style.setProperty('--state-hover', hover);
+    target.style.setProperty('--border-normal', border);
+    target.style.setProperty('--border-divider', border);
+    target.style.setProperty('--text-general', preset.text);
+    target.style.setProperty('--text-prominent', preset.text);
+    target.style.setProperty('--text-less-prominent', mutedText);
+    target.style.setProperty('--theme-premium-glow', preset.glow);
+
+    return preset;
+};
