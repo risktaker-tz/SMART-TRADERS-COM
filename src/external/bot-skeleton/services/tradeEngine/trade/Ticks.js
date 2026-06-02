@@ -5,6 +5,7 @@ import { getLast } from '../../../utils/binary-utils';
 import { observer as globalObserver } from '../../../utils/observer';
 import { api_base } from '../../api/api-base';
 import { getDirection, getLastDigit } from '../utils/helpers';
+import { notify } from '../utils/broadcast';
 import { expectPositiveInteger } from '../utils/sanitize';
 import * as constants from './state/constants';
 
@@ -150,6 +151,82 @@ export default Engine =>
             const ticks = this.$scope?.ticksService?.ticks?.get?.(this.symbol) || [];
 
             return ticks.map(tick => Number(typeof tick === 'object' && tick !== null ? tick.quote : tick)).filter(Number.isFinite);
+        }
+
+        getCachedLastTickRaw() {
+            const ticks = this.$scope?.ticksService?.ticks?.get?.(this.symbol) || [];
+            return ticks[ticks.length - 1] || null;
+        }
+
+        isCandleOpenEntry(rawConfig = {}) {
+            const direction = rawConfig.direction === 'PUT' ? 'PUT' : 'CALL';
+            const mode = rawConfig.mode === 'CUSTOM' ? 'CUSTOM' : 'DEFAULT';
+            const configuredInterval = Number(rawConfig.customInterval);
+            const defaultInterval = Number(this.options?.candleInterval || window.BinaryBotPrivateCandleInterval || 60);
+            const interval =
+                mode === 'CUSTOM' && Number.isFinite(configuredInterval) && configuredInterval > 0
+                    ? configuredInterval
+                    : defaultInterval;
+            const granularity = Math.max(1, Math.floor(Number.isFinite(interval) && interval > 0 ? interval : 60));
+            const lastTick = this.getCachedLastTickRaw();
+            const epoch = Number(lastTick?.epoch || 0);
+
+            if (!epoch) {
+                return false;
+            }
+
+            const stateKey = `${this.symbol || 'unknown'}|${granularity}`;
+            if (!this.candleOpenEntryStates) {
+                this.candleOpenEntryStates = {};
+            }
+            if (!this.candleOpenEntryStates[stateKey]) {
+                this.candleOpenEntryStates[stateKey] = {
+                    lastCandleKey: null,
+                    lastEntryCandleKey: null,
+                    lastWaitingNotifyAt: 0,
+                };
+            }
+
+            const state = this.candleOpenEntryStates[stateKey];
+            const candleKey = Math.floor(epoch / granularity);
+            const candleOpenEpoch = candleKey * granularity;
+            const directionLabel = direction === 'PUT' ? 'Fall' : 'Rise';
+
+            if (state.lastCandleKey === null) {
+                state.lastCandleKey = candleKey;
+                notify('journal__text--info', `Candle-open bot active: waiting for next ${granularity}s candle to buy ${directionLabel}.`, {
+                    block_id: rawConfig.blockId,
+                    replace_key: `candle-open-entry:${rawConfig.blockId || stateKey}`,
+                });
+                return false;
+            }
+
+            if (state.lastCandleKey === candleKey) {
+                if (Date.now() - state.lastWaitingNotifyAt > 15000) {
+                    state.lastWaitingNotifyAt = Date.now();
+                    notify(
+                        'journal__text--info',
+                        `Candle-open monitor: current ${granularity}s candle is active, waiting for the next candle open.`,
+                        {
+                            block_id: rawConfig.blockId,
+                            replace_key: `candle-open-entry:${rawConfig.blockId || stateKey}`,
+                        }
+                    );
+                }
+                return false;
+            }
+
+            state.lastCandleKey = candleKey;
+            if (state.lastEntryCandleKey === candleKey) {
+                return false;
+            }
+
+            state.lastEntryCandleKey = candleKey;
+            notify('journal__text--success', `New candle detected (${candleOpenEpoch}): buying ${directionLabel}.`, {
+                block_id: rawConfig.blockId,
+                replace_key: `candle-open-entry:${rawConfig.blockId || stateKey}`,
+            });
+            return true;
         }
 
         getLatestRfTicks(count = 20) {

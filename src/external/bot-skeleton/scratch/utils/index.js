@@ -15,6 +15,7 @@ import { saveAs } from '../shared';
 
 const purchase_block_types = [
     'purchase',
+    'purchase_candle_open_rise_fall',
     'purchase_over_under_hedge',
     'purchase_digit_zone_hedge_strategy',
     'purchase_only_runs_hedge',

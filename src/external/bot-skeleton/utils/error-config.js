@@ -24,6 +24,7 @@ export const error_message_map = () => ({
     before_purchase: generateErrorMessage('Purchase conditions'),
     purchase_conditions: generateErrorMessage('Purchase conditions'),
     purchase: generateErrorMessage('Purchase', 'purchase conditions'),
+    purchase_candle_open_rise_fall: generateErrorMessage('Candle-open Rise/Fall entry', 'purchase conditions'),
     purchase_over_under_hedge: generateErrorMessage('Purchase hedge pair', 'purchase conditions'),
     purchase_digit_zone_hedge_strategy: generateErrorMessage('Digit-zone hedge strategy', 'purchase conditions'),
     purchase_only_runs_hedge: generateErrorMessage('Only Ups/Downs hedge', 'purchase conditions'),

@@ -1,0 +1,85 @@
+<xml xmlns="http://www.w3.org/1999/xhtml" collection="false" is_dbot="true">
+  <variables></variables>
+  <block type="trade_definition" id="trade_definition_candle_open" deletable="false" x="0" y="0">
+    <statement name="TRADE_OPTIONS">
+      <block type="trade_definition_market" id="market_candle_open" deletable="false" movable="false">
+        <field name="MARKET_LIST">synthetic_index</field>
+        <field name="SUBMARKET_LIST">random_index</field>
+        <field name="SYMBOL_LIST">R_100</field>
+        <field name="MARKET_CYCLING_ENABLED">FALSE</field>
+        <field name="FAST_TICK_EXECUTION_ENABLED">FALSE</field>
+        <next>
+          <block type="trade_definition_tradetype" id="tradetype_candle_open" deletable="false" movable="false">
+            <field name="TRADETYPECAT_LIST">updown</field>
+            <field name="TRADETYPE_LIST">rise_fall</field>
+            <next>
+              <block type="trade_definition_contracttype" id="contract_type_candle_open" deletable="false" movable="false">
+                <field name="TYPE_LIST">both</field>
+                <next>
+                  <block type="trade_definition_candleinterval" id="candle_interval_candle_open" deletable="false" movable="false">
+                    <field name="CANDLEINTERVAL_LIST">60</field>
+                    <next>
+                      <block type="trade_definition_restartbuysell" id="restart_buy_sell_candle_open" deletable="false" movable="false">
+                        <field name="TIME_MACHINE_ENABLED">FALSE</field>
+                        <next>
+                          <block type="trade_definition_restartonerror" id="restart_on_error_candle_open" deletable="false" movable="false">
+                            <field name="RESTARTONERROR">TRUE</field>
+                          </block>
+                        </next>
+                      </block>
+                    </next>
+                  </block>
+                </next>
+              </block>
+            </next>
+          </block>
+        </next>
+      </block>
+    </statement>
+    <statement name="SUBMARKET">
+      <block type="trade_definition_tradeoptions" id="trade_options_candle_open">
+        <mutation has_first_barrier="false" has_second_barrier="false" has_prediction="false"></mutation>
+        <field name="DURATIONTYPE_LIST">t</field>
+        <field name="CURRENCY_LIST">USD</field>
+        <value name="DURATION">
+          <shadow type="math_number_positive" id="duration_candle_open">
+            <field name="NUM">1</field>
+          </shadow>
+        </value>
+        <value name="AMOUNT">
+          <shadow type="math_number_positive" id="amount_candle_open">
+            <field name="NUM">1</field>
+          </shadow>
+        </value>
+        <field name="AMOUNT_LIMITS"></field>
+      </block>
+    </statement>
+  </block>
+  <block type="during_purchase" id="during_purchase_candle_open" x="760" y="0">
+    <statement name="DURING_PURCHASE_STACK">
+      <block type="controls_if" id="sell_check_candle_open">
+        <value name="IF0">
+          <block type="check_sell" id="check_sell_candle_open"></block>
+        </value>
+      </block>
+    </statement>
+  </block>
+  <block type="after_purchase" id="after_purchase_candle_open" x="760" y="248">
+    <statement name="AFTERPURCHASE_STACK">
+      <block type="trade_again" id="trade_again_candle_open"></block>
+    </statement>
+  </block>
+  <block type="before_purchase" id="before_purchase_candle_open" x="0" y="560">
+    <statement name="BEFOREPURCHASE_STACK">
+      <block type="purchase_candle_open_rise_fall" id="purchase_candle_open_strategy">
+        <field name="DIRECTION">CALL</field>
+        <field name="TIMEFRAME_MODE">DEFAULT</field>
+        <value name="CUSTOM_INTERVAL">
+          <shadow type="math_number_positive" id="custom_interval_candle_open">
+            <field name="NUM">60</field>
+          </shadow>
+        </value>
+      </block>
+    </statement>
+  </block>
+</xml>
