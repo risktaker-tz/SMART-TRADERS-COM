@@ -25,7 +25,7 @@ type TFreeBotsProps = {
 const TABS = [
     { id: 'freebots', label: 'FREE BOTS' },
     { id: 'ai_bots', label: 'EXTRA BOTS' },
-    { id: 'strategy', label: 'ADMIN GUIDES' },
+    { id: 'strategy', label: 'ADMIN POSTS' },
 ];
 
 const FreeBots = observer(({ handleTabChange }: TFreeBotsProps) => {
@@ -223,17 +223,17 @@ const FreeBots = observer(({ handleTabChange }: TFreeBotsProps) => {
         const publicGuides = getPublishedGuides(adminGuides);
 
         return (
-            <section className='free-bots__guides' aria-label={localize('Admin guides')}>
+            <section className='free-bots__guides' aria-label={localize('Admin posts')}>
                 <div className='free-bots__header'>
-                    <h1 className='free-bots__title'>{localize('Admin Guides')}</h1>
+                    <h1 className='free-bots__title'>{localize('Admin Posts')}</h1>
                     <p className='free-bots__subtitle'>
-                        {localize('Latest bot updates, notes, and usage guides from the admin.')}
+                        {localize('Latest guides, bot notes, and platform updates from the admin.')}
                     </p>
                 </div>
                 {publicGuides.length === 0 ? (
                     <div className='free-bots__empty free-bots__empty--guides'>
                         <Text as='p' size='s' className='free-bots__empty-text'>
-                            {localize('No admin guides are available yet. Please check back later.')}
+                            {localize('No admin posts are available yet. Please check back later.')}
                         </Text>
                     </div>
                 ) : (

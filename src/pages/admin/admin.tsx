@@ -60,7 +60,7 @@ const Admin = observer(() => {
             content: <BotManagement onEditBot={handleEditBot} />,
         },
         {
-            label: localize('Admin Guides'),
+            label: localize('Admin Posts'),
             content: <AdminGuidesManagement />,
         },
     ];

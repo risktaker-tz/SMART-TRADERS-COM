@@ -20,6 +20,12 @@ const createEmptyGuide = (guides: TAdminGuide[]): TAdminPostDraft => ({
     is_published: true,
 });
 
+const createNotificationTitle = (content: string) => {
+    const trimmedContent = content.trim().replace(/\s+/g, ' ');
+    if (!trimmedContent) return localize('Smart Traders Update');
+    return trimmedContent.length > 64 ? `${trimmedContent.slice(0, 61)}...` : trimmedContent;
+};
+
 const AdminGuidesManagement = observer(() => {
     const [guides, setGuides] = useState<TAdminGuide[]>([]);
     const [draft, setDraft] = useState<TAdminPostDraft>(() => createEmptyGuide([]));
@@ -55,11 +61,12 @@ const AdminGuidesManagement = observer(() => {
 
     const handleSave = async (event: React.FormEvent) => {
         event.preventDefault();
-        const title = draft.title.trim();
+        const isDraftNotification = draft.post_type === 'notification';
+        const title = isDraftNotification ? draft.title.trim() || createNotificationTitle(draft.content) : draft.title.trim();
         const content = draft.content.trim();
 
-        if (!title || !content) {
-            botNotification(localize('Please add both a title and content.'), undefined, {
+        if (!content || (!isDraftNotification && !title)) {
+            botNotification(localize(isDraftNotification ? 'Please add a notification message.' : 'Please add both a title and content.'), undefined, {
                 className: 'error-toast',
             });
             return;
@@ -153,7 +160,7 @@ const AdminGuidesManagement = observer(() => {
             <form className='admin-form admin-guides__form' onSubmit={handleSave}>
                 <div className='admin-form__section'>
                     <Text as='h2' size='m' weight='bold' className='admin-form__section-title'>
-                        {editingGuideId === null ? localize('Add Guide or Notification') : localize('Edit Guide or Notification')}
+                        {editingGuideId === null ? localize('Add Admin Post') : localize('Edit Admin Post')}
                     </Text>
                     <Input
                         type='text'
@@ -187,6 +194,7 @@ const AdminGuidesManagement = observer(() => {
                         onChange={event => setDraft(previousDraft => ({ ...previousDraft, title: event.target.value }))}
                         placeholder={localize(isNotification ? 'Example: New bot update available' : 'Example: How to use the newest hedge bot')}
                         className='admin-form__input'
+                        required={!isNotification}
                     />
                     <label className='admin-form__field'>
                         <Text as='p' size='xs' weight='bold'>
@@ -280,7 +288,7 @@ const AdminGuidesManagement = observer(() => {
             <div className='admin-guides__list'>
                 <div className='admin-management__header'>
                     <Text as='h2' size='l' weight='bold' className='admin-management__title'>
-                        {localize('Guides and Notifications')}
+                        {localize('Admin Posts')}
                     </Text>
                 </div>
                 {isLoading ? (

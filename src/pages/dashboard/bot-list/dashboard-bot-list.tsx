@@ -30,6 +30,18 @@ const HEADERS: THeader[] = [
     },
 ];
 
+export const getDashboardManageableStrategies = (strategies: { [key: string]: string }[] = []) =>
+    strategies.filter(strategy => {
+        const name = (strategy?.name || '').trim();
+        const xml = (strategy?.xml || '').trim();
+        const saveType = (strategy?.save_type || '').trim().toLowerCase();
+
+        if (!xml) return false;
+
+        const isDefaultUntitledWorkspace = name === localize('Untitled Bot') && saveType === 'unsaved';
+        return !isDefaultUntitledWorkspace;
+    });
+
 const DashboardBotList = observer(() => {
     const { load_modal, dashboard } = useStore();
     const { setDashboardStrategies, dashboard_strategies } = load_modal;
@@ -82,7 +94,9 @@ const DashboardBotList = observer(() => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    if (!dashboard_strategies?.length) return null;
+    const manageableStrategies = getDashboardManageableStrategies(dashboard_strategies);
+
+    if (!manageableStrategies.length) return null;
     return (
         <div className='bot-list__container'>
             <div className='bot-list__wrapper'>
@@ -103,7 +117,7 @@ const DashboardBotList = observer(() => {
                     })}
                 </div>
                 <div className='bot-list__table'>
-                    {dashboard_strategies.map(workspace => (
+                    {manageableStrategies.map(workspace => (
                         <RecentWorkspace key={workspace.id} workspace={workspace} />
                     ))}
                 </div>

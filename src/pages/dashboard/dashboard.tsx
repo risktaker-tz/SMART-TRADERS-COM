@@ -6,6 +6,7 @@ import { useStore } from '@/hooks/useStore';
 import { Localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
 import Announcements from './announcements';
+import { getDashboardManageableStrategies } from './bot-list/dashboard-bot-list';
 import Cards from './cards';
 import InfoPanel from './info-panel';
 
@@ -18,7 +19,7 @@ const Dashboard = observer(({ handleTabChange }: TDashboardProps) => {
     const { dashboard, load_modal } = useStore();
     const { active_tour } = dashboard;
     const { dashboard_strategies } = load_modal;
-    const has_dashboard_strategies = dashboard_strategies.length > 0;
+    const has_dashboard_strategies = getDashboardManageableStrategies(dashboard_strategies).length > 0;
 
     return (
         <div className='bot-dashboard'>

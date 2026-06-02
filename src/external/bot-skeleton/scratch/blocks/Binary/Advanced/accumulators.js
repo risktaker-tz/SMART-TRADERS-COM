@@ -229,12 +229,12 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.accumulator_survived_at_l
 window.Blockly.Blocks.accumulator_sell_at_ticks = {
     init() {
         this.jsonInit({
-            message0: localize('sell accumulator at %1 ticks'),
+            message0: localize('sell accumulator at target %1 ticks'),
             args0: [{ type: 'input_value', name: 'COUNT', check: 'Number' }],
             previousStatement: null,
             nextStatement: null,
             ...accumulatorColours,
-            tooltip: localize('Closes the open accumulator when the current tick count reaches the selected target.'),
+            tooltip: localize('Closes the open accumulator when the current tick count reaches the editable selected target.'),
             category: window.Blockly.Categories.Advanced_Market,
         });
     },

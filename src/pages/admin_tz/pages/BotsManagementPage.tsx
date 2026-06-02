@@ -37,7 +37,7 @@ const BotsManagementPage: React.FC = () => {
 				<div label='Categories'>
 					<BotCategoryManagement />
 				</div>
-				<div label='Admin Guides'>
+				<div label='Admin Posts'>
 					<AdminGuidesManagement />
 				</div>
 			</Tabs>
