@@ -1520,7 +1520,7 @@ export default Engine =>
                 data: this.tradeOptions.amount,
             });
 
-            const createPurchasePromise = contract_type =>
+            const createPurchasePromise = (contract_type, index) =>
                 new Promise((resolve, reject) => {
                     const onSuccess = response => {
                         const { buy } = response;
@@ -1557,6 +1557,7 @@ export default Engine =>
 
                     const coordinatedTradeOptions = {
                         ...this.tradeOptions,
+                        amount: this.getConfiguredHedgeLegStake?.(contract_type, index) || this.tradeOptions.amount,
                         date_start: coordinatedStartEpoch,
                     };
                     const trade_option = tradeOptionToBuy(contract_type, coordinatedTradeOptions);
@@ -1587,7 +1588,7 @@ export default Engine =>
                     }
                 });
 
-            return Promise.all(contractTypes.map(createPurchasePromise))
+            return Promise.all(contractTypes.map((contractType, index) => createPurchasePromise(contractType, index)))
                 .then(responses => {
                     delayIndex = 0;
                     const legs = {};
@@ -1595,7 +1596,7 @@ export default Engine =>
                     const contractIds = responses.map((response, index) => {
                         const contract_type = contractTypes[index];
                         const contractId = response.buy.contract_id;
-                        const legKey = `${contract_type}_${index}`;
+                        const legKey = this.normalizeConfiguredHedgeLegKey?.(contract_type, index) || `${contract_type}_${index}`;
 
                         legs[legKey] = {
                             contractType: contract_type,

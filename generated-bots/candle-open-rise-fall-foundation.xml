@@ -67,6 +67,22 @@
                 <next>
                   <block type="advanced_simultaneous_configured_contracts" id="simultaneous_configured_contracts_candle_open">
                     <field name="ENABLED">TRUE</field>
+                    <next>
+                      <block type="advanced_independent_hedge_leg_recovery" id="independent_leg_recovery_candle_open">
+                        <field name="ENABLED">TRUE</field>
+                        <field name="RECOVER_WINNING_LEG">FALSE</field>
+                        <value name="BASE_STAKE">
+                          <block type="variables_get" id="get_candle_current_stake_recovery_base">
+                            <field name="VAR" id="co_current_stake" variabletype="">Current Stake</field>
+                          </block>
+                        </value>
+                        <value name="FACTOR">
+                          <block type="variables_get" id="get_candle_martingale_factor_recovery">
+                            <field name="VAR" id="co_martingale_factor" variabletype="">Martingale Factor</field>
+                          </block>
+                        </value>
+                      </block>
+                    </next>
                   </block>
                 </next>
               </block>
@@ -105,77 +121,7 @@
   </block>
   <block type="after_purchase" id="after_purchase_candle_open" x="760" y="248">
     <statement name="AFTERPURCHASE_STACK">
-      <block type="controls_if" id="if_candle_hedge_win">
-        <value name="IF0">
-          <block type="hedge_result_is" id="hedge_result_win_candle_open">
-            <field name="HEDGE_RESULT">win</field>
-          </block>
-        </value>
-        <statement name="DO0">
-          <block type="variables_set" id="reset_candle_stake_after_win">
-            <field name="VAR" id="co_current_stake" variabletype="">Current Stake</field>
-            <value name="VALUE">
-              <block type="variables_get" id="get_candle_base_stake_after_win">
-                <field name="VAR" id="co_base_stake" variabletype="">Base Stake</field>
-              </block>
-            </value>
-            <next>
-              <block type="notify" id="notify_candle_reset_after_win">
-                <field name="NOTIFICATION_TYPE">success</field>
-                <field name="NOTIFICATION_SOUND">silent</field>
-                <value name="MESSAGE">
-                  <shadow type="text" id="text_candle_reset_after_win">
-                    <field name="TEXT">Hedge recovered. Stake reset to base.</field>
-                  </shadow>
-                </value>
-              </block>
-            </next>
-          </block>
-        </statement>
-        <next>
-          <block type="controls_if" id="if_candle_hedge_loss">
-            <value name="IF0">
-              <block type="hedge_result_is" id="hedge_result_loss_candle_open">
-                <field name="HEDGE_RESULT">loss</field>
-              </block>
-            </value>
-            <statement name="DO0">
-              <block type="variables_set" id="multiply_candle_stake_after_loss">
-                <field name="VAR" id="co_current_stake" variabletype="">Current Stake</field>
-                <value name="VALUE">
-                  <block type="math_arithmetic" id="candle_stake_times_martingale">
-                    <field name="OP">MULTIPLY</field>
-                    <value name="A">
-                      <block type="variables_get" id="get_candle_current_stake_after_loss">
-                        <field name="VAR" id="co_current_stake" variabletype="">Current Stake</field>
-                      </block>
-                    </value>
-                    <value name="B">
-                      <block type="variables_get" id="get_candle_martingale_factor_after_loss">
-                        <field name="VAR" id="co_martingale_factor" variabletype="">Martingale Factor</field>
-                      </block>
-                    </value>
-                  </block>
-                </value>
-                <next>
-                  <block type="notify" id="notify_candle_martingale_after_loss">
-                    <field name="NOTIFICATION_TYPE">warn</field>
-                    <field name="NOTIFICATION_SOUND">silent</field>
-                    <value name="MESSAGE">
-                      <shadow type="text" id="text_candle_martingale_after_loss">
-                        <field name="TEXT">Hedge loss. Martingale stake applied for recovery.</field>
-                      </shadow>
-                    </value>
-                  </block>
-                </next>
-              </block>
-            </statement>
-            <next>
-              <block type="trade_again" id="trade_again_candle_open"></block>
-            </next>
-          </block>
-        </next>
-      </block>
+      <block type="trade_again" id="trade_again_candle_open"></block>
     </statement>
   </block>
   <block type="before_purchase" id="before_purchase_candle_open" x="0" y="560">

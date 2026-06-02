@@ -193,6 +193,95 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return Number(state.currentStake || this.tradeOptions?.amount || 1);
     }
 
+    normalizeConfiguredHedgeLegKey(contractType, index = 0) {
+        const type = String(contractType || '').toUpperCase();
+        if (type === 'CALL') return 'rise';
+        if (type === 'PUT') return 'fall';
+        return `${type || 'LEG'}_${index}`;
+    }
+
+    configureConfiguredHedgeLegRecovery(config = {}) {
+        const enabled = Boolean(config.enabled);
+        const baseStakeValue = Number(config.baseStake);
+        const fallbackStake = Number(this.tradeOptions?.amount || this.getManagedStake() || 1);
+        const baseStake = Number.isFinite(baseStakeValue) && baseStakeValue > 0 ? baseStakeValue : fallbackStake;
+        const factorValue = Number(config.factor);
+        const factor = Number.isFinite(factorValue) && factorValue > 0 ? factorValue : 2;
+
+        this.configuredHedgeLegRecovery = {
+            enabled,
+            baseStake,
+            factor,
+            recoverWinningLeg: Boolean(config.recoverWinningLeg),
+            legStakes: enabled ? this.configuredHedgeLegRecovery?.legStakes || {} : {},
+        };
+
+        return this.configuredHedgeLegRecovery;
+    }
+
+    getConfiguredHedgeLegStake(contractType, index = 0) {
+        const recovery = this.configuredHedgeLegRecovery;
+        if (!recovery?.enabled) {
+            return Number(this.tradeOptions?.amount || this.getManagedStake() || 1);
+        }
+
+        const key = this.normalizeConfiguredHedgeLegKey(contractType, index);
+        if (!Number.isFinite(Number(recovery.legStakes[key])) || Number(recovery.legStakes[key]) <= 0) {
+            recovery.legStakes[key] = recovery.baseStake;
+        }
+
+        return Number(recovery.legStakes[key]);
+    }
+
+    updateConfiguredHedgeLegRecovery(hedgeResult) {
+        const recovery = this.configuredHedgeLegRecovery;
+        if (!recovery?.enabled || !hedgeResult?.completed) {
+            return recovery;
+        }
+
+        const baseStake = Number(recovery.baseStake || this.tradeOptions?.amount || 1);
+        const factor = Number(recovery.factor || 2);
+        const legs = hedgeResult.legs || {};
+
+        if (hedgeResult.result === 'win') {
+            Object.keys(legs).forEach(key => {
+                recovery.legStakes[key] = baseStake;
+            });
+            this.setHedgePairEvent({
+                status: 'completed_win',
+                title: 'Hedge recovery completed',
+                details: 'Combined hedge returned to profit. Leg stakes reset to base stake.',
+            });
+            return recovery;
+        }
+
+        if (hedgeResult.result !== 'loss') {
+            return recovery;
+        }
+
+        Object.entries(legs).forEach(([key, leg]) => {
+            const legResult = leg?.result || '';
+            const shouldRecover = recovery.recoverWinningLeg ? legResult === 'win' : legResult === 'loss';
+
+            if (shouldRecover) {
+                const currentStake = Number(recovery.legStakes[key] || leg.stake || baseStake);
+                recovery.legStakes[key] = Number((currentStake * factor).toFixed(8));
+            } else if (!Number.isFinite(Number(recovery.legStakes[key])) || Number(recovery.legStakes[key]) <= 0) {
+                recovery.legStakes[key] = baseStake;
+            }
+        });
+
+        this.setHedgePairEvent({
+            status: 'completed_loss',
+            title: recovery.recoverWinningLeg ? 'Winning-leg recovery applied' : 'Losing-leg recovery applied',
+            details: `Martingale factor ${factor} applied to the ${
+                recovery.recoverWinningLeg ? 'winning' : 'losing'
+            } hedge leg. Recovery continues until the combined hedge is positive.`,
+        });
+
+        return recovery;
+    }
+
     isSessionProfitTargetReached(mode, amount) {
         const threshold = Math.abs(Number(amount) || 0);
         if (!threshold) return false;

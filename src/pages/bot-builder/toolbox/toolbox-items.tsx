@@ -694,6 +694,20 @@ export const ToolboxItems = () =>
                             </Shadow>
                         </Value>
                     </Block>
+                    <Block type='advanced_independent_hedge_leg_recovery'>
+                        <Field name='ENABLED'>TRUE</Field>
+                        <Field name='RECOVER_WINNING_LEG'>FALSE</Field>
+                        <Value name='BASE_STAKE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='FACTOR'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>2</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
                     <Block type='money_multiply_stake_variable'>
                         <Field name='VAR'>stake</Field>
                         <Value name='FACTOR'>

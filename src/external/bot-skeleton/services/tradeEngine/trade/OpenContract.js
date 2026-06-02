@@ -119,6 +119,8 @@ export default Engine =>
                                 details: `Combined profit/loss ${rounded_profit} ${contract.currency}.`,
                             });
 
+                            this.updateConfiguredHedgeLegRecovery?.(this.lastHedgeResult);
+
                             this.activeHedgePair = null;
                             this.bulkContractIds = [];
                         }

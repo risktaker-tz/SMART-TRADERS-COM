@@ -77,6 +77,7 @@ const getBotInterface = tradeEngine => {
         resetManagedStake: () => tradeEngine.resetManagedStake(),
         limitManagedStake: maxStake => tradeEngine.limitManagedStake(maxStake),
         getManagedStake: () => tradeEngine.getManagedStake(),
+        configureConfiguredHedgeLegRecovery: config => tradeEngine.configureConfiguredHedgeLegRecovery(config),
         isSessionProfitTargetReached: (mode, amount) => tradeEngine.isSessionProfitTargetReached(mode, amount),
         isLastContractResult: result => tradeEngine.isLastContractResult(result),
         consumeDigitZoneEvent: () => tradeEngine.consumeDigitZoneEvent(),
