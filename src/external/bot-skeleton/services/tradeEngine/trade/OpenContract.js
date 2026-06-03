@@ -162,6 +162,10 @@ export default Engine =>
                 return;
             }
 
+            const now = Date.now();
+            this.activeHedgePair.recoveryStartedAt = this.activeHedgePair.recoveryStartedAt || now;
+            this.activeHedgePair.recoveryAttempts = Number(this.activeHedgePair.recoveryAttempts || 0) + 1;
+
             const missing_contract_ids = this.activeHedgePair.contractIds.filter(
                 contract_id => !this.activeHedgePair.soldContracts?.[contract_id]
             );
@@ -183,6 +187,23 @@ export default Engine =>
                         .catch(() => null)
                 )
             );
+
+            if (!this.activeHedgePair?.contractIds?.length) {
+                return;
+            }
+
+            const still_missing_contract_ids = this.activeHedgePair.contractIds.filter(
+                contract_id => !this.activeHedgePair.soldContracts?.[contract_id]
+            );
+            const recovery_age_ms = Date.now() - Number(this.activeHedgePair.recoveryStartedAt || Date.now());
+            const should_continue_recovery =
+                still_missing_contract_ids.length > 0 &&
+                recovery_age_ms < 2 * 60 * 1000 &&
+                Number(this.activeHedgePair.recoveryAttempts || 0) < 30;
+
+            if (should_continue_recovery) {
+                this.scheduleHedgePairSettlementRecovery?.(4000);
+            }
         }
 
         waitForAfter() {
