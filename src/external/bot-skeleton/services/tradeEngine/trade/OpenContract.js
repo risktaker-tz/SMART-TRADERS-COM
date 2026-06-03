@@ -34,7 +34,11 @@ export default Engine =>
             if (this.isSold) {
                 let is_hedge_contract = false;
 
-                if (this.activeHedgePair?.contractIds?.includes(contract.contract_id)) {
+                if (
+                    this.activeHedgePair?.contractIds?.some(
+                        contract_id => String(contract_id) === String(contract.contract_id)
+                    )
+                ) {
                     is_hedge_contract = true;
                     const has_processed_hedge_contract = this.activeHedgePair.soldContracts?.[contract.contract_id];
 
@@ -167,7 +171,7 @@ export default Engine =>
             this.activeHedgePair.recoveryAttempts = Number(this.activeHedgePair.recoveryAttempts || 0) + 1;
 
             const missing_contract_ids = this.activeHedgePair.contractIds.filter(
-                contract_id => !this.activeHedgePair.soldContracts?.[contract_id]
+                contract_id => !this.activeHedgePair.soldContracts?.[String(contract_id)]
             );
 
             if (!missing_contract_ids.length) {
@@ -193,7 +197,7 @@ export default Engine =>
             }
 
             const still_missing_contract_ids = this.activeHedgePair.contractIds.filter(
-                contract_id => !this.activeHedgePair.soldContracts?.[contract_id]
+                contract_id => !this.activeHedgePair.soldContracts?.[String(contract_id)]
             );
             const recovery_age_ms = Date.now() - Number(this.activeHedgePair.recoveryStartedAt || Date.now());
             const should_continue_recovery =
@@ -222,11 +226,13 @@ export default Engine =>
         }
 
         expectedContractId(contractId) {
+            const normalized_contract_id = String(contractId);
+
             return (
-                (this.contractId && contractId === this.contractId) ||
+                (this.contractId && normalized_contract_id === String(this.contractId)) ||
                 (Array.isArray(this.bulkContractIds) &&
                     this.bulkContractIds.length > 0 &&
-                    this.bulkContractIds.includes(contractId))
+                    this.bulkContractIds.some(item => String(item) === normalized_contract_id))
             );
         }
 
