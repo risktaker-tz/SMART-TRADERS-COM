@@ -780,6 +780,9 @@ export const ToolboxItems = () =>
                         </Value>
                     </Block>
                 </Category>
+                <Category id='advanced_execution_controls' name={localize('Execution controls')}>
+                    <Block type='advanced_stable_restart' />
+                </Category>
                 <Category id='advanced_market_groups' name={localize('Market groups')}>
                     <Block type='advanced_market_group'>
                         <Field name='GROUP'>continuous_indices</Field>

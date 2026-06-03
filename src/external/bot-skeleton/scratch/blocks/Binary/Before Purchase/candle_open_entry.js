@@ -8,6 +8,32 @@ const numberCode = (block, inputName, fallback) =>
         window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC
     ) || fallback;
 
+const CANDLE_TIMEFRAME_OPTIONS = [
+    [localize('Use default candle interval'), 'DEFAULT'],
+    [localize('1 minute'), '60'],
+    [localize('2 minutes'), '120'],
+    [localize('3 minutes'), '180'],
+    [localize('5 minutes'), '300'],
+    [localize('10 minutes'), '600'],
+    [localize('15 minutes'), '900'],
+    [localize('20 minutes'), '1200'],
+    [localize('30 minutes'), '1800'],
+    [localize('45 minutes'), '2700'],
+    [localize('1 hour'), '3600'],
+    [localize('2 hours'), '7200'],
+    [localize('3 hours'), '10800'],
+    [localize('4 hours'), '14400'],
+    [localize('6 hours'), '21600'],
+    [localize('10 hours'), '36000'],
+    [localize('12 hours'), '43200'],
+    [localize('18 hours'), '64800'],
+    [localize('1 day'), '86400'],
+    [localize('1 week'), '604800'],
+    [localize('1 month'), '2592000'],
+    [localize('1 year'), '31536000'],
+    [localize('Custom seconds'), 'CUSTOM'],
+];
+
 window.Blockly.Blocks.purchase_candle_open_rise_fall = {
     init() {
         this.jsonInit(this.definition());
@@ -16,7 +42,7 @@ window.Blockly.Blocks.purchase_candle_open_rise_fall = {
     definition() {
         return {
             message0: localize('At every new candle open buy %1'),
-            message1: localize('timeframe %1 custom seconds %2'),
+            message1: localize('timeframe %1 seconds %2'),
             args0: [
                 {
                     type: 'field_dropdown',
@@ -31,10 +57,7 @@ window.Blockly.Blocks.purchase_candle_open_rise_fall = {
                 {
                     type: 'field_dropdown',
                     name: 'TIMEFRAME_MODE',
-                    options: [
-                        [localize('Use default candle interval'), 'DEFAULT'],
-                        [localize('Use custom candle seconds'), 'CUSTOM'],
-                    ],
+                    options: CANDLE_TIMEFRAME_OPTIONS,
                 },
                 {
                     type: 'input_value',
@@ -56,9 +79,9 @@ window.Blockly.Blocks.purchase_candle_open_rise_fall = {
         return {
             display_name: localize('Candle open Rise/Fall entry'),
             description: localize(
-                'Buys Rise or Fall once at the start of each new candle. It can follow the default candle interval or use a custom candle interval in seconds.'
+                'Buys Rise or Fall once at the start of each new candle. It can follow the default candle interval, use a preset timeframe, or use custom seconds.'
             ),
-            key_words: localize('candle open, new candle, rise, fall, timed entry'),
+            key_words: localize('candle open, new candle, rise, fall, timed entry, timeframe, seconds'),
         };
     },
     onchange(event) {

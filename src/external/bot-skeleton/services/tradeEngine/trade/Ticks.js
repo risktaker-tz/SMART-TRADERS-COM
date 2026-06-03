@@ -88,6 +88,22 @@ const getCandleEntryWindowSeconds = granularity => {
     return Math.max(1, Math.min(5, Math.floor(interval * 0.08) || 1));
 };
 
+const getCandleIntervalFromConfig = (rawConfig, defaultInterval) => {
+    const mode = rawConfig.mode || 'DEFAULT';
+    const configuredInterval = Number(rawConfig.customInterval);
+    const presetInterval = Number(mode);
+    const interval =
+        mode === 'CUSTOM'
+            ? configuredInterval
+            : mode === 'DEFAULT'
+              ? defaultInterval
+              : Number.isFinite(presetInterval) && presetInterval > 0
+                ? presetInterval
+                : defaultInterval;
+
+    return Math.max(1, Math.floor(Number.isFinite(interval) && interval > 0 ? interval : 60));
+};
+
 const toRfTicks = prices =>
     prices.slice(1).map((price, index) => {
         const previous = Number(prices[index]);
@@ -194,14 +210,8 @@ export default Engine =>
 
         isCandleOpenEntry(rawConfig = {}) {
             const direction = rawConfig.direction === 'PUT' ? 'PUT' : 'CALL';
-            const mode = rawConfig.mode === 'CUSTOM' ? 'CUSTOM' : 'DEFAULT';
-            const configuredInterval = Number(rawConfig.customInterval);
             const defaultInterval = Number(this.options?.candleInterval || window.BinaryBotPrivateCandleInterval || 60);
-            const interval =
-                mode === 'CUSTOM' && Number.isFinite(configuredInterval) && configuredInterval > 0
-                    ? configuredInterval
-                    : defaultInterval;
-            const granularity = Math.max(1, Math.floor(Number.isFinite(interval) && interval > 0 ? interval : 60));
+            const granularity = getCandleIntervalFromConfig(rawConfig, defaultInterval);
             const lastTick = this.getCachedLastTickRaw();
             const epoch = Number(lastTick?.epoch || 0);
 
@@ -231,6 +241,7 @@ export default Engine =>
             const replaceKey = `candle-open-entry:${rawConfig.blockId || stateKey}`;
             const directionLabel = direction === 'PUT' ? 'Fall' : 'Rise';
             const isInsideEntryWindow = secondsIntoCandle <= entryWindowSeconds;
+            this.clearExpiredCandleOpenTradeCountdown(epoch);
             const notifyWaitingCountdown = () => {
                 if (state.lastWaitingCountdownSecond === secondsToNextCandle) {
                     return;
@@ -331,20 +342,59 @@ export default Engine =>
                 )
             );
             const secondsToClose = Math.max(0, Math.ceil(Number(countdown.closeEpoch || 0) - epoch));
+            const isClosed = Boolean(contract.is_sold || contract.is_expired || contract.exit_tick || contract.exit_tick_time);
 
             if (countdown.lastSecond === secondsToClose) {
+                if (secondsToClose <= 0 && isClosed) {
+                    this.clearCandleOpenTradeCountdown();
+                }
                 return;
             }
 
             countdown.lastSecond = secondsToClose;
             notify(
                 'journal__text--info',
-                `Trade active on ${formatCandleInterval(countdown.granularity)} candle: candle closes in ${secondsToClose}s.`,
+                secondsToClose <= 0
+                    ? `Trade window completed on ${formatCandleInterval(
+                          countdown.granularity
+                      )} candle; waiting for settlement and next restart.`
+                    : `Trade active on ${formatCandleInterval(countdown.granularity)} candle: candle closes in ${secondsToClose}s.`,
                 {
                     block_id: countdown.blockId,
                     replace_key: countdown.replaceKey,
                 }
             );
+
+            if (secondsToClose <= 0 && isClosed) {
+                this.clearCandleOpenTradeCountdown();
+            }
+        }
+
+        clearExpiredCandleOpenTradeCountdown(epoch) {
+            const countdown = this.activeCandleOpenTradeCountdown;
+
+            if (!countdown) {
+                return;
+            }
+
+            const currentEpoch = Math.floor(Number(epoch || this.getCachedLastTickRaw()?.epoch || Date.now() / 1000));
+            const closeEpoch = Number(countdown.closeEpoch || 0);
+
+            if (!closeEpoch || currentEpoch < closeEpoch) {
+                return;
+            }
+
+            notify(
+                'journal__text--info',
+                `Trade window completed on ${formatCandleInterval(
+                    countdown.granularity
+                )} candle; restart monitor is armed for the next opportunity.`,
+                {
+                    block_id: countdown.blockId,
+                    replace_key: countdown.replaceKey,
+                }
+            );
+            this.clearCandleOpenTradeCountdown();
         }
 
         clearCandleOpenTradeCountdown() {

@@ -121,7 +121,7 @@
   </block>
   <block type="after_purchase" id="after_purchase_candle_open" x="760" y="248">
     <statement name="AFTERPURCHASE_STACK">
-      <block type="trade_again" id="trade_again_candle_open"></block>
+      <block type="advanced_stable_restart" id="stable_restart_candle_open"></block>
     </statement>
   </block>
   <block type="before_purchase" id="before_purchase_candle_open" x="0" y="560">
