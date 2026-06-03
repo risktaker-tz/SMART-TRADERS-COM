@@ -17,6 +17,23 @@ const toNumber = (value, fallback) => {
 const hasValue = value =>
     value !== undefined && value !== null && !(typeof value === 'object' && Object.keys(value).length === 0);
 
+const durationToMilliseconds = (duration, durationUnit, fallback = 10000) => {
+    const value = Math.max(1, Math.floor(toNumber(duration, 1)));
+    const unit = String(durationUnit || 't').toLowerCase();
+    const multipliers = {
+        s: 1000,
+        m: 60 * 1000,
+        h: 60 * 60 * 1000,
+        d: 24 * 60 * 60 * 1000,
+    };
+
+    if (multipliers[unit]) {
+        return value * multipliers[unit];
+    }
+
+    return fallback;
+};
+
 export default Engine =>
     class Purchase extends Engine {
         getHedgePairEvent() {
@@ -1623,6 +1640,11 @@ export default Engine =>
                     this.bulkContractIds = contractIds;
                     const lastResponse = responses[responses.length - 1];
                     this.contractId = lastResponse.buy.contract_id;
+                    this.scheduleHedgePairSettlementRecovery?.(
+                        durationToMilliseconds(this.tradeOptions?.duration, this.tradeOptions?.duration_unit, 15000) +
+                            (coordinatedStartEpoch ? Math.max(0, coordinatedStartEpoch * 1000 - Date.now()) : 0) +
+                            8000
+                    );
                     this.store.dispatch(purchaseSuccessful());
 
                     return responses;
