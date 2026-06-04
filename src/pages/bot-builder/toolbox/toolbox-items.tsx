@@ -708,6 +708,24 @@ export const ToolboxItems = () =>
                             </Shadow>
                         </Value>
                     </Block>
+                    <Block type='advanced_independent_position_recovery'>
+                        <Field name='ENABLED'>TRUE</Field>
+                        <Value name='BASE_STAKE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='FACTOR'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>2</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='CYCLE_TARGET'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
                     <Block type='money_multiply_stake_variable'>
                         <Field name='VAR'>stake</Field>
                         <Value name='FACTOR'>
@@ -782,6 +800,24 @@ export const ToolboxItems = () =>
                 </Category>
                 <Category id='advanced_execution_controls' name={localize('Execution controls')}>
                     <Block type='advanced_stable_restart' />
+                    <Block type='advanced_multi_market_synchronized_entry'>
+                        <Field name='ENABLED'>TRUE</Field>
+                        <Field name='BOLLINGER_FILTER_ENABLED'>TRUE</Field>
+                        <mutation items='4' />
+                        <Field name='GROUP_ENABLED0'>TRUE</Field>
+                        <Field name='GROUP0'>continuous_indices</Field>
+                        <Field name='GROUP_ENABLED1'>TRUE</Field>
+                        <Field name='GROUP1'>daily_reset_indices</Field>
+                        <Field name='GROUP_ENABLED2'>TRUE</Field>
+                        <Field name='GROUP2'>jump_indices</Field>
+                        <Field name='GROUP_ENABLED3'>TRUE</Field>
+                        <Field name='GROUP3'>step_indices</Field>
+                        <Value name='MARKET_COUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>2</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
                 </Category>
                 <Category id='advanced_market_groups' name={localize('Market groups')}>
                     <Block type='advanced_market_group'>
@@ -793,6 +829,32 @@ export const ToolboxItems = () =>
                     </Block>
                 </Category>
                 <Category id='advanced_market_scanner' name={localize('Market scanner')}>
+                    <Block type='advanced_bollinger_side_filter'>
+                        <Field name='ENABLED'>TRUE</Field>
+                        <Field name='MODE'>auto</Field>
+                        <Field name='APPLY_TO'>close</Field>
+                        <Field name='TIMEFRAME'>default</Field>
+                        <Value name='CUSTOM_SECONDS'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>60</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='PERIOD'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>10</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='DEVIATION'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>0.9</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='SHIFT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>0</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
                     <Block type='advanced_scan_market'>
                         <Value name='SYMBOL'>
                             <Block type='advanced_market_from_group'>

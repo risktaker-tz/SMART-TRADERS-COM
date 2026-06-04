@@ -1,0 +1,255 @@
+import { localize } from '@deriv-com/translations';
+import { modifyContextMenu } from '../../../utils';
+
+const colours = {
+    colour: window.Blockly.Colours.Special2.colour,
+    colourSecondary: window.Blockly.Colours.Special2.colourSecondary,
+    colourTertiary: window.Blockly.Colours.Special2.colourTertiary,
+};
+
+const scannerColours = {
+    colour: window.Blockly.Colours.Special1.colour,
+    colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+    colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+};
+
+const groupOptions = [
+    [localize('Continuous Indices'), 'continuous_indices'],
+    [localize('Daily Reset Indices'), 'daily_reset_indices'],
+    [localize('Jump Indices'), 'jump_indices'],
+    [localize('Step Indices'), 'step_indices'],
+];
+
+const timeframeOptions = [
+    [localize('default candle time'), 'default'],
+    [localize('custom seconds'), 'custom'],
+    [localize('1 minute'), '60'],
+    [localize('2 minutes'), '120'],
+    [localize('3 minutes'), '180'],
+    [localize('5 minutes'), '300'],
+    [localize('10 minutes'), '600'],
+    [localize('15 minutes'), '900'],
+];
+
+const numberCode = (block, inputName, fallback) =>
+    window.Blockly.JavaScript.javascriptGenerator.valueToCode(
+        block,
+        inputName,
+        window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC
+    ) || fallback;
+
+window.Blockly.Blocks.advanced_bollinger_side_filter = {
+    init() {
+        this.jsonInit({
+            message0: localize('Bollinger side filter %1 mode %2'),
+            message1: localize('period %1 deviation %2 shift %3'),
+            message2: localize('apply to %1 timeframe %2 custom seconds %3'),
+            args0: [
+                { type: 'field_checkbox', name: 'ENABLED', checked: true },
+                {
+                    type: 'field_dropdown',
+                    name: 'MODE',
+                    options: [
+                        [localize('auto side'), 'auto'],
+                        [localize('Rise only'), 'rise'],
+                        [localize('Fall only'), 'fall'],
+                    ],
+                },
+            ],
+            args1: [
+                { type: 'input_value', name: 'PERIOD', check: 'Number' },
+                { type: 'input_value', name: 'DEVIATION', check: 'Number' },
+                { type: 'input_value', name: 'SHIFT', check: 'Number' },
+            ],
+            args2: [
+                {
+                    type: 'field_dropdown',
+                    name: 'APPLY_TO',
+                    options: [
+                        [localize('close'), 'close'],
+                        [localize('open'), 'open'],
+                        [localize('high'), 'high'],
+                        [localize('low'), 'low'],
+                    ],
+                },
+                { type: 'field_dropdown', name: 'TIMEFRAME', options: timeframeOptions },
+                { type: 'input_value', name: 'CUSTOM_SECONDS', check: 'Number' },
+            ],
+            previousStatement: null,
+            nextStatement: null,
+            ...scannerColours,
+            tooltip: localize('Stores the Bollinger breakout settings used by advanced candle-open market filters.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+        this.setInputsInline(false);
+    },
+    meta() {
+        return {
+            display_name: localize('Bollinger side filter'),
+            description: localize('Configures Rise/Fall direction filtering from confirmed Bollinger breakouts.'),
+            key_words: localize('bollinger, side filter, rise, fall, candle open, multi market'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_bollinger_side_filter = block => {
+    const enabled = block.getFieldValue('ENABLED') === 'TRUE';
+    const mode = block.getFieldValue('MODE') || 'auto';
+    const applyTo = block.getFieldValue('APPLY_TO') || 'close';
+    const timeframe = block.getFieldValue('TIMEFRAME') || 'default';
+    const period = numberCode(block, 'PERIOD', '10');
+    const deviation = numberCode(block, 'DEVIATION', '0.9');
+    const shift = numberCode(block, 'SHIFT', '0');
+    const customSeconds = numberCode(block, 'CUSTOM_SECONDS', '60');
+
+    return `window.BinaryBotBollingerSideFilter = {
+    enabled: ${enabled},
+    mode: '${mode}',
+    applyTo: '${applyTo}',
+    timeframe: '${timeframe}',
+    period: Number(${period} || 10),
+    deviation: Number(${deviation} || 0.9),
+    shift: Number(${shift} || 0),
+    customSeconds: Number(${customSeconds} || 60)
+};\n`;
+};
+
+const addGroupInput = (block, index) => {
+    block
+        .appendDummyInput(`GROUP_ROW${index}`)
+        .appendField(index === 0 ? localize('market groups') : localize('and'))
+        .appendField(new window.Blockly.FieldCheckbox('TRUE'), `GROUP_ENABLED${index}`)
+        .appendField(new window.Blockly.FieldDropdown(groupOptions), `GROUP${index}`);
+};
+
+window.Blockly.Blocks.advanced_multi_market_synchronized_entry = {
+    init() {
+        this.itemCount_ = 4;
+        this.appendDummyInput('HEADER')
+            .appendField(localize('Multi-market synchronized entry'))
+            .appendField(new window.Blockly.FieldCheckbox('TRUE'), 'ENABLED');
+        this.appendDummyInput('FILTER')
+            .appendField(localize('use Bollinger side filter'))
+            .appendField(new window.Blockly.FieldCheckbox('TRUE'), 'BOLLINGER_FILTER_ENABLED');
+        for (let index = 0; index < this.itemCount_; index++) {
+            addGroupInput(this, index);
+        }
+        this.appendValueInput('MARKET_COUNT').setCheck('Number').appendField(localize('market trades'));
+        this.setPreviousStatement(true);
+        this.setNextStatement(true);
+        this.setColour(scannerColours.colour);
+        this.setTooltip(
+            localize(
+                'Enables synchronized advanced entries across selected market groups. It preserves the XML structure used by Candle Open Rise/Fall Multi-Market V2.'
+            )
+        );
+        this.setInputsInline(false);
+    },
+    mutationToDom() {
+        const container = document.createElement('mutation');
+        container.setAttribute('items', this.itemCount_);
+        return container;
+    },
+    domToMutation(xmlElement) {
+        const count = Math.max(1, Math.min(20, Number(xmlElement.getAttribute('items')) || 4));
+        for (let index = 0; index < this.itemCount_; index++) {
+            this.removeInput(`GROUP_ROW${index}`, true);
+        }
+        this.itemCount_ = count;
+        for (let index = 0; index < this.itemCount_; index++) {
+            addGroupInput(this, index);
+        }
+    },
+    meta() {
+        return {
+            display_name: localize('Multi-market synchronized entry'),
+            description: localize(
+                'Configures candle-open bots to execute synchronized entries from selected Rise/Fall compatible market groups.'
+            ),
+            key_words: localize('multi market, synchronized entry, candle open, market groups, rise fall'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_multi_market_synchronized_entry = block => {
+    const enabled = block.getFieldValue('ENABLED') === 'TRUE';
+    const bollingerFilterEnabled = block.getFieldValue('BOLLINGER_FILTER_ENABLED') === 'TRUE';
+    const marketCount = numberCode(block, 'MARKET_COUNT', '2');
+    const groups = [];
+
+    for (let index = 0; index < (block.itemCount_ || 4); index++) {
+        if (block.getFieldValue(`GROUP_ENABLED${index}`) === 'TRUE') {
+            groups.push(block.getFieldValue(`GROUP${index}`) || 'continuous_indices');
+        }
+    }
+
+    return `window.BinaryBotMultiMarketSynchronizedEntry = {
+    enabled: ${enabled},
+    bollingerFilterEnabled: ${bollingerFilterEnabled},
+    groups: ${JSON.stringify(groups)},
+    marketCount: Math.max(1, Math.min(20, Number(${marketCount} || 2)))
+};
+window.BinaryBotPurchaseAllConfiguredContracts = ${enabled};\n`;
+};
+
+window.Blockly.Blocks.advanced_independent_position_recovery = {
+    init() {
+        this.jsonInit({
+            message0: localize('Independent position recovery %1'),
+            message1: localize('base stake %1 martingale factor %2'),
+            message2: localize('profit cycles %1'),
+            args0: [{ type: 'field_checkbox', name: 'ENABLED', checked: true }],
+            args1: [
+                { type: 'input_value', name: 'BASE_STAKE', check: 'Number' },
+                { type: 'input_value', name: 'FACTOR', check: 'Number' },
+            ],
+            args2: [{ type: 'input_value', name: 'CYCLE_TARGET', check: 'Number' }],
+            previousStatement: null,
+            nextStatement: null,
+            ...colours,
+            tooltip: localize(
+                'Applies independent martingale recovery per configured position leg. Winning legs reset without changing losing-leg progression.'
+            ),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+        this.setInputsInline(false);
+    },
+    meta() {
+        return {
+            display_name: localize('Independent position recovery'),
+            description: localize(
+                'Compatibility recovery block for Candle Open Rise/Fall Multi-Market V2. It maps to the existing independent hedge-leg recovery engine.'
+            ),
+            key_words: localize('position recovery, martingale, independent legs, multi market, candle open'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_independent_position_recovery = block => {
+    const enabled = block.getFieldValue('ENABLED') === 'TRUE';
+    const baseStake = numberCode(block, 'BASE_STAKE', 'Bot.getManagedStake()');
+    const factor = numberCode(block, 'FACTOR', '2');
+    const cycleTarget = numberCode(block, 'CYCLE_TARGET', '1');
+
+    return `window.BinaryBotIndependentPositionRecovery = {
+    enabled: ${enabled},
+    baseStake: Number(${baseStake} || Bot.getManagedStake()),
+    factor: Number(${factor} || 2),
+    cycleTarget: Math.max(1, Number(${cycleTarget} || 1))
+};
+Bot.configureConfiguredHedgeLegRecovery({
+    enabled: ${enabled},
+    baseStake: Number(${baseStake} || Bot.getManagedStake()),
+    factor: Number(${factor} || 2),
+    recoverWinningLeg: false
+});\n`;
+};
