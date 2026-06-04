@@ -81,6 +81,52 @@
                 defineFallback('sessionStorage', safeStorage('sessionStorage'));
                 defineFallback('navigator', window.navigator || { userAgent: '' });
                 defineFallback('performance', window.performance || { now: function () { return Date.now(); } });
+
+                var recoveryFlag = 'dsmart.preapp_recovery_reloaded';
+                var clearRuntimeCaches = function () {
+                    var tasks = [];
+                    if (window.caches && caches.keys) {
+                        tasks.push(caches.keys().then(function (names) {
+                            return Promise.all(names.map(function (name) { return caches.delete(name); }));
+                        }));
+                    }
+                    if (window.navigator && navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+                        tasks.push(navigator.serviceWorker.getRegistrations().then(function (registrations) {
+                            return Promise.all(registrations.map(function (registration) {
+                                return registration.update();
+                            }));
+                        }));
+                    }
+                    return Promise.all(tasks).catch(function () {});
+                };
+                var reloadFreshShell = function () {
+                    try {
+                        if (sessionStorage.getItem(recoveryFlag) === '1') return;
+                        sessionStorage.setItem(recoveryFlag, '1');
+                    } catch (error) {
+                        return;
+                    }
+                    clearRuntimeCaches().then(function () {
+                        var url = new URL(window.location.href);
+                        url.searchParams.set('app_refresh', Date.now().toString());
+                        window.location.replace(url.toString());
+                    });
+                };
+                var isStaticChunk = function (target) {
+                    var source = target && (target.src || target.href || '');
+                    return /\/static\/(js|css)\//.test(source);
+                };
+                window.addEventListener('error', function (event) {
+                    if (isStaticChunk(event.target) || /loading (css )?chunk|failed to fetch dynamically imported module/i.test(String(event.message || ''))) {
+                        event.preventDefault();
+                        reloadFreshShell();
+                    }
+                }, true);
+                window.addEventListener('load', function () {
+                    try {
+                        sessionStorage.removeItem(recoveryFlag);
+                    } catch (error) {}
+                });
             })();
         </script>
     </head>

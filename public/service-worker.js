@@ -1,5 +1,5 @@
 // Service Worker for The smart Traders PWA
-const CACHE_NAME = 'dsmart-traders-secure-v8';
+const CACHE_NAME = 'dsmart-traders-secure-v9';
 const urlsToCache = [
   '/manifest.json',
   '/custom-logos/512X512-TST.png'
