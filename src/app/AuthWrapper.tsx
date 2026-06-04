@@ -21,6 +21,16 @@ const setLocalStorageToken = async (
     setTokenError: React.Dispatch<React.SetStateAction<string | null>>,
     setIsAuthError: React.Dispatch<React.SetStateAction<boolean>>
 ) => {
+    const waitForApiConnection = async (timeoutMs = 8000) => {
+        const startedAt = Date.now();
+        while (api_base.api?.connection?.readyState !== WebSocket.OPEN) {
+            if (Date.now() - startedAt > timeoutMs) {
+                throw new Error('Deriv connection timed out during login.');
+            }
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+    };
+
     // Helper function to check if account is a wallet account (VRW or CRW)
     // Wallet accounts cannot perform trading transactions via API
     const isWalletAccount = (account: string): boolean => {
@@ -229,18 +239,7 @@ const setLocalStorageToken = async (
                 
                 if (api_base?.api) {
                     // Wait for WebSocket connection
-                    if (api_base.api.connection?.readyState !== WebSocket.OPEN) {
-                        await new Promise((resolve) => {
-                            const checkConnection = () => {
-                                if (api_base.api?.connection?.readyState === WebSocket.OPEN) {
-                                    resolve(true);
-                                } else {
-                                    setTimeout(checkConnection, 100);
-                                }
-                            };
-                            checkConnection();
-                        });
-                    }
+                    await waitForApiConnection();
                     
                     // Re-authorize ALL accounts
                     const allAccountDetails: TAuthData[] = [];
@@ -318,8 +317,11 @@ const setLocalStorageToken = async (
                         setIsAuthError(false);
                         return; // Success - exit
                     }
+
+                    clearAuthData();
                 }
             } catch (error) {
+                clearAuthData();
                 // Fall through to normal auth flow below
             }
         }

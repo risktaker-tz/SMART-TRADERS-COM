@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useEffect } from 'react';
 import Cookies from 'js-cookie';
 import RootStore from '@/stores/root-store';
+import { clearAuthData } from '@/utils/auth-utils';
 
 /**
  * Provides an object with properties: `oAuthLogout`, `retriggerOAuth2Login`, and `isSingleLoggingIn`.
@@ -57,11 +58,14 @@ export const useOauth2 = ({
         try {
             if (handleLogout) {
                 await handleLogout();
+            } else {
+                await client?.logout();
             }
-            await client?.logout();
         } catch (error) {
             // eslint-disable-next-line no-console
             console.error(error);
+        } finally {
+            clearAuthData();
         }
     };
 

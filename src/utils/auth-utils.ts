@@ -1,5 +1,6 @@
 import { removeSessionToken } from '@/utils/session-token-utils';
 import { clearAllCopyTradingData } from '@/services/copy-trading-service';
+import Cookies from 'js-cookie';
 
 /**
  * Utility functions for authentication-related operations
@@ -16,8 +17,20 @@ export const clearAuthData = () => {
     localStorage.removeItem('account_type'); // Clear account type when clearing auth data
     localStorage.removeItem('accountsList');
     localStorage.removeItem('clientAccounts');
+    localStorage.removeItem('client_account_details');
+    localStorage.removeItem('client.accounts');
     localStorage.removeItem('callback_token');
+    localStorage.removeItem('session_token');
+    localStorage.removeItem('currency');
     localStorage.removeItem('auth.api_mode');
+    sessionStorage.removeItem('account_token_map');
+    sessionStorage.removeItem('active_loginid');
+    sessionStorage.removeItem('first_account_selected');
+    sessionStorage.removeItem('first_account_loginid');
+    sessionStorage.removeItem('query_param_currency');
+    Cookies.remove('logged_state');
+    Cookies.remove('logged_state', { domain: window.location.hostname });
+    Cookies.set('logged_state', 'false');
     // Clear copy trading data on logout (includes connection cleanup)
     // Don't await - cleanup happens in background
     clearAllCopyTradingData().catch(() => {
