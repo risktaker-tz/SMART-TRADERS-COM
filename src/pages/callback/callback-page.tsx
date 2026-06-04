@@ -51,12 +51,38 @@ const CallbackPage = () => {
                             loginid: account.account,
                             token: account.token,
                             currency: account.currency,
+                            is_virtual: account.account.toUpperCase().startsWith('VR') ? 1 : 0,
+                            balance: 0,
                         };
                         return acc;
                     }, {} as Record<string, any>)
                 )
             );
 
+            localStorage.setItem(
+                'client_account_details',
+                JSON.stringify(
+                    user_accounts.map(account => ({
+                        loginid: account.account,
+                        token: account.token,
+                        currency: account.currency,
+                        is_virtual: account.account.toUpperCase().startsWith('VR') ? 1 : 0,
+                        balance: 0,
+                    }))
+                )
+            );
+            localStorage.setItem(
+                'client.accounts',
+                JSON.stringify(
+                    user_accounts.map(account => ({
+                        loginid: account.account,
+                        token: account.token,
+                        currency: account.currency,
+                        is_virtual: account.account.toUpperCase().startsWith('VR') ? 1 : 0,
+                        balance: 0,
+                    }))
+                )
+            );
             localStorage.setItem('callback_token', user_accounts[0].token);
             localStorage.setItem('authToken', user_accounts[0].token);
             localStorage.setItem('session_token', user_accounts[0].token);

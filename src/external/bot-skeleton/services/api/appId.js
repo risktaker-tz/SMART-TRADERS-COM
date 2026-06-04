@@ -69,6 +69,13 @@ export const V2GetActiveToken = () => {
 };
 
 export const V2GetActiveClientId = () => {
+    const activeLoginid = localStorage.getItem('active_loginid');
+    const auth_api_mode = window.localStorage.getItem('auth.api_mode');
+
+    if (auth_api_mode === 'deriv_v1') {
+        return activeLoginid || null;
+    }
+
     const token = V2GetActiveToken();
 
     if (!token) return null;

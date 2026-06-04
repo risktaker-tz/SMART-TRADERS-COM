@@ -267,14 +267,10 @@ class DerivV1CompatibilityClient {
 
         await this.reconnect(websocket_url);
 
-        const authorize_response = await this.sendRaw({ authorize: this.token });
-        const authorize_error = normalizeError(authorize_response);
-
-        if (authorize_error) {
-            return { authorize: null, error: authorize_error };
-        }
-
-        const authorize = authorize_response?.authorize || this.buildAuthorizeFromAccount(account);
+        // The v1 Options WebSocket returned by the OTP endpoint is already authenticated.
+        // Sending the legacy `{ authorize: token }` message here can fail on the new API
+        // and leave the OAuth callback stuck even though the PKCE login succeeded.
+        const authorize = this.buildAuthorizeFromAccount(account);
         return { authorize, error: null };
     }
 
