@@ -30,6 +30,30 @@ type SubscriptionPromise = Promise<{
     subscription: CurrentSubscription;
 }>;
 
+const getAccountLoginId = (account: any): string =>
+    account?.loginid || account?.login_id || account?.account_id || account?.id || '';
+
+const getAccountCurrency = (account: any): string => account?.currency || account?.currency_code || 'USD';
+
+const isVirtualAccount = (account: any): number => {
+    const account_type = `${account?.account_type || account?.type || account?.group || ''}`.toLowerCase();
+    return account?.is_virtual === 1 || account?.is_virtual === true || account_type.includes('demo') ? 1 : 0;
+};
+
+const normalizeAccount = (account: any) => {
+    const loginid = getAccountLoginId(account);
+    if (!loginid) return null;
+
+    return {
+        ...account,
+        loginid,
+        currency: getAccountCurrency(account),
+        is_virtual: isVirtualAccount(account),
+        is_disabled: Boolean(account?.is_disabled),
+        balance: typeof account?.balance === 'number' ? account.balance : account?.balance ?? 0,
+    };
+};
+
 type TApiBaseApi = {
     connection: {
         readyState: keyof typeof socket_state;
@@ -328,15 +352,7 @@ class APIBase {
             // First, check if authorize response includes account_list (all user accounts)
             if (authorize?.account_list && Array.isArray(authorize.account_list) && authorize.account_list.length > 0) {
                 // Use the full account_list from authorize response (preferred method)
-                accountList = authorize.account_list.map((acc: any) => ({
-                    loginid: acc.loginid,
-                    balance: acc.balance,
-                    currency: acc.currency,
-                    is_virtual: acc.is_virtual || 0,
-                    account_type: acc.account_type,
-                    broker: acc.broker,
-                    landing_company_name: acc.landing_company_name,
-                }));
+                accountList = authorize.account_list.map(normalizeAccount).filter(Boolean);
             } else if (existingAccountDetails) {
                 // Fallback: preserve existing accounts from localStorage and just update current account
                 try {

@@ -30,6 +30,31 @@ export default class ClientStore {
 
     // TODO: fix with self exclusion
 
+    private getAccountLoginId = (account: any): string =>
+        account?.loginid || account?.login_id || account?.account_id || account?.id || '';
+
+    private isWalletAccount = (account?: string | null): boolean => {
+        if (!account) return false;
+        const upperAccount = account.toUpperCase();
+        return upperAccount.startsWith('VRW') || upperAccount.startsWith('CRW');
+    };
+
+    private normalizeAccount = (account: any) => {
+        const loginid = this.getAccountLoginId(account);
+        if (!loginid || this.isWalletAccount(loginid)) return null;
+
+        const account_type = `${account?.account_type || account?.type || account?.group || ''}`.toLowerCase();
+
+        return {
+            ...account,
+            loginid,
+            currency: account?.currency || account?.currency_code || 'USD',
+            is_virtual: account?.is_virtual === 1 || account?.is_virtual === true || account_type.includes('demo') ? 1 : 0,
+            is_disabled: Boolean(account?.is_disabled),
+            balance: typeof account?.balance === 'number' ? account.balance : account?.balance ?? 0,
+        };
+    };
+
     removeTokenFromUrl() {
         const url = new URL(window.location.href);
         if (url.searchParams.has('token')) {
@@ -102,13 +127,9 @@ export default class ClientStore {
                     // Update the accounts object
                     const accounts: Record<string, any> = {};
                     accountList.forEach((account: any) => {
-                        if (account && account.loginid) {
-                            accounts[account.loginid] = {
-                                ...account,
-                                balance: account.balance,
-                                currency: account.currency,
-                                is_virtual: account.is_virtual === 1 || account.is_virtual === true
-                            };
+                        const normalizedAccount = this.normalizeAccount(account);
+                        if (normalizedAccount) {
+                            accounts[normalizedAccount.loginid] = normalizedAccount;
                         }
                     });
                     
@@ -186,15 +207,11 @@ export default class ClientStore {
             if (accountListResponse?.account_list) {
                 const updated_accounts: Record<string, any> = {};
                 const updated_account_list = accountListResponse.account_list.map((account: any) => {
-                    const accountData = {
-                        ...account,
-                        balance: account.balance || null, // Keep original balance or null if not available
-                        is_virtual: Boolean(account.is_virtual),
-                        is_disabled: Boolean(account.is_disabled),
-                    };
-                    updated_accounts[account.loginid] = accountData;
+                    const accountData = this.normalizeAccount(account);
+                    if (!accountData) return null;
+                    updated_accounts[accountData.loginid] = accountData;
                     return accountData;
-                });
+                }).filter(Boolean);
 
                 this.setAccountList(updated_account_list);
                 this.accounts = updated_accounts;
@@ -352,10 +369,14 @@ export default class ClientStore {
 
     setAccountList = (account_list?: TAuthData['account_list']) => {
         this.accounts = {};
-        account_list?.forEach(account => {
+        const normalized_accounts = account_list
+            ?.map(account => this.normalizeAccount(account))
+            .filter(Boolean) as TAuthData['account_list'] | undefined;
+
+        normalized_accounts?.forEach(account => {
             this.accounts[account.loginid] = account;
         });
-        if (account_list) this.account_list = account_list;
+        if (normalized_accounts) this.account_list = normalized_accounts;
     };
 
     setBalance = (balance: string) => {
@@ -623,7 +644,11 @@ export default class ClientStore {
         }
 
         // Select first account as active (as per requirements)
-        const activeAccount = authDataArray[0];
+        const activeAccount = this.normalizeAccount(authDataArray[0]);
+        if (!activeAccount) {
+            console.error('❌ First authorized account is invalid');
+            return null;
+        }
         const activeToken = tokenMap[activeAccount.loginid];
 
         if (!activeToken) {
@@ -637,46 +662,32 @@ export default class ClientStore {
         const accountList: TAuthData['account_list'] = [];
         const accountListMap: Record<string, any> = {};
 
-        // Helper function to check if account is a wallet account (VRW or CRW)
-        // Wallet accounts cannot perform trading transactions via API
-        const isWalletAccount = (account: string): boolean => {
-            const upperAccount = account.toUpperCase();
-            return upperAccount.startsWith('VRW') || upperAccount.startsWith('CRW');
-        };
-
         authDataArray.forEach(authData => {
             if (authData.account_list && Array.isArray(authData.account_list)) {
                 authData.account_list.forEach((acc: any) => {
-                    // Filter out wallet accounts (VRW/CRW) as they cannot trade via API
-                    if (!isWalletAccount(acc.loginid) && !accountListMap[acc.loginid]) {
+                    const normalizedAccount = this.normalizeAccount({
+                        ...acc,
+                        currency: acc.currency || authData.currency,
+                    });
+
+                    if (normalizedAccount && !accountListMap[normalizedAccount.loginid]) {
                         const accountInfo = {
-                            loginid: acc.loginid,
-                            currency: acc.currency || authData.currency,
-                            is_virtual: acc.is_virtual || 0,
-                            account_type: acc.account_type,
-                            broker: acc.broker,
-                            landing_company_name: acc.landing_company_name,
-                            account_category: acc.account_category,
-                            balance: 0,
+                            ...normalizedAccount,
+                            balance: normalizedAccount.balance ?? 0,
                         };
-                        accountListMap[acc.loginid] = accountInfo;
+                        accountListMap[normalizedAccount.loginid] = accountInfo;
                         accountList.push(accountInfo);
                     }
                 });
             } else {
-                // Fallback: use authData directly if no account_list
-                // Filter out wallet accounts (VRW/CRW) as they cannot trade via API
-                if (!isWalletAccount(authData.loginid) && !accountListMap[authData.loginid]) {
+                const normalizedAccount = this.normalizeAccount(authData);
+
+                if (normalizedAccount && !accountListMap[normalizedAccount.loginid]) {
                     const accountInfo = {
-                        loginid: authData.loginid,
-                        currency: authData.currency,
-                        is_virtual: authData.is_virtual || 0,
-                        account_type: authData.account_type,
-                        broker: authData.broker,
-                        landing_company_name: authData.landing_company_name,
-                        balance: 0,
+                        ...normalizedAccount,
+                        balance: normalizedAccount.balance ?? 0,
                     };
-                    accountListMap[authData.loginid] = accountInfo;
+                    accountListMap[normalizedAccount.loginid] = accountInfo;
                     accountList.push(accountInfo);
                 }
             }
@@ -754,7 +765,9 @@ export default class ClientStore {
             }
 
             const accountData = JSON.parse(clientAccountDetails);
-            const accountList = Array.isArray(accountData) ? accountData : Object.values(accountData);
+            const accountList = (Array.isArray(accountData) ? accountData : Object.values(accountData))
+                .map((account: any) => this.normalizeAccount(account))
+                .filter(Boolean);
 
             if (accountList.length === 0) {
                 console.warn('  ⚠️ Empty account list - needs reauth');
@@ -830,7 +843,9 @@ export default class ClientStore {
             // Convert array to object format for clientAccounts
             const accountsObj: Record<string, any> = {};
             accountList.forEach(account => {
-                accountsObj[account.loginid] = account;
+                if (account?.loginid) {
+                    accountsObj[account.loginid] = account;
+                }
             });
             localStorage.setItem('clientAccounts', JSON.stringify(accountsObj));
         } catch (error) {

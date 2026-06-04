@@ -19,7 +19,31 @@ const CallbackPage = () => {
     const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
-        const isWalletAccount = (account: string): boolean => {
+        const normalizeAccount = (account: Record<string, any>, token: string, fallbackCurrency = 'USD') => {
+            const loginid = getAccountLoginId(account);
+            if (!loginid) return null;
+
+            const currency = getAccountCurrency(account) || fallbackCurrency;
+            return {
+                loginid,
+                account: loginid,
+                token,
+                currency,
+                is_virtual:
+                    account.is_virtual === 1 ||
+                    account.is_virtual === true ||
+                    `${account.account_type || account.type || account.group || ''}`.toLowerCase().includes('demo')
+                        ? 1
+                        : 0,
+                balance: typeof account.balance === 'number' ? account.balance : 0,
+                account_type: account.account_type,
+                broker: account.broker,
+                landing_company_name: account.landing_company_name,
+            };
+        };
+
+        const isWalletAccount = (account?: string | null): boolean => {
+            if (!account) return false;
             const upperAccount = account.toUpperCase();
             return upperAccount.startsWith('VRW') || upperAccount.startsWith('CRW');
         };
@@ -30,7 +54,17 @@ const CallbackPage = () => {
         const getAccountCurrency = (account: Record<string, any>) => account.currency || account.currency_code || 'USD';
 
         const storeUserAccounts = (
-            user_accounts: Array<{ account: string; token: string; currency: string }>,
+            user_accounts: Array<{
+                account: string;
+                loginid?: string;
+                token: string;
+                currency: string;
+                is_virtual?: number;
+                balance?: number;
+                account_type?: string;
+                broker?: string;
+                landing_company_name?: string;
+            }>,
             api_mode: 'deriv_v1' | 'legacy_ws' = 'legacy_ws'
         ) => {
             localStorage.setItem(
@@ -51,8 +85,11 @@ const CallbackPage = () => {
                             loginid: account.account,
                             token: account.token,
                             currency: account.currency,
-                            is_virtual: account.account.toUpperCase().startsWith('VR') ? 1 : 0,
-                            balance: 0,
+                            is_virtual: account.is_virtual ?? (account.account.toUpperCase().startsWith('VR') ? 1 : 0),
+                            balance: account.balance ?? 0,
+                            account_type: account.account_type,
+                            broker: account.broker,
+                            landing_company_name: account.landing_company_name,
                         };
                         return acc;
                     }, {} as Record<string, any>)
@@ -66,8 +103,11 @@ const CallbackPage = () => {
                         loginid: account.account,
                         token: account.token,
                         currency: account.currency,
-                        is_virtual: account.account.toUpperCase().startsWith('VR') ? 1 : 0,
-                        balance: 0,
+                        is_virtual: account.is_virtual ?? (account.account.toUpperCase().startsWith('VR') ? 1 : 0),
+                        balance: account.balance ?? 0,
+                        account_type: account.account_type,
+                        broker: account.broker,
+                        landing_company_name: account.landing_company_name,
                     }))
                 )
             );
@@ -78,8 +118,11 @@ const CallbackPage = () => {
                         loginid: account.account,
                         token: account.token,
                         currency: account.currency,
-                        is_virtual: account.account.toUpperCase().startsWith('VR') ? 1 : 0,
-                        balance: 0,
+                        is_virtual: account.is_virtual ?? (account.account.toUpperCase().startsWith('VR') ? 1 : 0),
+                        balance: account.balance ?? 0,
+                        account_type: account.account_type,
+                        broker: account.broker,
+                        landing_company_name: account.landing_company_name,
                     }))
                 )
             );
@@ -153,11 +196,8 @@ const CallbackPage = () => {
 
             const rawAccounts = Array.isArray(authorize?.account_list) ? authorize.account_list : [authorize];
             const user_accounts = rawAccounts
-                .map(account => ({
-                    account: getAccountLoginId(account),
-                    token: tokenPayload.access_token,
-                    currency: getAccountCurrency(account),
-                }))
+                .map(account => normalizeAccount(account, tokenPayload.access_token))
+                .filter(Boolean)
                 .filter(account => account.account && !isWalletAccount(account.account));
 
             if (user_accounts.length === 0) {

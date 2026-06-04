@@ -309,13 +309,20 @@ class DerivV1CompatibilityClient {
 
     buildAuthorizeFromAccount(account) {
         const account_id = getAccountLoginId(account);
+        const normalized_account = {
+            ...account,
+            loginid: account_id,
+            currency: getAccountCurrency(account),
+            is_virtual: isVirtualAccount(account) ? 1 : 0,
+        };
+
         return {
             balance: account?.balance,
             country: account?.country,
             currency: getAccountCurrency(account),
             is_virtual: isVirtualAccount(account) ? 1 : 0,
             loginid: account_id,
-            account_list: [account],
+            account_list: [normalized_account],
         };
     }
 

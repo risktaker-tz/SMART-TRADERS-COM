@@ -116,23 +116,32 @@ const AccountSwitcher = observer(({
 
     // Helper function to check if account is a wallet account (VRW or CRW)
     // Wallet accounts cannot perform trading transactions via API
-    const isWalletAccount = (account: string): boolean => {
+    const getLoginId = (account: any): string => account?.loginid || account?.login_id || account?.account_id || account?.id || '';
+
+    const isWalletAccount = (account?: string): boolean => {
+        if (!account) return false;
         const upperAccount = account.toUpperCase();
         return upperAccount.startsWith('VRW') || upperAccount.startsWith('CRW');
     };
 
     const getSortedAccountList = (account_list: any[], accounts: any) => {
         return account_list
-            .map(account => ({
-                ...account,
-                ...accounts[account.loginid],
-            }))
-            .filter(account => account && !account.is_disabled && !isWalletAccount(account.loginid))
+            .map(account => {
+                const loginid = getLoginId(account);
+                const storedAccount = loginid ? accounts?.[loginid] : undefined;
+
+                return {
+                    ...account,
+                    ...storedAccount,
+                    loginid,
+                };
+            })
+            .filter(account => account?.loginid && !account.is_disabled && !isWalletAccount(account.loginid))
             .sort((a, b) => {
                 if (a.is_virtual !== b.is_virtual) {
                     return a.is_virtual ? 1 : -1;
                 }
-                return a.loginid.localeCompare(b.loginid);
+                return String(a.loginid).localeCompare(String(b.loginid));
             });
     };
 
