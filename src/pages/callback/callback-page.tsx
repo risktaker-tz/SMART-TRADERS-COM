@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
-import { getAppId } from '@/components/shared';
 import { generateDerivApiInstance } from '@/external/bot-skeleton/services/api/appId';
 import { observer as globalObserver } from '@/external/bot-skeleton/utils/observer';
 import { clearAuthData } from '@/utils/auth-utils';
 import {
     clearStoredOauthState,
     getDerivRedirectUri,
+    getOAuthClientId,
     getStoredOauthCodeVerifier,
     getStoredOauthState,
 } from '@/utils/deriv-oauth';
@@ -85,7 +85,7 @@ const CallbackPage = () => {
             const storedState = getStoredOauthState();
             const codeVerifier = getStoredOauthCodeVerifier();
             const code = urlParams.get('code');
-            const clientId = getAppId();
+            const clientId = getOAuthClientId();
 
             if (!code || !returnedState || !storedState || returnedState !== storedState) {
                 throw new Error('OAuth state mismatch. Please try logging in again.');

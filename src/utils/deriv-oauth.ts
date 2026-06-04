@@ -64,19 +64,23 @@ export const clearStoredOauthState = () => {
 export const getLegacyAppId = () =>
     window.localStorage.getItem('config.legacy_app_id')?.trim() || LEGACY_APP_ID_FALLBACK;
 
+export const getOAuthClientId = () =>
+    window.localStorage.getItem('config.app_id')?.trim() || DERIV_OAUTH_APP_ID;
+
 export const generateDerivOAuthUrl = async () => {
     const code_verifier = randomBase64Url(64);
     const code_challenge = await createCodeChallenge(code_verifier);
     const state = randomBase64Url(24);
     const redirect_uri = getDerivRedirectUri();
     const scope = DEFAULT_OAUTH_SCOPES;
+    const client_id = getOAuthClientId();
 
     sessionStorage.setItem(OAUTH_STATE_KEY, state);
     sessionStorage.setItem(OAUTH_CODE_VERIFIER_KEY, code_verifier);
 
     const url = new URL('https://auth.deriv.com/oauth2/auth');
     url.searchParams.set('response_type', 'code');
-    url.searchParams.set('client_id', DERIV_OAUTH_APP_ID);
+    url.searchParams.set('client_id', client_id);
     url.searchParams.set('redirect_uri', redirect_uri);
     url.searchParams.set('scope', scope);
     url.searchParams.set('state', state);
