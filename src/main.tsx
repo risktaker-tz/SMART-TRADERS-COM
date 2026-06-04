@@ -1,3 +1,4 @@
+import './utils/browser-compat';
 import { configure } from 'mobx';
 import ReactDOM from 'react-dom/client';
 import { AuthWrapper } from './app/AuthWrapper';
