@@ -19,7 +19,7 @@ const Layout = observer(() => {
     const { isDesktop } = useDevice();
     const store = useStore();
     const { isAuthorized } = useApiBase();
-    const { isInitializationComplete } = useInitialization();
+    const { state } = useInitialization();
     
     const client = store?.client;
     
@@ -165,7 +165,7 @@ const Layout = observer(() => {
     // - AppContent never renders
     // - setAppContentReady never called
     // - Splash screen hangs forever waiting for isAppContentReady
-    if (isInitializationComplete && !isLoggedIn && !isCallbackPage && !isAdminPage && !isEndpointPage) {
+    if (state.isAuthComplete && !isLoggedIn && !isCallbackPage && !isAdminPage && !isEndpointPage) {
         return <LandingPage />;
     }
 
