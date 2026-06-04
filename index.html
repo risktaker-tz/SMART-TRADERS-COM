@@ -29,6 +29,60 @@
                 font-size: 62.5%;
             }
         </style>
+        <script>
+            (function () {
+                var createMemoryStorage = function () {
+                    var values = {};
+                    return {
+                        get length() {
+                            return Object.keys(values).length;
+                        },
+                        clear: function () {
+                            values = {};
+                        },
+                        getItem: function (key) {
+                            return Object.prototype.hasOwnProperty.call(values, String(key)) ? values[String(key)] : null;
+                        },
+                        key: function (index) {
+                            return Object.keys(values)[index] || null;
+                        },
+                        removeItem: function (key) {
+                            delete values[String(key)];
+                        },
+                        setItem: function (key, value) {
+                            values[String(key)] = String(value);
+                        },
+                    };
+                };
+
+                var defineFallback = function (name, value) {
+                    try {
+                        if (typeof window[name] === 'undefined') {
+                            Object.defineProperty(window, name, { configurable: true, value: value });
+                        }
+                    } catch (error) {
+                        window[name] = value;
+                    }
+                };
+
+                var safeStorage = function (name) {
+                    try {
+                        var storage = window[name];
+                        var key = '__smart_traders_storage_test__';
+                        storage.setItem(key, '1');
+                        storage.removeItem(key);
+                        return storage;
+                    } catch (error) {
+                        return createMemoryStorage();
+                    }
+                };
+
+                defineFallback('localStorage', safeStorage('localStorage'));
+                defineFallback('sessionStorage', safeStorage('sessionStorage'));
+                defineFallback('navigator', window.navigator || { userAgent: '' });
+                defineFallback('performance', window.performance || { now: function () { return Date.now(); } });
+            })();
+        </script>
     </head>
 
     <body class="body theme theme--light">
