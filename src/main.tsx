@@ -46,15 +46,42 @@ if (typeof window !== 'undefined') {
     });
 }
 
+const APP_SETTINGS_TIMEOUT_MS = 2500;
+
+const withTimeout = <T,>(promise: Promise<T>, timeout_ms: number): Promise<T | null> =>
+    Promise.race([
+        promise,
+        new Promise<null>(resolve => {
+            window.setTimeout(() => resolve(null), timeout_ms);
+        }),
+    ]);
+
+const ensureDefaultAppSettings = () => {
+    if (!localStorage.getItem('config.app_id')) {
+        localStorage.setItem('config.app_id', DEFAULT_APP_SETTINGS.app_id);
+    }
+    if (!localStorage.getItem('config.legacy_app_id')) {
+        localStorage.setItem('config.legacy_app_id', DEFAULT_APP_SETTINGS.legacy_app_id);
+    }
+    if (!localStorage.getItem('config.redirect_url')) {
+        localStorage.setItem('config.redirect_url', DEFAULT_APP_SETTINGS.redirect_url);
+    }
+    if (!localStorage.getItem('config.oauth_scopes')) {
+        localStorage.setItem('config.oauth_scopes', DEFAULT_APP_SETTINGS.oauth_scopes);
+    }
+};
+
 /**
- * Initialize app settings from Supabase database before rendering the app.
- * This ensures app_id is available in localStorage before any WebSocket connections.
- * 
+ * Initialize app settings from Supabase database without blocking the app shell forever.
+ *
  * Fallback chain:
- * 1. Fetch app_id from Supabase database → update localStorage if different
- * 2. If Supabase fails or returns empty, use existing localStorage value
+ * 1. Existing localStorage values or built-in defaults are installed synchronously.
+ * 2. Supabase settings are fetched with a short timeout.
+ * 3. If Supabase is slow/unavailable, the app still renders and login remains usable.
  */
 const initializeAppSettings = async () => {
+    ensureDefaultAppSettings();
+
     const currentLocalStorageAppId = localStorage.getItem('config.app_id');
     const currentLocalStorageLegacyAppId = localStorage.getItem('config.legacy_app_id');
     const currentLocalStorageRedirectUrl = localStorage.getItem('config.redirect_url');
@@ -62,12 +89,19 @@ const initializeAppSettings = async () => {
     
     try {
         // Fetch Deriv OAuth settings from Supabase database.
-        const [dbAppId, dbLegacyAppId, dbRedirectUrl, dbOauthScopes] = await Promise.all([
-            getAppSetting('app_id'),
-            getAppSetting('legacy_app_id'),
-            getAppSetting('redirect_url'),
-            getAppSetting('oauth_scopes'),
-        ]);
+        const settings = await withTimeout(
+            Promise.all([
+                getAppSetting('app_id'),
+                getAppSetting('legacy_app_id'),
+                getAppSetting('redirect_url'),
+                getAppSetting('oauth_scopes'),
+            ]),
+            APP_SETTINGS_TIMEOUT_MS
+        );
+
+        if (!settings) return;
+
+        const [dbAppId, dbLegacyAppId, dbRedirectUrl, dbOauthScopes] = settings;
         
         const appId = dbAppId || currentLocalStorageAppId || DEFAULT_APP_SETTINGS.app_id;
         const legacyAppId = dbLegacyAppId || currentLocalStorageLegacyAppId || DEFAULT_APP_SETTINGS.legacy_app_id;
@@ -96,7 +130,11 @@ const initializeAppSettings = async () => {
     }
 };
 
-// Initialize app settings FIRST, then render the app
-initializeAppSettings().then(() => {
+const renderApp = () => {
     ReactDOM.createRoot(document.getElementById('root')!).render(<AuthWrapper />);
-});
+};
+
+// Render with safe defaults first, then let remote settings update without blanking the app.
+ensureDefaultAppSettings();
+renderApp();
+initializeAppSettings();
