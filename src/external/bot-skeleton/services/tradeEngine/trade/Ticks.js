@@ -208,6 +208,36 @@ export default Engine =>
             return ticks[ticks.length - 1] || null;
         }
 
+        getCandleOpenEntryDirectionLabel(fallbackDirection) {
+            const fallbackLabel = fallbackDirection === 'PUT' ? 'Fall' : 'Rise';
+            const multiMarketConfig = this.getMultiMarketSynchronizedEntryConfig?.();
+            const bollingerConfig = this.getBollingerSideFilterConfig?.();
+
+            if (!multiMarketConfig?.enabled || !multiMarketConfig?.bollingerFilterEnabled || !bollingerConfig?.enabled) {
+                return fallbackLabel;
+            }
+
+            if (bollingerConfig.mode === 'rise') {
+                return 'Rise';
+            }
+
+            if (bollingerConfig.mode === 'fall') {
+                return 'Fall';
+            }
+
+            const lastSide = this.multiMarketSynchronizedEntry?.lastEffectiveSide;
+
+            if (lastSide === 'rise') {
+                return 'Rise (strongest Bollinger side)';
+            }
+
+            if (lastSide === 'fall') {
+                return 'Fall (strongest Bollinger side)';
+            }
+
+            return 'Strongest Bollinger side';
+        }
+
         isCandleOpenEntry(rawConfig = {}) {
             const direction = rawConfig.direction === 'PUT' ? 'PUT' : 'CALL';
             const defaultInterval = Number(this.options?.candleInterval || window.BinaryBotPrivateCandleInterval || 60);
@@ -239,7 +269,7 @@ export default Engine =>
             const entryWindowSeconds = getCandleEntryWindowSeconds(granularity);
             const intervalLabel = formatCandleInterval(granularity);
             const replaceKey = `candle-open-entry:${rawConfig.blockId || stateKey}`;
-            const directionLabel = direction === 'PUT' ? 'Fall' : 'Rise';
+            const directionLabel = this.getCandleOpenEntryDirectionLabel(direction);
             const isInsideEntryWindow = secondsIntoCandle <= entryWindowSeconds;
             this.clearExpiredCandleOpenTradeCountdown(epoch);
             const notifyWaitingCountdown = () => {

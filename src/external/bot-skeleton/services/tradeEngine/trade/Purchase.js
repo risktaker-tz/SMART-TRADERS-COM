@@ -2142,6 +2142,10 @@ export default Engine =>
                 }
 
                 effectiveContractType = getContractTypeFromSide(effectiveSide);
+                this.multiMarketSynchronizedEntry = {
+                    ...(this.multiMarketSynchronizedEntry || resolvedConfig),
+                    lastEffectiveSide: effectiveSide,
+                };
                 const sideReason = recoveryLockedSide
                     ? 'recovering locked'
                     : configuredSide === 'auto'
