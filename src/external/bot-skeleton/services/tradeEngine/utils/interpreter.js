@@ -138,6 +138,16 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'purchaseConfiguredContracts',
+            createAsync(js_interpreter, bot_interface.purchaseConfiguredContracts)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'purchaseMultiMarketSynchronized',
+            createAsync(js_interpreter, bot_interface.purchaseMultiMarketSynchronized)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'purchaseOverUnderHedge',
             createAsync(js_interpreter, bot_interface.purchaseOverUnderHedge)
         );

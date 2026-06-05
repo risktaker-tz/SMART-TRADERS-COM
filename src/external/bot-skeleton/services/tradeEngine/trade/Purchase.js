@@ -1,7 +1,7 @@
 import { LogTypes } from '../../../constants/messages';
 import { api_base } from '../../api/api-base';
 import { observer as globalObserver } from '../../../utils/observer';
-import { contractStatus, info, log } from '../utils/broadcast';
+import { contractStatus, info, log, notify } from '../utils/broadcast';
 import { doUntilDone, getUUID, recoverFromError, tradeOptionToBuy } from '../utils/helpers';
 import { purchaseSuccessful } from './state/actions';
 import { BEFORE_PURCHASE } from './state/constants';
@@ -32,6 +32,90 @@ const durationToMilliseconds = (duration, durationUnit, fallback = 10000) => {
     }
 
     return fallback;
+};
+
+const getSymbolCode = symbol => symbol?.underlying_symbol || symbol?.symbol || symbol?.symbol_code || '';
+
+const normalizeSymbolText = symbol =>
+    [
+        symbol?.market,
+        symbol?.market_display_name,
+        symbol?.submarket,
+        symbol?.submarket_display_name,
+        symbol?.display_name,
+        symbol?.symbol,
+        symbol?.underlying_symbol,
+    ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+
+const isSymbolOpen = symbol => symbol?.exchange_is_open !== 0 && symbol?.exchange_is_open !== false;
+
+const marketGroupMatches = (symbol, group) => {
+    const text = normalizeSymbolText(symbol);
+    const code = getSymbolCode(symbol);
+
+    switch (group) {
+        case 'continuous_indices':
+            return (
+                text.includes('continuous') ||
+                text.includes('random_index') ||
+                text.includes('volatility') ||
+                /^r_\d+/i.test(code) ||
+                /^1hz\d+v$/i.test(code)
+            );
+        case 'daily_reset_indices':
+            return text.includes('daily') || text.includes('reset_index') || text.includes('daily_reset');
+        case 'jump_indices':
+            return text.includes('jump');
+        case 'step_indices':
+            return text.includes('step');
+        default:
+            return true;
+    }
+};
+
+const getCandleValue = (candle, key = 'close') => {
+    const value = Number(candle?.[key]);
+    return Number.isFinite(value) ? value : Number(candle?.close);
+};
+
+const calculateBollingerBands = (candles, config, isRise) => {
+    const period = Math.max(2, Math.min(200, Math.floor(Number(config?.period) || 10)));
+    const deviation = Number.isFinite(Number(config?.deviation)) ? Number(config.deviation) : 0.9;
+    const shift = Math.max(0, Math.floor(Number(config?.shift) || 0));
+    const targetIndex = candles.length - 2 - shift;
+    const startIndex = targetIndex - period + 1;
+
+    if (startIndex < 0 || targetIndex < 0) {
+        return null;
+    }
+
+    const values = candles
+        .slice(startIndex, targetIndex + 1)
+        .map(candle => getCandleValue(candle, config?.applyTo || 'close'))
+        .filter(Number.isFinite);
+
+    if (values.length < period) {
+        return null;
+    }
+
+    const middle = values.reduce((total, value) => total + value, 0) / values.length;
+    const variance = values.reduce((total, value) => total + (value - middle) ** 2, 0) / values.length;
+    const standardDeviation = Math.sqrt(variance);
+    const upper = middle + standardDeviation * deviation;
+    const lower = middle - standardDeviation * deviation;
+    const price = values[values.length - 1];
+    const previousClose = Number(candles[targetIndex - 1]?.close);
+    const breakoutDistance = isRise ? price - upper : lower - price;
+    const momentum = Number.isFinite(previousClose) ? (isRise ? price - previousClose : previousClose - price) : 0;
+
+    return {
+        confirmed: isRise ? price > upper : price < lower,
+        score: Math.max(0, breakoutDistance) + Math.max(0, momentum),
+        targetEpoch: Number(candles[targetIndex]?.epoch) || 0,
+    };
 };
 
 export default Engine =>
@@ -1648,6 +1732,271 @@ export default Engine =>
                     this.store.dispatch(purchaseSuccessful());
 
                     return responses;
+                })
+                .catch(error => {
+                    throw error;
+                });
+        }
+
+        async getCandleOpenV2CandidateMarkets(fallback_contract_type) {
+            const multiMarketConfig = window.BinaryBotMultiMarketSynchronizedEntry || {};
+            const bollingerConfig = window.BinaryBotBollingerSideFilter || {};
+            const groups = Array.isArray(multiMarketConfig.groups) && multiMarketConfig.groups.length
+                ? multiMarketConfig.groups
+                : ['continuous_indices'];
+            const marketCount = Math.max(1, Math.min(20, Number(multiMarketConfig.marketCount) || 2));
+            const defaultDirection = fallback_contract_type === 'PUT' ? 'PUT' : 'CALL';
+            const mode = String(bollingerConfig.mode || 'auto').toLowerCase();
+            const preferredDirections =
+                bollingerConfig.enabled && multiMarketConfig.bollingerFilterEnabled
+                    ? mode === 'rise'
+                        ? ['CALL']
+                        : mode === 'fall'
+                          ? ['PUT']
+                          : ['CALL', 'PUT']
+                    : [defaultDirection];
+            const activeSymbols = Array.isArray(api_base.active_symbols) && api_base.active_symbols.length
+                ? api_base.active_symbols
+                : (await api_base.api?.send?.({ active_symbols: 'brief' }))?.active_symbols || [];
+            const symbolMap = new Map();
+
+            activeSymbols
+                .filter(symbol => isSymbolOpen(symbol) && groups.some(group => marketGroupMatches(symbol, group)))
+                .forEach(symbol => {
+                    const code = getSymbolCode(symbol);
+                    if (code && !symbolMap.has(code)) {
+                        symbolMap.set(code, {
+                            symbol: code,
+                            displayName: symbol.display_name || symbol.symbol_display_name || code,
+                        });
+                    }
+                });
+
+            const candidates = [];
+            const symbols = [...symbolMap.values()].slice(0, 80);
+
+            if (!bollingerConfig.enabled || !multiMarketConfig.bollingerFilterEnabled) {
+                return symbols.slice(0, marketCount).map((market, index) => ({
+                    ...market,
+                    contractType: defaultDirection,
+                    score: symbols.length - index,
+                }));
+            }
+
+            const granularity =
+                bollingerConfig.timeframe === 'custom'
+                    ? Math.max(1, Math.floor(Number(bollingerConfig.customSeconds) || 60))
+                    : Number(bollingerConfig.timeframe) > 0
+                      ? Number(bollingerConfig.timeframe)
+                      : Math.max(1, Math.floor(Number(this.options?.candleInterval || window.BinaryBotPrivateCandleInterval || 60)));
+            const period = Math.max(2, Math.floor(Number(bollingerConfig.period) || 10));
+            const shift = Math.max(0, Math.floor(Number(bollingerConfig.shift) || 0));
+            const candleCount = Math.max(80, period + shift + 10);
+
+            await Promise.all(
+                symbols.map(async market => {
+                    try {
+                        const response = await api_base.api?.send?.({
+                            ticks_history: market.symbol,
+                            style: 'candles',
+                            count: candleCount,
+                            granularity,
+                            end: 'latest',
+                        });
+                        const candles = response?.candles || [];
+
+                        preferredDirections.forEach(contractType => {
+                            const bands = calculateBollingerBands(candles, bollingerConfig, contractType === 'CALL');
+
+                            if (bands?.confirmed) {
+                                candidates.push({
+                                    ...market,
+                                    contractType,
+                                    score: bands.score,
+                                    targetEpoch: bands.targetEpoch,
+                                });
+                            }
+                        });
+                    } catch (error) {
+                        // Ignore individual market scan failures so one unavailable symbol does not block the whole bot.
+                    }
+                })
+            );
+
+            return candidates
+                .sort((first, second) => {
+                    if (second.score !== first.score) return second.score - first.score;
+                    return Number(second.targetEpoch || 0) - Number(first.targetEpoch || 0);
+                })
+                .slice(0, marketCount);
+        }
+
+        getMultiMarketLegStake(legKey) {
+            const recovery = this.configuredHedgeLegRecovery;
+
+            if (!recovery?.enabled) {
+                return Number(this.tradeOptions?.amount || this.getManagedStake?.() || 1);
+            }
+
+            if (!Number.isFinite(Number(recovery.legStakes?.[legKey])) || Number(recovery.legStakes?.[legKey]) <= 0) {
+                recovery.legStakes[legKey] = Number(recovery.baseStake || this.tradeOptions?.amount || 1);
+            }
+
+            return Number(recovery.legStakes[legKey]);
+        }
+
+        async purchaseMultiMarketSynchronized(fallback_contract_type) {
+            if (this.store.getState().scope !== BEFORE_PURCHASE) {
+                return Promise.resolve();
+            }
+
+            const config = window.BinaryBotMultiMarketSynchronizedEntry || {
+                enabled: true,
+                bollingerFilterEnabled: true,
+                groups: ['continuous_indices', 'daily_reset_indices', 'jump_indices', 'step_indices'],
+                marketCount: 2,
+            };
+
+            if (!config.enabled) {
+                return this.purchase(fallback_contract_type);
+            }
+
+            const selectedMarkets = await this.getCandleOpenV2CandidateMarkets(fallback_contract_type);
+
+            if (!selectedMarkets.length) {
+                notify(
+                    'journal__text--warn',
+                    'Candle Open V2: no qualified multi-market Bollinger setup yet; waiting for the next candle.'
+                );
+                return Promise.resolve();
+            }
+
+            const coordinatedStartEpoch =
+                this.tradeOptions?.duration_unit && this.tradeOptions.duration_unit !== 't'
+                    ? Math.floor(Date.now() / 1000) + 3
+                    : undefined;
+
+            this.isSold = false;
+
+            notify(
+                'journal__text--info',
+                `Candle Open V2: buying ${selectedMarkets[0].contractType === 'PUT' ? 'Fall' : 'Rise'} on ${selectedMarkets
+                    .map(market => market.displayName || market.symbol)
+                    .join(', ')}.`
+            );
+            contractStatus({
+                id: 'contract.purchase_sent',
+                data: this.tradeOptions.amount,
+            });
+
+            const createPurchasePromise = market =>
+                new Promise((resolve, reject) => {
+                    const legKey = `${market.symbol}:${market.contractType}`;
+                    const tradeOptions = {
+                        ...this.tradeOptions,
+                        amount: this.getMultiMarketLegStake(legKey),
+                        date_start: coordinatedStartEpoch,
+                        symbol: market.symbol,
+                    };
+                    const tradeOption = tradeOptionToBuy(market.contractType, tradeOptions);
+                    const action = () => this.buyWithFastContractStream(tradeOption);
+                    const onSuccess = response => {
+                        const { buy } = response;
+
+                        contractStatus({
+                            id: 'contract.purchase_received',
+                            data: buy.transaction_id,
+                            buy,
+                        });
+
+                        if (!this.options?.fastTickExecutionEnabled) {
+                            doUntilDone(() =>
+                                api_base.api.send({
+                                    proposal_open_contract: 1,
+                                    contract_id: buy.contract_id,
+                                    subscribe: 1,
+                                })
+                            ).catch(() => {});
+                        }
+
+                        log(LogTypes.PURCHASE, { longcode: buy.longcode, transaction_id: buy.transaction_id });
+                        info({
+                            accountID: this.accountInfo.loginid,
+                            totalRuns: this.updateAndReturnTotalRuns(),
+                            transaction_ids: { buy: buy.transaction_id },
+                            contract_type: market.contractType,
+                            buy_price: buy.buy_price,
+                        });
+
+                        resolve({ response, market, legKey });
+                    };
+
+                    if (!this.options.timeMachineEnabled) {
+                        doUntilDone(action).then(onSuccess).catch(reject);
+                    } else {
+                        recoverFromError(
+                            action,
+                            (errorCode, makeDelay) => {
+                                if (errorCode === 'DisconnectError') {
+                                    this.clearProposals();
+                                }
+                                const unsubscribe = this.store.subscribe(() => {
+                                    const { scope } = this.store.getState();
+                                    if (scope === BEFORE_PURCHASE) {
+                                        makeDelay().then(() => this.observer.emit('REVERT', 'before'));
+                                        unsubscribe();
+                                    }
+                                });
+                            },
+                            ['PriceMoved', 'InvalidContractProposal'],
+                            delayIndex++
+                        )
+                            .then(onSuccess)
+                            .catch(reject);
+                    }
+                });
+
+            return Promise.all(selectedMarkets.map(createPurchasePromise))
+                .then(results => {
+                    delayIndex = 0;
+                    const legs = {};
+                    const legsByContractId = {};
+                    const contractIds = results.map(({ response, market, legKey }) => {
+                        const contractId = response.buy.contract_id;
+
+                        legs[legKey] = {
+                            contractType: market.contractType,
+                            label: `${market.displayName || market.symbol} ${market.contractType}`,
+                            stake: Number(response.buy.buy_price || this.tradeOptions.amount || 0),
+                            result: '',
+                            profit: 0,
+                            contractId,
+                            symbol: market.symbol,
+                        };
+                        legsByContractId[contractId] = legKey;
+
+                        return contractId;
+                    });
+
+                    this.activeHedgePair = {
+                        type: 'multi_market_synchronized_entry',
+                        startedAt: Date.now(),
+                        coordinatedStartEpoch,
+                        contractIds,
+                        soldContracts: {},
+                        legs,
+                        legsByContractId,
+                    };
+                    this.bulkContractIds = contractIds;
+                    this.contractId = contractIds[contractIds.length - 1];
+                    this.scheduleHedgePairSettlementRecovery?.(
+                        durationToMilliseconds(this.tradeOptions?.duration, this.tradeOptions?.duration_unit, 15000) +
+                            (coordinatedStartEpoch ? Math.max(0, coordinatedStartEpoch * 1000 - Date.now()) : 0) +
+                            8000
+                    );
+                    this.store.dispatch(purchaseSuccessful());
+
+                    return results.map(result => result.response);
                 })
                 .catch(error => {
                     throw error;
