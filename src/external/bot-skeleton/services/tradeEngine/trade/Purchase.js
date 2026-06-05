@@ -2089,7 +2089,7 @@ export default Engine =>
                     fallback_contract_type
                 );
                 const configuredSide =
-                    configuredFilter.enabled && ['rise', 'fall'].includes(configuredFilter.mode)
+                    configuredFilter.enabled && ['auto', 'rise', 'fall'].includes(configuredFilter.mode)
                         ? configuredFilter.mode
                         : selectedSideFromContract;
                 const { entries, errors, granularity } = await scanBollingerQualifiedMarkets(
