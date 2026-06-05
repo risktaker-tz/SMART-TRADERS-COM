@@ -235,7 +235,7 @@ export default Engine =>
                 return 'Fall';
             }
 
-            return 'Auto-selected side';
+            return 'evaluating market strength';
         }
 
         isCandleOpenEntry(rawConfig = {}) {
@@ -280,7 +280,7 @@ export default Engine =>
                 state.lastWaitingCountdownSecond = secondsToNextCandle;
                 notify(
                     'journal__text--info',
-                    `Candle-open monitor (${intervalLabel}): next candle opens in ${secondsToNextCandle}s. Direction: ${directionLabel}.`,
+                    `Candle-open monitor (${intervalLabel}): next candle opens in ${secondsToNextCandle}s. Direction check: ${directionLabel}.`,
                     {
                         block_id: rawConfig.blockId,
                         replace_key: replaceKey,
@@ -319,7 +319,7 @@ export default Engine =>
                 };
                 notify(
                     'journal__text--success',
-                    `New ${intervalLabel} candle opened: buying ${directionLabel}. Candle closes in ${granularity}s.`,
+                    `New ${intervalLabel} candle opened: selected ${directionLabel}. Candle closes in ${granularity}s.`,
                     {
                         block_id: rawConfig.blockId,
                         replace_key: replaceKey,
@@ -392,7 +392,7 @@ export default Engine =>
                       )} candle for ${liveDirectionLabel}; waiting for settlement and next restart.`
                     : `Trade active on ${formatCandleInterval(
                           countdown.granularity
-                      )} candle: aiming ${liveDirectionLabel}, candle closes in ${secondsToClose}s.`,
+                      )} candle: ${liveDirectionLabel} contract active, candle closes in ${secondsToClose}s.`,
                 {
                     block_id: countdown.blockId,
                     replace_key: countdown.replaceKey,
