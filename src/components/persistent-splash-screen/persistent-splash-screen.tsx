@@ -5,6 +5,23 @@ import { useInitialization } from '@/contexts/initialization-context';
 
 const PersistentSplashScreen = () => {
     const { isInitializationComplete, state } = useInitialization();
+
+    const hasStoredTradingSession = () => {
+        if (typeof window === 'undefined') return false;
+
+        try {
+            const accountsList = JSON.parse(window.localStorage.getItem('accountsList') || '{}');
+            const clientAccounts = JSON.parse(window.localStorage.getItem('clientAccounts') || '{}');
+            const hasAccounts =
+                Object.keys(accountsList).length > 0 ||
+                Object.keys(clientAccounts).length > 0 ||
+                Boolean(window.localStorage.getItem('authToken') || window.localStorage.getItem('session_token'));
+
+            return hasAccounts;
+        } catch {
+            return Boolean(window.localStorage.getItem('authToken') || window.localStorage.getItem('session_token'));
+        }
+    };
     
     // Check if we're on a route that doesn't need full initialization
     // Use window.location (works before Router is initialized)
@@ -13,8 +30,9 @@ const PersistentSplashScreen = () => {
     const isEndpointPage = pathname.includes('endpoint');
     const isSimpleRoute = pathname.startsWith('/admin_tz') || pathname.startsWith('/tutorials');
     const isLoggedInCookie = Cookies.get('logged_state') === 'true';
+    const hasTradingSession = hasStoredTradingSession();
     const isPublicRoute =
-        !isLoggedInCookie && !isCallbackPage && !isEndpointPage && !isSimpleRoute;
+        (!isLoggedInCookie || !hasTradingSession) && !isCallbackPage && !isEndpointPage && !isSimpleRoute;
     
     // Determine loading message based on current initialization state
     const getLoadingMessage = () => {
