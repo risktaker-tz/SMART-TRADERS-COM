@@ -228,6 +228,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             cycleTarget,
             profitCycles: enabled ? this.independentPositionRecovery?.profitCycles || 0 : 0,
             positionStakes: enabled ? this.independentPositionRecovery?.positionStakes || {} : {},
+            lockedMarkets: enabled ? this.independentPositionRecovery?.lockedMarkets || {} : {},
         };
 
         return this.independentPositionRecovery;
@@ -266,12 +267,23 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                 const currentStake = Number(recovery.positionStakes[key] || leg.stake || baseStake);
                 const nextStake = Number((currentStake * factor).toFixed(8));
                 recovery.positionStakes[key] = nextStake;
-                recoveryMessages.push(`${label} loss -> next stake ${nextStake}`);
+                if (leg?.symbol) {
+                    recovery.lockedMarkets[key] = {
+                        symbol: leg.symbol,
+                        label,
+                    };
+                    recoveryMessages.push(`${label} loss -> locked ${leg.symbol}, next stake ${nextStake}`);
+                } else {
+                    recoveryMessages.push(`${label} loss -> next stake ${nextStake}`);
+                }
                 return;
             }
 
             if (legResult === 'win') {
                 recovery.positionStakes[key] = baseStake;
+                if (recovery.lockedMarkets?.[key]) {
+                    delete recovery.lockedMarkets[key];
+                }
                 recoveryMessages.push(`${label} win -> reset ${baseStake}`);
                 return;
             }

@@ -2113,7 +2113,76 @@ export default Engine =>
             const orderedMarkets = resolvedConfig.bollingerFilterEnabled
                 ? candidateMarkets
                 : [...candidateMarkets].sort(() => Math.random() - 0.5);
-            const selectedMarkets = orderedMarkets.slice(0, Math.min(requestedCount, orderedMarkets.length));
+            const selectedMarkets = [];
+            const selectedSymbols = new Set();
+            const lockedMarketMessages = [];
+
+            if (this.independentPositionRecovery?.enabled) {
+                for (let index = 0; index < requestedCount; index += 1) {
+                    const positionKey = this.normalizeIndependentPositionKey?.(effectiveContractType, index);
+                    const lockedSymbol = this.independentPositionRecovery?.lockedMarkets?.[positionKey]?.symbol;
+
+                    if (!lockedSymbol) {
+                        continue;
+                    }
+
+                    const lockedMarket = uniqueMarkets.find(market => market.symbol === lockedSymbol);
+
+                    if (!lockedMarket) {
+                        this.setHedgePairEvent({
+                            status: 'multi_market_recovery_waiting',
+                            title: 'Recovery market locked',
+                            details: `Position ${index + 1} is recovering on ${lockedSymbol}, but that market is not available now. Waiting without switching.`,
+                        });
+                        notify(
+                            'journal__text--warn',
+                            `Recovery market locked: position ${index + 1} must recover on ${lockedSymbol}. Waiting without switching.`
+                        );
+                        return Promise.resolve();
+                    }
+
+                    selectedMarkets[index] = lockedMarket;
+                    selectedSymbols.add(lockedMarket.symbol);
+                    lockedMarketMessages.push(`position ${index + 1} -> ${lockedMarket.displayName || lockedMarket.symbol}`);
+                }
+            }
+
+            orderedMarkets.forEach(market => {
+                if (selectedMarkets.filter(Boolean).length >= requestedCount) {
+                    return;
+                }
+                if (!market?.symbol || selectedSymbols.has(market.symbol)) {
+                    return;
+                }
+                const emptyIndex = Array.from({ length: requestedCount }).findIndex((_, index) => !selectedMarkets[index]);
+                if (emptyIndex < 0) {
+                    return;
+                }
+                selectedMarkets[emptyIndex] = market;
+                selectedSymbols.add(market.symbol);
+            });
+
+            const selectedEntries = selectedMarkets
+                .map((market, positionIndex) => ({ market, positionIndex }))
+                .filter(entry => Boolean(entry.market));
+            const compactSelectedMarkets = selectedEntries.map(entry => entry.market);
+
+            if (!compactSelectedMarkets.length) {
+                this.setHedgePairEvent({
+                    status: 'multi_market_waiting',
+                    title: 'Multi-market entry waiting',
+                    details: 'No market candidate is available for the current synchronized entry.',
+                });
+                notify('journal__text--info', 'Multi-market entry waiting: no market candidate is available now.');
+                return Promise.resolve();
+            }
+
+            if (lockedMarketMessages.length) {
+                notify(
+                    'journal__text--info',
+                    `Recovery market lock active: ${lockedMarketMessages.join(' | ')}.`
+                );
+            }
             const coordinatedStartEpoch =
                 this.tradeOptions?.duration_unit && this.tradeOptions.duration_unit !== 't'
                     ? Math.floor(Date.now() / 1000) + 3
@@ -2123,14 +2192,14 @@ export default Engine =>
             this.setHedgePairEvent({
                 status: 'multi_market_selected',
                 title: 'Multi-market synchronized entry',
-                details: `Selected ${selectedMarkets
+                details: `Selected ${compactSelectedMarkets
                     .map(market => market.displayName || market.symbol)
                     .join(', ')} for ${String(effectiveContractType || '').toUpperCase()} execution.`,
             });
 
             notify(
                 'journal__text--info',
-                `Multi-market synchronized entry: selected ${selectedMarkets
+                `Multi-market synchronized entry: selected ${compactSelectedMarkets
                     .map(market => market.displayName || market.symbol)
                     .join(', ')} for ${String(effectiveContractType || '').toUpperCase()}.`
             );
@@ -2139,8 +2208,9 @@ export default Engine =>
                 data: this.tradeOptions.amount,
             });
 
-            const createPurchasePromise = (market, index) =>
+            const createPurchasePromise = ({ market, positionIndex }) =>
                 new Promise((resolve, reject) => {
+                    const index = positionIndex;
                     const contract_type = effectiveContractType;
                     const legKey =
                         (this.independentPositionRecovery?.enabled
@@ -2215,7 +2285,7 @@ export default Engine =>
                     }
                 });
 
-            return Promise.all(selectedMarkets.map((market, index) => createPurchasePromise(market, index)))
+            return Promise.all(selectedEntries.map(entry => createPurchasePromise(entry)))
                 .then(results => {
                     delayIndex = 0;
                     const legs = {};
