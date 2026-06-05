@@ -9,6 +9,9 @@ import { BEFORE_PURCHASE } from './state/constants';
 
 let delayIndex = 0;
 let purchase_reference;
+const BOLLINGER_SCAN_CACHE_TTL_MS = 25000;
+const BOLLINGER_SCAN_CACHE_LIMIT = 8;
+const bollingerScanCache = new Map();
 
 const toNumber = (value, fallback) => {
     const number = Number(value);
@@ -210,12 +213,40 @@ const getGranularityFromBollingerConfig = (tradeEngine, config) => {
     return normalizePositiveInt(tradeEngine.options?.candleInterval, 60, 31536000);
 };
 
+const getBollingerScanCacheKey = (markets, config, granularity) =>
+    [
+        markets.map(market => market.symbol).filter(Boolean).sort().join(','),
+        config.bollingerPeriod,
+        config.bollingerDeviation,
+        config.bollingerShift,
+        config.bollingerApplyTo,
+        granularity,
+    ].join('|');
+
+const rememberBollingerScan = (key, result) => {
+    bollingerScanCache.set(key, {
+        result,
+        timestamp: Date.now(),
+    });
+
+    while (bollingerScanCache.size > BOLLINGER_SCAN_CACHE_LIMIT) {
+        bollingerScanCache.delete(bollingerScanCache.keys().next().value);
+    }
+};
+
 const scanBollingerQualifiedMarkets = async (tradeEngine, markets, config) => {
     const period = normalizePositiveInt(config.bollingerPeriod, 10, 200);
     const shift = Math.max(0, Math.floor(Number(config.bollingerShift) || 0));
     const deviation = Number.isFinite(Number(config.bollingerDeviation)) ? Number(config.bollingerDeviation) : 0.9;
     const granularity = getGranularityFromBollingerConfig(tradeEngine, config);
     const candleCount = Math.max(60, period + shift + 10);
+    const cacheKey = getBollingerScanCacheKey(markets, config, granularity);
+    const cachedScan = bollingerScanCache.get(cacheKey);
+
+    if (cachedScan && Date.now() - cachedScan.timestamp < BOLLINGER_SCAN_CACHE_TTL_MS) {
+        return cachedScan.result;
+    }
+
     const errors = [];
     const entries = [];
 
@@ -312,7 +343,10 @@ const scanBollingerQualifiedMarkets = async (tradeEngine, markets, config) => {
         entries.push(...batchEntries);
     }
 
-    return { entries, errors, granularity };
+    const result = { entries, errors, granularity };
+    rememberBollingerScan(cacheKey, result);
+
+    return result;
 };
 
 const getSymbolCode = symbol => symbol?.underlying_symbol || symbol?.symbol || symbol?.symbol_code || '';
@@ -2128,14 +2162,14 @@ export default Engine =>
                     const details = `No ${sideLabel} markets currently have a confirmed closed-candle Bollinger breakout. Scanned ${entries.length} market(s) on ${granularity}s candles.`;
                     this.setHedgePairEvent({
                         status: 'multi_market_bollinger_waiting',
-                        title: 'Bollinger market filter waiting',
+                        title: 'Market filter waiting',
                         details,
                     });
-                    notify('journal__text--info', `Bollinger market filter waiting: ${details}`);
+                    notify('journal__text--info', `Market filter waiting: ${details}`);
                     if (errors.length) {
                         notify(
                             'journal__text--info',
-                            `Bollinger scan skipped ${Math.min(errors.length, 3)} market data request(s).`
+                            `Market evaluation skipped ${Math.min(errors.length, 3)} delayed data request(s).`
                         );
                     }
                     return Promise.resolve();
@@ -2153,7 +2187,7 @@ export default Engine =>
                       : 'configured';
                 notify(
                     'journal__text--info',
-                    `Bollinger side filter: ${sideReason} ${effectiveSide === 'fall' ? 'Fall' : 'Rise'} from ${
+                    `Market side filter: ${sideReason} ${effectiveSide === 'fall' ? 'Fall' : 'Rise'} from ${
                         candidateMarkets.length
                     } confirmed breakout market(s).`
                 );
@@ -2414,6 +2448,87 @@ export default Engine =>
                     );
                     throw error;
                 });
+        }
+
+        async prepareMultiMarketSynchronizedEntryScan() {
+            const resolvedConfig = this.getMultiMarketSynchronizedEntryConfig?.() || {};
+
+            if (!resolvedConfig?.enabled || !resolvedConfig?.bollingerFilterEnabled) {
+                return false;
+            }
+
+            const enabledGroups = (Array.isArray(resolvedConfig.groups) ? resolvedConfig.groups : [])
+                .filter(groupConfig => groupConfig?.enabled)
+                .map(groupConfig => groupConfig.group)
+                .filter(Boolean);
+
+            if (!enabledGroups.length) {
+                return false;
+            }
+
+            notify('journal__text--info', 'Market evaluation started: preparing high-quality candidates for the next candle.', {
+                replace_key: 'multi-market-pre-entry-scan',
+            });
+
+            const groupMarkets = await Promise.all(
+                enabledGroups.map(group => getAdvancedMarketGroupSymbols(group).catch(() => []))
+            );
+            const uniqueMarkets = [];
+            const seenSymbols = new Set();
+
+            groupMarkets.flat().forEach(market => {
+                const symbol = market?.symbol;
+                if (!symbol || seenSymbols.has(symbol)) {
+                    return;
+                }
+                seenSymbols.add(symbol);
+                uniqueMarkets.push(market);
+            });
+
+            if (!uniqueMarkets.length) {
+                notify('journal__text--info', 'Market evaluation waiting: no open markets are ready yet.', {
+                    replace_key: 'multi-market-pre-entry-scan',
+                });
+                return false;
+            }
+
+            const configuredFilter = this.getBollingerSideFilterConfig?.() || {};
+            const effectiveFilter = {
+                bollingerPeriod: Number(configuredFilter.period ?? resolvedConfig.bollingerPeriod) || 10,
+                bollingerDeviation: Number(configuredFilter.deviation ?? resolvedConfig.bollingerDeviation) || 0.9,
+                bollingerShift: Math.max(
+                    0,
+                    Math.floor(Number(configuredFilter.shift ?? resolvedConfig.bollingerShift) || 0)
+                ),
+                bollingerTimeframe: configuredFilter.timeframe || resolvedConfig.bollingerTimeframe || 'default',
+                bollingerApplyTo: configuredFilter.applyTo || resolvedConfig.bollingerApplyTo || 'close',
+            };
+            const { entries, errors } = await scanBollingerQualifiedMarkets(this, uniqueMarkets, effectiveFilter);
+            const qualifiedCount = entries.filter(
+                market => market.bollingerRiseConfirmed || market.bollingerFallConfirmed
+            ).length;
+
+            notify(
+                'journal__text--info',
+                qualifiedCount
+                    ? `Market evaluation ready: ${qualifiedCount} qualified candidate(s) prepared for next candle execution.`
+                    : 'Market evaluation waiting: no qualified candidate is ready yet; monitoring continues.',
+                {
+                    replace_key: 'multi-market-pre-entry-scan',
+                }
+            );
+
+            if (errors.length) {
+                notify(
+                    'journal__text--info',
+                    `Market evaluation skipped ${Math.min(errors.length, 3)} delayed data request(s).`,
+                    {
+                        replace_key: 'multi-market-pre-entry-errors',
+                    }
+                );
+            }
+
+            return true;
         }
         getPurchaseReference = () => purchase_reference;
         regeneratePurchaseReference = () => {

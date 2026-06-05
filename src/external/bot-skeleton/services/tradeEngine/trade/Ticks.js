@@ -88,6 +88,9 @@ const getCandleEntryWindowSeconds = granularity => {
     return Math.max(1, Math.min(5, Math.floor(interval * 0.08) || 1));
 };
 
+const shouldPublishCountdownSecond = (seconds, previousSecond) =>
+    previousSecond === null || previousSecond === undefined || seconds <= 5 || seconds % 5 === 0;
+
 const getCandleIntervalFromConfig = (rawConfig, defaultInterval) => {
     const mode = rawConfig.mode || 'DEFAULT';
     const configuredInterval = Number(rawConfig.customInterval);
@@ -272,8 +275,36 @@ export default Engine =>
             const directionLabel = this.getCandleOpenEntryDirectionLabel(direction);
             const isInsideEntryWindow = secondsIntoCandle <= entryWindowSeconds;
             this.clearExpiredCandleOpenTradeCountdown(epoch);
+            const prepareNextCandleMarketEvaluation = () => {
+                if (secondsToNextCandle < 10 || secondsToNextCandle > 15) {
+                    return;
+                }
+
+                const nextCandleKey = candleKey + 1;
+                if (state.lastPreparedCandleKey === nextCandleKey) {
+                    return;
+                }
+
+                state.lastPreparedCandleKey = nextCandleKey;
+                Promise.resolve(this.prepareMultiMarketSynchronizedEntryScan?.()).catch(error => {
+                    notify(
+                        'journal__text--warn',
+                        `Market evaluation waiting: ${error?.message || 'market data is still preparing.'}`,
+                        {
+                            block_id: rawConfig.blockId,
+                            replace_key: 'multi-market-pre-entry-scan',
+                        }
+                    );
+                });
+            };
             const notifyWaitingCountdown = () => {
+                prepareNextCandleMarketEvaluation();
+
                 if (state.lastWaitingCountdownSecond === secondsToNextCandle) {
+                    return;
+                }
+
+                if (!shouldPublishCountdownSecond(secondsToNextCandle, state.lastWaitingCountdownSecond)) {
                     return;
                 }
 
@@ -379,6 +410,10 @@ export default Engine =>
                 if (secondsToClose <= 0 && isClosed) {
                     this.clearCandleOpenTradeCountdown();
                 }
+                return;
+            }
+
+            if (secondsToClose > 0 && !shouldPublishCountdownSecond(secondsToClose, countdown.lastSecond)) {
                 return;
             }
 
