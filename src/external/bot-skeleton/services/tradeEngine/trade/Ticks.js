@@ -276,7 +276,7 @@ export default Engine =>
             const isInsideEntryWindow = secondsIntoCandle <= entryWindowSeconds;
             this.clearExpiredCandleOpenTradeCountdown(epoch);
             const prepareNextCandleMarketEvaluation = () => {
-                if (secondsToNextCandle < 10 || secondsToNextCandle > 15) {
+                if (secondsToNextCandle < 10 || secondsToNextCandle > 20) {
                     return;
                 }
 
