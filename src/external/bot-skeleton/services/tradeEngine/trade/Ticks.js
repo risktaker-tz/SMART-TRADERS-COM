@@ -309,6 +309,7 @@ export default Engine =>
                 this.activeCandleOpenTradeCountdown = {
                     blockId: rawConfig.blockId,
                     candleKey,
+                    direction,
                     directionLabel,
                     granularity,
                     replaceKey: `candle-open-trade:${rawConfig.blockId || stateKey}`,
@@ -382,13 +383,16 @@ export default Engine =>
             }
 
             countdown.lastSecond = secondsToClose;
+            const liveDirectionLabel = this.getCandleOpenEntryDirectionLabel(countdown.direction);
             notify(
                 'journal__text--info',
                 secondsToClose <= 0
                     ? `Trade window completed on ${formatCandleInterval(
                           countdown.granularity
-                      )} candle; waiting for settlement and next restart.`
-                    : `Trade active on ${formatCandleInterval(countdown.granularity)} candle: candle closes in ${secondsToClose}s.`,
+                      )} candle for ${liveDirectionLabel}; waiting for settlement and next restart.`
+                    : `Trade active on ${formatCandleInterval(
+                          countdown.granularity
+                      )} candle: aiming ${liveDirectionLabel}, candle closes in ${secondsToClose}s.`,
                 {
                     block_id: countdown.blockId,
                     replace_key: countdown.replaceKey,
