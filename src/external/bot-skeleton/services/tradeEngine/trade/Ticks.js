@@ -228,14 +228,14 @@ export default Engine =>
             const lastSide = this.multiMarketSynchronizedEntry?.lastEffectiveSide;
 
             if (lastSide === 'rise') {
-                return 'Rise (strongest Bollinger side)';
+                return 'Rise';
             }
 
             if (lastSide === 'fall') {
-                return 'Fall (strongest Bollinger side)';
+                return 'Fall';
             }
 
-            return 'Strongest Bollinger side';
+            return 'Auto-selected side';
         }
 
         isCandleOpenEntry(rawConfig = {}) {
