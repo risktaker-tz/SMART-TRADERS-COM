@@ -174,17 +174,22 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition = block 
     const restart_on_error_block = block.getChildByType('trade_definition_restartonerror');
     const restart_on_buy_sell_block = block.getChildByType('trade_definition_restartbuysell');
 
-    const symbol = market_block.getFieldValue('SYMBOL_LIST');
-    const submarket = market_block.getFieldValue('SUBMARKET_LIST');
-    const trade_type = trade_type_block.getFieldValue('TRADETYPE_LIST');
-    const contract_type = contract_type_block.getFieldValue('TYPE_LIST');
-    const candle_interval = candle_interval_block.getFieldValue('CANDLEINTERVAL_LIST');
-    const should_restart_on_error = restart_on_error_block.getFieldValue('RESTARTONERROR') !== 'FALSE';
-    const should_restart_on_buy_sell = restart_on_buy_sell_block.getFieldValue('TIME_MACHINE_ENABLED') !== 'FALSE';
+    const getFieldValue = (child_block, field_name, fallback) => {
+        const value = child_block?.getFieldValue?.(field_name);
+        return value === undefined || value === null || value === '' ? fallback : value;
+    };
+
+    const symbol = getFieldValue(market_block, 'SYMBOL_LIST', 'R_100');
+    const submarket = getFieldValue(market_block, 'SUBMARKET_LIST', 'random_index');
+    const trade_type = getFieldValue(trade_type_block, 'TRADETYPE_LIST', 'callput');
+    const contract_type = getFieldValue(contract_type_block, 'TYPE_LIST', 'both');
+    const candle_interval = getFieldValue(candle_interval_block, 'CANDLEINTERVAL_LIST', '60');
+    const should_restart_on_error = getFieldValue(restart_on_error_block, 'RESTARTONERROR', 'TRUE') !== 'FALSE';
+    const should_restart_on_buy_sell = getFieldValue(restart_on_buy_sell_block, 'TIME_MACHINE_ENABLED', 'FALSE') !== 'FALSE';
 
     // Get market cycling enabled value from the market block checkbox
-    const market_cycling_enabled = market_block.getFieldValue('MARKET_CYCLING_ENABLED') !== 'FALSE';
-    const fast_tick_execution_enabled = market_block.getFieldValue('FAST_TICK_EXECUTION_ENABLED') === 'TRUE';
+    const market_cycling_enabled = getFieldValue(market_block, 'MARKET_CYCLING_ENABLED', 'FALSE') !== 'FALSE';
+    const fast_tick_execution_enabled = getFieldValue(market_block, 'FAST_TICK_EXECUTION_ENABLED', 'FALSE') === 'TRUE';
 
     // Get all symbols in the current submarket for market cycling
     const { active_symbols } = ApiHelpers?.instance ?? {};
@@ -197,10 +202,9 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition = block 
     }
 
     const { opposites } = config();
+    const opposite_contracts = opposites[trade_type.toUpperCase()] || opposites.CALLPUT || [];
     const contract_type_list =
-        contract_type === 'both'
-            ? opposites[trade_type.toUpperCase()].map(opposite => Object.keys(opposite)[0])
-            : [contract_type];
+        contract_type === 'both' ? opposite_contracts.map(opposite => Object.keys(opposite)[0]) : [contract_type];
 
     const initialization = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'INITIALIZATION');
     const trade_options_statement = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'SUBMARKET');
