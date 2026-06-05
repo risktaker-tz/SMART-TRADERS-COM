@@ -208,7 +208,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
     normalizeIndependentPositionKey(contractType, index = 0, symbol = '') {
         const type = String(contractType || '').toUpperCase() || 'LEG';
         const position = Math.max(0, Math.floor(Number(index) || 0)) + 1;
-        return `${symbol || 'selected'}:position-${position}:${type}`;
+        return `position-${position}:${type}`;
     }
 
     configureIndependentPositionRecovery(config = {}) {

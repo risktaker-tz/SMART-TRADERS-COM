@@ -84,6 +84,59 @@ const calculateBollingerFromCandles = (candles, config) => {
     };
 };
 
+const getCandleDirectionQuality = (candles, targetCandle, side) => {
+    const targetEpoch = Number(targetCandle?.epoch) || 0;
+    const targetIndex = candles.findIndex(candle => Number(candle?.epoch) === targetEpoch);
+    const endIndex = targetIndex >= 0 ? targetIndex : candles.length - 2;
+    const recentCandles = candles.slice(Math.max(0, endIndex - 5), endIndex + 1);
+
+    if (!recentCandles.length) {
+        return {
+            directionalCount: 0,
+            bodyScore: 0,
+            consecutiveScore: 0,
+        };
+    }
+
+    let directionalCount = 0;
+    let bodyScore = 0;
+    let consecutiveScore = 0;
+
+    for (let index = recentCandles.length - 1; index >= 0; index -= 1) {
+        const candle = recentCandles[index];
+        const open = Number(candle?.open);
+        const close = Number(candle?.close);
+        const high = Number(candle?.high);
+        const low = Number(candle?.low);
+
+        if (![open, close, high, low].every(Number.isFinite)) {
+            continue;
+        }
+
+        const range = Math.max(Math.abs(high - low), Number.EPSILON);
+        const body = Math.abs(close - open);
+        const bullish = close > open;
+        const bearish = close < open;
+        const matchesSide = side === 'rise' ? bullish : bearish;
+
+        if (matchesSide) {
+            directionalCount += 1;
+            bodyScore += body / range;
+            if (index === recentCandles.length - 1 - consecutiveScore) {
+                consecutiveScore += 1;
+            }
+        } else if (index === recentCandles.length - 1 - consecutiveScore) {
+            break;
+        }
+    }
+
+    return {
+        directionalCount,
+        bodyScore,
+        consecutiveScore,
+    };
+};
+
 const getRiseFallSideFromContracts = (contractTypes = [], fallbackContractType = '') => {
     const types = Array.isArray(contractTypes) ? contractTypes.map(type => String(type).toUpperCase()) : [];
     const hasRise = types.includes('CALL');
@@ -163,13 +216,31 @@ const scanBollingerQualifiedMarkets = async (tradeEngine, markets, config) => {
                     const fallMomentum = Number.isFinite(bands.previousClose)
                         ? Math.max(0, bands.previousClose - bands.price)
                         : 0;
+                    const riseQuality = riseConfirmed
+                        ? getCandleDirectionQuality(candles, bands.targetCandle, 'rise')
+                        : { directionalCount: 0, bodyScore: 0, consecutiveScore: 0 };
+                    const fallQuality = fallConfirmed
+                        ? getCandleDirectionQuality(candles, bands.targetCandle, 'fall')
+                        : { directionalCount: 0, bodyScore: 0, consecutiveScore: 0 };
 
                     return {
                         ...market,
                         bollingerRiseConfirmed: riseConfirmed,
                         bollingerFallConfirmed: fallConfirmed,
-                        riseScore: riseDistance + riseMomentum,
-                        fallScore: fallDistance + fallMomentum,
+                        riseScore:
+                            riseDistance +
+                            riseMomentum +
+                            riseQuality.directionalCount +
+                            riseQuality.bodyScore +
+                            riseQuality.consecutiveScore * 2,
+                        fallScore:
+                            fallDistance +
+                            fallMomentum +
+                            fallQuality.directionalCount +
+                            fallQuality.bodyScore +
+                            fallQuality.consecutiveScore * 2,
+                        riseQuality,
+                        fallQuality,
                         lastEpoch: Number(bands.targetCandle?.epoch) || 0,
                     };
                 } catch (error) {
