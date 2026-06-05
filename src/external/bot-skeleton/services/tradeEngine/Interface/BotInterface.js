@@ -47,8 +47,8 @@ const getBotInterface = tradeEngine => {
         stop: (...args) => tradeEngine.stop(...args),
         purchase: contract_type => tradeEngine.purchase(contract_type),
         purchaseConfiguredContracts: fallback_contract_type => tradeEngine.purchaseConfiguredContracts(fallback_contract_type),
-        purchaseMultiMarketSynchronized: fallback_contract_type =>
-            tradeEngine.purchaseMultiMarketSynchronized(fallback_contract_type),
+        purchaseMultiMarketSynchronizedEntry: fallback_contract_type =>
+            tradeEngine.purchaseMultiMarketSynchronizedEntry(fallback_contract_type),
         purchaseBulk: (contract_type, count) => tradeEngine.purchaseBulk(contract_type, count),
         purchaseOverUnderHedge: config => tradeEngine.purchaseOverUnderHedge(config),
         purchaseOnlyRunsHedge: config => tradeEngine.purchaseOnlyRunsHedge(config),
@@ -80,6 +80,10 @@ const getBotInterface = tradeEngine => {
         limitManagedStake: maxStake => tradeEngine.limitManagedStake(maxStake),
         getManagedStake: () => tradeEngine.getManagedStake(),
         configureConfiguredHedgeLegRecovery: config => tradeEngine.configureConfiguredHedgeLegRecovery(config),
+        configureIndependentPositionRecovery: config => tradeEngine.configureIndependentPositionRecovery(config),
+        configureMultiMarketSynchronizedEntry: config => tradeEngine.configureMultiMarketSynchronizedEntry(config),
+        getMultiMarketSynchronizedEntryConfig: () => tradeEngine.getMultiMarketSynchronizedEntryConfig(),
+        isMultiMarketSynchronizedEntryEnabled: () => tradeEngine.isMultiMarketSynchronizedEntryEnabled(),
         isSessionProfitTargetReached: (mode, amount) => tradeEngine.isSessionProfitTargetReached(mode, amount),
         isLastContractResult: result => tradeEngine.isLastContractResult(result),
         consumeDigitZoneEvent: () => tradeEngine.consumeDigitZoneEvent(),

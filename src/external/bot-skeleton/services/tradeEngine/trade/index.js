@@ -195,11 +195,167 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return Number(state.currentStake || this.tradeOptions?.amount || 1);
     }
 
-    normalizeConfiguredHedgeLegKey(contractType, index = 0) {
+    normalizeConfiguredHedgeLegKey(contractType, index = 0, symbol = '') {
         const type = String(contractType || '').toUpperCase();
+        if (symbol) {
+            return `${symbol}:${type || 'LEG'}:${index}`;
+        }
         if (type === 'CALL') return 'rise';
         if (type === 'PUT') return 'fall';
         return `${type || 'LEG'}_${index}`;
+    }
+
+    normalizeIndependentPositionKey(contractType, index = 0, symbol = '') {
+        const type = String(contractType || '').toUpperCase() || 'LEG';
+        const position = Math.max(0, Math.floor(Number(index) || 0)) + 1;
+        return `${symbol || 'selected'}:position-${position}:${type}`;
+    }
+
+    configureIndependentPositionRecovery(config = {}) {
+        const enabled = Boolean(config.enabled);
+        const baseStakeValue = Number(config.baseStake);
+        const fallbackStake = Number(this.tradeOptions?.amount || this.getManagedStake() || 1);
+        const baseStake = Number.isFinite(baseStakeValue) && baseStakeValue > 0 ? baseStakeValue : fallbackStake;
+        const factorValue = Number(config.factor);
+        const factor = Number.isFinite(factorValue) && factorValue > 0 ? factorValue : 2;
+        const cycleTargetValue = Number(config.cycleTarget);
+        const cycleTarget = Number.isFinite(cycleTargetValue) && cycleTargetValue > 0 ? Math.floor(cycleTargetValue) : 1;
+
+        this.independentPositionRecovery = {
+            enabled,
+            baseStake,
+            factor,
+            cycleTarget,
+            profitCycles: enabled ? this.independentPositionRecovery?.profitCycles || 0 : 0,
+            positionStakes: enabled ? this.independentPositionRecovery?.positionStakes || {} : {},
+        };
+
+        return this.independentPositionRecovery;
+    }
+
+    getIndependentPositionStake(contractType, index = 0, symbol = '') {
+        const recovery = this.independentPositionRecovery;
+        if (!recovery?.enabled) {
+            return Number(this.tradeOptions?.amount || this.getManagedStake() || 1);
+        }
+
+        const key = this.normalizeIndependentPositionKey(contractType, index, symbol);
+        if (!Number.isFinite(Number(recovery.positionStakes[key])) || Number(recovery.positionStakes[key]) <= 0) {
+            recovery.positionStakes[key] = recovery.baseStake;
+        }
+
+        return Number(recovery.positionStakes[key]);
+    }
+
+    updateIndependentPositionRecovery(hedgeResult) {
+        const recovery = this.independentPositionRecovery;
+        if (!recovery?.enabled || !hedgeResult?.completed) {
+            return recovery;
+        }
+
+        const baseStake = Number(recovery.baseStake || this.tradeOptions?.amount || 1);
+        const factor = Number(recovery.factor || 2);
+        const legs = hedgeResult.legs || {};
+        const recoveryMessages = [];
+
+        Object.entries(legs).forEach(([key, leg]) => {
+            const legResult = leg?.result || '';
+            const label = leg?.label || key;
+
+            if (legResult === 'loss') {
+                const currentStake = Number(recovery.positionStakes[key] || leg.stake || baseStake);
+                const nextStake = Number((currentStake * factor).toFixed(8));
+                recovery.positionStakes[key] = nextStake;
+                recoveryMessages.push(`${label} loss -> next stake ${nextStake}`);
+                return;
+            }
+
+            if (legResult === 'win') {
+                recovery.positionStakes[key] = baseStake;
+                recoveryMessages.push(`${label} win -> reset ${baseStake}`);
+                return;
+            }
+
+            if (!Number.isFinite(Number(recovery.positionStakes[key])) || Number(recovery.positionStakes[key]) <= 0) {
+                recovery.positionStakes[key] = baseStake;
+            }
+            recoveryMessages.push(`${label} ${legResult || 'settled'} -> stake unchanged`);
+        });
+
+        if (hedgeResult.result === 'win') {
+            recovery.profitCycles = Math.max(0, Number(recovery.profitCycles) || 0) + 1;
+        }
+
+        const cycleTarget = Math.max(1, Number(recovery.cycleTarget) || 1);
+        const cycleText = `Profit cycles ${Number(recovery.profitCycles) || 0}/${cycleTarget}.`;
+
+        if (recoveryMessages.length) {
+            notify(
+                hedgeResult.result === 'loss' ? 'journal__text--warn' : 'journal__text--info',
+                `Independent position recovery: ${recoveryMessages.join(' | ')}. ${cycleText}`
+            );
+        }
+
+        if (hedgeResult.result === 'win' && recovery.profitCycles >= cycleTarget) {
+            this.hedgeStrategyStopRequested = true;
+            globalObserver.emit('bot.trade_again', false);
+            setTimeout(() => globalObserver.emit('bot.click_stop'), 0);
+            notify(
+                'journal__text--success',
+                `Profit cycle target reached: ${recovery.profitCycles} of ${cycleTarget} profitable synchronized cycle(s). Bot stopped.`
+            );
+            this.setHedgePairEvent({
+                status: 'cycle_target_reached',
+                title: 'Profit cycle target reached',
+                details: `Completed ${recovery.profitCycles} of ${cycleTarget} profitable synchronized cycle(s). Bot stopped.`,
+            });
+            return recovery;
+        }
+
+        this.setHedgePairEvent({
+            status: `position_recovery_${hedgeResult.result || 'settled'}`,
+            title: 'Independent position recovery updated',
+            details: `${recoveryMessages.join(' | ')}. ${cycleText}`,
+        });
+
+        return recovery;
+    }
+
+    configureMultiMarketSynchronizedEntry(config = {}) {
+        const marketCount = Math.min(Math.max(1, Math.floor(Number(config.marketCount) || 2)), 20);
+        const groups = Array.isArray(config.groups)
+            ? config.groups.map(group => {
+                  if (typeof group === 'string') {
+                      return { enabled: true, group };
+                  }
+                  return {
+                      enabled: Boolean(group?.enabled),
+                      group: group?.group || 'continuous_indices',
+                  };
+              })
+            : [];
+
+        this.multiMarketSynchronizedEntry = {
+            enabled: Boolean(config.enabled),
+            bollingerFilterEnabled: Boolean(config.bollingerFilterEnabled),
+            marketCount,
+            groups,
+        };
+
+        return this.multiMarketSynchronizedEntry;
+    }
+
+    getMultiMarketSynchronizedEntryConfig() {
+        return this.multiMarketSynchronizedEntry || {
+            enabled: false,
+            bollingerFilterEnabled: false,
+            marketCount: 2,
+            groups: [],
+        };
+    }
+
+    isMultiMarketSynchronizedEntryEnabled() {
+        return Boolean(this.getMultiMarketSynchronizedEntryConfig()?.enabled);
     }
 
     configureConfiguredHedgeLegRecovery(config = {}) {

@@ -143,8 +143,8 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
-            'purchaseMultiMarketSynchronized',
-            createAsync(js_interpreter, bot_interface.purchaseMultiMarketSynchronized)
+            'purchaseMultiMarketSynchronizedEntry',
+            createAsync(js_interpreter, bot_interface.purchaseMultiMarketSynchronizedEntry)
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
@@ -240,6 +240,26 @@ const Interpreter = () => {
             pseudo_bot_interface,
             'configureConfiguredHedgeLegRecovery',
             js_interpreter.nativeToPseudo(bot_interface.configureConfiguredHedgeLegRecovery)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'configureIndependentPositionRecovery',
+            js_interpreter.nativeToPseudo(bot_interface.configureIndependentPositionRecovery)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'configureMultiMarketSynchronizedEntry',
+            js_interpreter.nativeToPseudo(bot_interface.configureMultiMarketSynchronizedEntry)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getMultiMarketSynchronizedEntryConfig',
+            js_interpreter.nativeToPseudo(bot_interface.getMultiMarketSynchronizedEntryConfig)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'isMultiMarketSynchronizedEntryEnabled',
+            js_interpreter.nativeToPseudo(bot_interface.isMultiMarketSynchronizedEntryEnabled)
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,

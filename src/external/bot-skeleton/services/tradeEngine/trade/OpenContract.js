@@ -122,7 +122,11 @@ export default Engine =>
                         details: `Combined profit/loss ${rounded_profit} ${contract.currency}.`,
                     });
 
-                    this.updateConfiguredHedgeLegRecovery?.(this.lastHedgeResult);
+                    if (this.independentPositionRecovery?.enabled) {
+                        this.updateIndependentPositionRecovery?.(this.lastHedgeResult);
+                    } else {
+                        this.updateConfiguredHedgeLegRecovery?.(this.lastHedgeResult);
+                    }
                     this.clearCandleOpenTradeCountdown?.();
 
                     this.activeHedgePair = null;

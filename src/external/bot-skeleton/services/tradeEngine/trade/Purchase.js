@@ -1738,12 +1738,16 @@ export default Engine =>
                 });
         }
 
-        async getCandleOpenV2CandidateMarkets(fallback_contract_type) {
-            const multiMarketConfig = window.BinaryBotMultiMarketSynchronizedEntry || {};
+        async getCandleOpenV2CandidateMarkets(fallback_contract_type, config = {}) {
+            const multiMarketConfig = config?.enabled ? config : this.getMultiMarketSynchronizedEntryConfig?.() || {};
             const bollingerConfig = window.BinaryBotBollingerSideFilter || {};
-            const groups = Array.isArray(multiMarketConfig.groups) && multiMarketConfig.groups.length
+            const groups = (Array.isArray(multiMarketConfig.groups) && multiMarketConfig.groups.length
                 ? multiMarketConfig.groups
-                : ['continuous_indices'];
+                : [{ enabled: true, group: 'continuous_indices' }]
+            )
+                .map(group => (typeof group === 'string' ? { enabled: true, group } : group))
+                .filter(group => group?.enabled)
+                .map(group => group.group || 'continuous_indices');
             const marketCount = Math.max(1, Math.min(20, Number(multiMarketConfig.marketCount) || 2));
             const defaultDirection = fallback_contract_type === 'PUT' ? 'PUT' : 'CALL';
             const mode = String(bollingerConfig.mode || 'auto').toLowerCase();
@@ -1845,15 +1849,20 @@ export default Engine =>
             return Number(recovery.legStakes[legKey]);
         }
 
-        async purchaseMultiMarketSynchronized(fallback_contract_type) {
+        async purchaseMultiMarketSynchronizedEntry(fallback_contract_type) {
             if (this.store.getState().scope !== BEFORE_PURCHASE) {
                 return Promise.resolve();
             }
 
-            const config = window.BinaryBotMultiMarketSynchronizedEntry || {
+            const config = this.getMultiMarketSynchronizedEntryConfig?.() || {
                 enabled: true,
                 bollingerFilterEnabled: true,
-                groups: ['continuous_indices', 'daily_reset_indices', 'jump_indices', 'step_indices'],
+                groups: [
+                    { enabled: true, group: 'continuous_indices' },
+                    { enabled: true, group: 'daily_reset_indices' },
+                    { enabled: true, group: 'jump_indices' },
+                    { enabled: true, group: 'step_indices' },
+                ],
                 marketCount: 2,
             };
 
@@ -1861,7 +1870,7 @@ export default Engine =>
                 return this.purchase(fallback_contract_type);
             }
 
-            const selectedMarkets = await this.getCandleOpenV2CandidateMarkets(fallback_contract_type);
+            const selectedMarkets = await this.getCandleOpenV2CandidateMarkets(fallback_contract_type, config);
 
             if (!selectedMarkets.length) {
                 notify(
@@ -1889,12 +1898,20 @@ export default Engine =>
                 data: this.tradeOptions.amount,
             });
 
-            const createPurchasePromise = market =>
+            const createPurchasePromise = (market, index) =>
                 new Promise((resolve, reject) => {
-                    const legKey = `${market.symbol}:${market.contractType}`;
+                    const legKey =
+                        (this.independentPositionRecovery?.enabled
+                            ? this.normalizeIndependentPositionKey?.(market.contractType, index, market.symbol)
+                            : this.normalizeConfiguredHedgeLegKey?.(market.contractType, index, market.symbol)) ||
+                        `${market.symbol}:${market.contractType}:${index}`;
                     const tradeOptions = {
                         ...this.tradeOptions,
-                        amount: this.getMultiMarketLegStake(legKey),
+                        amount:
+                            (this.independentPositionRecovery?.enabled
+                                ? this.getIndependentPositionStake?.(market.contractType, index, market.symbol)
+                                : this.getConfiguredHedgeLegStake?.(market.contractType, index, market.symbol)) ||
+                            this.tradeOptions.amount,
                         date_start: coordinatedStartEpoch,
                         symbol: market.symbol,
                     };
@@ -1956,7 +1973,7 @@ export default Engine =>
                     }
                 });
 
-            return Promise.all(selectedMarkets.map(createPurchasePromise))
+            return Promise.all(selectedMarkets.map((market, index) => createPurchasePromise(market, index)))
                 .then(results => {
                     delayIndex = 0;
                     const legs = {};

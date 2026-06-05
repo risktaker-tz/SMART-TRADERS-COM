@@ -116,22 +116,6 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_candle_open_rise
     const direction = block.getFieldValue('DIRECTION') || 'CALL';
     const mode = block.getFieldValue('TIMEFRAME_MODE') || 'DEFAULT';
     const customInterval = numberCode(block, 'CUSTOM_INTERVAL', '60');
-    const hasMultiMarketV2Block = Boolean(
-        block.workspace
-            ?.getAllBlocks(false)
-            ?.some(
-                workspaceBlock =>
-                    workspaceBlock.type === 'advanced_multi_market_synchronized_entry' &&
-                    workspaceBlock.getFieldValue('ENABLED') !== 'FALSE'
-            )
-    );
-    const purchaseStatement = hasMultiMarketV2Block
-        ? `Bot.purchaseMultiMarketSynchronized('${direction}');`
-        : `if (window.BinaryBotPurchaseAllConfiguredContracts) {
-        Bot.purchaseConfiguredContracts('${direction}');
-    } else {
-        Bot.purchase('${direction}');
-    }`;
 
     return `
 if (Bot.isCandleOpenEntry({
@@ -140,7 +124,13 @@ if (Bot.isCandleOpenEntry({
     customInterval: ${customInterval},
     blockId: '${block.id}'
 })) {
-    ${purchaseStatement}
+    if (Bot.isMultiMarketSynchronizedEntryEnabled()) {
+        Bot.purchaseMultiMarketSynchronizedEntry('${direction}');
+    } else if (window.BinaryBotPurchaseAllConfiguredContracts) {
+        Bot.purchaseConfiguredContracts('${direction}');
+    } else {
+        Bot.purchase('${direction}');
+    }
 }
 `;
 };

@@ -184,17 +184,18 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_multi_market_syn
     const groups = [];
 
     for (let index = 0; index < (block.itemCount_ || 4); index++) {
-        if (block.getFieldValue(`GROUP_ENABLED${index}`) === 'TRUE') {
-            groups.push(block.getFieldValue(`GROUP${index}`) || 'continuous_indices');
-        }
+        groups.push({
+            enabled: block.getFieldValue(`GROUP_ENABLED${index}`) === 'TRUE',
+            group: block.getFieldValue(`GROUP${index}`) || 'continuous_indices',
+        });
     }
 
-    return `window.BinaryBotMultiMarketSynchronizedEntry = {
+    return `Bot.configureMultiMarketSynchronizedEntry({
     enabled: ${enabled},
     bollingerFilterEnabled: ${bollingerFilterEnabled},
     groups: ${JSON.stringify(groups)},
     marketCount: Math.max(1, Math.min(20, Number(${marketCount} || 2)))
-};
+});
 window.BinaryBotPurchaseAllConfiguredContracts = ${enabled};\n`;
 };
 
@@ -240,16 +241,10 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_independent_posi
     const factor = numberCode(block, 'FACTOR', '2');
     const cycleTarget = numberCode(block, 'CYCLE_TARGET', '1');
 
-    return `window.BinaryBotIndependentPositionRecovery = {
+    return `Bot.configureIndependentPositionRecovery({
     enabled: ${enabled},
     baseStake: Number(${baseStake} || Bot.getManagedStake()),
     factor: Number(${factor} || 2),
     cycleTarget: Math.max(1, Number(${cycleTarget} || 1))
-};
-Bot.configureConfiguredHedgeLegRecovery({
-    enabled: ${enabled},
-    baseStake: Number(${baseStake} || Bot.getManagedStake()),
-    factor: Number(${factor} || 2),
-    recoverWinningLeg: false
 });\n`;
 };
