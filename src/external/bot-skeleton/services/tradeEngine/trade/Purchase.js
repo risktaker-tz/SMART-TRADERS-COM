@@ -35,6 +35,13 @@ const durationToMilliseconds = (duration, durationUnit, fallback = 10000) => {
     return fallback;
 };
 
+const getResolvedCurrency = tradeEngine =>
+    tradeEngine?.tradeOptions?.currency ||
+    tradeEngine?.accountInfo?.currency ||
+    api_base.account_info?.currency ||
+    api_base.account_info?.currency_type ||
+    'USD';
+
 const normalizePositiveInt = (value, fallback, max = 1000) => {
     const number = Math.floor(Number(value));
     if (!Number.isFinite(number) || number <= 0) {
@@ -2220,6 +2227,7 @@ export default Engine =>
                     const tradeOptions = {
                         ...this.tradeOptions,
                         symbol: market.symbol,
+                        currency: getResolvedCurrency(this),
                         amount:
                             (this.independentPositionRecovery?.enabled
                                 ? this.getIndependentPositionStake?.(contract_type, index, market.symbol)
