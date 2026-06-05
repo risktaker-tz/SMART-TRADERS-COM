@@ -162,6 +162,45 @@ const getRiseFallSideFromContracts = (contractTypes = [], fallbackContractType =
 
 const getContractTypeFromSide = side => (side === 'fall' ? 'PUT' : 'CALL');
 
+const getIndependentRecoveryLockedSide = recovery => {
+    if (!recovery?.enabled || !recovery?.lockedMarkets) {
+        return '';
+    }
+
+    const lockedKeys = Object.keys(recovery.lockedMarkets);
+    const hasRiseLock = lockedKeys.some(key => String(key).toUpperCase().includes(':CALL'));
+    const hasFallLock = lockedKeys.some(key => String(key).toUpperCase().includes(':PUT'));
+
+    if (hasRiseLock && !hasFallLock) return 'rise';
+    if (hasFallLock && !hasRiseLock) return 'fall';
+
+    return '';
+};
+
+const getBollingerSideStrength = (markets, side) => {
+    const scoreKey = side === 'fall' ? 'fallScore' : 'riseScore';
+    const qualityKey = side === 'fall' ? 'fallQuality' : 'riseQuality';
+    const sorted = [...markets].sort((first, second) => Number(second[scoreKey] || 0) - Number(first[scoreKey] || 0));
+    const topMarkets = sorted.slice(0, 5);
+
+    if (!topMarkets.length) {
+        return 0;
+    }
+
+    const topScore = Number(topMarkets[0]?.[scoreKey] || 0);
+    const qualityBonus = topMarkets.reduce((total, market) => {
+        const quality = market?.[qualityKey] || {};
+        return (
+            total +
+            Number(quality.directionalCount || 0) * 0.5 +
+            Number(quality.bodyScore || 0) +
+            Number(quality.consecutiveScore || 0)
+        );
+    }, 0);
+
+    return topScore * 2 + qualityBonus + topMarkets.length * 0.25;
+};
+
 const getGranularityFromBollingerConfig = (tradeEngine, config) => {
     const timeframe = config.bollingerTimeframe || 'default';
     if (timeframe !== 'default') {
@@ -217,6 +256,12 @@ const scanBollingerQualifiedMarkets = async (tradeEngine, markets, config) => {
                     const fallConfirmed = bands.price < bands.lower;
                     const riseDistance = riseConfirmed ? Math.abs(bands.price - bands.upper) : 0;
                     const fallDistance = fallConfirmed ? Math.abs(bands.lower - bands.price) : 0;
+                    const bandWidth = Math.max(Math.abs(bands.upper - bands.lower), Number.EPSILON);
+                    const targetHigh = Number(bands.targetCandle?.high);
+                    const targetLow = Number(bands.targetCandle?.low);
+                    const rawCandleRange =
+                        Number.isFinite(targetHigh) && Number.isFinite(targetLow) ? Math.abs(targetHigh - targetLow) : 0;
+                    const candleRange = Math.max(rawCandleRange, bandWidth, Number.EPSILON);
                     const riseMomentum = Number.isFinite(bands.previousClose)
                         ? Math.max(0, bands.price - bands.previousClose)
                         : 0;
@@ -235,17 +280,17 @@ const scanBollingerQualifiedMarkets = async (tradeEngine, markets, config) => {
                         bollingerRiseConfirmed: riseConfirmed,
                         bollingerFallConfirmed: fallConfirmed,
                         riseScore:
-                            riseDistance +
-                            riseMomentum +
-                            riseQuality.directionalCount +
-                            riseQuality.bodyScore +
-                            riseQuality.consecutiveScore * 2,
+                            (riseDistance / bandWidth) * 4 +
+                            (riseMomentum / candleRange) * 2 +
+                            riseQuality.directionalCount * 0.75 +
+                            riseQuality.bodyScore * 2 +
+                            riseQuality.consecutiveScore * 2.5,
                         fallScore:
-                            fallDistance +
-                            fallMomentum +
-                            fallQuality.directionalCount +
-                            fallQuality.bodyScore +
-                            fallQuality.consecutiveScore * 2,
+                            (fallDistance / bandWidth) * 4 +
+                            (fallMomentum / candleRange) * 2 +
+                            fallQuality.directionalCount * 0.75 +
+                            fallQuality.bodyScore * 2 +
+                            fallQuality.consecutiveScore * 2.5,
                         riseQuality,
                         fallQuality,
                         lastEpoch: Number(bands.targetCandle?.epoch) || 0,
@@ -2047,7 +2092,6 @@ export default Engine =>
                     configuredFilter.enabled && ['rise', 'fall'].includes(configuredFilter.mode)
                         ? configuredFilter.mode
                         : selectedSideFromContract;
-                const lockedSide = resolvedConfig.bollingerLockedSide || '';
                 const { entries, errors, granularity } = await scanBollingerQualifiedMarkets(
                     this,
                     uniqueMarkets,
@@ -2059,19 +2103,16 @@ export default Engine =>
                 const fallMarkets = entries
                     .filter(market => market.bollingerFallConfirmed)
                     .sort((first, second) => second.fallScore - first.fallScore || second.lastEpoch - first.lastEpoch);
-                let effectiveSide = lockedSide;
+                const recoveryLockedSide = getIndependentRecoveryLockedSide(this.independentPositionRecovery);
+                let effectiveSide = recoveryLockedSide;
 
                 if (!effectiveSide) {
                     if (configuredSide === 'rise' || configuredSide === 'fall') {
                         effectiveSide = configuredSide;
                     } else if (riseMarkets.length || fallMarkets.length) {
-                        const bestRiseScore = riseMarkets[0]?.riseScore || 0;
-                        const bestFallScore = fallMarkets[0]?.fallScore || 0;
-                        if (riseMarkets.length !== fallMarkets.length) {
-                            effectiveSide = riseMarkets.length > fallMarkets.length ? 'rise' : 'fall';
-                        } else {
-                            effectiveSide = bestRiseScore >= bestFallScore ? 'rise' : 'fall';
-                        }
+                        const riseStrength = getBollingerSideStrength(riseMarkets, 'rise');
+                        const fallStrength = getBollingerSideStrength(fallMarkets, 'fall');
+                        effectiveSide = riseStrength >= fallStrength ? 'rise' : 'fall';
                     }
                 }
 
@@ -2079,7 +2120,7 @@ export default Engine =>
 
                 if (!candidateMarkets.length) {
                     const sideLabel =
-                        configuredSide === 'auto' && !lockedSide
+                        configuredSide === 'auto' && !recoveryLockedSide
                             ? 'Rise or Fall'
                             : effectiveSide === 'fall'
                               ? 'Fall'
@@ -2100,18 +2141,15 @@ export default Engine =>
                     return Promise.resolve();
                 }
 
-                if (resolvedConfig.bollingerLockedSide !== effectiveSide) {
-                    resolvedConfig.bollingerLockedSide = effectiveSide;
-                    this.multiMarketSynchronizedEntry = {
-                        ...(this.multiMarketSynchronizedEntry || resolvedConfig),
-                        bollingerLockedSide: effectiveSide,
-                    };
-                }
-
                 effectiveContractType = getContractTypeFromSide(effectiveSide);
+                const sideReason = recoveryLockedSide
+                    ? 'recovering locked'
+                    : configuredSide === 'auto'
+                      ? 'selected strongest'
+                      : 'configured';
                 notify(
                     'journal__text--info',
-                    `Bollinger side filter: locked ${effectiveSide === 'fall' ? 'Fall' : 'Rise'} from ${
+                    `Bollinger side filter: ${sideReason} ${effectiveSide === 'fall' ? 'Fall' : 'Rise'} from ${
                         candidateMarkets.length
                     } confirmed breakout market(s).`
                 );
