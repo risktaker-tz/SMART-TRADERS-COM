@@ -253,6 +253,16 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'configureBollingerSideFilter',
+            js_interpreter.nativeToPseudo(bot_interface.configureBollingerSideFilter)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getBollingerSideFilterConfig',
+            js_interpreter.nativeToPseudo(bot_interface.getBollingerSideFilterConfig)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'getMultiMarketSynchronizedEntryConfig',
             js_interpreter.nativeToPseudo(bot_interface.getMultiMarketSynchronizedEntryConfig)
         );

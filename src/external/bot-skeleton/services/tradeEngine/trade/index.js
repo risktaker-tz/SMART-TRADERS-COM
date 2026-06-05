@@ -340,9 +340,39 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             bollingerFilterEnabled: Boolean(config.bollingerFilterEnabled),
             marketCount,
             groups,
+            bollingerLockedSide: '',
         };
 
         return this.multiMarketSynchronizedEntry;
+    }
+
+    configureBollingerSideFilter(config = {}) {
+        const customSecondsValue = Math.max(1, Math.floor(Number(config.customSeconds) || 60));
+        const timeframe = config.timeframe === 'custom' ? customSecondsValue : config.timeframe || 'default';
+
+        this.bollingerSideFilter = {
+            enabled: Boolean(config.enabled),
+            mode: ['auto', 'rise', 'fall'].includes(config.mode) ? config.mode : 'auto',
+            applyTo: ['open', 'high', 'low', 'close'].includes(config.applyTo) ? config.applyTo : 'close',
+            period: Math.max(1, Math.floor(Number(config.period) || 10)),
+            deviation: Number.isFinite(Number(config.deviation)) ? Number(config.deviation) : 0.9,
+            shift: Math.max(0, Math.floor(Number(config.shift) || 0)),
+            timeframe,
+        };
+
+        return this.bollingerSideFilter;
+    }
+
+    getBollingerSideFilterConfig() {
+        return this.bollingerSideFilter || {
+            enabled: false,
+            mode: 'auto',
+            applyTo: 'close',
+            period: 10,
+            deviation: 0.9,
+            shift: 0,
+            timeframe: 'default',
+        };
     }
 
     getMultiMarketSynchronizedEntryConfig() {
@@ -351,6 +381,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             bollingerFilterEnabled: false,
             marketCount: 2,
             groups: [],
+            bollingerLockedSide: '',
         };
     }
 

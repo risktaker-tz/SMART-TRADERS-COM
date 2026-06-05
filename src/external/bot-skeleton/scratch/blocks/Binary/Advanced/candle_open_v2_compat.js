@@ -21,14 +21,34 @@ const groupOptions = [
 ];
 
 const timeframeOptions = [
-    [localize('default candle time'), 'default'],
-    [localize('custom seconds'), 'custom'],
+    [localize('Use default candle interval'), 'default'],
+    [localize('1 second'), '1'],
+    [localize('5 seconds'), '5'],
+    [localize('10 seconds'), '10'],
+    [localize('15 seconds'), '15'],
+    [localize('30 seconds'), '30'],
     [localize('1 minute'), '60'],
     [localize('2 minutes'), '120'],
     [localize('3 minutes'), '180'],
     [localize('5 minutes'), '300'],
     [localize('10 minutes'), '600'],
     [localize('15 minutes'), '900'],
+    [localize('20 minutes'), '1200'],
+    [localize('30 minutes'), '1800'],
+    [localize('45 minutes'), '2700'],
+    [localize('1 hour'), '3600'],
+    [localize('2 hours'), '7200'],
+    [localize('3 hours'), '10800'],
+    [localize('4 hours'), '14400'],
+    [localize('6 hours'), '21600'],
+    [localize('10 hours'), '36000'],
+    [localize('12 hours'), '43200'],
+    [localize('18 hours'), '64800'],
+    [localize('1 day'), '86400'],
+    [localize('1 week'), '604800'],
+    [localize('1 month'), '2592000'],
+    [localize('1 year'), '31536000'],
+    [localize('Custom seconds'), 'custom'],
 ];
 
 const numberCode = (block, inputName, fallback) =>
@@ -105,16 +125,16 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_bollinger_side_f
     const shift = numberCode(block, 'SHIFT', '0');
     const customSeconds = numberCode(block, 'CUSTOM_SECONDS', '60');
 
-    return `window.BinaryBotBollingerSideFilter = {
+    return `Bot.configureBollingerSideFilter({
     enabled: ${enabled},
     mode: '${mode}',
     applyTo: '${applyTo}',
     timeframe: '${timeframe}',
+    customSeconds: Number(${customSeconds} || 60),
     period: Number(${period} || 10),
     deviation: Number(${deviation} || 0.9),
-    shift: Number(${shift} || 0),
-    customSeconds: Number(${customSeconds} || 60)
-};\n`;
+    shift: Number(${shift} || 0)
+});\n`;
 };
 
 const addGroupInput = (block, index) => {
