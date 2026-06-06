@@ -166,54 +166,8 @@
               <block type="controls_if" id="if_under7_or_over2_setup">
         <mutation else="1"></mutation>
         <value name="IF0">
-          <block type="logic_operation" id="under7_scanner_side_and_setup">
-            <field name="OP">AND</field>
-            <value name="A">
-              <block type="advanced_digit_over_under_side_is" id="under7_smart_side_is_under">
-                <field name="SIDE">under</field>
-              </block>
-            </value>
-            <value name="B">
-              <block type="logic_operation" id="under7_setup_and_distribution">
-                <field name="OP">AND</field>
-                <value name="A">
-              <block type="hedge_last_digits_in_list" id="last_two_odd_below7">
-                <value name="COUNT">
-                  <shadow type="math_number" id="count_two_under7">
-                    <field name="NUM">2</field>
-                  </shadow>
-                </value>
-                <value name="DIGITS">
-                  <block type="hedge_digit_list" id="odd_below7_digits">
-                    <mutation items="3"></mutation>
-                    <value name="DIGIT0"><shadow type="math_number" id="odd_digit_1"><field name="NUM">1</field></shadow></value>
-                    <value name="DIGIT1"><shadow type="math_number" id="odd_digit_3"><field name="NUM">3</field></shadow></value>
-                    <value name="DIGIT2"><shadow type="math_number" id="odd_digit_5"><field name="NUM">5</field></shadow></value>
-                  </block>
-                </value>
-              </block>
-                </value>
-                <value name="B">
-              <block type="hedge_digits_in_distribution_rank" id="seven_eight_nine_not_top3">
-                <field name="MATCH_MODE">is_not</field>
-                <field name="RANK_MODE">top</field>
-                <value name="DIGITS">
-                  <block type="hedge_digit_list" id="blocked_under_top_digits">
-                    <mutation items="3"></mutation>
-                    <value name="DIGIT0"><shadow type="math_number" id="blocked_digit_7"><field name="NUM">7</field></shadow></value>
-                    <value name="DIGIT1"><shadow type="math_number" id="blocked_digit_8"><field name="NUM">8</field></shadow></value>
-                    <value name="DIGIT2"><shadow type="math_number" id="blocked_digit_9"><field name="NUM">9</field></shadow></value>
-                  </block>
-                </value>
-                <value name="RANK_COUNT">
-                  <shadow type="math_number" id="under_rank_count">
-                    <field name="NUM">3</field>
-                  </shadow>
-                </value>
-              </block>
-                </value>
-              </block>
-            </value>
+          <block type="advanced_digit_over_under_side_is" id="under7_smart_side_is_under">
+            <field name="SIDE">under</field>
           </block>
         </value>
         <statement name="DO0">
@@ -263,54 +217,8 @@
         <statement name="ELSE">
           <block type="controls_if" id="if_over2_setup">
             <value name="IF0">
-              <block type="logic_operation" id="over2_scanner_side_and_setup">
-                <field name="OP">AND</field>
-                <value name="A">
-                  <block type="advanced_digit_over_under_side_is" id="over2_smart_side_is_over">
-                    <field name="SIDE">over</field>
-                  </block>
-                </value>
-                <value name="B">
-                  <block type="logic_operation" id="over2_setup_and_distribution">
-                    <field name="OP">AND</field>
-                    <value name="A">
-                  <block type="hedge_last_digits_in_list" id="last_two_even_above2">
-                    <value name="COUNT">
-                      <shadow type="math_number" id="count_two_over2">
-                        <field name="NUM">2</field>
-                      </shadow>
-                    </value>
-                    <value name="DIGITS">
-                      <block type="hedge_digit_list" id="even_above2_digits">
-                        <mutation items="3"></mutation>
-                        <value name="DIGIT0"><shadow type="math_number" id="even_digit_4"><field name="NUM">4</field></shadow></value>
-                        <value name="DIGIT1"><shadow type="math_number" id="even_digit_6"><field name="NUM">6</field></shadow></value>
-                        <value name="DIGIT2"><shadow type="math_number" id="even_digit_8"><field name="NUM">8</field></shadow></value>
-                      </block>
-                    </value>
-                  </block>
-                    </value>
-                    <value name="B">
-                  <block type="hedge_digits_in_distribution_rank" id="zero_one_two_not_top3">
-                    <field name="MATCH_MODE">is_not</field>
-                    <field name="RANK_MODE">top</field>
-                    <value name="DIGITS">
-                      <block type="hedge_digit_list" id="blocked_over_top_digits">
-                        <mutation items="3"></mutation>
-                        <value name="DIGIT0"><shadow type="math_number" id="blocked_digit_0"><field name="NUM">0</field></shadow></value>
-                        <value name="DIGIT1"><shadow type="math_number" id="blocked_digit_1"><field name="NUM">1</field></shadow></value>
-                        <value name="DIGIT2"><shadow type="math_number" id="blocked_digit_2"><field name="NUM">2</field></shadow></value>
-                      </block>
-                    </value>
-                    <value name="RANK_COUNT">
-                      <shadow type="math_number" id="over_rank_count">
-                        <field name="NUM">3</field>
-                      </shadow>
-                    </value>
-                  </block>
-                    </value>
-                  </block>
-                </value>
+              <block type="advanced_digit_over_under_side_is" id="over2_smart_side_is_over">
+                <field name="SIDE">over</field>
               </block>
             </value>
             <statement name="DO0">
