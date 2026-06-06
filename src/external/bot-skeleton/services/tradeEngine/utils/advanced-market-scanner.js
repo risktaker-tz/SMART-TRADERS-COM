@@ -1837,9 +1837,18 @@ export const getAdvancedLatestDigits = (tradeEngine, count, symbol = '') => {
     const limit = normalizePositiveInt(count, 20, MAX_HISTORY_COUNT);
     const market = getMarketState(tradeEngine, symbol);
     const marketSymbol = symbol || ensureScannerState(tradeEngine).bestSymbol;
+
+    if (!symbol && marketSymbol && marketSymbol === tradeEngine?.symbol && tradeEngine.getCachedLastDigitList) {
+        const activeDigits = tradeEngine.getCachedLastDigitList().slice(-limit);
+
+        if (activeDigits.length > 1) {
+            return activeDigits.join(' ');
+        }
+    }
+
     const liveDigits = getCachedDigitsForSymbol(tradeEngine, marketSymbol, market?.pipSize || 2);
 
-    if (liveDigits.length) {
+    if (liveDigits.length > 1) {
         return liveDigits.slice(-limit).join(' ');
     }
 
