@@ -1256,7 +1256,7 @@ Bot.advancedScanDigitOverUnderDistributionMarkets({
 });
 Bot.notify({
     className: 'journal__text--info',
-    message: Bot.getAdvancedQualityScanDetails() + (Bot.getAdvancedDigitOverUnderSide() ? ' | Side: ' + Bot.getAdvancedDigitOverUnderSide().toUpperCase() : ''),
+    message: 'Smart Over/Under filter active | Market: ' + (Bot.getAdvancedBestMarketName() || 'analysing markets') + (Bot.getAdvancedDigitOverUnderSide() ? ' | Side: ' + Bot.getAdvancedDigitOverUnderSide().toUpperCase() : '') + ' | Latest 10 digits: ' + Bot.getLatestDigitChain(10),
     sound: 'silent',
     block_id: '${block.id}',
     replace_key: 'digit-over-under-scan:${block.id}'
