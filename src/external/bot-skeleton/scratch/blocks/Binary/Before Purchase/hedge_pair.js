@@ -451,6 +451,7 @@ window.Blockly.Blocks.purchase_digit_over_under = {
             tooltip: localize('Buys one Digit Over or Digit Under contract with an editable prediction barrier.'),
             category: window.Blockly.Categories.Hedging,
         });
+        this.restricted_parents = ['before_purchase'];
         this.setNextStatement(false);
         this.setInputsInline(false);
         this.has_loaded_default_notifications = false;

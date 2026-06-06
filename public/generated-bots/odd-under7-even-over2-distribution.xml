@@ -1,6 +1,8 @@
 <xml xmlns="http://www.w3.org/1999/xhtml" collection="false" is_dbot="true">
   <variables>
-    <variable type="" id="base_stake" islocal="false" iscloud="false">Base Stake</variable>
+    <variable type="" id="base_stake_percent" islocal="false" iscloud="false">Base Stake Percent</variable>
+    <variable type="" id="after_loss_stake_percent" islocal="false" iscloud="false">After Loss Stake Percent</variable>
+    <variable type="" id="current_stake" islocal="false" iscloud="false">Current Stake</variable>
   </variables>
   <block type="trade_definition" id="trade_definition_odd_under7_even_over2" deletable="false" x="0" y="0">
     <statement name="TRADE_OPTIONS">
@@ -39,13 +41,33 @@
       </block>
     </statement>
     <statement name="INITIALIZATION">
-      <block type="variables_set" id="set_base_stake_odd_under7_even_over2">
-        <field name="VAR" id="base_stake" variabletype="">Base Stake</field>
+      <block type="variables_set" id="set_base_stake_percent_odd_under7_even_over2">
+        <field name="VAR" id="base_stake_percent" variabletype="">Base Stake Percent</field>
         <value name="VALUE">
-          <shadow type="math_number" id="base_stake_default_odd_under7_even_over2">
-            <field name="NUM">1</field>
+          <shadow type="math_number" id="base_stake_percent_default_odd_under7_even_over2">
+            <field name="NUM">10</field>
           </shadow>
         </value>
+        <next>
+          <block type="variables_set" id="set_after_loss_stake_percent_odd_under7_even_over2">
+            <field name="VAR" id="after_loss_stake_percent" variabletype="">After Loss Stake Percent</field>
+            <value name="VALUE">
+              <shadow type="math_number" id="after_loss_stake_percent_default_odd_under7_even_over2">
+                <field name="NUM">20</field>
+              </shadow>
+            </value>
+            <next>
+              <block type="money_set_stake_variable_from_balance_percent" id="set_current_stake_from_base_percent_start">
+                <field name="VAR" id="current_stake" variabletype="">Current Stake</field>
+                <value name="PERCENT">
+                  <block type="variables_get" id="get_base_percent_for_start">
+                    <field name="VAR" id="base_stake_percent" variabletype="">Base Stake Percent</field>
+                  </block>
+                </value>
+              </block>
+            </next>
+          </block>
+        </next>
       </block>
     </statement>
     <statement name="SUBMARKET">
@@ -59,8 +81,8 @@
           </shadow>
         </value>
         <value name="AMOUNT">
-          <block type="variables_get" id="get_base_trade_options_odd_under7_even_over2">
-            <field name="VAR" id="base_stake" variabletype="">Base Stake</field>
+          <block type="variables_get" id="get_current_stake_trade_options_odd_under7_even_over2">
+            <field name="VAR" id="current_stake" variabletype="">Current Stake</field>
           </block>
         </value>
         <value name="PREDICTION">
@@ -135,7 +157,7 @@
             </value>
             <value name="STAKE">
               <block type="variables_get" id="get_stake_under7">
-                <field name="VAR" id="base_stake" variabletype="">Base Stake</field>
+                <field name="VAR" id="current_stake" variabletype="">Current Stake</field>
               </block>
             </value>
             <statement name="ON_REQUEST">
@@ -222,7 +244,7 @@
                 </value>
                 <value name="STAKE">
                   <block type="variables_get" id="get_stake_over2">
-                    <field name="VAR" id="base_stake" variabletype="">Base Stake</field>
+                    <field name="VAR" id="current_stake" variabletype="">Current Stake</field>
                   </block>
                 </value>
                 <statement name="ON_REQUEST">
@@ -263,7 +285,45 @@
   </block>
   <block type="after_purchase" id="after_purchase_odd_under7_even_over2" x="760" y="260">
     <statement name="AFTERPURCHASE_STACK">
-      <block type="trade_again" id="trade_again_odd_under7_even_over2"></block>
+      <block type="controls_if" id="if_last_result_loss_use_after_loss_percent">
+        <value name="IF0">
+          <block type="money_last_result_is" id="last_result_is_loss_for_percent_stake">
+            <field name="RESULT">loss</field>
+          </block>
+        </value>
+        <statement name="DO0">
+          <block type="money_set_stake_variable_from_balance_percent" id="set_current_stake_from_loss_percent">
+            <field name="VAR" id="current_stake" variabletype="">Current Stake</field>
+            <value name="PERCENT">
+              <block type="variables_get" id="get_loss_percent_after_loss">
+                <field name="VAR" id="after_loss_stake_percent" variabletype="">After Loss Stake Percent</field>
+              </block>
+            </value>
+          </block>
+        </statement>
+        <next>
+          <block type="controls_if" id="if_last_result_win_use_base_percent">
+            <value name="IF0">
+              <block type="money_last_result_is" id="last_result_is_win_for_percent_stake">
+                <field name="RESULT">win</field>
+              </block>
+            </value>
+            <statement name="DO0">
+              <block type="money_set_stake_variable_from_balance_percent" id="set_current_stake_from_base_percent_after_win">
+                <field name="VAR" id="current_stake" variabletype="">Current Stake</field>
+                <value name="PERCENT">
+                  <block type="variables_get" id="get_base_percent_after_win">
+                    <field name="VAR" id="base_stake_percent" variabletype="">Base Stake Percent</field>
+                  </block>
+                </value>
+              </block>
+            </statement>
+            <next>
+              <block type="trade_again" id="trade_again_odd_under7_even_over2"></block>
+            </next>
+          </block>
+        </next>
+      </block>
     </statement>
   </block>
 </xml>
