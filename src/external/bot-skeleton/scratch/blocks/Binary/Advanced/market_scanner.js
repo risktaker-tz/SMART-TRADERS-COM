@@ -1240,6 +1240,13 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_scan_digit_over_
     const overExcludedDigits = valueCode(block, 'OVER_EXCLUDED_DIGITS', '[0, 1, 2]');
 
     return `Bot.highlightBlock('${block.id}');
+Bot.notify({
+    className: 'journal__text--info',
+    message: 'Smart Over/Under filter active | filtering markets in parallel | analysing up to ' + ${maxMarkets} + ' markets using ' + ${historyCount} + ' ticks each',
+    sound: 'silent',
+    block_id: '${block.id}',
+    replace_key: 'digit-over-under-scan:${block.id}'
+});
 Bot.advancedScanDigitOverUnderDistributionMarkets({
     enabled: ${enabled},
     group: ${group},
