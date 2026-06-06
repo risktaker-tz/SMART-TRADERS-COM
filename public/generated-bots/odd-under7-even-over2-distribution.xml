@@ -104,7 +104,16 @@
   </block>
   <block type="before_purchase" id="before_purchase_odd_under7_even_over2" deletable="false" x="0" y="560">
     <statement name="BEFOREPURCHASE_STACK">
-      <block type="advanced_scan_digit_over_under_distribution_markets" id="smart_over_under_distribution_filter_odd_under7_even_over2">
+      <block type="notify" id="notify_smart_ou_filtering_stage">
+        <field name="NOTIFICATION_TYPE">info</field>
+        <field name="NOTIFICATION_SOUND">silent</field>
+        <value name="MESSAGE">
+          <shadow type="text" id="smart_ou_filtering_stage_text">
+            <field name="TEXT">Smart Over/Under filter active: filtering markets in parallel. Live digit chain will appear after a market is locked.</field>
+          </shadow>
+        </value>
+        <next>
+          <block type="advanced_scan_digit_over_under_distribution_markets" id="smart_over_under_distribution_filter_odd_under7_even_over2">
             <field name="ENABLED">TRUE</field>
             <value name="GROUP">
               <block type="advanced_market_group" id="smart_filter_digit_supported_group">
@@ -360,6 +369,8 @@
           </block>
         </statement>
           </block>
+        </next>
+      </block>
         </next>
       </block>
     </statement>
