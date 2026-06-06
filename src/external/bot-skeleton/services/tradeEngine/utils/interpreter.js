@@ -328,6 +328,11 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'getLatestDigitChain',
+            js_interpreter.nativeToPseudo(bot_interface.getLatestDigitChain)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'getLatestRfTicks',
             js_interpreter.nativeToPseudo(bot_interface.getLatestRfTicks)
         );

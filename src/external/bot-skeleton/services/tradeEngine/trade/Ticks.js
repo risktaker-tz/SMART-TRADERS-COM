@@ -192,6 +192,10 @@ export default Engine =>
             const ticks = this.$scope?.ticksService?.ticks?.get?.(this.symbol);
             return ticks ? this.getLastDigitsFromList(ticks) : [];
         }
+        getLatestDigitChain(count = 10) {
+            const chainCount = Math.max(1, Math.min(50, Math.floor(Number(count) || 10)));
+            return formatDigitList(this.getCachedLastDigitList().slice(-chainCount));
+        }
         getLastDigitsFromList(ticks) {
             const digits = ticks.map(tick => {
                 const quote = typeof tick === 'object' && tick !== null ? tick.quote : tick;

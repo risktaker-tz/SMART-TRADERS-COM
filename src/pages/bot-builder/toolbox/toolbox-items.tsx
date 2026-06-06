@@ -425,6 +425,18 @@ export const ToolboxItems = () =>
                         </Block>
                     </Statement>
                 </Block>
+                <Block type='hedge_notify_latest_digit_chain'>
+                    <Value name='COUNT'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>10</Field>
+                        </Shadow>
+                    </Value>
+                    <Value name='TITLE'>
+                        <Shadow type='text'>
+                            <Field name='TEXT'>Monitoring digit pattern</Field>
+                        </Shadow>
+                    </Value>
+                </Block>
                 <Block type='hedge_digit_zone_event_title' />
                 <Block type='hedge_digit_zone_event_details' />
                 <Block type='hedge_digit_zone_setup_digits' />

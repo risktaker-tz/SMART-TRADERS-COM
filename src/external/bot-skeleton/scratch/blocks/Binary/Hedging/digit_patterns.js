@@ -513,6 +513,66 @@ if (${eventVar} === 'ignored') {
 ${ignoredCode}}\n`;
 };
 
+window.Blockly.Blocks.hedge_notify_latest_digit_chain = {
+    init() {
+        this.jsonInit({
+            message0: localize('notify latest digit chain %1 title %2'),
+            args0: [
+                {
+                    type: 'input_value',
+                    name: 'COUNT',
+                    check: 'Number',
+                },
+                {
+                    type: 'input_value',
+                    name: 'TITLE',
+                    check: 'String',
+                },
+            ],
+            previousStatement: null,
+            nextStatement: null,
+            colour: window.Blockly.Colours.Base.colour,
+            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
+            tooltip: localize('Shows an updating Journal notification with the latest live digit chain.'),
+            category: window.Blockly.Categories.Hedging,
+        });
+        this.setInputsInline(true);
+    },
+    meta() {
+        return {
+            display_name: localize('Notify latest digit chain'),
+            description: localize(
+                'Use in purchase conditions to show the latest live digits the bot is monitoring. The notification updates instead of filling the Journal with repeated rows.'
+            ),
+            key_words: localize('digit, chain, latest, journal, notification'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    getRequiredValueInputs() {
+        return {
+            COUNT: null,
+            TITLE: null,
+        };
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.hedge_notify_latest_digit_chain = block => {
+    const count = valueCode(block, 'COUNT', '10');
+    const title = valueCode(block, 'TITLE', "'Monitoring digit pattern'");
+    const blockId = block.id;
+
+    return `Bot.notify({
+    className: 'journal__text--info',
+    message: String(${title}) + ' | Latest ' + ${count} + ' digits: ' + Bot.getLatestDigitChain(${count}),
+    sound: 'silent',
+    block_id: '${blockId}',
+    replace_key: 'digit-chain:${blockId}'
+});\n`;
+};
+
 window.Blockly.Blocks.hedge_digit_zone_event_title = {
     init() {
         this.jsonInit({

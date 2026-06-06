@@ -10,6 +10,7 @@ const getTicksInterface = tradeEngine => {
         getOhlcFromEnd: (...args) => tradeEngine.getOhlcFromEnd(...args),
         getOhlc: (...args) => tradeEngine.getOhlc(...args),
         getLastDigitList: (...args) => tradeEngine.getLastDigitList(...args),
+        getLatestDigitChain: (...args) => tradeEngine.getLatestDigitChain(...args),
         getLatestRfTicks: (...args) => tradeEngine.getLatestRfTicks(...args),
         areLatestRfTicks: (...args) => tradeEngine.areLatestRfTicks(...args),
         areLastDigitsInList: (...args) => tradeEngine.areLastDigitsInList(...args),

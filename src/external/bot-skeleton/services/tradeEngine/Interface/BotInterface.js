@@ -97,6 +97,7 @@ const getBotInterface = tradeEngine => {
         getDigitZoneWatchedDigits: () => tradeEngine.getDigitZoneWatchedDigits(),
         getDigitZoneBreakoutDigit: () => tradeEngine.getDigitZoneBreakoutDigit(),
         getDigitZoneAllowedBreakoutDigits: () => tradeEngine.getDigitZoneAllowedBreakoutDigits(),
+        getLatestDigitChain: count => tradeEngine.getLatestDigitChain(count),
         getLatestRfTicks: count => tradeEngine.getLatestRfTicks(count),
         areLatestRfTicks: (direction, count) => tradeEngine.areLatestRfTicks(direction, count),
         isEvenOddStreakBreakout: count => tradeEngine.isEvenOddStreakBreakout(count),
