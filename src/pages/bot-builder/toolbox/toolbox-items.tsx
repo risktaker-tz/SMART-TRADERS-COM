@@ -291,6 +291,19 @@ export const ToolboxItems = () =>
                             </Shadow>
                         </Value>
                     </Block>
+                    <Block type='purchase_digit_over_under'>
+                        <Field name='CONTRACT_TYPE'>DIGITUNDER</Field>
+                        <Value name='BARRIER'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>7</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='STAKE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
                     <Block type='purchase_outer_zone_over_under_recovery_strategy'>
                         <Value name='UNDER_BARRIER'>
                             <Shadow type='math_number'>

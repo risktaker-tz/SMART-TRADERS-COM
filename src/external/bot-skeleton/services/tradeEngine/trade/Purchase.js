@@ -1312,6 +1312,85 @@ export default Engine =>
                 });
         }
 
+        purchaseDigitOverUnder(rawConfig = {}) {
+            if (this.store.getState().scope !== BEFORE_PURCHASE) {
+                return Promise.resolve();
+            }
+
+            const requestedContractType = String(rawConfig.contractType || 'DIGITUNDER').toUpperCase();
+            const contractType = requestedContractType === 'DIGITOVER' ? 'DIGITOVER' : 'DIGITUNDER';
+            const label = contractType === 'DIGITOVER' ? 'OVER' : 'UNDER';
+            const barrier = Math.max(0, Math.min(9, Math.floor(toNumber(rawConfig.barrier, contractType === 'DIGITOVER' ? 2 : 7))));
+            const amount = Number(Math.max(0.35, toNumber(rawConfig.stake, this.tradeOptions.amount)).toFixed(2));
+            const currency = this.tradeOptions.currency;
+
+            this.accountInfo = api_base.account_info;
+            this.token = api_base.token;
+            this.isSold = false;
+
+            const request = this.createDirectHedgeBuyRequest({
+                contractType,
+                barrier,
+                amount,
+            });
+
+            contractStatus({
+                id: 'contract.purchase_sent',
+                data: amount,
+            });
+
+            return this.buyWithFastContractStream(request)
+                .then(response => {
+                    const { buy } = response;
+
+                    contractStatus({
+                        id: 'contract.purchase_received',
+                        data: buy.transaction_id,
+                        buy,
+                    });
+
+                    if (!this.options?.fastTickExecutionEnabled) {
+                        doUntilDone(() =>
+                            api_base.api.send({
+                                proposal_open_contract: 1,
+                                contract_id: buy.contract_id,
+                                subscribe: 1,
+                            })
+                        ).catch(() => null);
+                    }
+
+                    this.contractId = buy.contract_id;
+                    this.bulkContractIds = [];
+                    this.store.dispatch(purchaseSuccessful());
+
+                    log(LogTypes.PURCHASE, { longcode: buy.longcode, transaction_id: buy.transaction_id });
+                    info({
+                        accountID: this.accountInfo.loginid,
+                        totalRuns: this.updateAndReturnTotalRuns(),
+                        transaction_ids: { buy: buy.transaction_id },
+                        contract_type: contractType,
+                        buy_price: buy.buy_price,
+                    });
+
+                    this.setHedgePairEvent({
+                        status: 'success',
+                        title: `Digit ${label} ${barrier} placed`,
+                        details: `${contractType} ${barrier} bought for ${amount.toFixed(2)} ${currency}.`,
+                    });
+
+                    return this.getHedgePairEvent();
+                })
+                .catch(error => {
+                    this.setHedgePairEvent({
+                        status: 'error',
+                        title: `Digit ${label} ${barrier} failed`,
+                        details: error?.error?.message || error?.message || 'Trade request failed.',
+                    });
+
+                    return this.getHedgePairEvent();
+                });
+        }
+
         purchaseDigitMatchHedge(rawConfig = {}) {
             if (this.store.getState().scope !== BEFORE_PURCHASE) {
                 return Promise.resolve();

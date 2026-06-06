@@ -32,6 +32,42 @@ const sortBotsForDisplay = (bots: TBotData[]) =>
         return new Date(second.created_at).getTime() - new Date(first.created_at).getTime();
     });
 
+const GENERATED_FREE_BOTS: Array<Omit<TBotData, 'category_id' | 'category_name'>> = [
+    {
+        uuid: 'generated-odd-under7-even-over2-distribution',
+        bot_id: '7107',
+        bot_name: 'Odd Under 7 / Even Over 2 Distribution',
+        bot_description:
+            'Trades UNDER 7 when the last two digits are odd digits below 7 and the top-three digit distribution stays below 8. Otherwise it waits for an OVER 2 setup where the last two digits are even digits above 2 and the top-three distribution excludes 0, 1, and 2.',
+        bot_file_url: '/generated-bots/odd-under7-even-over2-distribution.xml',
+        created_at: '2026-06-06T00:00:00.000Z',
+        updated_at: '2026-06-06T00:00:00.000Z',
+        is_archived: false,
+        is_featured: false,
+        featured_order: null,
+        featured_at: null,
+    },
+];
+
+const getGeneratedFreeBots = (categories: TBotCategory[]): TBotData[] => {
+    const digitsCategory = categories.find(category =>
+        category.category_name.trim().toUpperCase().includes('DIGITS')
+    );
+
+    return GENERATED_FREE_BOTS.map(bot => ({
+        ...bot,
+        category_id: digitsCategory?.id || null,
+        category_name: digitsCategory?.category_name || 'DIGITS TRADING BOTS',
+    }));
+};
+
+const mergeGeneratedFreeBots = (bots: TBotData[], categories: TBotCategory[]) => {
+    const existingIds = new Set(bots.map(bot => bot.bot_id));
+    const generatedBots = getGeneratedFreeBots(categories).filter(bot => !existingIds.has(bot.bot_id));
+
+    return [...bots, ...generatedBots];
+};
+
 /**
  * Fetch all non-archived bots from the database (for public Free Bots page)
  */
@@ -48,11 +84,17 @@ export const fetchBots = async (): Promise<TBotData[]> => {
             throw error;
         }
 
-        const botsWithCategories = await withCategoryNames((data || []) as TBotData[]);
-        return sortBotsForDisplay(botsWithCategories);
+        const categories = await fetchAllBotCategories();
+        const categoryById = new Map(categories.map(category => [category.id, category.category_name]));
+        const botsWithCategories = ((data || []) as TBotData[]).map(bot => ({
+            ...bot,
+            category_name: bot.category_name || (bot.category_id ? categoryById.get(bot.category_id) : undefined),
+        }));
+
+        return sortBotsForDisplay(mergeGeneratedFreeBots(botsWithCategories, categories));
     } catch (error) {
         console.error('Failed to fetch bots:', error);
-        return [];
+        return sortBotsForDisplay(getGeneratedFreeBots([]));
     }
 };
 

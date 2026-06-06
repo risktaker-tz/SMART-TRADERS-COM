@@ -91,6 +91,21 @@ const dualHedgeNotificationXml = {
     ON_ERROR: hedgeNotificationXml.ON_ERROR,
 };
 
+const digitSingleNotificationXml = {
+    ON_REQUEST: `
+        <block type="notify">
+            <field name="NOTIFICATION_TYPE">info</field>
+            <field name="NOTIFICATION_SOUND">silent</field>
+            <value name="MESSAGE">
+                <shadow type="text">
+                    <field name="TEXT">Digit signal qualified. Sending selected Over/Under contract.</field>
+                </shadow>
+            </value>
+        </block>`,
+    ON_SUCCESS: hedgeNotificationXml.ON_SUCCESS,
+    ON_ERROR: hedgeNotificationXml.ON_ERROR,
+};
+
 const timedHedgeContractOptions = [
     [localize('Rise'), 'CALL'],
     [localize('Fall'), 'PUT'],
@@ -391,6 +406,99 @@ if (${statusVar} === 'success') {
 ${successCode}}
 if (${statusVar} === 'partial') {
 ${partialCode}}
+if (${statusVar} === 'blocked' || ${statusVar} === 'error') {
+${errorCode}}
+Bot.consumeHedgePairEvent();\n`;
+};
+
+window.Blockly.Blocks.purchase_digit_over_under = {
+    init() {
+        this.jsonInit({
+            message0: localize('Purchase digit %1 barrier %2'),
+            message1: localize('Stake, auto minimum 0.35: %1'),
+            message2: localize('before purchase request %1'),
+            message3: localize('when purchase is placed %1'),
+            message4: localize('when purchase is blocked or failed %1'),
+            args0: [
+                {
+                    type: 'field_dropdown',
+                    name: 'CONTRACT_TYPE',
+                    options: [
+                        [localize('Under'), 'DIGITUNDER'],
+                        [localize('Over'), 'DIGITOVER'],
+                    ],
+                },
+                {
+                    type: 'input_value',
+                    name: 'BARRIER',
+                    check: 'Number',
+                },
+            ],
+            args1: [
+                {
+                    type: 'input_value',
+                    name: 'STAKE',
+                    check: 'Number',
+                },
+            ],
+            args2: [{ type: 'input_statement', name: 'ON_REQUEST' }],
+            args3: [{ type: 'input_statement', name: 'ON_SUCCESS' }],
+            args4: [{ type: 'input_statement', name: 'ON_ERROR' }],
+            previousStatement: 'Purchase',
+            colour: window.Blockly.Colours.Special1.colour,
+            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+            tooltip: localize('Buys one Digit Over or Digit Under contract with an editable prediction barrier.'),
+            category: window.Blockly.Categories.Hedging,
+        });
+        this.setNextStatement(false);
+        this.setInputsInline(false);
+        this.has_loaded_default_notifications = false;
+    },
+    meta() {
+        return {
+            display_name: localize('Purchase digit Over/Under'),
+            description: localize(
+                'Buys a single Digit Over or Digit Under contract from custom logic, with editable barrier, stake, and notifications.'
+            ),
+            key_words: localize('digit, over, under, prediction, barrier'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    onchange(event) {
+        if (!shouldLoadDefaultNotifications(this, event)) return;
+        this.has_loaded_default_notifications = true;
+        window.setTimeout(() => loadDefaultNotificationsForBlock(this, digitSingleNotificationXml), 0);
+    },
+    getRequiredValueInputs() {
+        return {
+            BARRIER: null,
+            STAKE: null,
+        };
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_digit_over_under = block => {
+    const contractType = block.getFieldValue('CONTRACT_TYPE') || 'DIGITUNDER';
+    const barrier = numberCode(block, 'BARRIER', contractType === 'DIGITOVER' ? '2' : '7');
+    const stake = numberCode(block, 'STAKE', 'Bot.getHedgePairDefaultStake()');
+    const requestCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_REQUEST');
+    const successCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_SUCCESS');
+    const errorCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_ERROR');
+    const statusVar = `digit_ou_status_${block.id.replace(/[^a-zA-Z0-9_$]/g, '_')}`;
+
+    return `Bot.highlightBlock('${block.id}');
+${requestCode}
+Bot.purchaseDigitOverUnder({
+    contractType: '${contractType}',
+    barrier: ${barrier},
+    stake: ${stake}
+});
+var ${statusVar} = Bot.getHedgePairEventStatus();
+if (${statusVar} === 'success') {
+${successCode}}
 if (${statusVar} === 'blocked' || ${statusVar} === 'error') {
 ${errorCode}}
 Bot.consumeHedgePairEvent();\n`;

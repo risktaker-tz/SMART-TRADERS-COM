@@ -51,6 +51,7 @@ const getBotInterface = tradeEngine => {
             tradeEngine.purchaseMultiMarketSynchronizedEntry(fallback_contract_type),
         purchaseBulk: (contract_type, count) => tradeEngine.purchaseBulk(contract_type, count),
         purchaseOverUnderHedge: config => tradeEngine.purchaseOverUnderHedge(config),
+        purchaseDigitOverUnder: config => tradeEngine.purchaseDigitOverUnder(config),
         purchaseOnlyRunsHedge: config => tradeEngine.purchaseOnlyRunsHedge(config),
         purchaseDualContractHedge: config => tradeEngine.purchaseDualContractHedge(config),
         purchaseIndependentRiseFallHedge: config => tradeEngine.purchaseIndependentRiseFallHedge(config),

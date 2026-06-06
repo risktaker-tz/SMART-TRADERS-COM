@@ -153,6 +153,11 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'purchaseDigitOverUnder',
+            createAsync(js_interpreter, bot_interface.purchaseDigitOverUnder)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'purchaseOnlyRunsHedge',
             createAsync(js_interpreter, bot_interface.purchaseOnlyRunsHedge)
         );
