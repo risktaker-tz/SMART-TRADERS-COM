@@ -121,6 +121,16 @@ const getLastDigit = (quote, pipSize = 2) => {
     return String(Number(quote).toFixed(decimals)).slice(-1);
 };
 
+const getCachedDigitsForSymbol = (tradeEngine, symbol, pipSize = 2) => {
+    const ticks = tradeEngine?.$scope?.ticksService?.ticks?.get?.(symbol) || [];
+
+    return ticks
+        .map(tick => (typeof tick === 'object' && tick !== null ? tick.quote : tick))
+        .map(quote => Number(quote))
+        .filter(Number.isFinite)
+        .map(quote => getLastDigit(quote, pipSize));
+};
+
 const toRfTicks = prices =>
     prices.slice(1).map((price, index) => {
         const previous = Number(prices[index]);
@@ -1046,7 +1056,15 @@ export const advancedScanDigitOverUnderDistributionMarkets = async (tradeEngine,
         };
     }
 
-    if (state.lockedSymbol && filterState.selectedSide && currentRuns - Number(filterState.lockedRun || 0) < runsBeforeRescan) {
+    if (tradeEngine.isLastContractResult?.('loss')) {
+        releaseScannerLock(state);
+        filterState.selectedSide = '';
+        state.bestReason = 'Last trade closed in loss; re-analysing markets for a fresh Over/Under entry pattern';
+    } else if (
+        state.lockedSymbol &&
+        filterState.selectedSide &&
+        currentRuns - Number(filterState.lockedRun || 0) < runsBeforeRescan
+    ) {
         state.cyclePhase = 'digit_over_under_locked';
         return {
             scanned: 0,
@@ -1806,6 +1824,12 @@ export const getAdvancedLatestRfTicks = (tradeEngine, count, symbol = '') => {
 export const getAdvancedLatestDigits = (tradeEngine, count, symbol = '') => {
     const limit = normalizePositiveInt(count, 20, MAX_HISTORY_COUNT);
     const market = getMarketState(tradeEngine, symbol);
+    const marketSymbol = symbol || ensureScannerState(tradeEngine).bestSymbol;
+    const liveDigits = getCachedDigitsForSymbol(tradeEngine, marketSymbol, market?.pipSize || 2);
+
+    if (liveDigits.length) {
+        return liveDigits.slice(-limit).join(' ');
+    }
 
     return (market?.digits || []).slice(-limit).join(' ');
 };
