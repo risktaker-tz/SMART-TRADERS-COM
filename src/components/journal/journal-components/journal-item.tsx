@@ -6,20 +6,20 @@ import DateItem from './date-item';
 import FormatMessage from './format-message';
 
 const renderLiveChainMessage = (message: string, className: string) => {
-    const marker = ' | Latest 10 digits: ';
-    const marker_index = message.indexOf(marker);
+    const marker_match = message.match(/\s\|\sLatest\s+\d+\s+digits:\s/i);
 
-    if (marker_index === -1) {
+    if (!marker_match || marker_match.index === undefined) {
         return <div className={classnames('journal__text', className)}>{message}</div>;
     }
 
-    const title = message.slice(0, marker_index);
-    const chain = message.slice(marker_index + marker.length);
+    const title = message.slice(0, marker_match.index);
+    const label = marker_match[0].replace(/^\s\|\s/, '').replace(/:\s$/, '');
+    const chain = message.slice(marker_match.index + marker_match[0].length);
 
     return (
         <div className={classnames('journal__text', className)}>
             <span className='journal__live-chain-title'>{title}</span>
-            <span className='journal__live-chain-label'>Latest 10 digits</span>
+            <span className='journal__live-chain-label'>{label}</span>
             <span className='journal__live-chain-digits'>{chain}</span>
         </div>
     );

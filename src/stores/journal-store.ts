@@ -180,7 +180,9 @@ export default class JournalStore {
             const existing_message = this.unfiltered_messages[existing_message_index];
             if (existing_message) {
                 const is_live_chain_update =
-                    replace_key.startsWith('digit-over-under-scan:') || className?.includes('journal__text--live-chain');
+                    replace_key.startsWith('digit-over-under-scan:') ||
+                    replace_key.startsWith('digit-chain:') ||
+                    className?.includes('journal__text--live-chain');
 
                 if (!is_live_chain_update) {
                     existing_message.date = date;

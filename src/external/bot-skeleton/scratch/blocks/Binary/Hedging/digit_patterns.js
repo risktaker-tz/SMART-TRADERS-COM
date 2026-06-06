@@ -565,7 +565,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.hedge_notify_latest_digit
     const blockId = block.id;
 
     return `Bot.notify({
-    className: 'journal__text--info',
+    className: 'journal__text--info journal__text--live-chain',
     message: String(${title}) + ' | Latest ' + ${count} + ' digits: ' + Bot.getLatestDigitChain(${count}),
     sound: 'silent',
     block_id: '${blockId}',
