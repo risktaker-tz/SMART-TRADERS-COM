@@ -104,19 +104,7 @@
   </block>
   <block type="before_purchase" id="before_purchase_odd_under7_even_over2" deletable="false" x="0" y="560">
     <statement name="BEFOREPURCHASE_STACK">
-      <block type="hedge_notify_latest_digit_chain" id="notify_latest_10_digit_chain_odd_under7_even_over2">
-        <value name="COUNT">
-          <shadow type="math_number" id="latest_digit_chain_count_odd_under7_even_over2">
-            <field name="NUM">10</field>
-          </shadow>
-        </value>
-        <value name="TITLE">
-          <shadow type="text" id="latest_digit_chain_title_odd_under7_even_over2">
-            <field name="TEXT">Monitoring UNDER 7 / OVER 2 digit setup</field>
-          </shadow>
-        </value>
-        <next>
-          <block type="advanced_scan_digit_over_under_distribution_markets" id="smart_over_under_distribution_filter_odd_under7_even_over2">
+      <block type="advanced_scan_digit_over_under_distribution_markets" id="smart_over_under_distribution_filter_odd_under7_even_over2">
             <field name="ENABLED">TRUE</field>
             <value name="GROUP">
               <block type="advanced_market_group" id="smart_filter_digit_supported_group">
@@ -372,8 +360,6 @@
           </block>
         </statement>
           </block>
-        </next>
-      </block>
         </next>
       </block>
     </statement>

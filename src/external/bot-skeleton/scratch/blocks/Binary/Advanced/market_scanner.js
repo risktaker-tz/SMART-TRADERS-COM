@@ -1254,9 +1254,12 @@ Bot.advancedScanDigitOverUnderDistributionMarkets({
     overExcludedDigits: ${overExcludedDigits},
     parallelAllMarkets: true
 });
+var __smartOverUnderMarketFound = Bot.getAdvancedBestMarketFound();
 Bot.notify({
-    className: 'journal__text--info journal__text--live-chain',
-    message: 'Smart Over/Under filter active | Market: ' + (Bot.getAdvancedBestMarketName() || 'analysing markets') + (Bot.getAdvancedDigitOverUnderSide() ? ' | Side: ' + Bot.getAdvancedDigitOverUnderSide().toUpperCase() : '') + ' | Latest 10 digits: ' + Bot.getLatestDigitChain(10),
+    className: __smartOverUnderMarketFound ? 'journal__text--info journal__text--live-chain' : 'journal__text--info',
+    message: __smartOverUnderMarketFound
+        ? 'Smart Over/Under filter active | Market: ' + Bot.getAdvancedBestMarketName() + (Bot.getAdvancedDigitOverUnderSide() ? ' | Side: ' + Bot.getAdvancedDigitOverUnderSide().toUpperCase() : '') + ' | Latest 10 digits: ' + Bot.getAdvancedLatestDigits(10)
+        : 'Smart Over/Under filter active | analysing markets | ' + Bot.getAdvancedBestMarketReason(),
     sound: 'silent',
     block_id: '${block.id}',
     replace_key: 'digit-over-under-scan:${block.id}'
