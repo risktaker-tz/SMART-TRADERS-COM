@@ -1262,10 +1262,11 @@ Bot.advancedScanDigitOverUnderDistributionMarkets({
     parallelAllMarkets: true
 });
 var __smartOverUnderMarketFound = Bot.getAdvancedBestMarketFound();
+var __smartOverUnderLatestDigits = Bot.getAdvancedLatestDigits(10);
 Bot.notify({
     className: __smartOverUnderMarketFound ? 'journal__text--info journal__text--live-chain' : 'journal__text--info',
     message: __smartOverUnderMarketFound
-        ? 'Smart Over/Under filter active | Market: ' + Bot.getAdvancedBestMarketName() + (Bot.getAdvancedDigitOverUnderSide() ? ' | Side: ' + Bot.getAdvancedDigitOverUnderSide().toUpperCase() : '') + ' | Latest 10 digits: ' + Bot.getAdvancedLatestDigits(10)
+        ? 'Smart Over/Under filter active | Market: ' + Bot.getAdvancedBestMarketName() + (Bot.getAdvancedDigitOverUnderSide() ? ' | Side: ' + Bot.getAdvancedDigitOverUnderSide().toUpperCase() : '') + ' | Latest 10 digits: ' + (__smartOverUnderLatestDigits || 'waiting for live ticks')
         : 'Smart Over/Under filter active | analysing markets | ' + Bot.getAdvancedBestMarketReason(),
     sound: 'silent',
     block_id: '${block.id}',

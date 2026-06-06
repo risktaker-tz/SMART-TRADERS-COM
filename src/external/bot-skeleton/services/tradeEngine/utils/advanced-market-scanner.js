@@ -1007,6 +1007,7 @@ const scoreOverUnderDistributionSide = (entry, rawConfig, side) => {
     const freshnessScore = Number(entry.lastEpoch || 0) / 1000000000;
     const score = weakScore + rankDistanceScore * 12 + fallingScore + entry.movementScore + freshnessScore;
     const matched = Boolean(weakByRank && fallingDigits.length > 0);
+    const scanQualified = Boolean(weakByRank && entry.historyCount > 1);
     const latestDigits = digits.slice(-10);
     const sideLabel = side === 'under' ? 'UNDER 7' : 'OVER 2';
 
@@ -1017,6 +1018,7 @@ const scoreOverUnderDistributionSide = (entry, rawConfig, side) => {
         fallingDigits,
         latestDigits,
         matched,
+        scanQualified,
         quality: 'digit_over_under_distribution_filter',
         qualityReason: matched
             ? `${entry.displayName}: ${sideLabel} preferred; top ${rankCount} excludes ${formatDigitList(
@@ -1024,6 +1026,10 @@ const scoreOverUnderDistributionSide = (entry, rawConfig, side) => {
               )}; ranks ${formatDigitList(rankPositions)}; falling ${formatDigitList(
                   fallingDigits
               )}; latest ${formatDigitList(latestDigits)}`
+            : scanQualified
+              ? `${entry.displayName}: ${sideLabel} locked for live entry monitoring; excluded digits ${formatDigitList(
+                    excludedDigits
+                )} are weak by rank; ranks ${formatDigitList(rankPositions)}; latest ${formatDigitList(latestDigits)}`
             : `${entry.displayName}: ${sideLabel} waiting; top ${rankCount} ${topDigits.some(digit =>
                   excludedDigits.includes(digit)
               )
@@ -1118,6 +1124,7 @@ export const advancedScanDigitOverUnderDistributionMarkets = async (tradeEngine,
                     historyCount: 0,
                     latestDigits: [],
                     matched: false,
+                    scanQualified: false,
                     qualityReason: reason,
                     qualityScore: 0,
                     rfTicks: [],
@@ -1129,6 +1136,7 @@ export const advancedScanDigitOverUnderDistributionMarkets = async (tradeEngine,
                     historyCount: 0,
                     latestDigits: [],
                     matched: false,
+                    scanQualified: false,
                     qualityReason: reason,
                     qualityScore: 0,
                     rfTicks: [],
@@ -1150,14 +1158,16 @@ export const advancedScanDigitOverUnderDistributionMarkets = async (tradeEngine,
     };
 
     const matchedMarkets = sideEntries.filter(market => market.matched && market.historyCount > 1);
-    const best = matchedMarkets.sort((first, second) => {
+    const qualifiedMarkets = sideEntries.filter(market => market.scanQualified && market.historyCount > 1);
+    const sortBestOverUnderMarket = (first, second) => {
         if (second.qualityScore !== first.qualityScore) {
             return second.qualityScore - first.qualityScore;
         }
         return second.lastEpoch - first.lastEpoch;
-    })[0];
+    };
+    const best = matchedMarkets.sort(sortBestOverUnderMarket)[0] || qualifiedMarkets.sort(sortBestOverUnderMarket)[0];
 
-    state.matchedCount = matchedMarkets.length;
+    state.matchedCount = matchedMarkets.length || qualifiedMarkets.length;
 
     if (best) {
         lockBestMarket(state, best);
@@ -1166,15 +1176,17 @@ export const advancedScanDigitOverUnderDistributionMarkets = async (tradeEngine,
         state.bestTrend = best.directionSide;
         state.bestReason = best.qualityReason;
         switchToAdvancedMarket(tradeEngine, best.symbol);
+        await tradeEngine.watchTicks?.(best.symbol);
     } else {
-        state.bestReason = `${ADVANCED_MARKET_GROUPS[group] || group}: no Over/Under distribution market qualified yet`;
+        releaseScannerLock(state);
+        state.bestReason = `${ADVANCED_MARKET_GROUPS[group] || group}: no Over/Under market met the weak-distribution quality filter; re-analysing`;
         state.bestTrend = '';
         filterState.selectedSide = '';
     }
 
     return {
         scanned: symbols.length,
-        matched: matchedMarkets.length,
+        matched: matchedMarkets.length || qualifiedMarkets.length,
         bestSymbol: state.bestSymbol,
         bestDisplayName: state.bestDisplayName,
         bestReason: state.bestReason,
@@ -1829,6 +1841,10 @@ export const getAdvancedLatestDigits = (tradeEngine, count, symbol = '') => {
 
     if (liveDigits.length) {
         return liveDigits.slice(-limit).join(' ');
+    }
+
+    if (marketSymbol) {
+        return '';
     }
 
     return (market?.digits || []).slice(-limit).join(' ');
