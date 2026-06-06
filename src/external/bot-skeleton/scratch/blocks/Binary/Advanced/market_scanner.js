@@ -1255,7 +1255,7 @@ Bot.advancedScanDigitOverUnderDistributionMarkets({
     parallelAllMarkets: true
 });
 Bot.notify({
-    className: 'journal__text--info',
+    className: 'journal__text--info journal__text--live-chain',
     message: 'Smart Over/Under filter active | Market: ' + (Bot.getAdvancedBestMarketName() || 'analysing markets') + (Bot.getAdvancedDigitOverUnderSide() ? ' | Side: ' + Bot.getAdvancedDigitOverUnderSide().toUpperCase() : '') + ' | Latest 10 digits: ' + Bot.getLatestDigitChain(10),
     sound: 'silent',
     block_id: '${block.id}',

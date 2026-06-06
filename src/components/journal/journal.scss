@@ -149,8 +149,36 @@
             color: var(--status-success);
         }
 
+        &--live-chain {
+            display: flex;
+            flex-direction: column;
+            gap: 0.4rem;
+            color: var(--text-general);
+        }
+
         &--bold {
             font-weight: bold;
+        }
+    }
+
+    &__live-chain {
+        &-title {
+            color: var(--text-general);
+            font-weight: bold;
+        }
+
+        &-label {
+            color: var(--text-less-prominent);
+            font-size: var(--text-size--xxxs);
+            line-height: 1.2;
+        }
+
+        &-digits {
+            color: var(--status-info);
+            font-family: monospace;
+            letter-spacing: 0.04em;
+            overflow-x: auto;
+            white-space: nowrap;
         }
     }
 

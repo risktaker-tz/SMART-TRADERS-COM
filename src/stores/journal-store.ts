@@ -179,12 +179,23 @@ export default class JournalStore {
             const existing_message_index = this.unfiltered_messages.findIndex(item => item.unique_id === replace_key);
             const existing_message = this.unfiltered_messages[existing_message_index];
             if (existing_message) {
-                existing_message.date = date;
-                existing_message.time = time;
+                const is_live_chain_update =
+                    replace_key.startsWith('digit-over-under-scan:') || className?.includes('journal__text--live-chain');
+
+                if (!is_live_chain_update) {
+                    existing_message.date = date;
+                    existing_message.time = time;
+                }
                 existing_message.message = message;
                 existing_message.message_type = message_type;
                 existing_message.className = className;
                 existing_message.extra = extra;
+
+                if (is_live_chain_update) {
+                    this.unfiltered_messages = this.unfiltered_messages.slice();
+                    return;
+                }
+
                 const updated_messages = this.unfiltered_messages.slice();
                 updated_messages.splice(existing_message_index, 1);
                 this.unfiltered_messages = [existing_message, ...updated_messages];

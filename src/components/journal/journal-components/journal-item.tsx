@@ -5,6 +5,26 @@ import { TJournalItemExtra, TJournalItemProps } from '../journal.types';
 import DateItem from './date-item';
 import FormatMessage from './format-message';
 
+const renderLiveChainMessage = (message: string, className: string) => {
+    const marker = ' | Latest 10 digits: ';
+    const marker_index = message.indexOf(marker);
+
+    if (marker_index === -1) {
+        return <div className={classnames('journal__text', className)}>{message}</div>;
+    }
+
+    const title = message.slice(0, marker_index);
+    const chain = message.slice(marker_index + marker.length);
+
+    return (
+        <div className={classnames('journal__text', className)}>
+            <span className='journal__live-chain-title'>{title}</span>
+            <span className='journal__live-chain-label'>Latest 10 digits</span>
+            <span className='journal__live-chain-digits'>{chain}</span>
+        </div>
+    );
+};
+
 const getJournalItemContent = (
     message: string | ((value: () => void) => string),
     type: string,
@@ -19,6 +39,9 @@ const getJournalItemContent = (
         case MessageTypes.NOTIFY: {
             if (typeof message === 'function') {
                 return <div className={classnames('journal__text', className)}>{message(measure)}</div>;
+            }
+            if (className?.includes('journal__text--live-chain')) {
+                return renderLiveChainMessage(message, className);
             }
             return <div className={classnames('journal__text', className)}>{message}</div>;
         }
