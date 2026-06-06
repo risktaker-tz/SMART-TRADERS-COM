@@ -38,7 +38,7 @@ const GENERATED_FREE_BOTS: Array<Omit<TBotData, 'category_id' | 'category_name'>
         bot_id: '7107',
         bot_name: 'Odd Under 7 / Even Over 2 Distribution',
         bot_description:
-            'Trades UNDER 7 when the last two digits are odd digits below 7 and the top-three digit distribution stays below 8. Otherwise it waits for an OVER 2 setup where the last two digits are even digits above 2 and the top-three distribution excludes 0, 1, and 2.',
+            'Trades UNDER 7 when the last two digits are odd digits below 7 and the top-three digit distribution excludes 7, 8, and 9. Otherwise it waits for an OVER 2 setup where the last two digits are even digits above 2 and the top-three distribution excludes 0, 1, and 2.',
         bot_file_url: '/generated-bots/odd-under7-even-over2-distribution.xml',
         created_at: '2026-06-06T00:00:00.000Z',
         updated_at: '2026-06-06T00:00:00.000Z',

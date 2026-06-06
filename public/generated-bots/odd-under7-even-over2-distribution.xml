@@ -105,14 +105,15 @@
               </block>
             </value>
             <value name="B">
-              <block type="hedge_digits_in_distribution_rank" id="eight_nine_not_top3">
+              <block type="hedge_digits_in_distribution_rank" id="seven_eight_nine_not_top3">
                 <field name="MATCH_MODE">is_not</field>
                 <field name="RANK_MODE">top</field>
                 <value name="DIGITS">
                   <block type="hedge_digit_list" id="blocked_under_top_digits">
-                    <mutation items="2"></mutation>
-                    <value name="DIGIT0"><shadow type="math_number" id="blocked_digit_8"><field name="NUM">8</field></shadow></value>
-                    <value name="DIGIT1"><shadow type="math_number" id="blocked_digit_9"><field name="NUM">9</field></shadow></value>
+                    <mutation items="3"></mutation>
+                    <value name="DIGIT0"><shadow type="math_number" id="blocked_digit_7"><field name="NUM">7</field></shadow></value>
+                    <value name="DIGIT1"><shadow type="math_number" id="blocked_digit_8"><field name="NUM">8</field></shadow></value>
+                    <value name="DIGIT2"><shadow type="math_number" id="blocked_digit_9"><field name="NUM">9</field></shadow></value>
                   </block>
                 </value>
                 <value name="RANK_COUNT">
@@ -143,7 +144,7 @@
                 <field name="NOTIFICATION_SOUND">silent</field>
                 <value name="MESSAGE">
                   <shadow type="text" id="under7_request_text">
-                    <field name="TEXT">UNDER 7 setup: last two digits are odd below 7 and top 3 distribution stays below 8.</field>
+                    <field name="TEXT">UNDER 7 setup: last two digits are odd below 7 and top 3 distribution excludes 7, 8, and 9.</field>
                   </shadow>
                 </value>
               </block>
