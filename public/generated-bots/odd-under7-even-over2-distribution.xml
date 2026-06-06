@@ -116,12 +116,79 @@
           </shadow>
         </value>
         <next>
-          <block type="controls_if" id="if_under7_or_over2_setup">
+          <block type="advanced_scan_digit_over_under_distribution_markets" id="smart_over_under_distribution_filter_odd_under7_even_over2">
+            <field name="ENABLED">TRUE</field>
+            <value name="GROUP">
+              <block type="advanced_market_group" id="smart_filter_digit_supported_group">
+                <field name="GROUP">digit_supported_indices</field>
+              </block>
+            </value>
+            <value name="MAX_MARKETS">
+              <shadow type="math_number" id="smart_filter_max_markets">
+                <field name="NUM">64</field>
+              </shadow>
+            </value>
+            <value name="SCAN_SECONDS">
+              <shadow type="math_number" id="smart_filter_scan_seconds">
+                <field name="NUM">12</field>
+              </shadow>
+            </value>
+            <value name="HISTORY_COUNT">
+              <shadow type="math_number" id="smart_filter_history_count">
+                <field name="NUM">1000</field>
+              </shadow>
+            </value>
+            <value name="BATCH_SIZE">
+              <shadow type="math_number" id="smart_filter_batch_size">
+                <field name="NUM">64</field>
+              </shadow>
+            </value>
+            <value name="RANK_COUNT">
+              <shadow type="math_number" id="smart_filter_rank_count">
+                <field name="NUM">3</field>
+              </shadow>
+            </value>
+            <value name="WEAK_DISTANCE">
+              <shadow type="math_number" id="smart_filter_weak_distance">
+                <field name="NUM">3</field>
+              </shadow>
+            </value>
+            <value name="RUNS_BEFORE_RESCAN">
+              <shadow type="math_number" id="smart_filter_runs_before_rescan">
+                <field name="NUM">3</field>
+              </shadow>
+            </value>
+            <value name="UNDER_EXCLUDED_DIGITS">
+              <block type="hedge_digit_list" id="smart_filter_under_excluded_digits">
+                <mutation items="3"></mutation>
+                <value name="DIGIT0"><shadow type="math_number" id="smart_filter_under_7"><field name="NUM">7</field></shadow></value>
+                <value name="DIGIT1"><shadow type="math_number" id="smart_filter_under_8"><field name="NUM">8</field></shadow></value>
+                <value name="DIGIT2"><shadow type="math_number" id="smart_filter_under_9"><field name="NUM">9</field></shadow></value>
+              </block>
+            </value>
+            <value name="OVER_EXCLUDED_DIGITS">
+              <block type="hedge_digit_list" id="smart_filter_over_excluded_digits">
+                <mutation items="3"></mutation>
+                <value name="DIGIT0"><shadow type="math_number" id="smart_filter_over_0"><field name="NUM">0</field></shadow></value>
+                <value name="DIGIT1"><shadow type="math_number" id="smart_filter_over_1"><field name="NUM">1</field></shadow></value>
+                <value name="DIGIT2"><shadow type="math_number" id="smart_filter_over_2"><field name="NUM">2</field></shadow></value>
+              </block>
+            </value>
+            <next>
+              <block type="controls_if" id="if_under7_or_over2_setup">
         <mutation else="1"></mutation>
         <value name="IF0">
-          <block type="logic_operation" id="under7_setup_and_distribution">
+          <block type="logic_operation" id="under7_scanner_side_and_setup">
             <field name="OP">AND</field>
             <value name="A">
+              <block type="advanced_digit_over_under_side_is" id="under7_smart_side_is_under">
+                <field name="SIDE">under</field>
+              </block>
+            </value>
+            <value name="B">
+              <block type="logic_operation" id="under7_setup_and_distribution">
+                <field name="OP">AND</field>
+                <value name="A">
               <block type="hedge_last_digits_in_list" id="last_two_odd_below7">
                 <value name="COUNT">
                   <shadow type="math_number" id="count_two_under7">
@@ -137,8 +204,8 @@
                   </block>
                 </value>
               </block>
-            </value>
-            <value name="B">
+                </value>
+                <value name="B">
               <block type="hedge_digits_in_distribution_rank" id="seven_eight_nine_not_top3">
                 <field name="MATCH_MODE">is_not</field>
                 <field name="RANK_MODE">top</field>
@@ -154,6 +221,8 @@
                   <shadow type="math_number" id="under_rank_count">
                     <field name="NUM">3</field>
                   </shadow>
+                </value>
+              </block>
                 </value>
               </block>
             </value>
@@ -206,9 +275,17 @@
         <statement name="ELSE">
           <block type="controls_if" id="if_over2_setup">
             <value name="IF0">
-              <block type="logic_operation" id="over2_setup_and_distribution">
+              <block type="logic_operation" id="over2_scanner_side_and_setup">
                 <field name="OP">AND</field>
                 <value name="A">
+                  <block type="advanced_digit_over_under_side_is" id="over2_smart_side_is_over">
+                    <field name="SIDE">over</field>
+                  </block>
+                </value>
+                <value name="B">
+                  <block type="logic_operation" id="over2_setup_and_distribution">
+                    <field name="OP">AND</field>
+                    <value name="A">
                   <block type="hedge_last_digits_in_list" id="last_two_even_above2">
                     <value name="COUNT">
                       <shadow type="math_number" id="count_two_over2">
@@ -224,8 +301,8 @@
                       </block>
                     </value>
                   </block>
-                </value>
-                <value name="B">
+                    </value>
+                    <value name="B">
                   <block type="hedge_digits_in_distribution_rank" id="zero_one_two_not_top3">
                     <field name="MATCH_MODE">is_not</field>
                     <field name="RANK_MODE">top</field>
@@ -241,6 +318,8 @@
                       <shadow type="math_number" id="over_rank_count">
                         <field name="NUM">3</field>
                       </shadow>
+                    </value>
+                  </block>
                     </value>
                   </block>
                 </value>
@@ -293,6 +372,8 @@
           </block>
         </statement>
           </block>
+        </next>
+      </block>
         </next>
       </block>
     </statement>

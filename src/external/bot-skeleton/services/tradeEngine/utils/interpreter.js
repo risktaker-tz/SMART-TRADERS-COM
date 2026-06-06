@@ -593,6 +593,11 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'advancedScanDigitOverUnderDistributionMarkets',
+            createAsync(js_interpreter, bot_interface.advancedScanDigitOverUnderDistributionMarkets)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'advancedScanIndependentDualHedgeMarkets',
             createAsync(js_interpreter, bot_interface.advancedScanIndependentDualHedgeMarkets)
         );
@@ -640,6 +645,16 @@ const Interpreter = () => {
             pseudo_bot_interface,
             'getAdvancedBestMarketTrend',
             js_interpreter.nativeToPseudo(bot_interface.getAdvancedBestMarketTrend)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getAdvancedDigitOverUnderSide',
+            js_interpreter.nativeToPseudo(bot_interface.getAdvancedDigitOverUnderSide)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'isAdvancedDigitOverUnderSide',
+            js_interpreter.nativeToPseudo(bot_interface.isAdvancedDigitOverUnderSide)
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,

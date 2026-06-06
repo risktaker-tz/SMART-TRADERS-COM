@@ -531,6 +531,19 @@ const areWatchedDigitsFalling = (digits, watchedDigits) => {
     });
 };
 
+const getDigitRankPosition = (digits, targetDigit, mode = 'top') => {
+    const rankedDigits = getRankedDigits(digits, mode);
+    const index = rankedDigits.findIndex(item => String(item.digit) === String(targetDigit));
+
+    return index >= 0 ? index + 1 : rankedDigits.length + 1;
+};
+
+const areDigitsWeakByDistribution = (digits, watchedDigits, rankCount, weakDistance) => {
+    const requiredPosition = rankCount + weakDistance + 1;
+
+    return watchedDigits.every(digit => getDigitRankPosition(digits, digit, 'top') >= requiredPosition);
+};
+
 const getDigitPercent = (digits, targetDigit) => {
     if (!Array.isArray(digits) || !digits.length) {
         return 0;
@@ -945,6 +958,226 @@ export const advancedScanOuterZoneHedgeMarkets = async (tradeEngine, rawConfig =
         bestScore: state.bestScore,
         errors: state.errors.length,
     };
+};
+
+const ensureDigitOverUnderFilterState = state => {
+    if (!state.digitOverUnderFilter) {
+        state.digitOverUnderFilter = {
+            enabled: false,
+            lockedRun: 0,
+            selectedSide: '',
+        };
+    }
+
+    return state.digitOverUnderFilter;
+};
+
+const scoreOverUnderDistributionSide = (entry, rawConfig, side) => {
+    const digits = (entry.digits || []).map(String);
+    const rankCount = normalizePositiveInt(rawConfig.rankCount, 3, 10);
+    const weakDistance = normalizePositiveInt(rawConfig.weakDistance, 3, 7);
+    const excludedDigits =
+        side === 'under'
+            ? parseDigitList(rawConfig.underExcludedDigits).length
+                ? parseDigitList(rawConfig.underExcludedDigits)
+                : ['7', '8', '9']
+            : parseDigitList(rawConfig.overExcludedDigits).length
+              ? parseDigitList(rawConfig.overExcludedDigits)
+              : ['0', '1', '2'];
+    const weakByRank = areDigitsWeakByDistribution(digits, excludedDigits, rankCount, weakDistance);
+    const fallingDigits = excludedDigits.filter(digit => isDigitFalling(digits, digit));
+    const allFalling = fallingDigits.length === excludedDigits.length;
+    const topDigits = getRankedDigits(digits, 'top')
+        .slice(0, rankCount)
+        .map(item => item.digit);
+    const rankPositions = excludedDigits.map(digit => getDigitRankPosition(digits, digit, 'top'));
+    const rankDistanceScore = rankPositions.reduce((total, rank) => total + Math.max(0, rank - rankCount), 0);
+    const fallingScore = fallingDigits.length * 30 + (allFalling ? 60 : 0);
+    const weakScore = weakByRank ? 160 : 0;
+    const freshnessScore = Number(entry.lastEpoch || 0) / 1000000000;
+    const score = weakScore + rankDistanceScore * 12 + fallingScore + entry.movementScore + freshnessScore;
+    const matched = Boolean(weakByRank && fallingDigits.length > 0);
+    const latestDigits = digits.slice(-10);
+    const sideLabel = side === 'under' ? 'UNDER 7' : 'OVER 2';
+
+    return {
+        ...entry,
+        directionSide: side,
+        excludedDigits,
+        fallingDigits,
+        latestDigits,
+        matched,
+        quality: 'digit_over_under_distribution_filter',
+        qualityReason: matched
+            ? `${entry.displayName}: ${sideLabel} preferred; top ${rankCount} excludes ${formatDigitList(
+                  excludedDigits
+              )}; ranks ${formatDigitList(rankPositions)}; falling ${formatDigitList(
+                  fallingDigits
+              )}; latest ${formatDigitList(latestDigits)}`
+            : `${entry.displayName}: ${sideLabel} waiting; top ${rankCount} ${topDigits.some(digit =>
+                  excludedDigits.includes(digit)
+              )
+                  ? `contains ${formatDigitList(excludedDigits)}`
+                  : `excludes ${formatDigitList(excludedDigits)}`}; ranks ${formatDigitList(
+                  rankPositions
+              )}; falling ${formatDigitList(fallingDigits)}; latest ${formatDigitList(latestDigits)}`,
+        qualityScore: score,
+    };
+};
+
+export const advancedScanDigitOverUnderDistributionMarkets = async (tradeEngine, rawConfig = {}) => {
+    const enabled = rawConfig.enabled !== false;
+    const state = ensureScannerState(tradeEngine);
+    const filterState = ensureDigitOverUnderFilterState(state);
+    const runsBeforeRescan = normalizePositiveInt(rawConfig.runsBeforeRescan, 3, 1000);
+    const currentRuns = Number(tradeEngine.sessionRuns || 0);
+
+    filterState.enabled = enabled;
+
+    if (!enabled) {
+        filterState.selectedSide = '';
+        return {
+            scanned: 0,
+            matched: 0,
+            bestSymbol: state.bestSymbol,
+            bestDisplayName: state.bestDisplayName,
+            bestSide: '',
+            errors: 0,
+        };
+    }
+
+    if (state.lockedSymbol && filterState.selectedSide && currentRuns - Number(filterState.lockedRun || 0) < runsBeforeRescan) {
+        state.cyclePhase = 'digit_over_under_locked';
+        return {
+            scanned: 0,
+            matched: state.matchedCount || 0,
+            bestSymbol: state.bestSymbol,
+            bestDisplayName: state.bestDisplayName,
+            bestReason: state.bestReason,
+            bestScore: state.bestScore,
+            bestSide: filterState.selectedSide,
+            errors: 0,
+            locked: true,
+            sleeping: true,
+        };
+    }
+
+    releaseScannerLock(state);
+    filterState.selectedSide = '';
+
+    const group = rawConfig.group || 'digit_supported_indices';
+    const maxMarkets = normalizePositiveInt(rawConfig.maxMarkets, MAX_SCAN_LIMIT, MAX_SCAN_LIMIT);
+    const historyCount = normalizePositiveInt(rawConfig.historyCount, DEFAULT_QUALITY_HISTORY_COUNT, MAX_HISTORY_COUNT);
+    const batchSize = rawConfig.parallelAllMarkets
+        ? MAX_SCAN_BATCH_SIZE
+        : normalizePositiveInt(rawConfig.batchSize, DEFAULT_SCAN_BATCH_SIZE, MAX_SCAN_BATCH_SIZE);
+    const scanSeconds = Math.min(15, Math.max(10, Number(rawConfig.scanSeconds) || 12));
+    const symbols = (await getAdvancedMarketGroupSymbols(group)).slice(0, maxMarkets);
+
+    state.cyclePhase = 'scanning_digit_over_under_distribution';
+    state.lastGroup = group;
+    state.lastQuality = 'digit_over_under_distribution_filter';
+    state.scannedAt = Date.now();
+    state.errors = [];
+    state.bestReason = `${ADVANCED_MARKET_GROUPS[group] || group}: analysing ${symbols.length} markets for ${scanSeconds}s`;
+
+    await new Promise(resolve => setTimeout(resolve, scanSeconds * 1000));
+
+    const marketEntries = await runInBatches(symbols, batchSize, async market => {
+        try {
+            const entry = await scanOneMarket(market, historyCount);
+            const under = scoreOverUnderDistributionSide(entry, rawConfig, 'under');
+            const over = scoreOverUnderDistributionSide(entry, rawConfig, 'over');
+            return [under, over];
+        } catch (error) {
+            const reason = `${market.symbol}: ${error?.message || 'Over/Under distribution scan unavailable'}`;
+            state.errors.push(reason);
+            return [
+                {
+                    ...market,
+                    directionSide: 'under',
+                    digits: [],
+                    historyCount: 0,
+                    latestDigits: [],
+                    matched: false,
+                    qualityReason: reason,
+                    qualityScore: 0,
+                    rfTicks: [],
+                },
+                {
+                    ...market,
+                    directionSide: 'over',
+                    digits: [],
+                    historyCount: 0,
+                    latestDigits: [],
+                    matched: false,
+                    qualityReason: reason,
+                    qualityScore: 0,
+                    rfTicks: [],
+                },
+            ];
+        }
+    });
+    const sideEntries = marketEntries.flat();
+
+    state.markets = {
+        ...(state.markets || {}),
+        ...sideEntries.reduce((accumulator, market) => {
+            accumulator[market.symbol] = {
+                ...(state.markets?.[market.symbol] || {}),
+                ...market,
+            };
+            return accumulator;
+        }, {}),
+    };
+
+    const matchedMarkets = sideEntries.filter(market => market.matched && market.historyCount > 1);
+    const best = matchedMarkets.sort((first, second) => {
+        if (second.qualityScore !== first.qualityScore) {
+            return second.qualityScore - first.qualityScore;
+        }
+        return second.lastEpoch - first.lastEpoch;
+    })[0];
+
+    state.matchedCount = matchedMarkets.length;
+
+    if (best) {
+        lockBestMarket(state, best);
+        filterState.selectedSide = best.directionSide;
+        filterState.lockedRun = currentRuns;
+        state.bestTrend = best.directionSide;
+        state.bestReason = best.qualityReason;
+        switchToAdvancedMarket(tradeEngine, best.symbol);
+    } else {
+        state.bestReason = `${ADVANCED_MARKET_GROUPS[group] || group}: no Over/Under distribution market qualified yet`;
+        state.bestTrend = '';
+        filterState.selectedSide = '';
+    }
+
+    return {
+        scanned: symbols.length,
+        matched: matchedMarkets.length,
+        bestSymbol: state.bestSymbol,
+        bestDisplayName: state.bestDisplayName,
+        bestReason: state.bestReason,
+        bestScore: state.bestScore,
+        bestSide: filterState.selectedSide,
+        errors: state.errors.length,
+    };
+};
+
+export const isAdvancedDigitOverUnderSide = (tradeEngine, side) => {
+    const state = ensureScannerState(tradeEngine);
+    const filterState = ensureDigitOverUnderFilterState(state);
+
+    return !filterState.enabled || filterState.selectedSide === side;
+};
+
+export const getAdvancedDigitOverUnderSide = tradeEngine => {
+    const state = ensureScannerState(tradeEngine);
+    const filterState = ensureDigitOverUnderFilterState(state);
+
+    return filterState.selectedSide || '';
 };
 
 export const resetAdvancedDigitZoneHedgeSignals = tradeEngine => {

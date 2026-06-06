@@ -1042,6 +1042,55 @@ export const ToolboxItems = () =>
                             </Shadow>
                         </Value>
                     </Block>
+                    <Block type='advanced_scan_digit_over_under_distribution_markets'>
+                        <Field name='ENABLED'>TRUE</Field>
+                        <Value name='GROUP'>
+                            <Block type='advanced_market_group'>
+                                <Field name='GROUP'>digit_supported_indices</Field>
+                            </Block>
+                        </Value>
+                        <Value name='MAX_MARKETS'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>64</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='SCAN_SECONDS'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>12</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='HISTORY_COUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>1000</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='BATCH_SIZE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>64</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='RANK_COUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>3</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='WEAK_DISTANCE'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>3</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='RUNS_BEFORE_RESCAN'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>3</Field>
+                            </Shadow>
+                        </Value>
+                        <Value name='UNDER_EXCLUDED_DIGITS'>
+                            <DigitListBlock values={[7, 8, 9]} />
+                        </Value>
+                        <Value name='OVER_EXCLUDED_DIGITS'>
+                            <DigitListBlock values={[0, 1, 2]} />
+                        </Value>
+                    </Block>
                     <Block type='advanced_lock_market'>
                         <Value name='SYMBOL'>
                             <Block type='advanced_market_from_group'>
@@ -1057,6 +1106,9 @@ export const ToolboxItems = () =>
                     <Block type='advanced_best_market_name' />
                     <Block type='advanced_best_market_reason' />
                     <Block type='advanced_best_market_found' />
+                    <Block type='advanced_digit_over_under_side_is'>
+                        <Field name='SIDE'>under</Field>
+                    </Block>
                     <Block type='advanced_best_market_score' />
                 </Category>
                 <Category id='advanced_market_data' name={localize('Scanned market data')}>

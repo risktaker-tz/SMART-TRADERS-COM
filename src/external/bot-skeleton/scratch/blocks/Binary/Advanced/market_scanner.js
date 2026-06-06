@@ -661,6 +661,99 @@ window.Blockly.Blocks.advanced_scan_digit_zone_hedge_markets = {
     ),
 };
 
+window.Blockly.Blocks.advanced_scan_digit_over_under_distribution_markets = {
+    init() {
+        this.jsonInit({
+            message0: localize('smart Over/Under distribution filter %1'),
+            message1: localize('group %1 limit %2 markets'),
+            message2: localize('analyse %1 seconds history %2 ticks each batch %3'),
+            message3: localize('top %1 weak distance %2 re-analyse after %3 run(s)'),
+            message4: localize('UNDER excluded digits %1 OVER excluded digits %2'),
+            args0: [
+                {
+                    type: 'field_checkbox',
+                    name: 'ENABLED',
+                    checked: true,
+                },
+            ],
+            args1: [
+                {
+                    type: 'input_value',
+                    name: 'GROUP',
+                    check: 'String',
+                },
+                {
+                    type: 'input_value',
+                    name: 'MAX_MARKETS',
+                    check: 'Number',
+                },
+            ],
+            args2: [
+                {
+                    type: 'input_value',
+                    name: 'SCAN_SECONDS',
+                    check: 'Number',
+                },
+                {
+                    type: 'input_value',
+                    name: 'HISTORY_COUNT',
+                    check: 'Number',
+                },
+                {
+                    type: 'input_value',
+                    name: 'BATCH_SIZE',
+                    check: 'Number',
+                },
+            ],
+            args3: [
+                {
+                    type: 'input_value',
+                    name: 'RANK_COUNT',
+                    check: 'Number',
+                },
+                {
+                    type: 'input_value',
+                    name: 'WEAK_DISTANCE',
+                    check: 'Number',
+                },
+                {
+                    type: 'input_value',
+                    name: 'RUNS_BEFORE_RESCAN',
+                    check: 'Number',
+                },
+            ],
+            args4: [
+                {
+                    type: 'input_value',
+                    name: 'UNDER_EXCLUDED_DIGITS',
+                },
+                {
+                    type: 'input_value',
+                    name: 'OVER_EXCLUDED_DIGITS',
+                },
+            ],
+            previousStatement: null,
+            nextStatement: null,
+            colour: window.Blockly.Colours.Special1.colour,
+            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+            tooltip: localize(
+                'When enabled, scans digit-compatible markets, chooses the strongest UNDER or OVER side from weak excluded-digit distribution, locks the market, then sleeps until the configured run count is completed.'
+            ),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+        this.setInputsInline(false);
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    meta: makeMeta(
+        'Smart Over/Under distribution filter',
+        'Scans all digit-compatible markets, selects the best market and side for Over/Under entries, and re-analyses after a user-defined number of runs.',
+        'advanced, over under, distribution, scanner, digit'
+    ),
+};
+
 window.Blockly.Blocks.advanced_scan_independent_dual_hedge_markets = {
     init() {
         this.jsonInit({
@@ -907,6 +1000,39 @@ window.Blockly.Blocks.advanced_best_market_found = {
     ),
 };
 
+window.Blockly.Blocks.advanced_digit_over_under_side_is = {
+    init() {
+        this.jsonInit({
+            message0: localize('smart Over/Under side is %1'),
+            args0: [
+                {
+                    type: 'field_dropdown',
+                    name: 'SIDE',
+                    options: [
+                        [localize('UNDER'), 'under'],
+                        [localize('OVER'), 'over'],
+                    ],
+                },
+            ],
+            output: 'Boolean',
+            outputShape: window.Blockly.OUTPUT_SHAPE_HEXAGONAL,
+            colour: window.Blockly.Colours.Special1.colour,
+            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+            tooltip: localize('Returns true when the smart Over/Under scanner selected this side.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    meta: makeMeta(
+        'Smart Over/Under side is',
+        'Use inside if blocks to gate purchases by the side selected by the smart Over/Under distribution filter.',
+        'advanced, over, under, side, boolean'
+    ),
+};
+
 window.Blockly.Blocks.advanced_best_market_score = {
     init() {
         this.jsonInit({
@@ -1100,6 +1226,44 @@ Bot.advancedScanDigitZoneHedgeMarkets({
 `;
 };
 
+window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_scan_digit_over_under_distribution_markets = block => {
+    const enabled = block.getFieldValue('ENABLED') === 'TRUE';
+    const group = valueCode(block, 'GROUP', "'digit_supported_indices'");
+    const maxMarkets = numberCode(block, 'MAX_MARKETS', '64');
+    const scanSeconds = numberCode(block, 'SCAN_SECONDS', '12');
+    const historyCount = numberCode(block, 'HISTORY_COUNT', '1000');
+    const batchSize = numberCode(block, 'BATCH_SIZE', '64');
+    const rankCount = numberCode(block, 'RANK_COUNT', '3');
+    const weakDistance = numberCode(block, 'WEAK_DISTANCE', '3');
+    const runsBeforeRescan = numberCode(block, 'RUNS_BEFORE_RESCAN', '3');
+    const underExcludedDigits = valueCode(block, 'UNDER_EXCLUDED_DIGITS', '[7, 8, 9]');
+    const overExcludedDigits = valueCode(block, 'OVER_EXCLUDED_DIGITS', '[0, 1, 2]');
+
+    return `Bot.highlightBlock('${block.id}');
+Bot.advancedScanDigitOverUnderDistributionMarkets({
+    enabled: ${enabled},
+    group: ${group},
+    maxMarkets: ${maxMarkets},
+    scanSeconds: ${scanSeconds},
+    historyCount: ${historyCount},
+    batchSize: ${batchSize},
+    rankCount: ${rankCount},
+    weakDistance: ${weakDistance},
+    runsBeforeRescan: ${runsBeforeRescan},
+    underExcludedDigits: ${underExcludedDigits},
+    overExcludedDigits: ${overExcludedDigits},
+    parallelAllMarkets: true
+});
+Bot.notify({
+    className: 'journal__text--info',
+    message: Bot.getAdvancedQualityScanDetails() + (Bot.getAdvancedDigitOverUnderSide() ? ' | Side: ' + Bot.getAdvancedDigitOverUnderSide().toUpperCase() : ''),
+    sound: 'silent',
+    block_id: '${block.id}',
+    replace_key: 'digit-over-under-scan:${block.id}'
+});
+`;
+};
+
 window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_scan_independent_dual_hedge_markets = block => {
     const group = valueCode(block, 'GROUP', "'continuous_indices'");
     const maxMarkets = numberCode(block, 'MAX_MARKETS', '64');
@@ -1164,6 +1328,11 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_latest_digits = 
 
 window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_best_market_found = () => [
     'Bot.getAdvancedBestMarketFound()',
+    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+];
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_digit_over_under_side_is = block => [
+    `Bot.isAdvancedDigitOverUnderSide('${block.getFieldValue('SIDE') || 'under'}')`,
     window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
 ];
 
