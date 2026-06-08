@@ -64,8 +64,12 @@ export default class GoogleDriveStore {
         this.client = null;
         this.access_token = localStorage.getItem('google_access_token') ?? '';
         setTimeout(() => {
-            importExternal('https://accounts.google.com/gsi/client').then(() => this.initialiseClient());
-            importExternal('https://apis.google.com/js/api.js').then(() => this.initialise());
+            if (this.client_id) {
+                importExternal('https://accounts.google.com/gsi/client').then(() => this.initialiseClient());
+            }
+            if (this.api_key && this.discovery_docs) {
+                importExternal('https://apis.google.com/js/api.js').then(() => this.initialise());
+            }
         }, 3000);
     }
 
@@ -86,6 +90,7 @@ export default class GoogleDriveStore {
     };
 
     initialise = () => {
+        if (!this.api_key || !this.discovery_docs) return;
         gapi.load('client:picker', () => gapi.client.load(this.discovery_docs));
     };
 
@@ -96,6 +101,7 @@ export default class GoogleDriveStore {
     };
 
     initialiseClient = () => {
+        if (!this.client_id || !this.scope) return;
         this.client = google.accounts.oauth2.initTokenClient({
             client_id: this.client_id,
             scope: this.scope,
@@ -131,6 +137,10 @@ export default class GoogleDriveStore {
     };
 
     async signIn() {
+        if (!this.client) {
+            botNotification(notification_message().google_drive_error, undefined, { closeButton: false });
+            return;
+        }
         if (!this.is_authorised) {
             await this.client.requestAccessToken();
         }
