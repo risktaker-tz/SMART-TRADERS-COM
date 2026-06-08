@@ -41,6 +41,10 @@ const randomBase64Url = (byteLength = 32) => {
 };
 
 const createCodeChallenge = async (code_verifier: string) => {
+    if (!window.crypto?.subtle) {
+        throw new Error('PKCE S256 is not available in this browser context.');
+    }
+
     const encoded = new TextEncoder().encode(code_verifier);
     const digest = await crypto.subtle.digest('SHA-256', encoded);
     return base64UrlEncode(new Uint8Array(digest));
@@ -71,7 +75,7 @@ const getSafeCallbackUrl = (redirectUrl?: string | null) => {
 };
 
 export const getDerivRedirectUri = () => {
-    const configured_redirect_url = window.localStorage.getItem('config.redirect_url')?.trim();
+    const configured_redirect_url = safeStorageGet(window.localStorage, 'config.redirect_url')?.trim();
 
     return getSafeCallbackUrl(configured_redirect_url);
 };
@@ -91,12 +95,26 @@ export const clearStoredOauthState = () => {
 };
 
 export const getLegacyAppId = () =>
-    window.localStorage.getItem('config.legacy_app_id')?.trim() || LEGACY_APP_ID_FALLBACK;
+    safeStorageGet(window.localStorage, 'config.legacy_app_id')?.trim() || LEGACY_APP_ID_FALLBACK;
 
 export const getOAuthClientId = () =>
-    window.localStorage.getItem('config.app_id')?.trim() || DERIV_OAUTH_APP_ID;
+    safeStorageGet(window.localStorage, 'config.app_id')?.trim() || DERIV_OAUTH_APP_ID;
+
+export const generateLegacyDerivOAuthUrl = () => {
+    const url = new URL('https://oauth.deriv.com/oauth2/authorize');
+    url.searchParams.set('app_id', getLegacyAppId());
+    url.searchParams.set('brand', 'deriv');
+    url.searchParams.set('redirect', 'home');
+    url.searchParams.set('state', randomBase64Url(24));
+
+    return url.toString();
+};
 
 export const generateDerivOAuthUrl = async () => {
+    if (!window.crypto?.subtle) {
+        return generateLegacyDerivOAuthUrl();
+    }
+
     const code_verifier = randomBase64Url(64);
     const code_challenge = await createCodeChallenge(code_verifier);
     const state = randomBase64Url(24);
