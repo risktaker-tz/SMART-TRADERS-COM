@@ -23,10 +23,6 @@ const Layout = observer(() => {
     
     const client = store?.client;
     
-    // Check if user is logged in - only check after store is ready
-    // Let splash screen handle all initialization first
-    const isLoggedIn = !!(client?.is_logged_in || isAuthorized);
-
     const pathname = window.location.pathname;
     const isCallbackPage = pathname === '/callback';
     const isAdminPage = pathname.startsWith('/admin_tz');
@@ -38,6 +34,14 @@ const Layout = observer(() => {
     const currency = getQueryParams.get('account') ?? '';
     const accountsList = JSON.parse(localStorage.getItem('accountsList') ?? '{}');
     const isClientAccountsPopulated = Object.keys(accountsList).length > 0;
+    const hasStoredTradingSession =
+        isLoggedInCookie &&
+        isClientAccountsPopulated &&
+        Boolean(localStorage.getItem('client_account_details') || localStorage.getItem('clientAccounts')) &&
+        Boolean(localStorage.getItem('authToken') || localStorage.getItem('session_token'));
+    // Check if user is logged in - stored OAuth account data is enough to render the private shell
+    // while the Deriv WebSocket reconnects in the background.
+    const isLoggedIn = !!(client?.is_logged_in || isAuthorized || hasStoredTradingSession);
     const ifClientAccountHasCurrency =
         Object.values(checkClientAccount).some((account: any) => account.currency === currency) ||
         currency === 'demo' ||
