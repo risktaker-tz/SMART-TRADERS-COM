@@ -4,6 +4,30 @@ const DERIV_OAUTH_APP_ID = '33o1AwXxVY6L5Bj5WDP1y';
 const LEGACY_APP_ID_FALLBACK = '122642';
 const DEFAULT_OAUTH_SCOPES = 'trade';
 
+const safeStorageGet = (storage: Storage | undefined, key: string) => {
+    try {
+        return storage?.getItem(key) || null;
+    } catch {
+        return null;
+    }
+};
+
+const safeStorageSet = (storage: Storage | undefined, key: string, value: string) => {
+    try {
+        storage?.setItem(key, value);
+    } catch {
+        // Some mobile/private browsers can block one storage type. The paired storage remains as fallback.
+    }
+};
+
+const safeStorageRemove = (storage: Storage | undefined, key: string) => {
+    try {
+        storage?.removeItem(key);
+    } catch {
+        // Ignore storage cleanup failures.
+    }
+};
+
 const base64UrlEncode = (bytes: Uint8Array) =>
     btoa(String.fromCharCode(...bytes))
         .replace(/\+/g, '-')
@@ -52,13 +76,18 @@ export const getDerivRedirectUri = () => {
     return getSafeCallbackUrl(configured_redirect_url);
 };
 
-export const getStoredOauthState = () => sessionStorage.getItem(OAUTH_STATE_KEY);
+export const getStoredOauthState = () =>
+    safeStorageGet(window.sessionStorage, OAUTH_STATE_KEY) || safeStorageGet(window.localStorage, OAUTH_STATE_KEY);
 
-export const getStoredOauthCodeVerifier = () => sessionStorage.getItem(OAUTH_CODE_VERIFIER_KEY);
+export const getStoredOauthCodeVerifier = () =>
+    safeStorageGet(window.sessionStorage, OAUTH_CODE_VERIFIER_KEY) ||
+    safeStorageGet(window.localStorage, OAUTH_CODE_VERIFIER_KEY);
 
 export const clearStoredOauthState = () => {
-    sessionStorage.removeItem(OAUTH_STATE_KEY);
-    sessionStorage.removeItem(OAUTH_CODE_VERIFIER_KEY);
+    safeStorageRemove(window.sessionStorage, OAUTH_STATE_KEY);
+    safeStorageRemove(window.sessionStorage, OAUTH_CODE_VERIFIER_KEY);
+    safeStorageRemove(window.localStorage, OAUTH_STATE_KEY);
+    safeStorageRemove(window.localStorage, OAUTH_CODE_VERIFIER_KEY);
 };
 
 export const getLegacyAppId = () =>
@@ -75,8 +104,10 @@ export const generateDerivOAuthUrl = async () => {
     const scope = DEFAULT_OAUTH_SCOPES;
     const client_id = getOAuthClientId();
 
-    sessionStorage.setItem(OAUTH_STATE_KEY, state);
-    sessionStorage.setItem(OAUTH_CODE_VERIFIER_KEY, code_verifier);
+    safeStorageSet(window.sessionStorage, OAUTH_STATE_KEY, state);
+    safeStorageSet(window.sessionStorage, OAUTH_CODE_VERIFIER_KEY, code_verifier);
+    safeStorageSet(window.localStorage, OAUTH_STATE_KEY, state);
+    safeStorageSet(window.localStorage, OAUTH_CODE_VERIFIER_KEY, code_verifier);
 
     const url = new URL('https://auth.deriv.com/oauth2/auth');
     url.searchParams.set('response_type', 'code');

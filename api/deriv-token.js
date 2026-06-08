@@ -1,7 +1,7 @@
 const TOKEN_ENDPOINT = 'https://auth.deriv.com/oauth2/token';
 const ALLOWED_CLIENT_IDS = new Set(['33o1AwXxVY6L5Bj5WDP1y', '122642']);
-const ALLOWED_REDIRECT_ORIGINS = new Set(['https://dsmarttraders.site']);
-const ALLOWED_REQUEST_ORIGINS = new Set(['https://dsmarttraders.site']);
+const ALLOWED_REDIRECT_ORIGINS = new Set(['https://dsmarttraders.site', 'https://www.dsmarttraders.site']);
+const ALLOWED_REQUEST_ORIGINS = new Set(['https://dsmarttraders.site', 'https://www.dsmarttraders.site']);
 const MAX_BODY_BYTES = 16 * 1024;
 
 const sendJson = (response, statusCode, payload) => {

@@ -27,7 +27,16 @@ export const useOauth2 = ({
     client?: RootStore['client'];
 } = {}) => {
     const [isSingleLoggingIn, setIsSingleLoggingIn] = useState(false);
-    const accountsList = JSON.parse(localStorage.getItem('accountsList') ?? '{}');
+    const getStoredAccountsList = () => {
+        try {
+            return JSON.parse(localStorage.getItem('accountsList') ?? '{}');
+        } catch {
+            localStorage.removeItem('accountsList');
+            return {};
+        }
+    };
+
+    const accountsList = getStoredAccountsList();
     const isClientAccountsPopulated = Object.keys(accountsList).length > 0;
     const isSilentLoginExcluded =
         window.location.pathname.includes('callback') || window.location.pathname.includes('endpoint');

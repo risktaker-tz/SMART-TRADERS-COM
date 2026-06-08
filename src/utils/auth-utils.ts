@@ -1,4 +1,5 @@
 import { removeSessionToken } from '@/utils/session-token-utils';
+import { clearStoredOauthState } from '@/utils/deriv-oauth';
 import { clearAllCopyTradingData } from '@/services/copy-trading-service';
 import Cookies from 'js-cookie';
 
@@ -10,6 +11,7 @@ import Cookies from 'js-cookie';
  * Clears authentication data from local storage and reloads the page
  */
 export const clearAuthData = () => {
+    clearStoredOauthState();
     localStorage.removeItem('authToken');
     localStorage.removeItem('active_loginid');
     localStorage.removeItem('client.country');
@@ -30,6 +32,7 @@ export const clearAuthData = () => {
     sessionStorage.removeItem('query_param_currency');
     Cookies.remove('logged_state');
     Cookies.remove('logged_state', { domain: window.location.hostname });
+    Cookies.remove('logged_state', { domain: `.${window.location.hostname.split('.').slice(-2).join('.')}` });
     Cookies.set('logged_state', 'false');
     // Clear copy trading data on logout (includes connection cleanup)
     // Don't await - cleanup happens in background
