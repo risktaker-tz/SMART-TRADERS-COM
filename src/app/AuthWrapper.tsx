@@ -223,6 +223,17 @@ const setLocalStorageToken = async (
         
         if (storedTokens) {
             try {
+                const hasStoredAccountDetails =
+                    Boolean(localStorage.getItem('client_account_details') || localStorage.getItem('clientAccounts')) &&
+                    Boolean(localStorage.getItem('authToken') || localStorage.getItem('session_token'));
+
+                if (hasStoredAccountDetails) {
+                    setLoggedInCookie();
+                    setIsAuthComplete(true);
+                    setIsAuthError(false);
+                    return;
+                }
+
                 const accountTokenMap = JSON.parse(storedTokens);
                 sessionStorage.setItem('account_token_map', JSON.stringify(accountTokenMap));
                 const accountsToReauthorize = Object.entries(accountTokenMap).map(([account, token]) => ({
