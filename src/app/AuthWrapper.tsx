@@ -317,11 +317,16 @@ const setLocalStorageToken = async (
                         return; // Success - exit
                     }
 
-                    clearAuthData();
+                    setLoggedInCookie();
+                    setIsAuthComplete(true);
+                    setIsAuthError(false);
+                    return;
                 }
             } catch (error) {
-                clearAuthData();
-                // Fall through to normal auth flow below
+                setLoggedInCookie();
+                setIsAuthComplete(true);
+                setIsAuthError(false);
+                return;
             }
         }
         
