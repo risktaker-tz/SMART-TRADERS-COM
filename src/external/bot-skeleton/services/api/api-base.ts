@@ -1,7 +1,7 @@
 import Cookies from 'js-cookie';
 import CommonStore from '@/stores/common-store';
 import { TAuthData } from '@/types/api-types';
-import { clearAuthData } from '@/utils/auth-utils';
+import { clearAuthData, setLoggedInCookie } from '@/utils/auth-utils';
 import { setSessionToken } from '@/utils/session-token-utils';
 import { clearInvalidTokenParams } from '@/utils/url-utils';
 import { tradingTimesService } from '../../../../components/shared/services/trading-times-service';
@@ -433,6 +433,32 @@ class APIBase {
             this.subscribe();
         } catch (e) {
             console.error('authorizeAndSubscribe - Error during authorization:', e);
+            const storedAccountDetails = localStorage.getItem('client_account_details') || localStorage.getItem('client.accounts');
+            const storedActiveLoginid = localStorage.getItem('active_loginid');
+
+            if (storedAccountDetails && storedActiveLoginid) {
+                try {
+                    const storedAccounts = JSON.parse(storedAccountDetails);
+                    const accountList = Array.isArray(storedAccounts) ? storedAccounts : Object.values(storedAccounts);
+                    const activeAccount = accountList.find((account: any) => account?.loginid === storedActiveLoginid) || accountList[0];
+
+                    if (activeAccount) {
+                        setAccountList(accountList);
+                        setAuthData(activeAccount as TAuthData);
+                        setLoggedInCookie();
+                        setIsAuthorized(true);
+                        this.is_authorized = true;
+                        globalObserver.emit('api.authorize', {
+                            account_list: accountList,
+                            current_account: activeAccount,
+                        });
+                        return;
+                    }
+                } catch (storageError) {
+                    console.error('authorizeAndSubscribe - Stored account fallback failed:', storageError);
+                }
+            }
+
             this.is_authorized = false;
             clearAuthData();
             setIsAuthorized(false);
