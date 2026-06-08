@@ -7,6 +7,17 @@ import Cookies from 'js-cookie';
  * Utility functions for authentication-related operations
  */
 
+export const setLoggedInCookie = () => {
+    const rootDomain = `.${window.location.hostname.split('.').slice(-2).join('.')}`;
+
+    Cookies.remove('logged_state');
+    Cookies.remove('logged_state', { domain: window.location.hostname });
+    Cookies.remove('logged_state', { domain: rootDomain });
+    Cookies.set('logged_state', 'true', { domain: window.location.hostname });
+    Cookies.set('logged_state', 'true', { domain: rootDomain });
+    Cookies.set('logged_state', 'true');
+};
+
 /**
  * Clears authentication data from local storage and reloads the page
  */

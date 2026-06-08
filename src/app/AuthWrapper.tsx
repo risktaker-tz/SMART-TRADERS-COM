@@ -8,7 +8,7 @@ import { getAuthError, getDefaultError } from '@/components/shared/utils/constan
 import { api_base } from '@/external/bot-skeleton';
 import { observer as globalObserver } from '@/external/bot-skeleton/utils/observer';
 import { TAuthData } from '@/types/api-types';
-import { clearAuthData } from '@/utils/auth-utils';
+import { clearAuthData, setLoggedInCookie } from '@/utils/auth-utils';
 import { localize } from '@deriv-com/translations';
 import { URLUtils } from '@deriv-com/utils';
 import App from './App';
@@ -81,8 +81,7 @@ const setLocalStorageToken = async (
         localStorage.setItem('authToken', activeAccount.token);
         localStorage.setItem('session_token', activeAccount.token);
         localStorage.setItem('auth.api_mode', 'legacy_ws');
-        Cookies.set('logged_state', 'true', { domain: window.location.hostname });
-        Cookies.set('logged_state', 'true');
+        setLoggedInCookie();
         sessionStorage.setItem('account_token_map', JSON.stringify(tokenMap));
         sessionStorage.setItem('first_account_selected', 'true');
         sessionStorage.setItem('first_account_loginid', activeAccount.account);

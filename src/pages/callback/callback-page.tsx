@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { generateDerivApiInstance } from '@/external/bot-skeleton/services/api/appId';
 import { observer as globalObserver } from '@/external/bot-skeleton/utils/observer';
-import { clearAuthData } from '@/utils/auth-utils';
+import { clearAuthData, setLoggedInCookie } from '@/utils/auth-utils';
 import {
     clearStoredOauthState,
     getDerivRedirectUri,
@@ -12,7 +12,6 @@ import {
 import { clearInvalidTokenParams } from '@/utils/url-utils';
 import { Button } from '@deriv-com/ui';
 import { Localize } from '@deriv-com/translations';
-import Cookies from 'js-cookie';
 
 const CallbackPage = () => {
     const [isProcessing, setIsProcessing] = useState(true);
@@ -132,8 +131,7 @@ const CallbackPage = () => {
             localStorage.setItem('currency', user_accounts[0].currency);
             localStorage.setItem('active_loginid', user_accounts[0].account);
             localStorage.setItem('auth.api_mode', api_mode);
-            Cookies.set('logged_state', 'true', { domain: window.location.hostname });
-            Cookies.set('logged_state', 'true');
+            setLoggedInCookie();
             sessionStorage.setItem(
                 'account_token_map',
                 JSON.stringify(
