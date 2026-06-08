@@ -33,6 +33,12 @@ const PersistentSplashScreen = () => {
     const hasTradingSession = hasStoredTradingSession();
     const isPublicRoute =
         (!isLoggedInCookie || !hasTradingSession) && !isCallbackPage && !isEndpointPage && !isSimpleRoute;
+    const hasAuthenticatedShell =
+        isLoggedInCookie &&
+        hasTradingSession &&
+        state.isAuthComplete &&
+        state.isApiInitialized &&
+        state.isStoreReady;
     
     // Determine loading message based on current initialization state
     const getLoadingMessage = () => {
@@ -71,7 +77,7 @@ const PersistentSplashScreen = () => {
         ? true
         : isSimpleRoute
           ? state.isAuthComplete
-          : isInitializationComplete;
+          : hasAuthenticatedShell || isInitializationComplete;
 
     // Keep splash screen visible until all initialization is complete
     // Once complete, it will fade out but remain mounted (prevents animation restart)
