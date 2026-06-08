@@ -83,14 +83,20 @@ const CoreStoreProvider: React.FC<{ children: React.ReactNode }> = observer(({ c
 
             // Update server time every 10 seconds
             timeInterval.current = setInterval(() => {
-                api_base.api
-                    ?.time()
+                const setFallbackTime = () => common?.setServerTime(toMoment(Date.now()), true);
+                const timeRequest = api_base.api?.time;
+
+                if (typeof timeRequest !== 'function') {
+                    setFallbackTime();
+                    return;
+                }
+
+                timeRequest
+                    .call(api_base.api)
                     .then((res: TSocketResponseData<'time'>) => {
-                        common.setServerTime(toMoment(res.time), false);
+                        common?.setServerTime(toMoment(res.time), false);
                     })
-                    .catch(() => {
-                        common.setServerTime(toMoment(Date.now()), true);
-                    });
+                    .catch(setFallbackTime);
             }, 10000);
         }
     }, [client, common, isAuthorizing]);
