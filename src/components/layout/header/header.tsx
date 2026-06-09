@@ -63,6 +63,7 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
 
     const currency = getCurrency?.();
     const { oAuthLogout } = useOauth2({ handleLogout: async () => client?.logout(), client });
+    const has_logged_in_account = Boolean(activeLoginid || client?.loginid || client?.is_logged_in);
 
     const handleLogout = useCallback(async () => {
         try {
@@ -182,7 +183,7 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
 
     const renderAccountSection = useCallback(() => {
         // Show account switcher and logout when user is fully authenticated
-        if (activeLoginid) {
+        if (has_logged_in_account) {
             return (
                 <div className='auth-actions'>
                     {isAccountSwitching ? (
@@ -204,7 +205,7 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
             );
         }
         // Show login button when not authorizing, or when auth timeout occurred
-        else if ((!isAuthorizing && !activeLoginid) || authTimeout) {
+        else if ((!isAuthorizing && !has_logged_in_account) || authTimeout) {
             return (
                 <div className='auth-actions'>
                     <Button tertiary onClick={handleLogin}>
@@ -225,6 +226,7 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
         isAuthorizing,
         isDesktop,
         activeLoginid,
+        has_logged_in_account,
         client,
         currency,
         activeAccount,
