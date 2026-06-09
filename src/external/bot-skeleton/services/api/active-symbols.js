@@ -71,6 +71,23 @@ const SYMBOL_DISPLAY_ORDER = {
     commodity_basket: ['WLDXAU'],
 };
 
+const EXTENDED_OPTIONS_SYMBOLS = new Set([
+    '1HZ15V',
+    '1HZ30V',
+    '1HZ90V',
+    'BOOM50',
+    'BOOM150N',
+    'BOOM300N',
+    'CRASH50',
+    'CRASH150N',
+    'CRASH300N',
+    'RB100',
+    'RB200',
+    'frxGBPNOK',
+    'frxUSDNOK',
+    'frxUSDSEK',
+]);
+
 export default class ActiveSymbols {
     constructor(trading_times) {
         this.active_symbols = [];
@@ -475,8 +492,7 @@ export default class ActiveSymbols {
 
                     symbol_keys.forEach(symbol_name => {
                         const { display_name } = symbols[symbol_name];
-                        const symbol_display_name =
-                            display_name + (this.isSymbolClosed(symbol_name) ? ` ${localize('(Closed)')}` : '');
+                        const symbol_display_name = this.getSymbolDropdownDisplayName(display_name, symbol_name);
                         accumulator.push([symbol_display_name, symbol_name]);
                     });
                 }
@@ -487,7 +503,9 @@ export default class ActiveSymbols {
 
         // Fallback symbols based on submarket
         if (symbol_options.length === 0) {
-            const fallback_options = SYMBOL_OPTIONS[submarket] || [['Default Symbol', 'DEFAULT']];
+            const fallback_options = (SYMBOL_OPTIONS[submarket] || [['Default Symbol', 'DEFAULT']]).map(
+                ([display_name, symbol_name]) => [this.getSymbolDropdownDisplayName(display_name, symbol_name), symbol_name]
+            );
 
             // Apply the same sorting logic to fallback options for volatility indices
             // if (submarket === 'random_index') {
@@ -553,6 +571,30 @@ export default class ActiveSymbols {
         // }
 
         return this.sortDropdownOptionsByOrder(symbol_options, SYMBOL_DISPLAY_ORDER[submarket] || [], this.isSymbolClosed);
+    }
+
+    getSymbolDropdownOptionMeta(submarket) {
+        const symbol_options = this.getSymbolDropdownOptions(submarket);
+
+        return symbol_options.reduce((meta, [, symbol_name]) => {
+            meta[symbol_name] = {
+                is_extended: this.isExtendedOptionsSymbol(symbol_name),
+                is_market_symbol: true,
+            };
+
+            return meta;
+        }, {});
+    }
+
+    getSymbolDropdownDisplayName(display_name, symbol_name) {
+        const extended_label = this.isExtendedOptionsSymbol(symbol_name) ? ` ${localize('(Extended)')}` : '';
+        const closed_label = this.isSymbolClosed(symbol_name) ? ` ${localize('(Closed)')}` : '';
+
+        return `${display_name}${extended_label}${closed_label}`;
+    }
+
+    isExtendedOptionsSymbol(symbol_name) {
+        return EXTENDED_OPTIONS_SYMBOLS.has(symbol_name);
     }
 
     isMarketClosed(market_name) {

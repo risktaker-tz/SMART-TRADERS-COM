@@ -82,6 +82,7 @@ window.Blockly.Blocks.market_changer = {
                     default_value: symbol,
                     should_pretend_empty: true,
                     event_group: event.group,
+                    option_meta: active_symbols.getSymbolDropdownOptionMeta(current_submarket),
                 });
             }
         };

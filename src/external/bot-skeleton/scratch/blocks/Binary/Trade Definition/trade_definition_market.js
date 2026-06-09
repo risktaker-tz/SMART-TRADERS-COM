@@ -95,6 +95,7 @@ window.Blockly.Blocks.trade_definition_market = {
             default_value: current_symbol,
             should_pretend_empty: true,
             event_group,
+            option_meta: active_symbols.getSymbolDropdownOptionMeta(submarket),
         });
 
         return true;
@@ -146,6 +147,7 @@ window.Blockly.Blocks.trade_definition_market = {
                     default_value: symbol,
                     should_pretend_empty: true,
                     event_group: event.group,
+                    option_meta: active_symbols.getSymbolDropdownOptionMeta(submarket),
                 });
             } else if (event.name === 'SYMBOL_LIST') {
                 const new_symbol = symbol_dropdown.getValue();

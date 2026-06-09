@@ -1029,6 +1029,30 @@ drag a block and selected text moves instead.
         font-weight: bold;
     }
 
+    .blocklyWidgetDiv .goog-menuitem.smart-symbol-option--active,
+    .blocklyDropDownDiv .goog-menuitem.smart-symbol-option--active {
+        background: linear-gradient(90deg, rgb(0 139 139 / 12%) 0%, rgb(255 255 255 / 0%) 78%);
+        border-left: 3px solid #008b8b;
+    }
+
+    .blocklyWidgetDiv .goog-menuitem.smart-symbol-option--active .goog-menuitem-content,
+    .blocklyDropDownDiv .goog-menuitem.smart-symbol-option--active .goog-menuitem-content {
+        color: #063d4f;
+        font-weight: 700;
+    }
+
+    .blocklyWidgetDiv .goog-menuitem.smart-symbol-option--extended,
+    .blocklyDropDownDiv .goog-menuitem.smart-symbol-option--extended {
+        background: linear-gradient(90deg, rgb(100 116 139 / 10%) 0%, rgb(255 255 255 / 0%) 78%);
+        border-left: 3px solid #94a3b8;
+    }
+
+    .blocklyWidgetDiv .goog-menuitem.smart-symbol-option--extended .goog-menuitem-content,
+    .blocklyDropDownDiv .goog-menuitem.smart-symbol-option--extended .goog-menuitem-content {
+        color: #64748b;
+        font-weight: 600;
+    }
+
     .blocklyCheckbox {
         width: 16px;
         height: 16px;

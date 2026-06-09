@@ -1,11 +1,51 @@
 import { runInvisibleEvents } from '../utils';
 
+const applySmartSymbolDropdownClasses = field => {
+    const option_meta = field.__smartDropdownOptionMeta;
+    const menu = field.menu_;
+
+    if (!option_meta || !menu || typeof menu.getChildCount !== 'function') {
+        return;
+    }
+
+    for (let index = 0; index < menu.getChildCount(); index++) {
+        const child = menu.getChildAt(index);
+        const value = child?.getValue?.();
+        const element = child?.getElement?.();
+        const meta = value ? option_meta[value] : null;
+
+        if (!element || !meta?.is_market_symbol) {
+            continue;
+        }
+
+        element.classList.remove('smart-symbol-option--active', 'smart-symbol-option--extended');
+        element.classList.add(meta.is_extended ? 'smart-symbol-option--extended' : 'smart-symbol-option--active');
+    }
+};
+
+if (!window.Blockly.FieldDropdown.prototype.__smartSymbolDropdownStylePatch) {
+    const original_show_editor = window.Blockly.FieldDropdown.prototype.showEditor_;
+
+    if (typeof original_show_editor === 'function') {
+        window.Blockly.FieldDropdown.prototype.showEditor_ = function (...args) {
+            const result = original_show_editor.apply(this, args);
+
+            setTimeout(() => applySmartSymbolDropdownClasses(this), 0);
+
+            return result;
+        };
+
+        window.Blockly.FieldDropdown.prototype.__smartSymbolDropdownStylePatch = true;
+    }
+}
+
 window.Blockly.FieldDropdown.prototype.updateOptions = function (dropdown_options, options = {}) {
     if (window.Blockly.DropDownDiv.isVisible()) {
         window.Blockly.DropDownDiv.hideWithoutAnimation();
     }
 
     this.menuGenerator_ = dropdown_options;
+    this.__smartDropdownOptionMeta = options.option_meta || null;
 
     // Blockly won't actually fire an event if the oldValue and newValue are the same. This prop
     // sets the event's oldValue to an empty string so it's always executed.
