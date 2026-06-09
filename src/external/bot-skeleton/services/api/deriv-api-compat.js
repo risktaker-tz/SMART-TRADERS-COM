@@ -12,6 +12,9 @@ const READY_STATE = {
     CLOSED: 3,
 };
 
+const TICKS_HISTORY_QUEUE_CONCURRENCY = 3;
+const TICKS_HISTORY_QUEUE_INTERVAL_MS = 180;
+
 const app_id_missing_error = {
     code: 'AppIdMissing',
     message: 'Deriv App ID is missing. Create a new App ID at developers.deriv.com and save it as config.app_id.',
@@ -264,6 +267,32 @@ const isVirtualAccount = account => {
     return account?.is_virtual === 1 || account?.is_virtual === true || type.includes('demo');
 };
 
+const getTicksHistoryCacheKey = request => {
+    const {
+        adjust_start_time,
+        count,
+        end,
+        granularity,
+        growth_rate,
+        start,
+        style,
+        subscribe,
+        ticks_history,
+    } = request || {};
+
+    return JSON.stringify({
+        adjust_start_time,
+        count,
+        end,
+        granularity,
+        growth_rate,
+        start,
+        style,
+        subscribe,
+        ticks_history,
+    });
+};
+
 class DerivV1CompatibilityClient {
     constructor({ token, accountId } = {}) {
         this.token = token || '';
@@ -273,6 +302,10 @@ class DerivV1CompatibilityClient {
         this.legacySockets = new Map();
         this.legacyPendingRequests = new Map();
         this.legacyTickSubscriptions = new Map();
+        this.ticksHistoryQueue = [];
+        this.ticksHistoryQueueActiveCount = 0;
+        this.ticksHistoryQueueLastStart = 0;
+        this.ticksHistoryInFlight = new Map();
         this.messageListeners = new Set();
         this.connectionListeners = {
             open: new Set(),
@@ -444,7 +477,64 @@ class DerivV1CompatibilityClient {
         return this.sendRaw(request);
     }
 
-    async sendTicksHistory(request) {
+    sendTicksHistory(request) {
+        const cache_key = getTicksHistoryCacheKey(request);
+
+        if (this.ticksHistoryInFlight.has(cache_key)) {
+            return this.ticksHistoryInFlight.get(cache_key);
+        }
+
+        const promise = this.enqueueTicksHistoryRequest(request).finally(() => {
+            this.ticksHistoryInFlight.delete(cache_key);
+        });
+
+        this.ticksHistoryInFlight.set(cache_key, promise);
+        return promise;
+    }
+
+    enqueueTicksHistoryRequest(request) {
+        return new Promise((resolve, reject) => {
+            this.ticksHistoryQueue.push({ request, resolve, reject });
+            this.processTicksHistoryQueue();
+        });
+    }
+
+    processTicksHistoryQueue() {
+        if (
+            this.ticksHistoryQueueActiveCount >= TICKS_HISTORY_QUEUE_CONCURRENCY ||
+            this.ticksHistoryQueue.length === 0
+        ) {
+            return;
+        }
+
+        const elapsed = Date.now() - this.ticksHistoryQueueLastStart;
+        const wait_ms = Math.max(0, TICKS_HISTORY_QUEUE_INTERVAL_MS - elapsed);
+
+        globalThis.setTimeout(() => {
+            if (
+                this.ticksHistoryQueueActiveCount >= TICKS_HISTORY_QUEUE_CONCURRENCY ||
+                this.ticksHistoryQueue.length === 0
+            ) {
+                return;
+            }
+
+            const next = this.ticksHistoryQueue.shift();
+            this.ticksHistoryQueueActiveCount += 1;
+            this.ticksHistoryQueueLastStart = Date.now();
+
+            this.executeTicksHistoryRequest(next.request)
+                .then(next.resolve)
+                .catch(next.reject)
+                .finally(() => {
+                    this.ticksHistoryQueueActiveCount = Math.max(0, this.ticksHistoryQueueActiveCount - 1);
+                    this.processTicksHistoryQueue();
+                });
+
+            this.processTicksHistoryQueue();
+        }, wait_ms);
+    }
+
+    async executeTicksHistoryRequest(request) {
         const primary_response = await this.sendRaw(request);
 
         if (primary_response?.history || primary_response?.subscription || primary_response?.tick) {
@@ -1035,6 +1125,8 @@ class DerivV1CompatibilityClient {
             }
         });
         this.legacySockets.clear();
+        this.ticksHistoryQueue.splice(0).forEach(({ resolve }) => resolve(null));
+        this.ticksHistoryInFlight.clear();
 
         if (this.socket && this.socket.readyState < READY_STATE.CLOSING) {
             this.socket.close();

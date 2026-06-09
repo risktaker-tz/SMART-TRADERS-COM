@@ -166,12 +166,19 @@ const getBackoffDelayInMs = (error_obj, delay_index) => {
     const { TRADE_TYPE_CATEGORY_NAMES } = config();
 
     if (code) {
+        const request_message_type =
+            error.msg_type ||
+            msg_type ||
+            echo_req?.msg_type ||
+            Object.keys(echo_req || {}).find(key => !['req_id', 'passthrough'].includes(key)) ||
+            localize('unknown request');
+
         switch (code) {
             case 'RateLimit':
                 message_to_print = localize(
                     'You are rate limited for: {{ message_type }}, retrying in {{ delay }}s (ID: {{ request }})',
                     {
-                        message_type: error.msg_type,
+                        message_type: request_message_type,
                         delay: next_delay_in_seconds,
                         request: echo_req?.req_id,
                     }
