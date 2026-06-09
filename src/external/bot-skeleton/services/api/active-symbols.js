@@ -12,6 +12,65 @@ import { config } from '../../constants/config';
 import PendingPromise from '../../utils/pending-promise';
 import { api_base } from './api-base';
 
+const MARKET_DISPLAY_ORDER = ['synthetic_index', 'forex', 'indices', 'commodities', 'cryptocurrency'];
+
+const SUBMARKET_DISPLAY_ORDER = {
+    synthetic_index: [
+        'random_index',
+        'random_daily',
+        'crash_index',
+        'jump_index',
+        'range_index',
+        'step_index',
+        'forex_basket',
+        'commodity_basket',
+    ],
+    forex: ['major_pairs', 'minor_pairs', 'exotic_pairs', 'smart_fx'],
+    indices: ['american_indices', 'european_indices', 'asian_indices', 'otc_index'],
+    commodities: ['metals', 'energy'],
+    cryptocurrency: ['crypto_index', 'non_stable_coin', 'stable_coin'],
+};
+
+const SYMBOL_DISPLAY_ORDER = {
+    random_index: [
+        '1HZ10V',
+        'R_10',
+        '1HZ15V',
+        '1HZ25V',
+        'R_25',
+        '1HZ30V',
+        '1HZ50V',
+        'R_50',
+        '1HZ75V',
+        'R_75',
+        '1HZ90V',
+        '1HZ100V',
+        'R_100',
+    ],
+    random_daily: ['RDBEAR', 'RDBULL'],
+    crash_index: [
+        'BOOM50',
+        'BOOM150N',
+        'BOOM300N',
+        'BOOM500',
+        'BOOM600',
+        'BOOM900',
+        'BOOM1000',
+        'CRASH50',
+        'CRASH150N',
+        'CRASH300N',
+        'CRASH500',
+        'CRASH600',
+        'CRASH900',
+        'CRASH1000',
+    ],
+    jump_index: ['JD10', 'JD25', 'JD50', 'JD75', 'JD100'],
+    range_index: ['RB100', 'RB200'],
+    step_index: ['stpRNG', 'stpRNG2', 'stpRNG3', 'stpRNG4', 'stpRNG5'],
+    forex_basket: ['WLDAUD', 'WLDEUR', 'WLDGBP', 'WLDUSD'],
+    commodity_basket: ['WLDXAU'],
+};
+
 export default class ActiveSymbols {
     constructor(trading_times) {
         this.active_symbols = [];
@@ -337,21 +396,7 @@ export default class ActiveSymbols {
             return MARKET_OPTIONS;
         }
 
-        market_options.sort(a => (a[1] === 'synthetic_index' ? -1 : 1));
-
-        const has_closed_markets = market_options.some(market_option => this.isMarketClosed(market_option[1]));
-
-        if (has_closed_markets) {
-            const sorted_options = this.sortDropdownOptions(market_options, this.isMarketClosed);
-
-            if (this.isMarketClosed('forex')) {
-                return sorted_options.sort(a => (a[1] === 'synthetic_index' ? -1 : 1));
-            }
-
-            return sorted_options;
-        }
-
-        return market_options;
+        return this.sortDropdownOptionsByOrder(market_options, MARKET_DISPLAY_ORDER, this.isMarketClosed);
     }
 
     getSubmarketDropdownOptions(market) {
@@ -373,11 +418,11 @@ export default class ActiveSymbols {
             return SUBMARKET_OPTIONS[market] || [['Default', 'default']];
         }
 
-        if (market === 'synthetic_index') {
-            submarket_options.sort(a => (a[1] === 'random_index' ? -1 : 1));
-        }
-
-        return this.sortDropdownOptions(submarket_options, this.isSubmarketClosed);
+        return this.sortDropdownOptionsByOrder(
+            submarket_options,
+            SUBMARKET_DISPLAY_ORDER[market] || [],
+            this.isSubmarketClosed
+        );
     }
 
     getSymbolDropdownOptions(submarket) {
@@ -471,7 +516,11 @@ export default class ActiveSymbols {
             //     });
             // }
 
-            return fallback_options;
+            return this.sortDropdownOptionsByOrder(
+                fallback_options,
+                SYMBOL_DISPLAY_ORDER[submarket] || [],
+                this.isSymbolClosed
+            );
         }
 
         // Apply custom sorting to the final symbol_options for volatility indices
@@ -502,7 +551,7 @@ export default class ActiveSymbols {
         //     });
         // }
 
-        return this.sortDropdownOptions(symbol_options, this.isSymbolClosed);
+        return this.sortDropdownOptionsByOrder(symbol_options, SYMBOL_DISPLAY_ORDER[submarket] || [], this.isSymbolClosed);
     }
 
     isMarketClosed(market_name) {
@@ -561,5 +610,31 @@ export default class ActiveSymbols {
         });
 
         return options;
+    };
+
+    sortDropdownOptionsByOrder = (dropdown_options, preferred_order, closedFunc) => {
+        const preferred_order_map = new Map((preferred_order || []).map((value, index) => [value, index]));
+        const options = dropdown_options.map((option, index) => ({ option, index }));
+
+        options.sort((a, b) => {
+            const is_a_closed = closedFunc.call(this, a.option[1]);
+            const is_b_closed = closedFunc.call(this, b.option[1]);
+
+            if (is_a_closed && !is_b_closed) return 1;
+            if (!is_a_closed && is_b_closed) return -1;
+
+            const a_order = preferred_order_map.has(a.option[1])
+                ? preferred_order_map.get(a.option[1])
+                : Number.MAX_SAFE_INTEGER;
+            const b_order = preferred_order_map.has(b.option[1])
+                ? preferred_order_map.get(b.option[1])
+                : Number.MAX_SAFE_INTEGER;
+
+            if (a_order !== b_order) return a_order - b_order;
+
+            return a.index - b.index;
+        });
+
+        return options.map(({ option }) => option);
     };
 }

@@ -359,11 +359,82 @@ class DerivV1CompatibilityClient {
     send(request) {
         const normalized_request = normalizeOptionsRequest(request);
 
+        if (normalized_request?.active_symbols) {
+            return this.sendActiveSymbols(normalized_request);
+        }
+
         if (normalized_request?.buy === '1' && normalized_request?.parameters) {
             return this.buyFromParameters(normalized_request);
         }
 
         return this.sendRaw(normalized_request);
+    }
+
+    async sendActiveSymbols(request) {
+        const app_ids = getDerivAppIds();
+        let best_response = null;
+
+        for (const app_id of app_ids) {
+            const response = await this.fetchLegacyActiveSymbols(app_id, request);
+            const current_count = response?.active_symbols?.length || 0;
+            const best_count = best_response?.active_symbols?.length || 0;
+
+            if (current_count > best_count) {
+                best_response = response;
+            }
+        }
+
+        if (best_response?.active_symbols?.length) {
+            return normalizeResponse(best_response);
+        }
+
+        return this.sendRaw(request);
+    }
+
+    fetchLegacyActiveSymbols(app_id, request) {
+        return new Promise(resolve => {
+            if (!app_id) {
+                resolve(null);
+                return;
+            }
+
+            const socket = new WebSocket(`wss://ws.derivws.com/websockets/v3?app_id=${app_id}`);
+            const timeout = setTimeout(() => {
+                try {
+                    socket.close();
+                } catch (error) {
+                    // Ignore close errors during a defensive timeout.
+                }
+                resolve(null);
+            }, 7000);
+
+            socket.addEventListener('open', () => {
+                socket.send(
+                    JSON.stringify({
+                        active_symbols: request.active_symbols || 'brief',
+                    })
+                );
+            });
+
+            socket.addEventListener('message', event => {
+                clearTimeout(timeout);
+                try {
+                    resolve(JSON.parse(event.data));
+                } catch (error) {
+                    resolve(null);
+                }
+                try {
+                    socket.close();
+                } catch (error) {
+                    // Ignore close errors after receiving the response.
+                }
+            });
+
+            socket.addEventListener('error', () => {
+                clearTimeout(timeout);
+                resolve(null);
+            });
+        });
     }
 
     async sendRaw(request) {
