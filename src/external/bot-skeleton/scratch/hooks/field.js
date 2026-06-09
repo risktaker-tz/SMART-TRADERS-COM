@@ -8,10 +8,13 @@ const applySmartSymbolDropdownClasses = field => {
         return;
     }
 
+    const menu_element = menu.getElement?.();
+    const rendered_items = Array.from(menu_element?.querySelectorAll?.('.goog-menuitem') || []);
+
     for (let index = 0; index < menu.getChildCount(); index++) {
         const child = menu.getChildAt(index);
-        const value = child?.getValue?.();
-        const element = child?.getElement?.();
+        const value = child?.getValue?.() || field.menuGenerator_?.[index]?.[1];
+        const element = child?.getElement?.() || rendered_items[index];
         const meta = value ? option_meta[value] : null;
 
         if (!element || !meta?.is_market_symbol) {
@@ -31,6 +34,7 @@ if (!window.Blockly.FieldDropdown.prototype.__smartSymbolDropdownStylePatch) {
             const result = original_show_editor.apply(this, args);
 
             setTimeout(() => applySmartSymbolDropdownClasses(this), 0);
+            setTimeout(() => applySmartSymbolDropdownClasses(this), 80);
 
             return result;
         };
