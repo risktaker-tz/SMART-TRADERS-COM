@@ -265,6 +265,7 @@ class DerivV1CompatibilityClient {
         this.accountId = accountId || '';
         this.nextReqId = 1;
         this.pendingRequests = new Map();
+        this.legacyTickSubscriptions = new Map();
         this.messageListeners = new Set();
         this.connectionListeners = {
             open: new Set(),
@@ -388,6 +389,10 @@ class DerivV1CompatibilityClient {
             return this.sendContractsFor(normalized_request);
         }
 
+        if (normalized_request?.ticks_history) {
+            return this.sendTicksHistory(normalized_request);
+        }
+
         if (normalized_request?.buy === '1' && normalized_request?.parameters) {
             return this.buyFromParameters(normalized_request);
         }
@@ -430,6 +435,116 @@ class DerivV1CompatibilityClient {
         }
 
         return this.sendRaw(request);
+    }
+
+    async sendTicksHistory(request) {
+        const legacy_response = await this.sendLegacyTicksHistory(request);
+
+        if (legacy_response?.history || legacy_response?.subscription || legacy_response?.tick) {
+            return normalizeResponse(legacy_response);
+        }
+
+        return this.sendRaw(request);
+    }
+
+    sendLegacyTicksHistory(request) {
+        const app_ids = getDerivAppIds();
+        const legacy_request = toLegacyOptionsRequest(request);
+
+        const tryAppId = app_id =>
+            new Promise(resolve => {
+                if (!app_id) {
+                    resolve(null);
+                    return;
+                }
+
+                const socket = new WebSocket(`wss://ws.derivws.com/websockets/v3?app_id=${app_id}`);
+                let resolved = false;
+                let subscription_id = null;
+
+                const closeSocket = () => {
+                    try {
+                        socket.close();
+                    } catch (error) {
+                        // Ignore close errors during compatibility cleanup.
+                    }
+                };
+
+                const timeout = setTimeout(() => {
+                    if (!resolved) {
+                        resolved = true;
+                        closeSocket();
+                        resolve(null);
+                    }
+                }, 12000);
+
+                socket.addEventListener('open', () => {
+                    socket.send(JSON.stringify(legacy_request));
+                });
+
+                socket.addEventListener('message', event => {
+                    let response = null;
+                    try {
+                        response = JSON.parse(event.data);
+                    } catch (error) {
+                        if (!resolved) {
+                            clearTimeout(timeout);
+                            resolved = true;
+                            closeSocket();
+                            resolve(null);
+                        }
+                        return;
+                    }
+
+                    if (!resolved) {
+                        clearTimeout(timeout);
+
+                        if (response?.error) {
+                            resolved = true;
+                            closeSocket();
+                            resolve(null);
+                            return;
+                        }
+
+                        subscription_id = response?.subscription?.id || response?.tick?.id;
+                        if (legacy_request.subscribe && subscription_id) {
+                            this.legacyTickSubscriptions.set(subscription_id, socket);
+                        } else {
+                            closeSocket();
+                        }
+
+                        resolved = true;
+                        resolve(response);
+                        return;
+                    }
+
+                    this.emitMessage(response);
+                });
+
+                socket.addEventListener('error', () => {
+                    if (!resolved) {
+                        clearTimeout(timeout);
+                        resolved = true;
+                        closeSocket();
+                        resolve(null);
+                    }
+                });
+
+                socket.addEventListener('close', () => {
+                    if (subscription_id && this.legacyTickSubscriptions.get(subscription_id) === socket) {
+                        this.legacyTickSubscriptions.delete(subscription_id);
+                    }
+                });
+            });
+
+        return app_ids.reduce(
+            (promise, app_id) =>
+                promise.then(response => {
+                    if (response?.history || response?.subscription || response?.tick) return response;
+                    return tryAppId(app_id);
+                }),
+            Promise.resolve(null)
+        );
     }
 
     sendLegacyRequest(app_id, request, { authorize = false } = {}) {
@@ -822,14 +937,45 @@ class DerivV1CompatibilityClient {
     }
 
     forget(id) {
+        const legacy_socket = this.legacyTickSubscriptions.get(id);
+        if (legacy_socket) {
+            this.legacyTickSubscriptions.delete(id);
+            try {
+                legacy_socket.close();
+            } catch (error) {
+                // Ignore close errors when forgetting a compatibility stream.
+            }
+            return Promise.resolve({ forget: id, msg_type: 'forget' });
+        }
+
         return this.sendRaw({ forget: id });
     }
 
     forgetAll(type) {
+        if (type === 'ticks' || type === 'tick') {
+            this.legacyTickSubscriptions.forEach(socket => {
+                try {
+                    socket.close();
+                } catch (error) {
+                    // Ignore close errors during compatibility stream cleanup.
+                }
+            });
+            this.legacyTickSubscriptions.clear();
+        }
+
         return this.sendRaw({ forget_all: type });
     }
 
     disconnect() {
+        this.legacyTickSubscriptions.forEach(socket => {
+            try {
+                socket.close();
+            } catch (error) {
+                // Ignore close errors during disconnect.
+            }
+        });
+        this.legacyTickSubscriptions.clear();
+
         if (this.socket && this.socket.readyState < READY_STATE.CLOSING) {
             this.socket.close();
         }
