@@ -275,7 +275,7 @@ class DBot {
         try {
             api_base.is_stopping = false;
             const code = this.generateCode();
-            if (!this.interpreter.bot.tradeEngine.checkTicksPromiseExists()) this.interpreter = Interpreter();
+            this.interpreter = Interpreter();
 
             this.is_bot_running = true;
 
@@ -332,8 +332,13 @@ class DBot {
                     sleep(5);
                     currentTickTime = Bot.getLastTick(true);
                 }
+                if (!currentTickTime || !currentTickTime.epoch) {
+                    sleep(0.05);
+                    return;
+                }
                 currentTickTime = currentTickTime.epoch;
                 if (currentTickTime === BinaryBotPrivateLastTickTime) {
+                    sleep(window.BinaryBotPrivateFastTickExecutionEnabled ? 0.01 : 0.05);
                     return;
                 }
                 BinaryBotPrivateLastTickTime = currentTickTime;

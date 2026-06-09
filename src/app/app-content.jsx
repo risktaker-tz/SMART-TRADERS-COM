@@ -126,7 +126,10 @@ const AppContent = observer(() => {
 
         const retrieveActiveSymbols = () => {
             const { active_symbols } = ApiHelpers.instance;
-            active_symbols.retrieveActiveSymbols(true).then(() => {
+            Promise.race([
+                active_symbols.retrieveActiveSymbols(true),
+                new Promise(resolve => setTimeout(resolve, 8000)),
+            ]).then(() => {
                 setIsLoading(false);
                 setAppContentReady(true);
                 setLoadingMessage(null);

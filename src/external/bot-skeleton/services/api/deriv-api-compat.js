@@ -41,9 +41,179 @@ const normalizeActiveSymbols = response => {
     };
 };
 
+const normalizeBuyResponse = response => {
+    const buy = response?.buy || response?.data?.buy || response?.data;
+
+    if (!buy || typeof buy !== 'object') {
+        return response;
+    }
+
+    const contract_id = buy.contract_id || buy.contractId || buy.id;
+    const transaction_id =
+        buy.transaction_id ||
+        buy.transactionId ||
+        buy.buy_transaction_id ||
+        buy.transaction?.id ||
+        buy.transaction?.transaction_id ||
+        contract_id;
+
+    return {
+        ...response,
+        buy: {
+            ...buy,
+            contract_id,
+            transaction_id,
+            buy_price: buy.buy_price ?? buy.price ?? buy.stake,
+            longcode: buy.longcode || buy.description || '',
+            payout: buy.payout ?? buy.payout_value,
+        },
+    };
+};
+
+const normalizeProposalResponse = response => {
+    const raw_proposal =
+        response?.proposal ||
+        response?.data?.proposal ||
+        (response?.data &&
+        typeof response.data === 'object' &&
+        (response.data.id || response.data.proposal_id) &&
+        (response.data.ask_price !== undefined || response.data.askPrice !== undefined || response.data.payout !== undefined)
+            ? response.data
+            : null);
+
+    if (!raw_proposal || typeof raw_proposal !== 'object') {
+        return response;
+    }
+
+    const request = response?.echo_req || response?.meta?.request || response?.request || {};
+    const passthrough = response?.passthrough || raw_proposal.passthrough || request?.passthrough;
+    const proposal = {
+        ...raw_proposal,
+        id: raw_proposal.id || raw_proposal.proposal_id,
+        ask_price: raw_proposal.ask_price ?? raw_proposal.askPrice ?? raw_proposal.price,
+    };
+
+    return {
+        ...response,
+        msg_type: response?.msg_type || 'proposal',
+        proposal,
+        passthrough,
+    };
+};
+
+const normalizeHistoryResponse = response => {
+    const raw_history =
+        response?.history ||
+        response?.data?.history ||
+        (Array.isArray(response?.data?.prices) || Array.isArray(response?.data?.times) ? response.data : null);
+
+    if (!raw_history || typeof raw_history !== 'object') {
+        return response;
+    }
+
+    const prices = Array.isArray(raw_history.prices) ? raw_history.prices : [];
+    const times = Array.isArray(raw_history.times) ? raw_history.times : [];
+
+    return {
+        ...response,
+        msg_type: response?.msg_type || 'history',
+        history: {
+            ...raw_history,
+            prices,
+            times,
+        },
+    };
+};
+
+const normalizeOpenContractResponse = response => {
+    const raw_contract =
+        response?.proposal_open_contract ||
+        response?.contract_update ||
+        response?.data?.proposal_open_contract ||
+        response?.data?.contract_update ||
+        (response?.data &&
+        typeof response.data === 'object' &&
+        (response.data.contract_id || response.data.contractId || response.data.id) &&
+        (response.data.status ||
+            response.data.is_sold !== undefined ||
+            response.data.sell_price !== undefined ||
+            response.data.bid_price !== undefined)
+            ? response.data
+            : null);
+
+    if (!raw_contract || typeof raw_contract !== 'object') {
+        return response;
+    }
+
+    const contract_id = raw_contract.contract_id || raw_contract.contractId || raw_contract.id;
+    const status = raw_contract.status || (raw_contract.is_sold ? 'sold' : raw_contract.is_expired ? 'expired' : 'open');
+    const sell_price = raw_contract.sell_price ?? raw_contract.sellPrice ?? raw_contract.exit_price;
+    const buy_price = raw_contract.buy_price ?? raw_contract.buyPrice ?? raw_contract.purchase_price ?? raw_contract.stake;
+    const bid_price = raw_contract.bid_price ?? raw_contract.bidPrice ?? sell_price;
+
+    const transaction_ids = {
+        ...(raw_contract.transaction_ids || {}),
+        buy:
+            raw_contract.transaction_ids?.buy ||
+            raw_contract.buy_transaction_id ||
+            raw_contract.buyTransactionId ||
+            raw_contract.transaction_id ||
+            raw_contract.transactionId,
+        sell:
+            raw_contract.transaction_ids?.sell ||
+            raw_contract.sell_transaction_id ||
+            raw_contract.sellTransactionId,
+    };
+
+    const proposal_open_contract = {
+        ...raw_contract,
+        contract_id,
+        status,
+        buy_price,
+        bid_price,
+        sell_price,
+        transaction_ids,
+        is_sold: raw_contract.is_sold ?? status === 'sold',
+        is_expired: raw_contract.is_expired ?? ['sold', 'expired'].includes(status),
+        is_valid_to_sell: raw_contract.is_valid_to_sell ?? status === 'open',
+    };
+
+    return {
+        ...response,
+        msg_type: 'proposal_open_contract',
+        proposal_open_contract,
+    };
+};
+
 const normalizeResponse = response => {
     if (!response || typeof response !== 'object') return response;
-    return normalizeActiveSymbols(response);
+    return normalizeOpenContractResponse(
+        normalizeBuyResponse(normalizeProposalResponse(normalizeHistoryResponse(normalizeActiveSymbols(response))))
+    );
+};
+
+const normalizeOptionsRequest = request => {
+    if (!request || typeof request !== 'object') return request;
+
+    const normalized_request = { ...request };
+
+    delete normalized_request.loginid;
+    delete normalized_request.login_id;
+
+    if (normalized_request.proposal && normalized_request.symbol && !normalized_request.underlying_symbol) {
+        normalized_request.underlying_symbol = normalized_request.symbol;
+        delete normalized_request.symbol;
+    }
+
+    if (normalized_request.parameters?.symbol && !normalized_request.parameters?.underlying_symbol) {
+        normalized_request.parameters = {
+            ...normalized_request.parameters,
+            underlying_symbol: normalized_request.parameters.symbol,
+        };
+        delete normalized_request.parameters.symbol;
+    }
+
+    return normalized_request;
 };
 
 const toMessageEvent = data => ({ data: normalizeResponse(data) });
@@ -187,14 +357,20 @@ class DerivV1CompatibilityClient {
     }
 
     send(request) {
-        return this.sendRaw(request);
+        const normalized_request = normalizeOptionsRequest(request);
+
+        if (normalized_request?.buy === '1' && normalized_request?.parameters) {
+            return this.buyFromParameters(normalized_request);
+        }
+
+        return this.sendRaw(normalized_request);
     }
 
     async sendRaw(request) {
         await this.ensureOpen();
 
         const req_id = request.req_id || this.nextReqId++;
-        const request_with_id = { ...request, req_id };
+        const request_with_id = { ...normalizeOptionsRequest(request), req_id };
 
         const response_promise = new Promise(resolve => {
             this.pendingRequests.set(req_id, { resolve, request: request_with_id });
@@ -205,7 +381,86 @@ class DerivV1CompatibilityClient {
         return response_promise;
     }
 
+    makeRequestError(response, fallback_code, fallback_message, echo_req) {
+        const error = normalizeError(response) || {
+            code: fallback_code,
+            message: fallback_message,
+        };
+
+        return {
+            error,
+            msg_type: response?.msg_type || echo_req?.proposal ? 'proposal' : 'buy',
+            echo_req: response?.echo_req || echo_req,
+        };
+    }
+
+    async buyFromParameters(request) {
+        const proposal_request = {
+            proposal: 1,
+            ...(request.parameters || {}),
+        };
+
+        const proposal_response = await this.sendRaw(proposal_request);
+        const proposal_error = normalizeError(proposal_response);
+        if (proposal_error) {
+            throw this.makeRequestError(proposal_response, 'GetProposalFailure', 'Proposal request failed.', proposal_request);
+        }
+
+        const proposal = proposal_response?.proposal || proposal_response?.data?.proposal || proposal_response?.data;
+        const proposal_id = proposal?.id;
+        if (!proposal_id) {
+            throw this.makeRequestError(
+                proposal_response,
+                'GetProposalFailure',
+                'Deriv did not return a proposal ID for this purchase request.',
+                proposal_request
+            );
+        }
+
+        const buy_request = {
+            buy: proposal_id,
+            price: request.price ?? proposal.ask_price ?? request.parameters?.amount,
+        };
+
+        if (request.subscribe) {
+            buy_request.subscribe = request.subscribe;
+        }
+
+        const buy_response = await this.sendRaw(buy_request);
+        const buy_error = normalizeError(buy_response);
+        if (buy_error) {
+            throw this.makeRequestError(buy_response, 'BuyContractFailure', 'Buy request failed.', buy_request);
+        }
+
+        const normalized_buy_response = normalizeResponse(buy_response);
+        if (!normalized_buy_response?.buy?.transaction_id) {
+            throw this.makeRequestError(
+                buy_response,
+                'WrongResponse',
+                'Deriv did not return a valid purchase transaction.',
+                buy_request
+            );
+        }
+
+        return {
+            ...normalized_buy_response,
+            echo_req: request,
+        };
+    }
+
     async authorize(token) {
+        if (this.authorizationPromise) {
+            return this.authorizationPromise;
+        }
+
+        this.authorizationPromise = this.authorizeOnce(token).finally(() => {
+            this.authorizationPromise = null;
+        });
+
+        return this.authorizationPromise;
+    }
+
+    async authorizeOnce(token) {
         this.token = token || this.token;
 
         if (!this.token) {
@@ -275,10 +530,6 @@ class DerivV1CompatibilityClient {
     }
 
     async resolveAccount(app_id) {
-        if (this.accountId && /^DOT/i.test(this.accountId)) {
-            return { account_id: this.accountId, loginid: this.accountId };
-        }
-
         const accounts_response = await this.fetchJson(`${DERIV_REST_BASE_URL}/trading/v1/options/accounts`, {
             method: 'GET',
             headers: {
@@ -303,8 +554,20 @@ class DerivV1CompatibilityClient {
             };
         }
 
-        const preferred = accounts.find(account => getAccountLoginId(account) === this.accountId) || accounts[0];
-        return preferred;
+        const normalized_accounts = accounts.map(account => ({
+            ...account,
+            loginid: getAccountLoginId(account),
+            currency: getAccountCurrency(account),
+            is_virtual: isVirtualAccount(account) ? 1 : 0,
+        }));
+
+        const preferred =
+            normalized_accounts.find(account => getAccountLoginId(account) === this.accountId) || normalized_accounts[0];
+
+        return {
+            ...preferred,
+            __account_list: normalized_accounts,
+        };
     }
 
     buildAuthorizeFromAccount(account) {
@@ -315,6 +578,9 @@ class DerivV1CompatibilityClient {
             currency: getAccountCurrency(account),
             is_virtual: isVirtualAccount(account) ? 1 : 0,
         };
+        const normalized_account_list = Array.isArray(account.__account_list)
+            ? account.__account_list
+            : [normalized_account];
 
         return {
             balance: account?.balance,
@@ -322,7 +588,7 @@ class DerivV1CompatibilityClient {
             currency: getAccountCurrency(account),
             is_virtual: isVirtualAccount(account) ? 1 : 0,
             loginid: account_id,
-            account_list: [normalized_account],
+            account_list: normalized_account_list,
         };
     }
 

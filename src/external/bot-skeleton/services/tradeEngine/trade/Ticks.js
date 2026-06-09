@@ -120,26 +120,33 @@ const toRfTicks = prices =>
 export default Engine =>
     class Ticks extends Engine {
         async watchTicks(symbol) {
-            if (symbol && this.symbol !== symbol) {
-                this.symbol = symbol;
-                const { ticksService } = this.$scope;
+            if (!symbol) return;
 
+            const { ticksService } = this.$scope;
+            const previousSymbol = this.symbol;
+            const previousKey = tickListenerKey;
+
+            if (previousSymbol && previousKey) {
                 await ticksService.stopMonitor({
-                    symbol,
-                    key: tickListenerKey,
+                    symbol: previousSymbol,
+                    key: previousKey,
                 });
-                const callback = ticks => {
-                    if (this.is_proposal_subscription_required) {
-                        this.checkProposalReady();
-                    }
-                    const lastTick = ticks.slice(-1)[0];
-                    const { epoch } = lastTick;
-                    this.store.dispatch({ type: constants.NEW_TICK, payload: epoch });
-                };
-
-                const key = await ticksService.monitor({ symbol, callback });
-                tickListenerKey = key;
             }
+
+            this.symbol = symbol;
+
+            const callback = ticks => {
+                if (this.is_proposal_subscription_required) {
+                    this.checkProposalReady();
+                }
+                const lastTick = ticks.slice(-1)[0];
+                const epoch = Number(lastTick?.epoch || 0);
+                if (!epoch) return;
+                this.store.dispatch({ type: constants.NEW_TICK, payload: epoch });
+            };
+
+            const key = await ticksService.monitor({ symbol, callback });
+            tickListenerKey = key;
         }
 
         checkTicksPromiseExists() {
@@ -166,7 +173,12 @@ export default Engine =>
                 this.$scope.ticksService
                     .request({ symbol: this.symbol })
                     .then(ticks => {
-                        let last_tick = raw ? getLast(ticks) : getLast(ticks).quote;
+                        const lastTick = getLast(ticks);
+                        if (!lastTick) {
+                            resolve(raw ? null : 0);
+                            return;
+                        }
+                        let last_tick = raw ? lastTick : lastTick.quote;
                         if (!raw && toString) {
                             last_tick = last_tick.toFixed(this.getPipSize());
                         }

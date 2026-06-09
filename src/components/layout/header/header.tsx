@@ -134,23 +134,7 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
         const handleAccountSwitchComplete = (event: CustomEvent) => {
             const { loginid: newLoginid } = event.detail;
             
-            // Force complete account data refresh by clearing previous account data
             if (client) {
-                // Clear current account balance and currency to force fresh fetch
-                client.setBalance('');
-                client.setCurrency('');
-                
-                // Clear all cached account balances to prevent decimal precision carryover
-                if (client.all_accounts_balance) {
-                    client.all_accounts_balance = null;
-                }
-                
-                // Clear specific account data for the switching account to force complete refresh
-                if (newLoginid && client.accounts && client.accounts[newLoginid]) {
-                    delete client.accounts[newLoginid];
-                }
-                
-                // Force fresh balance fetch for the new account
                 if (client.fetchAllBalances) {
                     client.fetchAllBalances().catch((error: any) => {
                         console.error('Error refreshing account balances:', error);

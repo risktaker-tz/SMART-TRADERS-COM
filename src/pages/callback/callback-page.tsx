@@ -66,6 +66,12 @@ const CallbackPage = () => {
             }>,
             api_mode: 'deriv_v1' | 'legacy_ws' = 'legacy_ws'
         ) => {
+            const isDemoAccount = (account: (typeof user_accounts)[number]) =>
+                Boolean(account.is_virtual) ||
+                `${account.account_type || ''}`.toLowerCase() === 'demo' ||
+                account.account.toUpperCase().startsWith('VR');
+            const activeAccount = user_accounts.find(account => !isDemoAccount(account)) || user_accounts[0];
+
             localStorage.setItem(
                 'accountsList',
                 JSON.stringify(
@@ -125,11 +131,11 @@ const CallbackPage = () => {
                     }))
                 )
             );
-            localStorage.setItem('callback_token', user_accounts[0].token);
-            localStorage.setItem('authToken', user_accounts[0].token);
-            localStorage.setItem('session_token', user_accounts[0].token);
-            localStorage.setItem('currency', user_accounts[0].currency);
-            localStorage.setItem('active_loginid', user_accounts[0].account);
+            localStorage.setItem('callback_token', activeAccount.token);
+            localStorage.setItem('authToken', activeAccount.token);
+            localStorage.setItem('session_token', activeAccount.token);
+            localStorage.setItem('currency', activeAccount.currency);
+            localStorage.setItem('active_loginid', activeAccount.account);
             localStorage.setItem('auth.api_mode', api_mode);
             setLoggedInCookie();
             sessionStorage.setItem(
@@ -141,6 +147,9 @@ const CallbackPage = () => {
                     }, {} as Record<string, string>)
                 )
             );
+            sessionStorage.setItem('first_account_selected', 'true');
+            sessionStorage.setItem('first_account_loginid', activeAccount.account);
+            return activeAccount;
         };
 
         const redirectToHome = (currency = 'USD') => {
@@ -204,8 +213,8 @@ const CallbackPage = () => {
                 );
             }
 
-            storeUserAccounts(user_accounts, 'deriv_v1');
-            redirectToHome(user_accounts[0].currency);
+            const activeAccount = storeUserAccounts(user_accounts, 'deriv_v1');
+            redirectToHome(activeAccount.currency);
         };
 
         const processOAuthTokens = async () => {
@@ -259,8 +268,8 @@ const CallbackPage = () => {
                     throw new Error('No valid trading accounts found. All accounts are wallet accounts (VRW/CRW) which cannot perform trading transactions via API.');
                 }
 
-                storeUserAccounts(user_accounts, 'legacy_ws');
-                redirectToHome(user_accounts[0].currency || 'USD');
+                const activeAccount = storeUserAccounts(user_accounts, 'legacy_ws');
+                redirectToHome(activeAccount.currency || 'USD');
             } catch (err) {
                 setError(err instanceof Error ? err.message : 'Unknown error');
                 setIsProcessing(false);

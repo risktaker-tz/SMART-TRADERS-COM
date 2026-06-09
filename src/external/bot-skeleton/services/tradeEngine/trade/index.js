@@ -39,9 +39,13 @@ const watchDuring = store =>
  */
 let prevTick;
 const watchScope = ({ store, stopScope, passScope, passFlag }) => {
+    const currentState = store.getState();
     // in case watch is called after stop is fired
-    if (store.getState().scope === stopScope) {
+    if (currentState.scope === stopScope) {
         return Promise.resolve(false);
+    }
+    if (currentState.scope === passScope && currentState[passFlag]) {
+        return Promise.resolve(true);
     }
     return new Promise(resolve => {
         const unsubscribe = store.subscribe(() => {

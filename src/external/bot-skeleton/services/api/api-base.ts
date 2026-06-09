@@ -22,7 +22,7 @@ import chart_api from './chart-api';
 import price_display_api from './price-display-api';
 
 type CurrentSubscription = {
-    id: string;
+    id?: string;
     unsubscribe: () => void;
 };
 
@@ -79,6 +79,7 @@ class APIBase {
     account_info = {};
     is_running = false;
     subscriptions: CurrentSubscription[] = [];
+    message_bridge_subscription: CurrentSubscription | null = null;
     time_interval: ReturnType<typeof setInterval> | null = null;
     has_active_symbols = false;
     is_stopping = false;
@@ -99,6 +100,8 @@ class APIBase {
             });
         });
         this.current_auth_subscriptions = [];
+        this.message_bridge_subscription?.unsubscribe?.();
+        this.message_bridge_subscription = null;
     };
 
     onsocketopen() {
@@ -261,8 +264,10 @@ class APIBase {
             return;
         }
         
-        // If already authorized with the same token, no need to re-authorize
-        if (this.is_authorized && this.token === token) {
+        const activeAccountId = V2GetActiveClientId() ?? '';
+
+        // If already authorized with the same token and same account, no need to re-authorize
+        if (this.is_authorized && this.token === token && this.account_id === activeAccountId) {
             console.log('reauthorizeOnLogin - Already authorized with same token, skipping');
             return;
         }
@@ -297,8 +302,12 @@ class APIBase {
 
         this.token = token;
         this.account_id = V2GetActiveClientId() ?? '';
+        if (this.api && 'accountId' in this.api) {
+            (this.api as any).accountId = this.account_id;
+        }
         
         const expectedActiveLoginid = localStorage.getItem('active_loginid');
+        const isExplicitAccountSwitch = sessionStorage.getItem('explicit_account_switch') === 'true';
         
         setIsAuthorizing(true);
 
@@ -384,7 +393,7 @@ class APIBase {
             setAuthData(authorize);
 
             // CRITICAL: Verify authorized account matches expected account (storage consistency check)
-            if (expectedActiveLoginid && authorize?.loginid !== expectedActiveLoginid) {
+            if (expectedActiveLoginid && authorize?.loginid !== expectedActiveLoginid && !isExplicitAccountSwitch) {
                 console.error('🚨 CRITICAL: Token/account mismatch detected!');
                 console.error('  Expected account:', expectedActiveLoginid);
                 console.error('  But authorized:', authorize?.loginid);
@@ -402,6 +411,11 @@ class APIBase {
                     window.location.href = window.location.origin;
                 }
                 return;
+            } else if (expectedActiveLoginid && authorize?.loginid !== expectedActiveLoginid && isExplicitAccountSwitch) {
+                console.warn('authorizeAndSubscribe - account mismatch ignored during explicit account switch', {
+                    expectedActiveLoginid,
+                    authorizedLoginid: authorize?.loginid,
+                });
             }
 
             globalObserver.emit('api.authorize', {
@@ -504,6 +518,43 @@ class APIBase {
         const streamsToSubscribe = ['balance', 'transaction', 'proposal_open_contract'];
 
         await Promise.all(streamsToSubscribe.map(subscribeToStream));
+        this.bridgeAccountMessages();
+    }
+
+    bridgeAccountMessages() {
+        if (!this.api || this.message_bridge_subscription) return;
+
+        this.message_bridge_subscription = this.api.onMessage().subscribe(({ data }: any) => {
+            if (!data?.msg_type) return;
+
+            if (data.msg_type === 'balance' && data.balance) {
+                globalObserver.emit('balance', data.balance);
+                return;
+            }
+
+            if (data.msg_type === 'transaction' && data.transaction?.action === 'sell') {
+                globalObserver.emit('balance.refresh', {
+                    source: 'transaction',
+                    contract_id: data.transaction.contract_id,
+                });
+                return;
+            }
+
+            if (data.msg_type === 'proposal_open_contract') {
+                const contract = data.proposal_open_contract;
+                const is_sold =
+                    contract?.is_sold ||
+                    contract?.status === 'sold' ||
+                    (contract?.is_expired && contract?.sell_price !== undefined);
+
+                if (is_sold) {
+                    globalObserver.emit('balance.refresh', {
+                        source: 'proposal_open_contract',
+                        contract_id: contract.contract_id,
+                    });
+                }
+            }
+        });
     }
 
     getActiveSymbols = async () => {

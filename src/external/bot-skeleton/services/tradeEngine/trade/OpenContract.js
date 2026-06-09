@@ -1,6 +1,7 @@
 // Ported from protrades (official source) for correct contract handling and run panel updates
 import { getRoundedNumber } from '@/components/shared';
 import { api_base } from '../../api/api-base';
+import { observer as globalObserver } from '../../../utils/observer';
 import { contract as broadcastContract, contractStatus } from '../utils/broadcast';
 import { openContractReceived, sell } from './state/actions';
 
@@ -54,6 +55,10 @@ export default Engine =>
                         id: 'contract.sold',
                         data: contract.transaction_ids.sell,
                         contract,
+                    });
+                    globalObserver.emit('balance.refresh', {
+                        source: 'hedge_contract_sold',
+                        contract_id: contract.contract_id,
                     });
 
                     const sold_count = Object.keys(this.activeHedgePair.soldContracts).length;
@@ -142,6 +147,10 @@ export default Engine =>
                         id: 'contract.sold',
                         data: contract.transaction_ids.sell,
                         contract,
+                    });
+                    globalObserver.emit('balance.refresh', {
+                        source: 'contract_sold',
+                        contract_id: contract.contract_id,
                     });
                     this.clearCandleOpenTradeCountdown?.();
                 }

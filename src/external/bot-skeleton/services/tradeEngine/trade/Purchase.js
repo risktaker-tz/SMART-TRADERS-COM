@@ -1718,6 +1718,16 @@ export default Engine =>
                 this.bulkContractIds = [];
                 this.store.dispatch(purchaseSuccessful());
 
+                if (buy.contract_id) {
+                    doUntilDone(() =>
+                        api_base.api.send({
+                            proposal_open_contract: 1,
+                            contract_id: buy.contract_id,
+                            subscribe: 1,
+                        })
+                    ).catch(() => null);
+                }
+
                 if (this.is_proposal_subscription_required) {
                     this.renewProposalsAfterPurchase();
                 }

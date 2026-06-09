@@ -36,7 +36,8 @@ const PersistentSplashScreen = () => {
     const hasAuthenticatedShell =
         isLoggedInCookie &&
         hasTradingSession &&
-        state.isAuthComplete;
+        state.isAuthComplete &&
+        state.isAppContentReady;
     
     // Determine loading message based on current initialization state
     const getLoadingMessage = () => {

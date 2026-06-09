@@ -53,24 +53,52 @@ const setLocalStorageToken = async (
     const token = urlParams.get('token1');
     const account = urlParams.get('acct1');
 
-    const storeLegacyOAuthAccounts = (user_accounts: Array<{ account: string; token: string; currency: string }>) => {
+    const storeLegacyOAuthAccounts = (
+        user_accounts: Array<{
+            account: string;
+            token: string;
+            currency: string;
+            balance?: number;
+            is_virtual?: number;
+            account_type?: string;
+            broker?: string;
+            landing_company_name?: string;
+        }>,
+        preferred_active_loginid?: string
+    ) => {
+        const isDemoAccount = (account: (typeof user_accounts)[number]) =>
+            Boolean(account.is_virtual) ||
+            `${account.account_type || ''}`.toLowerCase() === 'demo' ||
+            account.account.toUpperCase().startsWith('VR');
+
         const tokenMap = user_accounts.reduce((acc, account) => {
             acc[account.account] = account.token;
             return acc;
         }, {} as Record<string, string>);
 
         const accountsObj = user_accounts.reduce((acc, account) => {
+            const is_demo_account =
+                account.is_virtual ??
+                (`${account.account_type || ''}`.toLowerCase() === 'demo' || account.account.toUpperCase().startsWith('VR')
+                    ? 1
+                    : 0);
             acc[account.account] = {
                 loginid: account.account,
                 token: account.token,
                 currency: account.currency,
-                is_virtual: account.account.toUpperCase().startsWith('VR') ? 1 : 0,
-                balance: 0,
+                is_virtual: is_demo_account,
+                balance: account.balance ?? 0,
+                account_type: account.account_type,
+                broker: account.broker,
+                landing_company_name: account.landing_company_name,
             };
             return acc;
         }, {} as Record<string, any>);
 
-        const activeAccount = user_accounts[0];
+        const activeAccount =
+            user_accounts.find(account => account.account === preferred_active_loginid) ||
+            user_accounts.find(account => !isDemoAccount(account)) ||
+            user_accounts[0];
         localStorage.setItem('accountsList', JSON.stringify(tokenMap));
         localStorage.setItem('clientAccounts', JSON.stringify(accountsObj));
         localStorage.setItem('client_account_details', JSON.stringify(Object.values(accountsObj)));
@@ -85,6 +113,44 @@ const setLocalStorageToken = async (
         sessionStorage.setItem('account_token_map', JSON.stringify(tokenMap));
         sessionStorage.setItem('first_account_selected', 'true');
         sessionStorage.setItem('first_account_loginid', activeAccount.account);
+        return activeAccount;
+    };
+
+    const syncDerivV1OptionsAccounts = async () => {
+        if (localStorage.getItem('auth.api_mode') !== 'deriv_v1') return false;
+
+        const token = localStorage.getItem('authToken') || localStorage.getItem('session_token');
+        if (!token) return false;
+
+        const appId = localStorage.getItem('config.app_id') || '33o1AwXxVY6L5Bj5WDP1y';
+        const response = await fetch('https://api.derivws.com/trading/v1/options/accounts', {
+            method: 'GET',
+            headers: {
+                Authorization: `Bearer ${token}`,
+                'Deriv-App-ID': appId,
+                'Content-Type': 'application/json',
+            },
+        });
+        const payload = await response.json().catch(() => ({}));
+        const accounts = Array.isArray(payload?.data) ? payload.data : [];
+        const tradingAccounts = accounts.filter((account: any) => account?.account_id && !isWalletAccount(account.account_id));
+        if (!tradingAccounts.length) return false;
+
+        const currentActiveLoginid = localStorage.getItem('active_loginid');
+        const normalizedAccounts = tradingAccounts.map((account: any) => ({
+            account: account.account_id,
+            token,
+            currency: account.currency || 'USD',
+            balance: Number(account.balance) || 0,
+            is_virtual: `${account.account_type || ''}`.toLowerCase() === 'demo' ? 1 : 0,
+            account_type: account.account_type,
+            broker: account.broker,
+            landing_company_name: account.landing_company_name,
+        }));
+
+        storeLegacyOAuthAccounts(normalizedAccounts, currentActiveLoginid || undefined);
+        localStorage.setItem('auth.api_mode', 'deriv_v1');
+        return true;
     };
 
     // Process OAuth tokens if present
@@ -116,8 +182,8 @@ const setLocalStorageToken = async (
                 throw new Error('No valid trading accounts found. All accounts are wallet accounts (VRW/CRW) which cannot perform trading transactions via API.');
             }
 
-            storeLegacyOAuthAccounts(user_accounts);
-            window.location.replace(`${window.location.origin}/home?account=${user_accounts[0].currency || 'USD'}`);
+            const activeAccount = storeLegacyOAuthAccounts(user_accounts);
+            window.location.replace(`${window.location.origin}/home?account=${activeAccount.currency || 'USD'}`);
             return;
         } catch (error) {
             setTokenError(getDefaultError().description);
@@ -228,6 +294,7 @@ const setLocalStorageToken = async (
                     Boolean(localStorage.getItem('authToken') || localStorage.getItem('session_token'));
 
                 if (hasStoredAccountDetails) {
+                    await syncDerivV1OptionsAccounts().catch(() => false);
                     setLoggedInCookie();
                     setIsAuthComplete(true);
                     setIsAuthError(false);

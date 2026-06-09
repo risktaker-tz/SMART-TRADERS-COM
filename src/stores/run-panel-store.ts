@@ -602,7 +602,11 @@ export default class RunPanelStore {
     };
 
     onBotReadyEvent = () => {
-        this.setIsRunning(false);
+        if (this.has_open_contract || this.contract_stage === contract_stages.STARTING) {
+            this.setContractStage(contract_stages.RUNNING);
+        } else {
+            this.setIsRunning(false);
+        }
         observer.unregisterAll('bot.bot_ready');
     };
 

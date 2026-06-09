@@ -795,7 +795,7 @@ export const getTradingTimes = symbol => {
         return {
             is_open_all_day: true,
             is_closed_all_day: false,
-            times: null,
+            times: [],
             is_opened: true,
         };
     } else if (symbol.startsWith('frx')) {
@@ -807,7 +807,7 @@ export const getTradingTimes = symbol => {
         return {
             is_open_all_day: !isWeekend,
             is_closed_all_day: isWeekend,
-            times: null,
+            times: [],
             is_opened: !isWeekend,
         };
     } else {

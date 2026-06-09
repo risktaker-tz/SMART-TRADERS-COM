@@ -113,11 +113,27 @@ export default class TradingTimes {
 
                     symbols?.forEach(symbol_obj => {
                         const { times, symbol } = symbol_obj;
-                        const { open, close } = times;
+                        const open = Array.isArray(times?.open) ? times.open : [];
+                        const close = Array.isArray(times?.close) ? times.close : [];
+
+                        if (!symbol) {
+                            return;
+                        }
+
+                        if (!open.length || !close.length) {
+                            this.trading_times[symbol] = {
+                                is_open_all_day: true,
+                                is_closed_all_day: false,
+                                times: [],
+                                is_opened: true,
+                            };
+                            return;
+                        }
+
                         const is_open_all_day = open.length === 1 && open[0] === '00:00:00' && close[0] === '23:59:59';
                         const is_closed_all_day = open.length === 1 && open[0] === '--' && close[0] === '--';
 
-                        let processed_times;
+                        let processed_times = [];
 
                         if (!is_open_all_day && !is_closed_all_day) {
                             processed_times = open.map((open_time, index) => ({
@@ -158,7 +174,7 @@ export default class TradingTimes {
                 this.trading_times[symbol] = {
                     is_open_all_day: true,
                     is_closed_all_day: false,
-                    times: undefined,
+                    times: [],
                     is_opened: true, // Always open for volatility indices
                 };
             }
@@ -190,8 +206,14 @@ export default class TradingTimes {
     }
 
     calcIsMarketOpened(symbol_name) {
+        const symbol_trading_times = this.trading_times[symbol_name];
+
+        if (!symbol_trading_times) {
+            return true;
+        }
+
         const now = this.server_time.local().unix();
-        const { times, is_open_all_day, is_closed_all_day } = this.trading_times[symbol_name];
+        const { times, is_open_all_day, is_closed_all_day } = symbol_trading_times;
 
         if (is_closed_all_day) {
             return false;
@@ -199,6 +221,10 @@ export default class TradingTimes {
 
         if (is_open_all_day) {
             return true;
+        }
+
+        if (!Array.isArray(times) || !times.length) {
+            return false;
         }
 
         return times.some(session => {
@@ -213,9 +239,19 @@ export default class TradingTimes {
         let nextDate;
 
         Object.keys(this.trading_times).forEach(symbol_name => {
-            const { times, is_open_all_day, is_closed_all_day } = this.trading_times[symbol_name];
+            const symbol_trading_times = this.trading_times[symbol_name];
+
+            if (!symbol_trading_times) {
+                return;
+            }
+
+            const { times, is_open_all_day, is_closed_all_day } = symbol_trading_times;
 
             if (is_open_all_day || is_closed_all_day) {
+                return;
+            }
+
+            if (!Array.isArray(times) || !times.length) {
                 return;
             }
 

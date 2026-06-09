@@ -119,9 +119,17 @@ function App() {
                     sessionStorage.removeItem('explicit_account_switch');
                 };
 
+                const isDemoAccount = (loginid: string, account?: any) =>
+                    loginid?.startsWith('VR') ||
+                    account?.is_virtual === 1 ||
+                    account?.is_virtual === true ||
+                    `${account?.account_type || account?.type || ''}`.toLowerCase() === 'demo';
+
                 // Handle demo account
                 if (account_currency?.toUpperCase() === 'DEMO') {
-                    const demo_account = Object.entries(parsed_accounts).find(([key]) => key.startsWith('VR'));
+                    const demo_account = Object.entries(parsed_client_accounts).find(([loginid, account]) =>
+                        isDemoAccount(loginid, account)
+                    );
 
                     if (demo_account) {
                         const [loginid] = demo_account;
@@ -134,7 +142,8 @@ function App() {
                 if (account_currency?.toUpperCase() !== 'DEMO' && is_valid_currency) {
                     const real_account = Object.entries(parsed_client_accounts).find(
                         ([loginid, account]) =>
-                            !loginid.startsWith('VR') && account.currency.toUpperCase() === account_currency?.toUpperCase()
+                            !isDemoAccount(loginid, account) &&
+                            account.currency.toUpperCase() === account_currency?.toUpperCase()
                     );
 
                     if (real_account) {
