@@ -22,6 +22,16 @@ import './header.scss';
 // Default fallback affiliate link
 const DEFAULT_AFFILIATE_LINK = 'https://track.deriv.com/_lrL8kwhR7KFMjdsyM5hasGNd7ZgqdRLk/1/';
 
+const getStoredActiveLoginid = () => {
+    if (typeof window === 'undefined') return '';
+
+    try {
+        return window.localStorage?.getItem('active_loginid') || window.localStorage?.getItem('active_wallet_loginid') || '';
+    } catch {
+        return '';
+    }
+};
+
 type TAppHeaderProps = {
     isAuthenticating?: boolean;
 };
@@ -34,12 +44,15 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
     const [isAccountSwitching, setIsAccountSwitching] = useState(false);
     const [affiliateLink, setAffiliateLink] = useState<string>(DEFAULT_AFFILIATE_LINK);
     const [openSignupInNewTab, setOpenSignupInNewTab] = useState(true);
+    const [storedActiveLoginid, setStoredActiveLoginid] = useState('');
     
     // Get bot running state to disable account switching
     const is_bot_running = run_panel?.is_running ?? false;
 
     // Fetch affiliate link from database on mount
     useEffect(() => {
+        setStoredActiveLoginid(getStoredActiveLoginid());
+
         const fetchLink = async () => {
             try {
                 const link = await getAffiliateLinkFromDatabase();
@@ -63,7 +76,7 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
 
     const currency = getCurrency?.();
     const { oAuthLogout } = useOauth2({ handleLogout: async () => client?.logout(), client });
-    const has_logged_in_account = Boolean(activeLoginid || client?.loginid || client?.is_logged_in);
+    const has_logged_in_account = Boolean(activeLoginid || client?.loginid || client?.is_logged_in || storedActiveLoginid);
 
     const handleLogout = useCallback(async () => {
         try {
@@ -227,6 +240,7 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
         isDesktop,
         activeLoginid,
         has_logged_in_account,
+        storedActiveLoginid,
         client,
         currency,
         activeAccount,
