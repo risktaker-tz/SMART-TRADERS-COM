@@ -270,6 +270,8 @@ class DerivV1CompatibilityClient {
         this.accountId = accountId || '';
         this.nextReqId = 1;
         this.pendingRequests = new Map();
+        this.legacySockets = new Map();
+        this.legacyPendingRequests = new Map();
         this.legacyTickSubscriptions = new Map();
         this.messageListeners = new Set();
         this.connectionListeners = {
@@ -443,110 +445,39 @@ class DerivV1CompatibilityClient {
     }
 
     async sendTicksHistory(request) {
+        const primary_response = await this.sendRaw(request);
+
+        if (primary_response?.history || primary_response?.subscription || primary_response?.tick) {
+            return normalizeResponse(primary_response);
+        }
+
         const legacy_response = await this.sendLegacyTicksHistory(request);
 
         if (legacy_response?.history || legacy_response?.subscription || legacy_response?.tick) {
             return normalizeResponse(legacy_response);
         }
 
-        return this.sendRaw(request);
+        const primary_error = normalizeError(primary_response);
+        if (primary_error) {
+            throw {
+                error: primary_error,
+                msg_type: 'ticks_history',
+                echo_req: primary_response?.echo_req || request,
+            };
+        }
+
+        return primary_response;
     }
 
     sendLegacyTicksHistory(request) {
         const app_ids = getDerivLegacyWebSocketAppIds();
         const legacy_request = toLegacyOptionsRequest(request);
 
-        const tryAppId = app_id =>
-            new Promise(resolve => {
-                if (!app_id) {
-                    resolve(null);
-                    return;
-                }
-
-                const socket = new WebSocket(`wss://ws.derivws.com/websockets/v3?app_id=${app_id}`);
-                let resolved = false;
-                let subscription_id = null;
-
-                const closeSocket = () => {
-                    try {
-                        socket.close();
-                    } catch (error) {
-                        // Ignore close errors during compatibility cleanup.
-                    }
-                };
-
-                const timeout = setTimeout(() => {
-                    if (!resolved) {
-                        resolved = true;
-                        closeSocket();
-                        resolve(null);
-                    }
-                }, 12000);
-
-                socket.addEventListener('open', () => {
-                    socket.send(JSON.stringify(legacy_request));
-                });
-
-                socket.addEventListener('message', event => {
-                    let response = null;
-                    try {
-                        response = JSON.parse(event.data);
-                    } catch (error) {
-                        if (!resolved) {
-                            clearTimeout(timeout);
-                            resolved = true;
-                            closeSocket();
-                            resolve(null);
-                        }
-                        return;
-                    }
-
-                    if (!resolved) {
-                        clearTimeout(timeout);
-
-                        if (response?.error) {
-                            resolved = true;
-                            closeSocket();
-                            resolve(null);
-                            return;
-                        }
-
-                        subscription_id = response?.subscription?.id || response?.tick?.id;
-                        if (legacy_request.subscribe && subscription_id) {
-                            this.legacyTickSubscriptions.set(subscription_id, socket);
-                        } else {
-                            closeSocket();
-                        }
-
-                        resolved = true;
-                        resolve(response);
-                        return;
-                    }
-
-                    this.emitMessage(response);
-                });
-
-                socket.addEventListener('error', () => {
-                    if (!resolved) {
-                        clearTimeout(timeout);
-                        resolved = true;
-                        closeSocket();
-                        resolve(null);
-                    }
-                });
-
-                socket.addEventListener('close', () => {
-                    if (subscription_id && this.legacyTickSubscriptions.get(subscription_id) === socket) {
-                        this.legacyTickSubscriptions.delete(subscription_id);
-                    }
-                });
-            });
-
         return app_ids.reduce(
             (promise, app_id) =>
                 promise.then(response => {
                     if (response?.history || response?.subscription || response?.tick) return response;
-                    return tryAppId(app_id);
+                    return this.sendLegacySocketRequest(app_id, legacy_request);
                 }),
             Promise.resolve(null)
         );
@@ -639,6 +570,112 @@ class DerivV1CompatibilityClient {
         this.socket.send(JSON.stringify(request_with_id));
 
         return response_promise;
+    }
+
+    getLegacySocket(app_id) {
+        const existing = this.legacySockets.get(app_id);
+
+        if (existing?.socket?.readyState === READY_STATE.OPEN) {
+            return Promise.resolve(existing.socket);
+        }
+
+        if (existing?.openPromise && existing.socket?.readyState === READY_STATE.CONNECTING) {
+            return existing.openPromise;
+        }
+
+        const socket = new WebSocket(`wss://ws.derivws.com/websockets/v3?app_id=${app_id}`);
+        const openPromise = new Promise((resolve, reject) => {
+            const timeout = setTimeout(() => {
+                try {
+                    socket.close();
+                } catch (error) {
+                    // Ignore defensive close errors.
+                }
+                reject(new Error('Legacy socket open timeout'));
+            }, 3500);
+
+            socket.addEventListener('open', () => {
+                clearTimeout(timeout);
+                resolve(socket);
+            });
+            socket.addEventListener('error', error => {
+                clearTimeout(timeout);
+                reject(error);
+            });
+        });
+
+        this.legacySockets.set(app_id, { socket, openPromise });
+
+        socket.addEventListener('message', event => {
+            let response = null;
+            try {
+                response = JSON.parse(event.data);
+            } catch (error) {
+                return;
+            }
+
+            const req_id = response?.req_id;
+            const pending = req_id ? this.legacyPendingRequests.get(req_id) : null;
+
+            if (pending) {
+                clearTimeout(pending.timeout);
+                this.legacyPendingRequests.delete(req_id);
+                pending.resolve(response);
+                return;
+            }
+
+            this.emitMessage(response);
+        });
+
+        socket.addEventListener('close', () => {
+            this.legacySockets.delete(app_id);
+            this.legacyPendingRequests.forEach((pending, req_id) => {
+                if (pending.socket === socket) {
+                    clearTimeout(pending.timeout);
+                    this.legacyPendingRequests.delete(req_id);
+                    pending.resolve(null);
+                }
+            });
+            this.legacyTickSubscriptions.forEach((legacy_socket, subscription_id) => {
+                if (legacy_socket === socket) {
+                    this.legacyTickSubscriptions.delete(subscription_id);
+                }
+            });
+        });
+
+        return openPromise;
+    }
+
+    async sendLegacySocketRequest(app_id, request) {
+        if (!app_id) return null;
+
+        try {
+            const socket = await this.getLegacySocket(app_id);
+            const req_id = request.req_id || this.nextReqId++;
+            const request_with_id = { ...toLegacyOptionsRequest(request), req_id };
+
+            const response_promise = new Promise(resolve => {
+                const timeout = setTimeout(() => {
+                    this.legacyPendingRequests.delete(req_id);
+                    resolve(null);
+                }, 4500);
+
+                this.legacyPendingRequests.set(req_id, { resolve, request: request_with_id, socket, timeout });
+            });
+
+            socket.send(JSON.stringify(request_with_id));
+
+            const response = await response_promise;
+            const subscription_id = response?.subscription?.id || response?.tick?.id || response?.ohlc?.id;
+
+            if (!response?.error && request_with_id.subscribe && subscription_id) {
+                this.legacyTickSubscriptions.set(subscription_id, socket);
+            }
+
+            return response?.error ? null : response;
+        } catch (error) {
+            return null;
+        }
     }
 
     makeRequestError(response, fallback_code, fallback_message, echo_req) {
@@ -945,10 +982,12 @@ class DerivV1CompatibilityClient {
         const legacy_socket = this.legacyTickSubscriptions.get(id);
         if (legacy_socket) {
             this.legacyTickSubscriptions.delete(id);
-            try {
-                legacy_socket.close();
-            } catch (error) {
-                // Ignore close errors when forgetting a compatibility stream.
+            if (legacy_socket.readyState === READY_STATE.OPEN) {
+                try {
+                    legacy_socket.send(JSON.stringify({ forget: id }));
+                } catch (error) {
+                    // Ignore forget send errors; the stream is already removed locally.
+                }
             }
             return Promise.resolve({ forget: id, msg_type: 'forget' });
         }
@@ -958,9 +997,12 @@ class DerivV1CompatibilityClient {
 
     forgetAll(type) {
         if (type === 'ticks' || type === 'tick') {
-            this.legacyTickSubscriptions.forEach(socket => {
+            const sockets = new Set(this.legacyTickSubscriptions.values());
+            sockets.forEach(socket => {
                 try {
-                    socket.close();
+                    if (socket.readyState === READY_STATE.OPEN) {
+                        socket.send(JSON.stringify({ forget_all: 'ticks' }));
+                    }
                 } catch (error) {
                     // Ignore close errors during compatibility stream cleanup.
                 }
@@ -980,6 +1022,19 @@ class DerivV1CompatibilityClient {
             }
         });
         this.legacyTickSubscriptions.clear();
+        this.legacyPendingRequests.forEach(({ timeout, resolve }) => {
+            clearTimeout(timeout);
+            resolve(null);
+        });
+        this.legacyPendingRequests.clear();
+        this.legacySockets.forEach(({ socket }) => {
+            try {
+                socket.close();
+            } catch (error) {
+                // Ignore close errors during legacy socket cleanup.
+            }
+        });
+        this.legacySockets.clear();
 
         if (this.socket && this.socket.readyState < READY_STATE.CLOSING) {
             this.socket.close();
