@@ -172,6 +172,11 @@ export default class AppStore {
         // Previously set up residence change reaction here
     };
 
+    showDigitalOptionsMaltainvestError = () => {
+        // Legacy residence warning is handled by Deriv/backend now. Keep this
+        // method for older reactions so account setup and bot startup do not crash.
+    };
+
     setDBotEngineStores = () => {
         const { flyout, toolbar, save_modal, dashboard, load_modal, run_panel, blockly_store, summary_card } =
             this.root_store;
