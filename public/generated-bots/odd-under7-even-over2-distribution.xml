@@ -113,7 +113,7 @@
             </value>
             <value name="MAX_MARKETS">
               <shadow type="math_number" id="smart_filter_max_markets">
-                <field name="NUM">64</field>
+                <field name="NUM">12</field>
               </shadow>
             </value>
             <value name="SCAN_SECONDS">
@@ -128,7 +128,7 @@
             </value>
             <value name="BATCH_SIZE">
               <shadow type="math_number" id="smart_filter_batch_size">
-                <field name="NUM">64</field>
+                <field name="NUM">3</field>
               </shadow>
             </value>
             <value name="RANK_COUNT">

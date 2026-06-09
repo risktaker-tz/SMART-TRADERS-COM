@@ -1229,10 +1229,10 @@ Bot.advancedScanDigitZoneHedgeMarkets({
 window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_scan_digit_over_under_distribution_markets = block => {
     const enabled = block.getFieldValue('ENABLED') === 'TRUE';
     const group = valueCode(block, 'GROUP', "'digit_supported_indices'");
-    const maxMarkets = numberCode(block, 'MAX_MARKETS', '64');
+    const maxMarkets = numberCode(block, 'MAX_MARKETS', '12');
     const scanSeconds = numberCode(block, 'SCAN_SECONDS', '12');
     const historyCount = numberCode(block, 'HISTORY_COUNT', '1000');
-    const batchSize = numberCode(block, 'BATCH_SIZE', '64');
+    const batchSize = numberCode(block, 'BATCH_SIZE', '3');
     const rankCount = numberCode(block, 'RANK_COUNT', '3');
     const weakDistance = numberCode(block, 'WEAK_DISTANCE', '3');
     const runsBeforeRescan = numberCode(block, 'RUNS_BEFORE_RESCAN', '3');

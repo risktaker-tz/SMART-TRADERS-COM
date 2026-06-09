@@ -287,17 +287,32 @@ export default class TicksService {
 
     requestTicks(options) {
         const { symbol, granularity, style } = options;
+        const requested_count = Number(options?.count);
+        const safe_count = Number.isFinite(requested_count) && requested_count > 0 ? Math.min(1000, requested_count) : 1000;
         const request_object = {
             ticks_history: symbol === 'na' ? 'R_100' : symbol,
             subscribe: 1,
             end: 'latest',
-            count: 1000,
+            count: safe_count,
             granularity: granularity ? Number(granularity) : undefined,
             style,
         };
         return new Promise((resolve, reject) => {
             if (!api_base.api) resolve([]);
-            doUntilDone(() => api_base.api.send(request_object), ['AlreadySubscribed'], api_base)
+            const send_ticks_request = () =>
+                api_base.api.send(request_object).catch(error => {
+                    const error_code = error?.error?.code || error?.code;
+                    if (error_code !== 'AlreadySubscribed') {
+                        throw error;
+                    }
+
+                    return api_base.api
+                        .forgetAll('ticks')
+                        .catch(() => null)
+                        .then(() => api_base.api.send(request_object));
+                });
+
+            doUntilDone(send_ticks_request, [], api_base)
                 .then(r => {
                     if (style === 'ticks') {
                         const ticks = historyToTicks(r.history);

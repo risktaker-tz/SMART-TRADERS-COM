@@ -535,7 +535,12 @@ class DerivV1CompatibilityClient {
     }
 
     async executeTicksHistoryRequest(request) {
-        const legacy_response = await this.sendLegacyTicksHistory(request);
+        let legacy_response = null;
+        try {
+            legacy_response = await this.sendLegacyTicksHistory(request);
+        } catch {
+            legacy_response = null;
+        }
 
         if (legacy_response?.history || legacy_response?.subscription || legacy_response?.tick) {
             return normalizeResponse(legacy_response);

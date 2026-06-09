@@ -1096,10 +1096,8 @@ export const advancedScanDigitOverUnderDistributionMarkets = async (tradeEngine,
 
     const group = rawConfig.group || 'digit_supported_indices';
     const maxMarkets = normalizePositiveInt(rawConfig.maxMarkets, MAX_SCAN_LIMIT, MAX_SCAN_LIMIT);
-    const historyCount = normalizePositiveInt(rawConfig.historyCount, DEFAULT_QUALITY_HISTORY_COUNT, MAX_HISTORY_COUNT);
-    const batchSize = rawConfig.parallelAllMarkets
-        ? MAX_SCAN_BATCH_SIZE
-        : normalizePositiveInt(rawConfig.batchSize, DEFAULT_SCAN_BATCH_SIZE, MAX_SCAN_BATCH_SIZE);
+    const historyCount = normalizePositiveInt(rawConfig.historyCount, 1000, 1000);
+    const batchSize = normalizePositiveInt(rawConfig.batchSize, 3, MAX_SCAN_BATCH_SIZE);
     const scanSeconds = Math.min(15, Math.max(10, Number(rawConfig.scanSeconds) || 12));
     const symbols = (await getAdvancedMarketGroupSymbols(group)).slice(0, maxMarkets);
 
