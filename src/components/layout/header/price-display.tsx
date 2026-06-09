@@ -41,7 +41,19 @@ const PriceDisplay = observer(() => {
     const getDecimalPlaces = (symbol: string): number | null => {
         if (!symbol || !api_base?.pip_sizes) return null;
         const decimal_places = (api_base.pip_sizes as Record<string, number>)[symbol];
-        return decimal_places !== undefined ? decimal_places : null;
+        if (decimal_places !== undefined) return decimal_places;
+
+        const active_symbol = api_base.active_symbols?.find((item: any) => {
+            const code = item.underlying_symbol || item.symbol;
+            return code === symbol;
+        }) as any;
+        const pip = active_symbol?.pip || active_symbol?.pip_size;
+        if (!pip) return null;
+
+        const exponential = Number(pip).toExponential();
+        const exponent_match = exponential.match(/e-(\d+)$/);
+        const precision = exponent_match ? Number(exponent_match[1]) : 0;
+        return Number.isFinite(precision) ? precision : null;
     };
 
     // Format price exactly like chart - NO commas, full decimal

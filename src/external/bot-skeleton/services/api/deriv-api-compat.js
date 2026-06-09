@@ -216,6 +216,27 @@ const normalizeOptionsRequest = request => {
     return normalized_request;
 };
 
+const toLegacyOptionsRequest = request => {
+    if (!request || typeof request !== 'object') return request;
+
+    const legacy_request = { ...request };
+
+    if (legacy_request.underlying_symbol && !legacy_request.symbol) {
+        legacy_request.symbol = legacy_request.underlying_symbol;
+        delete legacy_request.underlying_symbol;
+    }
+
+    if (legacy_request.parameters?.underlying_symbol && !legacy_request.parameters?.symbol) {
+        legacy_request.parameters = {
+            ...legacy_request.parameters,
+            symbol: legacy_request.parameters.underlying_symbol,
+        };
+        delete legacy_request.parameters.underlying_symbol;
+    }
+
+    return legacy_request;
+};
+
 const toMessageEvent = data => ({ data: normalizeResponse(data) });
 
 const getAccountsFromResponse = response => {
@@ -363,6 +384,10 @@ class DerivV1CompatibilityClient {
             return this.sendActiveSymbols(normalized_request);
         }
 
+        if (normalized_request?.contracts_for) {
+            return this.sendContractsFor(normalized_request);
+        }
+
         if (normalized_request?.buy === '1' && normalized_request?.parameters) {
             return this.buyFromParameters(normalized_request);
         }
@@ -375,7 +400,9 @@ class DerivV1CompatibilityClient {
         let best_response = null;
 
         for (const app_id of app_ids) {
-            const response = await this.fetchLegacyActiveSymbols(app_id, request);
+            const response = await this.sendLegacyRequest(app_id, {
+                active_symbols: request.active_symbols || 'brief',
+            });
             const current_count = response?.active_symbols?.length || 0;
             const best_count = best_response?.active_symbols?.length || 0;
 
@@ -391,7 +418,21 @@ class DerivV1CompatibilityClient {
         return this.sendRaw(request);
     }
 
-    fetchLegacyActiveSymbols(app_id, request) {
+    async sendContractsFor(request) {
+        const app_ids = getDerivAppIds();
+        const legacy_request = toLegacyOptionsRequest(request);
+
+        for (const app_id of app_ids) {
+            const response = await this.sendLegacyRequest(app_id, legacy_request);
+            if (response?.contracts_for?.available?.length) {
+                return normalizeResponse(response);
+            }
+        }
+
+        return this.sendRaw(request);
+    }
+
+    sendLegacyRequest(app_id, request, { authorize = false } = {}) {
         return new Promise(resolve => {
             if (!app_id) {
                 resolve(null);
@@ -406,23 +447,51 @@ class DerivV1CompatibilityClient {
                     // Ignore close errors during a defensive timeout.
                 }
                 resolve(null);
-            }, 7000);
+            }, 12000);
+
+            let authorized = !authorize;
 
             socket.addEventListener('open', () => {
-                socket.send(
-                    JSON.stringify({
-                        active_symbols: request.active_symbols || 'brief',
-                    })
-                );
+                if (authorize) {
+                    socket.send(JSON.stringify({ authorize: this.token }));
+                } else {
+                    socket.send(JSON.stringify(toLegacyOptionsRequest(request)));
+                }
             });
 
             socket.addEventListener('message', event => {
-                clearTimeout(timeout);
+                let response = null;
                 try {
-                    resolve(JSON.parse(event.data));
+                    response = JSON.parse(event.data);
                 } catch (error) {
+                    clearTimeout(timeout);
                     resolve(null);
+                    try {
+                        socket.close();
+                    } catch (close_error) {
+                        // Ignore close errors after malformed messages.
+                    }
+                    return;
                 }
+
+                if (authorize && !authorized && response?.msg_type === 'authorize') {
+                    authorized = true;
+                    if (response?.error) {
+                        clearTimeout(timeout);
+                        resolve(response);
+                        try {
+                            socket.close();
+                        } catch (close_error) {
+                            // Ignore close errors after authorization failure.
+                        }
+                        return;
+                    }
+                    socket.send(JSON.stringify(toLegacyOptionsRequest(request)));
+                    return;
+                }
+
+                clearTimeout(timeout);
+                resolve(response);
                 try {
                     socket.close();
                 } catch (error) {
@@ -474,6 +543,10 @@ class DerivV1CompatibilityClient {
         const proposal_response = await this.sendRaw(proposal_request);
         const proposal_error = normalizeError(proposal_response);
         if (proposal_error) {
+            const legacy_response = await this.buyFromParametersLegacy(request, proposal_request);
+            if (legacy_response && !normalizeError(legacy_response)) {
+                return legacy_response;
+            }
             throw this.makeRequestError(proposal_response, 'GetProposalFailure', 'Proposal request failed.', proposal_request);
         }
 
@@ -500,6 +573,10 @@ class DerivV1CompatibilityClient {
         const buy_response = await this.sendRaw(buy_request);
         const buy_error = normalizeError(buy_response);
         if (buy_error) {
+            const legacy_response = await this.buyFromParametersLegacy(request, proposal_request);
+            if (legacy_response && !normalizeError(legacy_response)) {
+                return legacy_response;
+            }
             throw this.makeRequestError(buy_response, 'BuyContractFailure', 'Buy request failed.', buy_request);
         }
 
@@ -517,6 +594,44 @@ class DerivV1CompatibilityClient {
             ...normalized_buy_response,
             echo_req: request,
         };
+    }
+
+    async buyFromParametersLegacy(original_request, proposal_request) {
+        if (!this.token) return null;
+
+        const app_ids = getDerivAppIds();
+
+        for (const app_id of app_ids) {
+            const proposal_response = await this.sendLegacyRequest(app_id, proposal_request, { authorize: true });
+            const proposal_error = normalizeError(proposal_response);
+            const proposal = proposal_response?.proposal || proposal_response?.data?.proposal || proposal_response?.data;
+            const proposal_id = proposal?.id;
+
+            if (proposal_error || !proposal_id) {
+                continue;
+            }
+
+            const buy_request = {
+                buy: proposal_id,
+                price: original_request.price ?? proposal.ask_price ?? original_request.parameters?.amount,
+            };
+
+            if (original_request.subscribe) {
+                buy_request.subscribe = original_request.subscribe;
+            }
+
+            const buy_response = await this.sendLegacyRequest(app_id, buy_request, { authorize: true });
+            const normalized_buy_response = normalizeResponse(buy_response);
+
+            if (!normalizeError(normalized_buy_response) && normalized_buy_response?.buy?.transaction_id) {
+                return {
+                    ...normalized_buy_response,
+                    echo_req: original_request,
+                };
+            }
+        }
+
+        return null;
     }
 
     async authorize(token) {
