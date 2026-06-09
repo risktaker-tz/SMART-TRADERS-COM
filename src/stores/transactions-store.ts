@@ -117,17 +117,28 @@ export default class TransactionsStore {
         // With single source of truth, this WILL match client.loginid (no comparison needed)
         const current_account = (data.accountID || this.core?.client?.loginid) as string;
 
+        const entry_spot =
+            data.entry_tick_display_value ??
+            (data as any).entry_spot_display_value ??
+            (data as any).entry_spot ??
+            (data as any).entry_tick;
+        const exit_spot =
+            data.exit_tick_display_value ??
+            (data as any).exit_spot_display_value ??
+            (data as any).exit_spot ??
+            (data as any).exit_tick;
+
         const contract: TContractInfo = {
             ...data,
             is_completed,
             run_id,
             date_start: formatDate(data.date_start, 'YYYY-M-D HH:mm:ss [GMT]'),
-            entry_tick: data.entry_tick_display_value,
+            entry_tick: entry_spot,
             entry_tick_time: data.entry_tick_time && formatDate(data.entry_tick_time, 'YYYY-M-D HH:mm:ss [GMT]'),
-            exit_tick: data.exit_tick_display_value,
+            exit_tick: exit_spot,
             exit_tick_time: data.exit_tick_time && formatDate(data.exit_tick_time, 'YYYY-M-D HH:mm:ss [GMT]'),
-            entry_spot: data.entry_tick_display_value,
-            exit_spot: data.exit_tick_display_value,
+            entry_spot,
+            exit_spot,
             profit: is_completed ? data.profit : 0,
         };
 
