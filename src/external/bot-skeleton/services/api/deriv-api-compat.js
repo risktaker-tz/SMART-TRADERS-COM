@@ -535,16 +535,16 @@ class DerivV1CompatibilityClient {
     }
 
     async executeTicksHistoryRequest(request) {
-        const primary_response = await this.sendRaw(request);
-
-        if (primary_response?.history || primary_response?.subscription || primary_response?.tick) {
-            return normalizeResponse(primary_response);
-        }
-
         const legacy_response = await this.sendLegacyTicksHistory(request);
 
         if (legacy_response?.history || legacy_response?.subscription || legacy_response?.tick) {
             return normalizeResponse(legacy_response);
+        }
+
+        const primary_response = await this.sendRaw(request);
+
+        if (primary_response?.history || primary_response?.subscription || primary_response?.tick) {
+            return normalizeResponse(primary_response);
         }
 
         const primary_error = normalizeError(primary_response);
@@ -748,7 +748,7 @@ class DerivV1CompatibilityClient {
                 const timeout = setTimeout(() => {
                     this.legacyPendingRequests.delete(req_id);
                     resolve(null);
-                }, 4500);
+                }, 8000);
 
                 this.legacyPendingRequests.set(req_id, { resolve, request: request_with_id, socket, timeout });
             });
