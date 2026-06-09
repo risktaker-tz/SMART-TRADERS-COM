@@ -55,6 +55,49 @@ window.Blockly.Blocks.trade_definition_market = {
 
         this.setMovable(false);
         this.setDeletable(false);
+
+        this.refresh_market_dropdowns = () => this.refreshMarketDropdowns();
+        window.addEventListener('bot.active_symbols.ready', this.refresh_market_dropdowns);
+        [0, 500, 1500, 3000].forEach(delay => setTimeout(this.refresh_market_dropdowns, delay));
+    },
+    refreshMarketDropdowns(event_group) {
+        const { active_symbols } = ApiHelpers?.instance ?? {};
+        if (!active_symbols) return false;
+
+        const market_dropdown = this.getField('MARKET_LIST');
+        const submarket_dropdown = this.getField('SUBMARKET_LIST');
+        const symbol_dropdown = this.getField('SYMBOL_LIST');
+        if (!market_dropdown || !submarket_dropdown || !symbol_dropdown) return false;
+
+        const market_options = active_symbols.getMarketDropdownOptions();
+        if (!market_options?.length) return false;
+
+        const current_market = market_dropdown.getValue();
+        market_dropdown.updateOptions(market_options, {
+            default_value: current_market,
+            should_pretend_empty: true,
+            event_group,
+        });
+
+        const market = market_dropdown.getValue() || market_options[0]?.[1];
+        const submarket_options = active_symbols.getSubmarketDropdownOptions(market);
+        const current_submarket = submarket_dropdown.getValue();
+        submarket_dropdown.updateOptions(submarket_options, {
+            default_value: current_submarket,
+            should_pretend_empty: true,
+            event_group,
+        });
+
+        const submarket = submarket_dropdown.getValue() || submarket_options[0]?.[1];
+        const symbol_options = active_symbols.getSymbolDropdownOptions(submarket);
+        const current_symbol = symbol_dropdown.getValue();
+        symbol_dropdown.updateOptions(symbol_options, {
+            default_value: current_symbol,
+            should_pretend_empty: true,
+            event_group,
+        });
+
+        return true;
     },
     customContextMenu(menu) {
         const menu_items = [localize('Enable Block'), localize('Disable Block')];
@@ -87,15 +130,7 @@ window.Blockly.Blocks.trade_definition_market = {
         const submarket = submarket_dropdown.getValue();
         const symbol = symbol_dropdown.getValue();
 
-        const market_options = active_symbols.getMarketDropdownOptions();
-
-        const populateMarketDropdown = () => {
-            market_dropdown?.updateOptions(market_options, {
-                default_value: market,
-                should_pretend_empty: true,
-                event_group: event.group,
-            });
-        };
+        const populateMarketDropdown = () => this.refreshMarketDropdowns(event.group);
 
         if (event.type === window.Blockly.Events.BLOCK_CREATE && event.ids.includes(this.id)) {
             populateMarketDropdown();

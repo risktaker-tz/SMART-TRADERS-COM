@@ -112,6 +112,7 @@ export default class ActiveSymbols {
         }
 
         this.processed_symbols = this.processActiveSymbols();
+        window.dispatchEvent(new CustomEvent('bot.active_symbols.ready'));
 
         // Also create chart-specific processed symbols
         // this.chart_processed_symbols = this.getProcessedSymbolsForChart();
