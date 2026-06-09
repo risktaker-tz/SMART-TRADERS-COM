@@ -9,7 +9,7 @@ import { USE_DERIV_V1_API, getDerivLegacyAppId } from './deriv-api-config';
 export const generateDerivApiInstance = () => {
     const auth_api_mode = window.localStorage.getItem('auth.api_mode');
 
-    if (USE_DERIV_V1_API && auth_api_mode !== 'legacy_ws') {
+    if (USE_DERIV_V1_API) {
         return new DerivV1CompatibilityClient({
             token: V2GetActiveToken(),
             accountId: V2GetActiveClientId(),
