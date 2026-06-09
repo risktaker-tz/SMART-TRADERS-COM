@@ -1,4 +1,9 @@
-import { DERIV_PUBLIC_WS_URL, DERIV_REST_BASE_URL, getDerivAppIds } from './deriv-api-config';
+import {
+    DERIV_PUBLIC_WS_URL,
+    DERIV_REST_BASE_URL,
+    getDerivAppIds,
+    getDerivLegacyWebSocketAppIds,
+} from './deriv-api-config';
 
 const READY_STATE = {
     CONNECTING: 0,
@@ -401,7 +406,7 @@ class DerivV1CompatibilityClient {
     }
 
     async sendActiveSymbols(request) {
-        const app_ids = getDerivAppIds();
+        const app_ids = getDerivLegacyWebSocketAppIds();
         let best_response = null;
 
         for (const app_id of app_ids) {
@@ -424,7 +429,7 @@ class DerivV1CompatibilityClient {
     }
 
     async sendContractsFor(request) {
-        const app_ids = getDerivAppIds();
+        const app_ids = getDerivLegacyWebSocketAppIds();
         const legacy_request = toLegacyOptionsRequest(request);
 
         for (const app_id of app_ids) {
@@ -448,7 +453,7 @@ class DerivV1CompatibilityClient {
     }
 
     sendLegacyTicksHistory(request) {
-        const app_ids = getDerivAppIds();
+        const app_ids = getDerivLegacyWebSocketAppIds();
         const legacy_request = toLegacyOptionsRequest(request);
 
         const tryAppId = app_id =>
@@ -714,7 +719,7 @@ class DerivV1CompatibilityClient {
     async buyFromParametersLegacy(original_request, proposal_request) {
         if (!this.token) return null;
 
-        const app_ids = getDerivAppIds();
+        const app_ids = getDerivLegacyWebSocketAppIds();
 
         for (const app_id of app_ids) {
             const proposal_response = await this.sendLegacyRequest(app_id, proposal_request, { authorize: true });

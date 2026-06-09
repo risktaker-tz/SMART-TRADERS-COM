@@ -19,3 +19,8 @@ export const getDerivAppIds = () => {
     const app_ids = [getDerivAppId(), getDerivLegacyAppId()].filter(Boolean);
     return [...new Set(app_ids)];
 };
+
+export const getDerivLegacyWebSocketAppIds = () => {
+    const app_ids = [getDerivLegacyAppId(), getDerivAppId()].filter(app_id => /^\d+$/.test(`${app_id || ''}`));
+    return [...new Set(app_ids)];
+};
