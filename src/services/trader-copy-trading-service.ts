@@ -42,15 +42,18 @@ export const saveTraderAccountStates = (states: Record<string, TraderAccountStat
     }
 };
 
-/**
- * Validate API token format
- * Token must match: ^[\w\s-]{15,32}$
- */
 export const validateTokenFormat = (token: string): boolean => {
     if (!token || typeof token !== 'string') {
         return false;
     }
-    const tokenRegex = /^[\w\s-]{15,32}$/;
+
+    const trimmedToken = token.trim();
+    const tokenRegex = /^[A-Za-z0-9._~+\-/=\s-]{10,4096}$/;
+    
+    if (trimmedToken.length < 10 || trimmedToken.length > 4096) {
+        return false;
+    }
+
     return tokenRegex.test(token);
 };
 
@@ -59,12 +62,44 @@ export const validateTokenFormat = (token: string): boolean => {
  */
 export const getAccountToken = (loginid: string): string | null => {
     try {
-        const accountsListStr = localStorage.getItem('accountsList');
-        if (!accountsListStr) {
-            return null;
+        const candidates: Array<string | null | undefined> = [];
+
+        try {
+            const accountTokenMap = JSON.parse(sessionStorage.getItem('account_token_map') || '{}');
+            candidates.push(accountTokenMap?.[loginid]);
+        } catch (error) {
+            // Continue to the next storage location.
         }
-        const accountsList = JSON.parse(accountsListStr);
-        return accountsList[loginid] || null;
+
+        const accountsListStr = localStorage.getItem('accountsList');
+        if (accountsListStr) {
+            try {
+                const accountsList = JSON.parse(accountsListStr);
+                candidates.push(accountsList?.[loginid]);
+            } catch (error) {
+                // Continue to the next storage location.
+            }
+        }
+
+        try {
+            const clientAccounts = JSON.parse(localStorage.getItem('clientAccounts') || '{}');
+            candidates.push(clientAccounts?.[loginid]?.token);
+        } catch (error) {
+            // Continue to the next storage location.
+        }
+
+        if (localStorage.getItem('auth.api_mode') === 'deriv_v1' || localStorage.getItem('active_loginid') === loginid) {
+            candidates.push(localStorage.getItem('session_token'));
+            candidates.push(localStorage.getItem('authToken'));
+        }
+
+        const token = candidates.find(candidate => {
+            if (!candidate || typeof candidate !== 'string') return false;
+            const trimmedCandidate = candidate.trim();
+            return trimmedCandidate !== loginid && validateTokenFormat(trimmedCandidate);
+        });
+
+        return token?.trim() || null;
     } catch (error) {
         console.error('Error retrieving account token:', error);
         return null;
@@ -83,9 +118,8 @@ export const enableCopyingForAccount = async (loginid: string): Promise<string> 
             throw new Error(`API token not found for account ${loginid}. Please ensure you are logged in.`);
         }
         
-        // Validate token format
-        if (!validateTokenFormat(apiToken)) {
-            throw new Error(`Invalid token format for account ${loginid}. Token must match ^[\\w\\s-]{15,32}$`);
+        if (!validateTokenFormat(apiToken) || apiToken === loginid) {
+            throw new Error(`A valid Deriv copy trading token was not found for account ${loginid}. Please switch to this account or log in again.`);
         }
 
         // Import copy trading API (dedicated connection for copy trading operations)
@@ -222,4 +256,3 @@ export const copyToClipboard = async (text: string): Promise<boolean> => {
         return false;
     }
 };
-

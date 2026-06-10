@@ -6,13 +6,13 @@ import APIMiddleware from './api-middleware';
 import DerivV1CompatibilityClient from './deriv-api-compat';
 import { USE_DERIV_V1_API, getDerivLegacyAppId } from './deriv-api-config';
 
-export const generateDerivApiInstance = () => {
+export const generateDerivApiInstance = ({ token, accountId } = {}) => {
     const auth_api_mode = window.localStorage.getItem('auth.api_mode');
 
     if (USE_DERIV_V1_API) {
         return new DerivV1CompatibilityClient({
-            token: V2GetActiveToken(),
-            accountId: V2GetActiveClientId(),
+            token: token || V2GetActiveToken(),
+            accountId: accountId || V2GetActiveClientId(),
         });
     }
 

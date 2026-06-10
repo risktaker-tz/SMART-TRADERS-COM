@@ -10,13 +10,13 @@ class CopyTradingAPI {
         this.reconnectIfNotConnected();
     }
 
-    init = async (force_create_connection = false) => {
+    init = async (force_create_connection = false, token = null, loginid = null) => {
         if (!this.api || force_create_connection) {
             if (this.api?.connection) {
                 this.api.disconnect();
                 this.api.connection.removeEventListener('close', this.onsocketclose.bind(this));
             }
-            this.api = await generateDerivApiInstance();
+            this.api = await generateDerivApiInstance({ token, accountId: loginid });
             this.api?.connection.addEventListener('close', this.onsocketclose.bind(this));
 
             // Keep connection alive with periodic time requests
@@ -48,8 +48,8 @@ class CopyTradingAPI {
     authorizeAccount = async (token: string, loginid: string) => {
         try {
             // Ensure API is initialized
-            if (!this.api) {
-                await this.init();
+            if (!this.api || this.current_loginid !== loginid) {
+                await this.init(true, token, loginid);
             }
 
             // Wait for connection to be open
@@ -115,4 +115,3 @@ class CopyTradingAPI {
 const copy_trading_api = new CopyTradingAPI();
 
 export default copy_trading_api;
-
