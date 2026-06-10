@@ -131,8 +131,6 @@ if (Bot.isCandleOpenEntry({
     } else {
         Bot.purchase('${direction}');
     }
-} else {
-    sleep(1);
 }
 `;
 };
