@@ -278,6 +278,11 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'isCandleOpenWaitingForEntry',
+            js_interpreter.nativeToPseudo(bot_interface.isCandleOpenWaitingForEntry)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'isSessionProfitTargetReached',
             js_interpreter.nativeToPseudo(bot_interface.isSessionProfitTargetReached)
         );
