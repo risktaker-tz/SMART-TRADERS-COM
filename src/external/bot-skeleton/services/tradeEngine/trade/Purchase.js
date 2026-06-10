@@ -323,6 +323,11 @@ const getCandidateSummary = (markets = [], side = 'rise', limit = 3) => {
 
 const getDirectionTone = side => (side === 'fall' ? 'downward' : 'upward');
 
+const getRequestedMarketCount = config => {
+    const maxMarketCount = Math.min(Math.max(1, Math.floor(Number(config?.maxMarketCount) || 20)), 30);
+    return Math.min(Math.max(1, Math.floor(Number(config?.marketCount) || 2)), maxMarketCount);
+};
+
 const getMinutePhaseContext = scanContext => {
     const granularity = normalizePositiveInt(scanContext?.granularity, 60, 31536000);
     const totalPhases = Math.max(1, Math.ceil(granularity / 60));
@@ -2279,11 +2284,7 @@ export default Engine =>
                 return this.purchase(fallback_contract_type);
             }
 
-            const maxMarketCount = Math.min(Math.max(1, Math.floor(Number(resolvedConfig.maxMarketCount) || 20)), 30);
-            const requestedCount = Math.min(
-                Math.max(1, Math.floor(Number(resolvedConfig.marketCount) || 2)),
-                maxMarketCount
-            );
+            const requestedCount = getRequestedMarketCount(resolvedConfig);
             const enabledGroups = (Array.isArray(resolvedConfig.groups) ? resolvedConfig.groups : [])
                 .filter(groupConfig => groupConfig?.enabled)
                 .map(groupConfig => groupConfig.group)
@@ -2324,8 +2325,28 @@ export default Engine =>
 
             let effectiveContractType = fallback_contract_type;
             let candidateMarkets = uniqueMarkets;
+            const lockedCandidates = this.multiMarketSynchronizedEntryLocked;
+            const lockedCandidatesFresh =
+                resolvedConfig.bollingerFilterEnabled &&
+                lockedCandidates?.candidates?.length &&
+                Date.now() - Number(lockedCandidates.timestamp || 0) < 2 * 60 * 1000;
 
-            if (resolvedConfig.bollingerFilterEnabled) {
+            if (lockedCandidatesFresh) {
+                candidateMarkets = lockedCandidates.candidates;
+                effectiveContractType = getContractTypeFromSide(lockedCandidates.side);
+                this.multiMarketSynchronizedEntry = {
+                    ...(this.multiMarketSynchronizedEntry || resolvedConfig),
+                    lastEffectiveSide: lockedCandidates.side,
+                };
+                notify(
+                    'journal__text--info',
+                    `Execution lock active: ${lockedCandidates.side === 'fall' ? 'Fall' : 'Rise'} selected on ${getCandidateSummary(
+                        candidateMarkets,
+                        lockedCandidates.side,
+                        requestedCount
+                    )}.`
+                );
+            } else if (resolvedConfig.bollingerFilterEnabled) {
                 const configuredFilter = this.getBollingerSideFilterConfig?.() || {};
                 const effectiveFilter = {
                     bollingerPeriod: Number(configuredFilter.period ?? resolvedConfig.bollingerPeriod) || 10,
@@ -2396,6 +2417,11 @@ export default Engine =>
                 }
 
                 effectiveContractType = getContractTypeFromSide(effectiveSide);
+                this.multiMarketSynchronizedEntryLocked = {
+                    timestamp: Date.now(),
+                    side: effectiveSide,
+                    candidates: candidateMarkets,
+                };
                 this.multiMarketSynchronizedEntry = {
                     ...(this.multiMarketSynchronizedEntry || resolvedConfig),
                     lastEffectiveSide: effectiveSide,
@@ -2485,10 +2511,23 @@ export default Engine =>
                     `Recovery market lock active: ${lockedMarketMessages.join(' | ')}.`
                 );
             }
-            const coordinatedStartEpoch =
-                this.tradeOptions?.duration_unit && this.tradeOptions.duration_unit !== 't'
-                    ? Math.floor(Date.now() / 1000) + 3
-                    : undefined;
+            if (selectedEntries.length < requestedCount) {
+                const selectedSummary = selectedEntries
+                    .map(entry => entry.market.displayName || entry.market.symbol)
+                    .join(', ');
+                const details = `Need ${requestedCount} qualified market(s), but only ${selectedEntries.length} are ready${
+                    selectedSummary ? `: ${selectedSummary}` : ''
+                }. Waiting for the next evaluation window.`;
+                this.setHedgePairEvent({
+                    status: 'multi_market_waiting',
+                    title: 'Multi-market entry waiting',
+                    details,
+                });
+                notify('journal__text--info', `Multi-market entry waiting: ${details}`);
+                return Promise.resolve();
+            }
+
+            const coordinatedStartEpoch = undefined;
 
             this.isSold = false;
             this.setHedgePairEvent({
@@ -2695,6 +2734,7 @@ export default Engine =>
             const scanToken = `${Date.now()}:${Math.random()}`;
             this.pendingMultiMarketScanToken = scanToken;
             const phaseContext = getMinutePhaseContext(scanContext);
+            const requestedCount = getRequestedMarketCount(resolvedConfig);
             const phaseLabel =
                 phaseContext.totalPhases > 1
                     ? `phase ${phaseContext.phaseNumber}/${phaseContext.totalPhases}`
@@ -2776,7 +2816,7 @@ export default Engine =>
             }
 
             const candidateMarkets = effectiveSide === 'fall' ? fallMarkets : riseMarkets;
-            const candidateSummary = getCandidateSummary(candidateMarkets, effectiveSide, phaseContext.totalPhases <= 5 ? 4 : 3);
+            const candidateSummary = getCandidateSummary(candidateMarkets, effectiveSide, requestedCount);
             const directionTone = getDirectionTone(effectiveSide);
 
             if (effectiveSide) {
@@ -2786,10 +2826,22 @@ export default Engine =>
                 };
             }
 
+            if (effectiveSide && candidateMarkets.length >= requestedCount) {
+                this.multiMarketSynchronizedEntryLocked = {
+                    timestamp: Date.now(),
+                    side: effectiveSide,
+                    candidates: candidateMarkets.slice(0, requestedCount),
+                };
+            } else {
+                this.multiMarketSynchronizedEntryLocked = null;
+            }
+
             const evaluationMessage = candidateMarkets.length
-                ? phaseContext.isFinalMinute
-                    ? `Final market standing: ${directionTone} side locked on ${candidateSummary}. Ready for candle-open execution if conditions remain valid.`
-                    : `Market evaluation ${phaseLabel}: ${directionTone} side leads. Best watch: ${candidateSummary}. Reason: aligned higher-timeframe pressure with fresh closed-candle momentum.`
+                ? candidateMarkets.length >= requestedCount
+                    ? phaseContext.isFinalMinute
+                        ? `Final market standing: ${directionTone} side locked on ${candidateSummary}. Ready for candle-open execution if conditions remain valid.`
+                        : `Market evaluation ${phaseLabel}: ${directionTone} side leads. Locked watchlist (${requestedCount}/${requestedCount}): ${candidateSummary}. Reason: aligned higher-timeframe pressure with fresh closed-candle momentum.`
+                    : `Market evaluation ${phaseLabel}: ${directionTone} side has ${candidateMarkets.length}/${requestedCount} qualified market(s): ${candidateSummary}. Waiting for full execution count.`
                 : `Market evaluation ${phaseLabel}: no qualified market is locked yet; monitoring continues.`;
 
             notify('journal__text--info', evaluationMessage, {
