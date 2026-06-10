@@ -338,6 +338,11 @@ export default Engine =>
             this.clearCandleOpenMonitorCountdown();
             this.clearCandleOpenTradeCountdown();
             this.candleOpenEntryStates = {};
+            this.candleOpenWaitingForEntry = false;
+        }
+
+        isCandleOpenWaitingForEntry() {
+            return Boolean(this.candleOpenWaitingForEntry);
         }
 
         isCandleOpenEntry(rawConfig = {}) {
@@ -409,6 +414,7 @@ export default Engine =>
                 });
             };
             const notifyWaitingCountdown = () => {
+                this.candleOpenWaitingForEntry = true;
                 prepareNextCandleMarketEvaluation();
 
                 state.lastWaitingCountdownSecond = secondsToNextCandle;
@@ -439,6 +445,7 @@ export default Engine =>
                 }
             };
             const prepareCandleEntry = () => {
+                this.candleOpenWaitingForEntry = false;
                 state.lastEntryCandleKey = candleKey;
                 state.lastWaitingCountdownSecond = null;
                 this.clearCandleOpenMonitorCountdown();

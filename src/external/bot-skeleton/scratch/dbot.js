@@ -360,6 +360,13 @@ class DBot {
                     BinaryBotPrivateTickAnalysis();
                     BinaryBotPrivateRun(BinaryBotPrivateBeforePurchase);
                 }
+                if (
+                    typeof Bot.isCandleOpenWaitingForEntry === 'function' &&
+                    Bot.isCandleOpenWaitingForEntry()
+                ) {
+                    sleep(window.BinaryBotPrivateFastTickExecutionEnabled ? 0.01 : 1);
+                    continue;
+                }
                 while (watch('during')) {
                     BinaryBotPrivateTickAnalysis();
                     BinaryBotPrivateRun(BinaryBotPrivateDuringPurchase);
