@@ -136,11 +136,34 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
     }
 
     resetRuntimeMonitors() {
+        const monitorReplaceKey = this.activeCandleOpenMonitorCountdown?.replaceKey;
+        const monitorBlockId = this.activeCandleOpenMonitorCountdown?.blockId;
+        const tradeReplaceKey = this.activeCandleOpenTradeCountdown?.replaceKey;
+        const tradeBlockId = this.activeCandleOpenTradeCountdown?.blockId;
+
         this.runtimeMonitorsStopped = true;
         this.clearCandleOpenRuntimeMonitors?.();
         this.activeCandleOpenMonitorCountdown = null;
         this.activeCandleOpenTradeCountdown = null;
         this.pendingMultiMarketScanToken = null;
+
+        if (monitorReplaceKey) {
+            notify('journal__text--info', 'Bot stopped: candle-open monitoring is off.', {
+                block_id: monitorBlockId,
+                replace_key: monitorReplaceKey,
+            });
+        }
+
+        if (tradeReplaceKey) {
+            notify('journal__text--info', 'Bot stopped: active candle countdown is off.', {
+                block_id: tradeBlockId,
+                replace_key: tradeReplaceKey,
+            });
+        }
+
+        notify('journal__text--info', 'Bot stopped: market evaluation is off.', {
+            replace_key: 'multi-market-pre-entry-scan',
+        });
     }
 
     enableRuntimeMonitors() {
