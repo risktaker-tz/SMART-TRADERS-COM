@@ -64,6 +64,7 @@ window.Blockly.Blocks.advanced_bollinger_side_filter = {
             message0: localize('Bollinger side filter %1 mode %2'),
             message1: localize('period %1 deviation %2 shift %3'),
             message2: localize('apply to %1 timeframe %2 custom seconds %3'),
+            message3: localize('top-down alignment filter %1'),
             args0: [
                 { type: 'field_checkbox', name: 'ENABLED', checked: true },
                 {
@@ -95,6 +96,7 @@ window.Blockly.Blocks.advanced_bollinger_side_filter = {
                 { type: 'field_dropdown', name: 'TIMEFRAME', options: timeframeOptions },
                 { type: 'input_value', name: 'CUSTOM_SECONDS', check: 'Number' },
             ],
+            args3: [{ type: 'field_checkbox', name: 'TOP_DOWN_ENABLED', checked: false }],
             previousStatement: null,
             nextStatement: null,
             ...scannerColours,
@@ -117,6 +119,7 @@ window.Blockly.Blocks.advanced_bollinger_side_filter = {
 
 window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_bollinger_side_filter = block => {
     const enabled = block.getFieldValue('ENABLED') === 'TRUE';
+    const topDownEnabled = block.getFieldValue('TOP_DOWN_ENABLED') === 'TRUE';
     const mode = block.getFieldValue('MODE') || 'auto';
     const applyTo = block.getFieldValue('APPLY_TO') || 'close';
     const timeframe = block.getFieldValue('TIMEFRAME') || 'default';
@@ -127,6 +130,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_bollinger_side_f
 
     return `Bot.configureBollingerSideFilter({
     enabled: ${enabled},
+    topDownEnabled: ${topDownEnabled},
     mode: '${mode}',
     applyTo: '${applyTo}',
     timeframe: '${timeframe}',

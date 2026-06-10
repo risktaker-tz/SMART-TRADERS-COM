@@ -373,6 +373,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
 
         this.bollingerSideFilter = {
             enabled: Boolean(config.enabled),
+            topDownEnabled: Boolean(config.topDownEnabled),
             mode: ['auto', 'rise', 'fall'].includes(config.mode) ? config.mode : 'auto',
             applyTo: ['open', 'high', 'low', 'close'].includes(config.applyTo) ? config.applyTo : 'close',
             period: Math.max(1, Math.floor(Number(config.period) || 10)),
@@ -387,6 +388,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
     getBollingerSideFilterConfig() {
         return this.bollingerSideFilter || {
             enabled: false,
+            topDownEnabled: false,
             mode: 'auto',
             applyTo: 'close',
             period: 10,

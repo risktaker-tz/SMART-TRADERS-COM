@@ -83,6 +83,7 @@
                         <next>
                           <block type="advanced_bollinger_side_filter" id="bollinger_side_filter_candle_open_v2">
                             <field name="ENABLED">TRUE</field>
+                            <field name="TOP_DOWN_ENABLED">TRUE</field>
                             <field name="MODE">auto</field>
                             <field name="APPLY_TO">close</field>
                             <field name="TIMEFRAME">default</field>

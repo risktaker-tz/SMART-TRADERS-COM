@@ -94,6 +94,71 @@ const calculateBollingerFromCandles = (candles, config) => {
     };
 };
 
+const getLastClosedCandle = candles => candles?.[Math.max(0, candles.length - 2)] || null;
+
+const getCandleBias = candle => {
+    const open = Number(candle?.open);
+    const close = Number(candle?.close);
+
+    if (!Number.isFinite(open) || !Number.isFinite(close)) {
+        return '';
+    }
+
+    if (close > open) return 'rise';
+    if (close < open) return 'fall';
+    return 'neutral';
+};
+
+const fetchCandleHistory = async (symbol, granularity, count) => {
+    const response = await api_base.api?.send?.({
+        ticks_history: symbol,
+        end: 'latest',
+        start: 1,
+        style: 'candles',
+        count,
+        granularity,
+        adjust_start_time: 1,
+    });
+
+    return response?.candles || [];
+};
+
+const getTopDownAlignment = async (market, config) => {
+    if (!config.topDownEnabled || !market?.symbol) {
+        return {
+            rise: true,
+            fall: true,
+        };
+    }
+
+    const period = normalizePositiveInt(config.bollingerPeriod, 10, 200);
+    const shift = Math.max(0, Math.floor(Number(config.bollingerShift) || 0));
+    const deviation = Number.isFinite(Number(config.bollingerDeviation)) ? Number(config.bollingerDeviation) : 0.9;
+    const [dailyCandles, fourHourCandles, oneHourCandles] = await Promise.all([
+        fetchCandleHistory(market.symbol, 86400, 4),
+        fetchCandleHistory(market.symbol, 14400, 6),
+        fetchCandleHistory(market.symbol, 3600, Math.max(60, period + shift + 10)),
+    ]);
+    const dailyBias = getCandleBias(getLastClosedCandle(dailyCandles));
+    const fourHourBias = getCandleBias(getLastClosedCandle(fourHourCandles));
+    const oneHourBands = calculateBollingerFromCandles(oneHourCandles, {
+        applyTo: config.bollingerApplyTo || 'close',
+        deviation,
+        period,
+        shift,
+    });
+    const oneHourPrice = Number(oneHourBands?.price);
+    const oneHourUpper = Number(oneHourBands?.upper);
+    const oneHourLower = Number(oneHourBands?.lower);
+    const rise = dailyBias === 'rise' && fourHourBias === 'rise' && oneHourPrice > oneHourUpper;
+    const fall = dailyBias === 'fall' && fourHourBias === 'fall' && oneHourPrice < oneHourLower;
+
+    return {
+        rise,
+        fall,
+    };
+};
+
 const getCandleDirectionQuality = (candles, targetCandle, side) => {
     const targetEpoch = Number(targetCandle?.epoch) || 0;
     const targetIndex = candles.findIndex(candle => Number(candle?.epoch) === targetEpoch);
@@ -220,6 +285,7 @@ const getBollingerScanCacheKey = (markets, config, granularity) =>
         config.bollingerDeviation,
         config.bollingerShift,
         config.bollingerApplyTo,
+        config.topDownEnabled ? 'topdown' : 'standard',
         granularity,
     ].join('|');
 
@@ -255,16 +321,7 @@ const scanBollingerQualifiedMarkets = async (tradeEngine, markets, config) => {
         const batchEntries = await Promise.all(
             batch.map(async market => {
                 try {
-                    const response = await api_base.api?.send?.({
-                        ticks_history: market.symbol,
-                        end: 'latest',
-                        start: 1,
-                        style: 'candles',
-                        count: candleCount,
-                        granularity,
-                        adjust_start_time: 1,
-                    });
-                    const candles = response?.candles || [];
+                    const candles = await fetchCandleHistory(market.symbol, granularity, candleCount);
                     const bands = calculateBollingerFromCandles(candles, {
                         applyTo: config.bollingerApplyTo || 'close',
                         deviation,
@@ -283,8 +340,9 @@ const scanBollingerQualifiedMarkets = async (tradeEngine, markets, config) => {
                         };
                     }
 
-                    const riseConfirmed = bands.price > bands.upper;
-                    const fallConfirmed = bands.price < bands.lower;
+                    const topDownAlignment = await getTopDownAlignment(market, config);
+                    const riseConfirmed = bands.price > bands.upper && topDownAlignment.rise;
+                    const fallConfirmed = bands.price < bands.lower && topDownAlignment.fall;
                     const riseDistance = riseConfirmed ? Math.abs(bands.price - bands.upper) : 0;
                     const fallDistance = fallConfirmed ? Math.abs(bands.lower - bands.price) : 0;
                     const bandWidth = Math.max(Math.abs(bands.upper - bands.lower), Number.EPSILON);
@@ -2206,6 +2264,7 @@ export default Engine =>
                     ),
                     bollingerTimeframe: configuredFilter.timeframe || resolvedConfig.bollingerTimeframe || 'default',
                     bollingerApplyTo: configuredFilter.applyTo || resolvedConfig.bollingerApplyTo || 'close',
+                    topDownEnabled: Boolean(configuredFilter.topDownEnabled),
                 };
                 const selectedSideFromContract = getRiseFallSideFromContracts(
                     this.options?.contractTypes,
@@ -2590,6 +2649,7 @@ export default Engine =>
                 ),
                 bollingerTimeframe: configuredFilter.timeframe || resolvedConfig.bollingerTimeframe || 'default',
                 bollingerApplyTo: configuredFilter.applyTo || resolvedConfig.bollingerApplyTo || 'close',
+                topDownEnabled: Boolean(configuredFilter.topDownEnabled),
             };
             const { entries, errors } = await scanBollingerQualifiedMarkets(this, uniqueMarkets, effectiveFilter);
             const qualifiedCount = entries.filter(
