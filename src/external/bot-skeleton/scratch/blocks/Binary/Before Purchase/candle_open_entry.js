@@ -131,6 +131,11 @@ if (Bot.isCandleOpenEntry({
     } else {
         Bot.purchase('${direction}');
     }
+} else if (
+    typeof Bot.isCandleOpenWaitingForEntry === 'function' &&
+    Bot.isCandleOpenWaitingForEntry()
+) {
+    sleep(window.BinaryBotPrivateFastTickExecutionEnabled ? 0.01 : 1);
 }
 `;
 };
