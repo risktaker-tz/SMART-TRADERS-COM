@@ -257,6 +257,73 @@ export default Engine =>
             return 'evaluating market strength';
         }
 
+        getCurrentCountdownEpoch(fallbackEpoch = 0) {
+            const tickEpoch = Math.floor(Number(this.getCachedLastTickRaw()?.epoch || fallbackEpoch || 0));
+            const wallEpoch = Math.floor(Date.now() / 1000);
+
+            return Math.max(tickEpoch || 0, wallEpoch || 0);
+        }
+
+        publishCandleOpenMonitorCountdown(countdown = {}) {
+            const nextOpenEpoch = Number(countdown.nextOpenEpoch || 0);
+            const secondsToOpen = Math.max(0, Math.ceil(nextOpenEpoch - this.getCurrentCountdownEpoch()));
+
+            if (countdown.lastSecond === secondsToOpen) {
+                return;
+            }
+
+            countdown.lastSecond = secondsToOpen;
+            notify(
+                'journal__text--info',
+                secondsToOpen <= 0
+                    ? `Candle-open monitor (${countdown.intervalLabel}): new candle opening now. Direction check: ${countdown.directionLabel}.`
+                    : `Candle-open monitor (${countdown.intervalLabel}): next candle opens in ${secondsToOpen}s. Direction check: ${countdown.directionLabel}.`,
+                {
+                    block_id: countdown.blockId,
+                    replace_key: countdown.replaceKey,
+                }
+            );
+        }
+
+        startCandleOpenMonitorCountdown(countdown = {}) {
+            const existing = this.activeCandleOpenMonitorCountdown;
+            const sameCountdown =
+                existing?.replaceKey === countdown.replaceKey && existing?.nextOpenEpoch === countdown.nextOpenEpoch;
+
+            if (!sameCountdown) {
+                this.clearCandleOpenMonitorCountdown();
+                this.activeCandleOpenMonitorCountdown = {
+                    ...countdown,
+                    lastSecond: null,
+                };
+            } else {
+                this.activeCandleOpenMonitorCountdown = {
+                    ...existing,
+                    ...countdown,
+                };
+            }
+
+            this.publishCandleOpenMonitorCountdown(this.activeCandleOpenMonitorCountdown);
+
+            if (!this.candleOpenMonitorCountdownTimer) {
+                this.candleOpenMonitorCountdownTimer = setInterval(() => {
+                    if (!this.activeCandleOpenMonitorCountdown) {
+                        this.clearCandleOpenMonitorCountdown();
+                        return;
+                    }
+                    this.publishCandleOpenMonitorCountdown(this.activeCandleOpenMonitorCountdown);
+                }, 1000);
+            }
+        }
+
+        clearCandleOpenMonitorCountdown() {
+            if (this.candleOpenMonitorCountdownTimer) {
+                clearInterval(this.candleOpenMonitorCountdownTimer);
+                this.candleOpenMonitorCountdownTimer = null;
+            }
+            this.activeCandleOpenMonitorCountdown = null;
+        }
+
         isCandleOpenEntry(rawConfig = {}) {
             const direction = rawConfig.direction === 'PUT' ? 'PUT' : 'CALL';
             const defaultInterval = Number(this.options?.candleInterval || window.BinaryBotPrivateCandleInterval || 60);
@@ -316,23 +383,16 @@ export default Engine =>
             const notifyWaitingCountdown = () => {
                 prepareNextCandleMarketEvaluation();
 
-                if (state.lastWaitingCountdownSecond === secondsToNextCandle) {
-                    return;
-                }
-
-                if (!shouldPublishCountdownSecond(secondsToNextCandle, state.lastWaitingCountdownSecond)) {
-                    return;
-                }
-
                 state.lastWaitingCountdownSecond = secondsToNextCandle;
-                notify(
-                    'journal__text--info',
-                    `Candle-open monitor (${intervalLabel}): next candle opens in ${secondsToNextCandle}s. Direction check: ${directionLabel}.`,
-                    {
-                        block_id: rawConfig.blockId,
-                        replace_key: replaceKey,
-                    }
-                );
+                this.startCandleOpenMonitorCountdown({
+                    blockId: rawConfig.blockId,
+                    direction,
+                    directionLabel,
+                    granularity,
+                    intervalLabel,
+                    nextOpenEpoch: candleOpenEpoch + granularity,
+                    replaceKey,
+                });
             };
             const markMissedAndWait = () => {
                 if (state.lastMissedCandleKey !== candleKey) {
@@ -353,6 +413,7 @@ export default Engine =>
             const prepareCandleEntry = () => {
                 state.lastEntryCandleKey = candleKey;
                 state.lastWaitingCountdownSecond = null;
+                this.clearCandleOpenMonitorCountdown();
                 this.activeCandleOpenTradeCountdown = {
                     blockId: rawConfig.blockId,
                     candleKey,
@@ -364,6 +425,7 @@ export default Engine =>
                     closeEpoch: candleOpenEpoch + granularity,
                     lastSecond: null,
                 };
+                this.startCandleOpenTradeCountdownTimer();
                 notify(
                     'journal__text--success',
                     `New ${intervalLabel} candle opened: selected ${directionLabel}. Candle closes in ${granularity}s.`,
@@ -404,21 +466,20 @@ export default Engine =>
         }
 
         updateCandleOpenTradeCountdown(contract = {}) {
+            this.publishCandleOpenTradeCountdown(contract);
+        }
+
+        publishCandleOpenTradeCountdown(contract = {}) {
             const countdown = this.activeCandleOpenTradeCountdown;
 
             if (!countdown) {
                 return;
             }
 
-            const epoch = Math.floor(
-                Number(
-                    contract.current_spot_time ||
-                        contract.exit_tick_time ||
-                        contract.date_expiry ||
-                        this.getCachedLastTickRaw()?.epoch ||
-                        Date.now() / 1000
-                )
+            const contractEpoch = Math.floor(
+                Number(contract.current_spot_time || contract.exit_tick_time || contract.date_expiry || 0)
             );
+            const epoch = this.getCurrentCountdownEpoch(contractEpoch);
             const secondsToClose = Math.max(0, Math.ceil(Number(countdown.closeEpoch || 0) - epoch));
             const isClosed = Boolean(contract.is_sold || contract.is_expired || contract.exit_tick || contract.exit_tick_time);
 
@@ -426,10 +487,6 @@ export default Engine =>
                 if (secondsToClose <= 0 && isClosed) {
                     this.clearCandleOpenTradeCountdown();
                 }
-                return;
-            }
-
-            if (secondsToClose > 0 && !shouldPublishCountdownSecond(secondsToClose, countdown.lastSecond)) {
                 return;
             }
 
@@ -452,6 +509,20 @@ export default Engine =>
 
             if (secondsToClose <= 0 && isClosed) {
                 this.clearCandleOpenTradeCountdown();
+            }
+        }
+
+        startCandleOpenTradeCountdownTimer() {
+            this.publishCandleOpenTradeCountdown();
+
+            if (!this.candleOpenTradeCountdownTimer) {
+                this.candleOpenTradeCountdownTimer = setInterval(() => {
+                    if (!this.activeCandleOpenTradeCountdown) {
+                        this.clearCandleOpenTradeCountdown();
+                        return;
+                    }
+                    this.publishCandleOpenTradeCountdown();
+                }, 1000);
             }
         }
 
@@ -483,6 +554,10 @@ export default Engine =>
         }
 
         clearCandleOpenTradeCountdown() {
+            if (this.candleOpenTradeCountdownTimer) {
+                clearInterval(this.candleOpenTradeCountdownTimer);
+                this.candleOpenTradeCountdownTimer = null;
+            }
             this.activeCandleOpenTradeCountdown = null;
         }
 
