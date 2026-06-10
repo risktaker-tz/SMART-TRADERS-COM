@@ -887,12 +887,23 @@ class DerivV1CompatibilityClient {
     }
 
     async authorize(token) {
-        if (this.authorizationPromise) {
+        const requested_account_id = this.accountId || '';
+        const requested_token = token || this.token || '';
+
+        if (
+            this.authorizationPromise &&
+            this.authorizationPromiseAccountId === requested_account_id &&
+            this.authorizationPromiseToken === requested_token
+        ) {
             return this.authorizationPromise;
         }
 
+        this.authorizationPromiseAccountId = requested_account_id;
+        this.authorizationPromiseToken = requested_token;
         this.authorizationPromise = this.authorizeOnce(token).finally(() => {
             this.authorizationPromise = null;
+            this.authorizationPromiseAccountId = '';
+            this.authorizationPromiseToken = '';
         });
 
         return this.authorizationPromise;

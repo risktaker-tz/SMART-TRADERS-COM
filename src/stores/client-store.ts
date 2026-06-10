@@ -609,15 +609,23 @@ export default class ClientStore {
                             return;
                         }
                         
-                        // Update account information
+                        const currentStoredAccount = this.accounts[loginid] || storedAccount;
+                        const nextBalance =
+                            typeof authorize.balance === 'number' || typeof authorize.balance === 'string'
+                                ? authorize.balance
+                                : currentStoredAccount?.balance ?? this.balance;
+
+                        // Update account information. Deriv Options account metadata may not include
+                        // a balance immediately after an OTP reconnect, so keep the last known value
+                        // until the balance stream refreshes it.
                         this.setCurrency(authorize.currency);
-                        this.setBalance(authorize.balance?.toString() || '0');
+                        this.setBalance(nextBalance?.toString() || '0');
                         
                         // Update the account in our accounts object
                         if (this.accounts[loginid]) {
                             this.accounts[loginid] = {
                                 ...this.accounts[loginid],
-                                balance: authorize.balance,
+                                balance: nextBalance,
                                 currency: authorize.currency,
                                 is_virtual: authorize.is_virtual,
                             };
@@ -670,7 +678,7 @@ export default class ClientStore {
                                 loginid: authorize.loginid,
                                 currency: authorize.currency,
                                 is_virtual: authorize.is_virtual,
-                                balance: authorize.balance,
+                                balance: nextBalance,
                             },
                         });
                         
