@@ -2445,10 +2445,19 @@ export default Engine =>
             const selectedSymbols = new Set();
             const lockedMarketMessages = [];
 
-            const cancelCandleOpenTradeWindow = () => {
+            const cancelCandleOpenTradeWindow = details => {
+                const pendingCountdown = this.activeCandleOpenTradeCountdown;
+                const pendingReplaceKey = pendingCountdown?.replaceKey;
+                const pendingBlockId = pendingCountdown?.blockId;
                 this.clearCandleOpenTradeCountdown?.();
                 if (typeof this.candleOpenWaitingForEntry !== 'undefined') {
                     this.candleOpenWaitingForEntry = true;
+                }
+                if (pendingReplaceKey && details) {
+                    notify('journal__text--info', `Candle-open entry held: ${details}`, {
+                        block_id: pendingBlockId,
+                        replace_key: pendingReplaceKey,
+                    });
                 }
             };
 
@@ -2461,7 +2470,7 @@ export default Engine =>
                 const details = `Need ${requestedCount} qualified market(s), but only ${candidateMarkets.length} are ready${
                     candidateSummary ? `: ${candidateSummary}` : ''
                 }. Waiting for the next evaluation window.`;
-                cancelCandleOpenTradeWindow();
+                cancelCandleOpenTradeWindow(details);
                 this.setHedgePairEvent({
                     status: 'multi_market_waiting',
                     title: 'Multi-market entry waiting',
@@ -2544,7 +2553,7 @@ export default Engine =>
                 const details = `Need ${requestedCount} qualified market(s), but only ${selectedEntries.length} are ready${
                     selectedSummary ? `: ${selectedSummary}` : ''
                 }. Waiting for the next evaluation window.`;
-                cancelCandleOpenTradeWindow();
+                cancelCandleOpenTradeWindow(details);
                 this.setHedgePairEvent({
                     status: 'multi_market_waiting',
                     title: 'Multi-market entry waiting',
