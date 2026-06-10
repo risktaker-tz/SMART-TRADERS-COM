@@ -68,6 +68,10 @@ const getSafeCallbackUrl = (redirectUrl?: string | null) => {
             return fallback;
         }
 
+        if (url.origin !== window.location.origin) {
+            return fallback;
+        }
+
         return url.toString();
     } catch {
         return fallback;

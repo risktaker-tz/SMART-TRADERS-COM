@@ -201,7 +201,7 @@ const AccountSwitcher = observer(({
         
         // Redirect to account creation page or open modal
         // For now, we'll redirect to the main Deriv website account creation
-        window.open('https://deriv.com/account/real-account-signup', '_blank');
+        window.open('https://deriv.com/account/real-account-signup', '_blank', 'noopener,noreferrer');
     };
 
     const real_accounts_section = (
@@ -258,7 +258,7 @@ const AccountSwitcher = observer(({
         const handleRedirect = () => {
             closeAccountsDialog();
             // Redirect to traders hub
-            window.open('https://deriv.com/traders-hub', '_blank');
+            window.open('https://deriv.com/traders-hub', '_blank', 'noopener,noreferrer');
         };
 
         // Show for users with real accounts OR demo accounts, but prioritize based on current tab
@@ -309,7 +309,7 @@ const AccountSwitcher = observer(({
                             onClick={() => {
                                 closeAccountsDialog();
                                 // Redirect to account management
-                                window.open('https://deriv.com/account/real-account-signup', '_blank');
+                                window.open('https://deriv.com/account/real-account-signup', '_blank', 'noopener,noreferrer');
                             }}
                         >
                             {localize('Manage accounts')}

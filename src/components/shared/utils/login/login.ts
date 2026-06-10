@@ -15,7 +15,7 @@ export const redirectToLogin = (is_logged_in: boolean, language: string, has_par
 };
 
 export const redirectToSignUp = () => {
-    window.open(generateSignupURL());
+    window.open(generateSignupURL(), '_blank', 'noopener,noreferrer');
 };
 
 type TLoginUrl = {
