@@ -485,8 +485,10 @@ export default class ClientStore {
             
             const activeStoredLoginid = localStorage.getItem('active_loginid') || this.loginid;
             const isSwitchingAwayFromActive = Boolean(activeStoredLoginid && activeStoredLoginid !== loginid);
+            const authApiMode = localStorage.getItem('auth.api_mode');
+            const usesSharedOAuthToken = authApiMode === 'deriv_v1';
 
-            if (!token && !isSwitchingAwayFromActive) {
+            if (!token && (!isSwitchingAwayFromActive || usesSharedOAuthToken)) {
                 const sessionToken = this.getSessionToken();
                 if (sessionToken) {
                     token = sessionToken;
@@ -494,7 +496,7 @@ export default class ClientStore {
                 }
             }
 
-            if (!token && !isSwitchingAwayFromActive) {
+            if (!token && (!isSwitchingAwayFromActive || usesSharedOAuthToken)) {
                 try {
                     const accountsList = JSON.parse(localStorage.getItem('accountsList') ?? '{}');
                     token = Object.values(accountsList).find(item => typeof item === 'string' && item.length >= 10) as
