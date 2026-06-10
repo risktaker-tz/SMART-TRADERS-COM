@@ -263,43 +263,48 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const legs = hedgeResult.legs || {};
         const recoveryMessages = [];
 
-        Object.entries(legs).forEach(([key, leg]) => {
-            const legResult = leg?.result || '';
-            const label = leg?.label || key;
-
-            if (legResult === 'loss') {
-                const currentStake = Number(recovery.positionStakes[key] || leg.stake || baseStake);
-                const nextStake = Number((currentStake * factor).toFixed(8));
-                recovery.positionStakes[key] = nextStake;
-                if (leg?.symbol) {
-                    recovery.lockedMarkets[key] = {
-                        symbol: leg.symbol,
-                        label,
-                    };
-                    recoveryMessages.push(`${label} loss -> locked ${leg.symbol}, next stake ${nextStake}`);
-                } else {
-                    recoveryMessages.push(`${label} loss -> next stake ${nextStake}`);
-                }
-                return;
-            }
-
-            if (legResult === 'win') {
-                recovery.positionStakes[key] = baseStake;
-                if (recovery.lockedMarkets?.[key]) {
-                    delete recovery.lockedMarkets[key];
-                }
-                recoveryMessages.push(`${label} win -> reset ${baseStake}`);
-                return;
-            }
-
-            if (!Number.isFinite(Number(recovery.positionStakes[key])) || Number(recovery.positionStakes[key]) <= 0) {
-                recovery.positionStakes[key] = baseStake;
-            }
-            recoveryMessages.push(`${label} ${legResult || 'settled'} -> stake unchanged`);
-        });
-
         if (hedgeResult.result === 'win') {
+            Object.keys({ ...recovery.positionStakes, ...legs }).forEach(key => {
+                recovery.positionStakes[key] = baseStake;
+            });
+            recovery.lockedMarkets = {};
             recovery.profitCycles = Math.max(0, Number(recovery.profitCycles) || 0) + 1;
+            recoveryMessages.push(`profitable synchronized cycle -> all positions reset ${baseStake}`);
+        } else {
+            Object.entries(legs).forEach(([key, leg]) => {
+                const legResult = leg?.result || '';
+                const label = leg?.label || key;
+
+                if (legResult === 'loss') {
+                    const currentStake = Number(recovery.positionStakes[key] || leg.stake || baseStake);
+                    const nextStake = Number((currentStake * factor).toFixed(8));
+                    recovery.positionStakes[key] = nextStake;
+                    if (leg?.symbol) {
+                        recovery.lockedMarkets[key] = {
+                            symbol: leg.symbol,
+                            label,
+                        };
+                        recoveryMessages.push(`${label} loss -> locked ${leg.symbol}, next stake ${nextStake}`);
+                    } else {
+                        recoveryMessages.push(`${label} loss -> next stake ${nextStake}`);
+                    }
+                    return;
+                }
+
+                if (legResult === 'win') {
+                    recovery.positionStakes[key] = baseStake;
+                    if (recovery.lockedMarkets?.[key]) {
+                        delete recovery.lockedMarkets[key];
+                    }
+                    recoveryMessages.push(`${label} win -> reset ${baseStake}`);
+                    return;
+                }
+
+                if (!Number.isFinite(Number(recovery.positionStakes[key])) || Number(recovery.positionStakes[key]) <= 0) {
+                    recovery.positionStakes[key] = baseStake;
+                }
+                recoveryMessages.push(`${label} ${legResult || 'settled'} -> stake unchanged`);
+            });
         }
 
         const cycleTarget = Math.max(1, Number(recovery.cycleTarget) || 1);

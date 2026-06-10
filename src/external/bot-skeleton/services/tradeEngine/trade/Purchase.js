@@ -2248,7 +2248,7 @@ export default Engine =>
                             : effectiveSide === 'fall'
                               ? 'Fall'
                               : 'Rise';
-                    const details = `No ${sideLabel} markets currently have a confirmed closed-candle Bollinger breakout. Scanned ${entries.length} market(s) on ${granularity}s candles.`;
+                    const details = `No ${sideLabel} markets currently have a confirmed closed-candle setup. Scanned ${entries.length} market(s) on ${granularity}s candles.`;
                     this.setHedgePairEvent({
                         status: 'multi_market_bollinger_waiting',
                         title: 'Market filter waiting',
@@ -2270,15 +2270,14 @@ export default Engine =>
                     lastEffectiveSide: effectiveSide,
                 };
                 const sideReason = recoveryLockedSide
-                    ? 'recovering locked'
+                    ? 'Recovery lock is active'
                     : configuredSide === 'auto'
-                      ? 'selected strongest'
-                      : 'configured';
+                      ? 'Market evaluation selected'
+                      : 'Configured direction confirmed';
+                const directionLabel = effectiveSide === 'fall' ? 'downward momentum' : 'upward momentum';
                 notify(
                     'journal__text--info',
-                    `Market side filter: ${sideReason} ${effectiveSide === 'fall' ? 'Fall' : 'Rise'} from ${
-                        candidateMarkets.length
-                    } confirmed breakout market(s).`
+                    `${sideReason}: ${directionLabel} across ${candidateMarkets.length} qualified market(s).`
                 );
             }
 
@@ -2363,17 +2362,17 @@ export default Engine =>
             this.isSold = false;
             this.setHedgePairEvent({
                 status: 'multi_market_selected',
-                title: 'Multi-market synchronized entry',
+                title: 'Synchronized market entry',
                 details: `Selected ${compactSelectedMarkets
                     .map(market => market.displayName || market.symbol)
-                    .join(', ')} for ${String(effectiveContractType || '').toUpperCase()} execution.`,
+                    .join(', ')} for synchronized ${effectiveContractType === 'PUT' ? 'Fall' : 'Rise'} execution.`,
             });
 
             notify(
                 'journal__text--info',
-                `Multi-market synchronized entry: selected ${compactSelectedMarkets
+                `Synchronized market entry: selected ${compactSelectedMarkets
                     .map(market => market.displayName || market.symbol)
-                    .join(', ')} for ${String(effectiveContractType || '').toUpperCase()}.`
+                    .join(', ')} for ${effectiveContractType === 'PUT' ? 'Fall' : 'Rise'} execution.`
             );
             contractStatus({
                 id: 'contract.purchase_sent',
