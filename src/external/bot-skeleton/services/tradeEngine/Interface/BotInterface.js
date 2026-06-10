@@ -105,10 +105,6 @@ const getBotInterface = tradeEngine => {
         areLatestRfTicks: (direction, count) => tradeEngine.areLatestRfTicks(direction, count),
         isEvenOddStreakBreakout: count => tradeEngine.isEvenOddStreakBreakout(count),
         isCandleOpenEntry: config => tradeEngine.isCandleOpenEntry(config),
-        rearmBeforePurchase: () => {
-            setTimeout(() => tradeEngine.observer.emit('REVERT', 'before'), 0);
-            return true;
-        },
         consumeEvenOddStreakEvent: () => tradeEngine.consumeEvenOddStreakEvent(),
         getEvenOddStreakEventTitle: () => tradeEngine.getEvenOddStreakEventTitle(),
         getEvenOddStreakEventDetails: () => tradeEngine.getEvenOddStreakEventDetails(),

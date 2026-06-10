@@ -133,7 +133,6 @@ if (Bot.isCandleOpenEntry({
     }
 } else {
     sleep(1);
-    Bot.rearmBeforePurchase();
 }
 `;
 };
