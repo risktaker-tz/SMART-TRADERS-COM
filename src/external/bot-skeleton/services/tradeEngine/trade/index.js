@@ -343,7 +343,8 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
     }
 
     configureMultiMarketSynchronizedEntry(config = {}) {
-        const marketCount = Math.min(Math.max(1, Math.floor(Number(config.marketCount) || 2)), 20);
+        const maxMarketCount = Math.min(Math.max(1, Math.floor(Number(config.maxMarketCount) || 20)), 30);
+        const marketCount = Math.min(Math.max(1, Math.floor(Number(config.marketCount) || 2)), maxMarketCount);
         const groups = Array.isArray(config.groups)
             ? config.groups.map(group => {
                   if (typeof group === 'string') {
@@ -359,6 +360,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.multiMarketSynchronizedEntry = {
             enabled: Boolean(config.enabled),
             bollingerFilterEnabled: Boolean(config.bollingerFilterEnabled),
+            maxMarketCount,
             marketCount,
             groups,
             bollingerLockedSide: '',
@@ -402,6 +404,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return this.multiMarketSynchronizedEntry || {
             enabled: false,
             bollingerFilterEnabled: false,
+            maxMarketCount: 20,
             marketCount: 2,
             groups: [],
             bollingerLockedSide: '',

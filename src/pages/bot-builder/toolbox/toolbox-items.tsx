@@ -843,6 +843,24 @@ export const ToolboxItems = () =>
                             </Shadow>
                         </Value>
                     </Block>
+                    <Block type='advanced_multi_market_synchronized_entry_pro'>
+                        <Field name='ENABLED'>TRUE</Field>
+                        <Field name='BOLLINGER_FILTER_ENABLED'>TRUE</Field>
+                        <mutation items='4' />
+                        <Field name='GROUP_ENABLED0'>TRUE</Field>
+                        <Field name='GROUP0'>continuous_indices</Field>
+                        <Field name='GROUP_ENABLED1'>TRUE</Field>
+                        <Field name='GROUP1'>daily_reset_indices</Field>
+                        <Field name='GROUP_ENABLED2'>TRUE</Field>
+                        <Field name='GROUP2'>jump_indices</Field>
+                        <Field name='GROUP_ENABLED3'>TRUE</Field>
+                        <Field name='GROUP3'>step_indices</Field>
+                        <Value name='MARKET_COUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>2</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
                 </Category>
                 <Category id='advanced_market_groups' name={localize('Market groups')}>
                     <Block type='advanced_market_group'>

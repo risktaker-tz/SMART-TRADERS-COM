@@ -218,7 +218,83 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_multi_market_syn
     enabled: ${enabled},
     bollingerFilterEnabled: ${bollingerFilterEnabled},
     groups: ${JSON.stringify(groups)},
-    marketCount: Math.max(1, Math.min(20, Number(${marketCount} || 2)))
+    marketCount: Math.max(1, Math.min(20, Number(${marketCount} || 2))),
+    maxMarketCount: 20
+});
+window.BinaryBotPurchaseAllConfiguredContracts = ${enabled};\n`;
+};
+
+window.Blockly.Blocks.advanced_multi_market_synchronized_entry_pro = {
+    init() {
+        this.itemCount_ = 4;
+        this.appendDummyInput('HEADER')
+            .appendField(localize('Pro multi-market synchronized entry'))
+            .appendField(new window.Blockly.FieldCheckbox('TRUE'), 'ENABLED');
+        this.appendDummyInput('FILTER')
+            .appendField(localize('use market quality filter'))
+            .appendField(new window.Blockly.FieldCheckbox('TRUE'), 'BOLLINGER_FILTER_ENABLED');
+        for (let index = 0; index < this.itemCount_; index++) {
+            addGroupInput(this, index);
+        }
+        this.appendValueInput('MARKET_COUNT').setCheck('Number').appendField(localize('market trades'));
+        this.setPreviousStatement(true);
+        this.setNextStatement(true);
+        this.setColour(scannerColours.colour);
+        this.setTooltip(
+            localize(
+                'Enables synchronized entries across selected market groups with support for up to 30 simultaneous market positions.'
+            )
+        );
+        this.setInputsInline(false);
+    },
+    mutationToDom() {
+        const container = document.createElement('mutation');
+        container.setAttribute('items', this.itemCount_);
+        return container;
+    },
+    domToMutation(xmlElement) {
+        const count = Math.max(1, Math.min(30, Number(xmlElement.getAttribute('items')) || 4));
+        for (let index = 0; index < this.itemCount_; index++) {
+            this.removeInput(`GROUP_ROW${index}`, true);
+        }
+        this.itemCount_ = count;
+        for (let index = 0; index < this.itemCount_; index++) {
+            addGroupInput(this, index);
+        }
+    },
+    meta() {
+        return {
+            display_name: localize('Pro multi-market synchronized entry'),
+            description: localize(
+                'Configures synchronized entries from selected market groups with a 1 to 30 market trade range.'
+            ),
+            key_words: localize('pro multi market, synchronized entry, candle open, market groups, rise fall'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_multi_market_synchronized_entry_pro = block => {
+    const enabled = block.getFieldValue('ENABLED') === 'TRUE';
+    const bollingerFilterEnabled = block.getFieldValue('BOLLINGER_FILTER_ENABLED') === 'TRUE';
+    const marketCount = numberCode(block, 'MARKET_COUNT', '2');
+    const groups = [];
+
+    for (let index = 0; index < (block.itemCount_ || 4); index++) {
+        groups.push({
+            enabled: block.getFieldValue(`GROUP_ENABLED${index}`) === 'TRUE',
+            group: block.getFieldValue(`GROUP${index}`) || 'continuous_indices',
+        });
+    }
+
+    return `Bot.configureMultiMarketSynchronizedEntry({
+    enabled: ${enabled},
+    bollingerFilterEnabled: ${bollingerFilterEnabled},
+    groups: ${JSON.stringify(groups)},
+    marketCount: Math.max(1, Math.min(30, Number(${marketCount} || 2))),
+    maxMarketCount: 30
 });
 window.BinaryBotPurchaseAllConfiguredContracts = ${enabled};\n`;
 };

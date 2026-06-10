@@ -2211,7 +2211,11 @@ export default Engine =>
                 return this.purchase(fallback_contract_type);
             }
 
-            const requestedCount = Math.min(Math.max(1, Math.floor(Number(resolvedConfig.marketCount) || 2)), 20);
+            const maxMarketCount = Math.min(Math.max(1, Math.floor(Number(resolvedConfig.maxMarketCount) || 20)), 30);
+            const requestedCount = Math.min(
+                Math.max(1, Math.floor(Number(resolvedConfig.marketCount) || 2)),
+                maxMarketCount
+            );
             const enabledGroups = (Array.isArray(resolvedConfig.groups) ? resolvedConfig.groups : [])
                 .filter(groupConfig => groupConfig?.enabled)
                 .map(groupConfig => groupConfig.group)

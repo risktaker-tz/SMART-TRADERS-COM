@@ -32,7 +32,12 @@ const sortBotsForDisplay = (bots: TBotData[]) =>
         return new Date(second.created_at).getTime() - new Date(first.created_at).getTime();
     });
 
-const GENERATED_FREE_BOTS: Array<Omit<TBotData, 'category_id' | 'category_name'>> = [
+type TGeneratedFreeBot = Omit<TBotData, 'category_id' | 'category_name'> & {
+    category_hint: string;
+    category_fallback: string;
+};
+
+const GENERATED_FREE_BOTS: TGeneratedFreeBot[] = [
     {
         uuid: 'generated-odd-under7-even-over2-distribution',
         bot_id: '7107',
@@ -46,19 +51,39 @@ const GENERATED_FREE_BOTS: Array<Omit<TBotData, 'category_id' | 'category_name'>
         is_featured: false,
         featured_order: null,
         featured_at: null,
+        category_hint: 'DIGITS',
+        category_fallback: 'DIGITS TRADING BOTS',
+    },
+    {
+        uuid: 'generated-candle-master-pro-smart-trader',
+        bot_id: '3150',
+        bot_name: 'CANDLE MASTER PRO SMART TRADER BOT',
+        bot_description:
+            'A high-timeframe Candle Open family bot. It scans Rise/Fall compatible market groups, uses top-down market alignment by default, waits for a confirmed 15-minute execution breakout, then enters selected markets at the opening of the next candle with synchronized multi-market execution, independent position recovery, and profit-cycle control.',
+        bot_file_url: '/generated-bots/candle-master-pro-smart-trader.xml?v=1781097000',
+        created_at: '2026-06-10T00:00:00.000Z',
+        updated_at: '2026-06-10T00:00:00.000Z',
+        is_archived: false,
+        is_featured: false,
+        featured_order: null,
+        featured_at: null,
+        category_hint: 'UP',
+        category_fallback: 'UP AND DOWN BOTS',
     },
 ];
 
 const getGeneratedFreeBots = (categories: TBotCategory[]): TBotData[] => {
-    const digitsCategory = categories.find(category =>
-        category.category_name.trim().toUpperCase().includes('DIGITS')
-    );
+    return GENERATED_FREE_BOTS.map(({ category_fallback, category_hint, ...bot }) => {
+        const category = categories.find(category =>
+            category.category_name.trim().toUpperCase().includes(category_hint)
+        );
 
-    return GENERATED_FREE_BOTS.map(bot => ({
-        ...bot,
-        category_id: digitsCategory?.id || null,
-        category_name: digitsCategory?.category_name || 'DIGITS TRADING BOTS',
-    }));
+        return {
+            ...bot,
+            category_id: category?.id || null,
+            category_name: category?.category_name || category_fallback,
+        };
+    });
 };
 
 const mergeGeneratedFreeBots = (bots: TBotData[], categories: TBotCategory[]) => {
