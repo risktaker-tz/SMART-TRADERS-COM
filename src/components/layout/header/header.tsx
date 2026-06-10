@@ -32,6 +32,36 @@ const getStoredActiveLoginid = () => {
     }
 };
 
+const getStoredActiveAccountSnapshot = () => {
+    if (typeof window === 'undefined') return { balance: undefined, currency: '', is_virtual: undefined };
+
+    try {
+        const loginid = getStoredActiveLoginid();
+        if (!loginid) return { balance: undefined, currency: '', is_virtual: undefined };
+
+        const clientAccounts = JSON.parse(window.localStorage?.getItem('clientAccounts') || '{}');
+        const accountsList = JSON.parse(window.localStorage?.getItem('accountsList') || '[]');
+        const clientAccount = clientAccounts?.[loginid] || {};
+        const listedAccount = Array.isArray(accountsList)
+            ? accountsList.find((account: any) => account?.loginid === loginid || account?.account === loginid)
+            : undefined;
+        const storedAccount = { ...listedAccount, ...clientAccount };
+        const is_virtual =
+            typeof storedAccount.is_virtual === 'boolean'
+                ? storedAccount.is_virtual
+                : storedAccount.is_virtual === 1 ||
+                  `${storedAccount.account_type || storedAccount.type || ''}`.toLowerCase() === 'demo';
+
+        return {
+            balance: storedAccount.balance,
+            currency: storedAccount.currency || window.localStorage?.getItem('currency') || '',
+            is_virtual,
+        };
+    } catch {
+        return { balance: undefined, currency: '', is_virtual: undefined };
+    }
+};
+
 type TAppHeaderProps = {
     isAuthenticating?: boolean;
 };
@@ -45,13 +75,22 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
     const [affiliateLink, setAffiliateLink] = useState<string>(DEFAULT_AFFILIATE_LINK);
     const [openSignupInNewTab, setOpenSignupInNewTab] = useState(true);
     const [storedActiveLoginid, setStoredActiveLoginid] = useState('');
+    const [storedActiveAccount, setStoredActiveAccount] = useState(getStoredActiveAccountSnapshot);
     
     // Get bot running state to disable account switching
     const is_bot_running = run_panel?.is_running ?? false;
 
     // Fetch affiliate link from database on mount
     useEffect(() => {
-        setStoredActiveLoginid(getStoredActiveLoginid());
+        const refreshStoredAccount = () => {
+            setStoredActiveLoginid(getStoredActiveLoginid());
+            setStoredActiveAccount(getStoredActiveAccountSnapshot());
+        };
+
+        refreshStoredAccount();
+
+        window.addEventListener('accountChanged', refreshStoredAccount as EventListener);
+        window.addEventListener('storage', refreshStoredAccount);
 
         const fetchLink = async () => {
             try {
@@ -66,6 +105,11 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
             }
         };
         fetchLink();
+
+        return () => {
+            window.removeEventListener('accountChanged', refreshStoredAccount as EventListener);
+            window.removeEventListener('storage', refreshStoredAccount);
+        };
     }, []);
 
     const { data: activeAccount } = useActiveAccount({
@@ -75,6 +119,9 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
     const { getCurrency, is_virtual } = client ?? {};
 
     const currency = getCurrency?.();
+    const displayCurrency = currency || storedActiveAccount.currency;
+    const displayBalance = activeAccount?.balance ?? client?.balance ?? storedActiveAccount.balance;
+    const displayIsVirtual = typeof is_virtual === 'boolean' ? is_virtual : storedActiveAccount.is_virtual;
     const { oAuthLogout } = useOauth2({ handleLogout: async () => client?.logout(), client });
     const has_logged_in_account = Boolean(activeLoginid || client?.loginid || client?.is_logged_in || storedActiveLoginid);
 
@@ -203,9 +250,9 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
                         <AccountsInfoLoader isLoggedIn isMobile={!isDesktop} speed={3} />
                     ) : (
                         <AccountInfo 
-                            balance={activeAccount?.balance}
-                            currency={currency}
-                            is_virtual={is_virtual}
+                            balance={displayBalance}
+                            currency={displayCurrency}
+                            is_virtual={displayIsVirtual}
                             is_disabled={is_bot_running}
                         />
                     )}
@@ -243,6 +290,9 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
         storedActiveLoginid,
         client,
         currency,
+        displayBalance,
+        displayCurrency,
+        displayIsVirtual,
         activeAccount,
         is_virtual,
         handleLogout,
