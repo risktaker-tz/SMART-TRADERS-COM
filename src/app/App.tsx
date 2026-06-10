@@ -82,7 +82,7 @@ function App() {
             }
             
             // Check if this is an explicit account switch (user navigated with account parameter)
-            const isExplicitSwitch = sessionStorage.getItem('explicit_account_switch');
+            const isExplicitSwitch = sessionStorage.getItem('explicit_account_switch') === 'true';
             
             const accounts_list = localStorage.getItem('accountsList');
             const client_accounts = localStorage.getItem('clientAccounts');
@@ -97,7 +97,12 @@ function App() {
             // Only proceed with URL parameter logic if this is an explicit account switch
             // or if no active account is currently set
             const currentActiveLoginid = localStorage.getItem('active_loginid');
-            if (!account_currency && currentActiveLoginid) {
+            if (currentActiveLoginid && !isExplicitSwitch) {
+                return;
+            }
+
+            if (!account_currency) {
+                sessionStorage.removeItem('explicit_account_switch');
                 return;
             }
 
@@ -143,7 +148,7 @@ function App() {
                     const real_account = Object.entries(parsed_client_accounts).find(
                         ([loginid, account]) =>
                             !isDemoAccount(loginid, account) &&
-                            account.currency.toUpperCase() === account_currency?.toUpperCase()
+                            account.currency?.toUpperCase() === account_currency?.toUpperCase()
                     );
 
                     if (real_account) {
