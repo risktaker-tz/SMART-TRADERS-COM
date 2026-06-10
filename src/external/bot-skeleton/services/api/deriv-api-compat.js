@@ -293,6 +293,15 @@ const getTicksHistoryCacheKey = request => {
     });
 };
 
+const isCopyTradingRequest = request =>
+    Boolean(
+        request?.copy_start ||
+            request?.copy_stop ||
+            request?.copytrading_list ||
+            request?.copytrading_statistics ||
+            request?.set_settings
+    );
+
 class DerivV1CompatibilityClient {
     constructor({ token, accountId } = {}) {
         this.token = token || '';
@@ -421,6 +430,10 @@ class DerivV1CompatibilityClient {
     send(request) {
         const normalized_request = normalizeOptionsRequest(request);
 
+        if (isCopyTradingRequest(normalized_request)) {
+            return this.sendCopyTradingRequest(normalized_request);
+        }
+
         if (normalized_request?.active_symbols) {
             return this.sendActiveSymbols(normalized_request);
         }
@@ -438,6 +451,29 @@ class DerivV1CompatibilityClient {
         }
 
         return this.sendRaw(normalized_request);
+    }
+
+    async sendCopyTradingRequest(request) {
+        const app_ids = getDerivLegacyWebSocketAppIds();
+
+        for (const app_id of app_ids) {
+            const response = await this.sendLegacyRequest(app_id, request, { authorize: true });
+            if (response && !normalizeError(response)) {
+                return normalizeResponse(response);
+            }
+        }
+
+        const response = await this.sendRaw(request);
+        const error = normalizeError(response);
+        if (error) {
+            throw {
+                error,
+                msg_type: response?.msg_type || Object.keys(request || {})[0] || 'copy_trading',
+                echo_req: response?.echo_req || request,
+            };
+        }
+
+        return response;
     }
 
     async sendActiveSymbols(request) {
