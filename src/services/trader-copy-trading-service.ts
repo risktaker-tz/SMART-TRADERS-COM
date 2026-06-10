@@ -161,6 +161,9 @@ const createOrGetReadOnlyCopyToken = async (apiToken: string, loginid: string): 
     return createdToken;
 };
 
+const getCopyTradingUnsupportedMessage = () =>
+    'Deriv did not allow copy-sharing or copier-token generation from this session. Please enable copy trading from a supported real account and create a read-only API token in Deriv, then share that token with copiers.';
+
 /**
  * Enable copying for a trader account
  */
@@ -187,7 +190,11 @@ export const enableCopyingForAccount = async (loginid: string): Promise<string> 
         });
         
         if (response.error) {
-            throw new Error(response.error.message || 'Failed to enable copying');
+            throw new Error(
+                response.error.message === 'Unrecognised request'
+                    ? getCopyTradingUnsupportedMessage()
+                    : response.error.message || 'Failed to enable copying'
+            );
         }
 
         const states = getTraderAccountStates();
@@ -207,7 +214,7 @@ export const enableCopyingForAccount = async (loginid: string): Promise<string> 
             const tokenErrorMessage = tokenError instanceof Error ? tokenError.message : '';
             throw new Error(
                 tokenErrorMessage === 'Unrecognised request'
-                    ? 'Copy sharing was enabled, but Deriv did not allow automatic copier-token generation from this session. Create a read-only API token in Deriv and share that token with copiers.'
+                    ? getCopyTradingUnsupportedMessage()
                     : tokenErrorMessage || 'Copy sharing was enabled, but a copier token could not be generated automatically.'
             );
         }
