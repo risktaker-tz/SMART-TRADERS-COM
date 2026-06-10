@@ -96,6 +96,7 @@ const AccountSwitcher = observer(({
             }));
             
             await switchAccount(loginid);
+            closeAccountsDialog();
         }
     };
 

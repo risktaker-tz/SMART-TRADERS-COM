@@ -483,7 +483,10 @@ export default class ClientStore {
                 }
             }
             
-            if (!token) {
+            const activeStoredLoginid = localStorage.getItem('active_loginid') || this.loginid;
+            const isSwitchingAwayFromActive = Boolean(activeStoredLoginid && activeStoredLoginid !== loginid);
+
+            if (!token && !isSwitchingAwayFromActive) {
                 const sessionToken = this.getSessionToken();
                 if (sessionToken) {
                     token = sessionToken;
@@ -491,7 +494,7 @@ export default class ClientStore {
                 }
             }
 
-            if (!token) {
+            if (!token && !isSwitchingAwayFromActive) {
                 try {
                     const accountsList = JSON.parse(localStorage.getItem('accountsList') ?? '{}');
                     token = Object.values(accountsList).find(item => typeof item === 'string' && item.length >= 10) as
@@ -521,6 +524,46 @@ export default class ClientStore {
             
             // Mark this as an explicit account switch to prevent App.tsx interference
             sessionStorage.setItem('explicit_account_switch', 'true');
+
+            const storedAccount = this.accounts[loginid] || (() => {
+                try {
+                    const clientAccounts = JSON.parse(localStorage.getItem('clientAccounts') ?? '{}');
+                    const accountDetails = JSON.parse(localStorage.getItem('client_account_details') ?? '[]');
+                    return (
+                        clientAccounts?.[loginid] ||
+                        (Array.isArray(accountDetails)
+                            ? accountDetails.find((account: any) => account?.loginid === loginid || account?.account === loginid)
+                            : undefined)
+                    );
+                } catch {
+                    return undefined;
+                }
+            })();
+
+            const previousAccount = {
+                balance: this.balance,
+                currency: this.currency,
+                loginid: previousLoginid,
+            };
+
+            if (storedAccount) {
+                const existingAccountsList = JSON.parse(localStorage.getItem('accountsList') || '{}');
+                existingAccountsList[loginid] = token;
+                localStorage.setItem('accountsList', JSON.stringify(existingAccountsList));
+                localStorage.setItem('active_loginid', loginid);
+                localStorage.setItem('currency', storedAccount.currency || this.currency || 'USD');
+                localStorage.setItem('session_token', token);
+                localStorage.setItem('authToken', token);
+                setSessionToken(token);
+
+                this.setLoginId(loginid);
+                this.setCurrency(storedAccount.currency || this.currency || 'USD');
+                if (typeof storedAccount.balance === 'number' || typeof storedAccount.balance === 'string') {
+                    this.setBalance(storedAccount.balance.toString());
+                }
+
+                dispatchAccountChanged(loginid);
+            }
             
             // Re-authorize first (protrades-aligned): client.loginid is set only after re-auth
             // so run-panel's reaction runs after API is on the new session (fixes ticks_history retries)
@@ -533,6 +576,14 @@ export default class ClientStore {
                     
                     if (error) {
                         console.error('?? switchAccount: Authorization failed:', error);
+                        if (storedAccount && previousAccount.loginid) {
+                            this.setLoginId(previousAccount.loginid);
+                            this.setCurrency(previousAccount.currency);
+                            this.setBalance(previousAccount.balance);
+                            localStorage.setItem('active_loginid', previousAccount.loginid);
+                            localStorage.setItem('currency', previousAccount.currency);
+                            dispatchAccountChanged(previousAccount.loginid);
+                        }
                         sessionStorage.removeItem('explicit_account_switch');
                         return;
                     }
@@ -544,6 +595,14 @@ export default class ClientStore {
                             console.error('  Requested:', loginid);
                             console.error('  Authorized:', authorize.loginid);
                             console.error('  This indicates a token mismatch issue');
+                            if (storedAccount && previousAccount.loginid) {
+                                this.setLoginId(previousAccount.loginid);
+                                this.setCurrency(previousAccount.currency);
+                                this.setBalance(previousAccount.balance);
+                                localStorage.setItem('active_loginid', previousAccount.loginid);
+                                localStorage.setItem('currency', previousAccount.currency);
+                                dispatchAccountChanged(previousAccount.loginid);
+                            }
                             sessionStorage.removeItem('explicit_account_switch');
                             return;
                         }
@@ -619,6 +678,14 @@ export default class ClientStore {
                     }
                 } catch (authError) {
                     console.error('?? switchAccount: Authorization error:', authError);
+                    if (storedAccount && previousAccount.loginid) {
+                        this.setLoginId(previousAccount.loginid);
+                        this.setCurrency(previousAccount.currency);
+                        this.setBalance(previousAccount.balance);
+                        localStorage.setItem('active_loginid', previousAccount.loginid);
+                        localStorage.setItem('currency', previousAccount.currency);
+                        dispatchAccountChanged(previousAccount.loginid);
+                    }
                     sessionStorage.removeItem('explicit_account_switch');
                     return;
                 }
