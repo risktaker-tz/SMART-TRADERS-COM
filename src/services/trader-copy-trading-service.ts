@@ -162,7 +162,7 @@ const createOrGetReadOnlyCopyToken = async (apiToken: string, loginid: string): 
 };
 
 const getCopyTradingUnsupportedMessage = () =>
-    'Deriv did not allow copy-sharing or copier-token generation from this session. Please enable copy trading from a supported real account and create a read-only API token in Deriv, then share that token with copiers.';
+    'Deriv-managed copier tokens are not available through the current public API. Smart Traders copy trading will be upgraded with our own supported trader-and-copier routing system.';
 
 /**
  * Enable copying for a trader account
