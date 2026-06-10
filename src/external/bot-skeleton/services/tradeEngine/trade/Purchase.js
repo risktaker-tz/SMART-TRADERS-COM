@@ -2604,6 +2604,10 @@ export default Engine =>
         async prepareMultiMarketSynchronizedEntryScan() {
             const resolvedConfig = this.getMultiMarketSynchronizedEntryConfig?.() || {};
 
+            if (this.isRuntimeMonitorStopped?.()) {
+                return false;
+            }
+
             if (!resolvedConfig?.enabled || !resolvedConfig?.bollingerFilterEnabled) {
                 return false;
             }
@@ -2616,6 +2620,9 @@ export default Engine =>
             if (!enabledGroups.length) {
                 return false;
             }
+
+            const scanToken = `${Date.now()}:${Math.random()}`;
+            this.pendingMultiMarketScanToken = scanToken;
 
             notify('journal__text--info', 'Market evaluation started: preparing high-quality candidates for the next candle.', {
                 replace_key: 'multi-market-pre-entry-scan',
@@ -2637,6 +2644,9 @@ export default Engine =>
             });
 
             if (!uniqueMarkets.length) {
+                if (this.isRuntimeMonitorStopped?.() || this.pendingMultiMarketScanToken !== scanToken) {
+                    return false;
+                }
                 notify('journal__text--info', 'Market evaluation waiting: no open markets are ready yet.', {
                     replace_key: 'multi-market-pre-entry-scan',
                 });
@@ -2656,6 +2666,11 @@ export default Engine =>
                 topDownEnabled: Boolean(configuredFilter.topDownEnabled),
             };
             const { entries, errors } = await scanBollingerQualifiedMarkets(this, uniqueMarkets, effectiveFilter);
+
+            if (this.isRuntimeMonitorStopped?.() || this.pendingMultiMarketScanToken !== scanToken) {
+                return false;
+            }
+
             const qualifiedCount = entries.filter(
                 market => market.bollingerRiseConfirmed || market.bollingerFallConfirmed
             ).length;

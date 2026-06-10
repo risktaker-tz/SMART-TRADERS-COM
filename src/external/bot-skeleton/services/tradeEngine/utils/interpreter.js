@@ -758,6 +758,7 @@ const Interpreter = () => {
     async function terminateSession() {
         return new Promise((resolve, reject) => {
             try {
+                bot.tradeEngine.resetRuntimeMonitors?.();
                 $scope.stopped = true;
                 $scope.is_error_triggered = false;
                 globalObserver.emit('bot.stop');

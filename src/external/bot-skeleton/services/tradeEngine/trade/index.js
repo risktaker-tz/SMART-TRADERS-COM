@@ -107,6 +107,8 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             throw createError('NotInitialized', localize('Bot.init is not called'));
         }
 
+        this.enableRuntimeMonitors();
+
         // CRITICAL: Update accountInfo before EVERY trade to ensure we use the current active account
         // This prevents issues when user switches accounts between bot runs
         this.updateAccountInfo();
@@ -127,6 +129,22 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         // api_base.token and api_base.account_info are the single source of truth
         this.accountInfo = api_base.account_info;
         this.token = api_base.token;
+    }
+
+    isRuntimeMonitorStopped() {
+        return Boolean(this.runtimeMonitorsStopped || this.$scope?.stopped || api_base.is_stopping);
+    }
+
+    resetRuntimeMonitors() {
+        this.runtimeMonitorsStopped = true;
+        this.clearCandleOpenRuntimeMonitors?.();
+        this.activeCandleOpenMonitorCountdown = null;
+        this.activeCandleOpenTradeCountdown = null;
+        this.pendingMultiMarketScanToken = null;
+    }
+
+    enableRuntimeMonitors() {
+        this.runtimeMonitorsStopped = false;
     }
 
     ensureManagedStakeState() {

@@ -265,6 +265,11 @@ export default Engine =>
         }
 
         publishCandleOpenMonitorCountdown(countdown = {}) {
+            if (this.isRuntimeMonitorStopped?.()) {
+                this.clearCandleOpenMonitorCountdown();
+                return;
+            }
+
             const nextOpenEpoch = Number(countdown.nextOpenEpoch || 0);
             const secondsToOpen = Math.max(0, Math.ceil(nextOpenEpoch - this.getCurrentCountdownEpoch()));
 
@@ -286,6 +291,11 @@ export default Engine =>
         }
 
         startCandleOpenMonitorCountdown(countdown = {}) {
+            if (this.isRuntimeMonitorStopped?.()) {
+                this.clearCandleOpenMonitorCountdown();
+                return;
+            }
+
             const existing = this.activeCandleOpenMonitorCountdown;
             const sameCountdown =
                 existing?.replaceKey === countdown.replaceKey && existing?.nextOpenEpoch === countdown.nextOpenEpoch;
@@ -324,8 +334,19 @@ export default Engine =>
             this.activeCandleOpenMonitorCountdown = null;
         }
 
+        clearCandleOpenRuntimeMonitors() {
+            this.clearCandleOpenMonitorCountdown();
+            this.clearCandleOpenTradeCountdown();
+            this.candleOpenEntryStates = {};
+        }
+
         isCandleOpenEntry(rawConfig = {}) {
             const direction = rawConfig.direction === 'PUT' ? 'PUT' : 'CALL';
+            if (this.isRuntimeMonitorStopped?.()) {
+                this.clearCandleOpenRuntimeMonitors();
+                return false;
+            }
+
             const defaultInterval = Number(this.options?.candleInterval || window.BinaryBotPrivateCandleInterval || 60);
             const granularity = getCandleIntervalFromConfig(rawConfig, defaultInterval);
             const lastTick = this.getCachedLastTickRaw();
@@ -513,6 +534,11 @@ export default Engine =>
         }
 
         startCandleOpenTradeCountdownTimer() {
+            if (this.isRuntimeMonitorStopped?.()) {
+                this.clearCandleOpenTradeCountdown();
+                return;
+            }
+
             this.publishCandleOpenTradeCountdown();
 
             if (!this.candleOpenTradeCountdownTimer) {
