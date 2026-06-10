@@ -36,10 +36,10 @@ const CopyTrading = observer(() => {
                     center
                     history={mockHistory}
                 >
-                    <div label={<Localize i18n_default_text='Trader' />} id='trader-tab'>
+                    <div label={<Localize i18n_default_text='Share My Trades' />} id='trader-tab'>
                         <TraderTab />
                     </div>
-                    <div label={<Localize i18n_default_text='Copier' />} id='copier-tab'>
+                    <div label={<Localize i18n_default_text='Copy Traders' />} id='copier-tab'>
                         <CopierTab />
                     </div>
                 </Tabs>
@@ -49,4 +49,3 @@ const CopyTrading = observer(() => {
 });
 
 export default CopyTrading;
-

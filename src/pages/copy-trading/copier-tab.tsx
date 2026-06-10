@@ -17,6 +17,7 @@ import {
 } from '@/services/copy-trading-service';
 import { LabelPairedTrashSmRegularIcon } from '@deriv/quill-icons/LabelPaired';
 import { Localize, localize } from '@deriv-com/translations';
+import CopyTradingGuidance from './copy-trading-guidance';
 
 const CopierTab = observer(() => {
     const [tokens, setTokens] = useState<CopyTradingToken[]>([]);
@@ -130,21 +131,20 @@ const CopierTab = observer(() => {
 
     return (
         <div className='copy-trading__tab-content'>
-            <div className='copy-trading__info'>
-                <Text as='p' size='s' className='copy-trading__info-text'>
-                    <Localize i18n_default_text='Copy Trading is a popular trend in financial markets. It allows one user, called the Copier, to automatically replicate the trades of another user, known as the Trader. This way, copiers can benefit from the expertise of experienced traders without making all the trading decisions themselves. And now you are at the Copiers section where you will add traders token in this page and when the trader makes trades they will take effect in your account. Note: each account type has its own token eg a USD demo account, USD real account all have different tokens so only the enabled token account type copies the trades' />
-                </Text>
-            </div>
+            <CopyTradingGuidance
+                title='How copying works'
+                body='Add a trader token to copy trades from that trader into the account you are currently using. Each account type has its own token, so a USD demo account and a USD real account must be managed separately. Only enabled trader tokens can copy trades into your account.'
+            />
 
             <div className='copy-trading__section'>
                 <Text as='h3' size='m' weight='bold' className='copy-trading__section-title'>
-                    <Localize i18n_default_text='Add Traders-copier Token' />
+                    <Localize i18n_default_text='Add Trader Token' />
                 </Text>
                 <div className='copy-trading__form'>
                     <div className='copy-trading__form-row'>
                         <Input
                             type='text'
-                            label={localize('Traders name')}
+                            label={localize('Trader name')}
                             value={username}
                             onChange={(e: React.ChangeEvent<HTMLInputElement>) => setUsername(e.target.value)}
                             placeholder={localize('Enter trader name')}
@@ -180,7 +180,7 @@ const CopierTab = observer(() => {
 
             <div className='copy-trading__section'>
                 <Text as='h3' size='m' weight='bold' className='copy-trading__section-title'>
-                    <Localize i18n_default_text='Traders you are copying trades' />
+                    <Localize i18n_default_text='Copied Traders' />
                 </Text>
                 {tokens.length === 0 ? (
                     <div className='copy-trading__empty'>
@@ -226,9 +226,17 @@ const CopierTab = observer(() => {
                                                 </Text>
                                             </td>
                                             <td>
+                                                <span
+                                                    className={classNames('copy-trading__status-badge', {
+                                                        'copy-trading__status-badge--active': token.is_enabled,
+                                                        'copy-trading__status-badge--inactive': !token.is_enabled,
+                                                    })}
+                                                >
+                                                    {token.is_enabled ? localize('Active') : localize('Paused')}
+                                                </span>
                                                 <div className='copy-trading__actions'>
                                                     <Button
-                                                        text={token.is_enabled ? localize('Disable') : localize('Enable')}
+                                                        text={token.is_enabled ? localize('Stop copying') : localize('Resume copying')}
                                                         onClick={() => handleToggleToken(token)}
                                                         is_loading={isTokenLoading}
                                                         is_disabled={isTokenLoading}
@@ -266,4 +274,3 @@ const CopierTab = observer(() => {
 });
 
 export default CopierTab;
-

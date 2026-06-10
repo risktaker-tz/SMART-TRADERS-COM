@@ -17,6 +17,7 @@ import {
 } from '@/services/trader-copy-trading-service';
 import { LabelPairedCopySmRegularIcon } from '@deriv/quill-icons/LabelPaired';
 import { Localize, localize } from '@deriv-com/translations';
+import CopyTradingGuidance from './copy-trading-guidance';
 
 const TraderTab = observer(() => {
     const { accountList } = useApiBase();
@@ -69,10 +70,7 @@ const TraderTab = observer(() => {
         // MobX observer() will track accesses to client.accounts and trigger re-renders
         const mergedAccounts = getSortedAccountList(accountList, client.accounts);
         
-        // Filter out demo accounts (only show real accounts for copy trading)
-        const realAccounts = mergedAccounts.filter(account => !account.is_virtual);
-        
-        return realAccounts.map(account => {
+        return mergedAccounts.map(account => {
             const state = accountStates[account.loginid] || {
                 loginid: account.loginid,
                 is_copying_enabled: false,
@@ -140,15 +138,14 @@ const TraderTab = observer(() => {
 
     return (
         <div className='copy-trading__tab-content'>
-            <div className='copy-trading__info'>
-                <Text as='p' size='s' className='copy-trading__info-text'>
-                    <Localize i18n_default_text='Copy Trading is a popular trend in financial markets. It allows one user, called the Copier, to automatically replicate the trades of another user, known as the Trader. This way, copiers can benefit from the expertise of experienced traders without making all the trading decisions themselves. And now you are at the traders section where you will generate a copiers token in this page and give it to your traders so they copy the trades' />
-                </Text>
-            </div>
+            <CopyTradingGuidance
+                title='How sharing works'
+                body='Enable copy access on the account you want others to follow, then share the generated token with your copiers. Copiers use that token in their Copy Traders section, and trades from the enabled account can be copied into their accounts.'
+            />
 
             <div className='copy-trading__section'>
                 <Text as='h3' size='m' weight='bold' className='copy-trading__section-title'>
-                    <Localize i18n_default_text='My Accounts' />
+                    <Localize i18n_default_text='Accounts Available for Copying' />
                 </Text>
                 {traderAccounts.length === 0 ? (
                     <div className='copy-trading__empty'>
@@ -200,7 +197,7 @@ const TraderTab = observer(() => {
                                                     {account.copiers_token ? (
                                                         <>
                                                             <Text as='span' size='xs' className='copy-trading__token'>
-                                                                {account.copiers_token}
+                                                                {`${account.copiers_token.substring(0, 4)}*********`}
                                                             </Text>
                                                             <button
                                                                 className={classNames('copy-trading__copy-btn', {
@@ -237,11 +234,21 @@ const TraderTab = observer(() => {
                                                 </div>
                                             </td>
                                             <td>
+                                                <span
+                                                    className={classNames('copy-trading__status-badge', {
+                                                        'copy-trading__status-badge--active': account.is_copying_enabled,
+                                                        'copy-trading__status-badge--inactive': !account.is_copying_enabled,
+                                                    })}
+                                                >
+                                                    {account.is_copying_enabled
+                                                        ? localize('Available')
+                                                        : localize('Not sharing')}
+                                                </span>
                                                 <Button
                                                     text={
                                                         account.is_copying_enabled
-                                                            ? localize('Disable')
-                                                            : localize('Enable')
+                                                            ? localize('Disable sharing')
+                                                            : localize('Enable sharing')
                                                     }
                                                     onClick={() => handleToggleCopying(account.loginid, account.is_copying_enabled)}
                                                     is_loading={isAccountLoading}
@@ -267,4 +274,3 @@ const TraderTab = observer(() => {
 });
 
 export default TraderTab;
-

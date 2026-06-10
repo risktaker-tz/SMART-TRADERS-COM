@@ -1,6 +1,6 @@
 import copyTradingConnectionManager from './copy-trading-connection-manager';
 import { api_base } from '@/external/bot-skeleton';
-import { TAuthData } from '@/types/api-types';
+import { V2GetActiveClientId, V2GetActiveToken } from '@/external/bot-skeleton/services/api/appId';
 
 export interface CopyTradingToken {
     id: string;
@@ -172,16 +172,38 @@ export const validateCopyTradingToken = async (
     }
 };
 
+const sendCopyTradingOperation = async (request: Record<string, unknown>) => {
+    const activeToken = V2GetActiveToken?.();
+    const activeLoginid = V2GetActiveClientId?.();
+
+    if (activeToken && activeLoginid) {
+        try {
+            const copyTradingApiModule = await import('@/external/bot-skeleton/services/api/copy-trading-api');
+            const copyTradingApi = copyTradingApiModule.default;
+
+            if (!copyTradingApi?.api) {
+                await copyTradingApi.init();
+            }
+
+            return await copyTradingApi.sendWithAuth(activeToken, activeLoginid, request);
+        } catch (error) {
+            console.warn('Active-account copy trading connection failed, trying shared API fallback.', error);
+        }
+    }
+
+    if (!api_base?.api) {
+        throw new Error('API not available');
+    }
+
+    return await api_base.api.send(request);
+};
+
 /**
  * Start copy trading for a token using Deriv's copy_start API
  */
 export const startCopyTrading = async (token: string): Promise<void> => {
     try {
-        if (!api_base?.api) {
-            throw new Error('API not available');
-        }
-
-        const response: any = await api_base.api.send({ copy_start: token });
+        const response: any = await sendCopyTradingOperation({ copy_start: token });
         
         if (response?.error) {
             throw response.error;
@@ -202,11 +224,7 @@ export const startCopyTrading = async (token: string): Promise<void> => {
  */
 export const stopCopyTrading = async (token: string): Promise<void> => {
     try {
-        if (!api_base?.api) {
-            throw new Error('API not available');
-        }
-
-        const response: any = await api_base.api.send({ copy_stop: token });
+        const response: any = await sendCopyTradingOperation({ copy_stop: token });
         
         if (response?.error) {
             throw response.error;
@@ -421,4 +439,3 @@ export const subscribeToTokenBalance = async (
         return null;
     }
 };
-
