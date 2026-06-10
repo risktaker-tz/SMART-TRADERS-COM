@@ -11,7 +11,10 @@ let delayIndex = 0;
 let purchase_reference;
 const BOLLINGER_SCAN_CACHE_TTL_MS = 25000;
 const BOLLINGER_SCAN_CACHE_LIMIT = 8;
+const TOP_DOWN_ALIGNMENT_CACHE_TTL_MS = 10 * 60 * 1000;
+const TOP_DOWN_ALIGNMENT_CACHE_LIMIT = 160;
 const bollingerScanCache = new Map();
+const topDownAlignmentCache = new Map();
 
 const toNumber = (value, fallback) => {
     const number = Number(value);
@@ -36,6 +39,20 @@ const durationToMilliseconds = (duration, durationUnit, fallback = 10000) => {
     }
 
     return fallback;
+};
+
+const formatDurationLabel = (duration, durationUnit) => {
+    const value = Math.max(1, Math.floor(toNumber(duration, 1)));
+    const unit = String(durationUnit || 't').toLowerCase();
+    const labels = {
+        d: value === 1 ? 'day' : 'days',
+        h: value === 1 ? 'hour' : 'hours',
+        m: value === 1 ? 'minute' : 'minutes',
+        s: value === 1 ? 'second' : 'seconds',
+        t: value === 1 ? 'tick' : 'ticks',
+    };
+
+    return `${value} ${labels[unit] || 'ticks'}`;
 };
 
 const getResolvedCurrency = tradeEngine =>
@@ -131,6 +148,19 @@ const getTopDownAlignment = async (market, config) => {
         };
     }
 
+    const cacheKey = [
+        market.symbol,
+        config.bollingerPeriod,
+        config.bollingerDeviation,
+        config.bollingerShift,
+        config.bollingerApplyTo,
+    ].join('|');
+    const cachedAlignment = topDownAlignmentCache.get(cacheKey);
+
+    if (cachedAlignment && Date.now() - cachedAlignment.timestamp < TOP_DOWN_ALIGNMENT_CACHE_TTL_MS) {
+        return cachedAlignment.result;
+    }
+
     const period = normalizePositiveInt(config.bollingerPeriod, 10, 200);
     const shift = Math.max(0, Math.floor(Number(config.bollingerShift) || 0));
     const deviation = Number.isFinite(Number(config.bollingerDeviation)) ? Number(config.bollingerDeviation) : 0.9;
@@ -153,10 +183,21 @@ const getTopDownAlignment = async (market, config) => {
     const rise = dailyBias === 'rise' && fourHourBias === 'rise' && oneHourPrice > oneHourUpper;
     const fall = dailyBias === 'fall' && fourHourBias === 'fall' && oneHourPrice < oneHourLower;
 
-    return {
+    const result = {
         rise,
         fall,
     };
+
+    topDownAlignmentCache.set(cacheKey, {
+        result,
+        timestamp: Date.now(),
+    });
+
+    while (topDownAlignmentCache.size > TOP_DOWN_ALIGNMENT_CACHE_LIMIT) {
+        topDownAlignmentCache.delete(topDownAlignmentCache.keys().next().value);
+    }
+
+    return result;
 };
 
 const getCandleDirectionQuality = (candles, targetCandle, side) => {
@@ -267,6 +308,33 @@ const getBollingerSideStrength = (markets, side) => {
     }, 0);
 
     return topScore * 2 + qualityBonus + topMarkets.length * 0.25;
+};
+
+const getMarketName = market => market?.displayName || market?.name || market?.symbol || 'selected market';
+
+const getCandidateSummary = (markets = [], side = 'rise', limit = 3) => {
+    const scoreKey = side === 'fall' ? 'fallScore' : 'riseScore';
+    return [...markets]
+        .sort((first, second) => Number(second[scoreKey] || 0) - Number(first[scoreKey] || 0))
+        .slice(0, limit)
+        .map(getMarketName)
+        .join(', ');
+};
+
+const getDirectionTone = side => (side === 'fall' ? 'downward' : 'upward');
+
+const getMinutePhaseContext = scanContext => {
+    const granularity = normalizePositiveInt(scanContext?.granularity, 60, 31536000);
+    const totalPhases = Math.max(1, Math.ceil(granularity / 60));
+    const phaseRemaining = Math.max(1, Math.min(totalPhases, Math.ceil(Number(scanContext?.secondsToNextCandle || 0) / 60)));
+    const phaseNumber = Math.max(1, Math.min(totalPhases, totalPhases - phaseRemaining + 1));
+
+    return {
+        isFinalMinute: phaseRemaining <= 1,
+        phaseNumber,
+        phaseRemaining,
+        totalPhases,
+    };
 };
 
 const getGranularityFromBollingerConfig = (tradeEngine, config) => {
@@ -2435,7 +2503,10 @@ export default Engine =>
                 'journal__text--info',
                 `Synchronized market entry: selected ${compactSelectedMarkets
                     .map(market => market.displayName || market.symbol)
-                    .join(', ')} for ${effectiveContractType === 'PUT' ? 'Fall' : 'Rise'} execution.`
+                    .join(', ')} for ${effectiveContractType === 'PUT' ? 'Fall' : 'Rise'} execution. Duration: ${formatDurationLabel(
+                    this.tradeOptions?.duration,
+                    this.tradeOptions?.duration_unit
+                )}.`
             );
             contractStatus({
                 id: 'contract.purchase_sent',
@@ -2601,7 +2672,7 @@ export default Engine =>
                 });
         }
 
-        async prepareMultiMarketSynchronizedEntryScan() {
+        async prepareMultiMarketSynchronizedEntryScan(scanContext = {}) {
             const resolvedConfig = this.getMultiMarketSynchronizedEntryConfig?.() || {};
 
             if (this.isRuntimeMonitorStopped?.()) {
@@ -2623,10 +2694,19 @@ export default Engine =>
 
             const scanToken = `${Date.now()}:${Math.random()}`;
             this.pendingMultiMarketScanToken = scanToken;
+            const phaseContext = getMinutePhaseContext(scanContext);
+            const phaseLabel =
+                phaseContext.totalPhases > 1
+                    ? `phase ${phaseContext.phaseNumber}/${phaseContext.totalPhases}`
+                    : 'current phase';
 
-            notify('journal__text--info', 'Market evaluation started: preparing high-quality candidates for the next candle.', {
-                replace_key: 'multi-market-pre-entry-scan',
-            });
+            notify(
+                'journal__text--info',
+                `Market evaluation ${phaseLabel}: checking market strength for the next candle window.`,
+                {
+                    replace_key: 'multi-market-pre-entry-scan',
+                }
+            );
 
             const groupMarkets = await Promise.all(
                 enabledGroups.map(group => getAdvancedMarketGroupSymbols(group).catch(() => []))
@@ -2671,19 +2751,50 @@ export default Engine =>
                 return false;
             }
 
-            const qualifiedCount = entries.filter(
-                market => market.bollingerRiseConfirmed || market.bollingerFallConfirmed
-            ).length;
+            const selectedSideFromContract = getRiseFallSideFromContracts(this.options?.contractTypes);
+            const configuredSide =
+                configuredFilter.enabled && ['auto', 'rise', 'fall'].includes(configuredFilter.mode)
+                    ? configuredFilter.mode
+                    : selectedSideFromContract;
+            const riseMarkets = entries
+                .filter(market => market.bollingerRiseConfirmed)
+                .sort((first, second) => second.riseScore - first.riseScore || second.lastEpoch - first.lastEpoch);
+            const fallMarkets = entries
+                .filter(market => market.bollingerFallConfirmed)
+                .sort((first, second) => second.fallScore - first.fallScore || second.lastEpoch - first.lastEpoch);
+            const recoveryLockedSide = getIndependentRecoveryLockedSide(this.independentPositionRecovery);
+            let effectiveSide = recoveryLockedSide;
 
-            notify(
-                'journal__text--info',
-                qualifiedCount
-                    ? `Market evaluation ready: ${qualifiedCount} qualified candidate(s) prepared for next candle execution.`
-                    : 'Market evaluation waiting: no qualified candidate is ready yet; monitoring continues.',
-                {
-                    replace_key: 'multi-market-pre-entry-scan',
+            if (!effectiveSide) {
+                if (configuredSide === 'rise' || configuredSide === 'fall') {
+                    effectiveSide = configuredSide;
+                } else if (riseMarkets.length || fallMarkets.length) {
+                    const riseStrength = getBollingerSideStrength(riseMarkets, 'rise');
+                    const fallStrength = getBollingerSideStrength(fallMarkets, 'fall');
+                    effectiveSide = riseStrength >= fallStrength ? 'rise' : 'fall';
                 }
-            );
+            }
+
+            const candidateMarkets = effectiveSide === 'fall' ? fallMarkets : riseMarkets;
+            const candidateSummary = getCandidateSummary(candidateMarkets, effectiveSide, phaseContext.totalPhases <= 5 ? 4 : 3);
+            const directionTone = getDirectionTone(effectiveSide);
+
+            if (effectiveSide) {
+                this.multiMarketSynchronizedEntry = {
+                    ...(this.multiMarketSynchronizedEntry || resolvedConfig),
+                    lastEffectiveSide: effectiveSide,
+                };
+            }
+
+            const evaluationMessage = candidateMarkets.length
+                ? phaseContext.isFinalMinute
+                    ? `Final market standing: ${directionTone} side locked on ${candidateSummary}. Ready for candle-open execution if conditions remain valid.`
+                    : `Market evaluation ${phaseLabel}: ${directionTone} side leads. Best watch: ${candidateSummary}. Reason: aligned higher-timeframe pressure with fresh closed-candle momentum.`
+                : `Market evaluation ${phaseLabel}: no qualified market is locked yet; monitoring continues.`;
+
+            notify('journal__text--info', evaluationMessage, {
+                replace_key: 'multi-market-pre-entry-scan',
+            });
 
             if (errors.length) {
                 notify(

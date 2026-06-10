@@ -380,17 +380,24 @@ export default Engine =>
             const isInsideEntryWindow = secondsIntoCandle <= entryWindowSeconds;
             this.clearExpiredCandleOpenTradeCountdown(epoch);
             const prepareNextCandleMarketEvaluation = () => {
-                if (secondsToNextCandle < 10 || secondsToNextCandle > 20) {
-                    return;
-                }
-
+                const totalMinutePhases = Math.max(1, Math.ceil(granularity / 60));
+                const phaseRemaining = Math.max(1, Math.min(totalMinutePhases, Math.ceil(secondsToNextCandle / 60)));
                 const nextCandleKey = candleKey + 1;
-                if (state.lastPreparedCandleKey === nextCandleKey) {
+                const phaseKey = `${nextCandleKey}:${phaseRemaining}`;
+
+                if (state.lastPreparedPhaseKey === phaseKey) {
                     return;
                 }
 
-                state.lastPreparedCandleKey = nextCandleKey;
-                Promise.resolve(this.prepareMultiMarketSynchronizedEntryScan?.()).catch(error => {
+                state.lastPreparedPhaseKey = phaseKey;
+                Promise.resolve(
+                    this.prepareMultiMarketSynchronizedEntryScan?.({
+                        granularity,
+                        secondsToNextCandle,
+                        phaseRemaining,
+                        totalMinutePhases,
+                    })
+                ).catch(error => {
                     notify(
                         'journal__text--warn',
                         `Market evaluation waiting: ${error?.message || 'market data is still preparing.'}`,
