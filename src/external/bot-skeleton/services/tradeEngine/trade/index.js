@@ -164,6 +164,8 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         notify('journal__text--info', 'Bot stopped: market evaluation is off.', {
             replace_key: 'multi-market-pre-entry-scan',
         });
+
+        api_base.toggleRunButton(false);
     }
 
     enableRuntimeMonitors() {
