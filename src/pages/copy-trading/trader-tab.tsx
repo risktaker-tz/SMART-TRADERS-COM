@@ -110,6 +110,8 @@ const TraderTab = observer(() => {
             
         } catch (error) {
             console.error('Error toggling copying:', error);
+            const newStates = getTraderAccountStates();
+            setAccountStates(newStates);
             setError(
                 error instanceof Error
                     ? error.message

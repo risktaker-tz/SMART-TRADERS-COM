@@ -190,10 +190,28 @@ export const enableCopyingForAccount = async (loginid: string): Promise<string> 
             throw new Error(response.error.message || 'Failed to enable copying');
         }
 
-        const copiersToken = await createOrGetReadOnlyCopyToken(apiToken, loginid);
-        
         const states = getTraderAccountStates();
-        
+
+        let copiersToken = '';
+        try {
+            copiersToken = await createOrGetReadOnlyCopyToken(apiToken, loginid);
+        } catch (tokenError) {
+            states[loginid] = {
+                loginid,
+                is_copying_enabled: true,
+                copiers_token: '',
+            };
+
+            saveTraderAccountStates(states);
+
+            const tokenErrorMessage = tokenError instanceof Error ? tokenError.message : '';
+            throw new Error(
+                tokenErrorMessage === 'Unrecognised request'
+                    ? 'Copy sharing was enabled, but Deriv did not allow automatic copier-token generation from this session. Create a read-only API token in Deriv and share that token with copiers.'
+                    : tokenErrorMessage || 'Copy sharing was enabled, but a copier token could not be generated automatically.'
+            );
+        }
+
         states[loginid] = {
             loginid,
             is_copying_enabled: true,
