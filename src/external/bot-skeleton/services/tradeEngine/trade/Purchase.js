@@ -2445,6 +2445,32 @@ export default Engine =>
             const selectedSymbols = new Set();
             const lockedMarketMessages = [];
 
+            const cancelCandleOpenTradeWindow = () => {
+                this.clearCandleOpenTradeCountdown?.();
+                if (typeof this.candleOpenWaitingForEntry !== 'undefined') {
+                    this.candleOpenWaitingForEntry = true;
+                }
+            };
+
+            if (resolvedConfig.bollingerFilterEnabled && candidateMarkets.length < requestedCount) {
+                const candidateSummary = getCandidateSummary(
+                    candidateMarkets,
+                    effectiveContractType === 'PUT' ? 'fall' : 'rise',
+                    requestedCount
+                );
+                const details = `Need ${requestedCount} qualified market(s), but only ${candidateMarkets.length} are ready${
+                    candidateSummary ? `: ${candidateSummary}` : ''
+                }. Waiting for the next evaluation window.`;
+                cancelCandleOpenTradeWindow();
+                this.setHedgePairEvent({
+                    status: 'multi_market_waiting',
+                    title: 'Multi-market entry waiting',
+                    details,
+                });
+                notify('journal__text--info', `Multi-market entry waiting: ${details}`);
+                return Promise.resolve();
+            }
+
             if (this.independentPositionRecovery?.enabled) {
                 for (let index = 0; index < requestedCount; index += 1) {
                     const positionKey = this.normalizeIndependentPositionKey?.(effectiveContractType, index);
@@ -2518,6 +2544,7 @@ export default Engine =>
                 const details = `Need ${requestedCount} qualified market(s), but only ${selectedEntries.length} are ready${
                     selectedSummary ? `: ${selectedSummary}` : ''
                 }. Waiting for the next evaluation window.`;
+                cancelCandleOpenTradeWindow();
                 this.setHedgePairEvent({
                     status: 'multi_market_waiting',
                     title: 'Multi-market entry waiting',
