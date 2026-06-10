@@ -3,12 +3,16 @@ const ALLOWED_CLIENT_IDS = new Set(['33o1AwXxVY6L5Bj5WDP1y', '122642']);
 const ALLOWED_REDIRECT_ORIGINS = new Set(['https://dsmarttraders.site', 'https://www.dsmarttraders.site']);
 const ALLOWED_REQUEST_ORIGINS = new Set(['https://dsmarttraders.site', 'https://www.dsmarttraders.site']);
 const MAX_BODY_BYTES = 16 * 1024;
+const OAUTH_CODE_PATTERN = /^[A-Za-z0-9._~-]{10,2048}$/;
+const PKCE_VERIFIER_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/;
 
 const sendJson = (response, statusCode, payload) => {
     response.statusCode = statusCode;
-    response.setHeader('Content-Type', 'application/json');
+    response.setHeader('Content-Type', 'application/json; charset=utf-8');
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.setHeader('Referrer-Policy', 'no-referrer');
+    response.setHeader('X-Frame-Options', 'DENY');
     response.end(JSON.stringify(payload));
 };
 
@@ -64,19 +68,29 @@ module.exports = async (request, response) => {
             return;
         }
 
-        if (!ALLOWED_CLIENT_IDS.has(String(client_id))) {
+        const normalizedClientId = String(client_id).trim();
+        const normalizedCode = String(code).trim();
+        const normalizedVerifier = String(code_verifier).trim();
+        const normalizedRedirectUri = String(redirect_uri).trim();
+
+        if (!ALLOWED_CLIENT_IDS.has(normalizedClientId)) {
             sendJson(response, 403, { error: 'Unsupported Deriv client_id' });
             return;
         }
 
-        if (typeof code_verifier !== 'string' || code_verifier.length < 43 || code_verifier.length > 128) {
+        if (!OAUTH_CODE_PATTERN.test(normalizedCode)) {
+            sendJson(response, 400, { error: 'Invalid OAuth code' });
+            return;
+        }
+
+        if (!PKCE_VERIFIER_PATTERN.test(normalizedVerifier)) {
             sendJson(response, 400, { error: 'Invalid code_verifier' });
             return;
         }
 
         let parsedRedirect;
         try {
-            parsedRedirect = new URL(redirect_uri);
+            parsedRedirect = new URL(normalizedRedirectUri);
         } catch {
             sendJson(response, 400, { error: 'Invalid redirect_uri' });
             return;
@@ -92,10 +106,10 @@ module.exports = async (request, response) => {
 
         const form = new URLSearchParams();
         form.set('grant_type', 'authorization_code');
-        form.set('client_id', client_id);
-        form.set('code', code);
-        form.set('code_verifier', code_verifier);
-        form.set('redirect_uri', redirect_uri);
+        form.set('client_id', normalizedClientId);
+        form.set('code', normalizedCode);
+        form.set('code_verifier', normalizedVerifier);
+        form.set('redirect_uri', normalizedRedirectUri);
 
         const derivResponse = await fetch(TOKEN_ENDPOINT, {
             method: 'POST',

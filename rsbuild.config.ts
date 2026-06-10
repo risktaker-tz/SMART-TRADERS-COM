@@ -50,12 +50,13 @@ export default defineConfig({
         },
     },
     output: {
+        sourceMap: false,
         copy: [
             {
                 from: 'node_modules/@deriv-com/derivatives-charts/dist/*',
                 to: 'js/smartcharts/[name][ext]',
                 globOptions: {
-                    ignore: ['**/*.LICENSE.txt'],
+                    ignore: ['**/*.LICENSE.txt', '**/*.map'],
                 },
             },
             { from: 'node_modules/@deriv-com/derivatives-charts/dist/chart/assets/*', to: 'assets/[name][ext]' },
