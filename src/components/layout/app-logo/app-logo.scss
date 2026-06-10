@@ -5,35 +5,16 @@
         height: 64px;
         display: flex;
         align-items: center;
-        justify-content: center;
-        flex: 0 0 auto;
 
         // Only show border on desktop when menu links are present
         @media (width >= 768px) {
             border-inline-end: 1px solid var(--general-section-1);
         }
 
-        @media (width < 768px) {
-            height: 40px;
-            padding-inline-start: 0.6rem;
-            padding-inline-end: 0.8rem;
-        }
-
         &-image {
             display: block;
-            height: 36px;
-            width: 36px;
-            min-width: 36px;
-            border-radius: 6px;
-            background: #ff334a;
-            object-fit: cover;
-            box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.9), 0 2px 8px rgba(255, 51, 74, 0.28);
-
-            @media (width < 768px) {
-                height: 38px;
-                width: 38px;
-                min-width: 38px;
-            }
+            height: 32px;
+            width: 32px;
         }
     }
 }
