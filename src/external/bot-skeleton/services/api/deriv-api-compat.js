@@ -467,7 +467,7 @@ class DerivV1CompatibilityClient {
         const response = await this.sendRaw(request);
         const error = normalizeError(response);
         if (error) {
-            throw {
+            return {
                 error,
                 msg_type: response?.msg_type || Object.keys(request || {})[0] || 'copy_trading',
                 echo_req: response?.echo_req || request,
