@@ -2722,6 +2722,28 @@ export default Engine =>
                 return false;
             }
 
+            if (this.multiMarketSynchronizedEntryScanInProgress) {
+                const phaseContext = getMinutePhaseContext(scanContext);
+                const phaseLabel =
+                    phaseContext.totalPhases > 1
+                        ? `phase ${phaseContext.phaseNumber}/${phaseContext.totalPhases}`
+                        : 'current phase';
+                const locked = this.multiMarketSynchronizedEntryLocked;
+                const lockedMessage =
+                    locked?.candidates?.length && locked?.side
+                        ? `Current lock remains ${locked.side === 'fall' ? 'Fall' : 'Rise'} on ${getCandidateSummary(
+                              locked.candidates,
+                              locked.side,
+                              locked.candidates.length
+                          )}.`
+                        : 'Deep scan is still completing; countdown remains armed.';
+
+                notify('journal__text--info', `Market evaluation ${phaseLabel}: ${lockedMessage}`, {
+                    replace_key: 'multi-market-pre-entry-scan',
+                });
+                return false;
+            }
+
             const enabledGroups = (Array.isArray(resolvedConfig.groups) ? resolvedConfig.groups : [])
                 .filter(groupConfig => groupConfig?.enabled)
                 .map(groupConfig => groupConfig.group)
@@ -2733,6 +2755,7 @@ export default Engine =>
 
             const scanToken = `${Date.now()}:${Math.random()}`;
             this.pendingMultiMarketScanToken = scanToken;
+            this.multiMarketSynchronizedEntryScanInProgress = true;
             const phaseContext = getMinutePhaseContext(scanContext);
             const requestedCount = getRequestedMarketCount(resolvedConfig);
             const phaseLabel =
@@ -2748,9 +2771,10 @@ export default Engine =>
                 }
             );
 
-            const groupMarkets = await Promise.all(
-                enabledGroups.map(group => getAdvancedMarketGroupSymbols(group).catch(() => []))
-            );
+            try {
+                const groupMarkets = await Promise.all(
+                    enabledGroups.map(group => getAdvancedMarketGroupSymbols(group).catch(() => []))
+                );
             const uniqueMarkets = [];
             const seenSymbols = new Set();
 
@@ -2859,6 +2883,9 @@ export default Engine =>
             }
 
             return true;
+            } finally {
+                this.multiMarketSynchronizedEntryScanInProgress = false;
+            }
         }
         getPurchaseReference = () => purchase_reference;
         regeneratePurchaseReference = () => {
