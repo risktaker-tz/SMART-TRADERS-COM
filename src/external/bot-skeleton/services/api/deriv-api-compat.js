@@ -299,6 +299,7 @@ const isCopyTradingRequest = request =>
             request?.copy_stop ||
             request?.copytrading_list ||
             request?.copytrading_statistics ||
+            request?.api_token ||
             request?.set_settings
     );
 

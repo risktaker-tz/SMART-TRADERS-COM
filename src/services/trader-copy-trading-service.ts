@@ -106,6 +106,61 @@ export const getAccountToken = (loginid: string): string | null => {
     }
 };
 
+const getCopyTradingApi = async () => {
+    const copy_trading_api = await import('@/external/bot-skeleton/services/api/copy-trading-api');
+
+    if (!copy_trading_api.default?.api) {
+        await copy_trading_api.default.init();
+    }
+
+    return copy_trading_api.default;
+};
+
+const getCopyTokenName = (loginid: string) => `smart_traders_copy_${loginid}`.slice(0, 32);
+
+const extractTokenFromResponse = (response: any, tokenName: string): string => {
+    const tokens = response?.api_token?.tokens || [];
+    const matchingToken = tokens.find((token: any) => token?.display_name === tokenName && token?.token);
+    return matchingToken?.token || '';
+};
+
+const createOrGetReadOnlyCopyToken = async (apiToken: string, loginid: string): Promise<string> => {
+    const copyTradingApi = await getCopyTradingApi();
+    const tokenName = getCopyTokenName(loginid);
+
+    const listResponse = await copyTradingApi.sendWithAuth(apiToken, loginid, {
+        api_token: 1,
+        loginid,
+    });
+
+    if (listResponse?.error) {
+        throw new Error(listResponse.error.message || 'Failed to read copy trading tokens.');
+    }
+
+    const existingToken = extractTokenFromResponse(listResponse, tokenName);
+    if (existingToken) return existingToken;
+
+    const createResponse = await copyTradingApi.sendWithAuth(apiToken, loginid, {
+        api_token: 1,
+        loginid,
+        new_token: tokenName,
+        new_token_scopes: ['read'],
+        valid_for_current_ip_only: 0,
+    });
+
+    if (createResponse?.error) {
+        throw new Error(createResponse.error.message || 'Failed to create a read-only copier token.');
+    }
+
+    const createdToken = extractTokenFromResponse(createResponse, tokenName);
+
+    if (!createdToken) {
+        throw new Error('Copy access was enabled, but Deriv did not return a copier token.');
+    }
+
+    return createdToken;
+};
+
 /**
  * Enable copying for a trader account
  */
@@ -122,16 +177,10 @@ export const enableCopyingForAccount = async (loginid: string): Promise<string> 
             throw new Error(`A valid Deriv copy trading token was not found for account ${loginid}. Please switch to this account or log in again.`);
         }
 
-        // Import copy trading API (dedicated connection for copy trading operations)
-        const copy_trading_api = await import('@/external/bot-skeleton/services/api/copy-trading-api');
-        
-        // Ensure API is initialized
-        if (!copy_trading_api.default?.api) {
-            await copy_trading_api.default.init();
-        }
+        const copyTradingApi = await getCopyTradingApi();
         
         // Authorize the account and call set_settings API to enable copying
-        const response = await copy_trading_api.default.sendWithAuth(apiToken, loginid, {
+        const response = await copyTradingApi.sendWithAuth(apiToken, loginid, {
             set_settings: 1,
             allow_copiers: 1,
             loginid: loginid,
@@ -140,18 +189,20 @@ export const enableCopyingForAccount = async (loginid: string): Promise<string> 
         if (response.error) {
             throw new Error(response.error.message || 'Failed to enable copying');
         }
+
+        const copiersToken = await createOrGetReadOnlyCopyToken(apiToken, loginid);
         
         const states = getTraderAccountStates();
         
         states[loginid] = {
             loginid,
             is_copying_enabled: true,
-            copiers_token: apiToken,
+            copiers_token: copiersToken,
         };
         
         saveTraderAccountStates(states);
         
-        return apiToken;
+        return copiersToken;
     } catch (error) {
         console.error('Error enabling copying for account:', error);
         throw error;
@@ -170,16 +221,10 @@ export const disableCopyingForAccount = async (loginid: string): Promise<void> =
             throw new Error(`API token not found for account ${loginid}. Please ensure you are logged in.`);
         }
 
-        // Import copy trading API (dedicated connection for copy trading operations)
-        const copy_trading_api = await import('@/external/bot-skeleton/services/api/copy-trading-api');
-        
-        // Ensure API is initialized
-        if (!copy_trading_api.default?.api) {
-            await copy_trading_api.default.init();
-        }
+        const copyTradingApi = await getCopyTradingApi();
         
         // Authorize the account and call set_settings API to disable copying
-        const response = await copy_trading_api.default.sendWithAuth(apiToken, loginid, {
+        const response = await copyTradingApi.sendWithAuth(apiToken, loginid, {
             set_settings: 1,
             allow_copiers: 0,
             loginid: loginid,

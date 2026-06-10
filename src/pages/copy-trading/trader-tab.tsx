@@ -25,6 +25,7 @@ const TraderTab = observer(() => {
     const [accountStates, setAccountStates] = useState<Record<string, TraderAccountState>>({});
     const [isLoading, setIsLoading] = useState<Record<string, boolean>>({});
     const [copyFeedback, setCopyFeedback] = useState<Record<string, boolean>>({});
+    const [error, setError] = useState<string>('');
 
     // Helper function to merge accountList with client.accounts for reactive balances
     // This follows the same pattern as account-switcher.tsx
@@ -91,6 +92,7 @@ const TraderTab = observer(() => {
     // Handle enable/disable copying for an account
     const handleToggleCopying = async (loginid: string, currentlyEnabled: boolean) => {
         setIsLoading(prev => ({ ...prev, [loginid]: true }));
+        setError('');
         
         try {
             if (currentlyEnabled) {
@@ -108,6 +110,11 @@ const TraderTab = observer(() => {
             
         } catch (error) {
             console.error('Error toggling copying:', error);
+            setError(
+                error instanceof Error
+                    ? error.message
+                    : localize('Copy trading could not be updated. Please check your account permissions and try again.')
+            );
         } finally {
             setIsLoading(prev => ({ ...prev, [loginid]: false }));
         }
@@ -147,6 +154,11 @@ const TraderTab = observer(() => {
                 <Text as='h3' size='m' weight='bold' className='copy-trading__section-title'>
                     <Localize i18n_default_text='Accounts Available for Copying' />
                 </Text>
+                {error && (
+                    <Text as='p' size='xs' className='copy-trading__error copy-trading__error--panel'>
+                        {error}
+                    </Text>
+                )}
                 {traderAccounts.length === 0 ? (
                     <div className='copy-trading__empty'>
                         <Text as='p' size='xs' className='copy-trading__empty-text'>
