@@ -59,7 +59,7 @@ const GENERATED_FREE_BOTS: TGeneratedFreeBot[] = [
         bot_id: '3150',
         bot_name: 'CANDLE MASTER PRO SMART TRADER BOT',
         bot_description:
-            'A persistent Rise/Fall candle-open bot. It starts with manual Rise, Fall, or Auto direction control, waits safely through active candles for the next 15-minute candle open, and uses editable 15-minute timeframe and duration defaults.',
+            'Stable candle-open Rise/Fall bot with editable timing, persistent candle clock, and stable restart for the next opportunity after settlement.',
         bot_file_url: '/generated-bots/candle-master-pro-smart-trader.xml?v=1781180000',
         created_at: '2026-06-10T00:00:00.000Z',
         updated_at: '2026-06-10T00:00:00.000Z',
