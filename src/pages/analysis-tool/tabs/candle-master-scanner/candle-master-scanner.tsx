@@ -3,7 +3,7 @@ import Button from '@/components/shared_ui/button';
 import Input from '@/components/shared_ui/input';
 import Text from '@/components/shared_ui/text';
 import { api_base } from '@/external/bot-skeleton';
-import { loadBotFromUrl } from '@/utils/bot-loader';
+import { loadBotFromXmlString } from '@/utils/bot-loader';
 import './candle-master-scanner.scss';
 
 type TDirection = 'auto' | 'rise' | 'fall';
@@ -440,7 +440,7 @@ const CandleMasterScanner = () => {
         }
     }, [appendLog, phase, scanMarkets, selectedGroupIds]);
 
-    const buildConfiguredXmlUrl = React.useCallback(async () => {
+    const buildConfiguredXml = React.useCallback(async () => {
         const response = await fetch(CANDLE_MASTER_ENGINE_BOT_URL, { cache: 'no-store' });
         if (!response.ok) throw new Error('Dedicated XML execution bot could not be loaded.');
         const xmlText = await response.text();
@@ -492,7 +492,7 @@ const CandleMasterScanner = () => {
         );
 
         const configuredXml = new XMLSerializer().serializeToString(xmlDoc);
-        return `data:application/xml;charset=utf-8,${encodeURIComponent(configuredXml)}`;
+        return configuredXml;
     }, [
         direction,
         duration,
@@ -513,8 +513,8 @@ const CandleMasterScanner = () => {
         setStatus('Opening dedicated XML execution bot in Bot Builder.');
         appendLog('Opening dedicated XML execution bot with the locked scanner settings.');
         try {
-            const configuredXmlUrl = await buildConfiguredXmlUrl();
-            await loadBotFromUrl(configuredXmlUrl, CANDLE_MASTER_ENGINE_BOT_NAME);
+            const configuredXml = await buildConfiguredXml();
+            await loadBotFromXmlString(configuredXml, CANDLE_MASTER_ENGINE_BOT_NAME);
             setPhase('complete');
             setStatus('Dedicated XML bot loaded in Bot Builder.');
             appendLog('Dedicated XML bot loaded. Continue execution from Bot Builder.');
@@ -524,7 +524,7 @@ const CandleMasterScanner = () => {
             setStatus(message);
             appendLog(`Error: ${message}`);
         }
-    }, [appendLog, buildConfiguredXmlUrl, lockedCandidates.length, phase]);
+    }, [appendLog, buildConfiguredXml, lockedCandidates.length, phase]);
 
     const stopScanner = React.useCallback(() => {
         stopRequestedRef.current = true;

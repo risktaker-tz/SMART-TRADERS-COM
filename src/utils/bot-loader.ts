@@ -164,6 +164,51 @@ const loadBlocksIntoVisibleWorkspace = (block_string: string, workspace: ReturnT
     return xml;
 };
 
+const loadBotBlockString = async (
+    block_string: string,
+    bot_name: string,
+    handleTabChange?: (tab_index: number) => void
+) => {
+    if (!block_string) {
+        throw new Error('Bot file is empty');
+    }
+
+    switchToBotBuilder(handleTabChange);
+    await wait(BOT_BUILDER_MOUNT_DELAY_MS);
+
+    const workspace = await waitForWorkspace();
+    await waitForBlockRegistry(getBotBlockTypes(block_string));
+
+    const strategyId = window.Blockly.utils.idGenerator.genUid();
+    window.Blockly.Events.setGroup(`smart-trader-load${Date.now()}`);
+    const loadedXml = loadBlocksIntoVisibleWorkspace(block_string, workspace);
+    const visibleWorkspace = await waitForWorkspace();
+
+    if (!visibleWorkspace.getAllBlocks?.().length) {
+        throw new Error('Bot file imported without visible blocks');
+    }
+
+    positionLoadedBlocks(visibleWorkspace);
+    window.Blockly.Events.setGroup(false);
+
+    if (loadedXml) {
+        const { save_modal } = DBotStore.instance || {};
+        save_modal?.updateBotName?.(bot_name);
+        visibleWorkspace.clearUndo?.();
+        visibleWorkspace.current_strategy_id = strategyId;
+        window.Blockly.xmlValues = {
+            ...(window.Blockly.xmlValues || {}),
+            convertedDom: loadedXml,
+            file_name: bot_name,
+            from: save_types.LOCAL,
+            strategy_id: strategyId,
+        };
+        await saveWorkspaceToRecent(loadedXml, save_types.LOCAL);
+    }
+
+    refreshWorkspaceLayout(visibleWorkspace);
+};
+
 /**
  * Load a bot from a Supabase storage URL
  * This function fetches the bot XML file and loads it into the workspace
@@ -175,8 +220,6 @@ export const loadBotFromUrl = async (
 ): Promise<void> => {
     try {
         document.body.classList.add('bot-loader-is-importing');
-        switchToBotBuilder(handleTabChange);
-        await wait(BOT_BUILDER_MOUNT_DELAY_MS);
 
         // Fetch the bot XML file from Supabase storage
         const response = await fetch(bot_file_url);
@@ -186,45 +229,26 @@ export const loadBotFromUrl = async (
         }
 
         const block_string = await response.text();
-
-        if (!block_string) {
-            throw new Error('Bot file is empty');
-        }
-
-        const workspace = await waitForWorkspace();
-        await waitForBlockRegistry(getBotBlockTypes(block_string));
-
-        const strategyId = window.Blockly.utils.idGenerator.genUid();
-        window.Blockly.Events.setGroup(`smart-trader-load${Date.now()}`);
-        const loadedXml = loadBlocksIntoVisibleWorkspace(block_string, workspace);
-        const visibleWorkspace = await waitForWorkspace();
-
-        if (!visibleWorkspace.getAllBlocks?.().length) {
-            throw new Error('Bot file imported without visible blocks');
-        }
-
-        positionLoadedBlocks(visibleWorkspace);
-        window.Blockly.Events.setGroup(false);
-
-        // Save to local storage for recent files
-        if (loadedXml) {
-            const { save_modal } = DBotStore.instance || {};
-            save_modal?.updateBotName?.(bot_name);
-            visibleWorkspace.clearUndo?.();
-            visibleWorkspace.current_strategy_id = strategyId;
-            window.Blockly.xmlValues = {
-                ...(window.Blockly.xmlValues || {}),
-                convertedDom: loadedXml,
-                file_name: bot_name,
-                from: save_types.LOCAL,
-                strategy_id: strategyId,
-            };
-            await saveWorkspaceToRecent(loadedXml, save_types.LOCAL);
-        }
-
-        refreshWorkspaceLayout(visibleWorkspace);
+        await loadBotBlockString(block_string, bot_name, handleTabChange);
     } catch (error) {
         console.error('Failed to load bot from URL:', error);
+        throw error;
+    } finally {
+        window.Blockly?.Events?.setGroup(false);
+        setTimeout(() => document.body.classList.remove('bot-loader-is-importing'), 500);
+    }
+};
+
+export const loadBotFromXmlString = async (
+    block_string: string,
+    bot_name: string,
+    handleTabChange?: (tab_index: number) => void
+): Promise<void> => {
+    try {
+        document.body.classList.add('bot-loader-is-importing');
+        await loadBotBlockString(block_string, bot_name, handleTabChange);
+    } catch (error) {
+        console.error('Failed to load bot from XML string:', error);
         throw error;
     } finally {
         window.Blockly?.Events?.setGroup(false);
