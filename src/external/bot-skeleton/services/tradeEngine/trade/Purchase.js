@@ -55,6 +55,15 @@ const formatDurationLabel = (duration, durationUnit) => {
     return `${value} ${labels[unit] || 'ticks'}`;
 };
 
+const formatCandleMonitorInterval = seconds => {
+    const value = Math.max(1, Math.floor(toNumber(seconds, 60)));
+
+    if (value % 86400 === 0) return `${value / 86400}d`;
+    if (value % 3600 === 0) return `${value / 3600}h`;
+    if (value % 60 === 0) return `${value / 60}m`;
+    return `${value}s`;
+};
+
 const getResolvedCurrency = tradeEngine =>
     tradeEngine?.tradeOptions?.currency ||
     tradeEngine?.accountInfo?.currency ||
@@ -286,7 +295,29 @@ const getIndependentRecoveryLockedSide = recovery => {
     return '';
 };
 
-const getBollingerSideStrength = (markets, side) => {
+const getIndependentRecoveryLockForPosition = (recovery, contractType, index = 0) => {
+    if (!recovery?.enabled || !recovery?.lockedMarkets) {
+        return null;
+    }
+
+    const type = String(contractType || '').toUpperCase();
+    const position = Math.max(0, Math.floor(Number(index) || 0)) + 1;
+    const positionMarker = `:POSITION-${position}:`;
+
+    const match = Object.entries(recovery.lockedMarkets).find(([key, lockedMarket]) => {
+        const normalizedKey = String(key || '').toUpperCase();
+        const lockedType = String(lockedMarket?.contractType || '').toUpperCase();
+        return (
+            lockedMarket?.symbol &&
+            normalizedKey.includes(positionMarker) &&
+            (normalizedKey.endsWith(`:${type}`) || lockedType === type)
+        );
+    });
+
+    return match ? { key: match[0], ...match[1] } : null;
+};
+
+const getBollingerSideStrength = (markets, side, requestedCount = 1) => {
     const scoreKey = side === 'fall' ? 'fallScore' : 'riseScore';
     const qualityKey = side === 'fall' ? 'fallQuality' : 'riseQuality';
     const sorted = [...markets].sort((first, second) => Number(second[scoreKey] || 0) - Number(first[scoreKey] || 0));
@@ -306,8 +337,9 @@ const getBollingerSideStrength = (markets, side) => {
             Number(quality.consecutiveScore || 0)
         );
     }, 0);
+    const usableCount = Math.min(markets.length, Math.max(1, requestedCount));
 
-    return topScore * 2 + qualityBonus + topMarkets.length * 0.25;
+    return usableCount * 10000 + topScore * 2 + qualityBonus + topMarkets.length * 0.25;
 };
 
 const getMarketName = market => market?.displayName || market?.name || market?.symbol || 'selected market';
@@ -341,6 +373,9 @@ const getMinutePhaseContext = scanContext => {
         totalPhases,
     };
 };
+
+const getMarketEvaluationPhaseLabel = phaseContext =>
+    phaseContext.totalPhases > 1 ? `phase ${phaseContext.phaseNumber}/${phaseContext.totalPhases}` : 'now';
 
 const getGranularityFromBollingerConfig = (tradeEngine, config) => {
     const timeframe = config.bollingerTimeframe || 'default';
@@ -439,6 +474,8 @@ const scanBollingerQualifiedMarkets = async (tradeEngine, markets, config) => {
 
                     return {
                         ...market,
+                        topDownRiseAligned: topDownAlignment.rise,
+                        topDownFallAligned: topDownAlignment.fall,
                         bollingerRiseConfirmed: riseConfirmed,
                         bollingerFallConfirmed: fallConfirmed,
                         riseScore:
@@ -619,6 +656,35 @@ export default Engine =>
 
         isHedgeCompleted() {
             return Boolean(this.lastHedgeResult?.completed);
+        }
+
+        hasActiveSynchronizedPositions() {
+            const contractIds = Array.isArray(this.activeHedgePair?.contractIds)
+                ? this.activeHedgePair.contractIds
+                : [];
+            if (!contractIds.length) {
+                return false;
+            }
+
+            const soldContracts = this.activeHedgePair?.soldContracts || {};
+            return contractIds.some(contractId => !soldContracts[String(contractId)] && !soldContracts[contractId]);
+        }
+
+        waitForActiveSynchronizedPositions(details = 'Waiting for active positions to settle before next cycle.') {
+            if (!this.hasActiveSynchronizedPositions()) {
+                return false;
+            }
+
+            this.candleOpenWaitingForEntry = true;
+            this.setHedgePairEvent({
+                status: 'active_positions_waiting',
+                title: 'Active positions settling',
+                details,
+            });
+            notify('journal__text--info', details, {
+                replace_key: 'active-positions-settlement-wait',
+            });
+            return true;
         }
 
         isHedgePartiallyPlaced() {
@@ -2284,6 +2350,10 @@ export default Engine =>
                 return this.purchase(fallback_contract_type);
             }
 
+            if (this.waitForActiveSynchronizedPositions?.()) {
+                return Promise.resolve();
+            }
+
             const requestedCount = getRequestedMarketCount(resolvedConfig);
             const scannerLockedExecution = Boolean(resolvedConfig.scannerLockedExecution);
             const lockedCandidates = this.multiMarketSynchronizedEntryLocked;
@@ -2299,7 +2369,9 @@ export default Engine =>
                     title: 'Multi-market entry waiting',
                     details,
                 });
-                notify('journal__text--info', `Market filter waiting: ${details}`);
+                notify('journal__text--info', `Market filter waiting: ${details}`, {
+                    replace_key: 'multi-market-pre-entry-scan',
+                });
                 return Promise.resolve();
             }
 
@@ -2345,7 +2417,9 @@ export default Engine =>
                     );
                     return Promise.resolve();
                 }
-                notify('journal__text--info', `Market filter waiting: ${details}`);
+                notify('journal__text--info', `Market filter waiting: ${details}`, {
+                    replace_key: 'multi-market-pre-entry-scan',
+                });
                 return Promise.resolve();
             }
 
@@ -2358,18 +2432,34 @@ export default Engine =>
 
             if (lockedCandidatesFresh) {
                 candidateMarkets = lockedCandidates.candidates;
-                effectiveContractType = getContractTypeFromSide(lockedCandidates.side);
+                const lockedMixedDirections = scannerLockedExecution && Boolean(lockedCandidates.allowMixedDirections);
+                effectiveContractType = lockedMixedDirections
+                    ? getContractTypeFromSide(candidateMarkets.find(market => market?.side)?.side || 'rise')
+                    : getContractTypeFromSide(lockedCandidates.side);
                 this.multiMarketSynchronizedEntry = {
                     ...(this.multiMarketSynchronizedEntry || resolvedConfig),
-                    lastEffectiveSide: lockedCandidates.side,
+                    lastEffectiveSide: lockedMixedDirections ? 'mixed' : lockedCandidates.side,
                 };
                 notify(
                     'journal__text--info',
-                    `Execution lock active: ${lockedCandidates.side === 'fall' ? 'Fall' : 'Rise'} selected on ${getCandidateSummary(
-                        candidateMarkets,
-                        lockedCandidates.side,
-                        requestedCount
-                    )}.`
+                    lockedMixedDirections
+                        ? `Execution lock active: mixed best opportunities selected on ${candidateMarkets
+                              .slice(0, requestedCount)
+                              .map(
+                                  market =>
+                                      `${market.displayName || market.display_name || market.symbol} ${
+                                          market.side === 'fall' ? 'Fall' : 'Rise'
+                                      }`
+                              )
+                              .join(', ')}.`
+                        : `Execution lock active: ${lockedCandidates.side === 'fall' ? 'Fall' : 'Rise'} selected on ${getCandidateSummary(
+                              candidateMarkets,
+                              lockedCandidates.side,
+                              requestedCount
+                          )}.`,
+                    {
+                        replace_key: 'multi-market-execution-lock',
+                    }
                 );
             } else if (resolvedConfig.bollingerFilterEnabled) {
                 const configuredFilter = this.getBollingerSideFilterConfig?.() || {};
@@ -2392,6 +2482,14 @@ export default Engine =>
                     configuredFilter.enabled && ['auto', 'rise', 'fall'].includes(configuredFilter.mode)
                         ? configuredFilter.mode
                         : selectedSideFromContract;
+                if (effectiveFilter.topDownEnabled) {
+                    notify('journal__text--info', 'Top-down market alignment is being evaluated.', {
+                        replace_key: 'multi-market-top-down-alignment',
+                    });
+                }
+                notify('journal__text--info', 'Direction check: evaluating market strength.', {
+                    replace_key: 'multi-market-direction-check',
+                });
                 const { entries, errors, granularity } = await scanBollingerQualifiedMarkets(
                     this,
                     uniqueMarkets,
@@ -2403,6 +2501,18 @@ export default Engine =>
                 const fallMarkets = entries
                     .filter(market => market.bollingerFallConfirmed)
                     .sort((first, second) => second.fallScore - first.fallScore || second.lastEpoch - first.lastEpoch);
+                const hasHigherTimeframeAlignment =
+                    effectiveFilter.topDownEnabled &&
+                    entries.some(market => market.topDownRiseAligned || market.topDownFallAligned);
+                if (hasHigherTimeframeAlignment) {
+                    notify(
+                        'journal__text--info',
+                        'Qualified higher-timeframe structure found; waiting for execution-window confirmation.',
+                        {
+                            replace_key: 'multi-market-top-down-qualified',
+                        }
+                    );
+                }
                 const recoveryLockedSide = getIndependentRecoveryLockedSide(this.independentPositionRecovery);
                 let effectiveSide = recoveryLockedSide;
 
@@ -2410,8 +2520,8 @@ export default Engine =>
                     if (configuredSide === 'rise' || configuredSide === 'fall') {
                         effectiveSide = configuredSide;
                     } else if (riseMarkets.length || fallMarkets.length) {
-                        const riseStrength = getBollingerSideStrength(riseMarkets, 'rise');
-                        const fallStrength = getBollingerSideStrength(fallMarkets, 'fall');
+                        const riseStrength = getBollingerSideStrength(riseMarkets, 'rise', requestedCount);
+                        const fallStrength = getBollingerSideStrength(fallMarkets, 'fall', requestedCount);
                         effectiveSide = riseStrength >= fallStrength ? 'rise' : 'fall';
                     }
                 }
@@ -2432,35 +2542,60 @@ export default Engine =>
                         title: 'Market filter waiting',
                         details,
                     });
-                    notify('journal__text--info', `Market filter waiting: ${waitingSummary}`);
+                    notify('journal__text--info', `Market filter waiting: ${waitingSummary}`, {
+                        replace_key: 'multi-market-pre-entry-scan',
+                    });
                     if (errors.length) {
                         notify(
                             'journal__text--info',
-                            `Market evaluation skipped ${Math.min(errors.length, 3)} delayed data request(s).`
+                            `Market evaluation skipped ${Math.min(errors.length, 3)} delayed data request(s).`,
+                            {
+                                replace_key: 'multi-market-pre-entry-errors',
+                            }
                         );
                     }
                     return Promise.resolve();
                 }
 
                 effectiveContractType = getContractTypeFromSide(effectiveSide);
-                this.multiMarketSynchronizedEntryLocked = {
-                    timestamp: Date.now(),
-                    side: effectiveSide,
-                    candidates: candidateMarkets,
-                };
+                notify('journal__text--info', `Direction check: ${effectiveSide === 'fall' ? 'Fall' : 'Rise'}.`, {
+                    replace_key: 'multi-market-direction-check-result',
+                });
+                if (candidateMarkets.length >= requestedCount) {
+                    const lockedCandidateMarkets = candidateMarkets.slice(0, requestedCount);
+                    this.multiMarketSynchronizedEntryLocked = {
+                        timestamp: Date.now(),
+                        side: effectiveSide,
+                        candidates: lockedCandidateMarkets,
+                    };
+                    candidateMarkets = lockedCandidateMarkets;
+                    notify(
+                        'journal__text--info',
+                        `Locked watchlist (${requestedCount}/${requestedCount}): ${getCandidateSummary(
+                            candidateMarkets,
+                            effectiveSide,
+                            requestedCount
+                        )}.`,
+                        {
+                            replace_key: 'multi-market-locked-watchlist',
+                        }
+                    );
+                } else {
+                    this.multiMarketSynchronizedEntryLocked = null;
+                }
                 this.multiMarketSynchronizedEntry = {
                     ...(this.multiMarketSynchronizedEntry || resolvedConfig),
                     lastEffectiveSide: effectiveSide,
                 };
-                const sideReason = recoveryLockedSide
-                    ? 'Recovery lock is active'
-                    : configuredSide === 'auto'
-                      ? 'Market evaluation selected'
-                      : 'Configured direction confirmed';
+                const sideReason = recoveryLockedSide ? 'Recovery lock is active' : 'Market evaluation selected';
                 const directionLabel = effectiveSide === 'fall' ? 'downward momentum' : 'upward momentum';
+                const selectedMarketCount = Math.min(candidateMarkets.length, requestedCount);
                 notify(
                     'journal__text--info',
-                    `${sideReason}: ${directionLabel} across ${candidateMarkets.length} qualified market(s).`
+                    `${sideReason}: ${directionLabel} across ${selectedMarketCount} qualified market(s).`,
+                    {
+                        replace_key: 'multi-market-evaluation-summary',
+                    }
                 );
             }
 
@@ -2480,10 +2615,31 @@ export default Engine =>
                 if (typeof this.candleOpenWaitingForEntry !== 'undefined') {
                     this.candleOpenWaitingForEntry = true;
                 }
+                if (pendingCountdown?.closeEpoch && pendingCountdown?.granularity) {
+                    this.startCandleOpenMonitorCountdown?.({
+                        blockId: pendingBlockId,
+                        direction: pendingCountdown.direction,
+                        directionLabel: pendingCountdown.directionLabel,
+                        granularity: pendingCountdown.granularity,
+                        intervalLabel:
+                            pendingCountdown.intervalLabel ||
+                            formatCandleMonitorInterval(pendingCountdown.granularity),
+                        keepFutureOpen: true,
+                        nextOpenEpoch: pendingCountdown.closeEpoch,
+                        replaceKey:
+                            pendingCountdown.monitorReplaceKey ||
+                            pendingCountdown.stateKey ||
+                            'candle-open-entry-held',
+                    });
+                }
                 if (pendingReplaceKey && details) {
                     notify('journal__text--info', `Candle-open entry held: ${details}`, {
                         block_id: pendingBlockId,
                         replace_key: pendingReplaceKey,
+                    });
+                } else if (details) {
+                    notify('journal__text--info', `Candle-open entry held: ${details}`, {
+                        replace_key: 'candle-open-entry-held',
                     });
                 }
             };
@@ -2503,37 +2659,53 @@ export default Engine =>
                     title: 'Multi-market entry waiting',
                     details,
                 });
-                notify('journal__text--info', `Multi-market entry waiting: ${details}`);
                 return Promise.resolve();
             }
 
             if (this.independentPositionRecovery?.enabled) {
                 for (let index = 0; index < requestedCount; index += 1) {
-                    const positionKey = this.normalizeIndependentPositionKey?.(effectiveContractType, index);
-                    const lockedSymbol = this.independentPositionRecovery?.lockedMarkets?.[positionKey]?.symbol;
+                    const lockedPosition = getIndependentRecoveryLockForPosition(
+                        this.independentPositionRecovery,
+                        effectiveContractType,
+                        index
+                    );
+                    const lockedSymbol = lockedPosition?.symbol;
 
                     if (!lockedSymbol) {
                         continue;
                     }
 
+                    const lockedLabel = lockedPosition.displayName || lockedPosition.label || lockedSymbol;
                     const lockedMarket = uniqueMarkets.find(market => market.symbol === lockedSymbol);
+                    lockedMarketMessages.push(
+                        `position ${index + 1} -> ${lockedMarket?.displayName || lockedLabel || lockedSymbol}`
+                    );
 
                     if (!lockedMarket) {
                         this.setHedgePairEvent({
                             status: 'multi_market_recovery_waiting',
                             title: 'Recovery market locked',
-                            details: `Position ${index + 1} is recovering on ${lockedSymbol}, but that market is not available now. Waiting without switching.`,
+                            details: `Position ${index + 1} is recovering on ${lockedLabel}, but that market is not available now. Waiting without switching.`,
                         });
                         notify(
+                            'journal__text--info',
+                            `Recovery market lock active: position ${index + 1} -> ${lockedLabel}.`,
+                            {
+                                replace_key: 'recovery-market-lock-active',
+                            }
+                        );
+                        notify(
                             'journal__text--warn',
-                            `Recovery market locked: position ${index + 1} must recover on ${lockedSymbol}. Waiting without switching.`
+                            `Recovery market locked: position ${index + 1} must recover on ${lockedLabel}. Waiting without switching.`,
+                            {
+                                replace_key: 'recovery-market-lock-waiting',
+                            }
                         );
                         return Promise.resolve();
                     }
 
                     selectedMarkets[index] = lockedMarket;
                     selectedSymbols.add(lockedMarket.symbol);
-                    lockedMarketMessages.push(`position ${index + 1} -> ${lockedMarket.displayName || lockedMarket.symbol}`);
                 }
             }
 
@@ -2558,19 +2730,23 @@ export default Engine =>
             const compactSelectedMarkets = selectedEntries.map(entry => entry.market);
 
             if (!compactSelectedMarkets.length) {
+                const details = `Need ${requestedCount} qualified market(s), but only 0 are ready. Waiting for the next evaluation window.`;
+                cancelCandleOpenTradeWindow(details);
                 this.setHedgePairEvent({
                     status: 'multi_market_waiting',
                     title: 'Multi-market entry waiting',
-                    details: 'No market candidate is available for the current synchronized entry.',
+                    details,
                 });
-                notify('journal__text--info', 'Multi-market entry waiting: no market candidate is available now.');
                 return Promise.resolve();
             }
 
             if (lockedMarketMessages.length) {
                 notify(
                     'journal__text--info',
-                    `Recovery market lock active: ${lockedMarketMessages.join(' | ')}.`
+                    `Recovery market lock active: ${lockedMarketMessages.join(' | ')}.`,
+                    {
+                        replace_key: 'recovery-market-lock-active',
+                    }
                 );
             }
             if (selectedEntries.length < requestedCount) {
@@ -2586,7 +2762,6 @@ export default Engine =>
                     title: 'Multi-market entry waiting',
                     details,
                 });
-                notify('journal__text--info', `Multi-market entry waiting: ${details}`);
                 return Promise.resolve();
             }
 
@@ -2597,15 +2772,35 @@ export default Engine =>
                 status: 'multi_market_selected',
                 title: 'Synchronized market entry',
                 details: `Selected ${compactSelectedMarkets
-                    .map(market => market.displayName || market.symbol)
-                    .join(', ')} for synchronized ${effectiveContractType === 'PUT' ? 'Fall' : 'Rise'} execution.`,
+                    .map(market => {
+                        const sideLabel =
+                            scannerLockedExecution && lockedCandidates?.allowMixedDirections && market.side
+                                ? market.side === 'fall'
+                                    ? 'Fall'
+                                    : 'Rise'
+                                : effectiveContractType === 'PUT'
+                                  ? 'Fall'
+                                  : 'Rise';
+                        return `${market.displayName || market.symbol} ${sideLabel}`;
+                    })
+                    .join(', ')} for synchronized execution.`,
             });
 
             notify(
                 'journal__text--info',
                 `Synchronized market entry: selected ${compactSelectedMarkets
-                    .map(market => market.displayName || market.symbol)
-                    .join(', ')} for ${effectiveContractType === 'PUT' ? 'Fall' : 'Rise'} execution. Duration: ${formatDurationLabel(
+                    .map(market => {
+                        const sideLabel =
+                            scannerLockedExecution && lockedCandidates?.allowMixedDirections && market.side
+                                ? market.side === 'fall'
+                                    ? 'Fall'
+                                    : 'Rise'
+                                : effectiveContractType === 'PUT'
+                                  ? 'Fall'
+                                  : 'Rise';
+                        return `${market.displayName || market.symbol} ${sideLabel}`;
+                    })
+                    .join(', ')}. Duration: ${formatDurationLabel(
                     this.tradeOptions?.duration,
                     this.tradeOptions?.duration_unit
                 )}.`
@@ -2618,7 +2813,10 @@ export default Engine =>
             const createPurchasePromise = ({ market, positionIndex }) =>
                 new Promise((resolve, reject) => {
                     const index = positionIndex;
-                    const contract_type = effectiveContractType;
+                    const contract_type =
+                        scannerLockedExecution && lockedCandidates?.allowMixedDirections && market.side
+                            ? getContractTypeFromSide(market.side)
+                            : effectiveContractType;
                     const legKey =
                         (this.independentPositionRecovery?.enabled
                             ? this.normalizeIndependentPositionKey?.(contract_type, index, market.symbol)
@@ -2728,6 +2926,7 @@ export default Engine =>
                         legs[legKey] = {
                             contractType: response.contract_type,
                             label: `${response.market.displayName || response.market.symbol} ${response.contract_type}`,
+                            displayName: response.market.displayName || response.market.symbol,
                             symbol: response.market.symbol,
                             stake: Number(response.buy.buy_price || this.tradeOptions.amount || 0),
                             result: '',
@@ -2744,6 +2943,7 @@ export default Engine =>
                         startedAt: Date.now(),
                         coordinatedStartEpoch,
                         contractIds,
+                        activePositions: legs,
                         soldContracts: {},
                         legs,
                         legsByContractId,
@@ -2795,16 +2995,17 @@ export default Engine =>
                 return false;
             }
 
+            if (this.waitForActiveSynchronizedPositions?.()) {
+                return false;
+            }
+
             if (this.multiMarketSynchronizedEntryScanInProgress) {
                 const phaseContext = getMinutePhaseContext(scanContext);
-                const phaseLabel =
-                    phaseContext.totalPhases > 1
-                        ? `phase ${phaseContext.phaseNumber}/${phaseContext.totalPhases}`
-                        : 'current phase';
+                const phaseLabel = getMarketEvaluationPhaseLabel(phaseContext);
                 const locked = this.multiMarketSynchronizedEntryLocked;
                 const lockedMessage =
                     locked?.candidates?.length && locked?.side
-                        ? `Current lock remains ${locked.side === 'fall' ? 'Fall' : 'Rise'} on ${getCandidateSummary(
+                        ? `${getDirectionTone(locked.side)} side locked on ${getCandidateSummary(
                               locked.candidates,
                               locked.side,
                               locked.candidates.length
@@ -2831,10 +3032,7 @@ export default Engine =>
             this.multiMarketSynchronizedEntryScanInProgress = true;
             const phaseContext = getMinutePhaseContext(scanContext);
             const requestedCount = getRequestedMarketCount(resolvedConfig);
-            const phaseLabel =
-                phaseContext.totalPhases > 1
-                    ? `phase ${phaseContext.phaseNumber}/${phaseContext.totalPhases}`
-                    : 'current phase';
+            const phaseLabel = getMarketEvaluationPhaseLabel(phaseContext);
 
             notify('journal__text--info', 'Market evaluation started across enabled Rise/Fall groups.', {
                 replace_key: 'multi-market-evaluation-started',
@@ -2867,7 +3065,7 @@ export default Engine =>
                 if (this.isRuntimeMonitorStopped?.() || this.pendingMultiMarketScanToken !== scanToken) {
                     return false;
                 }
-                notify('journal__text--info', 'Market evaluation waiting: no open markets are ready yet.', {
+                notify('journal__text--info', `Market evaluation ${phaseLabel}: waiting; no open markets are ready yet.`, {
                     replace_key: 'multi-market-pre-entry-scan',
                 });
                 return false;
@@ -2885,6 +3083,11 @@ export default Engine =>
                 bollingerApplyTo: configuredFilter.applyTo || resolvedConfig.bollingerApplyTo || 'close',
                 topDownEnabled: Boolean(configuredFilter.topDownEnabled),
             };
+            if (effectiveFilter.topDownEnabled) {
+                notify('journal__text--info', 'Top-down market alignment is being evaluated.', {
+                    replace_key: 'multi-market-top-down-alignment',
+                });
+            }
             const { entries, errors } = await scanBollingerQualifiedMarkets(this, uniqueMarkets, effectiveFilter);
 
             if (this.isRuntimeMonitorStopped?.() || this.pendingMultiMarketScanToken !== scanToken) {
@@ -2902,6 +3105,18 @@ export default Engine =>
             const fallMarkets = entries
                 .filter(market => market.bollingerFallConfirmed)
                 .sort((first, second) => second.fallScore - first.fallScore || second.lastEpoch - first.lastEpoch);
+            const hasHigherTimeframeAlignment =
+                effectiveFilter.topDownEnabled &&
+                entries.some(market => market.topDownRiseAligned || market.topDownFallAligned);
+            if (hasHigherTimeframeAlignment) {
+                notify(
+                    'journal__text--info',
+                    'Qualified higher-timeframe structure found; waiting for execution-window confirmation.',
+                    {
+                        replace_key: 'multi-market-top-down-qualified',
+                    }
+                );
+            }
             const recoveryLockedSide = getIndependentRecoveryLockedSide(this.independentPositionRecovery);
             let effectiveSide = recoveryLockedSide;
 
@@ -2909,8 +3124,8 @@ export default Engine =>
                 if (configuredSide === 'rise' || configuredSide === 'fall') {
                     effectiveSide = configuredSide;
                 } else if (riseMarkets.length || fallMarkets.length) {
-                    const riseStrength = getBollingerSideStrength(riseMarkets, 'rise');
-                    const fallStrength = getBollingerSideStrength(fallMarkets, 'fall');
+                    const riseStrength = getBollingerSideStrength(riseMarkets, 'rise', requestedCount);
+                    const fallStrength = getBollingerSideStrength(fallMarkets, 'fall', requestedCount);
                     effectiveSide = riseStrength >= fallStrength ? 'rise' : 'fall';
                 }
             }
@@ -2924,14 +3139,29 @@ export default Engine =>
                     ...(this.multiMarketSynchronizedEntry || resolvedConfig),
                     lastEffectiveSide: effectiveSide,
                 };
+                notify('journal__text--info', `Direction check: ${effectiveSide === 'fall' ? 'Fall' : 'Rise'}.`, {
+                    replace_key: 'multi-market-direction-check-result',
+                });
             }
 
             if (effectiveSide && candidateMarkets.length >= requestedCount) {
+                const lockedCandidateMarkets = candidateMarkets.slice(0, requestedCount);
                 this.multiMarketSynchronizedEntryLocked = {
                     timestamp: Date.now(),
                     side: effectiveSide,
-                    candidates: candidateMarkets.slice(0, requestedCount),
+                    candidates: lockedCandidateMarkets,
                 };
+                notify(
+                    'journal__text--info',
+                    `Locked watchlist (${requestedCount}/${requestedCount}): ${getCandidateSummary(
+                        lockedCandidateMarkets,
+                        effectiveSide,
+                        requestedCount
+                    )}.`,
+                    {
+                        replace_key: 'multi-market-locked-watchlist',
+                    }
+                );
             } else {
                 this.multiMarketSynchronizedEntryLocked = null;
             }
@@ -2939,10 +3169,10 @@ export default Engine =>
             const evaluationMessage = candidateMarkets.length
                 ? candidateMarkets.length >= requestedCount
                     ? phaseContext.isFinalMinute
-                        ? `Final market standing: ${directionTone} side locked on ${candidateSummary}. Ready for candle-open execution if conditions remain valid.`
-                        : `Market evaluation ${phaseLabel}: ${directionTone} side leads. Locked watchlist (${requestedCount}/${requestedCount}): ${candidateSummary}. Reason: aligned higher-timeframe pressure with fresh closed-candle momentum.`
+                        ? `Market evaluation ${phaseLabel}: ready; ${directionTone} side locked on ${candidateSummary}. Candle-open execution is armed.`
+                        : `Market evaluation ${phaseLabel}: locked; ${directionTone} side has ${requestedCount}/${requestedCount} qualified market(s): ${candidateSummary}. Waiting for the candle window.`
                     : `Market evaluation ${phaseLabel}: ${directionTone} side has ${candidateMarkets.length}/${requestedCount} qualified market(s): ${candidateSummary}. Waiting for full execution count.`
-                : `Market evaluation ${phaseLabel}: no qualified market is locked yet; monitoring continues.`;
+                : `Market evaluation ${phaseLabel}: waiting; no qualified market is locked yet. Monitoring continues.`;
 
             notify('journal__text--info', evaluationMessage, {
                 replace_key: 'multi-market-pre-entry-scan',
@@ -2960,7 +3190,10 @@ export default Engine =>
 
             return true;
             } finally {
-                this.multiMarketSynchronizedEntryScanInProgress = false;
+                if (this.pendingMultiMarketScanToken === scanToken) {
+                    this.multiMarketSynchronizedEntryScanInProgress = false;
+                    this.pendingMultiMarketScanToken = null;
+                }
             }
         }
         getPurchaseReference = () => purchase_reference;
@@ -2968,4 +3201,3 @@ export default Engine =>
             purchase_reference = getUUID();
         };
     };
-

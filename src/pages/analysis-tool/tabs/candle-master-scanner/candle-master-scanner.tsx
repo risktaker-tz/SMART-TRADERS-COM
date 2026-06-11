@@ -29,6 +29,7 @@ type TMarketSymbol = {
     submarket_display_name?: string;
     exchange_is_open?: boolean;
     is_trading_suspended?: boolean;
+    supports_rise_fall?: boolean;
 };
 
 type TCandidate = {
@@ -55,6 +56,7 @@ const CANDLE_MASTER_GROUPS = [
 ];
 const DEFAULT_ENABLED_GROUPS = new Set(CANDLE_MASTER_GROUPS.map(group => group.id));
 const MAX_MARKET_COUNT = 200;
+const RECOMMENDED_SCORE_THRESHOLD = 150;
 
 const DURATION_UNITS: Array<{ label: string; value: TDurationUnit }> = [
     { label: 'Ticks', value: 't' },
@@ -65,6 +67,35 @@ const DURATION_UNITS: Array<{ label: string; value: TDurationUnit }> = [
 ];
 
 const CANDLE_GRANULARITIES = [60, 120, 180, 300, 600, 900, 1200, 1800, 2700, 3600, 7200, 10800, 14400, 21600, 36000, 43200, 64800, 86400];
+const CANDLE_TIMEFRAME_MODES = new Set([
+    '1',
+    '5',
+    '10',
+    '15',
+    '30',
+    '60',
+    '120',
+    '180',
+    '300',
+    '600',
+    '900',
+    '1200',
+    '1800',
+    '2700',
+    '3600',
+    '7200',
+    '10800',
+    '14400',
+    '21600',
+    '36000',
+    '43200',
+    '64800',
+    '86400',
+    '604800',
+    '2592000',
+    '31536000',
+]);
+const riseFallSupportCache = new Map<string, boolean>();
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -138,6 +169,55 @@ const normalizeActiveSymbols = (activeSymbols: unknown[]): TMarketSymbol[] =>
         })
         .filter(market => market.symbol && market.exchange_is_open && !market.is_trading_suspended);
 
+const readContractTypes = (value: unknown, contractTypes = new Set<string>()) => {
+    if (!value) return contractTypes;
+    if (Array.isArray(value)) {
+        value.forEach(item => readContractTypes(item, contractTypes));
+        return contractTypes;
+    }
+    if (typeof value === 'object') {
+        const raw = value as Record<string, unknown>;
+        if (typeof raw.contract_type === 'string') contractTypes.add(raw.contract_type);
+        if (typeof raw.value === 'string' && ['CALL', 'PUT'].includes(raw.value)) contractTypes.add(raw.value);
+        Object.values(raw).forEach(item => readContractTypes(item, contractTypes));
+    }
+    return contractTypes;
+};
+
+const hasRiseFallContractSupport = async (market: TMarketSymbol) => {
+    if (riseFallSupportCache.has(market.symbol)) return riseFallSupportCache.get(market.symbol) ?? false;
+    if (!api_base.api) return false;
+
+    try {
+        const response = await api_base.api.send({
+            contracts_for: market.symbol,
+            currency: 'USD',
+            landing_company: 'svg',
+            product_type: 'basic',
+        });
+        const contractTypes = readContractTypes((response as { contracts_for?: unknown }).contracts_for);
+        const supported = contractTypes.has('CALL') && contractTypes.has('PUT');
+        riseFallSupportCache.set(market.symbol, supported);
+        return supported;
+    } catch (error) {
+        riseFallSupportCache.set(market.symbol, false);
+        return false;
+    }
+};
+
+const filterRiseFallTradableMarkets = async (markets: TMarketSymbol[]) => {
+    const supportedMarkets: TMarketSymbol[] = [];
+    for (let index = 0; index < markets.length; index += 8) {
+        const batch = markets.slice(index, index + 8);
+        const results = await Promise.all(batch.map(market => hasRiseFallContractSupport(market)));
+        results.forEach((supported, batchIndex) => {
+            if (supported) supportedMarkets.push({ ...batch[batchIndex], supports_rise_fall: true });
+        });
+        if (index + batch.length < markets.length) await sleep(120);
+    }
+    return supportedMarkets;
+};
+
 const fetchAvailableMarkets = async (): Promise<TMarketSymbol[]> => {
     let activeSymbols = Array.isArray(api_base.active_symbols) ? api_base.active_symbols : [];
     if (!activeSymbols.length && api_base.active_symbols_promise) {
@@ -151,7 +231,10 @@ const fetchAvailableMarkets = async (): Promise<TMarketSymbol[]> => {
             : [];
         if (activeSymbols.length) api_base.active_symbols = activeSymbols;
     }
-    return normalizeActiveSymbols(activeSymbols as unknown[]);
+    const normalizedMarkets = normalizeActiveSymbols(activeSymbols as unknown[]).filter(market =>
+        DEFAULT_ENABLED_GROUPS.has(market.submarket || market.market || 'other')
+    );
+    return filterRiseFallTradableMarkets(normalizedMarkets);
 };
 
 const groupMarkets = (markets: TMarketSymbol[]): TMarketGroup[] => {
@@ -213,6 +296,11 @@ const getNearestCandleGranularity = (duration: string, durationUnit: TDurationUn
     );
 };
 
+const getCandleTimeframeMode = (duration: string, durationUnit: TDurationUnit) => {
+    const seconds = `${getDurationSeconds(duration, durationUnit)}`;
+    return CANDLE_TIMEFRAME_MODES.has(seconds) ? seconds : 'custom';
+};
+
 const autoStartLoadedBot = async () => {
     await sleep(900);
     const runPanel = DBotStore?.instance?.run_panel;
@@ -233,6 +321,8 @@ const CandleMasterScanner = () => {
     const [profitCycles, setProfitCycles] = React.useState('1');
     const [direction, setDirection] = React.useState<TDirection>('auto');
     const [topDownEnabled, setTopDownEnabled] = React.useState(true);
+    const [useRecommendedCount, setUseRecommendedCount] = React.useState(false);
+    const [allowMixedDirections, setAllowMixedDirections] = React.useState(false);
     const [availableMarkets, setAvailableMarkets] = React.useState<TMarketSymbol[]>([]);
     const [selectedGroupIds, setSelectedGroupIds] = React.useState<string[]>(Array.from(DEFAULT_ENABLED_GROUPS));
     const [expandedGroupId, setExpandedGroupId] = React.useState('');
@@ -413,8 +503,17 @@ const CandleMasterScanner = () => {
         }
 
         const ordered = ranked.slice().sort((a, b) => b.score - a.score);
+        const qualified = ordered.filter(candidate => candidate.score >= RECOMMENDED_SCORE_THRESHOLD);
+        const selectUniqueCandidates = (source: TCandidate[]) => {
+            const seen = new Set<string>();
+            return source.filter(candidate => {
+                if (seen.has(candidate.symbol)) return false;
+                seen.add(candidate.symbol);
+                return true;
+            });
+        };
         const selectSideCandidates = (side: TSide) =>
-            ordered.filter(candidate => candidate.side === side).slice(0, requestedCount);
+            selectUniqueCandidates(qualified.filter(candidate => candidate.side === side)).slice(0, requestedCount);
         const scoreSide = (sideCandidates: TCandidate[]) =>
             sideCandidates.reduce((total, candidate) => total + candidate.score, 0);
         const riseSelection = selectSideCandidates('rise');
@@ -425,6 +524,8 @@ const CandleMasterScanner = () => {
             selected = riseSelection;
         } else if (direction === 'fall') {
             selected = fallSelection;
+        } else if (allowMixedDirections) {
+            selected = selectUniqueCandidates(qualified).slice(0, requestedCount);
         } else {
             const riseHasCount = riseSelection.length >= requestedCount;
             const fallHasCount = fallSelection.length >= requestedCount;
@@ -437,12 +538,28 @@ const CandleMasterScanner = () => {
             }
         }
 
+        if (!useRecommendedCount && selected.length < requestedCount) {
+            setPhase('idle');
+            setStatus(
+                `Scanner found ${selected.length}/${requestedCount} market(s) above quality ${RECOMMENDED_SCORE_THRESHOLD}. Scan again or enable recommended count.`
+            );
+            appendLog(
+                `Quality gate waiting: ${selected.length}/${requestedCount} market(s) reached score ${RECOMMENDED_SCORE_THRESHOLD}+.${
+                    selected.length ? ` Best ready: ${selected.map(candidate => candidate.display_name).join(', ')}.` : ''
+                }`
+            );
+            setCandidates(ordered.slice(0, Math.max(requestedCount, 6)));
+            return [];
+        }
+
         if (selected.length) {
             setLockedCandidates(selected);
             setPhase('ready');
             setStatus(`Scan complete. ${selected.length}/${requestedCount} market(s) locked for XML engine execution.`);
             appendLog(
-                `Locked ${selected.length} market(s): ${selected
+                `${useRecommendedCount && selected.length < requestedCount ? 'Recommended lock' : 'Locked'} ${
+                    selected.length
+                } market(s): ${selected
                     .map(candidate => `${candidate.display_name} ${getSideLabel(candidate.side)}`)
                     .join(', ')}.`
             );
@@ -453,7 +570,15 @@ const CandleMasterScanner = () => {
         }
         setCandidates(ordered.slice(0, Math.max(requestedCount, 6)));
         return selected;
-    }, [appendLog, getRequestedCount, scoreMarket, selectedGroupIds.length, selectedMarkets]);
+    }, [
+        allowMixedDirections,
+        appendLog,
+        getRequestedCount,
+        scoreMarket,
+        selectedGroupIds.length,
+        selectedMarkets,
+        useRecommendedCount,
+    ]);
 
     const runScan = React.useCallback(async () => {
         if (phase === 'scanning' || phase === 'executing' || phase === 'tracking') return;
@@ -487,10 +612,15 @@ const CandleMasterScanner = () => {
         if (parserError) throw new Error('Dedicated XML execution bot is not valid XML.');
 
         const requestedCount = getRequestedCount(lockedCandidates.length || selectedMarkets.length || 1);
+        const mixedDirectionsEnabled = allowMixedDirections && direction === 'auto';
         const selectedSide = lockedCandidates[0]?.side || (direction === 'fall' ? 'fall' : 'rise');
+        const finalLockedCandidates = mixedDirectionsEnabled
+            ? lockedCandidates.slice(0, requestedCount)
+            : lockedCandidates.filter(candidate => candidate.side === selectedSide).slice(0, requestedCount);
         const defaultCandleSeconds = getNearestCandleGranularity(entryCandleTime, entryCandleUnit);
         const entrySeconds = getDurationSeconds(entryCandleTime, entryCandleUnit);
         const bbSeconds = getNearestCandleGranularity(bbTime, bbTimeUnit);
+        const entryTimeframeMode = getCandleTimeframeMode(entryCandleTime, entryCandleUnit);
 
         setNumberShadow(xmlDoc, 'default_candle_master_base_stake', stake);
         setNumberShadow(xmlDoc, 'default_candle_master_current_stake', stake);
@@ -508,7 +638,7 @@ const CandleMasterScanner = () => {
             'DIRECTION',
             selectedSide === 'fall' ? 'PUT' : 'CALL'
         );
-        setField(xmlDoc, 'purchase_persistent_candle_open_candle_master_basic', 'TIMEFRAME_MODE', 'custom');
+        setField(xmlDoc, 'purchase_persistent_candle_open_candle_master_basic', 'TIMEFRAME_MODE', entryTimeframeMode);
 
         window.sessionStorage?.setItem(
             'smart-traders-candle-master-scanner',
@@ -516,6 +646,9 @@ const CandleMasterScanner = () => {
                 created_at: new Date().toISOString(),
                 direction,
                 selected_side: selectedSide,
+                allow_mixed_directions: mixedDirectionsEnabled,
+                use_recommended_count: useRecommendedCount,
+                quality_threshold: RECOMMENDED_SCORE_THRESHOLD,
                 bb_time: bbTime,
                 bb_time_unit: bbTimeUnit,
                 bb_seconds: bbSeconds,
@@ -527,9 +660,7 @@ const CandleMasterScanner = () => {
                 purchase_duration_unit: purchaseDurationUnit,
                 market_count: requestedCount,
                 selected_groups: selectedGroupIds,
-                locked_candidates: lockedCandidates
-                    .filter(candidate => candidate.side === selectedSide)
-                    .slice(0, requestedCount),
+                locked_candidates: finalLockedCandidates,
                 top_down_enabled: topDownEnabled,
             })
         );
@@ -539,6 +670,7 @@ const CandleMasterScanner = () => {
     }, [
         bbTime,
         bbTimeUnit,
+        allowMixedDirections,
         direction,
         entryCandleTime,
         entryCandleUnit,
@@ -552,6 +684,7 @@ const CandleMasterScanner = () => {
         selectedMarkets.length,
         stake,
         topDownEnabled,
+        useRecommendedCount,
     ]);
 
     const runXmlEngine = React.useCallback(async () => {
@@ -642,6 +775,22 @@ const CandleMasterScanner = () => {
                         onChange={event => setTopDownEnabled(event.target.checked)}
                     />
                     <span>Use top-down quality filter</span>
+                </label>
+                <label className='candle-master-scanner__toggle'>
+                    <input
+                        type='checkbox'
+                        checked={useRecommendedCount}
+                        onChange={event => setUseRecommendedCount(event.target.checked)}
+                    />
+                    <span>Use recommended market count</span>
+                </label>
+                <label className='candle-master-scanner__toggle'>
+                    <input
+                        type='checkbox'
+                        checked={allowMixedDirections}
+                        onChange={event => setAllowMixedDirections(event.target.checked)}
+                    />
+                    <span>Allow mixed best directions</span>
                 </label>
             </div>
 

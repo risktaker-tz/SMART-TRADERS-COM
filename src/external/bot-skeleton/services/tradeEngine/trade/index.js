@@ -140,19 +140,20 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const monitorBlockId = this.activeCandleOpenMonitorCountdown?.blockId;
         const tradeReplaceKey = this.activeCandleOpenTradeCountdown?.replaceKey;
         const tradeBlockId = this.activeCandleOpenTradeCountdown?.blockId;
+        const stoppedScanToken = `stopped:${Date.now()}`;
 
         this.runtimeMonitorsStopped = true;
         this.clearCandleOpenRuntimeMonitors?.();
         this.activeCandleOpenMonitorCountdown = null;
         this.activeCandleOpenTradeCountdown = null;
-        this.pendingMultiMarketScanToken = null;
+        this.pendingMultiMarketScanToken = stoppedScanToken;
+        this.multiMarketSynchronizedEntryScanInProgress = false;
+        this.candleOpenWaitingForEntry = false;
 
-        if (monitorReplaceKey) {
-            notify('journal__text--info', 'Bot stopped: candle-open monitoring is off.', {
-                block_id: monitorBlockId,
-                replace_key: monitorReplaceKey,
-            });
-        }
+        notify('journal__text--info', 'Bot stopped: candle-open monitoring is off.', {
+            block_id: monitorBlockId,
+            replace_key: monitorReplaceKey || 'candle-open-monitor-stopped',
+        });
 
         if (tradeReplaceKey) {
             notify('journal__text--info', 'Bot stopped: active candle countdown is off.', {
@@ -170,6 +171,8 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
 
     enableRuntimeMonitors() {
         this.runtimeMonitorsStopped = false;
+        this.pendingMultiMarketScanToken = null;
+        this.multiMarketSynchronizedEntryScanInProgress = false;
     }
 
     ensureManagedStakeState() {
@@ -255,7 +258,11 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
     normalizeIndependentPositionKey(contractType, index = 0, symbol = '') {
         const type = String(contractType || '').toUpperCase() || 'LEG';
         const position = Math.max(0, Math.floor(Number(index) || 0)) + 1;
-        return `position-${position}:${type}`;
+        const market = String(symbol || 'MARKET')
+            .toUpperCase()
+            .replace(/[^A-Z0-9]+/g, '_')
+            .replace(/^_+|_+$/g, '');
+        return `${market || 'MARKET'}:position-${position}:${type}`;
     }
 
     configureIndependentPositionRecovery(config = {}) {
@@ -274,7 +281,10 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             factor,
             cycleTarget,
             profitCycles: enabled ? this.independentPositionRecovery?.profitCycles || 0 : 0,
+            lastCountedCycleId: enabled ? this.independentPositionRecovery?.lastCountedCycleId || '' : '',
             positionStakes: enabled ? this.independentPositionRecovery?.positionStakes || {} : {},
+            positionResults: enabled ? this.independentPositionRecovery?.positionResults || {} : {},
+            martingaleSteps: enabled ? this.independentPositionRecovery?.martingaleSteps || {} : {},
             lockedMarkets: enabled ? this.independentPositionRecovery?.lockedMarkets || {} : {},
         };
 
@@ -288,8 +298,15 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         }
 
         const key = this.normalizeIndependentPositionKey(contractType, index, symbol);
+        recovery.positionStakes = recovery.positionStakes || {};
+        recovery.positionResults = recovery.positionResults || {};
+        recovery.martingaleSteps = recovery.martingaleSteps || {};
+        recovery.lockedMarkets = recovery.lockedMarkets || {};
         if (!Number.isFinite(Number(recovery.positionStakes[key])) || Number(recovery.positionStakes[key]) <= 0) {
             recovery.positionStakes[key] = recovery.baseStake;
+        }
+        if (!Number.isFinite(Number(recovery.martingaleSteps[key])) || Number(recovery.martingaleSteps[key]) < 0) {
+            recovery.martingaleSteps[key] = 0;
         }
 
         return Number(recovery.positionStakes[key]);
@@ -306,48 +323,69 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const legs = hedgeResult.legs || {};
         const recoveryMessages = [];
 
-        if (hedgeResult.result === 'win') {
-            Object.keys({ ...recovery.positionStakes, ...legs }).forEach(key => {
+        recovery.positionStakes = recovery.positionStakes || {};
+        recovery.positionResults = recovery.positionResults || {};
+        recovery.martingaleSteps = recovery.martingaleSteps || {};
+        recovery.lockedMarkets = recovery.lockedMarkets || {};
+
+        Object.entries(legs).forEach(([key, leg]) => {
+            const legResult = leg?.result || '';
+            const label = leg?.label || key;
+            const positionMatch = String(key).match(/position-(\d+)/i);
+            const positionLabel = `position ${positionMatch?.[1] || Math.max(1, recoveryMessages.length + 1)}`;
+
+            if (legResult === 'loss') {
+                const currentStake = Number(recovery.positionStakes[key] || leg.stake || baseStake);
+                const nextStake = Number((currentStake * factor).toFixed(8));
+                const nextStep = Math.max(0, Number(recovery.martingaleSteps[key]) || 0) + 1;
+                recovery.positionStakes[key] = nextStake;
+                recovery.positionResults[key] = 'loss';
+                recovery.martingaleSteps[key] = nextStep;
+                if (leg?.symbol) {
+                    recovery.lockedMarkets[key] = {
+                        symbol: leg.symbol,
+                        displayName: leg.displayName || label,
+                        label,
+                        contractType: leg.contractType,
+                        stake: nextStake,
+                        martingaleStep: nextStep,
+                        result: 'loss',
+                    };
+                }
+                recoveryMessages.push(`${positionLabel} stake increased to ${nextStake}`);
+                return;
+            }
+
+            if (legResult === 'win') {
                 recovery.positionStakes[key] = baseStake;
-            });
-            recovery.lockedMarkets = {};
+                recovery.positionResults[key] = 'win';
+                recovery.martingaleSteps[key] = 0;
+                if (recovery.lockedMarkets?.[key]) {
+                    delete recovery.lockedMarkets[key];
+                }
+                recoveryMessages.push(`${positionLabel} recovered; stake reset to base`);
+                return;
+            }
+
+            if (!Number.isFinite(Number(recovery.positionStakes[key])) || Number(recovery.positionStakes[key]) <= 0) {
+                recovery.positionStakes[key] = baseStake;
+            }
+            if (!Number.isFinite(Number(recovery.martingaleSteps[key])) || Number(recovery.martingaleSteps[key]) < 0) {
+                recovery.martingaleSteps[key] = 0;
+            }
+            recovery.positionResults[key] = legResult || 'settled';
+            recoveryMessages.push(`${positionLabel} ${legResult || 'settled'}; stake unchanged`);
+        });
+
+        const cycleId = Array.isArray(hedgeResult.contractIds)
+            ? hedgeResult.contractIds.map(contractId => String(contractId)).sort().join('|')
+            : `${Date.now()}`;
+        const cycleIsPositive = hedgeResult.result === 'win' || Number(hedgeResult.profit || 0) > 0;
+        const shouldCountCycle = cycleIsPositive && recovery.lastCountedCycleId !== cycleId;
+
+        if (shouldCountCycle) {
             recovery.profitCycles = Math.max(0, Number(recovery.profitCycles) || 0) + 1;
-            recoveryMessages.push(`profitable synchronized cycle -> all positions reset ${baseStake}`);
-        } else {
-            Object.entries(legs).forEach(([key, leg]) => {
-                const legResult = leg?.result || '';
-                const label = leg?.label || key;
-
-                if (legResult === 'loss') {
-                    const currentStake = Number(recovery.positionStakes[key] || leg.stake || baseStake);
-                    const nextStake = Number((currentStake * factor).toFixed(8));
-                    recovery.positionStakes[key] = nextStake;
-                    if (leg?.symbol) {
-                        recovery.lockedMarkets[key] = {
-                            symbol: leg.symbol,
-                            label,
-                        };
-                        recoveryMessages.push(`${label} loss -> locked ${leg.symbol}, next stake ${nextStake}`);
-                    } else {
-                        recoveryMessages.push(`${label} loss -> next stake ${nextStake}`);
-                    }
-                    return;
-                }
-
-                if (legResult === 'win') {
-                    recovery.positionStakes[key] = baseStake;
-                    if (recovery.lockedMarkets?.[key]) {
-                        delete recovery.lockedMarkets[key];
-                    }
-                    recoveryMessages.push(`${label} win -> reset ${baseStake}`);
-                    return;
-                }
-
-                if (!Number.isFinite(Number(recovery.positionStakes[key])) || Number(recovery.positionStakes[key]) <= 0) {
-                    recovery.positionStakes[key] = baseStake;
-                }
-                recoveryMessages.push(`${label} ${legResult || 'settled'} -> stake unchanged`);
-            });
+            recovery.lastCountedCycleId = cycleId;
         }
 
         const cycleTarget = Math.max(1, Number(recovery.cycleTarget) || 1);
@@ -356,22 +394,31 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         if (recoveryMessages.length) {
             notify(
                 hedgeResult.result === 'loss' ? 'journal__text--warn' : 'journal__text--info',
-                `Independent position recovery: ${recoveryMessages.join(' | ')}. ${cycleText}`
+                `Independent recovery update: ${recoveryMessages.join(' | ')}. ${cycleText}`,
+                {
+                    replace_key: 'independent-recovery-update',
+                }
             );
         }
 
-        if (hedgeResult.result === 'win' && recovery.profitCycles >= cycleTarget) {
+        if (shouldCountCycle) {
+            const cycleMessage =
+                recovery.profitCycles >= cycleTarget
+                    ? `Profit cycle ${recovery.profitCycles}/${cycleTarget} completed. Bot stopping cleanly.`
+                    : `Profit cycle ${recovery.profitCycles}/${cycleTarget} completed. Continuing analysis.`;
+            notify(recovery.profitCycles >= cycleTarget ? 'journal__text--success' : 'journal__text--info', cycleMessage, {
+                replace_key: 'profit-cycle-status',
+            });
+        }
+
+        if (cycleIsPositive && recovery.profitCycles >= cycleTarget) {
             this.hedgeStrategyStopRequested = true;
             globalObserver.emit('bot.trade_again', false);
             setTimeout(() => globalObserver.emit('bot.click_stop'), 0);
-            notify(
-                'journal__text--success',
-                `Profit cycle target reached: ${recovery.profitCycles} of ${cycleTarget} profitable synchronized cycle(s). Bot stopped.`
-            );
             this.setHedgePairEvent({
                 status: 'cycle_target_reached',
                 title: 'Profit cycle target reached',
-                details: `Completed ${recovery.profitCycles} of ${cycleTarget} profitable synchronized cycle(s). Bot stopped.`,
+                details: `Profit cycle ${recovery.profitCycles}/${cycleTarget} completed. Bot stopping cleanly.`,
             });
             return recovery;
         }
@@ -425,6 +472,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         }
 
         const handoffCandidates = Array.isArray(handoff.locked_candidates) ? handoff.locked_candidates : [];
+        const allowMixedDirections = Boolean(handoff.allow_mixed_directions);
         const requestedFromHandoff = Number(handoff.market_count);
         const requestedFromBlock = Number(config.marketCount);
         const marketCount = Math.min(
@@ -438,17 +486,19 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             ),
             maxMarketCount
         );
-        const side = ['rise', 'fall'].includes(handoff.selected_side)
-            ? handoff.selected_side
-            : ['rise', 'fall'].includes(handoff.direction)
-              ? handoff.direction
-              : handoffCandidates.find(candidate => ['rise', 'fall'].includes(candidate?.side))?.side || 'rise';
+        const side = allowMixedDirections
+            ? 'mixed'
+            : ['rise', 'fall'].includes(handoff.selected_side)
+              ? handoff.selected_side
+              : ['rise', 'fall'].includes(handoff.direction)
+                ? handoff.direction
+                : handoffCandidates.find(candidate => ['rise', 'fall'].includes(candidate?.side))?.side || 'rise';
         const groups = Array.isArray(handoff.selected_groups)
             ? handoff.selected_groups.map(group => ({ enabled: true, group }))
             : [];
         const candidates = handoffCandidates
             .filter(candidate => candidate?.symbol)
-            .filter(candidate => !candidate.side || candidate.side === side)
+            .filter(candidate => allowMixedDirections || !candidate.side || candidate.side === side)
             .slice(0, marketCount)
             .map(candidate => ({
                 symbol: candidate.symbol,
@@ -456,7 +506,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                 display_name: candidate.display_name || candidate.displayName || candidate.symbol,
                 submarket: candidate.submarket || '',
                 market: candidate.market || '',
-                side,
+                side: ['rise', 'fall'].includes(candidate.side) ? candidate.side : side === 'fall' ? 'fall' : 'rise',
                 scannerScore: Number(candidate.score) || 0,
                 scannerReasons: Array.isArray(candidate.reasons) ? candidate.reasons : [],
             }));
@@ -469,13 +519,14 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             marketCount,
             groups,
             bollingerLockedSide: '',
-            lastEffectiveSide: side,
+            lastEffectiveSide: side === 'mixed' ? candidates[0]?.side || 'rise' : side,
             sourceKey,
         };
 
         this.multiMarketSynchronizedEntryLocked = {
             timestamp: Date.now(),
             side,
+            allowMixedDirections,
             candidates,
             source: 'analysis_tool_scanner',
         };
