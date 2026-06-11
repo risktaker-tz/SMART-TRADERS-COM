@@ -1,0 +1,200 @@
+.candle-master-scanner {
+    display: flex;
+    flex-direction: column;
+    gap: 1.6rem;
+    width: 100%;
+
+    &__hero,
+    &__grid,
+    &__columns > section,
+    &__positions {
+        background: var(--general-section-1);
+        border: 1px solid var(--border-normal);
+        border-radius: 8px;
+        box-shadow: 0 12px 28px rgba(14, 19, 31, 0.08);
+    }
+
+    &__hero {
+        align-items: flex-start;
+        display: flex;
+        justify-content: space-between;
+        gap: 1.6rem;
+        padding: 2rem;
+    }
+
+    &__phase {
+        border-radius: 999px;
+        font-size: 1.1rem;
+        font-weight: 700;
+        letter-spacing: 0.04rem;
+        padding: 0.6rem 1rem;
+        white-space: nowrap;
+
+        &--idle {
+            background: rgba(110, 121, 145, 0.12);
+            color: var(--text-less-prominent);
+        }
+
+        &--scanning,
+        &--tracking {
+            background: rgba(255, 173, 58, 0.16);
+            color: #8a5200;
+        }
+
+        &--executing {
+            background: rgba(0, 148, 117, 0.14);
+            color: #007761;
+        }
+
+        &--complete {
+            background: rgba(0, 148, 117, 0.14);
+            color: #007761;
+        }
+
+        &--error {
+            background: rgba(255, 68, 79, 0.12);
+            color: var(--brand-red-coral);
+        }
+    }
+
+    &__grid {
+        display: grid;
+        gap: 1.2rem;
+        grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+        padding: 1.6rem;
+
+        label {
+            display: flex;
+            flex-direction: column;
+            gap: 0.6rem;
+        }
+
+        select {
+            background: var(--general-main-1);
+            border: 1px solid var(--border-normal);
+            border-radius: 4px;
+            color: var(--text-prominent);
+            font-size: 1.4rem;
+            height: 4rem;
+            padding: 0 1.2rem;
+            width: 100%;
+        }
+    }
+
+    &__toggle {
+        align-items: center;
+        flex-direction: row !important;
+        min-height: 4rem;
+
+        input {
+            accent-color: var(--brand-red-coral);
+            height: 1.6rem;
+            width: 1.6rem;
+        }
+
+        span {
+            color: var(--text-prominent);
+            font-size: 1.3rem;
+            font-weight: 700;
+        }
+    }
+
+    &__actions {
+        align-items: center;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1.2rem;
+    }
+
+    &__columns {
+        display: grid;
+        gap: 1.6rem;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+
+        > section {
+            display: flex;
+            flex-direction: column;
+            gap: 1.2rem;
+            min-height: 24rem;
+            padding: 1.6rem;
+        }
+    }
+
+    &__list,
+    &__journal {
+        display: flex;
+        flex-direction: column;
+        gap: 0.8rem;
+        max-height: 34rem;
+        overflow: auto;
+        padding-right: 0.4rem;
+    }
+
+    &__candidate {
+        align-items: center;
+        background: var(--general-main-1);
+        border: 1px solid var(--border-disabled);
+        border-radius: 6px;
+        display: flex;
+        justify-content: space-between;
+        gap: 1rem;
+        padding: 1rem;
+
+        span {
+            color: var(--brand-red-coral);
+            font-size: 1.3rem;
+            font-weight: 700;
+        }
+    }
+
+    &__journal {
+        background: var(--general-main-1);
+        border-radius: 6px;
+        font-size: 1.2rem;
+        line-height: 1.45;
+        padding: 1rem;
+
+        div {
+            border-bottom: 1px solid var(--border-disabled);
+            color: var(--text-prominent);
+            padding-bottom: 0.8rem;
+
+            &:last-child {
+                border-bottom: 0;
+                padding-bottom: 0;
+            }
+        }
+    }
+
+    &__positions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.8rem;
+        padding: 1.6rem;
+
+        h3 {
+            flex-basis: 100%;
+        }
+
+        span {
+            background: rgba(0, 148, 117, 0.12);
+            border-radius: 999px;
+            color: #007761;
+            font-size: 1.2rem;
+            font-weight: 700;
+            padding: 0.6rem 1rem;
+        }
+    }
+}
+
+@media (max-width: 900px) {
+    .candle-master-scanner {
+        &__hero {
+            flex-direction: column;
+        }
+
+        &__columns {
+            grid-template-columns: 1fr;
+        }
+    }
+}

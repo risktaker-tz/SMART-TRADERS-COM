@@ -6,12 +6,14 @@ import Text from '@/components/shared_ui/text';
 import TickPatterns from './tabs/tick-patterns/tick-patterns';
 import TickAnalyser from './tabs/tick-analyser/tick-analyser';
 import QuantumSignalAnalyzer from './tabs/signal/quantum-signal-analyzer';
+import CandleMasterScanner from './tabs/candle-master-scanner/candle-master-scanner';
 import './analysis-tool.scss';
 
 const TABS = [
     { id: 'tick_patterns', label: 'Tick Patterns' },
     { id: 'tick_analyser', label: 'Tick Analyser' },
     { id: 'signal', label: 'Signal' },
+    { id: 'candle_master', label: 'Candle Master' },
 ];
 
 const AnalysisTool = () => {
@@ -38,6 +40,7 @@ const AnalysisTool = () => {
                     {activeTab === 'tick_patterns' && <TickPatterns />}
                     {activeTab === 'tick_analyser' && <TickAnalyser />}
                     {activeTab === 'signal' && <QuantumSignalAnalyzer />}
+                    {activeTab === 'candle_master' && <CandleMasterScanner />}
                 </DigitAnalysisProvider>
             </div>
         </div>
