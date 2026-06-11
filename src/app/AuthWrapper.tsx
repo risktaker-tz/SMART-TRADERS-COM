@@ -81,6 +81,53 @@ const setLocalStorageToken = async (
     const token = urlParams.get('token1');
     const account = urlParams.get('acct1');
 
+    const persistAuthSession = (
+        accountList: any[],
+        tokenMap: Record<string, string>,
+        preferred_active_loginid?: string
+    ) => {
+        const activeAccount =
+            (preferred_active_loginid && accountList.find(account => account.loginid === preferred_active_loginid)) ||
+            accountList.find(account => !account.is_virtual) ||
+            accountList[0];
+
+        if (!activeAccount?.loginid) return;
+
+        const activeToken = tokenMap[activeAccount.loginid];
+        const accountsObj = accountList.reduce((acc, account) => {
+            if (account?.loginid) acc[account.loginid] = account;
+            return acc;
+        }, {} as Record<string, any>);
+
+        localStorage.setItem('accountsList', JSON.stringify(tokenMap));
+        localStorage.setItem('clientAccounts', JSON.stringify(accountsObj));
+        localStorage.setItem('client_account_details', JSON.stringify(accountList));
+        localStorage.setItem('client.accounts', JSON.stringify(accountList));
+        localStorage.setItem('active_loginid', activeAccount.loginid);
+        localStorage.setItem('active_wallet_loginid', activeAccount.loginid);
+        localStorage.setItem('currency', activeAccount.currency || 'USD');
+        if (activeToken) {
+            localStorage.setItem('callback_token', activeToken);
+            localStorage.setItem('authToken', activeToken);
+            localStorage.setItem('session_token', activeToken);
+        }
+        sessionStorage.setItem('account_token_map', JSON.stringify(tokenMap));
+        setLoggedInCookie();
+    };
+
+    const persistAuthSessionAfterStartup = (
+        accountList: any[],
+        tokenMap: Record<string, string>,
+        preferred_active_loginid?: string
+    ) => {
+        persistAuthSession(accountList, tokenMap, preferred_active_loginid);
+        window.setTimeout(() => {
+            if (!localStorage.getItem('accountsList') || !localStorage.getItem('clientAccounts')) {
+                persistAuthSession(accountList, tokenMap, preferred_active_loginid);
+            }
+        }, 1200);
+    };
+
     const storeLegacyOAuthAccounts = (
         user_accounts: Array<{
             account: string;
@@ -141,6 +188,7 @@ const setLocalStorageToken = async (
         sessionStorage.setItem('account_token_map', JSON.stringify(tokenMap));
         sessionStorage.setItem('first_account_selected', 'true');
         sessionStorage.setItem('first_account_loginid', activeAccount.account);
+        persistAuthSessionAfterStartup(Object.values(accountsObj), tokenMap, activeAccount.account);
         return activeAccount;
     };
 
@@ -498,6 +546,20 @@ const setLocalStorageToken = async (
                         if (!result) {
                             // Fall through to unauthenticated state
                         } else {
+                            const persistedAccountList = allAccountList.length
+                                ? allAccountList
+                                : allAccountDetails.map(account => ({
+                                      loginid: account.loginid,
+                                      currency: account.currency || 'USD',
+                                      is_virtual: account.is_virtual || 0,
+                                      balance: Number(account.balance) || 0,
+                                  }));
+                            persistAuthSessionAfterStartup(
+                                persistedAccountList,
+                                accountTokenMap,
+                                activeAccountDetails.loginid
+                            );
+
                             // Emit api.authorize event for other components
                             globalObserver.emit('api.authorize', {
                                 account_list: allAccountList,
