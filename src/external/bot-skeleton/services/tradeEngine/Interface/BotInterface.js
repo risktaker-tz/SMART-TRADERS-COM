@@ -86,6 +86,7 @@ const getBotInterface = tradeEngine => {
         configureConfiguredHedgeLegRecovery: config => tradeEngine.configureConfiguredHedgeLegRecovery(config),
         configureIndependentPositionRecovery: config => tradeEngine.configureIndependentPositionRecovery(config),
         configureMultiMarketSynchronizedEntry: config => tradeEngine.configureMultiMarketSynchronizedEntry(config),
+        configureScannerLockedExecution: config => tradeEngine.configureScannerLockedExecution(config),
         configureBollingerSideFilter: config => tradeEngine.configureBollingerSideFilter(config),
         getBollingerSideFilterConfig: () => tradeEngine.getBollingerSideFilterConfig(),
         getMultiMarketSynchronizedEntryConfig: () => tradeEngine.getMultiMarketSynchronizedEntryConfig(),
