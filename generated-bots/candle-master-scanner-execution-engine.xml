@@ -90,70 +90,32 @@
                               </block>
                             </value>
                             <next>
-                              <block type="advanced_bollinger_side_filter" id="bollinger_side_filter_candle_master">
+                              <block type="advanced_scanner_locked_execution" id="scanner_locked_execution_candle_master">
                                 <field name="ENABLED">TRUE</field>
-                                <field name="TOP_DOWN_ENABLED">TRUE</field>
-                                <field name="MODE">auto</field>
-                                <field name="APPLY_TO">close</field>
-                                <field name="TIMEFRAME">default</field>
-                                <value name="PERIOD">
-                                  <shadow type="math_number" id="default_candle_master_bollinger_period">
-                                    <field name="NUM">10</field>
-                                  </shadow>
-                                </value>
-                                <value name="DEVIATION">
-                                  <shadow type="math_number" id="default_candle_master_bollinger_deviation">
-                                    <field name="NUM">0.9</field>
-                                  </shadow>
-                                </value>
-                                <value name="SHIFT">
-                                  <shadow type="math_number" id="default_candle_master_bollinger_shift">
-                                    <field name="NUM">0</field>
-                                  </shadow>
-                                </value>
-                                <value name="CUSTOM_SECONDS">
-                                  <shadow type="math_number" id="default_candle_master_bollinger_custom_seconds">
-                                    <field name="NUM">900</field>
-                                  </shadow>
+                                <field name="SOURCE_KEY">smart-traders-candle-master-scanner</field>
+                                <value name="MARKET_COUNT">
+                                  <block type="variables_get" id="get_candle_master_market_count_scanner_lock">
+                                    <field name="VAR" id="cm_market_count">Market Count</field>
+                                  </block>
                                 </value>
                                 <next>
-                                  <block type="advanced_multi_market_synchronized_entry_pro" id="multi_market_synchronized_entry_candle_master">
-                                    <mutation xmlns="http://www.w3.org/1999/xhtml" items="4"></mutation>
+                                  <block type="advanced_independent_position_recovery" id="independent_position_recovery_candle_master">
                                     <field name="ENABLED">TRUE</field>
-                                    <field name="BOLLINGER_FILTER_ENABLED">TRUE</field>
-                                    <field name="GROUP_ENABLED0">TRUE</field>
-                                    <field name="GROUP0">continuous_indices</field>
-                                    <field name="GROUP_ENABLED1">TRUE</field>
-                                    <field name="GROUP1">daily_reset_indices</field>
-                                    <field name="GROUP_ENABLED2">TRUE</field>
-                                    <field name="GROUP2">jump_indices</field>
-                                    <field name="GROUP_ENABLED3">TRUE</field>
-                                    <field name="GROUP3">step_indices</field>
-                                    <value name="MARKET_COUNT">
-                                      <block type="variables_get" id="get_candle_master_market_count_multi">
-                                        <field name="VAR" id="cm_market_count">Market Count</field>
+                                    <value name="BASE_STAKE">
+                                      <block type="variables_get" id="get_candle_master_current_stake_recovery_base">
+                                        <field name="VAR" id="cm_current_stake">Current Stake</field>
                                       </block>
                                     </value>
-                                    <next>
-                                      <block type="advanced_independent_position_recovery" id="independent_position_recovery_candle_master">
-                                        <field name="ENABLED">TRUE</field>
-                                        <value name="BASE_STAKE">
-                                          <block type="variables_get" id="get_candle_master_current_stake_recovery_base">
-                                            <field name="VAR" id="cm_current_stake">Current Stake</field>
-                                          </block>
-                                        </value>
-                                        <value name="FACTOR">
-                                          <block type="variables_get" id="get_candle_master_martingale_factor_recovery">
-                                            <field name="VAR" id="cm_martingale_factor">Martingale Factor</field>
-                                          </block>
-                                        </value>
-                                        <value name="CYCLE_TARGET">
-                                          <block type="variables_get" id="get_candle_master_profit_cycle_target_recovery">
-                                            <field name="VAR" id="cm_profit_cycle_target">Profit Cycle Target</field>
-                                          </block>
-                                        </value>
+                                    <value name="FACTOR">
+                                      <block type="variables_get" id="get_candle_master_martingale_factor_recovery">
+                                        <field name="VAR" id="cm_martingale_factor">Martingale Factor</field>
                                       </block>
-                                    </next>
+                                    </value>
+                                    <value name="CYCLE_TARGET">
+                                      <block type="variables_get" id="get_candle_master_profit_cycle_target_recovery">
+                                        <field name="VAR" id="cm_profit_cycle_target">Profit Cycle Target</field>
+                                      </block>
+                                    </value>
                                   </block>
                                 </next>
                               </block>

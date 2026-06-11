@@ -412,6 +412,77 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return this.multiMarketSynchronizedEntry;
     }
 
+    configureScannerLockedExecution(config = {}) {
+        const maxMarketCount = Math.min(Math.max(1, Math.floor(Number(config.maxMarketCount) || 30)), 200);
+        const sourceKey = config.sourceKey || 'smart-traders-candle-master-scanner';
+        let handoff = {};
+
+        try {
+            const rawHandoff = typeof window !== 'undefined' ? window.sessionStorage?.getItem(sourceKey) : '';
+            handoff = rawHandoff ? JSON.parse(rawHandoff) : {};
+        } catch (error) {
+            handoff = {};
+        }
+
+        const handoffCandidates = Array.isArray(handoff.locked_candidates) ? handoff.locked_candidates : [];
+        const requestedFromHandoff = Number(handoff.market_count);
+        const requestedFromBlock = Number(config.marketCount);
+        const marketCount = Math.min(
+            Math.max(
+                1,
+                Math.floor(
+                    Number.isFinite(requestedFromHandoff) && requestedFromHandoff > 0
+                        ? requestedFromHandoff
+                        : requestedFromBlock || 2
+                )
+            ),
+            maxMarketCount
+        );
+        const side = ['rise', 'fall'].includes(handoff.selected_side)
+            ? handoff.selected_side
+            : ['rise', 'fall'].includes(handoff.direction)
+              ? handoff.direction
+              : handoffCandidates.find(candidate => ['rise', 'fall'].includes(candidate?.side))?.side || 'rise';
+        const groups = Array.isArray(handoff.selected_groups)
+            ? handoff.selected_groups.map(group => ({ enabled: true, group }))
+            : [];
+        const candidates = handoffCandidates
+            .filter(candidate => candidate?.symbol)
+            .filter(candidate => !candidate.side || candidate.side === side)
+            .slice(0, marketCount)
+            .map(candidate => ({
+                symbol: candidate.symbol,
+                displayName: candidate.display_name || candidate.displayName || candidate.symbol,
+                display_name: candidate.display_name || candidate.displayName || candidate.symbol,
+                submarket: candidate.submarket || '',
+                market: candidate.market || '',
+                side,
+                scannerScore: Number(candidate.score) || 0,
+                scannerReasons: Array.isArray(candidate.reasons) ? candidate.reasons : [],
+            }));
+
+        this.multiMarketSynchronizedEntry = {
+            enabled: Boolean(config.enabled),
+            bollingerFilterEnabled: false,
+            scannerLockedExecution: Boolean(config.enabled),
+            maxMarketCount,
+            marketCount,
+            groups,
+            bollingerLockedSide: '',
+            lastEffectiveSide: side,
+            sourceKey,
+        };
+
+        this.multiMarketSynchronizedEntryLocked = {
+            timestamp: Date.now(),
+            side,
+            candidates,
+            source: 'analysis_tool_scanner',
+        };
+
+        return this.multiMarketSynchronizedEntry;
+    }
+
     configureBollingerSideFilter(config = {}) {
         const customSecondsValue = Math.max(1, Math.floor(Number(config.customSeconds) || 60));
         const timeframe = config.timeframe === 'custom' ? customSecondsValue : config.timeframe || 'default';
@@ -447,6 +518,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return this.multiMarketSynchronizedEntry || {
             enabled: false,
             bollingerFilterEnabled: false,
+            scannerLockedExecution: false,
             maxMarketCount: 20,
             marketCount: 2,
             groups: [],

@@ -149,6 +149,44 @@ const addGroupInput = (block, index) => {
         .appendField(new window.Blockly.FieldDropdown(groupOptions), `GROUP${index}`);
 };
 
+const addMarketGroupRow = (block, maxRows) => {
+    const nextIndex = block.itemCount_ || 0;
+
+    if (nextIndex >= maxRows) {
+        return;
+    }
+
+    addGroupInput(block, nextIndex);
+    block.itemCount_ = nextIndex + 1;
+    block.moveInputBefore?.(`GROUP_ROW${nextIndex}`, 'MARKET_COUNT');
+    block.render?.();
+};
+
+const removeMarketGroupRow = block => {
+    const nextCount = Math.max(1, (block.itemCount_ || 1) - 1);
+
+    if (nextCount === block.itemCount_) {
+        return;
+    }
+
+    block.removeInput(`GROUP_ROW${block.itemCount_ - 1}`, true);
+    block.itemCount_ = nextCount;
+    block.render?.();
+};
+
+const marketGroupContextMenuItems = (block, maxRows) => [
+    {
+        text: localize('Add market group'),
+        enabled: (block.itemCount_ || 0) < maxRows,
+        callback: () => addMarketGroupRow(block, maxRows),
+    },
+    {
+        text: localize('Remove market group'),
+        enabled: (block.itemCount_ || 0) > 1,
+        callback: () => removeMarketGroupRow(block),
+    },
+];
+
 window.Blockly.Blocks.advanced_multi_market_synchronized_entry = {
     init() {
         this.itemCount_ = 4;
@@ -197,7 +235,7 @@ window.Blockly.Blocks.advanced_multi_market_synchronized_entry = {
         };
     },
     customContextMenu(menu) {
-        modifyContextMenu(menu);
+        modifyContextMenu(menu, marketGroupContextMenuItems(this, 20));
     },
 };
 
@@ -272,7 +310,7 @@ window.Blockly.Blocks.advanced_multi_market_synchronized_entry_pro = {
         };
     },
     customContextMenu(menu) {
-        modifyContextMenu(menu);
+        modifyContextMenu(menu, marketGroupContextMenuItems(this, 30));
     },
 };
 
@@ -295,6 +333,62 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_multi_market_syn
     groups: ${JSON.stringify(groups)},
     marketCount: Math.max(1, Math.min(30, Number(${marketCount} || 2))),
     maxMarketCount: 30
+});
+window.BinaryBotPurchaseAllConfiguredContracts = ${enabled};\n`;
+};
+
+window.Blockly.Blocks.advanced_scanner_locked_execution = {
+    init() {
+        this.jsonInit({
+            message0: localize('Scanner locked execution %1'),
+            message1: localize('market trades %1'),
+            message2: localize('scanner handoff key %1'),
+            args0: [{ type: 'field_checkbox', name: 'ENABLED', checked: true }],
+            args1: [{ type: 'input_value', name: 'MARKET_COUNT', check: 'Number' }],
+            args2: [
+                {
+                    type: 'field_input',
+                    name: 'SOURCE_KEY',
+                    text: 'smart-traders-candle-master-scanner',
+                },
+            ],
+            previousStatement: null,
+            nextStatement: null,
+            ...scannerColours,
+            tooltip: localize(
+                'Executes only the markets and direction already locked by an Analysis Tool scanner. It does not scan or rank markets inside the XML.'
+            ),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+        this.setInputsInline(false);
+    },
+    meta() {
+        return {
+            display_name: localize('Scanner locked execution'),
+            description: localize(
+                'Lightweight execution handoff block. Scanner handles market filtering; the XML only executes the locked markets.'
+            ),
+            key_words: localize('scanner handoff, locked execution, analysis tool, multi market, candle master'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.advanced_scanner_locked_execution = block => {
+    const enabled = block.getFieldValue('ENABLED') === 'TRUE';
+    const marketCount = numberCode(block, 'MARKET_COUNT', '2');
+    const sourceKey = String(block.getFieldValue('SOURCE_KEY') || 'smart-traders-candle-master-scanner').replace(
+        /\\/g,
+        '\\\\'
+    ).replace(/'/g, "\\'");
+
+    return `Bot.configureScannerLockedExecution({
+    enabled: ${enabled},
+    sourceKey: '${sourceKey}',
+    marketCount: Math.max(1, Number(${marketCount} || 2)),
+    maxMarketCount: 200
 });
 window.BinaryBotPurchaseAllConfiguredContracts = ${enabled};\n`;
 };

@@ -879,6 +879,15 @@ export const ToolboxItems = () =>
                             </Shadow>
                         </Value>
                     </Block>
+                    <Block type='advanced_scanner_locked_execution'>
+                        <Field name='ENABLED'>TRUE</Field>
+                        <Field name='SOURCE_KEY'>smart-traders-candle-master-scanner</Field>
+                        <Value name='MARKET_COUNT'>
+                            <Shadow type='math_number'>
+                                <Field name='NUM'>2</Field>
+                            </Shadow>
+                        </Value>
+                    </Block>
                 </Category>
                 <Category id='advanced_market_groups' name={localize('Market groups')}>
                     <Block type='advanced_market_group'>

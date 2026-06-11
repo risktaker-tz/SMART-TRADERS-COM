@@ -2285,23 +2285,27 @@ export default Engine =>
             }
 
             const requestedCount = getRequestedMarketCount(resolvedConfig);
+            const scannerLockedExecution = Boolean(resolvedConfig.scannerLockedExecution);
+            const lockedCandidates = this.multiMarketSynchronizedEntryLocked;
             const enabledGroups = (Array.isArray(resolvedConfig.groups) ? resolvedConfig.groups : [])
                 .filter(groupConfig => groupConfig?.enabled)
                 .map(groupConfig => groupConfig.group)
                 .filter(Boolean);
 
-            if (!enabledGroups.length) {
+            if (!enabledGroups.length && !scannerLockedExecution) {
+                const details = 'No enabled Rise/Fall market groups are available. Waiting without using the chart symbol.';
                 this.setHedgePairEvent({
                     status: 'multi_market_waiting',
                     title: 'Multi-market entry waiting',
-                    details: 'No market groups are enabled. Normal selected-market purchase was used.',
+                    details,
                 });
-                return this.purchase(fallback_contract_type);
+                notify('journal__text--info', `Market filter waiting: ${details}`);
+                return Promise.resolve();
             }
 
-            const groupMarkets = await Promise.all(
-                enabledGroups.map(group => getAdvancedMarketGroupSymbols(group).catch(() => []))
-            );
+            const groupMarkets = scannerLockedExecution
+                ? []
+                : await Promise.all(enabledGroups.map(group => getAdvancedMarketGroupSymbols(group).catch(() => [])));
             const uniqueMarkets = [];
             const seenSymbols = new Set();
 
@@ -2314,22 +2318,43 @@ export default Engine =>
                 uniqueMarkets.push(market);
             });
 
+            if (scannerLockedExecution && lockedCandidates?.candidates?.length) {
+                lockedCandidates.candidates.forEach(market => {
+                    const symbol = market?.symbol;
+                    if (!symbol || seenSymbols.has(symbol)) {
+                        return;
+                    }
+                    seenSymbols.add(symbol);
+                    uniqueMarkets.push(market);
+                });
+            }
+
             if (!uniqueMarkets.length) {
+                const details = scannerLockedExecution
+                    ? 'The scanner did not pass any locked markets to the XML execution engine. Run a fresh scan first.'
+                    : 'No open Rise/Fall markets were found in the enabled groups. Waiting without using the chart symbol.';
                 this.setHedgePairEvent({
                     status: 'multi_market_waiting',
                     title: 'Multi-market entry waiting',
-                    details: 'No open markets were found in the selected groups. Normal selected-market purchase was used.',
+                    details,
                 });
-                return this.purchase(fallback_contract_type);
+                if (scannerLockedExecution) {
+                    notify(
+                        'journal__text--warn',
+                        'Scanner execution waiting: no locked markets were received. Run a fresh scan before execution.'
+                    );
+                    return Promise.resolve();
+                }
+                notify('journal__text--info', `Market filter waiting: ${details}`);
+                return Promise.resolve();
             }
 
             let effectiveContractType = fallback_contract_type;
             let candidateMarkets = uniqueMarkets;
-            const lockedCandidates = this.multiMarketSynchronizedEntryLocked;
             const lockedCandidatesFresh =
-                resolvedConfig.bollingerFilterEnabled &&
+                (scannerLockedExecution || resolvedConfig.bollingerFilterEnabled) &&
                 lockedCandidates?.candidates?.length &&
-                Date.now() - Number(lockedCandidates.timestamp || 0) < 2 * 60 * 1000;
+                (scannerLockedExecution || Date.now() - Number(lockedCandidates.timestamp || 0) < 2 * 60 * 1000);
 
             if (lockedCandidatesFresh) {
                 candidateMarkets = lockedCandidates.candidates;
@@ -2400,13 +2425,14 @@ export default Engine =>
                             : effectiveSide === 'fall'
                               ? 'Fall'
                               : 'Rise';
-                    const details = `No ${sideLabel} markets currently have a confirmed closed-candle setup. Scanned ${entries.length} market(s) on ${granularity}s candles.`;
+                    const waitingSummary = `No ${sideLabel} markets currently have a confirmed closed-candle setup.`;
+                    const details = `${waitingSummary} Scanned ${entries.length} market(s) on ${granularity}s candles.`;
                     this.setHedgePairEvent({
                         status: 'multi_market_bollinger_waiting',
                         title: 'Market filter waiting',
                         details,
                     });
-                    notify('journal__text--info', `Market filter waiting: ${details}`);
+                    notify('journal__text--info', `Market filter waiting: ${waitingSummary}`);
                     if (errors.length) {
                         notify(
                             'journal__text--info',
@@ -2438,7 +2464,8 @@ export default Engine =>
                 );
             }
 
-            const orderedMarkets = resolvedConfig.bollingerFilterEnabled
+            const usesLockedMarketFilter = scannerLockedExecution || resolvedConfig.bollingerFilterEnabled;
+            const orderedMarkets = usesLockedMarketFilter
                 ? candidateMarkets
                 : [...candidateMarkets].sort(() => Math.random() - 0.5);
             const selectedMarkets = [];
@@ -2461,7 +2488,7 @@ export default Engine =>
                 }
             };
 
-            if (resolvedConfig.bollingerFilterEnabled && candidateMarkets.length < requestedCount) {
+            if (usesLockedMarketFilter && candidateMarkets.length < requestedCount) {
                 const candidateSummary = getCandidateSummary(
                     candidateMarkets,
                     effectiveContractType === 'PUT' ? 'fall' : 'rise',
@@ -2799,6 +2826,9 @@ export default Engine =>
                     ? `phase ${phaseContext.phaseNumber}/${phaseContext.totalPhases}`
                     : 'current phase';
 
+            notify('journal__text--info', 'Market evaluation started across enabled Rise/Fall groups.', {
+                replace_key: 'multi-market-evaluation-started',
+            });
             notify(
                 'journal__text--info',
                 `Market evaluation ${phaseLabel}: checking market strength for the next candle window.`,

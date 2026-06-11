@@ -44,7 +44,7 @@ type TMarketGroup = {
     markets: TMarketSymbol[];
 };
 
-const CANDLE_MASTER_ENGINE_BOT_URL = '/generated-bots/candle-master-scanner-execution-engine.xml?v=1781181000';
+const CANDLE_MASTER_ENGINE_BOT_URL = '/generated-bots/candle-master-scanner-execution-engine.xml?v=1781184300';
 const CANDLE_MASTER_ENGINE_BOT_NAME = 'CANDLE MASTER SCANNER EXECUTION ENGINE';
 const CANDLE_MASTER_GROUPS = [
     { id: 'random_index', label: 'Continuous Indices' },
@@ -200,13 +200,6 @@ const getDurationSeconds = (duration: string, durationUnit: TDurationUnit) => {
     if (durationUnit === 'h') return numericDuration * 3600;
     if (durationUnit === 'd') return numericDuration * 86400;
     return 900;
-};
-
-const groupFieldMap: Record<string, number> = {
-    random_index: 0,
-    random_daily: 1,
-    jump_index: 2,
-    step_index: 3,
 };
 
 const CandleMasterScanner = () => {
@@ -398,7 +391,30 @@ const CandleMasterScanner = () => {
         }
 
         const ordered = ranked.slice().sort((a, b) => b.score - a.score);
-        const selected = ordered.slice(0, requestedCount);
+        const selectSideCandidates = (side: TSide) =>
+            ordered.filter(candidate => candidate.side === side).slice(0, requestedCount);
+        const scoreSide = (sideCandidates: TCandidate[]) =>
+            sideCandidates.reduce((total, candidate) => total + candidate.score, 0);
+        const riseSelection = selectSideCandidates('rise');
+        const fallSelection = selectSideCandidates('fall');
+        let selected: TCandidate[] = [];
+
+        if (direction === 'rise') {
+            selected = riseSelection;
+        } else if (direction === 'fall') {
+            selected = fallSelection;
+        } else {
+            const riseHasCount = riseSelection.length >= requestedCount;
+            const fallHasCount = fallSelection.length >= requestedCount;
+            if (riseHasCount && !fallHasCount) {
+                selected = riseSelection;
+            } else if (fallHasCount && !riseHasCount) {
+                selected = fallSelection;
+            } else {
+                selected = scoreSide(fallSelection) > scoreSide(riseSelection) ? fallSelection : riseSelection;
+            }
+        }
+
         if (selected.length) {
             setLockedCandidates(selected);
             setPhase('ready');
@@ -449,8 +465,7 @@ const CandleMasterScanner = () => {
         if (parserError) throw new Error('Dedicated XML execution bot is not valid XML.');
 
         const requestedCount = getRequestedCount(lockedCandidates.length || selectedMarkets.length || 1);
-        const firstSide = lockedCandidates[0]?.side;
-        const selectedDirection = direction === 'auto' ? firstSide || 'rise' : direction;
+        const selectedSide = lockedCandidates[0]?.side || (direction === 'fall' ? 'fall' : 'rise');
         const candleSeconds = getDurationSeconds(duration, durationUnit);
 
         setNumberShadow(xmlDoc, 'default_candle_master_base_stake', stake);
@@ -462,31 +477,27 @@ const CandleMasterScanner = () => {
         setNumberShadow(xmlDoc, 'custom_interval_candle_master_basic', `${candleSeconds}`);
 
         setField(xmlDoc, 'trade_options_candle_master_basic', 'DURATIONTYPE_LIST', getXmlDurationUnit(durationUnit));
-        setField(xmlDoc, 'bollinger_side_filter_candle_master', 'TOP_DOWN_ENABLED', topDownEnabled ? 'TRUE' : 'FALSE');
-        setField(xmlDoc, 'bollinger_side_filter_candle_master', 'MODE', direction === 'auto' ? 'auto' : direction);
         setField(
             xmlDoc,
             'purchase_persistent_candle_open_candle_master_basic',
             'DIRECTION',
-            selectedDirection === 'fall' ? 'PUT' : 'CALL'
+            selectedSide === 'fall' ? 'PUT' : 'CALL'
         );
         setField(xmlDoc, 'purchase_persistent_candle_open_candle_master_basic', 'TIMEFRAME_MODE', 'custom');
-
-        Object.entries(groupFieldMap).forEach(([groupId, index]) => {
-            const isEnabled = selectedGroupIds.includes(groupId);
-            setField(xmlDoc, 'multi_market_synchronized_entry_candle_master', `GROUP_ENABLED${index}`, isEnabled ? 'TRUE' : 'FALSE');
-        });
 
         window.sessionStorage?.setItem(
             'smart-traders-candle-master-scanner',
             JSON.stringify({
                 created_at: new Date().toISOString(),
                 direction,
+                selected_side: selectedSide,
                 duration,
                 duration_unit: durationUnit,
                 market_count: requestedCount,
                 selected_groups: selectedGroupIds,
-                locked_candidates: lockedCandidates,
+                locked_candidates: lockedCandidates
+                    .filter(candidate => candidate.side === selectedSide)
+                    .slice(0, requestedCount),
                 top_down_enabled: topDownEnabled,
             })
         );
