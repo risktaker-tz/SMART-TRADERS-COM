@@ -139,7 +139,7 @@
         <field name="CURRENCY_LIST">USD</field>
         <value name="DURATION">
           <shadow type="math_number_positive" id="duration_candle_master_basic">
-            <field name="NUM">15</field>
+            <field name="NUM">14</field>
           </shadow>
         </value>
         <value name="AMOUNT">

@@ -4,6 +4,7 @@ import Input from '@/components/shared_ui/input';
 import Text from '@/components/shared_ui/text';
 import { api_base } from '@/external/bot-skeleton';
 import { loadBotFromXmlString } from '@/utils/bot-loader';
+import DBotStore from '@/external/bot-skeleton/scratch/dbot-store';
 import './candle-master-scanner.scss';
 
 type TDirection = 'auto' | 'rise' | 'fall';
@@ -44,7 +45,7 @@ type TMarketGroup = {
     markets: TMarketSymbol[];
 };
 
-const CANDLE_MASTER_ENGINE_BOT_URL = '/generated-bots/candle-master-scanner-execution-engine.xml?v=1781184300';
+const CANDLE_MASTER_ENGINE_BOT_URL = '/generated-bots/candle-master-scanner-execution-engine.xml?v=1781199500';
 const CANDLE_MASTER_ENGINE_BOT_NAME = 'CANDLE MASTER SCANNER EXECUTION ENGINE';
 const CANDLE_MASTER_GROUPS = [
     { id: 'random_index', label: 'Continuous Indices' },
@@ -62,6 +63,8 @@ const DURATION_UNITS: Array<{ label: string; value: TDurationUnit }> = [
     { label: 'Hours', value: 'h' },
     { label: 'Days', value: 'd' },
 ];
+
+const CANDLE_GRANULARITIES = [60, 120, 180, 300, 600, 900, 1200, 1800, 2700, 3600, 7200, 10800, 14400, 21600, 36000, 43200, 64800, 86400];
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -202,11 +205,30 @@ const getDurationSeconds = (duration: string, durationUnit: TDurationUnit) => {
     return 900;
 };
 
+const getNearestCandleGranularity = (duration: string, durationUnit: TDurationUnit) => {
+    const seconds = getDurationSeconds(duration, durationUnit);
+    if (durationUnit === 't') return 900;
+    return CANDLE_GRANULARITIES.reduce((closest, candidate) =>
+        Math.abs(candidate - seconds) < Math.abs(closest - seconds) ? candidate : closest
+    );
+};
+
+const autoStartLoadedBot = async () => {
+    await sleep(900);
+    const runPanel = DBotStore?.instance?.run_panel;
+    if (!runPanel || runPanel.is_running) return;
+    await runPanel.onRunButtonClick();
+};
+
 const CandleMasterScanner = () => {
     const [stake, setStake] = React.useState('1');
     const [martingale, setMartingale] = React.useState('2');
-    const [duration, setDuration] = React.useState('15');
-    const [durationUnit, setDurationUnit] = React.useState<TDurationUnit>('m');
+    const [bbTime, setBbTime] = React.useState('15');
+    const [bbTimeUnit, setBbTimeUnit] = React.useState<TDurationUnit>('m');
+    const [entryCandleTime, setEntryCandleTime] = React.useState('15');
+    const [entryCandleUnit, setEntryCandleUnit] = React.useState<TDurationUnit>('m');
+    const [purchaseDuration, setPurchaseDuration] = React.useState('14');
+    const [purchaseDurationUnit, setPurchaseDurationUnit] = React.useState<TDurationUnit>('m');
     const [marketCount, setMarketCount] = React.useState('2');
     const [profitCycles, setProfitCycles] = React.useState('1');
     const [direction, setDirection] = React.useState<TDirection>('auto');
@@ -299,7 +321,7 @@ const CandleMasterScanner = () => {
                 fetchCandles(market.symbol, 86400, 80),
                 fetchCandles(market.symbol, 14400, 80),
                 fetchCandles(market.symbol, 3600, 80),
-                fetchCandles(market.symbol, 900, 80),
+                fetchCandles(market.symbol, getNearestCandleGranularity(bbTime, bbTimeUnit), 80),
             ]);
             const dailyCandle = getLastClosedCandle(daily);
             const fourHourCandle = getLastClosedCandle(fourHour);
@@ -364,7 +386,7 @@ const CandleMasterScanner = () => {
 
             return results;
         },
-        [direction, fetchCandles, topDownEnabled]
+        [bbTime, bbTimeUnit, direction, fetchCandles, topDownEnabled]
     );
 
     const scanMarkets = React.useCallback(async (marketsToScan = selectedMarkets) => {
@@ -466,18 +488,20 @@ const CandleMasterScanner = () => {
 
         const requestedCount = getRequestedCount(lockedCandidates.length || selectedMarkets.length || 1);
         const selectedSide = lockedCandidates[0]?.side || (direction === 'fall' ? 'fall' : 'rise');
-        const candleSeconds = getDurationSeconds(duration, durationUnit);
+        const defaultCandleSeconds = getNearestCandleGranularity(entryCandleTime, entryCandleUnit);
+        const entrySeconds = getDurationSeconds(entryCandleTime, entryCandleUnit);
+        const bbSeconds = getNearestCandleGranularity(bbTime, bbTimeUnit);
 
         setNumberShadow(xmlDoc, 'default_candle_master_base_stake', stake);
         setNumberShadow(xmlDoc, 'default_candle_master_current_stake', stake);
         setNumberShadow(xmlDoc, 'default_candle_master_martingale_factor', martingale);
         setNumberShadow(xmlDoc, 'default_candle_master_profit_cycle_target', profitCycles);
         setNumberShadow(xmlDoc, 'default_candle_master_market_count', `${requestedCount}`);
-        setNumberShadow(xmlDoc, 'duration_candle_master_basic', duration);
-        setNumberShadow(xmlDoc, 'custom_interval_candle_master_basic', `${candleSeconds}`);
+        setNumberShadow(xmlDoc, 'duration_candle_master_basic', purchaseDuration);
+        setNumberShadow(xmlDoc, 'custom_interval_candle_master_basic', `${entrySeconds}`);
 
-        setField(xmlDoc, 'candle_interval_candle_master_basic', 'CANDLEINTERVAL_LIST', `${candleSeconds}`);
-        setField(xmlDoc, 'trade_options_candle_master_basic', 'DURATIONTYPE_LIST', getXmlDurationUnit(durationUnit));
+        setField(xmlDoc, 'candle_interval_candle_master_basic', 'CANDLEINTERVAL_LIST', `${defaultCandleSeconds}`);
+        setField(xmlDoc, 'trade_options_candle_master_basic', 'DURATIONTYPE_LIST', getXmlDurationUnit(purchaseDurationUnit));
         setField(
             xmlDoc,
             'purchase_persistent_candle_open_candle_master_basic',
@@ -492,8 +516,15 @@ const CandleMasterScanner = () => {
                 created_at: new Date().toISOString(),
                 direction,
                 selected_side: selectedSide,
-                duration,
-                duration_unit: durationUnit,
+                bb_time: bbTime,
+                bb_time_unit: bbTimeUnit,
+                bb_seconds: bbSeconds,
+                entry_candle_time: entryCandleTime,
+                entry_candle_unit: entryCandleUnit,
+                entry_seconds: entrySeconds,
+                default_candle_seconds: defaultCandleSeconds,
+                purchase_duration: purchaseDuration,
+                purchase_duration_unit: purchaseDurationUnit,
                 market_count: requestedCount,
                 selected_groups: selectedGroupIds,
                 locked_candidates: lockedCandidates
@@ -506,13 +537,17 @@ const CandleMasterScanner = () => {
         const configuredXml = new XMLSerializer().serializeToString(xmlDoc);
         return configuredXml;
     }, [
+        bbTime,
+        bbTimeUnit,
         direction,
-        duration,
-        durationUnit,
+        entryCandleTime,
+        entryCandleUnit,
         getRequestedCount,
         lockedCandidates,
         martingale,
         profitCycles,
+        purchaseDuration,
+        purchaseDurationUnit,
         selectedGroupIds,
         selectedMarkets.length,
         stake,
@@ -527,9 +562,13 @@ const CandleMasterScanner = () => {
         try {
             const configuredXml = await buildConfiguredXml();
             await loadBotFromXmlString(configuredXml, CANDLE_MASTER_ENGINE_BOT_NAME);
+            setPhase('executing');
+            setStatus('Dedicated XML bot loaded. Starting execution automatically.');
+            appendLog('Dedicated XML bot loaded. Auto-starting execution now.');
+            await autoStartLoadedBot();
             setPhase('complete');
-            setStatus('Dedicated XML bot loaded in Bot Builder.');
-            appendLog('Dedicated XML bot loaded. Continue execution from Bot Builder.');
+            setStatus('Dedicated XML bot is running from Bot Builder.');
+            appendLog('Dedicated XML bot started from the locked scanner settings.');
         } catch (error) {
             const message = error instanceof Error ? error.message : 'Dedicated XML bot could not be opened.';
             setPhase('error');
@@ -576,18 +615,6 @@ const CandleMasterScanner = () => {
                     <Input type='text' value={martingale} onChange={event => setMartingale(event.target.value)} inputMode='decimal' />
                 </label>
                 <label>
-                    <Text size='xxs' weight='bold' color='less-prominent'>Purchase duration</Text>
-                    <Input type='text' value={duration} onChange={event => setDuration(event.target.value)} inputMode='numeric' />
-                </label>
-                <label>
-                    <Text size='xxs' weight='bold' color='less-prominent'>Duration unit</Text>
-                    <select value={durationUnit} onChange={event => setDurationUnit(event.target.value as TDurationUnit)}>
-                        {DURATION_UNITS.map(unit => (
-                            <option key={unit.value} value={unit.value}>{unit.label}</option>
-                        ))}
-                    </select>
-                </label>
-                <label>
                     <Text size='xxs' weight='bold' color='less-prominent'>Market count</Text>
                     <Input
                         type='text'
@@ -617,6 +644,60 @@ const CandleMasterScanner = () => {
                     <span>Use top-down quality filter</span>
                 </label>
             </div>
+
+            <details className='candle-master-scanner__timing' open>
+                <summary>
+                    <Text as='span' size='xs' weight='bold' color='prominent'>Timing settings</Text>
+                    <Text as='span' size='xxs' color='less-prominent'>Separated for cleaner scanning and execution control.</Text>
+                </summary>
+                <div className='candle-master-scanner__grid candle-master-scanner__grid--compact'>
+                    <label>
+                        <Text size='xxs' weight='bold' color='less-prominent'>BB Time</Text>
+                        <Input type='text' value={bbTime} onChange={event => setBbTime(event.target.value)} inputMode='numeric' />
+                    </label>
+                    <label>
+                        <Text size='xxs' weight='bold' color='less-prominent'>BB Unit</Text>
+                        <select value={bbTimeUnit} onChange={event => setBbTimeUnit(event.target.value as TDurationUnit)}>
+                            {DURATION_UNITS.filter(unit => unit.value !== 't').map(unit => (
+                                <option key={unit.value} value={unit.value}>{unit.label}</option>
+                            ))}
+                        </select>
+                    </label>
+                    <label>
+                        <Text size='xxs' weight='bold' color='less-prominent'>Entry Candle Time</Text>
+                        <Input type='text' value={entryCandleTime} onChange={event => setEntryCandleTime(event.target.value)} inputMode='numeric' />
+                    </label>
+                    <label>
+                        <Text size='xxs' weight='bold' color='less-prominent'>Entry Unit</Text>
+                        <select value={entryCandleUnit} onChange={event => setEntryCandleUnit(event.target.value as TDurationUnit)}>
+                            {DURATION_UNITS.filter(unit => unit.value !== 't').map(unit => (
+                                <option key={unit.value} value={unit.value}>{unit.label}</option>
+                            ))}
+                        </select>
+                    </label>
+                    <label>
+                        <Text size='xxs' weight='bold' color='less-prominent'>Purchase Duration</Text>
+                        <Input type='text' value={purchaseDuration} onChange={event => setPurchaseDuration(event.target.value)} inputMode='numeric' />
+                    </label>
+                    <label>
+                        <Text size='xxs' weight='bold' color='less-prominent'>Purchase Unit</Text>
+                        <select
+                            value={purchaseDurationUnit}
+                            onChange={event => setPurchaseDurationUnit(event.target.value as TDurationUnit)}
+                        >
+                            {DURATION_UNITS.map(unit => (
+                                <option key={unit.value} value={unit.value}>{unit.label}</option>
+                            ))}
+                        </select>
+                    </label>
+                </div>
+                <details className='candle-master-scanner__hint'>
+                    <summary>Timing guide</summary>
+                    <p>BB Time controls the candle size used while ranking market quality.</p>
+                    <p>Entry Candle Time controls when the execution engine waits for the next fresh candle.</p>
+                    <p>Purchase Duration controls how long each Deriv contract remains active after entry.</p>
+                </details>
+            </details>
 
             <div className='candle-master-scanner__groups'>
                 <div className='candle-master-scanner__groups-header'>
