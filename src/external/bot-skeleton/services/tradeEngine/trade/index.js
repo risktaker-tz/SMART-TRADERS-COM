@@ -381,7 +381,9 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             ? hedgeResult.contractIds.map(contractId => String(contractId)).sort().join('|')
             : `${Date.now()}`;
         const cycleIsPositive = hedgeResult.result === 'win' || Number(hedgeResult.profit || 0) > 0;
-        const shouldCountCycle = cycleIsPositive && recovery.lastCountedCycleId !== cycleId;
+        const sessionProfit = Number(this.sessionProfit || 0);
+        const sessionIsPositive = Number.isFinite(sessionProfit) && sessionProfit > 0;
+        const shouldCountCycle = cycleIsPositive && sessionIsPositive && recovery.lastCountedCycleId !== cycleId;
 
         if (shouldCountCycle) {
             recovery.profitCycles = Math.max(0, Number(recovery.profitCycles) || 0) + 1;
@@ -409,9 +411,19 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             notify(recovery.profitCycles >= cycleTarget ? 'journal__text--success' : 'journal__text--info', cycleMessage, {
                 replace_key: 'profit-cycle-status',
             });
+        } else if (cycleIsPositive && !sessionIsPositive) {
+            notify(
+                'journal__text--info',
+                `Recovery trade closed positive, but total session P/L is still ${sessionProfit.toFixed(
+                    2
+                )}. Cycle remains open until total P/L is positive.`,
+                {
+                    replace_key: 'profit-cycle-status',
+                }
+            );
         }
 
-        if (cycleIsPositive && recovery.profitCycles >= cycleTarget) {
+        if (sessionIsPositive && recovery.profitCycles >= cycleTarget) {
             this.hedgeStrategyStopRequested = true;
             globalObserver.emit('bot.trade_again', false);
             setTimeout(() => globalObserver.emit('bot.click_stop'), 0);
