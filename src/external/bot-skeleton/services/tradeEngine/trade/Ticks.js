@@ -280,9 +280,11 @@ export default Engine =>
             countdown.lastSecond = secondsToOpen;
             notify(
                 'journal__text--info',
-                secondsToOpen <= 0
-                    ? `Candle-open monitor (${countdown.intervalLabel}): new candle opening now. Direction check: ${countdown.directionLabel}.`
-                    : `Candle-open monitor (${countdown.intervalLabel}): next candle opens in ${secondsToOpen}s. Direction check: ${countdown.directionLabel}.`,
+                countdown.simpleMessage
+                    ? `Candle-open monitor (${countdown.intervalLabel}): next candle opens in ${secondsToOpen}s.`
+                    : secondsToOpen <= 0
+                      ? `Candle-open monitor (${countdown.intervalLabel}): new candle opening now. Direction check: ${countdown.directionLabel}.`
+                      : `Candle-open monitor (${countdown.intervalLabel}): next candle opens in ${secondsToOpen}s. Direction check: ${countdown.directionLabel}.`,
                 {
                     block_id: countdown.blockId,
                     replace_key: countdown.replaceKey,
@@ -343,6 +345,222 @@ export default Engine =>
 
         isCandleOpenWaitingForEntry() {
             return Boolean(this.candleOpenWaitingForEntry);
+        }
+
+        getStrictCandleOpenResolvedDirection(direction = 'CALL') {
+            return direction === 'PUT' ? 'PUT' : 'CALL';
+        }
+
+        getPersistentCandleOpenResolvedDirection(direction = 'CALL') {
+            return direction === 'PUT' ? 'PUT' : 'CALL';
+        }
+
+        isPersistentCandleOpenEntry(rawConfig = {}) {
+            const direction = this.getPersistentCandleOpenResolvedDirection(rawConfig.direction);
+            if (this.isRuntimeMonitorStopped?.()) {
+                this.clearCandleOpenRuntimeMonitors();
+                return false;
+            }
+
+            const defaultInterval = Number(this.options?.candleInterval || window.BinaryBotPrivateCandleInterval || 60);
+            const granularity = getCandleIntervalFromConfig(rawConfig, defaultInterval);
+            const lastTick = this.getCachedLastTickRaw();
+            const epoch = Number(lastTick?.epoch || 0);
+
+            if (!epoch) {
+                this.candleOpenWaitingForEntry = true;
+                return false;
+            }
+
+            const stateKey = `persistent|${this.symbol || 'unknown'}|${granularity}|${rawConfig.blockId || 'entry'}`;
+            if (!this.candleOpenEntryStates) {
+                this.candleOpenEntryStates = {};
+            }
+            if (!this.candleOpenEntryStates[stateKey]) {
+                this.candleOpenEntryStates[stateKey] = {
+                    armedCandleKey: null,
+                    lastEntryCandleKey: null,
+                    lastMissedCandleKey: null,
+                };
+            }
+
+            const state = this.candleOpenEntryStates[stateKey];
+            const candleKey = Math.floor(epoch / granularity);
+            const candleOpenEpoch = candleKey * granularity;
+            const secondsIntoCandle = getSecondsIntoCandle(epoch, granularity);
+            const entryWindowSeconds = getCandleEntryWindowSeconds(granularity);
+            const intervalLabel = formatCandleInterval(granularity);
+            const replaceKey = `persistent-candle-open-entry:${rawConfig.blockId || stateKey}`;
+            const directionLabel = direction === 'PUT' ? 'Fall' : 'Rise';
+
+            this.clearExpiredCandleOpenTradeCountdown(epoch);
+
+            const armNextCandle = () => {
+                this.candleOpenWaitingForEntry = true;
+                state.armedCandleKey = candleKey + 1;
+                this.startCandleOpenMonitorCountdown({
+                    blockId: rawConfig.blockId,
+                    direction,
+                    directionLabel,
+                    granularity,
+                    intervalLabel,
+                    nextOpenEpoch: candleOpenEpoch + granularity,
+                    replaceKey,
+                    simpleMessage: true,
+                });
+                return false;
+            };
+
+            const prepareCandleEntry = () => {
+                this.candleOpenWaitingForEntry = false;
+                state.lastEntryCandleKey = candleKey;
+                state.armedCandleKey = candleKey + 1;
+                state.lastMissedCandleKey = null;
+                this.clearCandleOpenMonitorCountdown();
+                this.activeCandleOpenTradeCountdown = {
+                    blockId: rawConfig.blockId,
+                    candleKey,
+                    direction,
+                    directionLabel,
+                    granularity,
+                    replaceKey: `persistent-candle-open-trade:${rawConfig.blockId || stateKey}`,
+                    stateKey,
+                    closeEpoch: candleOpenEpoch + granularity,
+                    lastSecond: null,
+                };
+                this.startCandleOpenTradeCountdownTimer();
+                notify('journal__text--success', `New ${intervalLabel} candle opened: selected ${directionLabel}.`, {
+                    block_id: rawConfig.blockId,
+                    replace_key: replaceKey,
+                });
+
+                return true;
+            };
+
+            if (state.armedCandleKey === null) {
+                state.armedCandleKey = secondsIntoCandle === 0 ? candleKey : candleKey + 1;
+            }
+
+            if (candleKey < state.armedCandleKey) {
+                return armNextCandle();
+            }
+
+            if (state.lastEntryCandleKey === candleKey) {
+                return armNextCandle();
+            }
+
+            if (secondsIntoCandle <= entryWindowSeconds) {
+                return prepareCandleEntry();
+            }
+
+            if (state.lastMissedCandleKey !== candleKey) {
+                state.lastMissedCandleKey = candleKey;
+                notify(
+                    'journal__text--warn',
+                    `Candle-open entry window missed for this ${intervalLabel} candle; waiting for the next candle.`,
+                    {
+                        block_id: rawConfig.blockId,
+                        replace_key: replaceKey,
+                    }
+                );
+            }
+
+            return armNextCandle();
+        }
+
+        isStrictCandleOpenEntry(rawConfig = {}) {
+            const direction = this.getStrictCandleOpenResolvedDirection(rawConfig.direction);
+            if (this.isRuntimeMonitorStopped?.()) {
+                this.clearCandleOpenRuntimeMonitors();
+                return false;
+            }
+
+            const defaultInterval = Number(this.options?.candleInterval || window.BinaryBotPrivateCandleInterval || 60);
+            const granularity = getCandleIntervalFromConfig(rawConfig, defaultInterval);
+            const lastTick = this.getCachedLastTickRaw();
+            const epoch = Number(lastTick?.epoch || 0);
+
+            if (!epoch) {
+                return false;
+            }
+
+            const stateKey = `strict|${this.symbol || 'unknown'}|${granularity}|${rawConfig.blockId || 'entry'}`;
+            if (!this.candleOpenEntryStates) {
+                this.candleOpenEntryStates = {};
+            }
+            if (!this.candleOpenEntryStates[stateKey]) {
+                this.candleOpenEntryStates[stateKey] = {
+                    armedCandleKey: null,
+                    lastEntryCandleKey: null,
+                };
+            }
+
+            const state = this.candleOpenEntryStates[stateKey];
+            const candleKey = Math.floor(epoch / granularity);
+            const candleOpenEpoch = candleKey * granularity;
+            const secondsToNextCandle = getSecondsToCandleClose(epoch, granularity);
+            const secondsIntoCandle = getSecondsIntoCandle(epoch, granularity);
+            const entryWindowSeconds = getCandleEntryWindowSeconds(granularity);
+            const intervalLabel = formatCandleInterval(granularity);
+            const replaceKey = `strict-candle-open-entry:${rawConfig.blockId || stateKey}`;
+            const directionLabel = direction === 'PUT' ? 'Fall' : 'Rise';
+
+            this.clearExpiredCandleOpenTradeCountdown(epoch);
+
+            const notifyWaitingCountdown = () => {
+                this.candleOpenWaitingForEntry = true;
+                state.armedCandleKey = candleKey + 1;
+                this.startCandleOpenMonitorCountdown({
+                    blockId: rawConfig.blockId,
+                    direction,
+                    directionLabel,
+                    granularity,
+                    intervalLabel,
+                    nextOpenEpoch: candleOpenEpoch + granularity,
+                    replaceKey,
+                    simpleMessage: true,
+                });
+            };
+
+            const prepareCandleEntry = () => {
+                this.candleOpenWaitingForEntry = false;
+                state.lastEntryCandleKey = candleKey;
+                state.armedCandleKey = candleKey + 1;
+                this.clearCandleOpenMonitorCountdown();
+                this.activeCandleOpenTradeCountdown = {
+                    blockId: rawConfig.blockId,
+                    candleKey,
+                    direction,
+                    directionLabel,
+                    granularity,
+                    replaceKey: `strict-candle-open-trade:${rawConfig.blockId || stateKey}`,
+                    stateKey,
+                    closeEpoch: candleOpenEpoch + granularity,
+                    lastSecond: null,
+                };
+                this.startCandleOpenTradeCountdownTimer();
+                notify('journal__text--success', `New ${intervalLabel} candle opened: selected ${directionLabel}.`, {
+                    block_id: rawConfig.blockId,
+                    replace_key: replaceKey,
+                });
+
+                return true;
+            };
+
+            if (state.armedCandleKey === null) {
+                state.armedCandleKey = secondsIntoCandle === 0 ? candleKey : candleKey + 1;
+            }
+
+            if (
+                candleKey >= state.armedCandleKey &&
+                state.lastEntryCandleKey !== candleKey &&
+                secondsIntoCandle <= entryWindowSeconds
+            ) {
+                return prepareCandleEntry();
+            }
+
+            notifyWaitingCountdown();
+            return false;
         }
 
         isCandleOpenEntry(rawConfig = {}) {

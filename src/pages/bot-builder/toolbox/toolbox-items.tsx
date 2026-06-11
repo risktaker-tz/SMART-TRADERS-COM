@@ -271,6 +271,24 @@ export const ToolboxItems = () =>
             <Category id='purchase_conditions' name={localize('Purchase conditions')}>
                 <Block type='before_purchase' />
                 <Block type='purchase' />
+                <Block type='purchase_strict_candle_open_rise_fall'>
+                    <Field name='DIRECTION'>CALL</Field>
+                    <Field name='TIMEFRAME_MODE'>900</Field>
+                    <Value name='CUSTOM_INTERVAL'>
+                        <Shadow type='math_number_positive'>
+                            <Field name='NUM'>900</Field>
+                        </Shadow>
+                    </Value>
+                </Block>
+                <Block type='purchase_persistent_candle_open_rise_fall'>
+                    <Field name='DIRECTION'>CALL</Field>
+                    <Field name='TIMEFRAME_MODE'>900</Field>
+                    <Value name='CUSTOM_INTERVAL'>
+                        <Shadow type='math_number_positive'>
+                            <Field name='NUM'>900</Field>
+                        </Shadow>
+                    </Value>
+                </Block>
             </Category>
             <Category id='hedging' name={localize('Hedging')}>
                 <Category id='hedging_over_under' name={localize('Over/Under hedge')}>

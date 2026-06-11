@@ -105,6 +105,11 @@ const getBotInterface = tradeEngine => {
         areLatestRfTicks: (direction, count) => tradeEngine.areLatestRfTicks(direction, count),
         isEvenOddStreakBreakout: count => tradeEngine.isEvenOddStreakBreakout(count),
         isCandleOpenEntry: config => tradeEngine.isCandleOpenEntry(config),
+        isStrictCandleOpenEntry: config => tradeEngine.isStrictCandleOpenEntry(config),
+        getStrictCandleOpenResolvedDirection: direction => tradeEngine.getStrictCandleOpenResolvedDirection(direction),
+        isPersistentCandleOpenEntry: config => tradeEngine.isPersistentCandleOpenEntry(config),
+        getPersistentCandleOpenResolvedDirection: direction =>
+            tradeEngine.getPersistentCandleOpenResolvedDirection(direction),
         isCandleOpenWaitingForEntry: () => tradeEngine.isCandleOpenWaitingForEntry(),
         consumeEvenOddStreakEvent: () => tradeEngine.consumeEvenOddStreakEvent(),
         getEvenOddStreakEventTitle: () => tradeEngine.getEvenOddStreakEventTitle(),
