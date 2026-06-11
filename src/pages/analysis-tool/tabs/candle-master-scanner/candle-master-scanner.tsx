@@ -57,6 +57,49 @@ const CANDLE_MASTER_GROUPS = [
 const DEFAULT_ENABLED_GROUPS = new Set(CANDLE_MASTER_GROUPS.map(group => group.id));
 const MAX_MARKET_COUNT = 200;
 const RECOMMENDED_SCORE_THRESHOLD = 150;
+const SCANNER_HANDOFF_STORAGE_KEY = 'smart-traders-candle-master-scanner';
+const SCANNER_SETTINGS_STORAGE_PREFIX = 'smart-traders-candle-master-scanner-settings-v1';
+const SCANNER_READY_LOG = 'Candle Master Pro Scanner Runner is ready. Configure the fields and run the scanner.';
+
+type TScannerSettings = {
+    stake: string;
+    martingale: string;
+    bbTime: string;
+    bbTimeUnit: TDurationUnit;
+    entryCandleTime: string;
+    entryCandleUnit: TDurationUnit;
+    purchaseDuration: string;
+    purchaseDurationUnit: TDurationUnit;
+    marketCount: string;
+    profitCycles: string;
+    minimumExecutionScore: string;
+    direction: TDirection;
+    topDownEnabled: boolean;
+    useRecommendedCount: boolean;
+    allowMixedDirections: boolean;
+    selectedGroupIds: string[];
+    expandedGroupId: string;
+};
+
+const DEFAULT_SCANNER_SETTINGS: TScannerSettings = {
+    stake: '1',
+    martingale: '2',
+    bbTime: '15',
+    bbTimeUnit: 'm',
+    entryCandleTime: '15',
+    entryCandleUnit: 'm',
+    purchaseDuration: '14',
+    purchaseDurationUnit: 'm',
+    marketCount: '2',
+    profitCycles: '1',
+    minimumExecutionScore: `${RECOMMENDED_SCORE_THRESHOLD}`,
+    direction: 'auto',
+    topDownEnabled: true,
+    useRecommendedCount: false,
+    allowMixedDirections: false,
+    selectedGroupIds: Array.from(DEFAULT_ENABLED_GROUPS),
+    expandedGroupId: '',
+};
 
 const DURATION_UNITS: Array<{ label: string; value: TDurationUnit }> = [
     { label: 'Ticks', value: 't' },
@@ -96,6 +139,8 @@ const CANDLE_TIMEFRAME_MODES = new Set([
     '31536000',
 ]);
 const riseFallSupportCache = new Map<string, boolean>();
+const durationUnitValues = new Set<TDurationUnit>(['t', 's', 'm', 'h', 'd']);
+const directionValues = new Set<TDirection>(['auto', 'rise', 'fall']);
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -284,6 +329,106 @@ const getDurationSeconds = (duration: string, durationUnit: TDurationUnit) => {
     return 900;
 };
 
+const safeStorage = (storageType: 'localStorage' | 'sessionStorage') => {
+    if (typeof window === 'undefined') return null;
+    try {
+        const storage = window[storageType];
+        const testKey = `__smart_traders_${storageType}_test__`;
+        storage.setItem(testKey, '1');
+        storage.removeItem(testKey);
+        return storage;
+    } catch {
+        return null;
+    }
+};
+
+const getScannerSettingsStorageKey = () => {
+    const localStorage = safeStorage('localStorage');
+    const sessionStorage = safeStorage('sessionStorage');
+    const accountId =
+        localStorage?.getItem('active_loginid') ||
+        sessionStorage?.getItem('active_loginid') ||
+        localStorage?.getItem('selected_account_id') ||
+        'guest';
+
+    return `${SCANNER_SETTINGS_STORAGE_PREFIX}:${accountId}`;
+};
+
+const normalizeDurationUnit = (value: unknown, fallback: TDurationUnit): TDurationUnit =>
+    durationUnitValues.has(value as TDurationUnit) ? (value as TDurationUnit) : fallback;
+
+const normalizeDirection = (value: unknown, fallback: TDirection): TDirection =>
+    directionValues.has(value as TDirection) ? (value as TDirection) : fallback;
+
+const sanitizeSavedSettings = (settings: Partial<TScannerSettings> | null): TScannerSettings => ({
+    stake: typeof settings?.stake === 'string' ? settings.stake : DEFAULT_SCANNER_SETTINGS.stake,
+    martingale: typeof settings?.martingale === 'string' ? settings.martingale : DEFAULT_SCANNER_SETTINGS.martingale,
+    bbTime: typeof settings?.bbTime === 'string' ? settings.bbTime : DEFAULT_SCANNER_SETTINGS.bbTime,
+    bbTimeUnit: normalizeDurationUnit(settings?.bbTimeUnit, DEFAULT_SCANNER_SETTINGS.bbTimeUnit),
+    entryCandleTime:
+        typeof settings?.entryCandleTime === 'string'
+            ? settings.entryCandleTime
+            : DEFAULT_SCANNER_SETTINGS.entryCandleTime,
+    entryCandleUnit: normalizeDurationUnit(settings?.entryCandleUnit, DEFAULT_SCANNER_SETTINGS.entryCandleUnit),
+    purchaseDuration:
+        typeof settings?.purchaseDuration === 'string'
+            ? settings.purchaseDuration
+            : DEFAULT_SCANNER_SETTINGS.purchaseDuration,
+    purchaseDurationUnit: normalizeDurationUnit(
+        settings?.purchaseDurationUnit,
+        DEFAULT_SCANNER_SETTINGS.purchaseDurationUnit
+    ),
+    marketCount: typeof settings?.marketCount === 'string' ? settings.marketCount : DEFAULT_SCANNER_SETTINGS.marketCount,
+    profitCycles:
+        typeof settings?.profitCycles === 'string' ? settings.profitCycles : DEFAULT_SCANNER_SETTINGS.profitCycles,
+    minimumExecutionScore:
+        typeof settings?.minimumExecutionScore === 'string'
+            ? settings.minimumExecutionScore
+            : DEFAULT_SCANNER_SETTINGS.minimumExecutionScore,
+    direction: normalizeDirection(settings?.direction, DEFAULT_SCANNER_SETTINGS.direction),
+    topDownEnabled:
+        typeof settings?.topDownEnabled === 'boolean'
+            ? settings.topDownEnabled
+            : DEFAULT_SCANNER_SETTINGS.topDownEnabled,
+    useRecommendedCount:
+        typeof settings?.useRecommendedCount === 'boolean'
+            ? settings.useRecommendedCount
+            : DEFAULT_SCANNER_SETTINGS.useRecommendedCount,
+    allowMixedDirections:
+        typeof settings?.allowMixedDirections === 'boolean'
+            ? settings.allowMixedDirections
+            : DEFAULT_SCANNER_SETTINGS.allowMixedDirections,
+    selectedGroupIds:
+        Array.isArray(settings?.selectedGroupIds) && settings.selectedGroupIds.length
+            ? settings.selectedGroupIds.filter(groupId => typeof groupId === 'string')
+            : DEFAULT_SCANNER_SETTINGS.selectedGroupIds,
+    expandedGroupId:
+        typeof settings?.expandedGroupId === 'string' ? settings.expandedGroupId : DEFAULT_SCANNER_SETTINGS.expandedGroupId,
+});
+
+const readSavedScannerSettings = () => {
+    const sessionStorage = safeStorage('sessionStorage');
+    if (!sessionStorage) return DEFAULT_SCANNER_SETTINGS;
+
+    try {
+        const rawSettings = sessionStorage.getItem(getScannerSettingsStorageKey());
+        return sanitizeSavedSettings(rawSettings ? JSON.parse(rawSettings) : null);
+    } catch {
+        return DEFAULT_SCANNER_SETTINGS;
+    }
+};
+
+const writeSavedScannerSettings = (settings: TScannerSettings) => {
+    const sessionStorage = safeStorage('sessionStorage');
+    if (!sessionStorage) return;
+
+    try {
+        sessionStorage.setItem(getScannerSettingsStorageKey(), JSON.stringify(settings));
+    } catch {
+        // Scanner preferences are a convenience feature; storage failures must never block trading tools.
+    }
+};
+
 const getNearestCandleGranularity = (duration: string, durationUnit: TDurationUnit) => {
     const seconds = getDurationSeconds(duration, durationUnit);
     if (durationUnit === 't') return 900;
@@ -305,31 +450,32 @@ const autoStartLoadedBot = async () => {
 };
 
 const CandleMasterScanner = () => {
-    const [stake, setStake] = React.useState('1');
-    const [martingale, setMartingale] = React.useState('2');
-    const [bbTime, setBbTime] = React.useState('15');
-    const [bbTimeUnit, setBbTimeUnit] = React.useState<TDurationUnit>('m');
-    const [entryCandleTime, setEntryCandleTime] = React.useState('15');
-    const [entryCandleUnit, setEntryCandleUnit] = React.useState<TDurationUnit>('m');
-    const [purchaseDuration, setPurchaseDuration] = React.useState('14');
-    const [purchaseDurationUnit, setPurchaseDurationUnit] = React.useState<TDurationUnit>('m');
-    const [marketCount, setMarketCount] = React.useState('2');
-    const [profitCycles, setProfitCycles] = React.useState('1');
-    const [minimumExecutionScore, setMinimumExecutionScore] = React.useState(`${RECOMMENDED_SCORE_THRESHOLD}`);
-    const [direction, setDirection] = React.useState<TDirection>('auto');
-    const [topDownEnabled, setTopDownEnabled] = React.useState(true);
-    const [useRecommendedCount, setUseRecommendedCount] = React.useState(false);
-    const [allowMixedDirections, setAllowMixedDirections] = React.useState(false);
+    const savedSettings = React.useMemo(() => readSavedScannerSettings(), []);
+    const [stake, setStake] = React.useState(savedSettings.stake);
+    const [martingale, setMartingale] = React.useState(savedSettings.martingale);
+    const [bbTime, setBbTime] = React.useState(savedSettings.bbTime);
+    const [bbTimeUnit, setBbTimeUnit] = React.useState<TDurationUnit>(savedSettings.bbTimeUnit);
+    const [entryCandleTime, setEntryCandleTime] = React.useState(savedSettings.entryCandleTime);
+    const [entryCandleUnit, setEntryCandleUnit] = React.useState<TDurationUnit>(savedSettings.entryCandleUnit);
+    const [purchaseDuration, setPurchaseDuration] = React.useState(savedSettings.purchaseDuration);
+    const [purchaseDurationUnit, setPurchaseDurationUnit] = React.useState<TDurationUnit>(
+        savedSettings.purchaseDurationUnit
+    );
+    const [marketCount, setMarketCount] = React.useState(savedSettings.marketCount);
+    const [profitCycles, setProfitCycles] = React.useState(savedSettings.profitCycles);
+    const [minimumExecutionScore, setMinimumExecutionScore] = React.useState(savedSettings.minimumExecutionScore);
+    const [direction, setDirection] = React.useState<TDirection>(savedSettings.direction);
+    const [topDownEnabled, setTopDownEnabled] = React.useState(savedSettings.topDownEnabled);
+    const [useRecommendedCount, setUseRecommendedCount] = React.useState(savedSettings.useRecommendedCount);
+    const [allowMixedDirections, setAllowMixedDirections] = React.useState(savedSettings.allowMixedDirections);
     const [availableMarkets, setAvailableMarkets] = React.useState<TMarketSymbol[]>([]);
-    const [selectedGroupIds, setSelectedGroupIds] = React.useState<string[]>(Array.from(DEFAULT_ENABLED_GROUPS));
-    const [expandedGroupId, setExpandedGroupId] = React.useState('');
+    const [selectedGroupIds, setSelectedGroupIds] = React.useState<string[]>(savedSettings.selectedGroupIds);
+    const [expandedGroupId, setExpandedGroupId] = React.useState(savedSettings.expandedGroupId);
     const [lockedCandidates, setLockedCandidates] = React.useState<TCandidate[]>([]);
     const [phase, setPhase] = React.useState<TScannerPhase>('idle');
     const [status, setStatus] = React.useState('Ready to scan markets.');
     const [candidates, setCandidates] = React.useState<TCandidate[]>([]);
-    const [logs, setLogs] = React.useState<string[]>([
-        'Candle Master Pro Scanner Runner is ready. Configure the fields and run the scanner.',
-    ]);
+    const [logs, setLogs] = React.useState<string[]>([SCANNER_READY_LOG]);
     const stopRequestedRef = React.useRef(false);
 
     const marketGroups = React.useMemo(() => groupMarkets(availableMarkets), [availableMarkets]);
@@ -342,6 +488,46 @@ const CandleMasterScanner = () => {
         const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
         setLogs(prev => [`${time} - ${message}`, ...prev].slice(0, 40));
     }, []);
+
+    React.useEffect(() => {
+        writeSavedScannerSettings({
+            stake,
+            martingale,
+            bbTime,
+            bbTimeUnit,
+            entryCandleTime,
+            entryCandleUnit,
+            purchaseDuration,
+            purchaseDurationUnit,
+            marketCount,
+            profitCycles,
+            minimumExecutionScore,
+            direction,
+            topDownEnabled,
+            useRecommendedCount,
+            allowMixedDirections,
+            selectedGroupIds,
+            expandedGroupId,
+        });
+    }, [
+        allowMixedDirections,
+        bbTime,
+        bbTimeUnit,
+        direction,
+        entryCandleTime,
+        entryCandleUnit,
+        expandedGroupId,
+        marketCount,
+        martingale,
+        minimumExecutionScore,
+        profitCycles,
+        purchaseDuration,
+        purchaseDurationUnit,
+        selectedGroupIds,
+        stake,
+        topDownEnabled,
+        useRecommendedCount,
+    ]);
 
     React.useEffect(() => {
         let isMounted = true;
@@ -643,8 +829,8 @@ const CandleMasterScanner = () => {
         );
         setField(xmlDoc, 'purchase_persistent_candle_open_candle_master_basic', 'TIMEFRAME_MODE', entryTimeframeMode);
 
-        window.sessionStorage?.setItem(
-            'smart-traders-candle-master-scanner',
+        safeStorage('sessionStorage')?.setItem(
+            SCANNER_HANDOFF_STORAGE_KEY,
             JSON.stringify({
                 created_at: new Date().toISOString(),
                 direction,
@@ -717,6 +903,43 @@ const CandleMasterScanner = () => {
     const stopScanner = React.useCallback(() => {
         stopRequestedRef.current = true;
         setStatus('Stopping...');
+    }, []);
+
+    const clearScannerLogs = React.useCallback(() => {
+        safeStorage('sessionStorage')?.removeItem(SCANNER_HANDOFF_STORAGE_KEY);
+        setLogs(['Scanner logs cleared. Your scanner settings were kept for this session.']);
+        setCandidates([]);
+        setLockedCandidates([]);
+        setPhase('idle');
+        setStatus('Scanner logs cleared. Settings were kept.');
+    }, []);
+
+    const resetScannerSettings = React.useCallback(() => {
+        stopRequestedRef.current = true;
+        setStake(DEFAULT_SCANNER_SETTINGS.stake);
+        setMartingale(DEFAULT_SCANNER_SETTINGS.martingale);
+        setBbTime(DEFAULT_SCANNER_SETTINGS.bbTime);
+        setBbTimeUnit(DEFAULT_SCANNER_SETTINGS.bbTimeUnit);
+        setEntryCandleTime(DEFAULT_SCANNER_SETTINGS.entryCandleTime);
+        setEntryCandleUnit(DEFAULT_SCANNER_SETTINGS.entryCandleUnit);
+        setPurchaseDuration(DEFAULT_SCANNER_SETTINGS.purchaseDuration);
+        setPurchaseDurationUnit(DEFAULT_SCANNER_SETTINGS.purchaseDurationUnit);
+        setMarketCount(DEFAULT_SCANNER_SETTINGS.marketCount);
+        setProfitCycles(DEFAULT_SCANNER_SETTINGS.profitCycles);
+        setMinimumExecutionScore(DEFAULT_SCANNER_SETTINGS.minimumExecutionScore);
+        setDirection(DEFAULT_SCANNER_SETTINGS.direction);
+        setTopDownEnabled(DEFAULT_SCANNER_SETTINGS.topDownEnabled);
+        setUseRecommendedCount(DEFAULT_SCANNER_SETTINGS.useRecommendedCount);
+        setAllowMixedDirections(DEFAULT_SCANNER_SETTINGS.allowMixedDirections);
+        setSelectedGroupIds(DEFAULT_SCANNER_SETTINGS.selectedGroupIds);
+        setExpandedGroupId(DEFAULT_SCANNER_SETTINGS.expandedGroupId);
+        setLockedCandidates([]);
+        setCandidates([]);
+        setPhase('idle');
+        setStatus('Default scanner settings restored.');
+        setLogs(['Scanner settings reset to the original defaults.']);
+        safeStorage('sessionStorage')?.removeItem(SCANNER_HANDOFF_STORAGE_KEY);
+        writeSavedScannerSettings(DEFAULT_SCANNER_SETTINGS);
     }, []);
 
     const isRunning = phase === 'scanning' || phase === 'executing' || phase === 'tracking';
@@ -926,6 +1149,12 @@ const CandleMasterScanner = () => {
                 </Button>
                 <Button secondary onClick={stopScanner} is_disabled={!isRunning}>
                     Stop
+                </Button>
+                <Button secondary onClick={clearScannerLogs} is_disabled={isRunning}>
+                    Clear logs
+                </Button>
+                <Button secondary onClick={resetScannerSettings} is_disabled={isRunning}>
+                    Reset settings
                 </Button>
                 <Text size='xs' color='less-prominent'>
                     {status}
