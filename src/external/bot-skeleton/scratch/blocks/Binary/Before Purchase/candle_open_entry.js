@@ -332,7 +332,14 @@ if (Bot.isPersistentCandleOpenEntry({
     customInterval: ${customInterval},
     blockId: '${block.id}'
 })) {
-    Bot.purchase(Bot.getPersistentCandleOpenResolvedDirection('${direction}'));
+    var resolvedDirection = Bot.getPersistentCandleOpenResolvedDirection('${direction}');
+    if (Bot.isMultiMarketSynchronizedEntryEnabled()) {
+        Bot.purchaseMultiMarketSynchronizedEntry(resolvedDirection);
+    } else if (window.BinaryBotPurchaseAllConfiguredContracts) {
+        Bot.purchaseConfiguredContracts(resolvedDirection);
+    } else {
+        Bot.purchase(resolvedDirection);
+    }
 } else if (
     typeof Bot.isCandleOpenWaitingForEntry === 'function' &&
     Bot.isCandleOpenWaitingForEntry()
