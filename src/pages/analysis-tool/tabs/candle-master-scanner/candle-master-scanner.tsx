@@ -186,22 +186,18 @@ const readContractTypes = (value: unknown, contractTypes = new Set<string>()) =>
 
 const hasRiseFallContractSupport = async (market: TMarketSymbol) => {
     if (riseFallSupportCache.has(market.symbol)) return riseFallSupportCache.get(market.symbol) ?? false;
-    if (!api_base.api) return false;
+    if (!api_base.api) return true;
 
     try {
         const response = await api_base.api.send({
             contracts_for: market.symbol,
-            currency: 'USD',
-            landing_company: 'svg',
-            product_type: 'basic',
         });
         const contractTypes = readContractTypes((response as { contracts_for?: unknown }).contracts_for);
         const supported = contractTypes.has('CALL') && contractTypes.has('PUT');
         riseFallSupportCache.set(market.symbol, supported);
         return supported;
     } catch (error) {
-        riseFallSupportCache.set(market.symbol, false);
-        return false;
+        return true;
     }
 };
 
