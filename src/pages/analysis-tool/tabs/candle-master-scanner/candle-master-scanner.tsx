@@ -7,7 +7,7 @@ import './candle-master-scanner.scss';
 
 type TDirection = 'auto' | 'rise' | 'fall';
 type TDurationUnit = 't' | 's' | 'm' | 'h' | 'd';
-type TScannerPhase = 'idle' | 'scanning' | 'executing' | 'tracking' | 'complete' | 'error';
+type TScannerPhase = 'idle' | 'scanning' | 'ready' | 'executing' | 'tracking' | 'complete' | 'error';
 type TSide = 'rise' | 'fall';
 
 type TCandle = {
@@ -21,7 +21,10 @@ type TCandle = {
 type TMarketSymbol = {
     symbol: string;
     display_name: string;
+    market?: string;
+    market_display_name?: string;
     submarket?: string;
+    submarket_display_name?: string;
     exchange_is_open?: boolean;
     is_trading_suspended?: boolean;
 };
@@ -48,7 +51,14 @@ type TSettledPosition = TOpenPosition & {
     profit: number;
 };
 
-const ALLOWED_SUBMARKETS = new Set(['random_index', 'random_daily', 'jump_index', 'step_index']);
+type TMarketGroup = {
+    id: string;
+    label: string;
+    markets: TMarketSymbol[];
+};
+
+const DEFAULT_ENABLED_GROUPS = new Set(['random_index', 'random_daily', 'jump_index', 'step_index']);
+const MAX_MARKET_COUNT = 200;
 
 const DURATION_UNITS: Array<{ label: string; value: TDurationUnit }> = [
     { label: 'Ticks', value: 't' },
@@ -115,27 +125,60 @@ const getCurrency = () => {
     return accountInfo?.currency || 'USD';
 };
 
-const getAvailableMarkets = (): TMarketSymbol[] => {
-    const activeSymbols = Array.isArray(api_base.active_symbols) ? api_base.active_symbols : [];
-    return activeSymbols
+const normalizeActiveSymbols = (activeSymbols: unknown[]): TMarketSymbol[] =>
+    activeSymbols
         .map(symbolInfo => {
             const raw = symbolInfo as Record<string, unknown>;
             const symbol = `${raw.underlying_symbol || raw.symbol || ''}`;
+            const submarket = `${raw.submarket || ''}`;
+            const market = `${raw.market || ''}`;
             return {
                 symbol,
                 display_name: `${raw.display_name || symbol}`,
-                submarket: `${raw.submarket || ''}`,
+                market,
+                market_display_name: `${raw.market_display_name || market}`,
+                submarket,
+                submarket_display_name: `${raw.submarket_display_name || submarket || market}`,
                 exchange_is_open: raw.exchange_is_open !== false,
                 is_trading_suspended: raw.is_trading_suspended === true,
             };
         })
-        .filter(
-            market =>
-                market.symbol &&
-                ALLOWED_SUBMARKETS.has(market.submarket || '') &&
-                market.exchange_is_open &&
-                !market.is_trading_suspended
-        );
+        .filter(market => market.symbol && market.exchange_is_open && !market.is_trading_suspended);
+
+const fetchAvailableMarkets = async (): Promise<TMarketSymbol[]> => {
+    let activeSymbols = Array.isArray(api_base.active_symbols) ? api_base.active_symbols : [];
+    if (!activeSymbols.length && api_base.active_symbols_promise) {
+        await api_base.active_symbols_promise.catch(() => undefined);
+        activeSymbols = Array.isArray(api_base.active_symbols) ? api_base.active_symbols : [];
+    }
+    if (!activeSymbols.length && api_base.api) {
+        const response = await api_base.api.send({ active_symbols: 'brief' });
+        activeSymbols = Array.isArray((response as { active_symbols?: unknown[] }).active_symbols)
+            ? ((response as { active_symbols?: unknown[] }).active_symbols as [])
+            : [];
+        if (activeSymbols.length) api_base.active_symbols = activeSymbols;
+    }
+    return normalizeActiveSymbols(activeSymbols as unknown[]);
+};
+
+const groupMarkets = (markets: TMarketSymbol[]): TMarketGroup[] => {
+    const grouped = new Map<string, TMarketGroup>();
+    markets.forEach(market => {
+        const id = market.submarket || market.market || 'other';
+        const label = market.submarket_display_name || market.market_display_name || id;
+        const existing = grouped.get(id);
+        if (existing) {
+            existing.markets.push(market);
+        } else {
+            grouped.set(id, { id, label, markets: [market] });
+        }
+    });
+    return Array.from(grouped.values()).sort((a, b) => a.label.localeCompare(b.label));
+};
+
+const getMarketsForGroups = (markets: TMarketSymbol[], selectedGroupIds: string[]) => {
+    const selected = new Set(selectedGroupIds);
+    return markets.filter(market => selected.has(market.submarket || market.market || 'other'));
 };
 
 const getContractType = (side: TSide) => (side === 'rise' ? 'CALL' : 'PUT');
@@ -153,6 +196,10 @@ const CandleMasterScanner = () => {
     const [profitCycles, setProfitCycles] = React.useState('1');
     const [direction, setDirection] = React.useState<TDirection>('auto');
     const [topDownEnabled, setTopDownEnabled] = React.useState(true);
+    const [availableMarkets, setAvailableMarkets] = React.useState<TMarketSymbol[]>([]);
+    const [selectedGroupIds, setSelectedGroupIds] = React.useState<string[]>(Array.from(DEFAULT_ENABLED_GROUPS));
+    const [expandedGroupId, setExpandedGroupId] = React.useState('');
+    const [lockedCandidates, setLockedCandidates] = React.useState<TCandidate[]>([]);
     const [phase, setPhase] = React.useState<TScannerPhase>('idle');
     const [status, setStatus] = React.useState('Ready to scan markets.');
     const [candidates, setCandidates] = React.useState<TCandidate[]>([]);
@@ -163,10 +210,62 @@ const CandleMasterScanner = () => {
     const [profitCycleCount, setProfitCycleCount] = React.useState(0);
     const stopRequestedRef = React.useRef(false);
 
+    const marketGroups = React.useMemo(() => groupMarkets(availableMarkets), [availableMarkets]);
+    const selectedMarkets = React.useMemo(
+        () => getMarketsForGroups(availableMarkets, selectedGroupIds),
+        [availableMarkets, selectedGroupIds]
+    );
+
     const appendLog = React.useCallback((message: string) => {
         const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
         setLogs(prev => [`${time} - ${message}`, ...prev].slice(0, 40));
     }, []);
+
+    React.useEffect(() => {
+        let isMounted = true;
+        const loadMarkets = async () => {
+            if (!api_base.api) {
+                await api_base.init().catch(() => undefined);
+            }
+            const markets = await fetchAvailableMarkets().catch(() => []);
+            if (!isMounted) return;
+            setAvailableMarkets(markets);
+            const groups = groupMarkets(markets);
+            setSelectedGroupIds(current => {
+                const availableGroupIds = new Set(groups.map(group => group.id));
+                const currentValid = current.filter(groupId => availableGroupIds.has(groupId));
+                if (currentValid.length) return currentValid;
+                const preferred = groups
+                    .map(group => group.id)
+                    .filter(groupId => DEFAULT_ENABLED_GROUPS.has(groupId));
+                return preferred.length ? preferred : groups.map(group => group.id);
+            });
+        };
+        loadMarkets();
+        return () => {
+            isMounted = false;
+        };
+    }, []);
+
+    const toggleGroup = React.useCallback((groupId: string) => {
+        setSelectedGroupIds(current => {
+            if (current.includes(groupId)) {
+                const next = current.filter(id => id !== groupId);
+                return next.length ? next : current;
+            }
+            return [...current, groupId];
+        });
+        setLockedCandidates([]);
+        setCandidates([]);
+        setPhase('idle');
+        setStatus('Market groups updated. Run a fresh scan.');
+    }, []);
+
+    const getRequestedCount = React.useCallback(
+        (availableCount = selectedMarkets.length) =>
+            Math.round(clampNumber(Number(marketCount), 1, Math.max(1, Math.min(MAX_MARKET_COUNT, availableCount)))),
+        [marketCount, selectedMarkets.length]
+    );
 
     const fetchCandles = React.useCallback(async (symbol: string, granularity: number, count: number) => {
         if (!api_base.api) throw new Error('Deriv connection is not ready.');
@@ -247,12 +346,15 @@ const CandleMasterScanner = () => {
         [direction, fetchCandles, topDownEnabled]
     );
 
-    const scanMarkets = React.useCallback(async () => {
-        const markets = getAvailableMarkets();
-        const requestedCount = Math.round(clampNumber(Number(marketCount), 1, 30));
+    const scanMarkets = React.useCallback(async (marketsToScan = selectedMarkets) => {
+        const markets = marketsToScan;
+        const requestedCount = getRequestedCount(markets.length);
         const ranked: TCandidate[] = [];
         setCandidates([]);
-        appendLog(`Scanning ${markets.length} available Rise/Fall market(s). Requested execution count: ${requestedCount}.`);
+        setLockedCandidates([]);
+        appendLog(
+            `Scanning ${markets.length} market(s) from ${selectedGroupIds.length} selected group(s). Requested execution count: ${requestedCount}.`
+        );
 
         for (let index = 0; index < markets.length; index += 4) {
             if (stopRequestedRef.current) break;
@@ -270,17 +372,22 @@ const CandleMasterScanner = () => {
         const ordered = ranked.slice().sort((a, b) => b.score - a.score);
         const selected = ordered.slice(0, requestedCount);
         if (selected.length) {
+            setLockedCandidates(selected);
+            setPhase('ready');
+            setStatus(`Scan complete. ${selected.length}/${requestedCount} market(s) locked for XML engine execution.`);
             appendLog(
                 `Locked ${selected.length} market(s): ${selected
                     .map(candidate => `${candidate.display_name} ${getSideLabel(candidate.side)}`)
                     .join(', ')}.`
             );
         } else {
+            setPhase('idle');
+            setStatus('No qualified market is ready. Adjust filters or scan again.');
             appendLog('No qualified market is ready. Scanner will wait for a cleaner setup.');
         }
         setCandidates(ordered.slice(0, Math.max(requestedCount, 6)));
         return selected;
-    }, [appendLog, marketCount, scoreMarket]);
+    }, [appendLog, getRequestedCount, scoreMarket, selectedGroupIds.length, selectedMarkets]);
 
     const buyCandidate = React.useCallback(
         async (candidate: TCandidate, stakeAmount: number, step: number): Promise<TOpenPosition> => {
@@ -346,14 +453,37 @@ const CandleMasterScanner = () => {
         [appendLog]
     );
 
-    const runScanner = React.useCallback(async () => {
+    const runScan = React.useCallback(async () => {
         if (phase === 'scanning' || phase === 'executing' || phase === 'tracking') return;
         stopRequestedRef.current = false;
         setPhase('scanning');
         setStatus('Starting market-quality scan.');
         setPositions([]);
         setProfitCycleCount(0);
-        appendLog('Candle Master Pro Scanner Runner started.');
+        appendLog('Candle Master scan started.');
+
+        try {
+            if (!api_base.api) {
+                await api_base.init();
+            }
+            const freshMarkets = await fetchAvailableMarkets();
+            setAvailableMarkets(freshMarkets);
+            const markets = getMarketsForGroups(freshMarkets, selectedGroupIds);
+            await scanMarkets(markets);
+        } catch (error) {
+            const message = error instanceof Error ? error.message : 'Scanner failed.';
+            setPhase('error');
+            setStatus(message);
+            appendLog(`Error: ${message}`);
+        }
+    }, [appendLog, phase, scanMarkets, selectedGroupIds]);
+
+    const runXmlEngine = React.useCallback(async () => {
+        if (phase === 'scanning' || phase === 'executing' || phase === 'tracking' || !lockedCandidates.length) return;
+        stopRequestedRef.current = false;
+        setPositions([]);
+        setProfitCycleCount(0);
+        appendLog('Candle Master XML execution engine started with locked scan results.');
 
         try {
             if (!api_base.api) {
@@ -364,25 +494,13 @@ const CandleMasterScanner = () => {
             const cycleTarget = Math.max(1, Math.round(Number(profitCycles) || 1));
             let currentCycle = 0;
             const recoveryState = new Map<string, { stake: number; step: number }>();
-            let lockedRecoveryCandidates: TCandidate[] = [];
+            const executionCandidates = lockedCandidates.slice(0, getRequestedCount(lockedCandidates.length));
 
             while (!stopRequestedRef.current && currentCycle < cycleTarget) {
-                setPhase('scanning');
-                const hasActiveRecovery = lockedRecoveryCandidates.some(candidate => {
-                    const state = recoveryState.get(getRecoveryKey(candidate));
-                    return state && state.step > 0;
-                });
-                const selected = hasActiveRecovery ? lockedRecoveryCandidates : await scanMarkets();
-                if (!selected.length) {
-                    setStatus('No qualified market yet. Waiting before next scan.');
-                    await sleep(5000);
-                    continue;
-                }
-
                 setPhase('executing');
-                setStatus(`Executing ${selected.length} synchronized market trade(s).`);
+                setStatus(`XML engine executing ${executionCandidates.length} locked market trade(s).`);
                 const opened = await Promise.all(
-                    selected.map(candidate => {
+                    executionCandidates.map(candidate => {
                         const state = recoveryState.get(getRecoveryKey(candidate)) || { stake: baseStake, step: 0 };
                         return buyCandidate(candidate, state.stake, state.step);
                     })
@@ -399,10 +517,8 @@ const CandleMasterScanner = () => {
                     currentCycle += 1;
                     setProfitCycleCount(currentCycle);
                     recoveryState.clear();
-                    lockedRecoveryCandidates = [];
                     appendLog(`Profit cycle ${currentCycle}/${cycleTarget} completed. Stakes reset to base.`);
                 } else {
-                    lockedRecoveryCandidates = selected;
                     results.forEach(position => {
                         if (position.profit < 0) {
                             const previous = recoveryState.get(position.recovery_key) || {
@@ -429,27 +545,39 @@ const CandleMasterScanner = () => {
 
             if (stopRequestedRef.current) {
                 setPhase('idle');
-                setStatus('Scanner stopped.');
-                appendLog('Scanner stopped by user.');
+                setStatus('XML execution engine stopped.');
+                appendLog('XML execution engine stopped by user.');
             } else {
                 setPhase('complete');
                 setStatus('Profit cycle target achieved.');
-                appendLog('Candle Master Pro Scanner Runner completed.');
+                appendLog('Candle Master XML execution engine completed.');
             }
         } catch (error) {
-            const message = error instanceof Error ? error.message : 'Scanner runner failed.';
+            const message = error instanceof Error ? error.message : 'XML execution engine failed.';
             setPhase('error');
             setStatus(message);
             appendLog(`Error: ${message}`);
         }
-    }, [appendLog, buyCandidate, martingale, phase, profitCycles, scanMarkets, stake, waitForSettlement]);
+    }, [
+        appendLog,
+        buyCandidate,
+        getRequestedCount,
+        lockedCandidates,
+        martingale,
+        phase,
+        profitCycles,
+        stake,
+        waitForSettlement,
+    ]);
 
     const stopScanner = React.useCallback(() => {
         stopRequestedRef.current = true;
-        setStatus('Stopping scanner...');
+        setStatus('Stopping...');
     }, []);
 
     const isRunning = phase === 'scanning' || phase === 'executing' || phase === 'tracking';
+    const canRunEngine = lockedCandidates.length > 0 && !isRunning;
+    const selectedGroupCount = selectedGroupIds.length;
 
     return (
         <div className='candle-master-scanner'>
@@ -462,7 +590,7 @@ const CandleMasterScanner = () => {
                         Candle Master Pro Scanner Runner
                     </Text>
                     <Text size='xs' color='less-prominent'>
-                        Scan, rank, lock, execute, and track qualified Rise/Fall markets from one professional panel.
+                        Scan first, review locked markets, then run the dedicated XML execution engine.
                     </Text>
                 </div>
                 <div className={`candle-master-scanner__phase candle-master-scanner__phase--${phase}`}>
@@ -481,7 +609,7 @@ const CandleMasterScanner = () => {
                 </label>
                 <label>
                     <Text size='xxs' weight='bold' color='less-prominent'>Purchase duration</Text>
-                    <Input type='number' value={duration} onChange={event => setDuration(event.target.value)} inputMode='numeric' />
+                    <Input type='text' value={duration} onChange={event => setDuration(event.target.value)} inputMode='numeric' />
                 </label>
                 <label>
                     <Text size='xxs' weight='bold' color='less-prominent'>Duration unit</Text>
@@ -494,15 +622,15 @@ const CandleMasterScanner = () => {
                 <label>
                     <Text size='xxs' weight='bold' color='less-prominent'>Market count</Text>
                     <Input
-                        type='number'
+                        type='text'
                         value={marketCount}
-                        onChange={event => setMarketCount(`${Math.round(clampNumber(Number(event.target.value), 1, 30))}`)}
+                        onChange={event => setMarketCount(event.target.value)}
                         inputMode='numeric'
                     />
                 </label>
                 <label>
                     <Text size='xxs' weight='bold' color='less-prominent'>Profit cycles</Text>
-                    <Input type='number' value={profitCycles} onChange={event => setProfitCycles(event.target.value)} inputMode='numeric' />
+                    <Input type='text' value={profitCycles} onChange={event => setProfitCycles(event.target.value)} inputMode='numeric' />
                 </label>
                 <label>
                     <Text size='xxs' weight='bold' color='less-prominent'>Direction</Text>
@@ -522,9 +650,60 @@ const CandleMasterScanner = () => {
                 </label>
             </div>
 
+            <div className='candle-master-scanner__groups'>
+                <div className='candle-master-scanner__groups-header'>
+                    <div>
+                        <Text as='h3' size='s' weight='bold' color='prominent'>Market groups</Text>
+                        <Text size='xxs' color='less-prominent'>
+                            {selectedGroupCount} group(s) selected. Expand any group to inspect its markets.
+                        </Text>
+                    </div>
+                    <Text size='xxs' color='less-prominent'>
+                        {selectedMarkets.length} market(s) available for scanning.
+                    </Text>
+                </div>
+                <div className='candle-master-scanner__group-list'>
+                    {marketGroups.map(group => {
+                        const isChecked = selectedGroupIds.includes(group.id);
+                        const isExpanded = expandedGroupId === group.id;
+                        return (
+                            <div key={group.id} className='candle-master-scanner__group'>
+                                <div className='candle-master-scanner__group-row'>
+                                    <label className='candle-master-scanner__toggle'>
+                                        <input
+                                            type='checkbox'
+                                            checked={isChecked}
+                                            onChange={() => toggleGroup(group.id)}
+                                        />
+                                        <span>{group.label}</span>
+                                    </label>
+                                    <button
+                                        type='button'
+                                        className='candle-master-scanner__link-button'
+                                        onClick={() => setExpandedGroupId(isExpanded ? '' : group.id)}
+                                    >
+                                        {isExpanded ? 'Hide markets' : `${group.markets.length} markets`}
+                                    </button>
+                                </div>
+                                {isExpanded && (
+                                    <div className='candle-master-scanner__market-list'>
+                                        {group.markets.map(market => (
+                                            <span key={market.symbol}>{market.display_name}</span>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        );
+                    })}
+                </div>
+            </div>
+
             <div className='candle-master-scanner__actions'>
-                <Button primary onClick={runScanner} is_disabled={isRunning}>
-                    Run Scanner
+                <Button primary onClick={runScan} is_disabled={isRunning}>
+                    Scan
+                </Button>
+                <Button primary onClick={runXmlEngine} is_disabled={!canRunEngine}>
+                    Run XML Engine
                 </Button>
                 <Button secondary onClick={stopScanner} is_disabled={!isRunning}>
                     Stop
