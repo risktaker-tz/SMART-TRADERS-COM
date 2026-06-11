@@ -393,16 +393,28 @@ const setLocalStorageToken = async (
                     const { default: ClientStore } = await import('@/stores/client-store');
                     const clientStore = new ClientStore();
                     
-                    // Build token map
-                    const firstId = authorize?.account_list[0]?.loginid;
+                    // Build a complete token map from the legacy OAuth callback. Legacy users can
+                    // receive several account tokens at once, and storing only the first token makes
+                    // account restoration/switching unstable after the callback redirects to /home.
+                    const fullAccountTokenMap = loginInfo.reduce<Record<string, string>>((tokens, account_token) => {
+                        if (account_token.loginid && account_token.token) {
+                            tokens[account_token.loginid] = account_token.token;
+                        }
+                        return tokens;
+                    }, {});
+
+                    const firstId = authorize?.loginid || authorize?.account_list?.[0]?.loginid || loginInfo[0]?.loginid;
                     const filteredTokens = loginInfo.filter(token => token.loginid === firstId);
                     
                     if (filteredTokens.length) {
                         const token = filteredTokens[0].token;
                         const loginid = filteredTokens[0].loginid;
-                        const accountTokenMap = { [loginid]: token };
+                        const accountTokenMap = Object.keys(fullAccountTokenMap).length
+                            ? fullAccountTokenMap
+                            : { [loginid]: token };
                         
                         clientStore.initializeAccountsFromAuth([authorize], accountTokenMap);
+                        persistAuthSessionAfterStartup(authorize.account_list || [authorize], accountTokenMap, loginid);
                         // Capture and cache email once, then mark active in Supabase
                         try {
                             let email = getCachedEmail();
