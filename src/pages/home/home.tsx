@@ -129,6 +129,11 @@ const Home = observer(({ handleTabChange, handleMoreTabClick }: THomeProps) => {
             action: () => openMoreTab(DBOT_TABS.FREE_BOTS, 'freebots'),
         },
         {
+            title: localize('Analysis Tool'),
+            caption: localize('Scan markets'),
+            action: () => handleTabChange(DBOT_TABS.ANALYSIS_TOOL),
+        },
+        {
             title: localize('Guides'),
             caption: localize('Read updates'),
             action: () => openMoreTab(DBOT_TABS.FREE_BOTS, 'strategy'),
