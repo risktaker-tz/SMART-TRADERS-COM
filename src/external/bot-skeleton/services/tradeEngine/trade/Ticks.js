@@ -88,6 +88,30 @@ const getCandleEntryWindowSeconds = granularity => {
     return Math.max(1, Math.min(5, Math.floor(interval * 0.08) || 1));
 };
 
+const getStableCandleClock = (epoch, granularity) => {
+    const tickEpoch = Math.floor(Number(epoch) || 0);
+    const timeframeSeconds = Math.max(1, Math.floor(Number(granularity) || 1));
+    const candleKey = tickEpoch ? Math.floor(tickEpoch / timeframeSeconds) : 0;
+    const currentCandleOpen = candleKey * timeframeSeconds;
+    const nextCandleOpen = currentCandleOpen + timeframeSeconds;
+    const secondsIntoCandle = tickEpoch ? Math.max(0, tickEpoch - currentCandleOpen) : 0;
+    const secondsToNextCandle = tickEpoch
+        ? Math.max(1, nextCandleOpen - tickEpoch)
+        : timeframeSeconds;
+    const entryWindowSeconds = getCandleEntryWindowSeconds(timeframeSeconds);
+
+    return {
+        candleKey,
+        currentCandleOpen,
+        entryWindowSeconds,
+        isInsideEntryWindow: tickEpoch > 0 && secondsIntoCandle <= entryWindowSeconds,
+        nextCandleOpen,
+        secondsIntoCandle,
+        secondsToNextCandle,
+        timeframeSeconds,
+    };
+};
+
 const shouldPublishCountdownSecond = (seconds, previousSecond) =>
     previousSecond === null || previousSecond === undefined || seconds <= 5 || seconds % 5 === 0;
 
@@ -270,8 +294,19 @@ export default Engine =>
                 return;
             }
 
-            const nextOpenEpoch = Number(countdown.nextOpenEpoch || 0);
-            const secondsToOpen = Math.max(0, Math.ceil(nextOpenEpoch - this.getCurrentCountdownEpoch()));
+            let nextOpenEpoch = Number(countdown.nextOpenEpoch || 0);
+            let secondsToOpen = Math.ceil(nextOpenEpoch - this.getCurrentCountdownEpoch());
+
+            if (countdown.keepFutureOpen && countdown.granularity && secondsToOpen <= 0) {
+                const interval = Math.max(1, Math.floor(Number(countdown.granularity) || 1));
+                const currentEpoch = this.getCurrentCountdownEpoch();
+                const missedIntervals = Math.floor(Math.max(0, currentEpoch - nextOpenEpoch) / interval) + 1;
+                nextOpenEpoch += missedIntervals * interval;
+                countdown.nextOpenEpoch = nextOpenEpoch;
+                secondsToOpen = Math.max(1, Math.ceil(nextOpenEpoch - currentEpoch));
+            } else {
+                secondsToOpen = Math.max(0, secondsToOpen);
+            }
 
             if (countdown.lastSecond === secondsToOpen) {
                 return;
@@ -385,10 +420,16 @@ export default Engine =>
             }
 
             const state = this.candleOpenEntryStates[stateKey];
-            const candleKey = Math.floor(epoch / granularity);
-            const candleOpenEpoch = candleKey * granularity;
-            const secondsIntoCandle = getSecondsIntoCandle(epoch, granularity);
-            const entryWindowSeconds = getCandleEntryWindowSeconds(granularity);
+            const candleClock = getStableCandleClock(epoch, granularity);
+            const {
+                candleKey,
+                currentCandleOpen,
+                entryWindowSeconds,
+                isInsideEntryWindow,
+                nextCandleOpen,
+                secondsIntoCandle,
+                timeframeSeconds,
+            } = candleClock;
             const intervalLabel = formatCandleInterval(granularity);
             const replaceKey = `persistent-candle-open-entry:${rawConfig.blockId || stateKey}`;
             const directionLabel = direction === 'PUT' ? 'Fall' : 'Rise';
@@ -402,9 +443,10 @@ export default Engine =>
                     blockId: rawConfig.blockId,
                     direction,
                     directionLabel,
-                    granularity,
+                    granularity: timeframeSeconds,
                     intervalLabel,
-                    nextOpenEpoch: candleOpenEpoch + granularity,
+                    keepFutureOpen: true,
+                    nextOpenEpoch: nextCandleOpen,
                     replaceKey,
                     simpleMessage: true,
                 });
@@ -422,10 +464,10 @@ export default Engine =>
                     candleKey,
                     direction,
                     directionLabel,
-                    granularity,
+                    granularity: timeframeSeconds,
                     replaceKey: `persistent-candle-open-trade:${rawConfig.blockId || stateKey}`,
                     stateKey,
-                    closeEpoch: candleOpenEpoch + granularity,
+                    closeEpoch: currentCandleOpen + timeframeSeconds,
                     lastSecond: null,
                 };
                 this.startCandleOpenTradeCountdownTimer();
@@ -449,7 +491,7 @@ export default Engine =>
                 return armNextCandle();
             }
 
-            if (secondsIntoCandle <= entryWindowSeconds) {
+            if (isInsideEntryWindow) {
                 return prepareCandleEntry();
             }
 
@@ -457,7 +499,7 @@ export default Engine =>
                 state.lastMissedCandleKey = candleKey;
                 notify(
                     'journal__text--warn',
-                    `Candle-open entry window missed for this ${intervalLabel} candle; waiting for the next candle.`,
+                    `Candle entry window missed for this ${intervalLabel} candle; armed for the next candle open.`,
                     {
                         block_id: rawConfig.blockId,
                         replace_key: replaceKey,
