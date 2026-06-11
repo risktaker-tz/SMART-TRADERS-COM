@@ -492,7 +492,7 @@ const CandleMasterScanner = () => {
         );
 
         const configuredXml = new XMLSerializer().serializeToString(xmlDoc);
-        return URL.createObjectURL(new Blob([configuredXml], { type: 'application/xml' }));
+        return `data:application/xml;charset=utf-8,${encodeURIComponent(configuredXml)}`;
     }, [
         direction,
         duration,
@@ -512,9 +512,8 @@ const CandleMasterScanner = () => {
         setPhase('ready');
         setStatus('Opening dedicated XML execution bot in Bot Builder.');
         appendLog('Opening dedicated XML execution bot with the locked scanner settings.');
-        let configuredXmlUrl = '';
         try {
-            configuredXmlUrl = await buildConfiguredXmlUrl();
+            const configuredXmlUrl = await buildConfiguredXmlUrl();
             await loadBotFromUrl(configuredXmlUrl, CANDLE_MASTER_ENGINE_BOT_NAME);
             setPhase('complete');
             setStatus('Dedicated XML bot loaded in Bot Builder.');
@@ -524,8 +523,6 @@ const CandleMasterScanner = () => {
             setPhase('error');
             setStatus(message);
             appendLog(`Error: ${message}`);
-        } finally {
-            if (configuredXmlUrl) URL.revokeObjectURL(configuredXmlUrl);
         }
     }, [appendLog, buildConfiguredXmlUrl, lockedCandidates.length, phase]);
 
