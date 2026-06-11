@@ -12,6 +12,7 @@ import { DBOT_TABS } from '@/constants/bot-contents';
 import { inject_workspace_options, updateXmlValues } from '@/external/bot-skeleton/scratch/utils';
 import { restoreNextTag } from '@/external/bot-skeleton/utils/block-id-protection';
 import { isDbotRTL } from '@/external/bot-skeleton/utils/workspace';
+import { clearProtectedBotRuntime, markWorkspaceAsProtectedBot } from '@/utils/protected-bot';
 import { localize } from '@deriv-com/translations';
 import { TStrategy } from 'Types';
 import { BlocklyWorkspace } from '@/types/blockly.types';
@@ -44,6 +45,14 @@ const revealLoadedWorkspace = (workspace: BlocklyWorkspace) => {
     };
 
     window.requestAnimationFrame(() => window.requestAnimationFrame(reveal));
+};
+
+const restoreProtectedStrategyRuntime = (strategy?: TStrategy) => {
+    if (strategy?.smart_traders_protected_runtime) {
+        markWorkspaceAsProtectedBot(strategy.smart_traders_protected_runtime);
+    } else {
+        clearProtectedBotRuntime();
+    }
 };
 
 export default class LoadModalStore {
@@ -324,6 +333,7 @@ export default class LoadModalStore {
                 drop_event: {},
                 showIncompatibleStrategyDialog: false,
             });
+            restoreProtectedStrategyRuntime(strategy);
             if (window.Blockly.derivWorkspace) {
                 window.Blockly.derivWorkspace.strategy_to_load = strategy.xml;
             }
@@ -367,6 +377,7 @@ export default class LoadModalStore {
             drop_event: {},
             showIncompatibleStrategyDialog: false,
         });
+        restoreProtectedStrategyRuntime(this.selected_strategy);
         const recent_files = await getSavedWorkspaces();
         recent_files.map((strategy: TStrategy) => {
             const { xml, id } = strategy;
@@ -522,6 +533,7 @@ export default class LoadModalStore {
                 convertedDom: xmlDom,
                 file_name: this.selected_strategy?.name,
                 from: this.selected_strategy?.save_type || save_types.UNSAVED,
+                smart_traders_protected_runtime: this.selected_strategy?.smart_traders_protected_runtime || null,
             });
         } catch (error) {
             console.error('Error parsing strategy XML:', error);

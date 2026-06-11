@@ -1,6 +1,6 @@
 import localForage from 'localforage';
 import LZString from 'lz-string';
-import { isProtectedBotWorkspace } from '../../../utils/protected-bot';
+import { getProtectedBotRuntime } from '../../../utils/protected-bot';
 import { config } from '../constants';
 import { save_types } from '../constants/save-type';
 import DBotStore from '../scratch/dbot-store';
@@ -11,8 +11,7 @@ import DBotStore from '../scratch/dbot-store';
  * @param {window.Blockly.Events} event // Blockly event object
  */
 export const saveWorkspaceToRecent = async (xml, save_type = save_types.UNSAVED) => {
-    if (isProtectedBotWorkspace()) return;
-
+    const protected_runtime = getProtectedBotRuntime();
     const xml_dom = convertStrategyToIsDbot(xml);
     // Ensure strategies don't go through expensive conversion.
     xml.setAttribute('is_dbot', true);
@@ -33,6 +32,7 @@ export const saveWorkspaceToRecent = async (xml, save_type = save_types.UNSAVED)
         current_workspace.name = save_modal.bot_name;
         current_workspace.timestamp = current_timestamp;
         current_workspace.save_type = save_type;
+        current_workspace.smart_traders_protected_runtime = protected_runtime || null;
     } else {
         workspaces.push({
             id: workspace_id,
@@ -40,6 +40,7 @@ export const saveWorkspaceToRecent = async (xml, save_type = save_types.UNSAVED)
             name: save_modal.bot_name || config().default_file_name,
             xml: current_xml,
             save_type,
+            smart_traders_protected_runtime: protected_runtime || null,
         });
     }
 

@@ -134,7 +134,13 @@ export default class SaveModalStore implements ISaveModalStore {
     };
 
     onConfirmSave = async ({ is_local, save_as_collection, bot_name }: IOnConfirmProps) => {
-        if (isProtectedBotWorkspace()) {
+        const { load_modal, dashboard, google_drive } = this.root_store;
+        const { loadStrategyToBuilder, selected_strategy } = load_modal;
+        const { active_tab } = dashboard;
+        const is_protected_dashboard_strategy =
+            active_tab === DBOT_TABS.DASHBOARD && Boolean(selected_strategy?.smart_traders_protected_runtime);
+
+        if (isProtectedBotWorkspace() || is_protected_dashboard_strategy) {
             this.setButtonStatus(button_status.NORMAL);
             botNotification(localize(getProtectedBotMessage()), undefined, {
                 className: 'error-toast',
@@ -143,9 +149,6 @@ export default class SaveModalStore implements ISaveModalStore {
             return;
         }
 
-        const { load_modal, dashboard, google_drive } = this.root_store;
-        const { loadStrategyToBuilder, selected_strategy } = load_modal;
-        const { active_tab } = dashboard;
         this.setButtonStatus(button_status.LOADING);
         const { saveFile } = google_drive;
         let xml;
