@@ -476,6 +476,7 @@ const CandleMasterScanner = () => {
         setNumberShadow(xmlDoc, 'duration_candle_master_basic', duration);
         setNumberShadow(xmlDoc, 'custom_interval_candle_master_basic', `${candleSeconds}`);
 
+        setField(xmlDoc, 'candle_interval_candle_master_basic', 'CANDLEINTERVAL_LIST', `${candleSeconds}`);
         setField(xmlDoc, 'trade_options_candle_master_basic', 'DURATIONTYPE_LIST', getXmlDurationUnit(durationUnit));
         setField(
             xmlDoc,
