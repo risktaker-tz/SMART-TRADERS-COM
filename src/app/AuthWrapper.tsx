@@ -153,6 +153,97 @@ const setLocalStorageToken = async (
         return true;
     };
 
+    const hydrateStoredLegacySession = async () => {
+        if (localStorage.getItem('auth.api_mode') !== 'legacy_ws') return false;
+
+        const parseStoredJson = <T,>(key: string, fallback: T): T => {
+            try {
+                return JSON.parse(localStorage.getItem(key) || JSON.stringify(fallback));
+            } catch {
+                return fallback;
+            }
+        };
+
+        const tokenMap = parseStoredJson<Record<string, string>>('accountsList', {});
+        const clientAccounts = parseStoredJson<Record<string, any> | any[]>('clientAccounts', {});
+        const accountDetails = parseStoredJson<any[]>('client_account_details', []);
+        const storedAccounts = Array.isArray(clientAccounts)
+            ? clientAccounts
+            : Object.values(clientAccounts || {});
+        const detailAccounts = Array.isArray(accountDetails) ? accountDetails : Object.values(accountDetails || {});
+        const mergedAccountMap = [...storedAccounts, ...detailAccounts].reduce((acc, account) => {
+            const loginid = account?.loginid || account?.account || account?.login_id || account?.id;
+            if (!loginid || isWalletAccount(loginid)) return acc;
+            acc[loginid] = {
+                ...acc[loginid],
+                ...account,
+                loginid,
+                currency: account?.currency || localStorage.getItem('currency') || 'USD',
+                is_virtual:
+                    account?.is_virtual ??
+                    (`${account?.account_type || ''}`.toLowerCase() === 'demo' || loginid.toUpperCase().startsWith('VR')
+                        ? 1
+                        : 0),
+                balance: Number(account?.balance) || 0,
+            };
+            return acc;
+        }, {} as Record<string, any>);
+
+        const accountList = Object.values(mergedAccountMap);
+        const activeLoginid = localStorage.getItem('active_loginid');
+        const activeAccount =
+            (activeLoginid && mergedAccountMap[activeLoginid]) ||
+            accountList.find(account => !account.is_virtual) ||
+            accountList[0];
+
+        if (!activeAccount || !tokenMap[activeAccount.loginid]) return false;
+
+        const normalizedTokenMap = accountList.reduce((acc, account) => {
+            const token = tokenMap[account.loginid] || account?.token;
+            if (token) acc[account.loginid] = token;
+            return acc;
+        }, {} as Record<string, string>);
+
+        if (!Object.keys(normalizedTokenMap).length) return false;
+
+        const { default: ClientStore } = await import('@/stores/client-store');
+        const clientStore = new ClientStore();
+        clientStore.initializeAccountsFromAuth(
+            [
+                {
+                    ...activeAccount,
+                    account_list: accountList,
+                    balance: Number(activeAccount.balance) || 0,
+                    country: activeAccount.country || '',
+                    currency: activeAccount.currency || 'USD',
+                    email: activeAccount.email || '',
+                    fullname: activeAccount.fullname || '',
+                    is_virtual: activeAccount.is_virtual || 0,
+                    linked_to: [],
+                    local_currencies: {},
+                    loginid: activeAccount.loginid,
+                    preferred_language: activeAccount.preferred_language || '',
+                    scopes: ['trade'],
+                    user_id: activeAccount.user_id || 0,
+                } as TAuthData,
+            ],
+            normalizedTokenMap
+        );
+
+        sessionStorage.setItem('account_token_map', JSON.stringify(normalizedTokenMap));
+        localStorage.setItem('auth.api_mode', 'legacy_ws');
+
+        if (!api_base?.api) {
+            await api_base.init();
+        }
+
+        await api_base?.reauthorizeOnLogin?.().catch(error => {
+            console.warn('Legacy session live reauthorization was deferred:', error);
+        });
+
+        return true;
+    };
+
     // Process OAuth tokens if present
     if (token && account) {
         try {
@@ -294,7 +385,13 @@ const setLocalStorageToken = async (
                     Boolean(localStorage.getItem('authToken') || localStorage.getItem('session_token'));
 
                 if (hasStoredAccountDetails) {
-                    await syncDerivV1OptionsAccounts().catch(() => false);
+                    const didSyncV1 = await syncDerivV1OptionsAccounts().catch(() => false);
+                    if (!didSyncV1) {
+                        await hydrateStoredLegacySession().catch(error => {
+                            console.warn('Stored legacy session hydration failed:', error);
+                            return false;
+                        });
+                    }
                     setLoggedInCookie();
                     setIsAuthComplete(true);
                     setIsAuthError(false);

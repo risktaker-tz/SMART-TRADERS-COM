@@ -974,7 +974,120 @@ class DerivV1CompatibilityClient {
             last_error = result.error;
         }
 
+        const legacy_app_ids = getDerivLegacyWebSocketAppIds();
+        for (const app_id of legacy_app_ids) {
+            const result = await this.authorizeWithLegacyAppId(app_id);
+            if (!result.error) {
+                this.authorizedAppId = app_id;
+                return result;
+            }
+            last_error = result.error;
+        }
+
         return { authorize: null, error: last_error };
+    }
+
+    authorizeWithLegacyAppId(app_id) {
+        return new Promise(resolve => {
+            if (!app_id) {
+                resolve({ authorize: null, error: app_id_missing_error });
+                return;
+            }
+
+            const socket = new WebSocket(`wss://ws.derivws.com/websockets/v3?app_id=${app_id}`);
+            const timeout = setTimeout(() => {
+                try {
+                    socket.close();
+                } catch (error) {
+                    // Ignore close errors during defensive timeout.
+                }
+                resolve({
+                    authorize: null,
+                    error: {
+                        code: 'LegacyAuthorizeTimeout',
+                        message: 'Legacy Deriv authorization timed out.',
+                    },
+                });
+            }, 12000);
+
+            socket.addEventListener('open', () => {
+                socket.send(JSON.stringify({ authorize: this.token }));
+            });
+
+            socket.addEventListener('message', event => {
+                let response = null;
+                try {
+                    response = JSON.parse(event.data);
+                } catch (error) {
+                    clearTimeout(timeout);
+                    resolve({
+                        authorize: null,
+                        error: {
+                            code: 'LegacyAuthorizeParseError',
+                            message: 'Legacy Deriv authorization returned an invalid response.',
+                        },
+                    });
+                    try {
+                        socket.close();
+                    } catch (close_error) {
+                        // Ignore close errors after malformed messages.
+                    }
+                    return;
+                }
+
+                if (response?.msg_type !== 'authorize') return;
+
+                clearTimeout(timeout);
+                try {
+                    socket.close();
+                } catch (error) {
+                    // Ignore close errors after receiving authorization response.
+                }
+
+                const error = normalizeError(response);
+                if (error) {
+                    resolve({ authorize: null, error });
+                    return;
+                }
+
+                const authorize = response.authorize || {};
+                const normalized_account_list = Array.isArray(authorize.account_list)
+                    ? authorize.account_list.map(account => ({
+                          ...account,
+                          loginid: getAccountLoginId(account),
+                          currency: getAccountCurrency(account),
+                          is_virtual: isVirtualAccount(account) ? 1 : 0,
+                      }))
+                    : [];
+                const active_account =
+                    normalized_account_list.find(account => account.loginid === authorize.loginid) ||
+                    normalized_account_list[0] ||
+                    authorize;
+
+                resolve({
+                    authorize: {
+                        ...authorize,
+                        balance: authorize.balance,
+                        currency: authorize.currency || getAccountCurrency(active_account),
+                        is_virtual: authorize.is_virtual ?? (isVirtualAccount(active_account) ? 1 : 0),
+                        loginid: authorize.loginid || getAccountLoginId(active_account),
+                        account_list: normalized_account_list.length ? normalized_account_list : [active_account],
+                    },
+                    error: null,
+                });
+            });
+
+            socket.addEventListener('error', () => {
+                clearTimeout(timeout);
+                resolve({
+                    authorize: null,
+                    error: {
+                        code: 'LegacyAuthorizeNetworkError',
+                        message: 'Legacy Deriv authorization could not connect.',
+                    },
+                });
+            });
+        });
     }
 
     async authorizeWithAppId(app_id) {
