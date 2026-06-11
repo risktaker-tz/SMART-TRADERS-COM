@@ -315,9 +315,6 @@ const CandleMasterScanner = () => {
                     ? executionCandle.close > executionBands.upper
                     : executionCandle.close < executionBands.lower;
 
-                if (topDownEnabled && !topDownOk) return;
-                if (!executionOk) return;
-
                 const oneHourDistance = isRise
                     ? (oneHourCandle.close - oneHourBands.upper) / oneHourBands.middle
                     : (oneHourBands.lower - oneHourCandle.close) / oneHourBands.middle;
@@ -325,10 +322,21 @@ const CandleMasterScanner = () => {
                     ? (executionCandle.close - executionBands.upper) / executionBands.middle
                     : (executionBands.lower - executionCandle.close) / executionBands.middle;
                 const candleStrength = getBodyStrength(executionCandle);
-                const score = Math.max(0, oneHourDistance * 10000) + Math.max(0, executionDistance * 10000) + candleStrength * 10;
+                const score =
+                    Math.max(0, oneHourDistance * 10000) +
+                    Math.max(0, executionDistance * 10000) +
+                    candleStrength * 10 +
+                    (topDownOk ? 100 : topDownEnabled ? -35 : 0) +
+                    (executionOk ? 80 : -20);
                 const reasons = [
-                    topDownEnabled ? 'higher-timeframe alignment confirmed' : 'top-down filter skipped',
-                    `${getSideLabel(side)} execution candle confirmed`,
+                    topDownEnabled
+                        ? topDownOk
+                            ? 'higher-timeframe alignment confirmed'
+                            : 'secondary quality candidate'
+                        : 'top-down filter skipped',
+                    executionOk
+                        ? `${getSideLabel(side)} execution candle confirmed`
+                        : `${getSideLabel(side)} watchlist quality`,
                     `quality score ${score.toFixed(2)}`,
                 ];
 
