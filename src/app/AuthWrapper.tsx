@@ -31,6 +31,34 @@ const setLocalStorageToken = async (
         }
     };
 
+    const withTimeout = async <T,>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> => {
+        let timeoutId: ReturnType<typeof window.setTimeout> | undefined;
+        const timeoutPromise = new Promise<never>((_, reject) => {
+            timeoutId = window.setTimeout(() => reject(new Error(`${label} timed out`)), timeoutMs);
+        });
+
+        try {
+            return await Promise.race([promise, timeoutPromise]);
+        } finally {
+            if (timeoutId) window.clearTimeout(timeoutId);
+        }
+    };
+
+    const refreshLegacySessionInBackground = () => {
+        window.setTimeout(() => {
+            (async () => {
+                try {
+                    if (!api_base?.api) {
+                        await withTimeout(api_base.init(), 5000, 'Legacy API init');
+                    }
+                    await withTimeout(api_base?.reauthorizeOnLogin?.() || Promise.resolve(), 8000, 'Legacy reauthorization');
+                } catch (error) {
+                    console.warn('Legacy session live refresh was deferred:', error);
+                }
+            })();
+        }, 0);
+    };
+
     // Helper function to check if account is a wallet account (VRW or CRW)
     // Wallet accounts cannot perform trading transactions via API
     const isWalletAccount = (account: string): boolean => {
@@ -233,13 +261,7 @@ const setLocalStorageToken = async (
         sessionStorage.setItem('account_token_map', JSON.stringify(normalizedTokenMap));
         localStorage.setItem('auth.api_mode', 'legacy_ws');
 
-        if (!api_base?.api) {
-            await api_base.init();
-        }
-
-        await api_base?.reauthorizeOnLogin?.().catch(error => {
-            console.warn('Legacy session live reauthorization was deferred:', error);
-        });
+        refreshLegacySessionInBackground();
 
         return true;
     };
@@ -385,7 +407,11 @@ const setLocalStorageToken = async (
                     Boolean(localStorage.getItem('authToken') || localStorage.getItem('session_token'));
 
                 if (hasStoredAccountDetails) {
-                    const didSyncV1 = await syncDerivV1OptionsAccounts().catch(() => false);
+                    const didSyncV1 = await withTimeout(
+                        syncDerivV1OptionsAccounts(),
+                        6000,
+                        'Deriv account sync'
+                    ).catch(() => false);
                     if (!didSyncV1) {
                         await hydrateStoredLegacySession().catch(error => {
                             console.warn('Stored legacy session hydration failed:', error);
