@@ -315,6 +315,7 @@ const CandleMasterScanner = () => {
     const [purchaseDurationUnit, setPurchaseDurationUnit] = React.useState<TDurationUnit>('m');
     const [marketCount, setMarketCount] = React.useState('2');
     const [profitCycles, setProfitCycles] = React.useState('1');
+    const [minimumExecutionScore, setMinimumExecutionScore] = React.useState(`${RECOMMENDED_SCORE_THRESHOLD}`);
     const [direction, setDirection] = React.useState<TDirection>('auto');
     const [topDownEnabled, setTopDownEnabled] = React.useState(true);
     const [useRecommendedCount, setUseRecommendedCount] = React.useState(false);
@@ -386,6 +387,10 @@ const CandleMasterScanner = () => {
         (availableCount = selectedMarkets.length) =>
             Math.round(clampNumber(Number(marketCount), 1, Math.max(1, Math.min(MAX_MARKET_COUNT, availableCount)))),
         [marketCount, selectedMarkets.length]
+    );
+    const getMinimumExecutionScore = React.useCallback(
+        () => clampNumber(Number(minimumExecutionScore), 50, 10000),
+        [minimumExecutionScore]
     );
 
     const fetchCandles = React.useCallback(async (symbol: string, granularity: number, count: number) => {
@@ -478,6 +483,7 @@ const CandleMasterScanner = () => {
     const scanMarkets = React.useCallback(async (marketsToScan = selectedMarkets) => {
         const markets = marketsToScan;
         const requestedCount = getRequestedCount(markets.length);
+        const executionScore = getMinimumExecutionScore();
         const ranked: TCandidate[] = [];
         setCandidates([]);
         setLockedCandidates([]);
@@ -493,13 +499,13 @@ const CandleMasterScanner = () => {
                 if (result.status === 'fulfilled') ranked.push(...result.value);
             });
             const ordered = ranked.slice().sort((a, b) => b.score - a.score);
-            setCandidates(ordered.slice(0, Math.max(requestedCount, 6)));
+            setCandidates(ordered);
             setStatus(`Scanning markets: ${Math.min(index + batch.length, markets.length)} / ${markets.length}`);
             await sleep(250);
         }
 
         const ordered = ranked.slice().sort((a, b) => b.score - a.score);
-        const qualified = ordered.filter(candidate => candidate.score >= RECOMMENDED_SCORE_THRESHOLD);
+        const executionQualified = ordered.filter(candidate => candidate.score >= executionScore);
         const selectUniqueCandidates = (source: TCandidate[]) => {
             const seen = new Set<string>();
             return source.filter(candidate => {
@@ -509,7 +515,7 @@ const CandleMasterScanner = () => {
             });
         };
         const selectSideCandidates = (side: TSide) =>
-            selectUniqueCandidates(qualified.filter(candidate => candidate.side === side)).slice(0, requestedCount);
+            selectUniqueCandidates(executionQualified.filter(candidate => candidate.side === side)).slice(0, requestedCount);
         const scoreSide = (sideCandidates: TCandidate[]) =>
             sideCandidates.reduce((total, candidate) => total + candidate.score, 0);
         const riseSelection = selectSideCandidates('rise');
@@ -521,7 +527,7 @@ const CandleMasterScanner = () => {
         } else if (direction === 'fall') {
             selected = fallSelection;
         } else if (allowMixedDirections) {
-            selected = selectUniqueCandidates(qualified).slice(0, requestedCount);
+            selected = selectUniqueCandidates(executionQualified).slice(0, requestedCount);
         } else {
             const riseHasCount = riseSelection.length >= requestedCount;
             const fallHasCount = fallSelection.length >= requestedCount;
@@ -537,14 +543,14 @@ const CandleMasterScanner = () => {
         if (!useRecommendedCount && selected.length < requestedCount) {
             setPhase('idle');
             setStatus(
-                `Scanner found ${selected.length}/${requestedCount} market(s) above quality ${RECOMMENDED_SCORE_THRESHOLD}. Scan again or enable recommended count.`
+                `Scanner found ${selected.length}/${requestedCount} execution-ready market(s) above ranking ${executionScore}. Qualified markets are still listed for review.`
             );
             appendLog(
-                `Quality gate waiting: ${selected.length}/${requestedCount} market(s) reached score ${RECOMMENDED_SCORE_THRESHOLD}+.${
+                `Execution gate waiting: ${selected.length}/${requestedCount} market(s) reached ranking ${executionScore}+.${
                     selected.length ? ` Best ready: ${selected.map(candidate => candidate.display_name).join(', ')}.` : ''
                 }`
             );
-            setCandidates(ordered.slice(0, Math.max(requestedCount, 6)));
+            setCandidates(ordered);
             return [];
         }
 
@@ -561,14 +567,15 @@ const CandleMasterScanner = () => {
             );
         } else {
             setPhase('idle');
-            setStatus('No qualified market is ready. Adjust filters or scan again.');
-            appendLog('No qualified market is ready. Scanner will wait for a cleaner setup.');
+            setStatus(`No execution-ready market reached ranking ${executionScore}. Qualified markets remain listed for review.`);
+            appendLog(`No market reached the execution ranking gate ${executionScore}. Scanner will wait for a cleaner setup.`);
         }
-        setCandidates(ordered.slice(0, Math.max(requestedCount, 6)));
+        setCandidates(ordered);
         return selected;
     }, [
         allowMixedDirections,
         appendLog,
+        getMinimumExecutionScore,
         getRequestedCount,
         scoreMarket,
         selectedGroupIds.length,
@@ -644,7 +651,7 @@ const CandleMasterScanner = () => {
                 selected_side: selectedSide,
                 allow_mixed_directions: mixedDirectionsEnabled,
                 use_recommended_count: useRecommendedCount,
-                quality_threshold: RECOMMENDED_SCORE_THRESHOLD,
+                quality_threshold: getMinimumExecutionScore(),
                 bb_time: bbTime,
                 bb_time_unit: bbTimeUnit,
                 bb_seconds: bbSeconds,
@@ -670,6 +677,7 @@ const CandleMasterScanner = () => {
         direction,
         entryCandleTime,
         entryCandleUnit,
+        getMinimumExecutionScore,
         getRequestedCount,
         lockedCandidates,
         martingale,
@@ -755,6 +763,16 @@ const CandleMasterScanner = () => {
                 <label>
                     <Text size='xxs' weight='bold' color='less-prominent'>Profit cycles</Text>
                     <Input type='text' value={profitCycles} onChange={event => setProfitCycles(event.target.value)} inputMode='numeric' />
+                </label>
+                <label>
+                    <Text size='xxs' weight='bold' color='less-prominent'>Execution ranking score</Text>
+                    <Input
+                        type='text'
+                        value={minimumExecutionScore}
+                        onChange={event => setMinimumExecutionScore(event.target.value)}
+                        onBlur={() => setMinimumExecutionScore(`${getMinimumExecutionScore()}`)}
+                        inputMode='numeric'
+                    />
                 </label>
                 <label>
                     <Text size='xxs' weight='bold' color='less-prominent'>Direction</Text>
