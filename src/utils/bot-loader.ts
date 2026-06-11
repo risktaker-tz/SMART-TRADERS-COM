@@ -2,6 +2,12 @@ import { saveWorkspaceToRecent } from '@/external/bot-skeleton/utils/local-stora
 import { save_types } from '@/external/bot-skeleton/constants/save-type';
 import { DBOT_TABS } from '@/constants/bot-contents';
 import DBotStore from '@/external/bot-skeleton/scratch/dbot-store';
+import { clearProtectedBotRuntime, createProtectedBotRuntime, markWorkspaceAsProtectedBot } from './protected-bot';
+
+type TLoadBotOptions = {
+    protected_bot?: boolean;
+    bot_id?: string;
+};
 
 const WORKSPACE_READY_TIMEOUT_MS = 7000;
 const BOT_BUILDER_MOUNT_DELAY_MS = 650;
@@ -167,7 +173,8 @@ const loadBlocksIntoVisibleWorkspace = (block_string: string, workspace: ReturnT
 const loadBotBlockString = async (
     block_string: string,
     bot_name: string,
-    handleTabChange?: (tab_index: number) => void
+    handleTabChange?: (tab_index: number) => void,
+    options: TLoadBotOptions = {}
 ) => {
     if (!block_string) {
         throw new Error('Bot file is empty');
@@ -180,6 +187,7 @@ const loadBotBlockString = async (
     await waitForBlockRegistry(getBotBlockTypes(block_string));
 
     const strategyId = window.Blockly.utils.idGenerator.genUid();
+    const protectedRuntime = options.protected_bot ? createProtectedBotRuntime(options.bot_id, bot_name) : null;
     window.Blockly.Events.setGroup(`smart-trader-load${Date.now()}`);
     const loadedXml = loadBlocksIntoVisibleWorkspace(block_string, workspace);
     const visibleWorkspace = await waitForWorkspace();
@@ -203,7 +211,13 @@ const loadBotBlockString = async (
             from: save_types.LOCAL,
             strategy_id: strategyId,
         };
-        await saveWorkspaceToRecent(loadedXml, save_types.LOCAL);
+
+        if (protectedRuntime) {
+            markWorkspaceAsProtectedBot(protectedRuntime);
+        } else {
+            clearProtectedBotRuntime();
+            await saveWorkspaceToRecent(loadedXml, save_types.LOCAL);
+        }
     }
 
     refreshWorkspaceLayout(visibleWorkspace);
@@ -216,7 +230,8 @@ const loadBotBlockString = async (
 export const loadBotFromUrl = async (
     bot_file_url: string,
     bot_name: string,
-    handleTabChange?: (tab_index: number) => void
+    handleTabChange?: (tab_index: number) => void,
+    options: TLoadBotOptions = {}
 ): Promise<void> => {
     try {
         document.body.classList.add('bot-loader-is-importing');
@@ -229,7 +244,7 @@ export const loadBotFromUrl = async (
         }
 
         const block_string = await response.text();
-        await loadBotBlockString(block_string, bot_name, handleTabChange);
+        await loadBotBlockString(block_string, bot_name, handleTabChange, options);
     } catch (error) {
         console.error('Failed to load bot from URL:', error);
         throw error;
@@ -242,11 +257,12 @@ export const loadBotFromUrl = async (
 export const loadBotFromXmlString = async (
     block_string: string,
     bot_name: string,
-    handleTabChange?: (tab_index: number) => void
+    handleTabChange?: (tab_index: number) => void,
+    options: TLoadBotOptions = {}
 ): Promise<void> => {
     try {
         document.body.classList.add('bot-loader-is-importing');
-        await loadBotBlockString(block_string, bot_name, handleTabChange);
+        await loadBotBlockString(block_string, bot_name, handleTabChange, options);
     } catch (error) {
         console.error('Failed to load bot from XML string:', error);
         throw error;

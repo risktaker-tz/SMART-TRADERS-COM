@@ -884,7 +884,10 @@ const CandleMasterScanner = () => {
         appendLog('Opening dedicated XML execution bot with the locked scanner settings.');
         try {
             const configuredXml = await buildConfiguredXml();
-            await loadBotFromXmlString(configuredXml, CANDLE_MASTER_ENGINE_BOT_NAME);
+            await loadBotFromXmlString(configuredXml, CANDLE_MASTER_ENGINE_BOT_NAME, undefined, {
+                protected_bot: true,
+                bot_id: 'candle-master-scanner-engine',
+            });
             setPhase('executing');
             setStatus('Dedicated XML bot loaded. Starting execution automatically.');
             appendLog('Dedicated XML bot loaded. Auto-starting execution now.');

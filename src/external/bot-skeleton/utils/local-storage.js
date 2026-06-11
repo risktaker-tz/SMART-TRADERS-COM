@@ -1,5 +1,6 @@
 import localForage from 'localforage';
 import LZString from 'lz-string';
+import { isProtectedBotWorkspace } from '../../../utils/protected-bot';
 import { config } from '../constants';
 import { save_types } from '../constants/save-type';
 import DBotStore from '../scratch/dbot-store';
@@ -10,6 +11,8 @@ import DBotStore from '../scratch/dbot-store';
  * @param {window.Blockly.Events} event // Blockly event object
  */
 export const saveWorkspaceToRecent = async (xml, save_type = save_types.UNSAVED) => {
+    if (isProtectedBotWorkspace()) return;
+
     const xml_dom = convertStrategyToIsDbot(xml);
     // Ensure strategies don't go through expensive conversion.
     xml.setAttribute('is_dbot', true);

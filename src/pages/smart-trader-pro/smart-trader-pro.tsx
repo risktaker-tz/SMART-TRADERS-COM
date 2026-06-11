@@ -1303,7 +1303,10 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
 
         setLoadingSmartTraderBotId(bot.bot_id);
         try {
-            await loadBotFromUrl(bot.bot_file_url, bot.bot_name, onNavigate);
+            await loadBotFromUrl(bot.bot_file_url, bot.bot_name, onNavigate, {
+                protected_bot: true,
+                bot_id: bot.bot_id,
+            });
             botNotification(localize('Bot loaded successfully!'), undefined, {
                 className: 'success-toast',
             });

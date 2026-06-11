@@ -1,5 +1,6 @@
 import { action, makeObservable, observable } from 'mobx';
 import { config, load, runGroupedEvents } from '@/external/bot-skeleton';
+import { clearProtectedBotRuntime } from '@/utils/protected-bot';
 import RootStore from './root-store';
 
 interface IToolbarStore {
@@ -76,6 +77,7 @@ export default class ToolbarStore implements IToolbarStore {
 
     resetDefaultStrategy = async () => {
         const workspace = window.Blockly.derivWorkspace;
+        clearProtectedBotRuntime();
         workspace.current_strategy_id = window?.Blockly?.utils?.idGenerator?.genUid();
         await load({
             block_string: workspace.cached_xml.main,

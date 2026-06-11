@@ -1,6 +1,8 @@
 import classNames from 'classnames';
 import { observer } from 'mobx-react-lite';
+import { botNotification } from '@/components/bot-notification/bot-notification';
 import { useStore } from '@/hooks/useStore';
+import { getProtectedBotMessage, isProtectedBotWorkspace } from '@/utils/protected-bot';
 import {
     LabelPairedArrowRotateLeftMdRegularIcon,
     LabelPairedArrowRotateRightMdRegularIcon,
@@ -24,6 +26,16 @@ const WorkspaceGroup = observer(() => {
     const { toggleSaveModal } = save_modal;
     const { toggleLoadModal } = load_modal;
     const { isDesktop } = useDevice();
+    const handleSaveClick = () => {
+        if (isProtectedBotWorkspace()) {
+            botNotification(localize(getProtectedBotMessage()), undefined, {
+                className: 'error-toast',
+            });
+            return;
+        }
+
+        toggleSaveModal();
+    };
 
     return (
         <div className='toolbar__wrapper'>
@@ -64,7 +76,7 @@ const WorkspaceGroup = observer(() => {
                             className='toolbar__icon'
                             id='db-toolbar__save-button'
                             data-testid='dt_toolbar_save_button'
-                            onClick={toggleSaveModal}
+                            onClick={handleSaveClick}
                         >
                             <LabelPairedFloppyDiskMdRegularIcon />
                         </span>

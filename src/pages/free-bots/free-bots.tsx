@@ -114,7 +114,10 @@ const FreeBots = observer(({ handleTabChange }: TFreeBotsProps) => {
 
         setLoadingBotId(bot.bot_id);
         try {
-            await loadBotFromUrl(bot.bot_file_url, bot.bot_name, handleTabChange);
+            await loadBotFromUrl(bot.bot_file_url, bot.bot_name, handleTabChange, {
+                protected_bot: true,
+                bot_id: bot.bot_id,
+            });
             botNotification(localize('Bot loaded successfully!'), undefined, {
                 className: 'success-toast',
             });

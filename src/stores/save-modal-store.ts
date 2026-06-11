@@ -11,6 +11,8 @@ import {
     saveWorkspaceToRecent,
 } from '@/external/bot-skeleton';
 import { removeNextTag } from '@/external/bot-skeleton/utils/block-id-protection';
+import { botNotification } from '@/components/bot-notification/bot-notification';
+import { getProtectedBotMessage, isProtectedBotWorkspace } from '@/utils/protected-bot';
 import { localize } from '@deriv-com/translations';
 import { TStrategy } from 'Types';
 import RootStore from './root-store';
@@ -132,6 +134,15 @@ export default class SaveModalStore implements ISaveModalStore {
     };
 
     onConfirmSave = async ({ is_local, save_as_collection, bot_name }: IOnConfirmProps) => {
+        if (isProtectedBotWorkspace()) {
+            this.setButtonStatus(button_status.NORMAL);
+            botNotification(localize(getProtectedBotMessage()), undefined, {
+                className: 'error-toast',
+            });
+            this.toggleSaveModal();
+            return;
+        }
+
         const { load_modal, dashboard, google_drive } = this.root_store;
         const { loadStrategyToBuilder, selected_strategy } = load_modal;
         const { active_tab } = dashboard;

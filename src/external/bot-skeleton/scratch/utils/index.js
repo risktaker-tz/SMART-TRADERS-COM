@@ -1,6 +1,7 @@
 import { botNotification } from '@/components/bot-notification/bot-notification';
 import { notification_message } from '@/components/bot-notification/bot-notification-utils';
 import { getCurrencyDisplayCode } from '@/components/shared';
+import { clearProtectedBotRuntime } from '@/utils/protected-bot';
 import { localize } from '@deriv-com/translations';
 import { config } from '../../constants/config';
 import { LogTypes } from '../../constants/messages';
@@ -198,6 +199,7 @@ export const load = async ({
     show_snackbar = true,
 }) => {
     if (!DBotStore?.instance || !workspace) return;
+    clearProtectedBotRuntime();
     const { setLoading, load_modal } = DBotStore.instance;
     const { setOpenButtonDisabled, setLoadedLocalFile } = load_modal;
 
