@@ -2636,7 +2636,11 @@ export default Engine =>
                         date_start: coordinatedStartEpoch,
                     };
                     const tradeOption = tradeOptionToBuy(contract_type, tradeOptions);
-                    const action = () => this.buyWithFastContractStream(tradeOption);
+                    const action = () => {
+                        this.accountInfo = api_base.account_info || this.accountInfo;
+                        this.token = api_base.token || this.token;
+                        return this.buyWithFastContractStream(tradeOption);
+                    };
                     const onSuccess = response => {
                         const { buy } = response;
 
@@ -2668,8 +2672,14 @@ export default Engine =>
                         resolve({ ...response, market, contract_type, index, legKey });
                     };
 
+                    const rejectWithMarketContext = error => {
+                        const marketName = market.displayName || market.symbol;
+                        const reason = error?.error?.message || error?.message || 'purchase failed';
+                        reject(new Error(`${marketName}: ${reason}`));
+                    };
+
                     if (!this.options.timeMachineEnabled) {
-                        doUntilDone(action).then(onSuccess).catch(reject);
+                        doUntilDone(action).then(onSuccess).catch(rejectWithMarketContext);
                     } else {
                         recoverFromError(
                             action,
@@ -2689,7 +2699,7 @@ export default Engine =>
                             delayIndex++
                         )
                             .then(onSuccess)
-                            .catch(reject);
+                            .catch(rejectWithMarketContext);
                     }
                 });
 
@@ -2958,3 +2968,4 @@ export default Engine =>
             purchase_reference = getUUID();
         };
     };
+
