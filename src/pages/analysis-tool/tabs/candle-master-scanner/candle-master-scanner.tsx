@@ -3,6 +3,7 @@ import Button from '@/components/shared_ui/button';
 import Input from '@/components/shared_ui/input';
 import Text from '@/components/shared_ui/text';
 import { api_base } from '@/external/bot-skeleton';
+import { loadBotFromUrl } from '@/utils/bot-loader';
 import './candle-master-scanner.scss';
 
 type TDirection = 'auto' | 'rise' | 'fall';
@@ -37,27 +38,21 @@ type TCandidate = {
     reasons: string[];
 };
 
-type TOpenPosition = {
-    symbol: string;
-    display_name: string;
-    side: TSide;
-    contract_id: number;
-    stake: number;
-    step: number;
-    recovery_key: string;
-};
-
-type TSettledPosition = TOpenPosition & {
-    profit: number;
-};
-
 type TMarketGroup = {
     id: string;
     label: string;
     markets: TMarketSymbol[];
 };
 
-const DEFAULT_ENABLED_GROUPS = new Set(['random_index', 'random_daily', 'jump_index', 'step_index']);
+const CANDLE_MASTER_ENGINE_BOT_URL = '/generated-bots/candle-master-scanner-execution-engine.xml?v=1781181000';
+const CANDLE_MASTER_ENGINE_BOT_NAME = 'CANDLE MASTER SCANNER EXECUTION ENGINE';
+const CANDLE_MASTER_GROUPS = [
+    { id: 'random_index', label: 'Continuous Indices' },
+    { id: 'random_daily', label: 'Daily Reset Indices' },
+    { id: 'jump_index', label: 'Jump Indices' },
+    { id: 'step_index', label: 'Step Indices' },
+];
+const DEFAULT_ENABLED_GROUPS = new Set(CANDLE_MASTER_GROUPS.map(group => group.id));
 const MAX_MARKET_COUNT = 200;
 
 const DURATION_UNITS: Array<{ label: string; value: TDurationUnit }> = [
@@ -120,11 +115,6 @@ const getBodyStrength = (candle?: TCandle) => {
     return Math.abs(candle.close - candle.open) / range;
 };
 
-const getCurrency = () => {
-    const accountInfo = api_base.account_info as { currency?: string };
-    return accountInfo?.currency || 'USD';
-};
-
 const normalizeActiveSymbols = (activeSymbols: unknown[]): TMarketSymbol[] =>
     activeSymbols
         .map(symbolInfo => {
@@ -163,17 +153,17 @@ const fetchAvailableMarkets = async (): Promise<TMarketSymbol[]> => {
 
 const groupMarkets = (markets: TMarketSymbol[]): TMarketGroup[] => {
     const grouped = new Map<string, TMarketGroup>();
+    CANDLE_MASTER_GROUPS.forEach(group => {
+        grouped.set(group.id, { ...group, markets: [] });
+    });
     markets.forEach(market => {
         const id = market.submarket || market.market || 'other';
-        const label = market.submarket_display_name || market.market_display_name || id;
         const existing = grouped.get(id);
-        if (existing) {
-            existing.markets.push(market);
-        } else {
-            grouped.set(id, { id, label, markets: [market] });
-        }
+        if (existing) existing.markets.push(market);
     });
-    return Array.from(grouped.values()).sort((a, b) => a.label.localeCompare(b.label));
+    return CANDLE_MASTER_GROUPS.map(group => grouped.get(group.id)).filter(
+        (group): group is TMarketGroup => Boolean(group)
+    );
 };
 
 const getMarketsForGroups = (markets: TMarketSymbol[], selectedGroupIds: string[]) => {
@@ -181,11 +171,43 @@ const getMarketsForGroups = (markets: TMarketSymbol[], selectedGroupIds: string[
     return markets.filter(market => selected.has(market.submarket || market.market || 'other'));
 };
 
-const getContractType = (side: TSide) => (side === 'rise' ? 'CALL' : 'PUT');
-
 const getSideLabel = (side: TSide) => (side === 'rise' ? 'Rise' : 'Fall');
 
-const getRecoveryKey = (candidate: Pick<TCandidate, 'symbol' | 'side'>) => `${candidate.symbol}:${candidate.side}`;
+const setNumberShadow = (xmlDoc: XMLDocument, shadowId: string, value: string) => {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return;
+    const field = xmlDoc.querySelector(`shadow#${shadowId} > field[name="NUM"]`);
+    if (field) field.textContent = `${numeric}`;
+};
+
+const setField = (xmlDoc: XMLDocument, blockId: string, fieldName: string, value: string) => {
+    const field = xmlDoc.querySelector(`block#${blockId} > field[name="${fieldName}"]`);
+    if (field) field.textContent = value;
+};
+
+const getXmlDurationUnit = (durationUnit: TDurationUnit) => {
+    if (durationUnit === 't') return 't';
+    if (durationUnit === 's') return 's';
+    if (durationUnit === 'h') return 'h';
+    if (durationUnit === 'd') return 'd';
+    return 'm';
+};
+
+const getDurationSeconds = (duration: string, durationUnit: TDurationUnit) => {
+    const numericDuration = Math.max(1, Math.round(Number(duration) || 1));
+    if (durationUnit === 's') return numericDuration;
+    if (durationUnit === 'm') return numericDuration * 60;
+    if (durationUnit === 'h') return numericDuration * 3600;
+    if (durationUnit === 'd') return numericDuration * 86400;
+    return 900;
+};
+
+const groupFieldMap: Record<string, number> = {
+    random_index: 0,
+    random_daily: 1,
+    jump_index: 2,
+    step_index: 3,
+};
 
 const CandleMasterScanner = () => {
     const [stake, setStake] = React.useState('1');
@@ -203,11 +225,9 @@ const CandleMasterScanner = () => {
     const [phase, setPhase] = React.useState<TScannerPhase>('idle');
     const [status, setStatus] = React.useState('Ready to scan markets.');
     const [candidates, setCandidates] = React.useState<TCandidate[]>([]);
-    const [positions, setPositions] = React.useState<TOpenPosition[]>([]);
     const [logs, setLogs] = React.useState<string[]>([
         'Candle Master Pro Scanner Runner is ready. Configure the fields and run the scanner.',
     ]);
-    const [profitCycleCount, setProfitCycleCount] = React.useState(0);
     const stopRequestedRef = React.useRef(false);
 
     const marketGroups = React.useMemo(() => groupMarkets(availableMarkets), [availableMarkets]);
@@ -397,77 +417,11 @@ const CandleMasterScanner = () => {
         return selected;
     }, [appendLog, getRequestedCount, scoreMarket, selectedGroupIds.length, selectedMarkets]);
 
-    const buyCandidate = React.useCallback(
-        async (candidate: TCandidate, stakeAmount: number, step: number): Promise<TOpenPosition> => {
-            if (!api_base.api) throw new Error('Deriv connection is not ready.');
-            const proposalResponse = await api_base.api.send({
-                proposal: 1,
-                amount: stakeAmount,
-                basis: 'stake',
-                contract_type: getContractType(candidate.side),
-                currency: getCurrency(),
-                duration: Math.max(1, Math.round(Number(duration) || 1)),
-                duration_unit: durationUnit,
-                symbol: candidate.symbol,
-            });
-            const proposal = (proposalResponse as { proposal?: { id?: string } }).proposal;
-            if (!proposal?.id) throw new Error(`No proposal returned for ${candidate.display_name}.`);
-
-            const buyResponse = await api_base.api.send({
-                buy: proposal.id,
-                price: stakeAmount,
-            });
-            const buy = (buyResponse as { buy?: { contract_id?: number } }).buy;
-            if (!buy?.contract_id) throw new Error(`Purchase failed for ${candidate.display_name}.`);
-
-            appendLog(
-                `Trade opened: ${candidate.display_name} ${getSideLabel(candidate.side)} | stake ${stakeAmount.toFixed(2)} | duration ${duration}${durationUnit}.`
-            );
-            return {
-                symbol: candidate.symbol,
-                display_name: candidate.display_name,
-                side: candidate.side,
-                contract_id: buy.contract_id,
-                stake: stakeAmount,
-                step,
-                recovery_key: getRecoveryKey(candidate),
-            };
-        },
-        [appendLog, duration, durationUnit]
-    );
-
-    const waitForSettlement = React.useCallback(
-        async (position: TOpenPosition): Promise<TSettledPosition> => {
-            if (!api_base.api) throw new Error('Deriv connection is not ready.');
-            for (let attempts = 0; attempts < 240; attempts += 1) {
-                if (stopRequestedRef.current) throw new Error('Stopped by user.');
-                const response = await api_base.api.send({
-                    proposal_open_contract: 1,
-                    contract_id: position.contract_id,
-                });
-                const contract = (response as { proposal_open_contract?: { is_sold?: number; profit?: number } })
-                    .proposal_open_contract;
-                if (contract?.is_sold) {
-                    const profit = Number(contract.profit || 0);
-                    appendLog(
-                        `${position.display_name} ${getSideLabel(position.side)} settled: ${profit >= 0 ? '+' : ''}${profit.toFixed(2)}.`
-                    );
-                    return { ...position, profit };
-                }
-                await sleep(2000);
-            }
-            throw new Error(`Settlement timed out for ${position.display_name}.`);
-        },
-        [appendLog]
-    );
-
     const runScan = React.useCallback(async () => {
         if (phase === 'scanning' || phase === 'executing' || phase === 'tracking') return;
         stopRequestedRef.current = false;
         setPhase('scanning');
         setStatus('Starting market-quality scan.');
-        setPositions([]);
-        setProfitCycleCount(0);
         appendLog('Candle Master scan started.');
 
         try {
@@ -486,97 +440,94 @@ const CandleMasterScanner = () => {
         }
     }, [appendLog, phase, scanMarkets, selectedGroupIds]);
 
-    const runXmlEngine = React.useCallback(async () => {
-        if (phase === 'scanning' || phase === 'executing' || phase === 'tracking' || !lockedCandidates.length) return;
-        stopRequestedRef.current = false;
-        setPositions([]);
-        setProfitCycleCount(0);
-        appendLog('Candle Master XML execution engine started with locked scan results.');
+    const buildConfiguredXmlUrl = React.useCallback(async () => {
+        const response = await fetch(CANDLE_MASTER_ENGINE_BOT_URL, { cache: 'no-store' });
+        if (!response.ok) throw new Error('Dedicated XML execution bot could not be loaded.');
+        const xmlText = await response.text();
+        const xmlDoc = new DOMParser().parseFromString(xmlText, 'application/xml');
+        const parserError = xmlDoc.querySelector('parsererror');
+        if (parserError) throw new Error('Dedicated XML execution bot is not valid XML.');
 
-        try {
-            if (!api_base.api) {
-                await api_base.init();
-            }
-            const baseStake = Math.max(0.35, Number(stake) || 1);
-            const multiplier = Math.max(1, Number(martingale) || 1);
-            const cycleTarget = Math.max(1, Math.round(Number(profitCycles) || 1));
-            let currentCycle = 0;
-            const recoveryState = new Map<string, { stake: number; step: number }>();
-            const executionCandidates = lockedCandidates.slice(0, getRequestedCount(lockedCandidates.length));
+        const requestedCount = getRequestedCount(lockedCandidates.length || selectedMarkets.length || 1);
+        const firstSide = lockedCandidates[0]?.side;
+        const selectedDirection = direction === 'auto' ? firstSide || 'rise' : direction;
+        const candleSeconds = getDurationSeconds(duration, durationUnit);
 
-            while (!stopRequestedRef.current && currentCycle < cycleTarget) {
-                setPhase('executing');
-                setStatus(`XML engine executing ${executionCandidates.length} locked market trade(s).`);
-                const opened = await Promise.all(
-                    executionCandidates.map(candidate => {
-                        const state = recoveryState.get(getRecoveryKey(candidate)) || { stake: baseStake, step: 0 };
-                        return buyCandidate(candidate, state.stake, state.step);
-                    })
-                );
-                setPositions(opened);
+        setNumberShadow(xmlDoc, 'default_candle_master_base_stake', stake);
+        setNumberShadow(xmlDoc, 'default_candle_master_current_stake', stake);
+        setNumberShadow(xmlDoc, 'default_candle_master_martingale_factor', martingale);
+        setNumberShadow(xmlDoc, 'default_candle_master_profit_cycle_target', profitCycles);
+        setNumberShadow(xmlDoc, 'default_candle_master_market_count', `${requestedCount}`);
+        setNumberShadow(xmlDoc, 'duration_candle_master_basic', duration);
+        setNumberShadow(xmlDoc, 'custom_interval_candle_master_basic', `${candleSeconds}`);
 
-                setPhase('tracking');
-                setStatus(`Tracking ${opened.length} open contract(s).`);
-                const results = await Promise.all(opened.map(position => waitForSettlement(position)));
-                const cycleProfit = results.reduce((sum, position) => sum + position.profit, 0);
-                appendLog(`Cycle result: ${cycleProfit >= 0 ? '+' : ''}${cycleProfit.toFixed(2)}.`);
+        setField(xmlDoc, 'trade_options_candle_master_basic', 'DURATIONTYPE_LIST', getXmlDurationUnit(durationUnit));
+        setField(xmlDoc, 'bollinger_side_filter_candle_master', 'TOP_DOWN_ENABLED', topDownEnabled ? 'TRUE' : 'FALSE');
+        setField(xmlDoc, 'bollinger_side_filter_candle_master', 'MODE', direction === 'auto' ? 'auto' : direction);
+        setField(
+            xmlDoc,
+            'purchase_persistent_candle_open_candle_master_basic',
+            'DIRECTION',
+            selectedDirection === 'fall' ? 'PUT' : 'CALL'
+        );
+        setField(xmlDoc, 'purchase_persistent_candle_open_candle_master_basic', 'TIMEFRAME_MODE', 'custom');
 
-                if (cycleProfit > 0) {
-                    currentCycle += 1;
-                    setProfitCycleCount(currentCycle);
-                    recoveryState.clear();
-                    appendLog(`Profit cycle ${currentCycle}/${cycleTarget} completed. Stakes reset to base.`);
-                } else {
-                    results.forEach(position => {
-                        if (position.profit < 0) {
-                            const previous = recoveryState.get(position.recovery_key) || {
-                                stake: position.stake,
-                                step: position.step,
-                            };
-                            const next = {
-                                stake: Number((previous.stake * multiplier).toFixed(2)),
-                                step: previous.step + 1,
-                            };
-                            recoveryState.set(position.recovery_key, next);
-                            appendLog(
-                                `${position.display_name} ${getSideLabel(position.side)} recovery armed: stake ${next.stake.toFixed(2)}, step ${next.step}.`
-                            );
-                        } else {
-                            recoveryState.set(position.recovery_key, { stake: baseStake, step: 0 });
-                            appendLog(
-                                `${position.display_name} ${getSideLabel(position.side)} recovered. Stake reset to base.`
-                            );
-                        }
-                    });
-                }
-            }
+        Object.entries(groupFieldMap).forEach(([groupId, index]) => {
+            const isEnabled = selectedGroupIds.includes(groupId);
+            setField(xmlDoc, 'multi_market_synchronized_entry_candle_master', `GROUP_ENABLED${index}`, isEnabled ? 'TRUE' : 'FALSE');
+        });
 
-            if (stopRequestedRef.current) {
-                setPhase('idle');
-                setStatus('XML execution engine stopped.');
-                appendLog('XML execution engine stopped by user.');
-            } else {
-                setPhase('complete');
-                setStatus('Profit cycle target achieved.');
-                appendLog('Candle Master XML execution engine completed.');
-            }
-        } catch (error) {
-            const message = error instanceof Error ? error.message : 'XML execution engine failed.';
-            setPhase('error');
-            setStatus(message);
-            appendLog(`Error: ${message}`);
-        }
+        window.sessionStorage?.setItem(
+            'smart-traders-candle-master-scanner',
+            JSON.stringify({
+                created_at: new Date().toISOString(),
+                direction,
+                duration,
+                duration_unit: durationUnit,
+                market_count: requestedCount,
+                selected_groups: selectedGroupIds,
+                locked_candidates: lockedCandidates,
+                top_down_enabled: topDownEnabled,
+            })
+        );
+
+        const configuredXml = new XMLSerializer().serializeToString(xmlDoc);
+        return URL.createObjectURL(new Blob([configuredXml], { type: 'application/xml' }));
     }, [
-        appendLog,
-        buyCandidate,
+        direction,
+        duration,
+        durationUnit,
         getRequestedCount,
         lockedCandidates,
         martingale,
-        phase,
         profitCycles,
+        selectedGroupIds,
+        selectedMarkets.length,
         stake,
-        waitForSettlement,
+        topDownEnabled,
     ]);
+
+    const runXmlEngine = React.useCallback(async () => {
+        if (phase === 'scanning' || phase === 'executing' || phase === 'tracking' || !lockedCandidates.length) return;
+        setPhase('ready');
+        setStatus('Opening dedicated XML execution bot in Bot Builder.');
+        appendLog('Opening dedicated XML execution bot with the locked scanner settings.');
+        let configuredXmlUrl = '';
+        try {
+            configuredXmlUrl = await buildConfiguredXmlUrl();
+            await loadBotFromUrl(configuredXmlUrl, CANDLE_MASTER_ENGINE_BOT_NAME);
+            setPhase('complete');
+            setStatus('Dedicated XML bot loaded in Bot Builder.');
+            appendLog('Dedicated XML bot loaded. Continue execution from Bot Builder.');
+        } catch (error) {
+            const message = error instanceof Error ? error.message : 'Dedicated XML bot could not be opened.';
+            setPhase('error');
+            setStatus(message);
+            appendLog(`Error: ${message}`);
+        } finally {
+            if (configuredXmlUrl) URL.revokeObjectURL(configuredXmlUrl);
+        }
+    }, [appendLog, buildConfiguredXmlUrl, lockedCandidates.length, phase]);
 
     const stopScanner = React.useCallback(() => {
         stopRequestedRef.current = true;
@@ -694,11 +645,18 @@ const CandleMasterScanner = () => {
                                     </button>
                                 </div>
                                 {isExpanded && (
-                                    <div className='candle-master-scanner__market-list'>
+                                    <select className='candle-master-scanner__market-dropdown' value='' onChange={() => undefined}>
+                                        <option value=''>
+                                            {group.markets.length
+                                                ? `Markets in ${group.label}`
+                                                : `No active markets found in ${group.label}`}
+                                        </option>
                                         {group.markets.map(market => (
-                                            <span key={market.symbol}>{market.display_name}</span>
+                                            <option key={market.symbol} value={market.symbol}>
+                                                {market.display_name}
+                                            </option>
                                         ))}
-                                    </div>
+                                    </select>
                                 )}
                             </div>
                         );
@@ -717,7 +675,7 @@ const CandleMasterScanner = () => {
                     Stop
                 </Button>
                 <Text size='xs' color='less-prominent'>
-                    {status} {profitCycleCount > 0 ? `Completed cycles: ${profitCycleCount}.` : ''}
+                    {status}
                 </Text>
             </div>
 
@@ -750,16 +708,6 @@ const CandleMasterScanner = () => {
                 </section>
             </div>
 
-            {positions.length > 0 && (
-                <div className='candle-master-scanner__positions'>
-                    <Text as='h3' size='s' weight='bold' color='prominent'>Open batch</Text>
-                    {positions.map(position => (
-                        <span key={position.contract_id}>
-                            {position.display_name} {getSideLabel(position.side)} | stake {position.stake.toFixed(2)} | step {position.step}
-                        </span>
-                    ))}
-                </div>
-            )}
         </div>
     );
 };
