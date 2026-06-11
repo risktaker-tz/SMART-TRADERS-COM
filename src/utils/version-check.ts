@@ -1,21 +1,48 @@
 import Cookies from 'js-cookie';
 import { BOT_VERSION_CONFIG } from '@/constants/bot-version';
 
+const AUTH_STORAGE_PREFIXES = ['config.', 'auth.', 'client.'];
+const AUTH_STORAGE_KEYS = new Set([
+    'accountsList',
+    'clientAccounts',
+    'client_account_details',
+    'active_loginid',
+    'active_wallet_loginid',
+    'authToken',
+    'callback_token',
+    'currency',
+    'session_token',
+    'account_type',
+    'client.email',
+]);
+
+const AUTH_COOKIE_KEYS = new Set(['logged_state', 'session_token']);
+
+const shouldPreserveStorageKey = (key: string): boolean =>
+    key === BOT_VERSION_CONFIG.STORAGE_KEY ||
+    AUTH_STORAGE_KEYS.has(key) ||
+    AUTH_STORAGE_PREFIXES.some(prefix => key.startsWith(prefix));
+
 /**
- * Clears all localStorage data except for the bot_version
+ * Clears stale bot-version data without deleting OAuth/account session data.
+ * The previous broad clear could erase freshly stored callback accounts on
+ * mobile/legacy sessions before the private app shell had time to hydrate.
  */
 const clearLocalStorage = (): void => {
     try {
-        // Get the current bot_version before clearing
-        const currentBotVersion = localStorage.getItem(BOT_VERSION_CONFIG.STORAGE_KEY);
+        const preservedEntries: [string, string][] = [];
 
-        // Clear all localStorage
+        for (let index = 0; index < localStorage.length; index++) {
+            const key = localStorage.key(index);
+            if (key && shouldPreserveStorageKey(key)) {
+                const value = localStorage.getItem(key);
+                if (value !== null) preservedEntries.push([key, value]);
+            }
+        }
+
         localStorage.clear();
 
-        // Restore the bot_version if it existed
-        if (currentBotVersion) {
-            localStorage.setItem(BOT_VERSION_CONFIG.STORAGE_KEY, currentBotVersion);
-        }
+        preservedEntries.forEach(([key, value]) => localStorage.setItem(key, value));
     } catch (error) {
         console.error('Error clearing localStorage:', error);
     }
@@ -36,7 +63,7 @@ const clearCookies = (): void => {
 
         cookies.forEach(cookie => {
             const cookieName = cookie.split('=')[0].trim();
-            if (cookieName) {
+            if (cookieName && !AUTH_COOKIE_KEYS.has(cookieName)) {
                 // Remove cookie for different domain and path combinations
                 domains.forEach(domain => {
                     paths.forEach(path => {
