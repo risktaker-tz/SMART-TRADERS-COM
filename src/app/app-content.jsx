@@ -180,7 +180,7 @@ const AppContent = observer(() => {
             changeActiveSymbolLoadingState();
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [is_api_initialized, client.loginid]);
+    }, [is_api_initialized, client.loginid, client.is_logged_in]);
 
     if (common?.error) return null;
 
