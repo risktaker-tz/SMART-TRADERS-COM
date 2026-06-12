@@ -37,6 +37,33 @@ const CoreStoreProvider: React.FC<{ children: React.ReactNode }> = observer(({ c
     const { oAuthLogout } = useOauth2({ handleLogout: async () => client.logout(), client });
 
     const isLoggedOutCookie = Cookies.get('logged_state') === 'false';
+    const getStoredAccountSession = useCallback(() => {
+        try {
+            const activeLoginid = localStorage.getItem('active_loginid');
+            const tokenMap = JSON.parse(localStorage.getItem('accountsList') || '{}');
+            const rawAccounts =
+                localStorage.getItem('client_account_details') ||
+                localStorage.getItem('client.accounts') ||
+                localStorage.getItem('clientAccounts');
+            const parsedAccounts = rawAccounts ? JSON.parse(rawAccounts) : [];
+            const accountList = (Array.isArray(parsedAccounts) ? parsedAccounts : Object.values(parsedAccounts)).filter(
+                Boolean
+            ) as TClientInformation[];
+            const activeAccount =
+                accountList.find(account => account.loginid === activeLoginid) ||
+                accountList.find(account => account.loginid && !`${account.loginid}`.startsWith('VR')) ||
+                accountList[0];
+
+            if (!activeAccount?.loginid || !tokenMap[activeAccount.loginid]) return null;
+
+            return {
+                activeAccount,
+                accountList,
+            };
+        } catch {
+            return null;
+        }
+    }, []);
 
     useEffect(() => {
         if (isLoggedOutCookie && client?.is_logged_in) {
@@ -55,10 +82,22 @@ const CoreStoreProvider: React.FC<{ children: React.ReactNode }> = observer(({ c
             client?.setAccountList(accountList);
             client?.setIsLoggedIn(true);
         } else if (client && !isAuthorized) {
+            const storedSession = getStoredAccountSession();
+            if (storedSession && Cookies.get('logged_state') === 'true') {
+                const { activeAccount, accountList } = storedSession;
+                client?.setLoginId(activeAccount.loginid);
+                client?.setAccountList(accountList as any);
+                client?.setCurrency(activeAccount.currency || localStorage.getItem('currency') || 'USD');
+                if (typeof (activeAccount as any).balance === 'number' || typeof (activeAccount as any).balance === 'string') {
+                    client?.setBalance(`${(activeAccount as any).balance}`);
+                }
+                client?.setIsLoggedIn(true);
+                return;
+            }
             // Ensure client shows as not logged in until authorization is complete
             client?.setIsLoggedIn(false);
         }
-    }, [accountList, activeAccount, activeLoginid, client, isAuthorized]);
+    }, [accountList, activeAccount, activeLoginid, client, getStoredAccountSession, isAuthorized]);
 
     useEffect(() => {
         initFormErrorMessages(FORM_ERROR_MESSAGES());

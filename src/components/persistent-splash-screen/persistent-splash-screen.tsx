@@ -5,6 +5,7 @@ import { useInitialization } from '@/contexts/initialization-context';
 
 const PersistentSplashScreen = () => {
     const { isInitializationComplete, state } = useInitialization();
+    const [hasWaitedForAuthenticatedShell, setHasWaitedForAuthenticatedShell] = React.useState(false);
 
     const hasStoredTradingSession = () => {
         if (typeof window === 'undefined') return false;
@@ -38,6 +39,19 @@ const PersistentSplashScreen = () => {
         hasTradingSession &&
         state.isAuthComplete &&
         state.isAppContentReady;
+
+    React.useEffect(() => {
+        if (!isLoggedInCookie || !hasTradingSession || !state.isAuthComplete || state.isAppContentReady) {
+            setHasWaitedForAuthenticatedShell(false);
+            return;
+        }
+
+        const timeout = window.setTimeout(() => {
+            setHasWaitedForAuthenticatedShell(true);
+        }, 15000);
+
+        return () => window.clearTimeout(timeout);
+    }, [hasTradingSession, isLoggedInCookie, state.isAppContentReady, state.isAuthComplete]);
     
     // Determine loading message based on current initialization state
     const getLoadingMessage = () => {
@@ -76,7 +90,7 @@ const PersistentSplashScreen = () => {
         ? true
         : isSimpleRoute
           ? state.isAuthComplete
-          : hasAuthenticatedShell || isInitializationComplete;
+          : hasAuthenticatedShell || hasWaitedForAuthenticatedShell || isInitializationComplete;
 
     // Keep splash screen visible until all initialization is complete
     // Once complete, it will fade out but remain mounted (prevents animation restart)
