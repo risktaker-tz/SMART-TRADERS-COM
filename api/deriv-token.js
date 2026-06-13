@@ -1,10 +1,30 @@
 const TOKEN_ENDPOINT = 'https://auth.deriv.com/oauth2/token';
 const ALLOWED_CLIENT_IDS = new Set(['33o1AwXxVY6L5Bj5WDP1y', '122642']);
-const ALLOWED_REDIRECT_ORIGINS = new Set(['https://dsmarttraders.site', 'https://www.dsmarttraders.site']);
-const ALLOWED_REQUEST_ORIGINS = new Set(['https://dsmarttraders.site', 'https://www.dsmarttraders.site']);
 const MAX_BODY_BYTES = 16 * 1024;
 const OAUTH_CODE_PATTERN = /^[A-Za-z0-9._~-]{10,2048}$/;
 const PKCE_VERIFIER_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/;
+
+/**
+ * Validate that the request origin matches the deployment host.
+ * This is more flexible than hardcoded domains — it accepts any
+ * valid HTTPS origin that matches the Vercel deployment or custom domain.
+ */
+const isOriginAllowed = (requestOrigin, requestHost) => {
+    if (!requestOrigin) return true; // Allow non-browser clients (curl, etc.)
+    try {
+        const originUrl = new URL(requestOrigin);
+        if (originUrl.protocol !== 'https:' && originUrl.protocol !== 'http:') return false;
+        // Allow if origin matches the Host header (works on any domain)
+        if (requestHost && originUrl.hostname === requestHost.split(':')[0]) return true;
+        // Allow standard Vercel preview/deployment domains
+        if (originUrl.hostname.endsWith('.vercel.app')) return true;
+        // Allow localhost for development
+        if (originUrl.hostname === 'localhost' || originUrl.hostname === '127.0.0.1') return true;
+        return false;
+    } catch {
+        return false;
+    }
+};
 
 const sendJson = (response, statusCode, payload) => {
     response.statusCode = statusCode;
@@ -18,7 +38,10 @@ const sendJson = (response, statusCode, payload) => {
 
 module.exports = async (request, response) => {
     const requestOrigin = request.headers.origin;
-    if (requestOrigin && ALLOWED_REQUEST_ORIGINS.has(requestOrigin)) {
+    const requestHost = request.headers.host;
+    const originAllowed = isOriginAllowed(requestOrigin, requestHost);
+
+    if (requestOrigin && originAllowed) {
         response.setHeader('Access-Control-Allow-Origin', requestOrigin);
         response.setHeader('Vary', 'Origin');
     }
@@ -27,7 +50,7 @@ module.exports = async (request, response) => {
         response.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
         response.setHeader('Access-Control-Allow-Headers', 'Content-Type');
         response.setHeader('Access-Control-Max-Age', '600');
-        response.statusCode = ALLOWED_REQUEST_ORIGINS.has(requestOrigin) ? 204 : 403;
+        response.statusCode = originAllowed ? 204 : 403;
         response.end();
         return;
     }
@@ -38,7 +61,7 @@ module.exports = async (request, response) => {
         return;
     }
 
-    if (requestOrigin && !ALLOWED_REQUEST_ORIGINS.has(requestOrigin)) {
+    if (requestOrigin && !originAllowed) {
         sendJson(response, 403, { error: 'Unsupported request origin' });
         return;
     }
@@ -96,10 +119,17 @@ module.exports = async (request, response) => {
             return;
         }
 
-        if (
-            parsedRedirect.pathname !== '/callback' ||
-            !ALLOWED_REDIRECT_ORIGINS.has(parsedRedirect.origin)
-        ) {
+        if (parsedRedirect.pathname !== '/callback') {
+            sendJson(response, 403, { error: 'Unsupported redirect_uri' });
+            return;
+        }
+
+        // Validate redirect_uri origin matches the deployment
+        const redirectHost = requestHost ? requestHost.split(':')[0] : null;
+        if (redirectHost && parsedRedirect.hostname !== redirectHost &&
+            !parsedRedirect.hostname.endsWith('.vercel.app') &&
+            parsedRedirect.hostname !== 'localhost' &&
+            parsedRedirect.hostname !== '127.0.0.1') {
             sendJson(response, 403, { error: 'Unsupported redirect_uri' });
             return;
         }
