@@ -182,6 +182,17 @@
             border-color: rgba(255, 68, 79, 0.52);
             box-shadow: 0 10px 22px rgba(14, 19, 31, 0.06);
         }
+
+        &--nested {
+            margin-left: 2.8rem;
+            min-height: 3.4rem;
+            padding: 0.6rem 1rem;
+
+            span {
+                font-size: 1.2rem;
+                font-weight: 600;
+            }
+        }
     }
 
     &__actions {
