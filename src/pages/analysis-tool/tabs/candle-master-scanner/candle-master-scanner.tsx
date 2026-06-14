@@ -663,18 +663,21 @@ const CandleMasterScanner = () => {
             let oneMinBands: ReturnType<typeof calculateBands> | null = null;
 
             if (qualityTimeframeEnabled) {
-                let offset = 4;
                 dailyBands = calculateBands(daily, 10, 0.9);
                 fourHourBands = calculateBands(fourHour, 10, 0.9);
-                thirtyMinCandle = getLastClosedCandle(allResponses[offset++]);
-                fifteenMinCandle = getLastClosedCandle(allResponses[offset++]);
-                fiveMinCandle = getLastClosedCandle(allResponses[offset++]);
-                thirtyMinBands = calculateBands(allResponses[4], 10, 0.9);
-                fifteenMinBands = calculateBands(allResponses[5], 10, 0.9);
-                fiveMinBands = calculateBands(allResponses[6], 10, 0.9);
-                if (m1FilterEnabled) {
-                    oneMinCandle = getLastClosedCandle(allResponses[offset++]);
-                    oneMinBands = calculateBands(allResponses[offset - 1], 10, 0.9);
+                const thirtyMinData = allResponses[4];
+                const fifteenMinData = allResponses[5];
+                const fiveMinData = allResponses[6];
+                thirtyMinCandle = getLastClosedCandle(thirtyMinData);
+                fifteenMinCandle = getLastClosedCandle(fifteenMinData);
+                fiveMinCandle = getLastClosedCandle(fiveMinData);
+                thirtyMinBands = calculateBands(thirtyMinData, 10, 0.9);
+                fifteenMinBands = calculateBands(fifteenMinData, 10, 0.9);
+                fiveMinBands = calculateBands(fiveMinData, 10, 0.9);
+                if (m1FilterEnabled && allResponses.length > 7) {
+                    const oneMinData = allResponses[7];
+                    oneMinCandle = getLastClosedCandle(oneMinData);
+                    oneMinBands = calculateBands(oneMinData, 10, 0.9);
                 }
             }
 
@@ -685,24 +688,21 @@ const CandleMasterScanner = () => {
             allowedSides.forEach(side => {
                 const isRise = side === 'rise';
 
-                // --- Higher timeframe conditions (always present) ---
-                // D1: bullish check
+                // Core higher timeframe checks (always evaluated)
                 const d1Bullish = dailyCandle.close > dailyCandle.open;
-                // H4: bullish check
                 const h4Bullish = fourHourCandle.close > fourHourCandle.open;
-                // H1: above upper BB (for rise) / below lower BB (for fall)
                 const h1AboveBB = isRise
                     ? oneHourCandle.close > oneHourBands.upper
                     : oneHourCandle.close < oneHourBands.lower;
-                // Execution candle above/below BB
                 const executionOk = isRise
                     ? executionCandle.close > executionBands.upper
                     : executionCandle.close < executionBands.lower;
 
-                // Top-down: D1 bullish + H4 bullish + H1 above BB
-                const topDownOk = d1Bullish && h4Bullish && h1AboveBB;
+                // H1 must be a confirmed breakout — required for valid directional strength
+                const h1Confirmed = h1AboveBB;
+                const topDownOk = d1Bullish && h4Bullish && h1Confirmed;
 
-                // --- Distance measurements (always) ---
+                // Distance measurements (always calculated)
                 const oneHourDistance = isRise
                     ? (oneHourCandle.close - oneHourBands.upper) / oneHourBands.middle
                     : (oneHourBands.lower - oneHourCandle.close) / oneHourBands.middle;
@@ -711,117 +711,125 @@ const CandleMasterScanner = () => {
                     : (executionBands.lower - executionCandle.close) / executionBands.middle;
                 const candleStrength = getBodyStrength(executionCandle);
 
-                // --- Unified quality timeframes scoring ---
-                let unifiedOk = topDownOk;
-                let d1Distance = 0;
-                let h4Distance = 0;
-                let thirtyMinScore = 0;
-                let fifteenMinScore = 0;
-                let fiveMinScore = 0;
-                let oneMinScore = 0;
+                // --- Higher timeframe scoring (always) ---
+                const higherScore =
+                    Math.max(0, oneHourDistance * 3000) +
+                    (topDownOk ? 100 : topDownEnabled ? -30 : 0);
+
+                // --- Lower timeframe scoring (only when enabled) ---
+                let lowerScore = 0;
+                let lowerBonus = 0;
+                let lowerStatus = '';
 
                 if (qualityTimeframeEnabled) {
-                    // D1 must be above upper BB (for rise) / below lower BB (for fall)
+                    // Extended higher timeframe: D1 now requires trend strength above the band
                     const d1AboveBB = dailyBands && (isRise
                         ? dailyCandle.close > dailyBands.upper
                         : dailyCandle.close < dailyBands.lower);
-                    // H4 distance from BB (bullish candle preferred, candles nearer to or above upper BB rank higher)
-                    const h4AboveBB = fourHourBands && (isRise
-                        ? fourHourCandle.close > fourHourBands.upper
-                        : fourHourCandle.close < fourHourBands.lower);
+                    const d1Distance = dailyBands ? (isRise
+                        ? (dailyCandle.close - dailyBands.upper) / dailyBands.middle
+                        : (dailyBands.lower - dailyCandle.close) / dailyBands.middle) : 0;
 
-                    const thirtyMinOk = thirtyMinCandle && (isRise
+                    // H4 directional confirmation
+                    const h4Distance = fourHourBands ? (isRise
+                        ? (fourHourCandle.close - fourHourBands.upper) / fourHourBands.middle
+                        : (fourHourBands.lower - fourHourCandle.close) / fourHourBands.middle) : 0;
+
+                    // 30m directional strength
+                    const thirtyMinBullish = thirtyMinCandle && (isRise
                         ? thirtyMinCandle.close > thirtyMinCandle.open
                         : thirtyMinCandle.close < thirtyMinCandle.open);
-                    const fifteenMinOk = fifteenMinCandle && fifteenMinBands && (isRise
+
+                    // 15m confirmed breakout
+                    const fifteenConfirmed = fifteenMinCandle && fifteenMinBands && (isRise
                         ? fifteenMinCandle.close > fifteenMinBands.upper
                         : fifteenMinCandle.close < fifteenMinBands.lower);
-                    const fiveMinOk = fiveMinCandle && fiveMinBands && (isRise
+                    const fifteenDistance = fifteenMinCandle && fifteenMinBands ? (isRise
+                        ? (fifteenMinCandle.close - fifteenMinBands.upper) / fifteenMinBands.middle
+                        : (fifteenMinBands.lower - fifteenMinCandle.close) / fifteenMinBands.middle) : 0;
+
+                    // 5m confirmed breakout
+                    const fiveConfirmed = fiveMinCandle && fiveMinBands && (isRise
                         ? fiveMinCandle.close > fiveMinBands.upper
                         : fiveMinCandle.close < fiveMinBands.lower);
-                    const oneMinOk = !m1FilterEnabled || (oneMinCandle && oneMinBands && (isRise
+                    const fiveDistance = fiveMinCandle && fiveMinBands ? (isRise
+                        ? (fiveMinCandle.close - fiveMinBands.upper) / fiveMinBands.middle
+                        : (fiveMinBands.lower - fiveMinCandle.close) / fiveMinBands.middle) : 0;
+
+                    // M1 confirmed breakout (optional)
+                    const oneConfirmed = !m1FilterEnabled || (oneMinCandle && oneMinBands && (isRise
                         ? oneMinCandle.close > oneMinBands.upper
                         : oneMinCandle.close < oneMinBands.lower));
+                    const oneDistance = m1FilterEnabled && oneMinCandle && oneMinBands ? (isRise
+                        ? (oneMinCandle.close - oneMinBands.upper) / oneMinBands.middle
+                        : (oneMinBands.lower - oneMinCandle.close) / oneMinBands.middle) : 0;
 
-                    // Unified condition: ALL levels must align
-                    unifiedOk = topDownOk && !!d1AboveBB && !!thirtyMinOk && !!fifteenMinOk && !!fiveMinOk && !!oneMinOk;
+                    // Extended higher score contributions
+                    const extendedHigher =
+                        Math.max(0, d1Distance * 1000) +
+                        Math.max(0, h4Distance * 1000) +
+                        (d1AboveBB ? 50 : -15) +
+                        (thirtyMinBullish ? 20 : -10);
 
-                    // Distance contributions
-                    if (dailyBands) {
-                        d1Distance = isRise
-                            ? (dailyCandle.close - dailyBands.upper) / dailyBands.middle
-                            : (dailyBands.lower - dailyCandle.close) / dailyBands.middle;
-                    }
-                    if (fourHourBands) {
-                        h4Distance = isRise
-                            ? (fourHourCandle.close - fourHourBands.upper) / fourHourBands.middle
-                            : (fourHourBands.lower - fourHourCandle.close) / fourHourBands.middle;
-                    }
-                    if (fifteenMinCandle && fifteenMinBands) {
-                        fifteenMinScore = isRise
-                            ? (fifteenMinCandle.close - fifteenMinBands.upper) / fifteenMinBands.middle
-                            : (fifteenMinBands.lower - fifteenMinCandle.close) / fifteenMinBands.middle;
-                    }
-                    if (fiveMinCandle && fiveMinBands) {
-                        fiveMinScore = isRise
-                            ? (fiveMinCandle.close - fiveMinBands.upper) / fiveMinBands.middle
-                            : (fiveMinBands.lower - fiveMinCandle.close) / fiveMinBands.middle;
-                    }
-                    if (m1FilterEnabled && oneMinCandle && oneMinBands) {
-                        oneMinScore = isRise
-                            ? (oneMinCandle.close - oneMinBands.upper) / oneMinBands.middle
-                            : (oneMinBands.lower - oneMinCandle.close) / oneMinBands.middle;
-                    }
-                    // 30m bullish strength (how strongly bullish/bearish the candle is)
-                    if (thirtyMinCandle) {
-                        const thirtyRange = Math.max(thirtyMinCandle.high - thirtyMinCandle.low, 0.0000001);
-                        thirtyMinScore = (thirtyMinCandle.close - thirtyMinCandle.open) / thirtyRange;
-                        if (!isRise) thirtyMinScore = -thirtyMinScore;
-                        thirtyMinScore = Math.max(0, thirtyMinScore);
-                    }
+                    // Lower timeframe distance contributions
+                    const lowerDistances =
+                        Math.max(0, fifteenDistance * 2000) +
+                        Math.max(0, fiveDistance * 2000) +
+                        Math.max(0, oneDistance * 1000);
+
+                    // Lower timeframe alignment bonus
+                    const bothLowerConfirmed = fifteenConfirmed && fiveConfirmed;
+                    const eitherLowerConfirmed = fifteenConfirmed || fiveConfirmed;
+                    lowerBonus = bothLowerConfirmed
+                        ? 70
+                        : eitherLowerConfirmed
+                            ? 30
+                            : -20;
+
+                    lowerStatus = bothLowerConfirmed
+                        ? 'lower timeframe quality strong'
+                        : eitherLowerConfirmed
+                            ? 'lower timeframe quality building'
+                            : 'lower timeframe awaiting confirmation';
+
+                    lowerScore = extendedHigher + lowerDistances + lowerBonus;
                 }
 
-                // --- Unified scoring formula ---
-                let score: number;
-                if (qualityTimeframeEnabled) {
-                    score =
-                        Math.max(0, d1Distance * 5000) +
-                        Math.max(0, h4Distance * 3000) +
-                        Math.max(0, oneHourDistance * 10000) +
-                        Math.max(0, thirtyMinScore * 1000) +
-                        Math.max(0, fifteenMinScore * 8000) +
-                        Math.max(0, fiveMinScore * 8000) +
-                        Math.max(0, oneMinScore * 6000) +
-                        Math.max(0, executionDistance * 10000) +
-                        candleStrength * 10 +
-                        (unifiedOk ? 300 : -80) +
-                        (executionOk ? 80 : -20);
-                } else {
-                    score =
-                        Math.max(0, oneHourDistance * 10000) +
-                        Math.max(0, executionDistance * 10000) +
-                        candleStrength * 10 +
-                        (topDownOk ? 100 : topDownEnabled ? -35 : 0) +
-                        (executionOk ? 80 : -20);
-                }
+                // Execution score
+                const executionScore =
+                    Math.max(0, executionDistance * 3000) +
+                    candleStrength * 10 +
+                    (executionOk ? 60 : -15);
 
+                // Combined score
+                const score = Math.round(higherScore + lowerScore + executionScore);
+
+                // Build reasons
                 const reasons: string[] = [];
                 if (qualityTimeframeEnabled) {
-                    reasons.push(unifiedOk
-                        ? 'all timeframes aligned'
-                        : 'timeframe divergence detected');
-                    reasons.push(`score ${score.toFixed(0)}`);
+                    reasons.push(
+                        topDownOk
+                            ? 'higher timeframe alignment confirmed'
+                            : 'higher timeframe partial alignment',
+                    );
+                    reasons.push(lowerStatus);
+                    reasons.push(
+                        executionOk
+                            ? `${getSideLabel(side)} momentum ready`
+                            : `${getSideLabel(side)} watchlist`,
+                    );
+                    reasons.push(`score ${score}`);
                 } else {
                     reasons.push(
                         topDownEnabled
                             ? topDownOk
-                                ? 'higher-timeframe alignment confirmed'
-                                : 'secondary quality candidate'
+                                ? 'higher timeframe alignment confirmed'
+                                : 'higher timeframe partial alignment'
                             : 'top-down filter skipped',
                         executionOk
-                            ? `${getSideLabel(side)} execution candle confirmed`
-                            : `${getSideLabel(side)} watchlist quality`,
-                        `score ${score.toFixed(0)}`,
+                            ? `${getSideLabel(side)} momentum ready`
+                            : `${getSideLabel(side)} watchlist`,
+                        `score ${score}`,
                     );
                 }
 
