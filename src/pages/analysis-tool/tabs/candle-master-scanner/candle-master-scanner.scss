@@ -290,15 +290,34 @@
         background: var(--general-main-1);
         border: 1px solid var(--border-disabled);
         border-radius: 6px;
+        cursor: pointer;
         display: flex;
         justify-content: space-between;
         gap: 1rem;
         padding: 1rem;
+        transition: border-color 160ms ease, background 160ms ease;
 
         span {
             color: var(--brand-red-coral);
             font-size: 1.3rem;
             font-weight: 700;
+        }
+
+        &--armed {
+            background: rgba(0, 148, 117, 0.06);
+            border-color: #007761;
+
+            span {
+                color: #007761;
+            }
+        }
+
+        &-check {
+            accent-color: #007761;
+            flex: 0 0 1.8rem;
+            height: 1.8rem;
+            margin: 0;
+            width: 1.8rem;
         }
     }
 

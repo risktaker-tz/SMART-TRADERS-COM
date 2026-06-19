@@ -500,6 +500,7 @@ const CandleMasterScanner = () => {
     const [selectedGroupIds, setSelectedGroupIds] = React.useState<string[]>(savedSettings.selectedGroupIds);
     const [expandedGroupId, setExpandedGroupId] = React.useState(savedSettings.expandedGroupId);
     const [lockedCandidates, setLockedCandidates] = React.useState<TCandidate[]>([]);
+    const [armedCandidates, setArmedCandidates] = React.useState<Set<string>>(new Set());
     const [phase, setPhase] = React.useState<TScannerPhase>('idle');
     const [status, setStatus] = React.useState('Ready to scan markets.');
     const [candidates, setCandidates] = React.useState<TCandidate[]>([]);
@@ -614,6 +615,23 @@ const CandleMasterScanner = () => {
         () => clampNumber(Number(minimumExecutionScore), 20, 10000),
         [minimumExecutionScore]
     );
+
+    const toggleArmedCandidate = React.useCallback((candidateKey: string) => {
+        const candidate = candidates.find(c => getArmedKey(c) === candidateKey);
+        setArmedCandidates(prev => {
+            const next = new Set(prev);
+            if (next.has(candidateKey)) {
+                next.delete(candidateKey);
+                if (candidate) appendLog(`🔓 ${candidate.display_name} ${getSideLabel(candidate.side)} — unarmed from execution`);
+            } else {
+                next.add(candidateKey);
+                if (candidate) appendLog(`🔒 ${candidate.display_name} ${getSideLabel(candidate.side)} — armed for execution`);
+            }
+            return next;
+        });
+    }, [appendLog, candidates, getArmedKey]);
+
+    const getArmedKey = React.useCallback((candidate: TCandidate) => `${candidate.symbol}-${candidate.side}`, []);
 
     const fetchCandles = React.useCallback(async (symbol: string, granularity: number, count: number) => {
         if (!api_base.api) throw new Error('Deriv connection is not ready.');
@@ -770,9 +788,21 @@ const CandleMasterScanner = () => {
                         tfCount * 40  // +40 per confirming timeframe
                     );
 
-                    const alignmentLabel = tfCount >= tfTotal
-                        ? 'full timeframe strength confirmed'
-                        : `full timeframe strength: ${tfCount}/${tfTotal} aligned`;
+                    // Build timeframe alignment label — identify first unconfirmed timeframe without exposing settings
+                    let alignmentLabel: string;
+                    if (tfCount >= tfTotal) {
+                        alignmentLabel = 'full timeframe strength confirmed';
+                    } else {
+                        const tfNames = ['daily', '4-hour', 'hourly', '30-minute', '15-minute', '5-minute'];
+                        if (m1FilterEnabled) tfNames.push('1-minute');
+                        const checks = [d1Ok, h4Ok, h1Ok, thirtyOk, fifteenOk, fiveOk];
+                        if (m1FilterEnabled) checks.push(oneOk);
+                        const firstMissingIndex = checks.findIndex(ok => !ok);
+                        const missingName = firstMissingIndex >= 0 && firstMissingIndex < tfNames.length
+                            ? tfNames[firstMissingIndex]
+                            : 'lower timeframe';
+                        alignmentLabel = `awaiting ${missingName} confirmation`;
+                    }
                     reasons.push(alignmentLabel);
                     reasons.push(
                         executionOk
@@ -905,6 +935,7 @@ const CandleMasterScanner = () => {
         const executionScore = getMinimumExecutionScore();
         const ranked: TCandidate[] = [];
         setCandidates([]);
+        setArmedCandidates(new Set());
         setLockedCandidates([]);
         appendLog(
             `Scanning ${markets.length} market(s) from ${selectedGroupIds.length} selected group(s). Requested execution count: ${requestedCount}.`
@@ -1077,9 +1108,27 @@ const CandleMasterScanner = () => {
         const requestedCount = getRequestedCount(lockedCandidates.length || selectedMarkets.length || 1);
         const mixedDirectionsEnabled = allowMixedDirections && direction === 'auto';
         const selectedSide = lockedCandidates[0]?.side || (direction === 'fall' ? 'fall' : 'rise');
-        const finalLockedCandidates = mixedDirectionsEnabled
-            ? lockedCandidates.slice(0, requestedCount)
-            : lockedCandidates.filter(candidate => candidate.side === selectedSide).slice(0, requestedCount);
+
+        // Use manually armed candidates if any are selected, otherwise fall back to top-ranked by market count
+        let finalLockedCandidates: TCandidate[];
+        if (armedCandidates.size > 0) {
+            const armedList = lockedCandidates.filter(c => armedCandidates.has(getArmedKey(c)));
+            finalLockedCandidates = mixedDirectionsEnabled
+                ? armedList.slice(0, requestedCount)
+                : armedList.filter(candidate => candidate.side === selectedSide).slice(0, requestedCount);
+            if (finalLockedCandidates.length) {
+                appendLog(`${finalLockedCandidates.length} armed market(s) locked for XML engine execution.`);
+            } else {
+                // Fall back to top-ranked if armed list is empty
+                finalLockedCandidates = mixedDirectionsEnabled
+                    ? lockedCandidates.slice(0, requestedCount)
+                    : lockedCandidates.filter(candidate => candidate.side === selectedSide).slice(0, requestedCount);
+            }
+        } else {
+            finalLockedCandidates = mixedDirectionsEnabled
+                ? lockedCandidates.slice(0, requestedCount)
+                : lockedCandidates.filter(candidate => candidate.side === selectedSide).slice(0, requestedCount);
+        }
         const defaultCandleSeconds = getNearestCandleGranularity(entryCandleTime, entryCandleUnit);
         const entrySeconds = getDurationSeconds(entryCandleTime, entryCandleUnit);
         const bbSeconds = getNearestCandleGranularity(bbTime, bbTimeUnit);
@@ -1153,6 +1202,9 @@ const CandleMasterScanner = () => {
         stake,
         topDownEnabled,
         useRecommendedCount,
+        armedCandidates,
+        appendLog,
+        getArmedKey,
     ]);
 
     const runXmlEngine = React.useCallback(async () => {
@@ -1191,6 +1243,7 @@ const CandleMasterScanner = () => {
         setLogs(['Scanner logs cleared. Your scanner settings were kept for this session.']);
         setCandidates([]);
         setLockedCandidates([]);
+        setArmedCandidates(new Set());
         setPhase('idle');
         setStatus('Scanner logs cleared. Settings were kept.');
     }, []);
@@ -1219,6 +1272,7 @@ const CandleMasterScanner = () => {
         setSelectedGroupIds(DEFAULT_SCANNER_SETTINGS.selectedGroupIds);
         setExpandedGroupId(DEFAULT_SCANNER_SETTINGS.expandedGroupId);
         setLockedCandidates([]);
+        setArmedCandidates(new Set());
         setCandidates([]);
         setPhase('idle');
         setStatus('Default scanner settings restored.');
@@ -1313,7 +1367,7 @@ const CandleMasterScanner = () => {
                             checked={m1FilterEnabled}
                             onChange={event => setM1FilterEnabled(event.target.checked)}
                         />
-                        <span>Include M1 in filtering (candle must trade above/below Bollinger Band)</span>
+                        <span>Include M1 in filtering</span>
                     </label>
                 )}
                 <label className='candle-master-scanner__toggle'>
@@ -1482,18 +1536,39 @@ const CandleMasterScanner = () => {
 
             <div className='candle-master-scanner__columns'>
                 <section>
-                    <Text as='h3' size='s' weight='bold' color='prominent'>Ranked markets</Text>
+                    <Text as='h3' size='s' weight='bold' color='prominent'>
+                        Ranked markets
+                        {armedCandidates.size > 0 && (
+                            <Text as='span' size='xs' color='less-prominent'>
+                                {' '}— {armedCandidates.size} armed
+                            </Text>
+                        )}
+                    </Text>
                     <div className='candle-master-scanner__list'>
                         {candidates.length ? (
-                            candidates.map(candidate => (
-                                <div key={`${candidate.symbol}-${candidate.side}`} className='candle-master-scanner__candidate'>
-                                    <div>
-                                        <Text size='xs' weight='bold'>{candidate.display_name}</Text>
-                                        <Text size='xxs' color='less-prominent'>{getSideLabel(candidate.side)} | {candidate.reasons.join(' | ')}</Text>
-                                    </div>
-                                    <span>{candidate.score.toFixed(2)}</span>
-                                </div>
-                            ))
+                            candidates.map(candidate => {
+                                const candidateKey = getArmedKey(candidate);
+                                const isArmed = armedCandidates.has(candidateKey);
+                                const armCount = armedCandidates.size;
+                                return (
+                                    <label
+                                        key={candidateKey}
+                                        className={`candle-master-scanner__candidate ${isArmed ? 'candle-master-scanner__candidate--armed' : ''}`}
+                                    >
+                                        <input
+                                            type='checkbox'
+                                            className='candle-master-scanner__candidate-check'
+                                            checked={isArmed}
+                                            onChange={() => toggleArmedCandidate(candidateKey)}
+                                        />
+                                        <div>
+                                            <Text size='xs' weight='bold'>{candidate.display_name}</Text>
+                                            <Text size='xxs' color='less-prominent'>{getSideLabel(candidate.side)} | {candidate.reasons.join(' | ')}</Text>
+                                        </div>
+                                        <span>{candidate.score}</span>
+                                    </label>
+                                );
+                            })
                         ) : (
                             <Text size='xs' color='less-prominent'>No ranked markets yet.</Text>
                         )}
