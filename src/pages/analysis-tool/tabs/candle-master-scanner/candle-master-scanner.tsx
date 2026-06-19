@@ -81,6 +81,8 @@ type TScannerSettings = {
     expandedGroupId: string;
     qualityTimeframeEnabled: boolean;
     m1FilterEnabled: boolean;
+    continuousScanEnabled: boolean;
+    fullTimeframeAlignmentEnabled: boolean;
 };
 
 const DEFAULT_SCANNER_SETTINGS: TScannerSettings = {
@@ -103,6 +105,8 @@ const DEFAULT_SCANNER_SETTINGS: TScannerSettings = {
     expandedGroupId: '',
     qualityTimeframeEnabled: false,
     m1FilterEnabled: false,
+    continuousScanEnabled: false,
+    fullTimeframeAlignmentEnabled: false,
 };
 
 const DURATION_UNITS: Array<{ label: string; value: TDurationUnit }> = [
@@ -416,6 +420,14 @@ const sanitizeSavedSettings = (settings: Partial<TScannerSettings> | null): TSca
         typeof settings?.m1FilterEnabled === 'boolean'
             ? settings.m1FilterEnabled
             : DEFAULT_SCANNER_SETTINGS.m1FilterEnabled,
+    continuousScanEnabled:
+        typeof settings?.continuousScanEnabled === 'boolean'
+            ? settings.continuousScanEnabled
+            : DEFAULT_SCANNER_SETTINGS.continuousScanEnabled,
+    fullTimeframeAlignmentEnabled:
+        typeof settings?.fullTimeframeAlignmentEnabled === 'boolean'
+            ? settings.fullTimeframeAlignmentEnabled
+            : DEFAULT_SCANNER_SETTINGS.fullTimeframeAlignmentEnabled,
 });
 
 const readSavedScannerSettings = () => {
@@ -482,6 +494,8 @@ const CandleMasterScanner = () => {
     const [allowMixedDirections, setAllowMixedDirections] = React.useState(savedSettings.allowMixedDirections);
     const [qualityTimeframeEnabled, setQualityTimeframeEnabled] = React.useState(savedSettings.qualityTimeframeEnabled);
     const [m1FilterEnabled, setM1FilterEnabled] = React.useState(savedSettings.m1FilterEnabled);
+    const [continuousScanEnabled, setContinuousScanEnabled] = React.useState(savedSettings.continuousScanEnabled);
+    const [fullTimeframeAlignmentEnabled, setFullTimeframeAlignmentEnabled] = React.useState(savedSettings.fullTimeframeAlignmentEnabled);
     const [availableMarkets, setAvailableMarkets] = React.useState<TMarketSymbol[]>([]);
     const [selectedGroupIds, setSelectedGroupIds] = React.useState<string[]>(savedSettings.selectedGroupIds);
     const [expandedGroupId, setExpandedGroupId] = React.useState(savedSettings.expandedGroupId);
@@ -522,6 +536,8 @@ const CandleMasterScanner = () => {
             allowMixedDirections,
             qualityTimeframeEnabled,
             m1FilterEnabled,
+            continuousScanEnabled,
+            fullTimeframeAlignmentEnabled,
             selectedGroupIds,
             expandedGroupId,
         });
@@ -541,6 +557,8 @@ const CandleMasterScanner = () => {
         purchaseDurationUnit,
         qualityTimeframeEnabled,
         m1FilterEnabled,
+        continuousScanEnabled,
+        fullTimeframeAlignmentEnabled,
         selectedGroupIds,
         stake,
         topDownEnabled,
@@ -619,7 +637,7 @@ const CandleMasterScanner = () => {
                 [market.symbol, 3600],   // 1-hour
                 [market.symbol, getNearestCandleGranularity(bbTime, bbTimeUnit)],  // Execution candle
             ];
-            if (qualityTimeframeEnabled) {
+            if (qualityTimeframeEnabled || fullTimeframeAlignmentEnabled) {
                 candleFetches.push(
                     [market.symbol, 1800],  // 30-minute
                     [market.symbol, 900],   // 15-minute
@@ -662,7 +680,7 @@ const CandleMasterScanner = () => {
             let fiveMinBands: ReturnType<typeof calculateBands> | null = null;
             let oneMinBands: ReturnType<typeof calculateBands> | null = null;
 
-            if (qualityTimeframeEnabled) {
+            if (qualityTimeframeEnabled || fullTimeframeAlignmentEnabled) {
                 dailyBands = calculateBands(daily, 10, 0.9);
                 fourHourBands = calculateBands(fourHour, 10, 0.9);
                 const thirtyMinData = allResponses[4];
@@ -711,126 +729,160 @@ const CandleMasterScanner = () => {
                     : (executionBands.lower - executionCandle.close) / executionBands.middle;
                 const candleStrength = getBodyStrength(executionCandle);
 
-                // --- Higher timeframe scoring (always) ---
-                const higherScore =
-                    Math.max(0, oneHourDistance * 3000) +
-                    (topDownOk ? 100 : topDownEnabled ? -30 : 0);
+                // --- Full timeframe alignment scoring (overrides all when enabled) ---
+                let score: number;
+                let reasons: string[] = [];
 
-                // --- Lower timeframe scoring (only when enabled) ---
-                let lowerScore = 0;
-                let lowerBonus = 0;
-                let lowerStatus = '';
+                if (fullTimeframeAlignmentEnabled && dailyBands && fourHourBands && thirtyMinBands && fifteenMinBands && fiveMinBands) {
+                    // Check each timeframe for above-upper (rise) / below-lower (fall) alignment
+                    const d1Ok = dailyBands && (isRise ? dailyCandle.close > dailyBands.upper : dailyCandle.close < dailyBands.lower);
+                    const h4Ok = fourHourBands && (isRise ? fourHourCandle.close > fourHourBands.upper : fourHourCandle.close < fourHourBands.lower);
+                    const h1Ok = oneHourBands && (isRise ? oneHourCandle.close > oneHourBands.upper : oneHourCandle.close < oneHourBands.lower);
+                    const thirtyOk = thirtyMinBands && thirtyMinCandle && (isRise ? thirtyMinCandle.close > thirtyMinBands.upper : thirtyMinCandle.close < thirtyMinBands.lower);
+                    const fifteenOk = fifteenMinBands && fifteenMinCandle && (isRise ? fifteenMinCandle.close > fifteenMinBands.upper : fifteenMinCandle.close < fifteenMinBands.lower);
+                    const fiveOk = fiveMinBands && fiveMinCandle && (isRise ? fiveMinCandle.close > fiveMinBands.upper : fiveMinCandle.close < fiveMinBands.lower);
+                    const oneOk = !m1FilterEnabled || (oneMinBands && oneMinCandle && (isRise ? oneMinCandle.close > oneMinBands.upper : oneMinCandle.close < oneMinBands.lower));
 
-                if (qualityTimeframeEnabled) {
-                    // Extended higher timeframe: D1 now requires trend strength above the band
-                    const d1AboveBB = dailyBands && (isRise
-                        ? dailyCandle.close > dailyBands.upper
-                        : dailyCandle.close < dailyBands.lower);
-                    const d1Distance = dailyBands ? (isRise
-                        ? (dailyCandle.close - dailyBands.upper) / dailyBands.middle
-                        : (dailyBands.lower - dailyCandle.close) / dailyBands.middle) : 0;
+                    // Compute distances for each confirming timeframe
+                    const d1Dist = d1Ok && dailyBands ? Math.max(0, isRise ? (dailyCandle.close - dailyBands.upper) / dailyBands.middle : (dailyBands.lower - dailyCandle.close) / dailyBands.middle) : 0;
+                    const h4Dist = h4Ok && fourHourBands ? Math.max(0, isRise ? (fourHourCandle.close - fourHourBands.upper) / fourHourBands.middle : (fourHourBands.lower - fourHourCandle.close) / fourHourBands.middle) : 0;
+                    const h1Dist = h1Ok ? Math.max(0, oneHourDistance) : 0;
+                    const thirtyDist = thirtyOk && thirtyMinBands ? Math.max(0, isRise ? (thirtyMinCandle!.close - thirtyMinBands.upper) / thirtyMinBands.middle : (thirtyMinBands.lower - thirtyMinCandle!.close) / thirtyMinBands.middle) : 0;
+                    const fifteenDist = fifteenOk && fifteenMinBands ? Math.max(0, isRise ? (fifteenMinCandle!.close - fifteenMinBands.upper) / fifteenMinBands.middle : (fifteenMinBands.lower - fifteenMinCandle!.close) / fifteenMinBands.middle) : 0;
+                    const fiveDist = fiveOk && fiveMinBands ? Math.max(0, isRise ? (fiveMinCandle!.close - fiveMinBands.upper) / fiveMinBands.middle : (fiveMinBands.lower - fiveMinCandle!.close) / fiveMinBands.middle) : 0;
+                    const oneDist = m1FilterEnabled && oneOk && oneMinBands ? Math.max(0, isRise ? (oneMinCandle!.close - oneMinBands.upper) / oneMinBands.middle : (oneMinBands.lower - oneMinCandle!.close) / oneMinBands.middle) : 0;
 
-                    // H4 directional confirmation
-                    const h4Distance = fourHourBands ? (isRise
-                        ? (fourHourCandle.close - fourHourBands.upper) / fourHourBands.middle
-                        : (fourHourBands.lower - fourHourCandle.close) / fourHourBands.middle) : 0;
+                    // Count confirming timeframes
+                    const tfCount = [d1Ok, h4Ok, h1Ok, thirtyOk, fifteenOk, fiveOk, oneOk].filter(Boolean).length;
+                    const tfTotal = m1FilterEnabled ? 7 : 6;
 
-                    // 30m directional strength
-                    const thirtyMinBullish = thirtyMinCandle && (isRise
-                        ? thirtyMinCandle.close > thirtyMinCandle.open
-                        : thirtyMinCandle.close < thirtyMinCandle.open);
-
-                    // 15m confirmed breakout
-                    const fifteenConfirmed = fifteenMinCandle && fifteenMinBands && (isRise
-                        ? fifteenMinCandle.close > fifteenMinBands.upper
-                        : fifteenMinCandle.close < fifteenMinBands.lower);
-                    const fifteenDistance = fifteenMinCandle && fifteenMinBands ? (isRise
-                        ? (fifteenMinCandle.close - fifteenMinBands.upper) / fifteenMinBands.middle
-                        : (fifteenMinBands.lower - fifteenMinCandle.close) / fifteenMinBands.middle) : 0;
-
-                    // 5m confirmed breakout
-                    const fiveConfirmed = fiveMinCandle && fiveMinBands && (isRise
-                        ? fiveMinCandle.close > fiveMinBands.upper
-                        : fiveMinCandle.close < fiveMinBands.lower);
-                    const fiveDistance = fiveMinCandle && fiveMinBands ? (isRise
-                        ? (fiveMinCandle.close - fiveMinBands.upper) / fiveMinBands.middle
-                        : (fiveMinBands.lower - fiveMinCandle.close) / fiveMinBands.middle) : 0;
-
-                    // M1 confirmed breakout (optional)
-                    const oneConfirmed = !m1FilterEnabled || (oneMinCandle && oneMinBands && (isRise
-                        ? oneMinCandle.close > oneMinBands.upper
-                        : oneMinCandle.close < oneMinBands.lower));
-                    const oneDistance = m1FilterEnabled && oneMinCandle && oneMinBands ? (isRise
-                        ? (oneMinCandle.close - oneMinBands.upper) / oneMinBands.middle
-                        : (oneMinBands.lower - oneMinCandle.close) / oneMinBands.middle) : 0;
-
-                    // Extended higher score contributions
-                    const extendedHigher =
-                        Math.max(0, d1Distance * 1000) +
-                        Math.max(0, h4Distance * 1000) +
-                        (d1AboveBB ? 50 : -15) +
-                        (thirtyMinBullish ? 20 : -10);
-
-                    // Lower timeframe distance contributions
-                    const lowerDistances =
-                        Math.max(0, fifteenDistance * 2000) +
-                        Math.max(0, fiveDistance * 2000) +
-                        Math.max(0, oneDistance * 1000);
-
-                    // Lower timeframe alignment bonus
-                    const bothLowerConfirmed = fifteenConfirmed && fiveConfirmed;
-                    const eitherLowerConfirmed = fifteenConfirmed || fiveConfirmed;
-                    lowerBonus = bothLowerConfirmed
-                        ? 70
-                        : eitherLowerConfirmed
-                            ? 30
-                            : -20;
-
-                    lowerStatus = bothLowerConfirmed
-                        ? 'lower timeframe quality strong'
-                        : eitherLowerConfirmed
-                            ? 'lower timeframe quality building'
-                            : 'lower timeframe awaiting confirmation';
-
-                    lowerScore = extendedHigher + lowerDistances + lowerBonus;
-                }
-
-                // Execution score
-                const executionScore =
-                    Math.max(0, executionDistance * 3000) +
-                    candleStrength * 10 +
-                    (executionOk ? 60 : -15);
-
-                // Combined score
-                const score = Math.round(higherScore + lowerScore + executionScore);
-
-                // Build reasons
-                const reasons: string[] = [];
-                if (qualityTimeframeEnabled) {
-                    reasons.push(
-                        topDownOk
-                            ? 'higher timeframe alignment confirmed'
-                            : 'higher timeframe partial alignment',
+                    // Score: cumulative distance strength + confirmation bonus
+                    score = Math.round(
+                        d1Dist * 1500 +
+                        h4Dist * 1500 +
+                        h1Dist * 6000 +
+                        thirtyDist * 800 +
+                        fifteenDist * 3000 +
+                        fiveDist * 3000 +
+                        oneDist * 1500 +
+                        (executionOk ? Math.max(0, executionDistance * 3000) : 0) +
+                        candleStrength * 10 +
+                        tfCount * 40  // +40 per confirming timeframe
                     );
-                    reasons.push(lowerStatus);
+
+                    const alignmentLabel = tfCount >= tfTotal
+                        ? 'full timeframe strength confirmed'
+                        : `full timeframe strength: ${tfCount}/${tfTotal} aligned`;
+                    reasons.push(alignmentLabel);
                     reasons.push(
                         executionOk
                             ? `${getSideLabel(side)} momentum ready`
-                            : `${getSideLabel(side)} watchlist`,
+                            : `${getSideLabel(side)} watchlist`
                     );
                     reasons.push(`score ${score}`);
                 } else {
-                    reasons.push(
-                        topDownEnabled
-                            ? topDownOk
+                    // Normal scoring path (may include qualityTimeframeEnabled lower checks)
+                    const higherScore =
+                        Math.max(0, oneHourDistance * 3000) +
+                        (topDownOk ? 100 : topDownEnabled ? -30 : 0);
+
+                    let lowerScore = 0;
+                    let lowerBonus = 0;
+                    let lowerStatus = '';
+
+                    if (qualityTimeframeEnabled) {
+                        const d1AboveBB = dailyBands && (isRise
+                            ? dailyCandle.close > dailyBands.upper
+                            : dailyCandle.close < dailyBands.lower);
+                        const d1Distance = dailyBands ? (isRise
+                            ? (dailyCandle.close - dailyBands.upper) / dailyBands.middle
+                            : (dailyBands.lower - dailyCandle.close) / dailyBands.middle) : 0;
+
+                        const h4Distance = fourHourBands ? (isRise
+                            ? (fourHourCandle.close - fourHourBands.upper) / fourHourBands.middle
+                            : (fourHourBands.lower - fourHourCandle.close) / fourHourBands.middle) : 0;
+
+                        const thirtyMinBullish = thirtyMinCandle && (isRise
+                            ? thirtyMinCandle.close > thirtyMinCandle.open
+                            : thirtyMinCandle.close < thirtyMinCandle.open);
+
+                        const fifteenConfirmed = fifteenMinCandle && fifteenMinBands && (isRise
+                            ? fifteenMinCandle.close > fifteenMinBands.upper
+                            : fifteenMinCandle.close < fifteenMinBands.lower);
+                        const fifteenDistance = fifteenMinCandle && fifteenMinBands ? (isRise
+                            ? (fifteenMinCandle.close - fifteenMinBands.upper) / fifteenMinBands.middle
+                            : (fifteenMinBands.lower - fifteenMinCandle.close) / fifteenMinBands.middle) : 0;
+
+                        const fiveConfirmed = fiveMinCandle && fiveMinBands && (isRise
+                            ? fiveMinCandle.close > fiveMinBands.upper
+                            : fiveMinCandle.close < fiveMinBands.lower);
+                        const fiveDistance = fiveMinCandle && fiveMinBands ? (isRise
+                            ? (fiveMinCandle.close - fiveMinBands.upper) / fiveMinBands.middle
+                            : (fiveMinBands.lower - fiveMinCandle.close) / fiveMinBands.middle) : 0;
+
+                        const oneDistance = m1FilterEnabled && oneMinCandle && oneMinBands ? (isRise
+                            ? (oneMinCandle.close - oneMinBands.upper) / oneMinBands.middle
+                            : (oneMinBands.lower - oneMinCandle.close) / oneMinBands.middle) : 0;
+
+                        const bothLowerConfirmed = fifteenConfirmed && fiveConfirmed;
+                        const eitherLowerConfirmed = fifteenConfirmed || fiveConfirmed;
+
+                        lowerBonus = bothLowerConfirmed
+                            ? 70
+                            : eitherLowerConfirmed
+                                ? 30
+                                : -20;
+
+                        lowerStatus = bothLowerConfirmed
+                            ? 'lower timeframe quality strong'
+                            : eitherLowerConfirmed
+                                ? 'lower timeframe quality building'
+                                : 'lower timeframe awaiting confirmation';
+
+                        lowerScore =
+                            Math.max(0, d1Distance * 1000) +
+                            Math.max(0, h4Distance * 1000) +
+                            (d1AboveBB ? 50 : -15) +
+                            (thirtyMinBullish ? 20 : -10) +
+                            Math.max(0, fifteenDistance * 2000) +
+                            Math.max(0, fiveDistance * 2000) +
+                            Math.max(0, oneDistance * 1000) +
+                            lowerBonus;
+                    }
+
+                    const executionScore =
+                        Math.max(0, executionDistance * 3000) +
+                        candleStrength * 10 +
+                        (executionOk ? 60 : -15);
+
+                    score = Math.round(higherScore + lowerScore + executionScore);
+
+                    if (qualityTimeframeEnabled) {
+                        reasons.push(
+                            topDownOk
                                 ? 'higher timeframe alignment confirmed'
-                                : 'higher timeframe partial alignment'
-                            : 'top-down filter skipped',
-                        executionOk
-                            ? `${getSideLabel(side)} momentum ready`
-                            : `${getSideLabel(side)} watchlist`,
-                        `score ${score}`,
-                    );
+                                : 'higher timeframe partial alignment',
+                        );
+                        reasons.push(lowerStatus);
+                        reasons.push(
+                            executionOk
+                                ? `${getSideLabel(side)} momentum ready`
+                                : `${getSideLabel(side)} watchlist`,
+                        );
+                        reasons.push(`score ${score}`);
+                    } else {
+                        reasons.push(
+                            topDownEnabled
+                                ? topDownOk
+                                    ? 'higher timeframe alignment confirmed'
+                                    : 'higher timeframe partial alignment'
+                                : 'top-down filter skipped',
+                            executionOk
+                                ? `${getSideLabel(side)} momentum ready`
+                                : `${getSideLabel(side)} watchlist`,
+                            `score ${score}`,
+                        );
+                    }
                 }
 
                 results.push({
@@ -844,7 +896,7 @@ const CandleMasterScanner = () => {
 
             return results;
         },
-        [bbTime, bbTimeUnit, direction, fetchCandles, m1FilterEnabled, qualityTimeframeEnabled, topDownEnabled]
+        [bbTime, bbTimeUnit, direction, fetchCandles, m1FilterEnabled, qualityTimeframeEnabled, topDownEnabled, fullTimeframeAlignmentEnabled]
     );
 
     const scanMarkets = React.useCallback(async (marketsToScan = selectedMarkets) => {
@@ -964,14 +1016,55 @@ const CandleMasterScanner = () => {
             const freshMarkets = await fetchAvailableMarkets();
             setAvailableMarkets(freshMarkets);
             const markets = getMarketsForGroups(freshMarkets, selectedGroupIds);
-            await scanMarkets(markets);
+
+            // Continuous scan loop: keep scanning until requirements are met or user stops
+            let scanAttempt = 0;
+            const maxContinuousAttempts = 60; // Safety limit (~5 minutes at 5s intervals)
+
+            while (true) {
+                if (stopRequestedRef.current) break;
+
+                scanAttempt++;
+                if (scanAttempt > 1) {
+                    appendLog(`Continuous scan cycle ${scanAttempt} — scanning markets again.`);
+                }
+
+                await scanMarkets(markets);
+
+                // If continuous scan is disabled, exit after one scan
+                if (!continuousScanEnabled) break;
+
+                // Check if locked candidates meet the requirement
+                const requestedCount = Math.round(
+                    clampNumber(Number(marketCount), 1, Math.max(1, Math.min(MAX_MARKET_COUNT, markets.length)))
+                );
+                const executionScore = clampNumber(Number(minimumExecutionScore), 20, 10000);
+                const qualifiedCount = lockedCandidates.filter(c => c.score >= executionScore).length;
+
+                if (qualifiedCount >= requestedCount) {
+                    appendLog(
+                        `Continuous scan: ${qualifiedCount}/${requestedCount} qualified market(s) found. Markets locked.`
+                    );
+                    break;
+                }
+
+                if (scanAttempt >= maxContinuousAttempts) {
+                    appendLog(
+                        `Continuous scan reached maximum attempts (${maxContinuousAttempts}). ${qualifiedCount}/${requestedCount} markets qualified.`
+                    );
+                    break;
+                }
+
+                // Wait before next scan cycle
+                await sleep(5000);
+            }
         } catch (error) {
             const message = error instanceof Error ? error.message : 'Scanner failed.';
             setPhase('error');
             setStatus(message);
             appendLog(`Error: ${message}`);
         }
-    }, [appendLog, phase, scanMarkets, selectedGroupIds]);
+    }, [appendLog, continuousScanEnabled, lockedCandidates, marketCount, minimumExecutionScore, phase, scanMarkets, selectedGroupIds]);
 
     const buildConfiguredXml = React.useCallback(async () => {
         const response = await fetch(CANDLE_MASTER_ENGINE_BOT_URL, { cache: 'no-store' });
@@ -1034,6 +1127,8 @@ const CandleMasterScanner = () => {
                 top_down_enabled: topDownEnabled,
                 quality_timeframe_enabled: qualityTimeframeEnabled,
                 m1_filter_enabled: m1FilterEnabled,
+                continuous_scan_enabled: continuousScanEnabled,
+                full_timeframe_alignment_enabled: fullTimeframeAlignmentEnabled,
             })
         );
 
@@ -1119,6 +1214,8 @@ const CandleMasterScanner = () => {
         setAllowMixedDirections(DEFAULT_SCANNER_SETTINGS.allowMixedDirections);
         setQualityTimeframeEnabled(DEFAULT_SCANNER_SETTINGS.qualityTimeframeEnabled);
         setM1FilterEnabled(DEFAULT_SCANNER_SETTINGS.m1FilterEnabled);
+        setContinuousScanEnabled(DEFAULT_SCANNER_SETTINGS.continuousScanEnabled);
+        setFullTimeframeAlignmentEnabled(DEFAULT_SCANNER_SETTINGS.fullTimeframeAlignmentEnabled);
         setSelectedGroupIds(DEFAULT_SCANNER_SETTINGS.selectedGroupIds);
         setExpandedGroupId(DEFAULT_SCANNER_SETTINGS.expandedGroupId);
         setLockedCandidates([]);
@@ -1234,6 +1331,22 @@ const CandleMasterScanner = () => {
                         onChange={event => setAllowMixedDirections(event.target.checked)}
                     />
                     <span>Allow mixed best directions</span>
+                </label>
+                <label className='candle-master-scanner__toggle'>
+                    <input
+                        type='checkbox'
+                        checked={continuousScanEnabled}
+                        onChange={event => setContinuousScanEnabled(event.target.checked)}
+                    />
+                    <span>Continuous scan until market requirements met</span>
+                </label>
+                <label className='candle-master-scanner__toggle'>
+                    <input
+                        type='checkbox'
+                        checked={fullTimeframeAlignmentEnabled}
+                        onChange={event => setFullTimeframeAlignmentEnabled(event.target.checked)}
+                    />
+                    <span>Full timeframe alignment</span>
                 </label>
             </div>
 
