@@ -1060,21 +1060,23 @@ const CandleMasterScanner = () => {
                     appendLog(`Continuous scan cycle ${scanAttempt} — scanning markets again.`);
                 }
 
-                await scanMarkets(markets);
+                // Capture the scan result directly — React state (lockedCandidates) is async
+                // and would be stale in this closure, so we use the returned value instead.
+                const scanResult: TCandidate[] = await scanMarkets(markets);
 
                 // If continuous scan is disabled, exit after one scan
                 if (!continuousScanEnabled) break;
 
-                // Check if locked candidates meet the requirement
+                // Use scanResult (fresh from the scan) instead of lockedCandidates (stale closure)
                 const requestedCount = Math.round(
                     clampNumber(Number(marketCount), 1, Math.max(1, Math.min(MAX_MARKET_COUNT, markets.length)))
                 );
                 const executionScore = clampNumber(Number(minimumExecutionScore), 20, 10000);
-                const qualifiedCount = lockedCandidates.filter(c => c.score >= executionScore).length;
+                const qualifiedCount = scanResult.filter(c => c.score >= executionScore).length;
 
                 if (qualifiedCount >= requestedCount) {
                     appendLog(
-                        `Continuous scan: ${qualifiedCount}/${requestedCount} qualified market(s) found. Markets locked.`
+                        `Continuous scan complete: ${qualifiedCount}/${requestedCount} qualified market(s) found. Markets locked.`
                     );
                     break;
                 }
@@ -1095,7 +1097,7 @@ const CandleMasterScanner = () => {
             setStatus(message);
             appendLog(`Error: ${message}`);
         }
-    }, [appendLog, continuousScanEnabled, lockedCandidates, marketCount, minimumExecutionScore, phase, scanMarkets, selectedGroupIds]);
+    }, [appendLog, continuousScanEnabled, marketCount, minimumExecutionScore, phase, scanMarkets, selectedGroupIds]);
 
     const buildConfiguredXml = React.useCallback(async () => {
         const response = await fetch(CANDLE_MASTER_ENGINE_BOT_URL, { cache: 'no-store' });
