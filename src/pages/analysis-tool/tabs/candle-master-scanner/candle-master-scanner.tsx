@@ -808,7 +808,15 @@ const CandleMasterScanner = () => {
                             : 'lower timeframe';
                         alignmentLabel = `awaiting ${missingName} confirmation`;
                     }
+
+                    // Build a concise per-timeframe status string
+                    const tfShort = ['D1', 'H4', 'H1', '30m', '15m', '5m'];
+                    if (m1FilterEnabled) tfShort.push('1m');
+                    const tfCheckVals = [d1Ok, h4Ok, h1Ok, thirtyOk, fifteenOk, fiveOk];
+                    if (m1FilterEnabled) tfCheckVals.push(oneOk);
+                    const tfStatus = tfShort.map((name, i) => `${name}${tfCheckVals[i] ? '✓' : '✗'}`).join(' ');
                     reasons.push(alignmentLabel);
+                    reasons.push(tfStatus);
                     reasons.push(
                         executionOk
                             ? `${getSideLabel(side)} momentum ready`
@@ -1119,14 +1127,15 @@ const CandleMasterScanner = () => {
         // Use manually armed candidates if any are selected, otherwise fall back to top-ranked by market count
         let finalLockedCandidates: TCandidate[];
         if (armedCandidates.size > 0) {
-            const armedList = lockedCandidates.filter(c => armedCandidates.has(getArmedKey(c)));
+            // Search the full candidates list — armed markets may not be in the top lockedCandidates subset
+            const armedList = candidates.filter(c => armedCandidates.has(getArmedKey(c)));
             finalLockedCandidates = mixedDirectionsEnabled
-                ? armedList.slice(0, requestedCount)
-                : armedList.filter(candidate => candidate.side === selectedSide).slice(0, requestedCount);
+                ? armedList
+                : armedList.filter(candidate => candidate.side === selectedSide);
             if (finalLockedCandidates.length) {
                 appendLog(`${finalLockedCandidates.length} armed market(s) locked for XML engine execution.`);
             } else {
-                // Fall back to top-ranked if armed list is empty
+                // Fall back to top-ranked if armed list is empty after side filtering
                 finalLockedCandidates = mixedDirectionsEnabled
                     ? lockedCandidates.slice(0, requestedCount)
                     : lockedCandidates.filter(candidate => candidate.side === selectedSide).slice(0, requestedCount);
@@ -1210,6 +1219,7 @@ const CandleMasterScanner = () => {
         topDownEnabled,
         useRecommendedCount,
         armedCandidates,
+        candidates,
         appendLog,
         getArmedKey,
     ]);
