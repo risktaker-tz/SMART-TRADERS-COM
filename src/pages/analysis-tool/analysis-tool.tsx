@@ -7,6 +7,7 @@ import TickPatterns from './tabs/tick-patterns/tick-patterns';
 import TickAnalyser from './tabs/tick-analyser/tick-analyser';
 import QuantumSignalAnalyzer from './tabs/signal/quantum-signal-analyzer';
 import CandleMasterScanner from './tabs/candle-master-scanner/candle-master-scanner';
+import SafeArea from '@/components/safe-area';
 import './analysis-tool.scss';
 
 const TABS = [
@@ -40,7 +41,7 @@ const AnalysisTool = () => {
                     {activeTab === 'tick_patterns' && <TickPatterns />}
                     {activeTab === 'tick_analyser' && <TickAnalyser />}
                     {activeTab === 'signal' && <QuantumSignalAnalyzer />}
-                    {activeTab === 'candle_master' && <CandleMasterScanner />}
+                    {activeTab === 'candle_master' && <SafeArea><CandleMasterScanner /></SafeArea>}
                 </DigitAnalysisProvider>
             </div>
         </div>

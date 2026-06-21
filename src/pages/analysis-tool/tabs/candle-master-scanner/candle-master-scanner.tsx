@@ -616,22 +616,27 @@ const CandleMasterScanner = () => {
         [minimumExecutionScore]
     );
 
+    const getArmedKey = React.useCallback((candidate: TCandidate) => `${candidate.symbol}-${candidate.side}`, []);
+
     const toggleArmedCandidate = React.useCallback((candidateKey: string) => {
         const candidate = candidates.find(c => getArmedKey(c) === candidateKey);
+        const willBeArmed = !armedCandidates.has(candidateKey);
         setArmedCandidates(prev => {
             const next = new Set(prev);
             if (next.has(candidateKey)) {
                 next.delete(candidateKey);
-                if (candidate) appendLog(`🔓 ${candidate.display_name} ${getSideLabel(candidate.side)} — unarmed from execution`);
             } else {
                 next.add(candidateKey);
-                if (candidate) appendLog(`🔒 ${candidate.display_name} ${getSideLabel(candidate.side)} — armed for execution`);
             }
             return next;
         });
-    }, [appendLog, candidates, getArmedKey]);
-
-    const getArmedKey = React.useCallback((candidate: TCandidate) => `${candidate.symbol}-${candidate.side}`, []);
+        // Log outside the state updater to avoid side effects inside React's state reducer
+        if (candidate) {
+            appendLog(willBeArmed
+                ? `🔒 ${candidate.display_name} ${getSideLabel(candidate.side)} — armed for execution`
+                : `🔓 ${candidate.display_name} ${getSideLabel(candidate.side)} — unarmed from execution`);
+        }
+    }, [appendLog, armedCandidates, candidates, getArmedKey]);
 
     const fetchCandles = React.useCallback(async (symbol: string, granularity: number, count: number) => {
         if (!api_base.api) throw new Error('Deriv connection is not ready.');
@@ -1551,7 +1556,6 @@ const CandleMasterScanner = () => {
                             candidates.map(candidate => {
                                 const candidateKey = getArmedKey(candidate);
                                 const isArmed = armedCandidates.has(candidateKey);
-                                const armCount = armedCandidates.size;
                                 return (
                                     <label
                                         key={candidateKey}
