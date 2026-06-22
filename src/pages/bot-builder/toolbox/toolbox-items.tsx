@@ -159,6 +159,21 @@ export const ToolboxItems = () =>
                     </Value>
                     <Field name='AMOUNT_LIMITS' />
                 </Block>
+                <Block type='trade_definition_stable_tradeoptions'>
+                    <Field name='DURATIONTYPE_LIST' />
+                    <Field name='CURRENCY_LIST'>USD</Field>
+                    <Value name='DURATION'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>1</Field>
+                        </Shadow>
+                    </Value>
+                    <Value name='AMOUNT'>
+                        <Shadow type='math_number'>
+                            <Field name='NUM'>1</Field>
+                        </Shadow>
+                    </Value>
+                    <Field name='AMOUNT_LIMITS' />
+                </Block>
                 <Block type='trade_definition_multiplier'>
                     <Field name='MULTIPLIERTYPE_LIST' />
                     <Field name='CURRENCY_LIST'>USD</Field>
