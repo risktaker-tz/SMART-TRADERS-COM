@@ -7,6 +7,14 @@
     <variable type="" id="sync_entry_enabled" islocal="false" iscloud="false">Synchronized Entry Enabled</variable>
     <variable type="" id="sync_duration" islocal="false" iscloud="false">Synchronized Duration</variable>
     <variable type="" id="sync_unit" islocal="false" iscloud="false">Synchronized Unit</variable>
+    <variable type="" id="trade_direction" islocal="false" iscloud="false">Trade Direction</variable>
+    <variable type="" id="stop_loss" islocal="false" iscloud="false">Stop Loss</variable>
+    <variable type="" id="take_profit" islocal="false" iscloud="false">Take Profit</variable>
+    <variable type="" id="total_profit" islocal="false" iscloud="false">Total Profit</variable>
+    <variable type="" id="profit_cycle_target" islocal="false" iscloud="false">Profit Cycle Target</variable>
+    <variable type="" id="current_cycle_profit" islocal="false" iscloud="false">Current Cycle Profit</variable>
+    <variable type="" id="cycle_counter" islocal="false" iscloud="false">Cycle Counter</variable>
+    <variable type="" id="candle_interval_seconds" islocal="false" iscloud="false">Candle Interval Seconds</variable>
   </variables>
   <block type="trade_definition" id="trade_definition_candle_open_hedge" deletable="false" x="0" y="0">
     <statement name="TRADE_OPTIONS">
@@ -96,27 +104,102 @@
                               <block type="variables_set" id="set_sync_unit">
                                 <field name="VAR" id="sync_unit" variabletype="">Synchronized Unit</field>
                                 <value name="VALUE">
-                                  <shadow type="text" id="default_sync_unit">
+                                  <block type="text" id="default_sync_unit">
                                     <field name="TEXT">ticks</field>
-                                  </shadow>
+                                  </block>
                                 </value>
                                 <next>
-                                  <block type="advanced_simultaneous_configured_contracts" id="simultaneous_configured_contracts_candle_open_hedge">
-                                    <field name="ENABLED">TRUE</field>
+                                  <block type="variables_set" id="set_trade_direction">
+                                    <field name="VAR" id="trade_direction" variabletype="">Trade Direction</field>
+                                    <value name="VALUE">
+                                      <block type="text" id="default_trade_direction">
+                                        <field name="TEXT">Rise</field>
+                                      </block>
+                                    </value>
                                     <next>
-                                      <block type="advanced_independent_hedge_leg_recovery" id="independent_leg_recovery_candle_open_hedge">
-                                        <field name="ENABLED">TRUE</field>
-                                        <field name="RECOVER_WINNING_LEG">FALSE</field>
-                                        <value name="BASE_STAKE">
-                                          <block type="variables_get" id="get_candle_current_stake_recovery_base">
-                                            <field name="VAR" id="co_current_stake" variabletype="">Current Stake</field>
-                                          </block>
+                                      <block type="variables_set" id="set_stop_loss">
+                                        <field name="VAR" id="stop_loss" variabletype="">Stop Loss</field>
+                                        <value name="VALUE">
+                                          <shadow type="math_number" id="default_stop_loss">
+                                            <field name="NUM">100</field>
+                                          </shadow>
                                         </value>
-                                        <value name="FACTOR">
-                                          <block type="variables_get" id="get_candle_martingale_factor_recovery">
-                                            <field name="VAR" id="co_martingale_factor" variabletype="">Martingale Factor</field>
+                                        <next>
+                                          <block type="variables_set" id="set_take_profit">
+                                            <field name="VAR" id="take_profit" variabletype="">Take Profit</field>
+                                            <value name="VALUE">
+                                              <shadow type="math_number" id="default_take_profit">
+                                                <field name="NUM">50</field>
+                                              </shadow>
+                                            </value>
+                                            <next>
+                                              <block type="variables_set" id="set_total_profit">
+                                                <field name="VAR" id="total_profit" variabletype="">Total Profit</field>
+                                                <value name="VALUE">
+                                                  <shadow type="math_number" id="default_total_profit">
+                                                    <field name="NUM">0</field>
+                                                  </shadow>
+                                                </value>
+                                                <next>
+                                                  <block type="variables_set" id="set_profit_cycle_target">
+                                                    <field name="VAR" id="profit_cycle_target" variabletype="">Profit Cycle Target</field>
+                                                    <value name="VALUE">
+                                                      <shadow type="math_number" id="default_profit_cycle_target">
+                                                        <field name="NUM">1</field>
+                                                      </shadow>
+                                                    </value>
+                                                    <next>
+                                                      <block type="variables_set" id="set_current_cycle_profit">
+                                                        <field name="VAR" id="current_cycle_profit" variabletype="">Current Cycle Profit</field>
+                                                        <value name="VALUE">
+                                                          <shadow type="math_number" id="default_current_cycle_profit">
+                                                            <field name="NUM">0</field>
+                                                          </shadow>
+                                                        </value>
+                                                        <next>
+                                                          <block type="variables_set" id="set_cycle_counter">
+                                                            <field name="VAR" id="cycle_counter" variabletype="">Cycle Counter</field>
+                                                            <value name="VALUE">
+                                                              <shadow type="math_number" id="default_cycle_counter">
+                                                                <field name="NUM">0</field>
+                                                              </shadow>
+                                                            </value>
+                                                            <next>
+                                                              <block type="variables_set" id="set_candle_interval_seconds_init">
+                                                                <field name="VAR" id="candle_interval_seconds" variabletype="">Candle Interval Seconds</field>
+                                                                <value name="VALUE">
+                                                                  <shadow type="math_number" id="default_candle_interval_seconds_val">
+                                                                    <field name="NUM">60</field>
+                                                                  </shadow>
+                                                                </value>
+                                                                <next>
+                                                                  <block type="advanced_independent_hedge_leg_recovery" id="independent_leg_recovery_candle_open_hedge">
+                                                                    <field name="ENABLED">TRUE</field>
+                                                                    <field name="RECOVER_WINNING_LEG">FALSE</field>
+                                                                    <value name="BASE_STAKE">
+                                                                      <block type="variables_get" id="get_candle_base_stake_recovery">
+                                                                        <field name="VAR" id="co_base_stake" variabletype="">Base Stake</field>
+                                                                      </block>
+                                                                    </value>
+                                                                    <value name="FACTOR">
+                                                                      <block type="variables_get" id="get_candle_martingale_factor_recovery">
+                                                                        <field name="VAR" id="co_martingale_factor" variabletype="">Martingale Factor</field>
+                                                                      </block>
+                                                                    </value>
+                                                                  </block>
+                                                                </next>
+                                                              </block>
+                                                            </next>
+                                                          </block>
+                                                        </next>
+                                                      </block>
+                                                    </next>
+                                                  </block>
+                                                </next>
+                                              </block>
+                                            </next>
                                           </block>
-                                        </value>
+                                        </next>
                                       </block>
                                     </next>
                                   </block>
@@ -164,61 +247,621 @@
   </block>
   <block type="after_purchase" id="after_purchase_candle_open_hedge" x="760" y="248">
     <statement name="AFTERPURCHASE_STACK">
-      <block type="advanced_stable_restart" id="stable_restart_candle_open_hedge"></block>
+      <block type="variables_set" id="add_to_total_profit">
+        <field name="VAR" id="total_profit" variabletype="">Total Profit</field>
+        <value name="VALUE">
+          <block type="math_arithmetic" id="plus_profit">
+            <field name="OP">ADD</field>
+            <value name="A">
+              <block type="variables_get" id="get_total_profit_after">
+                <field name="VAR" id="total_profit" variabletype="">Total Profit</field>
+              </block>
+            </value>
+            <value name="B">
+              <block type="read_details" id="last_profit">
+                <field name="DETAIL_INDEX">4</field>
+              </block>
+            </value>
+          </block>
+        </value>
+        <next>
+          <block type="variables_set" id="add_to_cycle_profit">
+            <field name="VAR" id="current_cycle_profit" variabletype="">Current Cycle Profit</field>
+            <value name="VALUE">
+              <block type="math_arithmetic" id="plus_cycle_profit">
+                <field name="OP">ADD</field>
+                <value name="A">
+                  <block type="variables_get" id="get_current_cycle_profit_after">
+                    <field name="VAR" id="current_cycle_profit" variabletype="">Current Cycle Profit</field>
+                  </block>
+                </value>
+                <value name="B">
+                  <block type="read_details" id="last_profit_cycle">
+                    <field name="DETAIL_INDEX">4</field>
+                  </block>
+                </value>
+              </block>
+            </value>
+            <next>
+              <block type="controls_if" id="check_hedge_after">
+                <mutation else="1"></mutation>
+                <value name="IF0">
+                  <block type="variables_get" id="get_hedge_enabled_after">
+                    <field name="VAR" id="hedge_enabled" variabletype="">Hedge Enabled</field>
+                  </block>
+                </value>
+                <statement name="DO0">
+                  <block type="controls_if" id="check_hedge_cycle_complete">
+                    <mutation else="1"></mutation>
+                    <value name="IF0">
+                      <block type="logic_compare" id="cycle_settled_positive">
+                        <field name="OP">GT</field>
+                        <value name="A">
+                          <block type="variables_get" id="get_cycle_profit">
+                            <field name="VAR" id="current_cycle_profit" variabletype="">Current Cycle Profit</field>
+                          </block>
+                        </value>
+                        <value name="B">
+                          <shadow type="math_number" id="zero_limit">
+                            <field name="NUM">0</field>
+                          </shadow>
+                        </value>
+                      </block>
+                    </value>
+                    <statement name="DO0">
+                      <block type="variables_set" id="inc_cycle_counter">
+                        <field name="VAR" id="cycle_counter" variabletype="">Cycle Counter</field>
+                        <value name="VALUE">
+                          <block type="math_arithmetic" id="plus_one_cycle">
+                            <field name="OP">ADD</field>
+                            <value name="A">
+                              <block type="variables_get" id="get_cycle_counter">
+                                <field name="VAR" id="cycle_counter" variabletype="">Cycle Counter</field>
+                              </block>
+                            </value>
+                            <value name="B">
+                              <shadow type="math_number" id="one_cycle">
+                                <field name="NUM">1</field>
+                              </shadow>
+                            </value>
+                          </block>
+                        </value>
+                        <next>
+                          <block type="variables_set" id="reset_cycle_profit">
+                            <field name="VAR" id="current_cycle_profit" variabletype="">Current Cycle Profit</field>
+                            <value name="VALUE">
+                              <shadow type="math_number" id="zero_cycle_profit">
+                                <field name="NUM">0</field>
+                              </shadow>
+                            </value>
+                            <next>
+                              <block type="notify" id="notify_cycle_complete">
+                                <field name="NOTIFICATION_TYPE">success</field>
+                                <field name="NOTIFICATION_SOUND">silent</field>
+                                <value name="MESSAGE">
+                                  <block type="text_join" id="msg_cycle_complete">
+                                    <mutation items="2"></mutation>
+                                    <value name="ADD0">
+                                      <block type="text" id="text_cycle_complete">
+                                        <field name="TEXT">Hedge Cycle Completed Successfully! Cycle Count: </field>
+                                      </block>
+                                    </value>
+                                    <value name="ADD1">
+                                      <block type="variables_get" id="get_cycles">
+                                        <field name="VAR" id="cycle_counter" variabletype="">Cycle Counter</field>
+                                      </block>
+                                    </value>
+                                  </block>
+                                </value>
+                                <next>
+                                  <block type="controls_if" id="check_target_cycles">
+                                    <mutation else="1"></mutation>
+                                    <value name="IF0">
+                                      <block type="logic_compare" id="compare_cycles">
+                                        <field name="OP">GTE</field>
+                                        <value name="A">
+                                          <block type="variables_get" id="get_cycles_compare">
+                                            <field name="VAR" id="cycle_counter" variabletype="">Cycle Counter</field>
+                                          </block>
+                                        </value>
+                                        <value name="B">
+                                          <block type="variables_get" id="get_target_cycles">
+                                            <field name="VAR" id="profit_cycle_target" variabletype="">Profit Cycle Target</field>
+                                          </block>
+                                        </value>
+                                      </block>
+                                    </value>
+                                    <statement name="DO0">
+                                      <block type="notify" id="notify_target_cycles_reached">
+                                        <field name="NOTIFICATION_TYPE">success</field>
+                                        <field name="NOTIFICATION_SOUND">earned_money</field>
+                                        <value name="MESSAGE">
+                                          <block type="text" id="text_target_cycles_reached">
+                                            <field name="TEXT">Target Profit Cycles Reached! Stopping the Bot relentlessly.</field>
+                                          </block>
+                                        </value>
+                                      </block>
+                                    </statement>
+                                    <statement name="ELSE">
+                                      <block type="advanced_stable_restart" id="stable_restart_hedge_again"></block>
+                                    </statement>
+                                  </block>
+                                </next>
+                              </block>
+                            </next>
+                          </block>
+                        </next>
+                      </block>
+                    </statement>
+                    <statement name="ELSE">
+                      <block type="advanced_stable_restart" id="stable_restart_continue_hedge"></block>
+                    </statement>
+                  </block>
+                </statement>
+                <statement name="ELSE">
+                  <block type="controls_if" id="check_single_trade_outcome">
+                    <mutation else="1"></mutation>
+                    <value name="IF0">
+                      <block type="contract_check_result" id="is_win">
+                        <field name="CHECK_RESULT">win</field>
+                      </block>
+                    </value>
+                    <statement name="DO0">
+                      <block type="variables_set" id="reset_single_stake">
+                        <field name="VAR" id="co_current_stake" variabletype="">Current Stake</field>
+                        <value name="VALUE">
+                          <block type="variables_get" id="get_base_stake_reset">
+                            <field name="VAR" id="co_base_stake" variabletype="">Base Stake</field>
+                          </block>
+                        </value>
+                        <next>
+                          <block type="notify" id="notify_single_win">
+                            <field name="NOTIFICATION_TYPE">success</field>
+                            <field name="NOTIFICATION_SOUND">silent</field>
+                            <value name="MESSAGE">
+                              <block type="text" id="text_single_win">
+                                <field name="TEXT">Trade Won! Stake reset to Base Stake.</field>
+                              </block>
+                            </value>
+                          </block>
+                        </next>
+                      </block>
+                    </statement>
+                    <statement name="ELSE">
+                      <block type="variables_set" id="apply_single_martingale">
+                        <field name="VAR" id="co_current_stake" variabletype="">Current Stake</field>
+                        <value name="VALUE">
+                          <block type="math_arithmetic" id="mult_martingale">
+                            <field name="OP">MULTIPLY</field>
+                            <value name="A">
+                              <block type="variables_get" id="get_current_stake_mult">
+                                <field name="VAR" id="co_current_stake" variabletype="">Current Stake</field>
+                              </block>
+                            </value>
+                            <value name="B">
+                              <block type="variables_get" id="get_martingale_factor_mult">
+                                <field name="VAR" id="co_martingale_factor" variabletype="">Martingale Factor</field>
+                              </block>
+                            </value>
+                          </block>
+                        </value>
+                        <next>
+                          <block type="notify" id="notify_single_loss">
+                            <field name="NOTIFICATION_TYPE">warn</field>
+                            <field name="NOTIFICATION_SOUND">silent</field>
+                            <value name="MESSAGE">
+                              <block type="text_join" id="msg_single_loss">
+                                <mutation items="2"></mutation>
+                                <value name="ADD0">
+                                  <block type="text" id="text_single_loss">
+                                    <field name="TEXT">Trade Lost! Applying Martingale. Next Stake: </field>
+                                  </block>
+                                </value>
+                                <value name="ADD1">
+                                  <block type="variables_get" id="get_next_stake_value">
+                                    <field name="VAR" id="co_current_stake" variabletype="">Current Stake</field>
+                                  </block>
+                                </value>
+                              </block>
+                            </value>
+                          </block>
+                        </next>
+                      </block>
+                    </statement>
+                    <next>
+                      <block type="controls_if" id="check_tp_sl_single">
+                        <mutation elseif="1" else="1"></mutation>
+                        <value name="IF0">
+                          <block type="logic_compare" id="compare_tp_single">
+                            <field name="OP">GTE</field>
+                            <value name="A">
+                              <block type="variables_get" id="get_total_profit_tp">
+                                <field name="VAR" id="total_profit" variabletype="">Total Profit</field>
+                              </block>
+                            </value>
+                            <value name="B">
+                              <block type="variables_get" id="get_tp_limit">
+                                <field name="VAR" id="take_profit" variabletype="">Take Profit</field>
+                              </block>
+                            </value>
+                          </block>
+                        </value>
+                        <statement name="DO0">
+                          <block type="notify" id="notify_tp_single">
+                            <field name="NOTIFICATION_TYPE">success</field>
+                            <field name="NOTIFICATION_SOUND">earned_money</field>
+                            <value name="MESSAGE">
+                              <block type="text" id="text_tp_single">
+                                <field name="TEXT">Take Profit Target Reached! Stopping the Bot relentlessly.</field>
+                              </block>
+                            </value>
+                          </block>
+                        </statement>
+                        <value name="IF1">
+                          <block type="logic_compare" id="compare_sl_single">
+                            <field name="OP">LTE</field>
+                            <value name="A">
+                              <block type="variables_get" id="get_total_profit_sl">
+                                <field name="VAR" id="total_profit" variabletype="">Total Profit</field>
+                              </block>
+                            </value>
+                            <value name="B">
+                              <block type="math_single" id="neg_sl">
+                                <field name="OP">NEG</field>
+                                <value name="NUM">
+                                  <block type="variables_get" id="get_sl_limit">
+                                    <field name="VAR" id="stop_loss" variabletype="">Stop Loss</field>
+                                  </block>
+                                </value>
+                              </block>
+                            </value>
+                          </block>
+                        </value>
+                        <statement name="DO1">
+                          <block type="notify" id="notify_sl_single">
+                            <field name="NOTIFICATION_TYPE">error</field>
+                            <field name="NOTIFICATION_SOUND">silent</field>
+                            <value name="MESSAGE">
+                              <block type="text" id="text_sl_single">
+                                <field name="TEXT">Stop Loss Reached! Stopping the Bot safely to protect balance.</field>
+                              </block>
+                            </value>
+                          </block>
+                        </statement>
+                        <statement name="ELSE">
+                          <block type="advanced_stable_restart" id="stable_restart_single_again"></block>
+                        </statement>
+                      </block>
+                    </next>
+                  </block>
+                </statement>
+              </block>
+            </next>
+          </block>
+        </next>
+      </block>
     </statement>
   </block>
-  <block type="before_purchase" id="before_purchase_candle_open_hedge" x="0" y="700">
+  <block type="before_purchase" id="before_purchase_candle_open_hedge" x="0" y="800">
     <statement name="BEFOREPURCHASE_STACK">
-      <block type="controls_if" id="check_sync_or_normal">
+      <block type="controls_if" id="set_simultaneous_contracts_dynamically">
         <mutation else="1"></mutation>
         <value name="IF0">
-          <block type="variables_get" id="get_sync_entry_enabled">
-            <field name="VAR" id="sync_entry_enabled" variabletype="">Synchronized Entry Enabled</field>
+          <block type="variables_get" id="get_hedge_enabled_before">
+            <field name="VAR" id="hedge_enabled" variabletype="">Hedge Enabled</field>
           </block>
         </value>
         <statement name="DO0">
-          <block type="purchase_candle_open_rise_fall" id="purchase_candle_open_strategy">
-            <field name="DIRECTION">CALL</field>
-            <field name="TIMEFRAME_MODE">DEFAULT</field>
-            <value name="CUSTOM_INTERVAL">
-              <shadow type="math_number_positive" id="custom_interval_candle_open_hedge">
-                <field name="NUM">60</field>
-              </shadow>
-            </value>
+          <block type="advanced_simultaneous_configured_contracts" id="sim_contracts_true">
+            <field name="ENABLED">TRUE</field>
           </block>
         </statement>
         <statement name="ELSE">
-          <block type="controls_if" id="purchase_hedge_or_rise">
-            <mutation else="1"></mutation>
-            <value name="IF0">
-              <block type="variables_get" id="get_hedge_enabled">
-                <field name="VAR" id="hedge_enabled" variabletype="">Hedge Enabled</field>
-              </block>
-            </value>
-            <statement name="DO0">
-              <block type="purchase" id="purchase_both_legs">
-                <field name="PURCHASE_LIST">CALL</field>
-                <field name="BULK_ENABLED">FALSE</field>
-                <value name="BULK_COUNT">
-                  <shadow type="math_number_positive" id="default_bulk_count">
-                    <field name="NUM">5</field>
-                  </shadow>
-                </value>
-              </block>
-            </statement>
-            <statement name="ELSE">
-              <block type="purchase" id="purchase_single_rise">
-                <field name="PURCHASE_LIST">CALL</field>
-                <field name="BULK_ENABLED">FALSE</field>
-                <value name="BULK_COUNT">
-                  <shadow type="math_number_positive" id="default_single_bulk_count">
-                    <field name="NUM">5</field>
-                  </shadow>
-                </value>
-              </block>
-            </statement>
+          <block type="advanced_simultaneous_configured_contracts" id="sim_contracts_false">
+            <field name="ENABLED">FALSE</field>
           </block>
         </statement>
+        <next>
+          <block type="variables_set" id="set_interval_default">
+            <field name="VAR" id="candle_interval_seconds" variabletype="">Candle Interval Seconds</field>
+            <value name="VALUE">
+              <shadow type="math_number" id="default_int_val">
+                <field name="NUM">60</field>
+              </shadow>
+            </value>
+            <next>
+              <block type="controls_if" id="calc_interval_seconds">
+                <mutation elseif="3" else="0"></mutation>
+                <value name="IF0">
+                  <block type="logic_compare" id="is_unit_sec">
+                    <field name="OP">EQ</field>
+                    <value name="A">
+                      <block type="variables_get" id="get_unit_sec">
+                        <field name="VAR" id="sync_unit" variabletype="">Synchronized Unit</field>
+                      </block>
+                    </value>
+                    <value name="B">
+                      <block type="text" id="text_sec">
+                        <field name="TEXT">seconds</field>
+                      </block>
+                    </value>
+                  </block>
+                </value>
+                <statement name="DO0">
+                  <block type="variables_set" id="set_int_sec">
+                    <field name="VAR" id="candle_interval_seconds" variabletype="">Candle Interval Seconds</field>
+                    <value name="VALUE">
+                      <block type="variables_get" id="get_duration_sec">
+                        <field name="VAR" id="sync_duration" variabletype="">Synchronized Duration</field>
+                      </block>
+                    </value>
+                  </block>
+                </statement>
+                <value name="IF1">
+                  <block type="logic_compare" id="is_unit_min">
+                    <field name="OP">EQ</field>
+                    <value name="A">
+                      <block type="variables_get" id="get_unit_min">
+                        <field name="VAR" id="sync_unit" variabletype="">Synchronized Unit</field>
+                      </block>
+                    </value>
+                    <value name="B">
+                      <block type="text" id="text_min">
+                        <field name="TEXT">minutes</field>
+                      </block>
+                    </value>
+                  </block>
+                </value>
+                <statement name="DO1">
+                  <block type="variables_set" id="set_int_min">
+                    <field name="VAR" id="candle_interval_seconds" variabletype="">Candle Interval Seconds</field>
+                    <value name="VALUE">
+                      <block type="math_arithmetic" id="mult_min">
+                        <field name="OP">MULTIPLY</field>
+                        <value name="A">
+                          <block type="variables_get" id="get_duration_min">
+                            <field name="VAR" id="sync_duration" variabletype="">Synchronized Duration</field>
+                          </block>
+                        </value>
+                        <value name="B">
+                          <shadow type="math_number" id="val_60">
+                            <field name="NUM">60</field>
+                          </shadow>
+                        </value>
+                      </block>
+                    </value>
+                  </block>
+                </statement>
+                <value name="IF2">
+                  <block type="logic_compare" id="is_unit_hours">
+                    <field name="OP">EQ</field>
+                    <value name="A">
+                      <block type="variables_get" id="get_unit_hours">
+                        <field name="VAR" id="sync_unit" variabletype="">Synchronized Unit</field>
+                      </block>
+                    </value>
+                    <value name="B">
+                      <block type="text" id="text_hours">
+                        <field name="TEXT">hours</field>
+                      </block>
+                    </value>
+                  </block>
+                </value>
+                <statement name="DO2">
+                  <block type="variables_set" id="set_int_hours">
+                    <field name="VAR" id="candle_interval_seconds" variabletype="">Candle Interval Seconds</field>
+                    <value name="VALUE">
+                      <block type="math_arithmetic" id="mult_hours">
+                        <field name="OP">MULTIPLY</field>
+                        <value name="A">
+                          <block type="variables_get" id="get_duration_hours">
+                            <field name="VAR" id="sync_duration" variabletype="">Synchronized Duration</field>
+                          </block>
+                        </value>
+                        <value name="B">
+                          <shadow type="math_number" id="val_3600">
+                            <field name="NUM">3600</field>
+                          </shadow>
+                        </value>
+                      </block>
+                    </value>
+                  </block>
+                </statement>
+                <value name="IF3">
+                  <block type="logic_compare" id="is_unit_days">
+                    <field name="OP">EQ</field>
+                    <value name="A">
+                      <block type="variables_get" id="get_unit_days">
+                        <field name="VAR" id="sync_unit" variabletype="">Synchronized Unit</field>
+                      </block>
+                    </value>
+                    <value name="B">
+                      <block type="text" id="text_days">
+                        <field name="TEXT">days</field>
+                      </block>
+                    </value>
+                  </block>
+                </value>
+                <statement name="DO3">
+                  <block type="variables_set" id="set_int_days">
+                    <field name="VAR" id="candle_interval_seconds" variabletype="">Candle Interval Seconds</field>
+                    <value name="VALUE">
+                      <block type="math_arithmetic" id="mult_days">
+                        <field name="OP">MULTIPLY</field>
+                        <value name="A">
+                          <block type="variables_get" id="get_duration_days">
+                            <field name="VAR" id="sync_duration" variabletype="">Synchronized Duration</field>
+                          </block>
+                        </value>
+                        <value name="B">
+                          <shadow type="math_number" id="val_86400">
+                            <field name="NUM">86400</field>
+                          </shadow>
+                        </value>
+                      </block>
+                    </value>
+                  </block>
+                </statement>
+                <next>
+                  <block type="controls_if" id="check_sync_entry">
+                    <mutation else="1"></mutation>
+                    <value name="IF0">
+                      <block type="variables_get" id="get_sync_entry_enabled">
+                        <field name="VAR" id="sync_entry_enabled" variabletype="">Synchronized Entry Enabled</field>
+                      </block>
+                    </value>
+                    <statement name="DO0">
+                      <block type="controls_if" id="check_sync_unit_ticks">
+                        <mutation else="1"></mutation>
+                        <value name="IF0">
+                          <block type="logic_compare" id="is_ticks">
+                            <field name="OP">EQ</field>
+                            <value name="A">
+                              <block type="variables_get" id="get_sync_unit_val">
+                                <field name="VAR" id="sync_unit" variabletype="">Synchronized Unit</field>
+                              </block>
+                            </value>
+                            <value name="B">
+                              <block type="text" id="ticks_text_val">
+                                <field name="TEXT">ticks</field>
+                              </block>
+                            </value>
+                          </block>
+                        </value>
+                        <statement name="DO0">
+                          <block type="controls_if" id="purchase_ticks_dir">
+                            <mutation else="1"></mutation>
+                            <value name="IF0">
+                              <block type="logic_compare" id="is_rise_ticks">
+                                <field name="OP">EQ</field>
+                                <value name="A">
+                                  <block type="variables_get" id="get_trade_dir_ticks">
+                                    <field name="VAR" id="trade_direction" variabletype="">Trade Direction</field>
+                                  </block>
+                                </value>
+                                <value name="B">
+                                  <block type="text" id="rise_text_ticks">
+                                    <field name="TEXT">Rise</field>
+                                  </block>
+                                </value>
+                              </block>
+                            </value>
+                            <statement name="DO0">
+                              <block type="purchase" id="buy_rise_ticks">
+                                <field name="PURCHASE_LIST">CALL</field>
+                                <field name="BULK_ENABLED">FALSE</field>
+                                <value name="BULK_COUNT">
+                                  <shadow type="math_number_positive" id="default_bulk_count_ticks_rise">
+                                    <field name="NUM">5</field>
+                                  </shadow>
+                                </value>
+                              </block>
+                            </statement>
+                            <statement name="ELSE">
+                              <block type="purchase" id="buy_fall_ticks">
+                                <field name="PURCHASE_LIST">PUT</field>
+                                <field name="BULK_ENABLED">FALSE</field>
+                                <value name="BULK_COUNT">
+                                  <shadow type="math_number_positive" id="default_bulk_count_ticks_fall">
+                                    <field name="NUM">5</field>
+                                  </shadow>
+                                </value>
+                              </block>
+                            </statement>
+                          </block>
+                        </statement>
+                        <statement name="ELSE">
+                          <block type="controls_if" id="purchase_candle_open_dir">
+                            <mutation else="1"></mutation>
+                            <value name="IF0">
+                              <block type="logic_compare" id="is_rise_candle">
+                                <field name="OP">EQ</field>
+                                <value name="A">
+                                  <block type="variables_get" id="get_trade_dir_candle">
+                                    <field name="VAR" id="trade_direction" variabletype="">Trade Direction</field>
+                                  </block>
+                                </value>
+                                <value name="B">
+                                  <block type="text" id="rise_text_candle">
+                                    <field name="TEXT">Rise</field>
+                                  </block>
+                                </value>
+                              </block>
+                            </value>
+                            <statement name="DO0">
+                              <block type="purchase_candle_open_rise_fall" id="purchase_candle_open_strategy_rise">
+                                <field name="DIRECTION">CALL</field>
+                                <field name="TIMEFRAME_MODE">CUSTOM</field>
+                                <value name="CUSTOM_INTERVAL">
+                                  <block type="variables_get" id="get_calculated_candle_interval_rise">
+                                    <field name="VAR" id="candle_interval_seconds" variabletype="">Candle Interval Seconds</field>
+                                  </block>
+                                </value>
+                              </block>
+                            </statement>
+                            <statement name="ELSE">
+                              <block type="purchase_candle_open_rise_fall" id="purchase_candle_open_strategy_fall">
+                                <field name="DIRECTION">PUT</field>
+                                <field name="TIMEFRAME_MODE">CUSTOM</field>
+                                <value name="CUSTOM_INTERVAL">
+                                  <block type="variables_get" id="get_calculated_candle_interval_fall">
+                                    <field name="VAR" id="candle_interval_seconds" variabletype="">Candle Interval Seconds</field>
+                                  </block>
+                                </value>
+                              </block>
+                            </statement>
+                          </block>
+                        </statement>
+                      </block>
+                    </statement>
+                    <statement name="ELSE">
+                      <block type="controls_if" id="purchase_normal_dir">
+                        <mutation else="1"></mutation>
+                        <value name="IF0">
+                          <block type="logic_compare" id="is_rise_normal">
+                            <field name="OP">EQ</field>
+                            <value name="A">
+                              <block type="variables_get" id="get_trade_dir_normal">
+                                <field name="VAR" id="trade_direction" variabletype="">Trade Direction</field>
+                              </block>
+                            </value>
+                            <value name="B">
+                              <block type="text" id="rise_text_normal">
+                                <field name="TEXT">Rise</field>
+                              </block>
+                            </value>
+                          </block>
+                        </value>
+                        <statement name="DO0">
+                          <block type="purchase" id="buy_rise_normal">
+                            <field name="PURCHASE_LIST">CALL</field>
+                            <field name="BULK_ENABLED">FALSE</field>
+                            <value name="BULK_COUNT">
+                              <shadow type="math_number_positive" id="default_bulk_count_normal_rise">
+                                <field name="NUM">5</field>
+                              </shadow>
+                            </value>
+                          </block>
+                        </statement>
+                        <statement name="ELSE">
+                          <block type="purchase" id="buy_fall_normal">
+                            <field name="PURCHASE_LIST">PUT</field>
+                            <field name="BULK_ENABLED">FALSE</field>
+                            <value name="BULK_COUNT">
+                              <shadow type="math_number_positive" id="default_bulk_count_normal_fall">
+                                <field name="NUM">5</field>
+                              </shadow>
+                            </value>
+                          </block>
+                        </statement>
+                      </block>
+                    </statement>
+                  </block>
+                </next>
+              </block>
+            </next>
+          </block>
+        </next>
       </block>
     </statement>
   </block>
