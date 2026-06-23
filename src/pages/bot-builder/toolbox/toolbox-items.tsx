@@ -174,6 +174,7 @@ export const ToolboxItems = () =>
                     </Value>
                     <Field name='AMOUNT_LIMITS' />
                 </Block>
+                <Block type='synchronized_unit_dropdown' />
                 <Block type='trade_definition_multiplier'>
                     <Field name='MULTIPLIERTYPE_LIST' />
                     <Field name='CURRENCY_LIST'>USD</Field>

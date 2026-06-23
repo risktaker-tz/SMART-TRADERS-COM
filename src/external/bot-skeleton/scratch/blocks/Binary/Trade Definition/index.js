@@ -17,3 +17,4 @@ import './multiplier_take_profit';
 import './trade_definition_accumulator';
 import './stop_loss_level';
 import './take_profit_level';
+import './synchronized_unit';
