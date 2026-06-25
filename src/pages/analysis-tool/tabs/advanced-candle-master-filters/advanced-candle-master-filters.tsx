@@ -3,7 +3,18 @@ import Button from '@/components/shared_ui/button';
 import Input from '@/components/shared_ui/input';
 import Text from '@/components/shared_ui/text';
 import { api_base } from '@/external/bot-skeleton';
+import { loadBotFromXmlString } from '@/utils/bot-loader';
+import DBotStore from '@/external/bot-skeleton/scratch/dbot-store';
 import './advanced-candle-master-filters.scss';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// XML engine — reuse the same Candle Master execution bot
+// ─────────────────────────────────────────────────────────────────────────────
+
+const ACF_ENGINE_BOT_URL  = '/generated-bots/candle-master-scanner-execution-engine.xml?v=1781199500';
+const ACF_ENGINE_BOT_NAME = 'CANDLE MASTER SCANNER EXECUTION ENGINE';
+// The XML bot reads its locked candidates from this sessionStorage key
+const ACF_HANDOFF_KEY     = 'smart-traders-candle-master-scanner';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
@@ -318,6 +329,29 @@ const getMarketsForGroups = (markets: TMarketSymbol[], selectedGroupIds: string[
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
+// XML DOM helpers (same pattern as Candle Master — mutate the bot in-memory)
+// ─────────────────────────────────────────────────────────────────────────────
+
+const setNumberShadow = (xmlDoc: XMLDocument, shadowId: string, value: string) => {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return;
+    const field = xmlDoc.querySelector(`shadow#${shadowId} > field[name="NUM"]`);
+    if (field) field.textContent = `${numeric}`;
+};
+
+const setField = (xmlDoc: XMLDocument, blockId: string, fieldName: string, value: string) => {
+    const field = xmlDoc.querySelector(`block#${blockId} > field[name="${fieldName}"]`);
+    if (field) field.textContent = value;
+};
+
+const autoStartLoadedBot = async () => {
+    await sleep(900);
+    const runPanel = DBotStore?.instance?.run_panel;
+    if (!runPanel || runPanel.is_running) return;
+    await runPanel.onRunButtonClick();
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Component
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -333,6 +367,7 @@ const AdvancedCandleMasterFilters: React.FC = () => {
 
     const [availableMarkets, setAvailableMarkets] = React.useState<TMarketSymbol[]>([]);
     const [candidates,       setCandidates]        = React.useState<TFilterCandidate[]>([]);
+    const [armedCandidates,  setArmedCandidates]   = React.useState<Set<string>>(new Set());
     const [phase,            setPhase]             = React.useState<TScanPhase>('idle');
     const [status,           setStatus]            = React.useState('Ready. Select groups and timeframes, then scan.');
     const [logs,             setLogs]              = React.useState<string[]>(['Advanced Candle Master Filters ready.']);
@@ -375,6 +410,19 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         setLogs(prev => [`${time} — ${msg}`, ...prev].slice(0, 60));
     }, []);
 
+    // ── Armed candidate toggle (user checks/unchecks a ranked market) ─────────
+    const toggleArmedCandidate = React.useCallback((symbol: string) => {
+        setArmedCandidates(prev => {
+            const next = new Set(prev);
+            if (next.has(symbol)) {
+                next.delete(symbol);
+            } else {
+                next.add(symbol);
+            }
+            return next;
+        });
+    }, []);
+
     const toggleGroup = React.useCallback((groupId: string) => {
         setSelectedGroupIds(current => {
             if (current.includes(groupId)) {
@@ -384,6 +432,7 @@ const AdvancedCandleMasterFilters: React.FC = () => {
             return [...current, groupId];
         });
         setCandidates([]);
+        setArmedCandidates(new Set());
         setPhase('idle');
         setStatus('Market groups updated. Run a fresh scan.');
     }, []);
@@ -490,6 +539,7 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         if (phase === 'scanning') return;
         stopRequestedRef.current = false;
         setCandidates([]);
+        setArmedCandidates(new Set());
         setPhase('scanning');
 
         try {
@@ -547,6 +597,7 @@ const AdvancedCandleMasterFilters: React.FC = () => {
 
     const clearResults = React.useCallback(() => {
         setCandidates([]);
+        setArmedCandidates(new Set());
         setPhase('idle');
         setStatus('Results cleared. Settings retained.');
         setLogs(['Advanced Candle Master Filters ready.']);
@@ -561,13 +612,125 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         setSelectedGroupIds(DEFAULT_SETTINGS.selectedGroupIds);
         setExpandedGroupId(DEFAULT_SETTINGS.expandedGroupId);
         setCandidates([]);
+        setArmedCandidates(new Set());
         setPhase('idle');
         setStatus('Settings reset to defaults.');
         setLogs(['Settings reset to defaults.']);
         writeSettings(DEFAULT_SETTINGS);
     }, []);
 
-    const isScanning = phase === 'scanning';
+    // ── Build configured XML + write handoff to sessionStorage ────────────────
+    // Reuses the Candle Master XML bot verbatim.
+    // The ACF candidates are mapped into the same locked_candidates format
+    // so the advanced_scanner_locked_execution block in the XML bot can read them.
+    const buildConfiguredXml = React.useCallback(async () => {
+        const response = await fetch(ACF_ENGINE_BOT_URL, { cache: 'no-store' });
+        if (!response.ok) throw new Error('XML execution bot could not be loaded.');
+        const xmlText = await response.text();
+        const xmlDoc  = new DOMParser().parseFromString(xmlText, 'application/xml');
+        if (xmlDoc.querySelector('parsererror')) throw new Error('XML execution bot is not valid XML.');
+
+        // Decide which candidates to arm:
+        // If the user manually checked any → use those; otherwise fall back to top-ranked.
+        let finalCandidates: TFilterCandidate[];
+        if (armedCandidates.size > 0) {
+            finalCandidates = candidates.filter(c => armedCandidates.has(c.symbol));
+        } else {
+            // No manual selection — take the top candidate as default
+            finalCandidates = candidates.slice(0, 1);
+        }
+
+        if (!finalCandidates.length) throw new Error('No candidates selected for execution.');
+
+        const marketCount = finalCandidates.length;
+        // All candidates share the dominant side; if mixed, the first one wins direction.
+        const selectedSide = finalCandidates[0].side;
+
+        // Patch XML numeric shadows and fields (same IDs as Candle Master XML bot)
+        setNumberShadow(xmlDoc, 'default_candle_master_base_stake', '1');
+        setNumberShadow(xmlDoc, 'default_candle_master_current_stake', '1');
+        setNumberShadow(xmlDoc, 'default_candle_master_martingale_factor', '2');
+        setNumberShadow(xmlDoc, 'default_candle_master_profit_cycle_target', '1');
+        setNumberShadow(xmlDoc, 'default_candle_master_market_count', `${marketCount}`);
+        setNumberShadow(xmlDoc, 'duration_candle_master_basic', '14');
+        setNumberShadow(xmlDoc, 'custom_interval_candle_master_basic', '900');
+
+        setField(xmlDoc, 'candle_interval_candle_master_basic', 'CANDLEINTERVAL_LIST', '900');
+        setField(xmlDoc, 'trade_options_candle_master_basic', 'DURATIONTYPE_LIST', 'm');
+        setField(
+            xmlDoc,
+            'purchase_persistent_candle_open_candle_master_basic',
+            'DIRECTION',
+            selectedSide === 'fall' ? 'PUT' : 'CALL'
+        );
+        setField(xmlDoc, 'purchase_persistent_candle_open_candle_master_basic', 'TIMEFRAME_MODE', '900');
+
+        // Write the handoff payload — same key the XML bot reads
+        safeStorage('sessionStorage')?.setItem(
+            ACF_HANDOFF_KEY,
+            JSON.stringify({
+                created_at: new Date().toISOString(),
+                direction: 'auto',
+                selected_side: selectedSide,
+                allow_mixed_directions: false,
+                use_recommended_count: false,
+                quality_threshold: 0,
+                bb_time: '15',
+                bb_time_unit: 'm',
+                bb_seconds: 900,
+                entry_candle_time: '15',
+                entry_candle_unit: 'm',
+                entry_seconds: 900,
+                default_candle_seconds: 900,
+                purchase_duration: '14',
+                purchase_duration_unit: 'm',
+                market_count: marketCount,
+                selected_groups: selectedGroupIds,
+                // Map ACF candidates into the same shape Candle Master uses
+                locked_candidates: finalCandidates.map(c => ({
+                    symbol: c.symbol,
+                    display_name: c.display_name,
+                    side: c.side,
+                    score: c.score,
+                    reasons: [`EMA filter score ${c.score.toFixed(1)}`],
+                })),
+                top_down_enabled: false,
+                quality_timeframe_enabled: false,
+                m1_filter_enabled: false,
+                continuous_scan_enabled: false,
+                full_timeframe_alignment_enabled: false,
+                source: 'acf',
+            })
+        );
+
+        return new XMLSerializer().serializeToString(xmlDoc);
+    }, [armedCandidates, candidates, selectedGroupIds]);
+
+    // ── Run the XML engine ────────────────────────────────────────────────────
+    const runXmlEngine = React.useCallback(async () => {
+        if (phase === 'scanning' || !candidates.length) return;
+        setStatus('Opening XML execution bot in Bot Builder…');
+        appendLog('ACF: opening XML execution bot with selected candidates.');
+        try {
+            const configuredXml = await buildConfiguredXml();
+            await loadBotFromXmlString(configuredXml, ACF_ENGINE_BOT_NAME, undefined, {
+                protected_bot: true,
+                bot_id: 'candle-master-scanner-engine',
+            });
+            setStatus('XML bot loaded. Starting execution automatically.');
+            appendLog('XML bot loaded from ACF selection. Auto-starting.');
+            await autoStartLoadedBot();
+            setStatus('XML bot is running from Bot Builder.');
+            appendLog('XML bot started from Advanced Candle Master Filters selection.');
+        } catch (error) {
+            const msg = error instanceof Error ? error.message : 'XML bot could not be opened.';
+            setStatus(msg);
+            appendLog(`Error: ${msg}`);
+        }
+    }, [appendLog, buildConfiguredXml, candidates.length, phase]);
+
+    const isScanning   = phase === 'scanning';
+    const canRunEngine = candidates.length > 0 && !isScanning;
 
     // Per-group candidate count for group headers
     const candidateCountByGroup = React.useMemo(() => {
@@ -708,6 +871,9 @@ const AdvancedCandleMasterFilters: React.FC = () => {
             {/* Actions */}
             <div className='acf-panel__actions'>
                 <Button primary onClick={runScan} is_disabled={isScanning}>Scan</Button>
+                <Button primary onClick={runXmlEngine} is_disabled={!canRunEngine}>
+                    Run XML Engine
+                </Button>
                 <Button secondary onClick={stopScan} is_disabled={!isScanning}>Stop</Button>
                 <Button secondary onClick={clearResults} is_disabled={isScanning}>Clear</Button>
                 <Button secondary onClick={resetSettings} is_disabled={isScanning}>Reset settings</Button>
@@ -721,45 +887,60 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                     <Text as='h3' size='s' weight='bold' color='prominent'>
                         Ranked markets
                         {candidates.length > 0 && (
-                            <Text as='span' size='xxs' color='less-prominent'> — {candidates.length} market(s)</Text>
+                            <Text as='span' size='xxs' color='less-prominent'>
+                                {' '}— {candidates.length} market(s)
+                                {armedCandidates.size > 0 && `, ${armedCandidates.size} armed`}
+                            </Text>
                         )}
                     </Text>
                     <div className='acf-panel__list'>
                         {candidates.length ? (
-                            candidates.map((candidate, rank) => (
-                                <div key={candidate.symbol} className='acf-panel__candidate'>
-                                    <div className='acf-panel__candidate-header'>
-                                        <div className='acf-panel__candidate-rank'>#{rank + 1}</div>
-                                        <div className='acf-panel__candidate-name'>
-                                            <Text size='xs' weight='bold'>{candidate.display_name}</Text>
-                                            <span className={`acf-panel__side-badge acf-panel__side-badge--${candidate.side}`}>
-                                                {candidate.side === 'rise' ? '↑ Rise' : '↓ Fall'}
-                                            </span>
+                            candidates.map((candidate, rank) => {
+                                const isArmed = armedCandidates.has(candidate.symbol);
+                                return (
+                                    <label
+                                        key={candidate.symbol}
+                                        className={`acf-panel__candidate${isArmed ? ' acf-panel__candidate--armed' : ''}`}
+                                    >
+                                        <input
+                                            type='checkbox'
+                                            className='acf-panel__candidate-check'
+                                            checked={isArmed}
+                                            onChange={() => toggleArmedCandidate(candidate.symbol)}
+                                        />
+                                        <div className='acf-panel__candidate-header'>
+                                            <div className='acf-panel__candidate-rank'>#{rank + 1}</div>
+                                            <div className='acf-panel__candidate-name'>
+                                                <Text size='xs' weight='bold'>{candidate.display_name}</Text>
+                                                <span className={`acf-panel__side-badge acf-panel__side-badge--${candidate.side}`}>
+                                                    {candidate.side === 'rise' ? '↑ Rise' : '↓ Fall'}
+                                                </span>
+                                            </div>
+                                            <div className='acf-panel__candidate-score'>
+                                                <Text size='xs' weight='bold' color='prominent'>{candidate.score.toFixed(1)}</Text>
+                                                <Text size='xxs' color='less-prominent'>score</Text>
+                                            </div>
                                         </div>
-                                        <div className='acf-panel__candidate-score'>
-                                            <Text size='xs' weight='bold' color='prominent'>{candidate.score.toFixed(1)}</Text>
-                                            <Text size='xxs' color='less-prominent'>score</Text>
+                                        {/* Per-timeframe EMA status row */}
+                                        <div className='acf-panel__tf-row'>
+                                            {candidate.timeframes
+                                                .filter(tf => tf.enabled)
+                                                .map(tf => (
+                                                    <div
+                                                        key={tf.id}
+                                                        className={`acf-panel__tf-chip acf-panel__tf-chip--${tf.hasData ? tf.emaStatus : 'nodata'}`}
+                                                        title={tf.hasData ? EMA_STATUS_LABEL[tf.emaStatus] : 'No data available for this timeframe'}
+                                                    >
+                                                        <span className='acf-panel__tf-chip-label'>{tf.label}</span>
+                                                        <span className='acf-panel__tf-chip-icon'>
+                                                            {!tf.hasData ? '—' : tf.emaStatus === 'confirmed' ? '✓' : tf.emaStatus === 'against' ? '✗' : '·'}
+                                                        </span>
+                                                    </div>
+                                                ))}
                                         </div>
-                                    </div>
-                                    {/* Per-timeframe EMA status row */}
-                                    <div className='acf-panel__tf-row'>
-                                        {candidate.timeframes
-                                            .filter(tf => tf.enabled)
-                                            .map(tf => (
-                                                <div
-                                                    key={tf.id}
-                                                    className={`acf-panel__tf-chip acf-panel__tf-chip--${tf.hasData ? tf.emaStatus : 'nodata'}`}
-                                                    title={tf.hasData ? EMA_STATUS_LABEL[tf.emaStatus] : 'No data available for this timeframe'}
-                                                >
-                                                    <span className='acf-panel__tf-chip-label'>{tf.label}</span>
-                                                    <span className='acf-panel__tf-chip-icon'>
-                                                        {!tf.hasData ? '—' : tf.emaStatus === 'confirmed' ? '✓' : tf.emaStatus === 'against' ? '✗' : '·'}
-                                                    </span>
-                                                </div>
-                                            ))}
-                                    </div>
-                                </div>
-                            ))
+                                    </label>
+                                );
+                            })
                         ) : (
                             <Text size='xs' color='less-prominent'>
                                 {isScanning ? 'Scanning markets…' : 'No results yet. Run a scan to see ranked markets.'}
