@@ -1040,9 +1040,15 @@ const CandleMasterScanner = () => {
             `Scanning ${markets.length} market(s) from ${selectedGroupIds.length} selected group(s). Requested execution count: ${requestedCount}.`
         );
 
-        for (let index = 0; index < markets.length; index += 4) {
+        // Batch size 2: each market now fires 6 concurrent Deriv WebSocket requests
+        // (MN + W1 + D1 + H4 + H1 + execution). Batching 4 markets at once = 24 simultaneous
+        // requests which exceeds the Deriv API rate limit and causes all fetches to fail/timeout,
+        // resulting in empty results throughout the entire scan. Batch size 2 (12 requests max)
+        // keeps us safely within limits while still delivering live results per batch.
+        const BATCH_SIZE = 2;
+        for (let index = 0; index < markets.length; index += BATCH_SIZE) {
             if (stopRequestedRef.current) break;
-            const batch = markets.slice(index, index + 4);
+            const batch = markets.slice(index, index + BATCH_SIZE);
             const settled = await Promise.allSettled(batch.map(market => scoreMarket(market)));
             settled.forEach(result => {
                 if (result.status === 'fulfilled') ranked.push(...result.value);
@@ -1050,7 +1056,7 @@ const CandleMasterScanner = () => {
             const ordered = ranked.slice().sort((a, b) => b.score - a.score);
             setCandidates(ordered);
             setStatus(`Scanning markets: ${Math.min(index + batch.length, markets.length)} / ${markets.length}`);
-            await sleep(250);
+            await sleep(400);
         }
 
         const ordered = ranked.slice().sort((a, b) => b.score - a.score);
@@ -1388,6 +1394,19 @@ const CandleMasterScanner = () => {
     const canRunEngine = lockedCandidates.length > 0 && !isRunning;
     const selectedGroupCount = selectedGroupIds.length;
 
+    // Compute per-group candidate count from live candidates state so each group header
+    // shows how many ranked candidates belong to it during and after scanning.
+    const candidateCountByGroup = React.useMemo(() => {
+        const counts = new Map<string, number>();
+        candidates.forEach(candidate => {
+            const market = availableMarkets.find(m => m.symbol === candidate.symbol);
+            if (!market) return;
+            const groupId = market.submarket || market.market || 'other';
+            counts.set(groupId, (counts.get(groupId) ?? 0) + 1);
+        });
+        return counts;
+    }, [candidates, availableMarkets]);
+
     return (
         <div className='candle-master-scanner'>
             <div className='candle-master-scanner__hero'>
@@ -1593,7 +1612,12 @@ const CandleMasterScanner = () => {
                                         className='candle-master-scanner__link-button'
                                         onClick={() => setExpandedGroupId(isExpanded ? '' : group.id)}
                                     >
-                                        {isExpanded ? 'Hide markets' : `${group.markets.length} markets`}
+                                        {isExpanded ? 'Hide markets' : (() => {
+                                            const found = candidateCountByGroup.get(group.id) ?? 0;
+                                            return found > 0
+                                                ? `${found} found / ${group.markets.length} markets`
+                                                : `${group.markets.length} markets`;
+                                        })()}
                                     </button>
                                 </div>
                                 {isExpanded && (
