@@ -144,9 +144,9 @@ const EMA_STATUS_LABEL: Record<TIndicatorStatus, string> = {
 };
 
 const BB_STATUS_LABEL: Record<TIndicatorStatus, string> = {
-    confirmed: 'BB ✓ — Last-closed candle close broke OUTSIDE the band in the trend direction (Candle Master breakout confirmed)',
-    neutral:   'BB · — Last-closed candle close is INSIDE the Bollinger Bands — no breakout',
-    against:   'BB ✗ — Last-closed candle close broke outside the OPPOSITE band — conflicting signal',
+    confirmed: 'BB ✓ — Rise: last-closed close is ABOVE the upper band (bullish breakout) · Fall: last-closed close is BELOW the lower band (bearish breakout) — Candle Master confirmed',
+    neutral:   'BB · — Last-closed candle close is INSIDE the Bollinger Bands — no breakout, no directional edge',
+    against:   'BB ✗ — Last-closed close broke the OPPOSITE band — conflicting with the current direction signal',
 };
 
 const COMBINED_STATUS_LABEL: Record<TCombinedStatus, string> = {
@@ -302,20 +302,29 @@ const getEmaStatus = (emaValue: number, upper: number, lower: number, side: TSid
     }
 };
 
-// Last-closed candle close vs Bollinger Bands (Candle Master BB breakout check):
+// Last-closed candle close vs Bollinger Bands — exact Candle Master logic:
 //
-//   RISE: close < lower → confirmed (price pierced below lower → extreme oversold → bounce)
-//   FALL: close > upper → confirmed (price pierced above upper → extreme overbought → reversal)
-//   Opposite break → against.   Inside bands → neutral.
+//   RISE (bullish trend confirmed when price is ABOVE the upper band):
+//     ✓ Confirmed  — close > upper band  → price broke out above → strong bullish momentum
+//     ✗ Against    — close < lower band  → price broke down below → bearish breakout, wrong for rise
+//     · Neutral    — close between bands → no breakout, no directional edge
 //
+//   FALL (bearish trend confirmed when price is BELOW the lower band):
+//     ✓ Confirmed  — close < lower band  → price broke below → strong bearish momentum
+//     ✗ Against    — close > upper band  → price broke above → bullish breakout, wrong for fall
+//     · Neutral    — close between bands → no breakout, no directional edge
+//
+// This matches the Candle Master scanner exactly:
+//   isRise → executionCandle.close > executionBands.upper  (confirmed)
+//   isFall → executionCandle.close < executionBands.lower  (confirmed)
 const getBbStatus = (lastClose: number, upper: number, lower: number, side: TSide): TIndicatorStatus => {
     if (side === 'rise') {
-        if (lastClose < lower) return 'confirmed'; // close below lower band → oversold → rise likely
-        if (lastClose > upper) return 'against';   // close above upper band → overbought → bad for rise
+        if (lastClose > upper) return 'confirmed'; // close above upper band → bullish breakout → rise confirmed
+        if (lastClose < lower) return 'against';   // close below lower band → bearish breakout → bad for rise
         return 'neutral';
     } else {
-        if (lastClose > upper) return 'confirmed'; // close above upper band → overbought → fall likely
-        if (lastClose < lower) return 'against';   // close below lower band → oversold → bad for fall
+        if (lastClose < lower) return 'confirmed'; // close below lower band → bearish breakout → fall confirmed
+        if (lastClose > upper) return 'against';   // close above upper band → bullish breakout → bad for fall
         return 'neutral';
     }
 };
