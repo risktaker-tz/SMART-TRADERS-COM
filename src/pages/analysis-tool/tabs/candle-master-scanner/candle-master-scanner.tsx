@@ -1060,6 +1060,17 @@ const CandleMasterScanner = () => {
         // requests which exceeds the Deriv API rate limit and causes all fetches to fail/timeout,
         // resulting in empty results throughout the entire scan. Batch size 2 (12 requests max)
         // keeps us safely within limits while still delivering live results per batch.
+        // deduplicateForDisplay (inline for mid-scan live updates): same logic as the post-scan
+        // helper below — collapses Rise+Fall per symbol to the highest-scoring side only.
+        const deduplicateLive = (source: TCandidate[]) => {
+            const best = new Map<string, TCandidate>();
+            source.forEach(candidate => {
+                const existing = best.get(candidate.symbol);
+                if (!existing || candidate.score > existing.score) best.set(candidate.symbol, candidate);
+            });
+            return Array.from(best.values()).sort((a, b) => b.score - a.score);
+        };
+
         const BATCH_SIZE = 2;
         for (let index = 0; index < markets.length; index += BATCH_SIZE) {
             if (stopRequestedRef.current) break;
@@ -1068,14 +1079,17 @@ const CandleMasterScanner = () => {
             settled.forEach(result => {
                 if (result.status === 'fulfilled') ranked.push(...result.value);
             });
-            const ordered = ranked.slice().sort((a, b) => b.score - a.score);
-            setCandidates(ordered);
+            const liveOrdered = ranked.slice().sort((a, b) => b.score - a.score);
+            setCandidates(deduplicateLive(liveOrdered));
             setStatus(`Scanning markets: ${Math.min(index + batch.length, markets.length)} / ${markets.length}`);
             await sleep(400);
         }
 
         const ordered = ranked.slice().sort((a, b) => b.score - a.score);
         const executionQualified = ordered.filter(candidate => candidate.score >= executionScore);
+
+        // selectUniqueCandidates: deduplicate by symbol within a same-side list (used for per-side
+        // selection slices where all entries already share the same side — symbol alone is the key).
         const selectUniqueCandidates = (source: TCandidate[]) => {
             const seen = new Set<string>();
             return source.filter(candidate => {
@@ -1083,6 +1097,25 @@ const CandleMasterScanner = () => {
                 seen.add(candidate.symbol);
                 return true;
             });
+        };
+
+        // deduplicateForDisplay: collapses the full ordered list (which contains both Rise and Fall
+        // entries per symbol) into one entry per symbol, keeping the highest-scoring side.
+        // This prevents the same market from appearing twice in the ranked list — which was invisible
+        // before MN/W1 (symmetric scores kept pairs adjacent) but became a confusing UX issue after
+        // asymmetric macro scoring placed Rise and Fall entries far apart in the ranking.
+        // Internal selection logic (selectSideCandidates, scoreSide) operates on the full `ordered`
+        // array and is unaffected by this display-only deduplication.
+        const deduplicateForDisplay = (source: TCandidate[]) => {
+            const best = new Map<string, TCandidate>();
+            source.forEach(candidate => {
+                const existing = best.get(candidate.symbol);
+                if (!existing || candidate.score > existing.score) {
+                    best.set(candidate.symbol, candidate);
+                }
+            });
+            // Preserve descending score order
+            return Array.from(best.values()).sort((a, b) => b.score - a.score);
         };
         const selectSideCandidates = (side: TSide) =>
             selectUniqueCandidates(executionQualified.filter(candidate => candidate.side === side)).slice(0, requestedCount);
@@ -1110,6 +1143,12 @@ const CandleMasterScanner = () => {
             }
         }
 
+        // Build the display list: one entry per symbol (best-scoring side), descending by score.
+        // This is the source of truth for what users see in the Ranked markets panel.
+        // Selection logic (riseSelection, fallSelection, selected) uses the full `ordered` array
+        // so ranking scores and side-based selection are never affected.
+        const displayCandidates = deduplicateForDisplay(ordered);
+
         if (!useRecommendedCount && selected.length < requestedCount) {
             setPhase('idle');
             setStatus(
@@ -1120,7 +1159,7 @@ const CandleMasterScanner = () => {
                     selected.length ? ` Best ready: ${selected.map(candidate => candidate.display_name).join(', ')}.` : ''
                 }`
             );
-            setCandidates(ordered);
+            setCandidates(displayCandidates);
             return [];
         }
 
@@ -1140,7 +1179,7 @@ const CandleMasterScanner = () => {
             setStatus(`No execution-ready market reached ranking ${executionScore}. Qualified markets remain listed for review.`);
             appendLog(`No market reached the execution ranking gate ${executionScore}. Scanner will wait for a cleaner setup.`);
         }
-        setCandidates(ordered);
+        setCandidates(displayCandidates);
         return selected;
     }, [
         allowMixedDirections,
