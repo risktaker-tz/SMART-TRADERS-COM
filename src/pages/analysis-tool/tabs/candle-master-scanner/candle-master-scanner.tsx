@@ -675,9 +675,12 @@ const CandleMasterScanner = () => {
                 }
             }
 
-            const allResponses = await Promise.all(candleFetches.map(([sym, gran]) =>
-                fetchCandles(sym, gran, 80)
-            ));
+            // Use tailored counts per timeframe:
+            // MN needs 15 (10-period band + 5 buffer), W1 needs 25, all others 80.
+            const allResponses = await Promise.all(candleFetches.map(([sym, gran], idx) => {
+                const count = idx === 0 ? 15 : idx === 1 ? 25 : 80; // MN=15, W1=25, rest=80
+                return fetchCandles(sym, gran, count);
+            }));
 
             // Index mapping — Monthly and Weekly now occupy slots 0 and 1
             const monthly  = allResponses[0];
@@ -751,11 +754,15 @@ const CandleMasterScanner = () => {
                 const mnBullish = monthlyCandle
                     ? monthlyCandle.close > monthlyCandle.open
                     : null; // null means no data — treated as neutral, not a failure
-                // Weekly: BB breakout check; falls back to open/close direction; null when no candle
+                // Weekly: open/close direction (same metric as D1/H4 in top-down chain); null when no candle
+                const w1Bullish = weeklyCandle
+                    ? weeklyCandle.close > weeklyCandle.open
+                    : null; // null means no data — neutral
+                // Weekly BB breakout — used for scoring bonus and full-alignment checks only
                 const w1AboveBB = weeklyCandle
                     ? weeklyBands
                         ? (isRise ? weeklyCandle.close > weeklyBands.upper : weeklyCandle.close < weeklyBands.lower)
-                        : (isRise ? weeklyCandle.close > weeklyCandle.open : weeklyCandle.close < weeklyCandle.open)
+                        : (isRise ? w1Bullish === true : w1Bullish === false)
                     : null; // null means no data — neutral
 
                 // ── Core higher timeframe checks (always evaluated) ──────────────────
@@ -772,10 +779,11 @@ const CandleMasterScanner = () => {
                 const h1Confirmed = h1AboveBB;
 
                 // Top-down flows from Monthly → Weekly → D1 → H4 → H1.
+                // MN uses open/close direction; W1 uses open/close direction (consistent with D1/H4).
                 // When MN/W1 data is absent (null), they are treated as confirmed (neutral pass-through)
                 // so the top-down filter still evaluates the core D1→H4→H1 chain correctly.
                 const mnAligned  = mnBullish  === null ? true : (isRise ? mnBullish  : !mnBullish);
-                const w1Aligned  = w1AboveBB  === null ? true : w1AboveBB;
+                const w1Aligned  = w1Bullish  === null ? true : (isRise ? w1Bullish  : !w1Bullish);
                 const macroAligned = mnAligned && w1Aligned;
                 const topDownOk    = macroAligned && d1Bullish && h4Bullish && h1Confirmed;
 
@@ -883,9 +891,9 @@ const CandleMasterScanner = () => {
                 } else {
                     // ── Normal scoring path ──────────────────────────────────────────
                     // MN and W1 contribute a macro bias bonus/penalty to higherScore.
-                    // When macro data is unavailable (mnBullish/w1AboveBB is null), the bonus
+                    // When macro data is unavailable (mnBullish/w1Bullish is null), the bonus
                     // is neutral (0) — markets without macro data are not penalised or rewarded.
-                    const macroDataAvailable = mnBullish !== null && w1AboveBB !== null;
+                    const macroDataAvailable = mnBullish !== null && w1Bullish !== null;
                     const macroBonus = !macroDataAvailable ? 0 : macroAligned ? 80 : topDownEnabled ? -40 : 0;
 
                     const higherScore =
@@ -968,10 +976,13 @@ const CandleMasterScanner = () => {
 
                     // Build macro status prefix for ranking reasons
                     // null = data unavailable → show as neutral '–' rather than ✓/✗
+                    // Both use open/close alignment consistent with the top-down chain
                     const mnStatus = mnBullish === null
                         ? 'MN–'
                         : isRise ? (mnBullish ? 'MN✓' : 'MN✗') : (!mnBullish ? 'MN✓' : 'MN✗');
-                    const w1Status = w1AboveBB === null ? 'W1–' : (w1AboveBB ? 'W1✓' : 'W1✗');
+                    const w1Status = w1Bullish === null
+                        ? 'W1–'
+                        : isRise ? (w1Bullish ? 'W1✓' : 'W1✗') : (!w1Bullish ? 'W1✓' : 'W1✗');
 
                     if (qualityTimeframeEnabled) {
                         reasons.push(
