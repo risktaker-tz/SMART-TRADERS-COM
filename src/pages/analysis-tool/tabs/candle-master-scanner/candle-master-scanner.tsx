@@ -700,7 +700,10 @@ const CandleMasterScanner = () => {
             const oneHourBands  = calculateBands(oneHour, 10, 0.9);
             const executionBands = calculateBands(execution, 10, 0.9);
 
-            if (!monthlyCandle || !weeklyCandle || !dailyCandle || !fourHourCandle || !oneHourCandle || !executionCandle || !oneHourBands || !executionBands) {
+            // Only the core execution-level data is strictly required.
+            // Monthly and weekly candles are optional — markets are always ranked even when
+            // macro-timeframe data is insufficient (they simply receive no macro bonus/penalty).
+            if (!dailyCandle || !fourHourCandle || !oneHourCandle || !executionCandle || !oneHourBands || !executionBands) {
                 return [];
             }
 
@@ -743,13 +746,17 @@ const CandleMasterScanner = () => {
             allowedSides.forEach(side => {
                 const isRise = side === 'rise';
 
-                // ── Macro timeframe directional bias (always evaluated) ──────────────
-                // Monthly: candle close vs open gives macro trend direction
-                const mnBullish = monthlyCandle.close > monthlyCandle.open;
-                // Weekly: BB breakout check (same logic as other higher TFs)
-                const w1AboveBB = weeklyBands
-                    ? (isRise ? weeklyCandle.close > weeklyBands.upper : weeklyCandle.close < weeklyBands.lower)
-                    : (isRise ? weeklyCandle.close > weeklyCandle.open : weeklyCandle.close < weeklyCandle.open);
+                // ── Macro timeframe directional bias (optional — graceful when data absent) ──
+                // Monthly: candle close vs open gives macro trend direction (null = neutral)
+                const mnBullish = monthlyCandle
+                    ? monthlyCandle.close > monthlyCandle.open
+                    : null; // null means no data — treated as neutral, not a failure
+                // Weekly: BB breakout check; falls back to open/close direction; null when no candle
+                const w1AboveBB = weeklyCandle
+                    ? weeklyBands
+                        ? (isRise ? weeklyCandle.close > weeklyBands.upper : weeklyCandle.close < weeklyBands.lower)
+                        : (isRise ? weeklyCandle.close > weeklyCandle.open : weeklyCandle.close < weeklyCandle.open)
+                    : null; // null means no data — neutral
 
                 // ── Core higher timeframe checks (always evaluated) ──────────────────
                 const d1Bullish = dailyCandle.close > dailyCandle.open;
@@ -764,17 +771,21 @@ const CandleMasterScanner = () => {
                 // H1 must be a confirmed breakout — required for valid directional strength
                 const h1Confirmed = h1AboveBB;
 
-                // Top-down now flows from Monthly → Weekly → D1 → H4 → H1
-                const macroAligned = isRise ? mnBullish && w1AboveBB : !mnBullish && w1AboveBB;
+                // Top-down flows from Monthly → Weekly → D1 → H4 → H1.
+                // When MN/W1 data is absent (null), they are treated as confirmed (neutral pass-through)
+                // so the top-down filter still evaluates the core D1→H4→H1 chain correctly.
+                const mnAligned  = mnBullish  === null ? true : (isRise ? mnBullish  : !mnBullish);
+                const w1Aligned  = w1AboveBB  === null ? true : w1AboveBB;
+                const macroAligned = mnAligned && w1Aligned;
                 const topDownOk    = macroAligned && d1Bullish && h4Bullish && h1Confirmed;
 
-                // ── Distance measurements (always calculated) ────────────────────────
-                const mnDistance = monthlyBands
+                // ── Distance measurements (always calculated; zero when data absent) ──
+                const mnDistance = monthlyCandle && monthlyBands
                     ? (isRise
                         ? (monthlyCandle.close - monthlyBands.upper) / monthlyBands.middle
                         : (monthlyBands.lower - monthlyCandle.close) / monthlyBands.middle)
                     : 0;
-                const w1Distance = weeklyBands
+                const w1Distance = weeklyCandle && weeklyBands
                     ? (isRise
                         ? (weeklyCandle.close - weeklyBands.upper) / weeklyBands.middle
                         : (weeklyBands.lower - weeklyCandle.close) / weeklyBands.middle)
@@ -792,12 +803,14 @@ const CandleMasterScanner = () => {
                 let reasons: string[] = [];
 
                 if (fullTimeframeAlignmentEnabled && dailyBands && fourHourBands && thirtyMinBands && fifteenMinBands && fiveMinBands) {
-                    // MN: BB breakout check
-                    const mnOk = monthlyBands
-                        ? (isRise ? monthlyCandle.close > monthlyBands.upper : monthlyCandle.close < monthlyBands.lower)
-                        : mnBullish;
-                    // W1: BB breakout check
-                    const w1Ok = w1AboveBB;
+                    // MN: BB breakout check — false (not confirmed) when no candle data
+                    const mnOk = monthlyCandle
+                        ? monthlyBands
+                            ? (isRise ? monthlyCandle.close > monthlyBands.upper : monthlyCandle.close < monthlyBands.lower)
+                            : (mnBullish !== null ? (isRise ? mnBullish : !mnBullish) : false)
+                        : false;
+                    // W1: BB breakout check — false when no candle data
+                    const w1Ok = w1AboveBB !== null ? w1AboveBB : false;
                     const d1Ok = dailyBands    && (isRise ? dailyCandle.close > dailyBands.upper       : dailyCandle.close < dailyBands.lower);
                     const h4Ok = fourHourBands && (isRise ? fourHourCandle.close > fourHourBands.upper : fourHourCandle.close < fourHourBands.lower);
                     const h1Ok = oneHourBands  && (isRise ? oneHourCandle.close > oneHourBands.upper   : oneHourCandle.close < oneHourBands.lower);
@@ -807,8 +820,8 @@ const CandleMasterScanner = () => {
                     const oneOk     = !m1FilterEnabled || (oneMinBands && oneMinCandle && (isRise ? oneMinCandle.close > oneMinBands.upper : oneMinCandle.close < oneMinBands.lower));
 
                     // Distances for each confirming timeframe
-                    const mnDist  = mnOk && monthlyBands  ? Math.max(0, isRise ? (monthlyCandle.close - monthlyBands.upper) / monthlyBands.middle   : (monthlyBands.lower - monthlyCandle.close) / monthlyBands.middle)   : 0;
-                    const w1Dist  = w1Ok && weeklyBands   ? Math.max(0, isRise ? (weeklyCandle.close  - weeklyBands.upper)  / weeklyBands.middle     : (weeklyBands.lower  - weeklyCandle.close)  / weeklyBands.middle)    : 0;
+                    const mnDist  = mnOk && monthlyCandle && monthlyBands  ? Math.max(0, isRise ? (monthlyCandle.close - monthlyBands.upper) / monthlyBands.middle   : (monthlyBands.lower - monthlyCandle.close) / monthlyBands.middle)   : 0;
+                    const w1Dist  = w1Ok && weeklyCandle  && weeklyBands   ? Math.max(0, isRise ? (weeklyCandle.close  - weeklyBands.upper)  / weeklyBands.middle     : (weeklyBands.lower  - weeklyCandle.close)  / weeklyBands.middle)    : 0;
                     const d1Dist  = d1Ok && dailyBands    ? Math.max(0, isRise ? (dailyCandle.close    - dailyBands.upper)    / dailyBands.middle     : (dailyBands.lower    - dailyCandle.close)    / dailyBands.middle)    : 0;
                     const h4Dist  = h4Ok && fourHourBands ? Math.max(0, isRise ? (fourHourCandle.close - fourHourBands.upper) / fourHourBands.middle  : (fourHourBands.lower - fourHourCandle.close) / fourHourBands.middle) : 0;
                     const h1Dist  = h1Ok ? Math.max(0, oneHourDistance) : 0;
@@ -870,8 +883,10 @@ const CandleMasterScanner = () => {
                 } else {
                     // ── Normal scoring path ──────────────────────────────────────────
                     // MN and W1 contribute a macro bias bonus/penalty to higherScore.
-                    // When topDownEnabled, they are factored into the full top-down chain.
-                    const macroBonus = macroAligned ? 80 : topDownEnabled ? -40 : 0;
+                    // When macro data is unavailable (mnBullish/w1AboveBB is null), the bonus
+                    // is neutral (0) — markets without macro data are not penalised or rewarded.
+                    const macroDataAvailable = mnBullish !== null && w1AboveBB !== null;
+                    const macroBonus = !macroDataAvailable ? 0 : macroAligned ? 80 : topDownEnabled ? -40 : 0;
 
                     const higherScore =
                         Math.max(0, mnDistance * 1200) +   // Monthly distance contribution
@@ -952,8 +967,11 @@ const CandleMasterScanner = () => {
                     score = Math.round(higherScore + lowerScore + executionScore);
 
                     // Build macro status prefix for ranking reasons
-                    const mnStatus = isRise ? (mnBullish ? 'MN✓' : 'MN✗') : (!mnBullish ? 'MN✓' : 'MN✗');
-                    const w1Status = w1AboveBB ? 'W1✓' : 'W1✗';
+                    // null = data unavailable → show as neutral '–' rather than ✓/✗
+                    const mnStatus = mnBullish === null
+                        ? 'MN–'
+                        : isRise ? (mnBullish ? 'MN✓' : 'MN✗') : (!mnBullish ? 'MN✓' : 'MN✗');
+                    const w1Status = w1AboveBB === null ? 'W1–' : (w1AboveBB ? 'W1✓' : 'W1✗');
 
                     if (qualityTimeframeEnabled) {
                         reasons.push(
