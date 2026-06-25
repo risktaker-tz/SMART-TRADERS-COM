@@ -22,6 +22,7 @@ const ACF_HANDOFF_KEY     = 'smart-traders-candle-master-scanner';
 
 type TScanPhase = 'idle' | 'scanning' | 'complete' | 'error';
 type TSide = 'rise' | 'fall';
+type TDurationUnit = 't' | 's' | 'm' | 'h' | 'd';
 
 type TCandle = {
     open: number;
@@ -60,12 +61,23 @@ type TTimeframeResult = {
     hasData: boolean;
 };
 
+// Candle Master BB-style result per timeframe (shown as second scoring row)
+type TCmTimeframeResult = {
+    id: string;
+    label: string;
+    enabled: boolean;
+    bbStatus: 'confirmed' | 'neutral' | 'against';
+    hasData: boolean;
+};
+
 type TFilterCandidate = {
     symbol: string;
     display_name: string;
     side: TSide;           // auto-detected dominant direction
-    score: number;         // sum of weighted confirmations
+    score: number;         // EMA weighted score (ACF)
+    cmScore: number;       // Candle Master BB breakout score
     timeframes: TTimeframeResult[];
+    cmTimeframes: TCmTimeframeResult[];  // BB-style per-tf chips
 };
 
 type TTimeframeDef = {
@@ -106,6 +118,27 @@ const ACF_TIMEFRAMES: TTimeframeDef[] = [
 const DEFAULT_ENABLED_TF_IDS = new Set(ACF_TIMEFRAMES.filter(tf => tf.defaultEnabled).map(tf => tf.id));
 
 const ACF_SETTINGS_KEY = 'smart-traders-acf-settings-v1';
+
+const DURATION_UNITS: Array<{ label: string; value: TDurationUnit }> = [
+    { label: 'Ticks',   value: 't' },
+    { label: 'Seconds', value: 's' },
+    { label: 'Minutes', value: 'm' },
+    { label: 'Hours',   value: 'h' },
+    { label: 'Days',    value: 'd' },
+];
+
+const CANDLE_GRANULARITIES = [60, 120, 180, 300, 600, 900, 1200, 1800, 2700, 3600, 7200, 10800, 14400, 21600, 36000, 43200, 64800, 86400];
+
+// Candle Master BB score weights per timeframe (mirrors Candle Master full-alignment weights)
+const CM_TF_WEIGHTS: Record<string, number> = {
+    MN: 10, W1: 8, D1: 6, H4: 4, H1: 3, '30m': 2, '15m': 1.5, '5m': 1, '1m': 0.5,
+};
+
+const BB_STATUS_LABEL: Record<'confirmed' | 'neutral' | 'against', string> = {
+    confirmed: 'BB breakout confirmed',
+    neutral:   'BB neutral / inside bands',
+    against:   'BB breakout against direction',
+};
 
 const EMA_STATUS_LABEL: Record<TEmaStatus, string> = {
     confirmed: 'EMA confirmed',
@@ -225,6 +258,49 @@ const scoreForSide = (timeframeResults: TTimeframeResult[], tfDefs: TTimeframeDe
     return total;
 };
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Timing helpers — ported from Candle Master (identical logic)
+// ─────────────────────────────────────────────────────────────────────────────
+
+const durationUnitValues = new Set<TDurationUnit>(['t', 's', 'm', 'h', 'd']);
+const normalizeDurationUnit = (value: unknown, fallback: TDurationUnit): TDurationUnit =>
+    durationUnitValues.has(value as TDurationUnit) ? (value as TDurationUnit) : fallback;
+
+const getDurationSeconds = (duration: string, unit: TDurationUnit): number => {
+    const n = Math.max(1, Math.round(Number(duration) || 1));
+    if (unit === 's') return n;
+    if (unit === 'm') return n * 60;
+    if (unit === 'h') return n * 3600;
+    if (unit === 'd') return n * 86400;
+    return 900; // ticks → default 15m
+};
+
+const getNearestCandleGranularity = (duration: string, unit: TDurationUnit): number => {
+    const seconds = getDurationSeconds(duration, unit);
+    if (unit === 't') return 900;
+    return CANDLE_GRANULARITIES.reduce((closest, candidate) =>
+        Math.abs(candidate - seconds) < Math.abs(closest - seconds) ? candidate : closest
+    );
+};
+
+const CANDLE_TIMEFRAME_MODES = new Set([
+    '60','120','180','300','600','900','1200','1800','2700','3600',
+    '7200','10800','14400','21600','36000','43200','64800','86400',
+    '604800','2592000',
+]);
+const getCandleTimeframeMode = (duration: string, unit: TDurationUnit): string => {
+    const seconds = `${getDurationSeconds(duration, unit)}`;
+    return CANDLE_TIMEFRAME_MODES.has(seconds) ? seconds : 'custom';
+};
+
+const getXmlDurationUnit = (unit: TDurationUnit): string => {
+    if (unit === 't') return 't';
+    if (unit === 's') return 's';
+    if (unit === 'h') return 'h';
+    if (unit === 'd') return 'd';
+    return 'm';
+};
+
 const safeStorage = (type: 'localStorage' | 'sessionStorage'): Storage | null => {
     if (typeof window === 'undefined') return null;
     try {
@@ -249,6 +325,16 @@ type TSettings = {
     enabledTfIds: string[];
     selectedGroupIds: string[];
     expandedGroupId: string;
+    // Trading execution settings (mirrors Candle Master)
+    stake: string;
+    martingale: string;
+    profitCycles: string;
+    bbTime: string;
+    bbTimeUnit: TDurationUnit;
+    entryCandleTime: string;
+    entryCandleUnit: TDurationUnit;
+    purchaseDuration: string;
+    purchaseDurationUnit: TDurationUnit;
 };
 
 const DEFAULT_SETTINGS: TSettings = {
@@ -258,6 +344,16 @@ const DEFAULT_SETTINGS: TSettings = {
     enabledTfIds:   Array.from(DEFAULT_ENABLED_TF_IDS),
     selectedGroupIds: Array.from(DEFAULT_ENABLED_GROUPS),
     expandedGroupId:  '',
+    // Trading execution defaults — same as Candle Master
+    stake:               '1',
+    martingale:          '2',
+    profitCycles:        '1',
+    bbTime:              '15',
+    bbTimeUnit:          'm',
+    entryCandleTime:     '15',
+    entryCandleUnit:     'm',
+    purchaseDuration:    '14',
+    purchaseDurationUnit: 'm',
 };
 
 const readSettings = (): TSettings => {
@@ -279,6 +375,15 @@ const readSettings = (): TSettings => {
                     : DEFAULT_SETTINGS.selectedGroupIds,
             expandedGroupId:
                 typeof parsed.expandedGroupId === 'string' ? parsed.expandedGroupId : DEFAULT_SETTINGS.expandedGroupId,
+            stake:               typeof parsed.stake               === 'string' ? parsed.stake               : DEFAULT_SETTINGS.stake,
+            martingale:          typeof parsed.martingale          === 'string' ? parsed.martingale          : DEFAULT_SETTINGS.martingale,
+            profitCycles:        typeof parsed.profitCycles        === 'string' ? parsed.profitCycles        : DEFAULT_SETTINGS.profitCycles,
+            bbTime:              typeof parsed.bbTime              === 'string' ? parsed.bbTime              : DEFAULT_SETTINGS.bbTime,
+            bbTimeUnit:          normalizeDurationUnit(parsed.bbTimeUnit,          DEFAULT_SETTINGS.bbTimeUnit),
+            entryCandleTime:     typeof parsed.entryCandleTime     === 'string' ? parsed.entryCandleTime     : DEFAULT_SETTINGS.entryCandleTime,
+            entryCandleUnit:     normalizeDurationUnit(parsed.entryCandleUnit,     DEFAULT_SETTINGS.entryCandleUnit),
+            purchaseDuration:    typeof parsed.purchaseDuration    === 'string' ? parsed.purchaseDuration    : DEFAULT_SETTINGS.purchaseDuration,
+            purchaseDurationUnit: normalizeDurationUnit(parsed.purchaseDurationUnit, DEFAULT_SETTINGS.purchaseDurationUnit),
         };
     } catch {
         return DEFAULT_SETTINGS;
@@ -365,6 +470,17 @@ const AdvancedCandleMasterFilters: React.FC = () => {
     const [selectedGroupIds, setSelectedGroupIds] = React.useState<string[]>(saved.selectedGroupIds);
     const [expandedGroupId,  setExpandedGroupId]  = React.useState(saved.expandedGroupId);
 
+    // ── Trading execution settings (same as Candle Master) ────────────────────
+    const [stake,               setStake]               = React.useState(saved.stake);
+    const [martingale,          setMartingale]          = React.useState(saved.martingale);
+    const [profitCycles,        setProfitCycles]        = React.useState(saved.profitCycles);
+    const [bbTime,              setBbTime]              = React.useState(saved.bbTime);
+    const [bbTimeUnit,          setBbTimeUnit]          = React.useState<TDurationUnit>(saved.bbTimeUnit);
+    const [entryCandleTime,     setEntryCandleTime]     = React.useState(saved.entryCandleTime);
+    const [entryCandleUnit,     setEntryCandleUnit]     = React.useState<TDurationUnit>(saved.entryCandleUnit);
+    const [purchaseDuration,    setPurchaseDuration]    = React.useState(saved.purchaseDuration);
+    const [purchaseDurationUnit, setPurchaseDurationUnit] = React.useState<TDurationUnit>(saved.purchaseDurationUnit);
+
     const [availableMarkets, setAvailableMarkets] = React.useState<TMarketSymbol[]>([]);
     const [candidates,       setCandidates]        = React.useState<TFilterCandidate[]>([]);
     const [armedCandidates,  setArmedCandidates]   = React.useState<Set<string>>(new Set());
@@ -376,8 +492,18 @@ const AdvancedCandleMasterFilters: React.FC = () => {
 
     // ── Persist settings on every change ──────────────────────────────────────
     React.useEffect(() => {
-        writeSettings({ emaPeriod, bbPeriod, bbDeviation, enabledTfIds, selectedGroupIds, expandedGroupId });
-    }, [emaPeriod, bbPeriod, bbDeviation, enabledTfIds, selectedGroupIds, expandedGroupId]);
+        writeSettings({
+            emaPeriod, bbPeriod, bbDeviation, enabledTfIds, selectedGroupIds, expandedGroupId,
+            stake, martingale, profitCycles,
+            bbTime, bbTimeUnit, entryCandleTime, entryCandleUnit,
+            purchaseDuration, purchaseDurationUnit,
+        });
+    }, [
+        emaPeriod, bbPeriod, bbDeviation, enabledTfIds, selectedGroupIds, expandedGroupId,
+        stake, martingale, profitCycles,
+        bbTime, bbTimeUnit, entryCandleTime, entryCandleUnit,
+        purchaseDuration, purchaseDurationUnit,
+    ]);
 
     // ── Load markets on mount ──────────────────────────────────────────────────
     React.useEffect(() => {
@@ -525,12 +651,68 @@ const AdvancedCandleMasterFilters: React.FC = () => {
             tf.emaStatus = getEmaStatus(tf.emaValue, tf.upperBand, tf.lowerBand, dominantSide);
         });
 
+        // ── Candle Master BB-style score (second scoring dimension) ──────────
+        // For each enabled timeframe, use the last-closed candle vs BB bands
+        // to compute a breakout status exactly as Candle Master does.
+        // BB uses period=10, deviation=0.9 (Candle Master's values).
+        const CM_BB_PERIOD    = 10;
+        const CM_BB_DEVIATION = 0.9;
+        let cmRiseScore = 0;
+        let cmFallScore = 0;
+
+        const cmRawResults: Array<{ id: string; label: string; enabled: boolean; hasData: boolean; bands: ReturnType<typeof calculateBands>; lastClose: number | null }> =
+            activeTfDefs.map((tf, idx) => {
+                const candles = candlesByTf[idx];
+                const bands   = candles.length >= CM_BB_PERIOD + 2 ? calculateBands(candles, CM_BB_PERIOD, CM_BB_DEVIATION) : null;
+                const lastClosed = candles.length >= 2 ? candles[candles.length - 2] : (candles.length === 1 ? candles[0] : null);
+                return { id: tf.id, label: tf.label, enabled: true, hasData: bands !== null && lastClosed !== null, bands, lastClose: lastClosed ? lastClosed.close : null };
+            });
+
+        cmRawResults.forEach(r => {
+            if (!r.hasData || !r.bands || r.lastClose === null) return;
+            const weight = CM_TF_WEIGHTS[r.id] ?? 1;
+            const closeAboveUpper = r.lastClose > r.bands.upper;
+            const closeBelowLower = r.lastClose < r.bands.lower;
+            if (closeAboveUpper) cmFallScore += weight; // close above upper → fall candidate confirmed
+            else if (closeBelowLower) cmRiseScore += weight; // close below lower → rise candidate confirmed
+        });
+
+        // CM score for the dominant ACF side
+        const cmScore = dominantSide === 'rise' ? cmRiseScore : cmFallScore;
+
+        // Build per-TF CM chips for display
+        const allCmTimeframes: TCmTimeframeResult[] = ACF_TIMEFRAMES.map(tf => {
+            const raw = cmRawResults.find(r => r.id === tf.id);
+            if (!raw) {
+                return { id: tf.id, label: tf.label, enabled: false, bbStatus: 'neutral' as const, hasData: false };
+            }
+            let bbStatus: 'confirmed' | 'neutral' | 'against' = 'neutral';
+            if (raw.hasData && raw.bands && raw.lastClose !== null) {
+                const closeAboveUpper = raw.lastClose > raw.bands.upper;
+                const closeBelowLower = raw.lastClose < raw.bands.lower;
+                if (dominantSide === 'rise') {
+                    bbStatus = closeBelowLower ? 'confirmed' : closeAboveUpper ? 'against' : 'neutral';
+                } else {
+                    bbStatus = closeAboveUpper ? 'confirmed' : closeBelowLower ? 'against' : 'neutral';
+                }
+            }
+            return {
+                id:       tf.id,
+                label:    tf.label,
+                enabled:  raw.enabled,
+                bbStatus,
+                hasData:  raw.hasData,
+            };
+        });
+
         return {
             symbol:       market.symbol,
             display_name: market.display_name,
             side:         dominantSide,
             score:        Math.round(finalScore * 100) / 100,
+            cmScore:      Math.round(cmScore * 100) / 100,
             timeframes:   allTfResults,
+            cmTimeframes: allCmTimeframes,
         };
     }, [emaPeriod, bbPeriod, bbDeviation, enabledTfIds, fetchCandles]);
 
@@ -611,6 +793,15 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         setEnabledTfIds(DEFAULT_SETTINGS.enabledTfIds);
         setSelectedGroupIds(DEFAULT_SETTINGS.selectedGroupIds);
         setExpandedGroupId(DEFAULT_SETTINGS.expandedGroupId);
+        setStake(DEFAULT_SETTINGS.stake);
+        setMartingale(DEFAULT_SETTINGS.martingale);
+        setProfitCycles(DEFAULT_SETTINGS.profitCycles);
+        setBbTime(DEFAULT_SETTINGS.bbTime);
+        setBbTimeUnit(DEFAULT_SETTINGS.bbTimeUnit);
+        setEntryCandleTime(DEFAULT_SETTINGS.entryCandleTime);
+        setEntryCandleUnit(DEFAULT_SETTINGS.entryCandleUnit);
+        setPurchaseDuration(DEFAULT_SETTINGS.purchaseDuration);
+        setPurchaseDurationUnit(DEFAULT_SETTINGS.purchaseDurationUnit);
         setCandidates([]);
         setArmedCandidates(new Set());
         setPhase('idle');
@@ -636,34 +827,33 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         if (armedCandidates.size > 0) {
             finalCandidates = candidates.filter(c => armedCandidates.has(c.symbol));
         } else {
-            // No manual selection — take the top candidate as default
             finalCandidates = candidates.slice(0, 1);
         }
 
         if (!finalCandidates.length) throw new Error('No candidates selected for execution.');
 
         const marketCount = finalCandidates.length;
-        // All candidates share the dominant side; if mixed, the first one wins direction.
         const selectedSide = finalCandidates[0].side;
 
-        // Patch XML numeric shadows and fields (same IDs as Candle Master XML bot)
-        setNumberShadow(xmlDoc, 'default_candle_master_base_stake', '1');
-        setNumberShadow(xmlDoc, 'default_candle_master_current_stake', '1');
-        setNumberShadow(xmlDoc, 'default_candle_master_martingale_factor', '2');
-        setNumberShadow(xmlDoc, 'default_candle_master_profit_cycle_target', '1');
-        setNumberShadow(xmlDoc, 'default_candle_master_market_count', `${marketCount}`);
-        setNumberShadow(xmlDoc, 'duration_candle_master_basic', '14');
-        setNumberShadow(xmlDoc, 'custom_interval_candle_master_basic', '900');
+        // Compute real timing values — identical logic to Candle Master
+        const defaultCandleSeconds = getNearestCandleGranularity(entryCandleTime, entryCandleUnit);
+        const entrySeconds         = getDurationSeconds(entryCandleTime, entryCandleUnit);
+        const bbSeconds            = getNearestCandleGranularity(bbTime, bbTimeUnit);
+        const entryTimeframeMode   = getCandleTimeframeMode(entryCandleTime, entryCandleUnit);
 
-        setField(xmlDoc, 'candle_interval_candle_master_basic', 'CANDLEINTERVAL_LIST', '900');
-        setField(xmlDoc, 'trade_options_candle_master_basic', 'DURATIONTYPE_LIST', 'm');
-        setField(
-            xmlDoc,
-            'purchase_persistent_candle_open_candle_master_basic',
-            'DIRECTION',
-            selectedSide === 'fall' ? 'PUT' : 'CALL'
-        );
-        setField(xmlDoc, 'purchase_persistent_candle_open_candle_master_basic', 'TIMEFRAME_MODE', '900');
+        // Patch XML numeric shadows and fields — now using real user-configured values
+        setNumberShadow(xmlDoc, 'default_candle_master_base_stake',          stake);
+        setNumberShadow(xmlDoc, 'default_candle_master_current_stake',       stake);
+        setNumberShadow(xmlDoc, 'default_candle_master_martingale_factor',   martingale);
+        setNumberShadow(xmlDoc, 'default_candle_master_profit_cycle_target', profitCycles);
+        setNumberShadow(xmlDoc, 'default_candle_master_market_count',        `${marketCount}`);
+        setNumberShadow(xmlDoc, 'duration_candle_master_basic',              purchaseDuration);
+        setNumberShadow(xmlDoc, 'custom_interval_candle_master_basic',       `${entrySeconds}`);
+
+        setField(xmlDoc, 'candle_interval_candle_master_basic',                  'CANDLEINTERVAL_LIST', `${defaultCandleSeconds}`);
+        setField(xmlDoc, 'trade_options_candle_master_basic',                    'DURATIONTYPE_LIST',   getXmlDurationUnit(purchaseDurationUnit));
+        setField(xmlDoc, 'purchase_persistent_candle_open_candle_master_basic',  'DIRECTION',           selectedSide === 'fall' ? 'PUT' : 'CALL');
+        setField(xmlDoc, 'purchase_persistent_candle_open_candle_master_basic',  'TIMEFRAME_MODE',      entryTimeframeMode);
 
         // Write the handoff payload — same key the XML bot reads
         safeStorage('sessionStorage')?.setItem(
@@ -675,24 +865,26 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                 allow_mixed_directions: false,
                 use_recommended_count: false,
                 quality_threshold: 0,
-                bb_time: '15',
-                bb_time_unit: 'm',
-                bb_seconds: 900,
-                entry_candle_time: '15',
-                entry_candle_unit: 'm',
-                entry_seconds: 900,
-                default_candle_seconds: 900,
-                purchase_duration: '14',
-                purchase_duration_unit: 'm',
+                bb_time: bbTime,
+                bb_time_unit: bbTimeUnit,
+                bb_seconds: bbSeconds,
+                entry_candle_time: entryCandleTime,
+                entry_candle_unit: entryCandleUnit,
+                entry_seconds: entrySeconds,
+                default_candle_seconds: defaultCandleSeconds,
+                purchase_duration: purchaseDuration,
+                purchase_duration_unit: purchaseDurationUnit,
                 market_count: marketCount,
                 selected_groups: selectedGroupIds,
-                // Map ACF candidates into the same shape Candle Master uses
                 locked_candidates: finalCandidates.map(c => ({
-                    symbol: c.symbol,
+                    symbol:       c.symbol,
                     display_name: c.display_name,
-                    side: c.side,
-                    score: c.score,
-                    reasons: [`EMA filter score ${c.score.toFixed(1)}`],
+                    side:         c.side,
+                    score:        c.score,
+                    reasons:      [
+                        `EMA score ${c.score.toFixed(1)}`,
+                        `BB score ${c.cmScore.toFixed(1)}`,
+                    ],
                 })),
                 top_down_enabled: false,
                 quality_timeframe_enabled: false,
@@ -704,7 +896,12 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         );
 
         return new XMLSerializer().serializeToString(xmlDoc);
-    }, [armedCandidates, candidates, selectedGroupIds]);
+    }, [
+        armedCandidates, candidates, selectedGroupIds,
+        stake, martingale, profitCycles,
+        bbTime, bbTimeUnit, entryCandleTime, entryCandleUnit,
+        purchaseDuration, purchaseDurationUnit,
+    ]);
 
     // ── Run the XML engine ────────────────────────────────────────────────────
     const runXmlEngine = React.useCallback(async () => {
@@ -759,36 +956,89 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                 <div className={`acf-panel__phase acf-panel__phase--${phase}`}>{phase.toUpperCase()}</div>
             </div>
 
-            {/* EMA + BB settings */}
+            {/* EMA + BB indicator settings */}
             <div className='acf-panel__settings-grid'>
                 <label>
                     <Text size='xxs' weight='bold' color='less-prominent'>EMA Period</Text>
-                    <Input
-                        type='text'
-                        value={emaPeriod}
-                        onChange={e => setEmaPeriod(e.target.value)}
-                        inputMode='numeric'
-                    />
+                    <Input type='text' value={emaPeriod} onChange={e => setEmaPeriod(e.target.value)} inputMode='numeric' />
                 </label>
                 <label>
                     <Text size='xxs' weight='bold' color='less-prominent'>BB Period</Text>
-                    <Input
-                        type='text'
-                        value={bbPeriod}
-                        onChange={e => setBbPeriod(e.target.value)}
-                        inputMode='numeric'
-                    />
+                    <Input type='text' value={bbPeriod} onChange={e => setBbPeriod(e.target.value)} inputMode='numeric' />
                 </label>
                 <label>
                     <Text size='xxs' weight='bold' color='less-prominent'>BB Deviation</Text>
-                    <Input
-                        type='text'
-                        value={bbDeviation}
-                        onChange={e => setBbDeviation(e.target.value)}
-                        inputMode='decimal'
-                    />
+                    <Input type='text' value={bbDeviation} onChange={e => setBbDeviation(e.target.value)} inputMode='decimal' />
                 </label>
             </div>
+
+            {/* Trading execution settings */}
+            <div className='acf-panel__settings-grid'>
+                <label>
+                    <Text size='xxs' weight='bold' color='less-prominent'>Stake</Text>
+                    <Input type='text' value={stake} onChange={e => setStake(e.target.value)} inputMode='decimal' />
+                </label>
+                <label>
+                    <Text size='xxs' weight='bold' color='less-prominent'>Martingale</Text>
+                    <Input type='text' value={martingale} onChange={e => setMartingale(e.target.value)} inputMode='decimal' />
+                </label>
+                <label>
+                    <Text size='xxs' weight='bold' color='less-prominent'>Profit Cycles</Text>
+                    <Input type='text' value={profitCycles} onChange={e => setProfitCycles(e.target.value)} inputMode='numeric' />
+                </label>
+            </div>
+
+            {/* Advanced timing settings */}
+            <details className='acf-panel__timing'>
+                <summary>
+                    <Text as='span' size='xs' weight='bold' color='prominent'>Advanced timing settings</Text>
+                    <Text as='span' size='xxs' color='less-prominent'>BB &amp; EMA analysis candle · Entry candle · Purchase duration</Text>
+                </summary>
+                <div className='acf-panel__settings-grid acf-panel__settings-grid--compact'>
+                    <label>
+                        <Text size='xxs' weight='bold' color='less-prominent'>BB &amp; EMA Time</Text>
+                        <Input type='text' value={bbTime} onChange={e => setBbTime(e.target.value)} inputMode='numeric' />
+                    </label>
+                    <label>
+                        <Text size='xxs' weight='bold' color='less-prominent'>BB &amp; EMA Unit</Text>
+                        <select value={bbTimeUnit} onChange={e => setBbTimeUnit(e.target.value as TDurationUnit)}>
+                            {DURATION_UNITS.filter(u => u.value !== 't').map(u => (
+                                <option key={u.value} value={u.value}>{u.label}</option>
+                            ))}
+                        </select>
+                    </label>
+                    <label>
+                        <Text size='xxs' weight='bold' color='less-prominent'>Entry Candle Time</Text>
+                        <Input type='text' value={entryCandleTime} onChange={e => setEntryCandleTime(e.target.value)} inputMode='numeric' />
+                    </label>
+                    <label>
+                        <Text size='xxs' weight='bold' color='less-prominent'>Entry Unit</Text>
+                        <select value={entryCandleUnit} onChange={e => setEntryCandleUnit(e.target.value as TDurationUnit)}>
+                            {DURATION_UNITS.filter(u => u.value !== 't').map(u => (
+                                <option key={u.value} value={u.value}>{u.label}</option>
+                            ))}
+                        </select>
+                    </label>
+                    <label>
+                        <Text size='xxs' weight='bold' color='less-prominent'>Purchase Duration</Text>
+                        <Input type='text' value={purchaseDuration} onChange={e => setPurchaseDuration(e.target.value)} inputMode='numeric' />
+                    </label>
+                    <label>
+                        <Text size='xxs' weight='bold' color='less-prominent'>Purchase Unit</Text>
+                        <select value={purchaseDurationUnit} onChange={e => setPurchaseDurationUnit(e.target.value as TDurationUnit)}>
+                            {DURATION_UNITS.map(u => (
+                                <option key={u.value} value={u.value}>{u.label}</option>
+                            ))}
+                        </select>
+                    </label>
+                </div>
+                <details className='acf-panel__hint'>
+                    <summary>Timing guide</summary>
+                    <p>BB &amp; EMA Time — the candle size used for both Bollinger Band and EMA calculations during market scoring.</p>
+                    <p>Entry Candle Time — the timeframe the XML execution bot waits for before entering a trade.</p>
+                    <p>Purchase Duration — how long each Deriv contract stays active after entry.</p>
+                </details>
+            </details>
 
             {/* Timeframe selector */}
             <div className='acf-panel__section'>
@@ -916,12 +1166,21 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                                                     {candidate.side === 'rise' ? '↑ Rise' : '↓ Fall'}
                                                 </span>
                                             </div>
-                                            <div className='acf-panel__candidate-score'>
-                                                <Text size='xs' weight='bold' color='prominent'>{candidate.score.toFixed(1)}</Text>
-                                                <Text size='xxs' color='less-prominent'>score</Text>
+                                            <div className='acf-panel__candidate-scores'>
+                                                <div className='acf-panel__candidate-score'>
+                                                    <Text size='xs' weight='bold' color='prominent'>{candidate.score.toFixed(1)}</Text>
+                                                    <Text size='xxs' color='less-prominent'>EMA score</Text>
+                                                </div>
+                                                <div className='acf-panel__candidate-score acf-panel__candidate-score--cm'>
+                                                    <Text size='xs' weight='bold' color='prominent'>{candidate.cmScore.toFixed(1)}</Text>
+                                                    <Text size='xxs' color='less-prominent'>CM score</Text>
+                                                </div>
                                             </div>
                                         </div>
-                                        {/* Per-timeframe EMA status row */}
+                                        {/* Per-timeframe EMA status row (ACF — EMA vs BB) */}
+                                        <div className='acf-panel__tf-row-label'>
+                                            <Text size='xxs' color='less-prominent'>EMA</Text>
+                                        </div>
                                         <div className='acf-panel__tf-row'>
                                             {candidate.timeframes
                                                 .filter(tf => tf.enabled)
@@ -934,6 +1193,26 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                                                         <span className='acf-panel__tf-chip-label'>{tf.label}</span>
                                                         <span className='acf-panel__tf-chip-icon'>
                                                             {!tf.hasData ? '—' : tf.emaStatus === 'confirmed' ? '✓' : tf.emaStatus === 'against' ? '✗' : '·'}
+                                                        </span>
+                                                    </div>
+                                                ))}
+                                        </div>
+                                        {/* Per-timeframe Candle Master BB status row (mirrors CM ranking chips) */}
+                                        <div className='acf-panel__tf-row-label'>
+                                            <Text size='xxs' color='less-prominent'>CM BB</Text>
+                                        </div>
+                                        <div className='acf-panel__tf-row'>
+                                            {candidate.cmTimeframes
+                                                .filter(tf => tf.enabled)
+                                                .map(tf => (
+                                                    <div
+                                                        key={tf.id}
+                                                        className={`acf-panel__tf-chip acf-panel__tf-chip--${tf.hasData ? tf.bbStatus : 'nodata'}`}
+                                                        title={tf.hasData ? BB_STATUS_LABEL[tf.bbStatus] : 'No data available for this timeframe'}
+                                                    >
+                                                        <span className='acf-panel__tf-chip-label'>{tf.label}</span>
+                                                        <span className='acf-panel__tf-chip-icon'>
+                                                            {!tf.hasData ? '—' : tf.bbStatus === 'confirmed' ? '✓' : tf.bbStatus === 'against' ? '✗' : '·'}
                                                         </span>
                                                     </div>
                                                 ))}

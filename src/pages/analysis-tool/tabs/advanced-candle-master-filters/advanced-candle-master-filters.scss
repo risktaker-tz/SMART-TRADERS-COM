@@ -338,12 +338,24 @@
         gap: 0.6rem;
     }
 
+    &__candidate-scores {
+        align-items: flex-end;
+        display: flex;
+        flex-direction: row;
+        gap: 1.2rem;
+        margin-left: auto;
+    }
+
     &__candidate-score {
         align-items: flex-end;
         display: flex;
         flex-direction: column;
         gap: 0.1rem;
         text-align: right;
+
+        &--cm {
+            opacity: 0.8;
+        }
     }
 
     &__side-badge {
@@ -363,6 +375,11 @@
     }
 
     // ── Timeframe chips (per-candidate EMA status) ────────────────────────────
+    &__tf-row-label {
+        margin-top: 0.2rem;
+        margin-bottom: -0.2rem;
+    }
+
     &__tf-row {
         display: flex;
         flex-wrap: wrap;
