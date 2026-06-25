@@ -869,14 +869,18 @@ const CandleMasterScanner = () => {
                         tfCount * 40  // +40 per confirming timeframe
                     );
 
-                    // Alignment label — identifies the highest unconfirmed timeframe
+                    // Alignment label — identifies the highest unconfirmed timeframe.
+                    // MN and W1 are confluence layers shown in the tfStatus string only (✓/✗).
+                    // They never appear in the awaiting label — the label names only D1 and below
+                    // so that monthly/weekly state never blocks or drives the status wording.
                     let alignmentLabel: string;
                     if (tfCount >= tfTotal) {
                         alignmentLabel = 'full timeframe strength confirmed';
                     } else {
-                        const tfNames  = ['monthly', 'weekly', 'daily', '4-hour', 'hourly', '30-minute', '15-minute', '5-minute'];
+                        // Skip indices 0 (MN) and 1 (W1) for the label — they are confluence only
+                        const tfNames  = ['daily', '4-hour', 'hourly', '30-minute', '15-minute', '5-minute'];
                         if (m1FilterEnabled) tfNames.push('1-minute');
-                        const checks = [mnOk, w1Ok, d1Ok, h4Ok, h1Ok, thirtyOk, fifteenOk, fiveOk];
+                        const checks = [d1Ok, h4Ok, h1Ok, thirtyOk, fifteenOk, fiveOk];
                         if (m1FilterEnabled) checks.push(oneOk);
                         const firstMissingIndex = checks.findIndex(ok => !ok);
                         const missingName = firstMissingIndex >= 0 && firstMissingIndex < tfNames.length
@@ -1248,6 +1252,15 @@ const CandleMasterScanner = () => {
                 ? lockedCandidates.slice(0, requestedCount)
                 : lockedCandidates.filter(candidate => candidate.side === selectedSide).slice(0, requestedCount);
         }
+
+        // CRITICAL: The XML engine's advanced_scanner_locked_execution block reads MARKET_COUNT
+        // and waits until that many markets are ready in the session payload before executing.
+        // When the user manually arms a subset of ranked markets (e.g. clicks 1 out of 2),
+        // the XML must be told to expect exactly that many — not the user's configured count.
+        // Otherwise the engine logs "Need 2 qualified market(s), but only 1 are ready" and stalls.
+        // Rule: if user has armed markets → use armed count; otherwise use the configured count.
+        const xmlMarketCount = finalLockedCandidates.length > 0 ? finalLockedCandidates.length : requestedCount;
+
         const defaultCandleSeconds = getNearestCandleGranularity(entryCandleTime, entryCandleUnit);
         const entrySeconds = getDurationSeconds(entryCandleTime, entryCandleUnit);
         const bbSeconds = getNearestCandleGranularity(bbTime, bbTimeUnit);
@@ -1257,7 +1270,7 @@ const CandleMasterScanner = () => {
         setNumberShadow(xmlDoc, 'default_candle_master_current_stake', stake);
         setNumberShadow(xmlDoc, 'default_candle_master_martingale_factor', martingale);
         setNumberShadow(xmlDoc, 'default_candle_master_profit_cycle_target', profitCycles);
-        setNumberShadow(xmlDoc, 'default_candle_master_market_count', `${requestedCount}`);
+        setNumberShadow(xmlDoc, 'default_candle_master_market_count', `${xmlMarketCount}`);
         setNumberShadow(xmlDoc, 'duration_candle_master_basic', purchaseDuration);
         setNumberShadow(xmlDoc, 'custom_interval_candle_master_basic', `${entrySeconds}`);
 
@@ -1289,7 +1302,7 @@ const CandleMasterScanner = () => {
                 default_candle_seconds: defaultCandleSeconds,
                 purchase_duration: purchaseDuration,
                 purchase_duration_unit: purchaseDurationUnit,
-                market_count: requestedCount,
+                market_count: xmlMarketCount,
                 selected_groups: selectedGroupIds,
                 locked_candidates: finalLockedCandidates,
                 top_down_enabled: topDownEnabled,
