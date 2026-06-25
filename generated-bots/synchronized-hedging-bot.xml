@@ -332,7 +332,38 @@
                                       </block>
                                     </statement>
                                     <statement name="ELSE">
-                                      <block type="advanced_stable_restart" id="stable_restart_hedge_again"></block>
+                                      <block type="notify" id="notify_hedge_cycle_continue">
+                                        <field name="NOTIFICATION_TYPE">success</field>
+                                        <field name="NOTIFICATION_SOUND">silent</field>
+                                        <value name="MESSAGE">
+                                          <block type="text_join" id="msg_hedge_cycle_continue">
+                                            <mutation items="4"></mutation>
+                                            <value name="ADD0">
+                                              <block type="text" id="text_hedge_cycle_continue_1">
+                                                <field name="TEXT">Hedge Cycle Profitable! Continuing to next cycle. Cycles: </field>
+                                              </block>
+                                            </value>
+                                            <value name="ADD1">
+                                              <block type="variables_get" id="get_cycles_continue">
+                                                <field name="VAR" id="cycle_counter" variabletype="">Cycle Counter</field>
+                                              </block>
+                                            </value>
+                                            <value name="ADD2">
+                                              <block type="text" id="text_hedge_cycle_continue_sep">
+                                                <field name="TEXT"> / </field>
+                                              </block>
+                                            </value>
+                                            <value name="ADD3">
+                                              <block type="variables_get" id="get_target_cycles_continue">
+                                                <field name="VAR" id="profit_cycle_target" variabletype="">Profit Cycle Target</field>
+                                              </block>
+                                            </value>
+                                          </block>
+                                        </value>
+                                        <next>
+                                          <block type="advanced_stable_restart" id="stable_restart_hedge_again"></block>
+                                        </next>
+                                      </block>
                                     </statement>
                                   </block>
                                 </next>
@@ -343,7 +374,18 @@
                       </block>
                     </statement>
                     <statement name="ELSE">
-                      <block type="advanced_stable_restart" id="stable_restart_continue_hedge"></block>
+                      <block type="notify" id="notify_hedge_cycle_pending">
+                        <field name="NOTIFICATION_TYPE">warn</field>
+                        <field name="NOTIFICATION_SOUND">silent</field>
+                        <value name="MESSAGE">
+                          <block type="text" id="text_hedge_cycle_pending">
+                            <field name="TEXT">Hedge Cycle in progress. Waiting for positive cycle profit before counting...</field>
+                          </block>
+                        </value>
+                        <next>
+                          <block type="advanced_stable_restart" id="stable_restart_continue_hedge"></block>
+                        </next>
+                      </block>
                     </statement>
                   </block>
                 </statement>
@@ -478,7 +520,33 @@
                           </block>
                         </statement>
                         <statement name="ELSE">
-                          <block type="advanced_stable_restart" id="stable_restart_single_again"></block>
+                          <block type="notify" id="notify_single_continue">
+                            <field name="NOTIFICATION_TYPE">success</field>
+                            <field name="NOTIFICATION_SOUND">silent</field>
+                            <value name="MESSAGE">
+                              <block type="text_join" id="msg_single_continue">
+                                <mutation items="3"></mutation>
+                                <value name="ADD0">
+                                  <block type="text" id="text_single_continue_1">
+                                    <field name="TEXT">No TP/SL reached. Continuing. Profit: </field>
+                                  </block>
+                                </value>
+                                <value name="ADD1">
+                                  <block type="variables_get" id="get_total_profit_continue">
+                                    <field name="VAR" id="total_profit" variabletype="">Total Profit</field>
+                                  </block>
+                                </value>
+                                <value name="ADD2">
+                                  <block type="text" id="text_single_continue_2">
+                                    <field name="TEXT"> USD</field>
+                                  </block>
+                                </value>
+                              </block>
+                            </value>
+                            <next>
+                              <block type="advanced_stable_restart" id="stable_restart_single_again"></block>
+                            </next>
+                          </block>
                         </statement>
                       </block>
                     </next>
