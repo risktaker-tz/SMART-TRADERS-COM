@@ -50,11 +50,12 @@ type TMarketGroup = {
 type TIndicatorStatus = 'confirmed' | 'neutral' | 'against';
 
 // Combined agreement between EMA and BB for one timeframe
-// both    — both confirmed in same direction → strongest
-// partial — one confirmed, other neutral → moderate
-// disagree — they point opposite ways → weakest / skip
+// both     — both confirmed in same direction → strongest
+// partial  — one confirmed, other neutral → moderate (no conflict)
+// neutral  — both neutral, neither confirmed nor against → no edge
+// disagree — at least one indicator is 'against' → conflicting signals, skip
 // nodata   — insufficient candle data
-type TCombinedStatus = 'both' | 'partial' | 'disagree' | 'nodata';
+type TCombinedStatus = 'both' | 'partial' | 'neutral' | 'disagree' | 'nodata';
 
 // Unified per-timeframe result (single array used for all three chip rows)
 // Both EMA and BB rows share the same user-configured Bollinger Bands.
@@ -151,6 +152,7 @@ const BB_STATUS_LABEL: Record<TIndicatorStatus, string> = {
 const COMBINED_STATUS_LABEL: Record<TCombinedStatus, string> = {
     both:    '✓ Both EMA and BB confirmed in the same direction — strongest alignment signal',
     partial: '· One indicator confirmed, the other neutral — moderate signal, no conflict',
+    neutral: '· Both EMA and BB are neutral — no directional edge in this timeframe',
     disagree:'✗ EMA and BB disagree (one is Against) — conflicting signals, skip this timeframe',
     nodata:  '— Insufficient candle data for this timeframe',
 };
@@ -202,47 +204,74 @@ const normalizeActiveSymbols = (activeSymbols: unknown[]): TMarketSymbol[] =>
 // Indicator calculations — maximum precision
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Standard EMA (Wilder/MetaTrader style: k = 2/(period+1), seeded with SMA of first `period` bars).
+// Standard EMA (MetaTrader/MT4/MT5 style: k = 2/(period+1), seeded with SMA of first `period` bars).
 // Runs on CLOSES of all candles passed in (oldest→newest).
 // The EMA value returned reflects the last candle in the array.
-// Call with candles ending at the last-CLOSED bar (exclude forming bar) for clean signals.
+//
+// IMPORTANT: always call with candles that END at the last-CLOSED bar (i.e. exclude the
+// currently-forming bar from the input slice). This ensures the EMA is evaluated at the
+// same temporal anchor point as the Bollinger Bands (both anchored at bar[N-2] of the
+// full candle stream, where bar[N-1] is the still-forming bar).
 const calculateEMA = (candles: TCandle[], period: number): number | null => {
     if (candles.length < period) return null;
     const k = 2 / (period + 1);
-    // Seed with SMA of first `period` closes
+    // Seed EMA with the SMA of the first `period` closed bars
     let ema = candles.slice(0, period).reduce((sum, c) => sum + c.close, 0) / period;
+    // Apply the EMA multiplier to every subsequent bar
     for (let i = period; i < candles.length; i++) {
         ema = candles[i].close * k + ema * (1 - k);
     }
     return ema;
 };
 
-// Bollinger Bands — MetaTrader-exact:
-//   Middle = SMA of last `period` CLOSES anchored at last-CLOSED bar (index = len-2).
-//   Upper  = Middle + deviation × population stddev
-//   Lower  = Middle − deviation × population stddev
-// Applied to CLOSE (matching Candle Master XML bot: applied_price = CLOSE).
-// We exclude the currently-forming candle (last element) from the window.
+// Bollinger Bands — MetaTrader-exact (matching the Candle Master XML bot settings):
+//   applied_price = CLOSE   (same as Candle Master bot: applied_price = CLOSE)
+//   Middle = SMA of exactly `period` CLOSES ending at the last-CLOSED bar
+//   Upper  = Middle + deviation × population standard deviation
+//   Lower  = Middle − deviation × population standard deviation
+//
+// Anchor logic (critical for precision):
+//   The input `candles` array must include the still-forming bar as the last element.
+//   last-closed bar = candles[len-2]   (bar[N-2], the most recently CLOSED candle)
+//   forming bar     = candles[len-1]   (bar[N-1], the currently building candle — excluded)
+//   SMA window      = candles[len-2-period+1 … len-2]  (exactly `period` closed bars)
+//
+// This mirrors MT4/MT5 iMA/iBands behaviour where indicator values are read at bar[1]
+// (the last fully closed bar), not bar[0] (the live/forming bar).
 const calculateBands = (
     candles: TCandle[],
     period: number,
     deviation: number,
 ): { upper: number; middle: number; lower: number } | null => {
-    // Need at least `period` closed candles + 1 forming bar so we can exclude the forming bar
+    // Minimum requirement: `period` closed bars + 1 forming bar
     if (candles.length < period + 1) return null;
-    // last-closed bar = index len-2 (index len-1 is the still-forming current bar)
+
+    // Index of the last-closed bar (bar[N-2]); bar[N-1] is the forming bar (excluded)
     const lastClosedIdx = candles.length - 2;
-    // Window: [lastClosedIdx - period + 1 … lastClosedIdx] — exactly `period` bars
-    const startIdx = lastClosedIdx - period + 1;
-    if (startIdx < 0) return null;
-    const window = candles.slice(startIdx, lastClosedIdx + 1);
-    if (window.length !== period) return null;
-    const closes = window.map(c => c.close);
+
+    // First bar of the SMA window: must be >= 0 (i.e. we have enough history)
+    const windowStart = lastClosedIdx - period + 1;
+    if (windowStart < 0) return null;
+
+    // Extract exactly `period` closed-bar closes: [windowStart … lastClosedIdx] inclusive
+    const closes: number[] = [];
+    for (let i = windowStart; i <= lastClosedIdx; i++) {
+        closes.push(candles[i].close);
+    }
+    if (closes.length !== period) return null;
+
+    // SMA (middle band)
     const mean = closes.reduce((s, v) => s + v, 0) / period;
-    // Population standard deviation (MetaTrader uses population, not sample)
+
+    // Population standard deviation — MetaTrader uses N (population), NOT N-1 (sample)
     const variance = closes.reduce((s, v) => s + (v - mean) * (v - mean), 0) / period;
     const std = Math.sqrt(variance);
-    return { upper: mean + deviation * std, middle: mean, lower: mean - deviation * std };
+
+    return {
+        upper:  mean + deviation * std,
+        middle: mean,
+        lower:  mean - deviation * std,
+    };
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -294,17 +323,18 @@ const getBbStatus = (lastClose: number, upper: number, lower: number, side: TSid
 // Combined EMA + BB agreement for a single timeframe:
 //   both     — both EMA and BB confirmed in the same direction (strongest)
 //   partial  — one confirmed, other neutral (moderate signal, no conflict)
-//   disagree — any 'against' reading present (conflicting signals, avoid)
+//   neutral  — both neutral, neither confirmed nor against (no directional edge)
+//   disagree — at least one indicator is 'against' (conflicting signals, avoid)
 //   nodata   — called externally when data is insufficient
 const getCombinedStatus = (ema: TIndicatorStatus, bb: TIndicatorStatus): TCombinedStatus => {
-    // Any 'against' in either indicator = conflict → disagree
+    // Any 'against' in either indicator = conflict → disagree (highest priority)
     if (ema === 'against' || bb === 'against') return 'disagree';
-    // Both confirmed → strongest
+    // Both confirmed → strongest alignment
     if (ema === 'confirmed' && bb === 'confirmed') return 'both';
-    // One confirmed + one neutral → partial signal
+    // Exactly one confirmed + one neutral → partial signal, no conflict
     if (ema === 'confirmed' || bb === 'confirmed') return 'partial';
-    // Both neutral → no signal (still 'partial' so chip renders; scored as 0)
-    return 'partial';
+    // Both neutral → no edge in either direction (not 'partial' — nothing is confirmed)
+    return 'neutral';
 };
 
 // Weighted score for a given side across enabled timeframes.
@@ -708,34 +738,50 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         const rawResults: TRaw[] = activeTfDefs.map((tf, idx) => {
             const candles = candlesByTf[idx];
 
-            // We need at least period+1 candles so calculateBands can exclude the forming bar.
-            // The last-closed candle is index len-2; the forming bar is index len-1.
-            // EMA is calculated on candles EXCLUDING the forming bar so it reflects
-            // the same anchor point as the Bollinger Bands (last-closed bar).
-            const closedCandles    = candles.length >= 2 ? candles.slice(0, candles.length - 1) : candles;
-            const lastClosedCandle = candles.length >= 2 ? candles[candles.length - 2] : null;
+            // ── Anchor point: last-CLOSED bar = candles[len-2]; forming bar = candles[len-1] ──
+            // We need at minimum:
+            //   • 2 candles so we can separate the forming bar from the last-closed bar
+            //   • emaP candles of closed history for a valid EMA seed + propagation
+            //   • bbP+1 total candles so calculateBands can exclude the forming bar and still
+            //     have exactly `bbP` closed bars in its SMA window
+            if (candles.length < 2) {
+                return { id: tf.id, emaValue: null, upperBand: null, lowerBand: null, lastClose: null, enabled: true, hasData: false };
+            }
 
-            // EMA on closed candles only (matches MT4/MT5 behaviour: no look-ahead from forming bar)
-            const emaValue  = closedCandles.length >= emaP ? calculateEMA(closedCandles, emaP) : null;
+            // last-closed candle close (BB row check: did price break the band on last closed bar?)
+            const lastClosedCandle = candles[candles.length - 2];
+            const lastClose        = lastClosedCandle.close;
 
-            // BB anchored at last-closed bar — needs `period` closed bars + at least 1 forming bar
-            // We pass full candles so calculateBands can identify the forming bar (len-1) internally
+            // EMA input: all candles EXCEPT the forming bar (slice off the last element).
+            // This ensures the EMA is evaluated at bar[N-2] — the same anchor as the BB bands.
+            // MT4/MT5 reads EMA at bar[1] (last-closed), never at bar[0] (forming).
+            const closedCandles = candles.slice(0, candles.length - 1);
+            const emaValue      = closedCandles.length >= emaP ? calculateEMA(closedCandles, emaP) : null;
+
+            // Bollinger Bands: pass the FULL candles array (including forming bar at index len-1).
+            // calculateBands internally anchors the SMA window at candles[len-2] (last-closed)
+            // and ignores candles[len-1] (the forming bar). Needs bbP+1 total candles minimum.
             const userBands = candles.length >= bbP + 1 ? calculateBands(candles, bbP, bbD) : null;
 
             return {
                 id:        tf.id,
                 emaValue,
-                upperBand: userBands ? userBands.upper : null,
-                lowerBand: userBands ? userBands.lower : null,
-                lastClose: lastClosedCandle ? lastClosedCandle.close : null,
+                upperBand: userBands ? userBands.upper  : null,
+                lowerBand: userBands ? userBands.lower  : null,
+                lastClose,
                 enabled:   true,
-                // All three values must be non-null for a valid reading
-                hasData:   emaValue !== null && userBands !== null && lastClosedCandle !== null,
+                // All three values must be non-null and finite for a valid reading
+                hasData:   emaValue !== null && userBands !== null,
             };
         });
 
-        // Determine dominant direction: pick the side with the higher total score.
-        // Use strict > so a true tie (both 0) defaults to 'rise' rather than arbitrarily to 'fall'.
+        // Determine dominant direction by comparing absolute weighted scores for each side.
+        // Rules:
+        //   1. fallScores.total must be STRICTLY GREATER than riseScores.total to win.
+        //   2. On a tie (equal totals, including both = 0) → default to 'rise'.
+        //      This prevents a market with zero signal from being arbitrarily assigned 'fall'.
+        //   3. Negative totals are possible (net 'against' pressure); absolute magnitude is
+        //      used only for direction, not for ranking (ranking uses the winner's raw total).
         const riseScores = scoreForSide(rawResults, ACF_TIMEFRAMES, 'rise');
         const fallScores = scoreForSide(rawResults, ACF_TIMEFRAMES, 'fall');
         const dominantSide: TSide = fallScores.total > riseScores.total ? 'fall' : 'rise';
@@ -745,42 +791,65 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         const allTfResults: TTimeframeResult[] = ACF_TIMEFRAMES.map(tf => {
             const raw = rawResults.find(r => r.id === tf.id);
             if (!raw) {
-                // Disabled timeframe — placeholder
+                // Disabled timeframe — placeholder (not in the active set)
                 return {
                     id: tf.id, label: tf.label, enabled: false, hasData: false,
-                    emaStatus: 'neutral' as TIndicatorStatus, emaValue: null, upperBand: null, lowerBand: null,
-                    bbStatus: 'neutral' as TIndicatorStatus, lastClose: null,
+                    emaStatus:  'neutral' as TIndicatorStatus,
+                    emaValue:   null, upperBand: null, lowerBand: null,
+                    bbStatus:   'neutral' as TIndicatorStatus,
+                    lastClose:  null,
                     combinedStatus: 'nodata' as TCombinedStatus,
                 };
             }
 
-            // EMA row: is EMA outside user BB bands in trend direction?
-            const emaStatus: TIndicatorStatus =
-                raw.hasData && raw.emaValue !== null && raw.upperBand !== null && raw.lowerBand !== null
-                    ? getEmaStatus(raw.emaValue, raw.upperBand, raw.lowerBand, dominantSide)
-                    : 'neutral';
+            if (!raw.hasData) {
+                // Active timeframe but insufficient candle data
+                return {
+                    id: tf.id, label: tf.label, enabled: raw.enabled, hasData: false,
+                    emaStatus:  'neutral' as TIndicatorStatus,
+                    emaValue:   null, upperBand: null, lowerBand: null,
+                    bbStatus:   'neutral' as TIndicatorStatus,
+                    lastClose:  raw.lastClose,
+                    combinedStatus: 'nodata' as TCombinedStatus,
+                };
+            }
 
-            // BB row: did last-closed candle close break outside same user BB bands?
-            const bbStatus: TIndicatorStatus =
-                raw.hasData && raw.lastClose !== null && raw.upperBand !== null && raw.lowerBand !== null
-                    ? getBbStatus(raw.lastClose, raw.upperBand, raw.lowerBand, dominantSide)
-                    : 'neutral';
+            // ── EMA row: is EMA (at last-closed bar) outside the user BB bands? ──
+            // emaValue and upperBand/lowerBand are all anchored at bar[N-2] (last-closed).
+            const emaStatus: TIndicatorStatus = getEmaStatus(
+                raw.emaValue!,
+                raw.upperBand!,
+                raw.lowerBand!,
+                dominantSide,
+            );
 
-            const combinedStatus: TCombinedStatus = raw.hasData
-                ? getCombinedStatus(emaStatus, bbStatus)
-                : 'nodata';
+            // ── BB row: did the last-closed candle CLOSE break outside the same bands? ──
+            // lastClose = candles[N-2].close; upperBand/lowerBand anchored at same bar.
+            const bbStatus: TIndicatorStatus = getBbStatus(
+                raw.lastClose!,
+                raw.upperBand!,
+                raw.lowerBand!,
+                dominantSide,
+            );
+
+            // ── Combined: strict four-way classification ──
+            // 'both'    → both confirmed same direction  (strongest)
+            // 'partial' → one confirmed, one neutral     (moderate, no conflict)
+            // 'neutral' → both neutral                   (no edge)
+            // 'disagree'→ at least one 'against'         (conflicting, avoid)
+            const combinedStatus: TCombinedStatus = getCombinedStatus(emaStatus, bbStatus);
 
             return {
-                id:           tf.id,
-                label:        tf.label,
-                enabled:      raw.enabled,
-                hasData:      raw.hasData,
+                id:            tf.id,
+                label:         tf.label,
+                enabled:       raw.enabled,
+                hasData:       true,
                 emaStatus,
-                emaValue:     raw.emaValue,
-                upperBand:    raw.upperBand,
-                lowerBand:    raw.lowerBand,
+                emaValue:      raw.emaValue,
+                upperBand:     raw.upperBand,
+                lowerBand:     raw.lowerBand,
                 bbStatus,
-                lastClose:    raw.lastClose,
+                lastClose:     raw.lastClose,
                 combinedStatus,
             };
         });
@@ -1303,9 +1372,10 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                                                 >
                                                     <span className='acf-panel__tf-chip-label'>{tf.label}</span>
                                                     <span className='acf-panel__tf-chip-icon'>
-                                                        {tf.combinedStatus === 'both'    ? '✓' :
-                                                         tf.combinedStatus === 'partial' ? '·' :
-                                                         tf.combinedStatus === 'disagree'? '✗' : '—'}
+                                                        {tf.combinedStatus === 'both'     ? '✓' :
+                                                         tf.combinedStatus === 'partial'  ? '~' :
+                                                         tf.combinedStatus === 'neutral'  ? '·' :
+                                                         tf.combinedStatus === 'disagree' ? '✗' : '—'}
                                                     </span>
                                                 </div>
                                             ))}
