@@ -57,20 +57,21 @@ type TIndicatorStatus = 'confirmed' | 'neutral' | 'against';
 type TCombinedStatus = 'both' | 'partial' | 'disagree' | 'nodata';
 
 // Unified per-timeframe result (single array used for all three chip rows)
+// Both EMA and BB rows share the same user-configured Bollinger Bands.
+// EMA row: is the EMA value outside the bands in the trend direction?
+// BB  row: did the last-closed candle close break outside the same bands?
 type TTimeframeResult = {
     id: string;
     label: string;
     enabled: boolean;
-    // EMA relative to user-configured Bollinger Bands
+    // EMA vs user BB bands
     emaStatus: TIndicatorStatus;
     emaValue: number | null;
-    upperBand: number | null;   // user BB upper  (period=bbPeriod, dev=bbDeviation)
-    lowerBand: number | null;   // user BB lower
-    // Candle Master BB breakout (period=10, dev=0.9)
+    upperBand: number | null;  // user BB upper (period=bbPeriod, dev=bbDeviation)
+    lowerBand: number | null;  // user BB lower
+    // Last-closed candle close vs same user BB bands
     bbStatus: TIndicatorStatus;
-    lastClose: number | null;   // last-closed candle close
-    cmUpperBand: number | null; // CM BB upper
-    cmLowerBand: number | null; // CM BB lower
+    lastClose: number | null;
     // Combined EMA + BB agreement
     combinedStatus: TCombinedStatus;
     hasData: boolean;
@@ -133,10 +134,6 @@ const DURATION_UNITS: Array<{ label: string; value: TDurationUnit }> = [
 ];
 
 const CANDLE_GRANULARITIES = [60,120,180,300,600,900,1200,1800,2700,3600,7200,10800,14400,21600,36000,43200,64800,86400];
-
-// Candle Master BB parameters (period=10, deviation=0.9) — mirrors the XML bot exactly
-const CM_BB_PERIOD    = 10;
-const CM_BB_DEVIATION = 0.9;
 
 // Status label tooltips
 const EMA_STATUS_LABEL: Record<TIndicatorStatus, string> = {
@@ -275,11 +272,12 @@ const getCombinedStatus = (ema: TIndicatorStatus, bb: TIndicatorStatus): TCombin
 };
 
 // Weighted score for a given side across enabled timeframes.
+// Both EMA and BB rows use the same user-configured Bollinger Bands (bbPeriod, bbDeviation).
 // EMA contribution: confirmed=+weight, neutral=0, against=-weight*0.5
 // BB  contribution: confirmed=+weight, neutral=0, against=-weight*0.5
-// Combined bonus: if both confirmed → extra +weight*0.5 (reward full alignment)
+// Alignment bonus: if both EMA & BB confirmed → extra +weight*0.5
 const scoreForSide = (
-    tfResults: Array<{ id: string; emaValue: number | null; upperBand: number | null; lowerBand: number | null; lastClose: number | null; cmUpperBand: number | null; cmLowerBand: number | null; enabled: boolean; hasData: boolean }>,
+    tfResults: Array<{ id: string; emaValue: number | null; upperBand: number | null; lowerBand: number | null; lastClose: number | null; enabled: boolean; hasData: boolean }>,
     tfDefs: TTimeframeDef[],
     side: TSide,
 ): { total: number; emaOnly: number; bbOnly: number } => {
@@ -290,7 +288,7 @@ const scoreForSide = (
         if (!def) return;
         const w = def.weight;
 
-        // EMA score component
+        // EMA score: is EMA outside the user BB bands in trend direction?
         let emaScore = 0;
         if (tf.emaValue !== null && tf.upperBand !== null && tf.lowerBand !== null) {
             const es = getEmaStatus(tf.emaValue, tf.upperBand, tf.lowerBand, side);
@@ -298,15 +296,15 @@ const scoreForSide = (
             else if (es === 'against') emaScore = -w * 0.5;
         }
 
-        // BB score component (Candle Master style)
+        // BB score: did last-closed candle close break outside the same user BB bands?
         let bbScore = 0;
-        if (tf.lastClose !== null && tf.cmUpperBand !== null && tf.cmLowerBand !== null) {
-            const bs = getBbStatus(tf.lastClose, tf.cmUpperBand, tf.cmLowerBand, side);
+        if (tf.lastClose !== null && tf.upperBand !== null && tf.lowerBand !== null) {
+            const bs = getBbStatus(tf.lastClose, tf.upperBand, tf.lowerBand, side);
             if (bs === 'confirmed') bbScore = w;
             else if (bs === 'against') bbScore = -w * 0.5;
         }
 
-        // Alignment bonus when both confirm
+        // Alignment bonus when both confirm simultaneously
         const alignBonus = (emaScore > 0 && bbScore > 0) ? w * 0.5 : 0;
 
         emaOnly += emaScore;
@@ -396,8 +394,8 @@ type TSettings = {
 
 const DEFAULT_SETTINGS: TSettings = {
     emaPeriod:      '50',
-    bbPeriod:       '20',
-    bbDeviation:    '2',
+    bbPeriod:       '10',
+    bbDeviation:    '0.900',
     enabledTfIds:   Array.from(DEFAULT_ENABLED_TF_IDS),
     selectedGroupIds: Array.from(DEFAULT_ENABLED_GROUPS),
     expandedGroupId:  '',
@@ -641,50 +639,48 @@ const AdvancedCandleMasterFilters: React.FC = () => {
     // ── Score a single market ─────────────────────────────────────────────────
     const scoreMarket = React.useCallback(async (market: TMarketSymbol): Promise<TFilterCandidate | null> => {
         const emaP = Math.max(2, Math.round(Number(emaPeriod) || 50));
-        const bbP  = Math.max(2, Math.round(Number(bbPeriod)  || 20));
-        const bbD  = Math.max(0.1, Number(bbDeviation) || 2);
+        // BB period and deviation are fully user-controlled — default matches Candle Master (10, 0.9)
+        const bbP  = Math.max(2, Math.round(Number(bbPeriod)  || 10));
+        const bbD  = Math.max(0.1, Number(bbDeviation) || 0.9);
 
         const activeTfDefs = ACF_TIMEFRAMES.filter(tf => enabledTfIds.includes(tf.id));
         if (!activeTfDefs.length) return null;
 
-        // Fetch enough candles for EMA warmup, user BB, and CM BB (whichever needs most)
-        const minCount = Math.max(emaP, bbP + 2, CM_BB_PERIOD + 2) + 10;
+        // Fetch enough candles for EMA warmup and BB calculation
+        const minCount = Math.max(emaP, bbP + 2) + 10;
 
         const settled = await Promise.allSettled(
             activeTfDefs.map(tf => fetchCandles(market.symbol, tf.granularity, Math.max(tf.candleCount, minCount)))
         );
         const candlesByTf = settled.map(r => r.status === 'fulfilled' ? r.value : []);
 
-        // Build raw per-timeframe data: store all raw values for scoring both sides
+        // Build raw per-timeframe data using the single user-configured BB (period + deviation)
+        // Both EMA row and BB row use these same bands — EMA row: is EMA outside bands?
+        // BB row: is last-closed candle close outside bands?
         type TRaw = {
             id: string;
             emaValue: number | null;
-            upperBand: number | null;   // user BB
-            lowerBand: number | null;
-            lastClose: number | null;
-            cmUpperBand: number | null; // CM BB
-            cmLowerBand: number | null;
+            upperBand: number | null;  // user BB upper
+            lowerBand: number | null;  // user BB lower
+            lastClose: number | null;  // last-closed candle close (for BB row)
             enabled: boolean;
             hasData: boolean;
         };
 
         const rawResults: TRaw[] = activeTfDefs.map((tf, idx) => {
-            const candles  = candlesByTf[idx];
-            const emaValue = candles.length >= emaP ? calculateEMA(candles, emaP) : null;
-            const userBands = candles.length >= bbP + 2 ? calculateBands(candles, bbP, bbD) : null;
-            const cmBands   = candles.length >= CM_BB_PERIOD + 2 ? calculateBands(candles, CM_BB_PERIOD, CM_BB_DEVIATION) : null;
+            const candles          = candlesByTf[idx];
+            const emaValue         = candles.length >= emaP      ? calculateEMA(candles, emaP) : null;
+            const userBands        = candles.length >= bbP + 2   ? calculateBands(candles, bbP, bbD) : null;
             const lastClosedCandle = candles.length >= 2 ? candles[candles.length - 2] : (candles.length === 1 ? candles[0] : null);
 
             return {
-                id:          tf.id,
+                id:        tf.id,
                 emaValue,
-                upperBand:   userBands ? userBands.upper : null,
-                lowerBand:   userBands ? userBands.lower : null,
-                lastClose:   lastClosedCandle ? lastClosedCandle.close : null,
-                cmUpperBand: cmBands ? cmBands.upper : null,
-                cmLowerBand: cmBands ? cmBands.lower : null,
-                enabled:     true,
-                hasData:     emaValue !== null && userBands !== null && cmBands !== null && lastClosedCandle !== null,
+                upperBand: userBands ? userBands.upper : null,
+                lowerBand: userBands ? userBands.lower : null,
+                lastClose: lastClosedCandle ? lastClosedCandle.close : null,
+                enabled:   true,
+                hasData:   emaValue !== null && userBands !== null && lastClosedCandle !== null,
             };
         });
 
@@ -702,19 +698,21 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                 return {
                     id: tf.id, label: tf.label, enabled: false, hasData: false,
                     emaStatus: 'neutral' as TIndicatorStatus, emaValue: null, upperBand: null, lowerBand: null,
-                    bbStatus: 'neutral' as TIndicatorStatus, lastClose: null, cmUpperBand: null, cmLowerBand: null,
+                    bbStatus: 'neutral' as TIndicatorStatus, lastClose: null,
                     combinedStatus: 'nodata' as TCombinedStatus,
                 };
             }
 
+            // EMA row: is EMA outside user BB bands in trend direction?
             const emaStatus: TIndicatorStatus =
                 raw.hasData && raw.emaValue !== null && raw.upperBand !== null && raw.lowerBand !== null
                     ? getEmaStatus(raw.emaValue, raw.upperBand, raw.lowerBand, dominantSide)
                     : 'neutral';
 
+            // BB row: did last-closed candle close break outside same user BB bands?
             const bbStatus: TIndicatorStatus =
-                raw.hasData && raw.lastClose !== null && raw.cmUpperBand !== null && raw.cmLowerBand !== null
-                    ? getBbStatus(raw.lastClose, raw.cmUpperBand, raw.cmLowerBand, dominantSide)
+                raw.hasData && raw.lastClose !== null && raw.upperBand !== null && raw.lowerBand !== null
+                    ? getBbStatus(raw.lastClose, raw.upperBand, raw.lowerBand, dominantSide)
                     : 'neutral';
 
             const combinedStatus: TCombinedStatus = raw.hasData
@@ -732,8 +730,6 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                 lowerBand:    raw.lowerBand,
                 bbStatus,
                 lastClose:    raw.lastClose,
-                cmUpperBand:  raw.cmUpperBand,
-                cmLowerBand:  raw.cmLowerBand,
                 combinedStatus,
             };
         });
