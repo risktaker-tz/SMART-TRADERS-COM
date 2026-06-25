@@ -142,8 +142,8 @@ const CANDLE_TIMEFRAME_MODES = new Set([
     '43200',
     '64800',
     '86400',
-    '604800',
-    '2592000',
+    '604800',   // Weekly
+    '2592000',  // Monthly
     '31536000',
 ]);
 const riseFallSupportCache = new Map<string, boolean>();
@@ -653,21 +653,25 @@ const CandleMasterScanner = () => {
 
     const scoreMarket = React.useCallback(
         async (market: TMarketSymbol): Promise<TCandidate[]> => {
-            // Fetch all required candle data in parallel
+            // Fetch all required candle data in parallel.
+            // Monthly (2592000s) and Weekly (604800s) are always fetched — they anchor the
+            // top-down hierarchy and contribute to scoring in every mode.
             const candleFetches: [string, number][] = [
-                [market.symbol, 86400],  // Daily
-                [market.symbol, 14400],  // 4-hour
-                [market.symbol, 3600],   // 1-hour
-                [market.symbol, getNearestCandleGranularity(bbTime, bbTimeUnit)],  // Execution candle
+                [market.symbol, 2592000], // Monthly
+                [market.symbol, 604800],  // Weekly
+                [market.symbol, 86400],   // Daily
+                [market.symbol, 14400],   // 4-hour
+                [market.symbol, 3600],    // 1-hour
+                [market.symbol, getNearestCandleGranularity(bbTime, bbTimeUnit)], // Execution candle
             ];
             if (qualityTimeframeEnabled || fullTimeframeAlignmentEnabled) {
                 candleFetches.push(
-                    [market.symbol, 1800],  // 30-minute
-                    [market.symbol, 900],   // 15-minute
-                    [market.symbol, 300],   // 5-minute
+                    [market.symbol, 1800], // 30-minute
+                    [market.symbol, 900],  // 15-minute
+                    [market.symbol, 300],  // 5-minute
                 );
                 if (m1FilterEnabled) {
-                    candleFetches.push([market.symbol, 60]);  // 1-minute
+                    candleFetches.push([market.symbol, 60]); // 1-minute
                 }
             }
 
@@ -675,23 +679,32 @@ const CandleMasterScanner = () => {
                 fetchCandles(sym, gran, 80)
             ));
 
-            const daily = allResponses[0];
-            const fourHour = allResponses[1];
-            const oneHour = allResponses[2];
-            const execution = allResponses[3];
+            // Index mapping — Monthly and Weekly now occupy slots 0 and 1
+            const monthly  = allResponses[0];
+            const weekly   = allResponses[1];
+            const daily    = allResponses[2];
+            const fourHour = allResponses[3];
+            const oneHour  = allResponses[4];
+            const execution = allResponses[5];
 
-            const dailyCandle = getLastClosedCandle(daily);
+            const monthlyCandle  = getLastClosedCandle(monthly);
+            const weeklyCandle   = getLastClosedCandle(weekly);
+            const dailyCandle    = getLastClosedCandle(daily);
             const fourHourCandle = getLastClosedCandle(fourHour);
-            const oneHourCandle = getLastClosedCandle(oneHour);
+            const oneHourCandle  = getLastClosedCandle(oneHour);
             const executionCandle = getLastClosedCandle(execution);
-            const oneHourBands = calculateBands(oneHour, 10, 0.9);
+
+            // BB bands for the two new macro timeframes (always computed)
+            const monthlyBands  = calculateBands(monthly, 10, 0.9);
+            const weeklyBands   = calculateBands(weekly, 10, 0.9);
+            const oneHourBands  = calculateBands(oneHour, 10, 0.9);
             const executionBands = calculateBands(execution, 10, 0.9);
 
-            if (!dailyCandle || !fourHourCandle || !oneHourCandle || !executionCandle || !oneHourBands || !executionBands) {
+            if (!monthlyCandle || !weeklyCandle || !dailyCandle || !fourHourCandle || !oneHourCandle || !executionCandle || !oneHourBands || !executionBands) {
                 return [];
             }
 
-            // Parse lower timeframe data when qualityTimeframeEnabled is active
+            // Lower / mid timeframe variables (populated when relevant filters are on)
             let thirtyMinCandle: TCandle | null = null;
             let fifteenMinCandle: TCandle | null = null;
             let fiveMinCandle: TCandle | null = null;
@@ -704,21 +717,22 @@ const CandleMasterScanner = () => {
             let oneMinBands: ReturnType<typeof calculateBands> | null = null;
 
             if (qualityTimeframeEnabled || fullTimeframeAlignmentEnabled) {
-                dailyBands = calculateBands(daily, 10, 0.9);
+                dailyBands    = calculateBands(daily, 10, 0.9);
                 fourHourBands = calculateBands(fourHour, 10, 0.9);
-                const thirtyMinData = allResponses[4];
-                const fifteenMinData = allResponses[5];
-                const fiveMinData = allResponses[6];
-                thirtyMinCandle = getLastClosedCandle(thirtyMinData);
+                // Slots 6, 7, 8 are 30m, 15m, 5m (shifted by 2 due to MN + W1 insertion)
+                const thirtyMinData  = allResponses[6];
+                const fifteenMinData = allResponses[7];
+                const fiveMinData    = allResponses[8];
+                thirtyMinCandle  = getLastClosedCandle(thirtyMinData);
                 fifteenMinCandle = getLastClosedCandle(fifteenMinData);
-                fiveMinCandle = getLastClosedCandle(fiveMinData);
-                thirtyMinBands = calculateBands(thirtyMinData, 10, 0.9);
-                fifteenMinBands = calculateBands(fifteenMinData, 10, 0.9);
-                fiveMinBands = calculateBands(fiveMinData, 10, 0.9);
-                if (m1FilterEnabled && allResponses.length > 7) {
-                    const oneMinData = allResponses[7];
-                    oneMinCandle = getLastClosedCandle(oneMinData);
-                    oneMinBands = calculateBands(oneMinData, 10, 0.9);
+                fiveMinCandle    = getLastClosedCandle(fiveMinData);
+                thirtyMinBands   = calculateBands(thirtyMinData, 10, 0.9);
+                fifteenMinBands  = calculateBands(fifteenMinData, 10, 0.9);
+                fiveMinBands     = calculateBands(fiveMinData, 10, 0.9);
+                if (m1FilterEnabled && allResponses.length > 9) {
+                    const oneMinData = allResponses[9];
+                    oneMinCandle  = getLastClosedCandle(oneMinData);
+                    oneMinBands   = calculateBands(oneMinData, 10, 0.9);
                 }
             }
 
@@ -729,7 +743,15 @@ const CandleMasterScanner = () => {
             allowedSides.forEach(side => {
                 const isRise = side === 'rise';
 
-                // Core higher timeframe checks (always evaluated)
+                // ── Macro timeframe directional bias (always evaluated) ──────────────
+                // Monthly: candle close vs open gives macro trend direction
+                const mnBullish = monthlyCandle.close > monthlyCandle.open;
+                // Weekly: BB breakout check (same logic as other higher TFs)
+                const w1AboveBB = weeklyBands
+                    ? (isRise ? weeklyCandle.close > weeklyBands.upper : weeklyCandle.close < weeklyBands.lower)
+                    : (isRise ? weeklyCandle.close > weeklyCandle.open : weeklyCandle.close < weeklyCandle.open);
+
+                // ── Core higher timeframe checks (always evaluated) ──────────────────
                 const d1Bullish = dailyCandle.close > dailyCandle.open;
                 const h4Bullish = fourHourCandle.close > fourHourCandle.open;
                 const h1AboveBB = isRise
@@ -741,9 +763,22 @@ const CandleMasterScanner = () => {
 
                 // H1 must be a confirmed breakout — required for valid directional strength
                 const h1Confirmed = h1AboveBB;
-                const topDownOk = d1Bullish && h4Bullish && h1Confirmed;
 
-                // Distance measurements (always calculated)
+                // Top-down now flows from Monthly → Weekly → D1 → H4 → H1
+                const macroAligned = isRise ? mnBullish && w1AboveBB : !mnBullish && w1AboveBB;
+                const topDownOk    = macroAligned && d1Bullish && h4Bullish && h1Confirmed;
+
+                // ── Distance measurements (always calculated) ────────────────────────
+                const mnDistance = monthlyBands
+                    ? (isRise
+                        ? (monthlyCandle.close - monthlyBands.upper) / monthlyBands.middle
+                        : (monthlyBands.lower - monthlyCandle.close) / monthlyBands.middle)
+                    : 0;
+                const w1Distance = weeklyBands
+                    ? (isRise
+                        ? (weeklyCandle.close - weeklyBands.upper) / weeklyBands.middle
+                        : (weeklyBands.lower - weeklyCandle.close) / weeklyBands.middle)
+                    : 0;
                 const oneHourDistance = isRise
                     ? (oneHourCandle.close - oneHourBands.upper) / oneHourBands.middle
                     : (oneHourBands.lower - oneHourCandle.close) / oneHourBands.middle;
@@ -752,55 +787,64 @@ const CandleMasterScanner = () => {
                     : (executionBands.lower - executionCandle.close) / executionBands.middle;
                 const candleStrength = getBodyStrength(executionCandle);
 
-                // --- Full timeframe alignment scoring (overrides all when enabled) ---
+                // ── Full timeframe alignment scoring ─────────────────────────────────
                 let score: number;
                 let reasons: string[] = [];
 
                 if (fullTimeframeAlignmentEnabled && dailyBands && fourHourBands && thirtyMinBands && fifteenMinBands && fiveMinBands) {
-                    // Check each timeframe for above-upper (rise) / below-lower (fall) alignment
-                    const d1Ok = dailyBands && (isRise ? dailyCandle.close > dailyBands.upper : dailyCandle.close < dailyBands.lower);
+                    // MN: BB breakout check
+                    const mnOk = monthlyBands
+                        ? (isRise ? monthlyCandle.close > monthlyBands.upper : monthlyCandle.close < monthlyBands.lower)
+                        : mnBullish;
+                    // W1: BB breakout check
+                    const w1Ok = w1AboveBB;
+                    const d1Ok = dailyBands    && (isRise ? dailyCandle.close > dailyBands.upper       : dailyCandle.close < dailyBands.lower);
                     const h4Ok = fourHourBands && (isRise ? fourHourCandle.close > fourHourBands.upper : fourHourCandle.close < fourHourBands.lower);
-                    const h1Ok = oneHourBands && (isRise ? oneHourCandle.close > oneHourBands.upper : oneHourCandle.close < oneHourBands.lower);
-                    const thirtyOk = thirtyMinBands && thirtyMinCandle && (isRise ? thirtyMinCandle.close > thirtyMinBands.upper : thirtyMinCandle.close < thirtyMinBands.lower);
+                    const h1Ok = oneHourBands  && (isRise ? oneHourCandle.close > oneHourBands.upper   : oneHourCandle.close < oneHourBands.lower);
+                    const thirtyOk  = thirtyMinBands  && thirtyMinCandle  && (isRise ? thirtyMinCandle.close > thirtyMinBands.upper   : thirtyMinCandle.close < thirtyMinBands.lower);
                     const fifteenOk = fifteenMinBands && fifteenMinCandle && (isRise ? fifteenMinCandle.close > fifteenMinBands.upper : fifteenMinCandle.close < fifteenMinBands.lower);
-                    const fiveOk = fiveMinBands && fiveMinCandle && (isRise ? fiveMinCandle.close > fiveMinBands.upper : fiveMinCandle.close < fiveMinBands.lower);
-                    const oneOk = !m1FilterEnabled || (oneMinBands && oneMinCandle && (isRise ? oneMinCandle.close > oneMinBands.upper : oneMinCandle.close < oneMinBands.lower));
+                    const fiveOk    = fiveMinBands    && fiveMinCandle    && (isRise ? fiveMinCandle.close > fiveMinBands.upper       : fiveMinCandle.close < fiveMinBands.lower);
+                    const oneOk     = !m1FilterEnabled || (oneMinBands && oneMinCandle && (isRise ? oneMinCandle.close > oneMinBands.upper : oneMinCandle.close < oneMinBands.lower));
 
-                    // Compute distances for each confirming timeframe
-                    const d1Dist = d1Ok && dailyBands ? Math.max(0, isRise ? (dailyCandle.close - dailyBands.upper) / dailyBands.middle : (dailyBands.lower - dailyCandle.close) / dailyBands.middle) : 0;
-                    const h4Dist = h4Ok && fourHourBands ? Math.max(0, isRise ? (fourHourCandle.close - fourHourBands.upper) / fourHourBands.middle : (fourHourBands.lower - fourHourCandle.close) / fourHourBands.middle) : 0;
-                    const h1Dist = h1Ok ? Math.max(0, oneHourDistance) : 0;
-                    const thirtyDist = thirtyOk && thirtyMinBands ? Math.max(0, isRise ? (thirtyMinCandle!.close - thirtyMinBands.upper) / thirtyMinBands.middle : (thirtyMinBands.lower - thirtyMinCandle!.close) / thirtyMinBands.middle) : 0;
+                    // Distances for each confirming timeframe
+                    const mnDist  = mnOk && monthlyBands  ? Math.max(0, isRise ? (monthlyCandle.close - monthlyBands.upper) / monthlyBands.middle   : (monthlyBands.lower - monthlyCandle.close) / monthlyBands.middle)   : 0;
+                    const w1Dist  = w1Ok && weeklyBands   ? Math.max(0, isRise ? (weeklyCandle.close  - weeklyBands.upper)  / weeklyBands.middle     : (weeklyBands.lower  - weeklyCandle.close)  / weeklyBands.middle)    : 0;
+                    const d1Dist  = d1Ok && dailyBands    ? Math.max(0, isRise ? (dailyCandle.close    - dailyBands.upper)    / dailyBands.middle     : (dailyBands.lower    - dailyCandle.close)    / dailyBands.middle)    : 0;
+                    const h4Dist  = h4Ok && fourHourBands ? Math.max(0, isRise ? (fourHourCandle.close - fourHourBands.upper) / fourHourBands.middle  : (fourHourBands.lower - fourHourCandle.close) / fourHourBands.middle) : 0;
+                    const h1Dist  = h1Ok ? Math.max(0, oneHourDistance) : 0;
+                    const thirtyDist  = thirtyOk  && thirtyMinBands  ? Math.max(0, isRise ? (thirtyMinCandle!.close  - thirtyMinBands.upper)  / thirtyMinBands.middle  : (thirtyMinBands.lower  - thirtyMinCandle!.close)  / thirtyMinBands.middle)  : 0;
                     const fifteenDist = fifteenOk && fifteenMinBands ? Math.max(0, isRise ? (fifteenMinCandle!.close - fifteenMinBands.upper) / fifteenMinBands.middle : (fifteenMinBands.lower - fifteenMinCandle!.close) / fifteenMinBands.middle) : 0;
-                    const fiveDist = fiveOk && fiveMinBands ? Math.max(0, isRise ? (fiveMinCandle!.close - fiveMinBands.upper) / fiveMinBands.middle : (fiveMinBands.lower - fiveMinCandle!.close) / fiveMinBands.middle) : 0;
-                    const oneDist = m1FilterEnabled && oneOk && oneMinBands ? Math.max(0, isRise ? (oneMinCandle!.close - oneMinBands.upper) / oneMinBands.middle : (oneMinBands.lower - oneMinCandle!.close) / oneMinBands.middle) : 0;
+                    const fiveDist    = fiveOk    && fiveMinBands    ? Math.max(0, isRise ? (fiveMinCandle!.close    - fiveMinBands.upper)    / fiveMinBands.middle    : (fiveMinBands.lower    - fiveMinCandle!.close)    / fiveMinBands.middle)    : 0;
+                    const oneDist     = m1FilterEnabled && oneOk && oneMinBands ? Math.max(0, isRise ? (oneMinCandle!.close - oneMinBands.upper) / oneMinBands.middle : (oneMinBands.lower - oneMinCandle!.close) / oneMinBands.middle) : 0;
 
-                    // Count confirming timeframes
-                    const tfCount = [d1Ok, h4Ok, h1Ok, thirtyOk, fifteenOk, fiveOk, oneOk].filter(Boolean).length;
-                    const tfTotal = m1FilterEnabled ? 7 : 6;
+                    // Count confirming timeframes — MN and W1 are now part of the set
+                    const tfCount = [mnOk, w1Ok, d1Ok, h4Ok, h1Ok, thirtyOk, fifteenOk, fiveOk, oneOk].filter(Boolean).length;
+                    const tfTotal = m1FilterEnabled ? 9 : 8;
 
-                    // Score: cumulative distance strength + confirmation bonus
+                    // Score: MN and W1 carry the highest weight as macro anchors
                     score = Math.round(
-                        d1Dist * 1500 +
-                        h4Dist * 1500 +
-                        h1Dist * 6000 +
-                        thirtyDist * 800 +
+                        mnDist    * 2000 +  // Monthly — macro anchor, highest weight
+                        w1Dist    * 1800 +  // Weekly  — macro anchor, very high weight
+                        d1Dist    * 1500 +
+                        h4Dist    * 1500 +
+                        h1Dist    * 6000 +
+                        thirtyDist  *  800 +
                         fifteenDist * 3000 +
-                        fiveDist * 3000 +
-                        oneDist * 1500 +
+                        fiveDist    * 3000 +
+                        oneDist     * 1500 +
                         (executionOk ? Math.max(0, executionDistance * 3000) : 0) +
                         candleStrength * 10 +
                         tfCount * 40  // +40 per confirming timeframe
                     );
 
-                    // Build timeframe alignment label — identify first unconfirmed timeframe without exposing settings
+                    // Alignment label — identifies the highest unconfirmed timeframe
                     let alignmentLabel: string;
                     if (tfCount >= tfTotal) {
                         alignmentLabel = 'full timeframe strength confirmed';
                     } else {
-                        const tfNames = ['daily', '4-hour', 'hourly', '30-minute', '15-minute', '5-minute'];
+                        const tfNames  = ['monthly', 'weekly', 'daily', '4-hour', 'hourly', '30-minute', '15-minute', '5-minute'];
                         if (m1FilterEnabled) tfNames.push('1-minute');
-                        const checks = [d1Ok, h4Ok, h1Ok, thirtyOk, fifteenOk, fiveOk];
+                        const checks = [mnOk, w1Ok, d1Ok, h4Ok, h1Ok, thirtyOk, fifteenOk, fiveOk];
                         if (m1FilterEnabled) checks.push(oneOk);
                         const firstMissingIndex = checks.findIndex(ok => !ok);
                         const missingName = firstMissingIndex >= 0 && firstMissingIndex < tfNames.length
@@ -809,10 +853,10 @@ const CandleMasterScanner = () => {
                         alignmentLabel = `awaiting ${missingName} confirmation`;
                     }
 
-                    // Build a concise per-timeframe status string
-                    const tfShort = ['D1', 'H4', 'H1', '30m', '15m', '5m'];
+                    // Per-timeframe status string — MN and W1 now shown at the front
+                    const tfShort     = ['MN', 'W1', 'D1', 'H4', 'H1', '30m', '15m', '5m'];
                     if (m1FilterEnabled) tfShort.push('1m');
-                    const tfCheckVals = [d1Ok, h4Ok, h1Ok, thirtyOk, fifteenOk, fiveOk];
+                    const tfCheckVals = [mnOk, w1Ok, d1Ok, h4Ok, h1Ok, thirtyOk, fifteenOk, fiveOk];
                     if (m1FilterEnabled) tfCheckVals.push(oneOk);
                     const tfStatus = tfShort.map((name, i) => `${name}${tfCheckVals[i] ? '✓' : '✗'}`).join(' ');
                     reasons.push(alignmentLabel);
@@ -824,9 +868,16 @@ const CandleMasterScanner = () => {
                     );
                     reasons.push(`score ${score}`);
                 } else {
-                    // Normal scoring path (may include qualityTimeframeEnabled lower checks)
+                    // ── Normal scoring path ──────────────────────────────────────────
+                    // MN and W1 contribute a macro bias bonus/penalty to higherScore.
+                    // When topDownEnabled, they are factored into the full top-down chain.
+                    const macroBonus = macroAligned ? 80 : topDownEnabled ? -40 : 0;
+
                     const higherScore =
+                        Math.max(0, mnDistance * 1200) +   // Monthly distance contribution
+                        Math.max(0, w1Distance * 1200) +   // Weekly distance contribution
                         Math.max(0, oneHourDistance * 3000) +
+                        macroBonus +
                         (topDownOk ? 100 : topDownEnabled ? -30 : 0);
 
                     let lowerScore = 0;
@@ -867,7 +918,7 @@ const CandleMasterScanner = () => {
                             ? (oneMinCandle.close - oneMinBands.upper) / oneMinBands.middle
                             : (oneMinBands.lower - oneMinCandle.close) / oneMinBands.middle) : 0;
 
-                        const bothLowerConfirmed = fifteenConfirmed && fiveConfirmed;
+                        const bothLowerConfirmed   = fifteenConfirmed && fiveConfirmed;
                         const eitherLowerConfirmed = fifteenConfirmed || fiveConfirmed;
 
                         lowerBonus = bothLowerConfirmed
@@ -900,12 +951,17 @@ const CandleMasterScanner = () => {
 
                     score = Math.round(higherScore + lowerScore + executionScore);
 
+                    // Build macro status prefix for ranking reasons
+                    const mnStatus = isRise ? (mnBullish ? 'MN✓' : 'MN✗') : (!mnBullish ? 'MN✓' : 'MN✗');
+                    const w1Status = w1AboveBB ? 'W1✓' : 'W1✗';
+
                     if (qualityTimeframeEnabled) {
                         reasons.push(
                             topDownOk
                                 ? 'higher timeframe alignment confirmed'
                                 : 'higher timeframe partial alignment',
                         );
+                        reasons.push(`${mnStatus} ${w1Status}`);
                         reasons.push(lowerStatus);
                         reasons.push(
                             executionOk
@@ -920,6 +976,7 @@ const CandleMasterScanner = () => {
                                     ? 'higher timeframe alignment confirmed'
                                     : 'higher timeframe partial alignment'
                                 : 'top-down filter skipped',
+                            `${mnStatus} ${w1Status}`,
                             executionOk
                                 ? `${getSideLabel(side)} momentum ready`
                                 : `${getSideLabel(side)} watchlist`,
