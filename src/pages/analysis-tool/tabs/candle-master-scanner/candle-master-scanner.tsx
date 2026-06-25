@@ -677,10 +677,21 @@ const CandleMasterScanner = () => {
 
             // Use tailored counts per timeframe:
             // MN needs 15 (10-period band + 5 buffer), W1 needs 25, all others 80.
-            const allResponses = await Promise.all(candleFetches.map(([sym, gran], idx) => {
+            //
+            // CRITICAL: Use Promise.allSettled (NOT Promise.all) so that if any individual
+            // candle fetch fails (e.g. Deriv rejects MN/W1 for a particular symbol, or a
+            // transient rate-limit error occurs), the entire scoreMarket call does NOT throw.
+            // With Promise.all, a single failed fetch causes scoreMarket to reject, which
+            // propagates up to the scan loop's Promise.allSettled as a rejected result —
+            // meaning the market is silently dropped and never delivered to the ranking.
+            // Promise.allSettled lets each fetch fail independently; failures become empty
+            // arrays [], and the existing null-guards (monthlyCandle, weeklyCandle, etc.)
+            // handle the absent data gracefully — exactly as intended.
+            const settledResponses = await Promise.allSettled(candleFetches.map(([sym, gran], idx) => {
                 const count = idx === 0 ? 15 : idx === 1 ? 25 : 80; // MN=15, W1=25, rest=80
                 return fetchCandles(sym, gran, count);
             }));
+            const allResponses = settledResponses.map(r => r.status === 'fulfilled' ? r.value : []);
 
             // Index mapping — Monthly and Weekly now occupy slots 0 and 1
             const monthly  = allResponses[0];
