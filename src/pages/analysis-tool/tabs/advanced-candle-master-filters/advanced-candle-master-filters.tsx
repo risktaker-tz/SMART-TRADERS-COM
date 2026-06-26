@@ -19,7 +19,7 @@ const ACF_HANDOFF_KEY     = 'smart-traders-candle-master-scanner';
 // Types
 // ─────────────────────────────────────────────────────────────────────────────
 
-type TScanPhase = 'idle' | 'scanning' | 'complete' | 'error';
+type TScanPhase = 'idle' | 'scanning' | 'complete' | 'error' | 'paused';
 type TSide = 'rise' | 'fall';
 type TDurationUnit = 't' | 's' | 'm' | 'h' | 'd';
 
@@ -755,9 +755,11 @@ const AdvancedCandleMasterFilters: React.FC = () => {
     const notifiedMarketsRef = React.useRef<Set<string>>(new Set());
     // Tracks the highest quality tier announced per market { symbol → quality }
     // Used to detect degradation and emit invalidation journal entries.
-    const announcedSignalsRef = React.useRef<Map<string, TSignalQuality>>(new Map());
-    const stopRequestedRef   = React.useRef(false);
-    const autoScanTimerRef   = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    const announcedSignalsRef  = React.useRef<Map<string, TSignalQuality>>(new Map());
+    const stopRequestedRef     = React.useRef(false);
+    const autoScanTimerRef     = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    // When true, voice notifications are silenced (e.g. after XML handoff)
+    const voiceSilencedRef     = React.useRef(false);
 
     // ── Auto-purge expired (invalidated) journal entries after 5 s ───────────
     React.useEffect(() => {
@@ -1161,7 +1163,8 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         }
 
         // ── Step 4: Voice notifications — new signals, rank-up, rank-down ─────
-        if (voiceNotificationEnabled) {
+        // voiceSilencedRef is set to true after XML handoff and cleared on fresh scan.
+        if (voiceNotificationEnabled && !voiceSilencedRef.current) {
             const voiceParts: string[] = [];
 
             // New signals — grouped by tier
@@ -1250,7 +1253,18 @@ const AdvancedCandleMasterFilters: React.FC = () => {
 
     // ── Scan ─────────────────────────────────────────────────────────────────
     const runScan = React.useCallback(async () => {
+        // Allow fresh scan from any phase except while actively scanning
         if (phase === 'scanning') return;
+        // When resuming from paused, reset armed/locked state for a clean slate
+        if (phase === 'paused') {
+            setArmedCandidates(new Set());
+            setLockedMarkets(new Set());
+            setCandidates([]);
+            notifiedMarketsRef.current  = new Set();
+            announcedSignalsRef.current = new Map();
+        }
+        // Lift voice silence — fresh scan is a new session, notifications should work again
+        voiceSilencedRef.current = false;
         stopRequestedRef.current = false;
         notifiedMarketsRef.current = new Set();
 
@@ -1436,19 +1450,38 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         const xmlDoc  = new DOMParser().parseFromString(xmlText, 'application/xml');
         if (xmlDoc.querySelector('parsererror')) throw new Error('XML execution bot is not valid XML.');
 
+        // ── Candidate selection — mirrors CMS armed-candidate logic exactly ──
+        // Priority: locked markets (auto-scan) > armed candidates (click-to-lock) > top-1 fallback.
+        // ALL selected candidates are forwarded to the XML engine regardless of market count setting.
+        // The XML bot is told MARKET_COUNT = however many the user selected so it never stalls.
         let finalCandidates: TFilterCandidate[];
-        // Priority: locked markets (during auto-scan) > armed candidates > top-1
         if (lockedMarkets.size > 0) {
+            // Auto-scan locked markets — push ALL of them, no side filtering
             finalCandidates = candidates.filter(c => lockedMarkets.has(c.symbol));
+            if (finalCandidates.length) {
+                appendLog(`${finalCandidates.length} locked market(s) pushed to XML engine.`);
+            }
         } else if (armedCandidates.size > 0) {
+            // User clicked/armed specific market cards — push ALL armed, no side filtering
             finalCandidates = candidates.filter(c => armedCandidates.has(c.symbol));
+            if (finalCandidates.length) {
+                appendLog(`${finalCandidates.length} armed market(s) pushed to XML engine.`);
+            }
         } else {
             finalCandidates = candidates.slice(0, 1);
         }
         if (!finalCandidates.length) throw new Error('No candidates selected for execution.');
 
-        const marketCount = finalCandidates.length;
-        const selectedSide = finalCandidates[0].side;
+        // CRITICAL: Tell the XML engine to expect EXACTLY the number of markets the user selected.
+        // This mirrors the CMS fix: xmlMarketCount = finalLockedCandidates.length
+        // Without this, the XML bot logs "Need N qualified market(s), but only M are ready" and stalls.
+        const xmlMarketCount = finalCandidates.length;
+
+        // Determine direction from the dominant side across selected candidates.
+        // Count rise vs fall — majority wins; ties default to the first candidate's side.
+        const riseSideCount = finalCandidates.filter(c => c.side === 'rise').length;
+        const fallSideCount = finalCandidates.filter(c => c.side === 'fall').length;
+        const selectedSide: TSide = fallSideCount > riseSideCount ? 'fall' : (finalCandidates[0].side);
 
         const defaultCandleSeconds = getNearestCandleGranularity(entryCandleTime, entryCandleUnit);
         const entrySeconds         = getDurationSeconds(entryCandleTime, entryCandleUnit);
@@ -1459,7 +1492,7 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         setNumberShadow(xmlDoc, 'default_candle_master_current_stake',       stake);
         setNumberShadow(xmlDoc, 'default_candle_master_martingale_factor',   martingale);
         setNumberShadow(xmlDoc, 'default_candle_master_profit_cycle_target', profitCycles);
-        setNumberShadow(xmlDoc, 'default_candle_master_market_count',        `${marketCount}`);
+        setNumberShadow(xmlDoc, 'default_candle_master_market_count',        `${xmlMarketCount}`);
         setNumberShadow(xmlDoc, 'duration_candle_master_basic',              purchaseDuration);
         setNumberShadow(xmlDoc, 'custom_interval_candle_master_basic',       `${entrySeconds}`);
 
@@ -1486,7 +1519,7 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                 default_candle_seconds: defaultCandleSeconds,
                 purchase_duration: purchaseDuration,
                 purchase_duration_unit: purchaseDurationUnit,
-                market_count: marketCount,
+                market_count: xmlMarketCount,
                 selected_groups: selectedGroupIds,
                 locked_candidates: finalCandidates.map(c => ({
                     symbol:       c.symbol,
@@ -1528,7 +1561,28 @@ const AdvancedCandleMasterFilters: React.FC = () => {
             setStatus('Lock a market first, then click Run XML Engine.');
             return;
         }
-        setStatus('Opening XML execution bot in Bot Builder…');
+
+        // ── Phase 1: Immediately silence voice and stop the auto-scan loop ───
+        // Once the user pushes markets to the XML bot, the scanning phase is over.
+        // Voice notifications are no longer relevant and can degrade performance
+        // by announcing signals for a scan the user has already acted upon.
+        voiceSilencedRef.current = true;
+        if (typeof window !== 'undefined' && window.speechSynthesis) {
+            window.speechSynthesis.cancel();
+        }
+        // Stop the auto-scan timer so no further scan cycles fire
+        if (autoScanTimerRef.current !== null) {
+            clearTimeout(autoScanTimerRef.current);
+            autoScanTimerRef.current = null;
+        }
+        stopRequestedRef.current = true;
+
+        // Transition to 'paused' — the component rests until the user initiates a fresh scan
+        setPhase('paused');
+        setStatus('Markets handed off to XML bot. Scanner paused — run a fresh scan to continue.');
+        appendLog('ACF: scanner paused after XML handoff. Voice notifications silenced.');
+
+        // ── Phase 2: Build and load the XML bot ──────────────────────────────
         appendLog('ACF: opening XML execution bot with selected candidates.');
         try {
             const configuredXml = await buildConfiguredXml();
@@ -1536,21 +1590,24 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                 protected_bot: true,
                 bot_id: 'candle-master-scanner-engine',
             });
-            setStatus('XML bot loaded. Starting execution automatically.');
+            setStatus('XML bot loaded. Starting execution automatically. Scanner is paused.');
             appendLog('XML bot loaded from ACF selection. Auto-starting.');
             await autoStartLoadedBot();
-            setStatus('XML bot is running from Bot Builder.');
-            appendLog('XML bot started from Advanced Candle Master Filters selection.');
+            setStatus('XML bot is running from Bot Builder. Scanner is paused — run a fresh scan to use ACF again.');
+            appendLog('XML bot started from Advanced Candle Master Filters. Scanner will stay paused until a new scan is requested.');
         } catch (error) {
             const msg = error instanceof Error ? error.message : 'XML bot could not be opened.';
+            // On error revert to idle so the user can retry
+            setPhase('idle');
             setStatus(msg);
             appendLog(`Error: ${msg}`);
         }
     }, [appendLog, buildConfiguredXml, candidates.length, phase, autoScanEnabled, lockedMarkets, armedCandidates]);
 
     const isScanning   = phase === 'scanning';
-    // Allow Run XML Engine during auto-scan if user has locked markets
-    const canRunEngine = candidates.length > 0 && (
+    const isPaused     = phase === 'paused';
+    // Allow Run XML Engine: not while scanning (unless auto-scan locked), not while paused
+    const canRunEngine = candidates.length > 0 && !isPaused && (
         !isScanning || (autoScanEnabled && (lockedMarkets.size > 0 || armedCandidates.size > 0))
     );
 
@@ -1810,7 +1867,7 @@ const AdvancedCandleMasterFilters: React.FC = () => {
             {/* Actions */}
             <div className='acf-panel__actions'>
                 <Button primary onClick={runScan} is_disabled={isScanning}>
-                    {autoScanEnabled ? '⟳ Start Auto Scan' : 'Scan'}
+                    {isPaused ? '⟳ Fresh Scan' : autoScanEnabled ? '⟳ Start Auto Scan' : 'Scan'}
                 </Button>
                 <Button primary onClick={runXmlEngine} is_disabled={!canRunEngine}>
                     {autoScanEnabled && isScanning ? '🔒 Push Locked to XML' : 'Run XML Engine'}
