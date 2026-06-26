@@ -589,39 +589,63 @@ const autoStartLoadedBot = async () => {
 // Signal quality classification — driven purely by EMA+BB combined status
 // ─────────────────────────────────────────────────────────────────────────────
 
-type TSignalQuality = 'strong' | 'medium' | 'normal' | 'none';
+// Tier hierarchy (highest → lowest priority):
+//   ultra-strong    — ALL enabled TFs have combinedStatus === 'both'
+//   strong          — ALL TFs 'both' EXCEPT 1m (only 1m fails/missing, every other TF passes)
+//   abnormal-strong — ALL TFs 'both' EXCEPT 5m (only 5m fails/missing, every other TF passes)
+//   medium          — ALL TFs 'both' EXCEPT D1 or H4 (one of those two missing, rest pass)
+//   normal          — H1, 5m AND 1m all 'both' (if enabled), minimum baseline confirmation
+//   none            — does not satisfy any tier
+type TSignalQuality = 'ultra-strong' | 'strong' | 'abnormal-strong' | 'medium' | 'normal' | 'none';
 
-// Strong  — ALL enabled timeframes (including D1 & H4) have combinedStatus === 'both'
-// Medium  — ALL except D1 OR H4 have 'both' (one of those two missing but rest pass)
-// Normal  — H1, 5m and 1m all have 'both' (minimum baseline confirmation)
-// None    — does not satisfy any tier
 const classifySignalQuality = (candidate: TFilterCandidate, enabledTfIds: string[]): TSignalQuality => {
     const enabled = candidate.timeframes.filter(tf => tf.enabled && enabledTfIds.includes(tf.id));
     if (!enabled.length) return 'none';
 
-    const isBoth = (id: string) => {
+    const isBoth = (id: string): boolean => {
         const tf = candidate.timeframes.find(t => t.id === id);
-        return tf?.enabled && tf.combinedStatus === 'both';
+        return !!(tf?.enabled && tf.combinedStatus === 'both');
     };
 
-    // Strong: every enabled timeframe is 'both'
+    // ── Tier 1: Ultra-Strong — every single enabled TF is 'both' ─────────────
     const allBoth = enabled.every(tf => tf.combinedStatus === 'both');
-    if (allBoth) return 'strong';
+    if (allBoth) return 'ultra-strong';
 
-    // Medium: all enabled timeframes are 'both' EXCEPT at most one of D1 or H4
+    // Helper: all enabled TFs are 'both' when the specified TF is excluded from the check.
+    // Returns true only when:
+    //   (a) the excluded TF is actually enabled (otherwise exclusion is meaningless), AND
+    //   (b) every other enabled TF IS 'both'
+    const allBothExcept = (excludeId: string): boolean => {
+        if (!enabledTfIds.includes(excludeId)) return false; // TF must be enabled to exclude it
+        return enabled
+            .filter(tf => tf.id !== excludeId)
+            .every(tf => tf.combinedStatus === 'both');
+    };
+
+    // ── Tier 2: Strong — all TFs 'both' except ONLY 1m ───────────────────────
+    // 1m fails (not 'both') but every other enabled TF IS 'both'.
+    // Excludes scenarios where more than just 1m is failing.
+    if (!isBoth('1m') && allBothExcept('1m')) return 'strong';
+
+    // ── Tier 3: Abnormal-Strong — all TFs 'both' except ONLY 5m ─────────────
+    // 5m fails (not 'both') but every other enabled TF IS 'both'.
+    // Approach with carefulness — valid signal but lower-timeframe anomaly.
+    if (!isBoth('5m') && allBothExcept('5m')) return 'abnormal-strong';
+
+    // ── Tier 4: Medium — all TFs 'both' except one of D1 or H4 ──────────────
     const d1Enabled = enabledTfIds.includes('D1');
     const h4Enabled = enabledTfIds.includes('H4');
     const d1Both    = !d1Enabled || isBoth('D1');
     const h4Both    = !h4Enabled || isBoth('H4');
+    // All non-anchor TFs (excluding D1 and H4) must all be 'both'
     const nonAnchorAllBoth = enabled
         .filter(tf => tf.id !== 'D1' && tf.id !== 'H4')
         .every(tf => tf.combinedStatus === 'both');
-    // Either D1 or H4 fails but not both, and all other TFs pass
-    const mediumD1Missing = !d1Both && h4Both && nonAnchorAllBoth && d1Enabled;
-    const mediumH4Missing = !h4Both && d1Both && nonAnchorAllBoth && h4Enabled;
+    const mediumD1Missing = d1Enabled && !d1Both && h4Both && nonAnchorAllBoth;
+    const mediumH4Missing = h4Enabled && !h4Both && d1Both && nonAnchorAllBoth;
     if (mediumD1Missing || mediumH4Missing) return 'medium';
 
-    // Normal: H1, 5m and 1m must all be 'both' (if enabled)
+    // ── Tier 5: Normal — H1, 5m and 1m must all be 'both' (if enabled) ───────
     const h1Both = !enabledTfIds.includes('H1') || isBoth('H1');
     const m5Both = !enabledTfIds.includes('5m') || isBoth('5m');
     const m1Both = !enabledTfIds.includes('1m') || isBoth('1m');
@@ -632,17 +656,21 @@ const classifySignalQuality = (candidate: TFilterCandidate, enabledTfIds: string
 };
 
 const SIGNAL_QUALITY_LABEL: Record<TSignalQuality, string> = {
-    strong: '🔴 STRONG SIGNAL FOUND',
-    medium: '🟡 MEDIUM QUALITY SIGNAL FOUND',
-    normal: '🟢 NORMAL SIGNAL FOUND',
-    none:   '',
+    'ultra-strong':    '🔴 ULTRA STRONG SIGNAL FOUND',
+    'strong':          '🟠 STRONG SIGNAL FOUND',
+    'abnormal-strong': '🟡 ABNORMAL STRONG SIGNAL FOUND',
+    'medium':          '🔵 MEDIUM QUALITY SIGNAL FOUND',
+    'normal':          '🟢 NORMAL SIGNAL FOUND',
+    'none':            '',
 };
 
 const SIGNAL_QUALITY_VOICE: Record<TSignalQuality, string> = {
-    strong: 'Strong signal found',
-    medium: 'Medium quality signal found',
-    normal: 'Normal signal found',
-    none:   '',
+    'ultra-strong':    'Ultra strong signal found',
+    'strong':          'Strong signal found',
+    'abnormal-strong': 'Abnormal strong signal found — approach with carefulness',
+    'medium':          'Medium quality signal found',
+    'normal':          'Normal signal found',
+    'none':            '',
 };
 
 // Voice notification via Web Speech API
@@ -697,6 +725,9 @@ const AdvancedCandleMasterFilters: React.FC = () => {
 
     // Tracks which markets already fired a notification in this auto-scan session
     const notifiedMarketsRef = React.useRef<Set<string>>(new Set());
+    // Tracks the highest quality tier announced per market { symbol → quality }
+    // Used to detect degradation and emit invalidation journal entries.
+    const announcedSignalsRef = React.useRef<Map<string, TSignalQuality>>(new Map());
     const stopRequestedRef   = React.useRef(false);
     const autoScanTimerRef   = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -955,49 +986,93 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         };
     }, [emaPeriod, bbPeriod, bbDeviation, enabledTfIds, fetchCandles]);
 
-    // ── Signal detection & notification ──────────────────────────────────────
+    // ── Signal detection, notification & invalidation ─────────────────────────
     const processSignals = React.useCallback((ranked: TFilterCandidate[], isAutoMode: boolean) => {
         if (!isAutoMode) return;
 
+        // Priority weight for each tier (higher = better)
+        const TIER_PRIORITY: Record<TSignalQuality, number> = {
+            'ultra-strong':    5,
+            'strong':          4,
+            'abnormal-strong': 3,
+            'medium':          2,
+            'normal':          1,
+            'none':            0,
+        };
+
+        const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+        // ── Step 1: Detect invalidated signals ────────────────────────────────
+        // A previously announced market whose current quality is lower than announced → INVALIDATED.
+        // "Lower" means current tier priority < announced tier priority.
+        announcedSignalsRef.current.forEach((announcedQuality, symbol) => {
+            const current = ranked.find(c => c.symbol === symbol);
+            const currentQuality = current ? classifySignalQuality(current, enabledTfIds) : 'none';
+            const degraded = TIER_PRIORITY[currentQuality] < TIER_PRIORITY[announcedQuality];
+            if (degraded) {
+                const displayName = current?.display_name ?? symbol;
+                const prevLabel   = SIGNAL_QUALITY_LABEL[announcedQuality];
+                const nowLabel    = currentQuality !== 'none' ? SIGNAL_QUALITY_LABEL[currentQuality] : 'No signal';
+                setLogs(prev => [
+                    `${time} — ⚠️ SIGNAL INVALIDATED · ${displayName} · Was: ${prevLabel} → Now: ${nowLabel} · Score ${(current?.score ?? 0).toFixed(1)}`,
+                    ...prev,
+                ].slice(0, 80));
+                // Remove from announced so it can re-notify if it recovers
+                announcedSignalsRef.current.delete(symbol);
+                notifiedMarketsRef.current.delete(symbol);
+            }
+        });
+
+        // ── Step 2: Detect new signals ────────────────────────────────────────
         const signals: Array<{ candidate: TFilterCandidate; quality: TSignalQuality }> = [];
         ranked.forEach(c => {
             const quality = classifySignalQuality(c, enabledTfIds);
             if (quality !== 'none' && !notifiedMarketsRef.current.has(c.symbol)) {
                 signals.push({ candidate: c, quality });
                 notifiedMarketsRef.current.add(c.symbol);
+                announcedSignalsRef.current.set(c.symbol, quality);
             }
         });
 
         if (!signals.length) return;
 
-        // Sort by priority: strong > medium > normal
-        const priority: Record<TSignalQuality, number> = { strong: 3, medium: 2, normal: 1, none: 0 };
-        signals.sort((a, b) => priority[b.quality] - priority[a.quality]);
+        // Sort by priority: highest tier first
+        signals.sort((a, b) => TIER_PRIORITY[b.quality] - TIER_PRIORITY[a.quality]);
 
-        // Build journal entries and compose voice message
-        const strongList  = signals.filter(s => s.quality === 'strong').map(s => s.candidate.display_name);
-        const mediumList  = signals.filter(s => s.quality === 'medium').map(s => s.candidate.display_name);
-        const normalList  = signals.filter(s => s.quality === 'normal').map(s => s.candidate.display_name);
+        // Build voice parts grouped by tier
+        const tierLists: Partial<Record<TSignalQuality, string[]>> = {};
+        signals.forEach(({ candidate, quality }) => {
+            if (!tierLists[quality]) tierLists[quality] = [];
+            tierLists[quality]!.push(candidate.display_name);
+        });
 
+        const orderedTiers: TSignalQuality[] = ['ultra-strong', 'strong', 'abnormal-strong', 'medium', 'normal'];
         const parts: string[] = [];
-        if (strongList.length)  parts.push(`Strong signal${strongList.length > 1 ? 's' : ''}: ${strongList.join(', ')}`);
-        if (mediumList.length)  parts.push(`Medium signal${mediumList.length > 1 ? 's' : ''}: ${mediumList.join(', ')}`);
-        if (normalList.length)  parts.push(`Normal signal${normalList.length > 1 ? 's' : ''}: ${normalList.join(', ')}`);
+        orderedTiers.forEach(tier => {
+            const list = tierLists[tier];
+            if (list?.length) {
+                const label = tier === 'ultra-strong'    ? 'Ultra strong'
+                            : tier === 'strong'          ? 'Strong'
+                            : tier === 'abnormal-strong' ? 'Abnormal strong'
+                            : tier === 'medium'          ? 'Medium'
+                            : 'Normal';
+                parts.push(`${label} signal${list.length > 1 ? 's' : ''}: ${list.join(', ')}`);
+            }
+        });
 
-        const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-
+        // Write one journal entry per detected signal
         signals.forEach(({ candidate, quality }) => {
             const label = SIGNAL_QUALITY_LABEL[quality];
             setLogs(prev => [
                 `${time} — ${label} · ${candidate.display_name} (${candidate.side === 'rise' ? '↑ Rise' : '↓ Fall'}) · Score ${candidate.score.toFixed(1)}`,
                 ...prev,
-            ].slice(0, 60));
+            ].slice(0, 80));
         });
 
+        // Voice notification
         if (voiceNotificationEnabled && parts.length) {
-            // Compose compound voice message: highest priority first
             const topQuality = signals[0].quality;
-            const voiceText = SIGNAL_QUALITY_VOICE[topQuality] + '. ' + parts.join('. ');
+            const voiceText  = SIGNAL_QUALITY_VOICE[topQuality] + '. ' + parts.join('. ');
             speakNotification(voiceText);
         }
     }, [enabledTfIds, voiceNotificationEnabled]);
@@ -1181,7 +1256,8 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         setCandidates([]);
         setArmedCandidates(new Set());
         setLockedMarkets(new Set());
-        notifiedMarketsRef.current = new Set();
+        notifiedMarketsRef.current  = new Set();
+        announcedSignalsRef.current = new Map();
         setPhase('idle');
         setStatus('Results cleared. Settings retained.');
         setLogs(['Advanced Candle Master Filters ready.']);
@@ -1578,9 +1654,11 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                     {autoScanEnabled && (
                         <div className='acf-panel__signal-legend'>
                             <Text size='xxs' color='less-prominent'>
-                                Signal tiers — <strong>Strong:</strong> all timeframes EMA+BB ☑ &nbsp;·&nbsp;
-                                <strong>Medium:</strong> all except D1 or H4 ☑ &nbsp;·&nbsp;
-                                <strong>Normal:</strong> H1, 5m &amp; 1m ☑
+                                Signal tiers — <strong>🔴 Ultra Strong:</strong> ALL TFs EMA+BB ☑ &nbsp;·&nbsp;
+                                <strong>🟠 Strong:</strong> all except 1m ☑ &nbsp;·&nbsp;
+                                <strong>🟡 Abnormal Strong:</strong> all except 5m ☑ (caution) &nbsp;·&nbsp;
+                                <strong>🔵 Medium:</strong> all except D1 or H4 ☑ &nbsp;·&nbsp;
+                                <strong>🟢 Normal:</strong> H1, 5m &amp; 1m ☑
                             </Text>
                         </div>
                     )}
@@ -1773,16 +1851,16 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                         </Text>
                     )}
                     <div className='acf-panel__journal'>
-                        {logs.map((log, i) => (
-                            <div
-                                key={i}
-                                className={
-                                    log.includes('STRONG') ? 'acf-panel__journal-entry--strong' :
-                                    log.includes('MEDIUM') ? 'acf-panel__journal-entry--medium' :
-                                    log.includes('NORMAL') ? 'acf-panel__journal-entry--normal' : ''
-                                }
-                            >{log}</div>
-                        ))}
+                        {logs.map((log, i) => {
+                            let entryClass = '';
+                            if (log.includes('SIGNAL INVALIDATED'))           entryClass = 'acf-panel__journal-entry--invalidated';
+                            else if (log.includes('ULTRA STRONG'))            entryClass = 'acf-panel__journal-entry--ultra-strong';
+                            else if (log.includes('ABNORMAL STRONG'))         entryClass = 'acf-panel__journal-entry--abnormal-strong';
+                            else if (log.includes('STRONG'))                  entryClass = 'acf-panel__journal-entry--strong';
+                            else if (log.includes('MEDIUM'))                  entryClass = 'acf-panel__journal-entry--medium';
+                            else if (log.includes('NORMAL'))                  entryClass = 'acf-panel__journal-entry--normal';
+                            return <div key={i} className={entryClass}>{log}</div>;
+                        })}
                     </div>
                 </section>
             </div>

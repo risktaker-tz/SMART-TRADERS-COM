@@ -626,16 +626,28 @@
         margin-bottom: 0.4rem;
         padding: 0.5rem 1rem;
 
+        &--ultra-strong {
+            background: rgba(255, 0, 20, 0.14);
+            border: 1px solid rgba(255, 0, 20, 0.5);
+            color: #cc001a;
+        }
+
         &--strong {
-            background: rgba(255, 68, 79, 0.12);
-            border: 1px solid rgba(255, 68, 79, 0.4);
-            color: var(--brand-red-coral);
+            background: rgba(255, 120, 0, 0.13);
+            border: 1px solid rgba(255, 120, 0, 0.45);
+            color: #b35200;
+        }
+
+        &--abnormal-strong {
+            background: rgba(255, 200, 0, 0.13);
+            border: 1px solid rgba(255, 200, 0, 0.45);
+            color: #8a6000;
         }
 
         &--medium {
-            background: rgba(255, 173, 58, 0.12);
-            border: 1px solid rgba(255, 173, 58, 0.4);
-            color: #8a5200;
+            background: rgba(0, 120, 220, 0.1);
+            border: 1px solid rgba(0, 120, 220, 0.35);
+            color: #0057a8;
         }
 
         &--normal {
@@ -652,12 +664,21 @@
             box-shadow: 0 0 0 2px rgba(240, 165, 0, 0.22) !important;
         }
 
+        &--signal-ultra-strong {
+            border-color: rgba(255, 0, 20, 0.65);
+            box-shadow: 0 0 0 1px rgba(255, 0, 20, 0.2);
+        }
+
         &--signal-strong {
-            border-color: rgba(255, 68, 79, 0.55);
+            border-color: rgba(255, 120, 0, 0.6);
+        }
+
+        &--signal-abnormal-strong {
+            border-color: rgba(255, 200, 0, 0.55);
         }
 
         &--signal-medium {
-            border-color: rgba(255, 173, 58, 0.5);
+            border-color: rgba(0, 120, 220, 0.45);
         }
 
         &--signal-normal {
@@ -694,19 +715,36 @@
 
 // ── Journal signal entry colours ──────────────────────────────────────────────
     &__journal-entry {
+        &--ultra-strong {
+            color: #cc001a !important;
+            font-weight: 800;
+        }
+
         &--strong {
-            color: var(--brand-red-coral) !important;
+            color: #b35200 !important;
+            font-weight: 700;
+        }
+
+        &--abnormal-strong {
+            color: #8a6000 !important;
             font-weight: 700;
         }
 
         &--medium {
-            color: #8a5200 !important;
+            color: #0057a8 !important;
             font-weight: 700;
         }
 
         &--normal {
             color: #007761 !important;
             font-weight: 700;
+        }
+
+        &--invalidated {
+            color: rgba(110, 121, 145, 0.7) !important;
+            font-weight: 600;
+            font-style: italic;
+            text-decoration: line-through;
         }
     }
 }
