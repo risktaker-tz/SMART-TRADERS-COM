@@ -1452,40 +1452,31 @@ const AdvancedCandleMasterFilters: React.FC = () => {
 
         // ── Candidate selection ───────────────────────────────────────────────
         // Priority: locked markets (auto-scan) > armed candidates (click-to-lock) > top-1 fallback.
-        // The XML engine's advanced_scanner_locked_execution block reads locked_candidates from
-        // session storage and counts only those where candidate.side === selected_side.
-        // Therefore ALL candidates pushed to the session payload MUST share the same side.
-        // We pick the dominant side (majority wins; tie → first candidate's side), then
-        // filter to keep only candidates matching that side, then set MARKET_COUNT = that filtered count.
-        // This is identical to the CMS path that works correctly.
-        let rawCandidates: TFilterCandidate[];
+        //
+        // ACF always operates in mixed-direction mode — the user selects markets by preference,
+        // regardless of side. The XML engine's configureScannerLockedExecution reads
+        // allow_mixed_directions=true and skips its side filter entirely, accepting every candidate
+        // in locked_candidates as-is and using each candidate's own side field for its trade.
+        // MARKET_COUNT = total number of selected candidates (no side filtering applied).
+        let finalCandidates: TFilterCandidate[];
         if (lockedMarkets.size > 0) {
-            rawCandidates = candidates.filter(c => lockedMarkets.has(c.symbol));
+            finalCandidates = candidates.filter(c => lockedMarkets.has(c.symbol));
         } else if (armedCandidates.size > 0) {
-            rawCandidates = candidates.filter(c => armedCandidates.has(c.symbol));
+            finalCandidates = candidates.filter(c => armedCandidates.has(c.symbol));
         } else {
-            rawCandidates = candidates.slice(0, 1);
+            finalCandidates = candidates.slice(0, 1);
         }
-        if (!rawCandidates.length) throw new Error('No candidates selected for execution.');
+        if (!finalCandidates.length) throw new Error('No candidates selected for execution.');
 
-        // Determine dominant side across the raw selection (majority wins; tie → first entry).
-        const riseCount = rawCandidates.filter(c => c.side === 'rise').length;
-        const fallCount = rawCandidates.filter(c => c.side === 'fall').length;
-        const selectedSide: TSide = fallCount > riseCount ? 'fall' : rawCandidates[0].side;
-
-        // CRITICAL: Filter to the dominant side only — the XML bot counts candidates matching
-        // selected_side. Any candidate with the opposite side is silently ignored by the engine,
-        // causing "Need N but only M are ready" stalls. Keeping one side ensures count consistency.
-        const finalCandidates = rawCandidates.filter(c => c.side === selectedSide);
-        if (!finalCandidates.length) throw new Error('No candidates matched the selected direction.');
-
-        // MARKET_COUNT in the XML must equal exactly the number of same-side candidates pushed.
+        // Use first candidate's side as the XML block DIRECTION fallback (the engine overrides
+        // this per-market via locked_candidates when allow_mixed_directions is true).
+        const selectedSide: TSide = finalCandidates[0].side;
         const xmlMarketCount = finalCandidates.length;
 
         if (lockedMarkets.size > 0) {
-            appendLog(`${xmlMarketCount} locked ${selectedSide} market(s) pushed to XML engine.`);
+            appendLog(`${xmlMarketCount} locked market(s) pushed to XML engine (mixed direction enabled).`);
         } else if (armedCandidates.size > 0) {
-            appendLog(`${xmlMarketCount} armed ${selectedSide} market(s) pushed to XML engine.`);
+            appendLog(`${xmlMarketCount} armed market(s) pushed to XML engine (mixed direction enabled).`);
         }
 
         const defaultCandleSeconds = getNearestCandleGranularity(entryCandleTime, entryCandleUnit);
@@ -1512,7 +1503,7 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                 created_at: new Date().toISOString(),
                 direction: 'auto',
                 selected_side: selectedSide,
-                allow_mixed_directions: false,
+                allow_mixed_directions: true,
                 use_recommended_count: false,
                 quality_threshold: 0,
                 bb_time: bbTime,
