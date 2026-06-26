@@ -523,17 +523,12 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                 scannerReasons: Array.isArray(candidate.reasons) ? candidate.reasons : [],
             }));
 
-        // Use the actual number of candidates that passed all filters (symbol check + side filter + slice)
-        // so that requestedCount in purchaseMultiMarketSynchronizedEntry always matches
-        // candidateMarkets.length and never triggers the spurious "Need X but only Y ready" gate.
-        const effectiveMarketCount = candidates.length > 0 ? candidates.length : marketCount;
-
         this.multiMarketSynchronizedEntry = {
             enabled: Boolean(config.enabled),
             bollingerFilterEnabled: false,
             scannerLockedExecution: Boolean(config.enabled),
             maxMarketCount,
-            marketCount: effectiveMarketCount,
+            marketCount,
             groups,
             bollingerLockedSide: '',
             lastEffectiveSide: side === 'mixed' ? candidates[0]?.side || 'rise' : side,
