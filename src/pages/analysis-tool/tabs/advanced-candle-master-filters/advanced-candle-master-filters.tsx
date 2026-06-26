@@ -717,7 +717,18 @@ const AdvancedCandleMasterFilters: React.FC = () => {
     const [lockedMarkets,      setLockedMarkets]       = React.useState<Set<string>>(new Set());
     const [phase,              setPhase]               = React.useState<TScanPhase>('idle');
     const [status,             setStatus]              = React.useState('Ready. Select groups and timeframes, then scan.');
-    const [logs,               setLogs]                = React.useState<string[]>(['Advanced Candle Master Filters ready.']);
+
+    // Structured journal entries — each entry carries a symbol so we can purge by market on invalidation
+    type TJournalEntry = {
+        id: number;
+        symbol: string;  // '' for system/scan messages with no market association
+        text: string;
+        kind: 'system' | 'new-signal' | 'rank-up' | 'rank-down' | 'invalidated';
+    };
+    const journalIdRef = React.useRef(0);
+    const [journalEntries, setJournalEntries] = React.useState<TJournalEntry[]>([
+        { id: 0, symbol: '', text: 'Advanced Candle Master Filters ready.', kind: 'system' },
+    ]);
 
     // ── Auto Scan + Voice Notification toggles (disabled by default) ──────────
     const [autoScanEnabled,         setAutoScanEnabled]         = React.useState(false);
@@ -774,7 +785,11 @@ const AdvancedCandleMasterFilters: React.FC = () => {
 
     const appendLog = React.useCallback((msg: string) => {
         const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-        setLogs(prev => [`${time} — ${msg}`, ...prev].slice(0, 60));
+        journalIdRef.current += 1;
+        setJournalEntries(prev => [
+            { id: journalIdRef.current, symbol: '', text: `${time} — ${msg}`, kind: 'system' },
+            ...prev,
+        ].slice(0, 80));
     }, []);
 
     const toggleArmedCandidate = React.useCallback((symbol: string) => {
@@ -1002,78 +1017,121 @@ const AdvancedCandleMasterFilters: React.FC = () => {
 
         const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
-        // ── Step 1: Detect invalidated signals ────────────────────────────────
-        // A previously announced market whose current quality is lower than announced → INVALIDATED.
-        // "Lower" means current tier priority < announced tier priority.
+        // Collect new journal entries to prepend (processed per-step below)
+        const newEntries: Array<{ symbol: string; text: string; kind: 'new-signal' | 'rank-up' | 'rank-down' | 'invalidated' }> = [];
+        // Symbols that are fully invalidated — their previous journal entries will be purged
+        const purgeSymbols = new Set<string>();
+
+        // ── Step 1: Detect changes on previously announced markets ────────────
         announcedSignalsRef.current.forEach((announcedQuality, symbol) => {
             const current = ranked.find(c => c.symbol === symbol);
             const currentQuality = current ? classifySignalQuality(current, enabledTfIds) : 'none';
-            const degraded = TIER_PRIORITY[currentQuality] < TIER_PRIORITY[announcedQuality];
-            if (degraded) {
-                const displayName = current?.display_name ?? symbol;
-                const prevLabel   = SIGNAL_QUALITY_LABEL[announcedQuality];
-                const nowLabel    = currentQuality !== 'none' ? SIGNAL_QUALITY_LABEL[currentQuality] : 'No signal';
-                setLogs(prev => [
-                    `${time} — ⚠️ SIGNAL INVALIDATED · ${displayName} · Was: ${prevLabel} → Now: ${nowLabel} · Score ${(current?.score ?? 0).toFixed(1)}`,
-                    ...prev,
-                ].slice(0, 80));
-                // Remove from announced so it can re-notify if it recovers
-                announcedSignalsRef.current.delete(symbol);
-                notifiedMarketsRef.current.delete(symbol);
+            const prevPriority = TIER_PRIORITY[announcedQuality];
+            const currPriority = TIER_PRIORITY[currentQuality];
+
+            if (currPriority === prevPriority) return; // no change — nothing to report
+
+            const displayName = current?.display_name ?? symbol;
+
+            if (currPriority > prevPriority) {
+                // ── Rank UP ───────────────────────────────────────────────────
+                const newLabel = SIGNAL_QUALITY_LABEL[currentQuality];
+                newEntries.push({
+                    symbol,
+                    text: `${time} — ⬆️ ${displayName} has ranked up to ${newLabel}`,
+                    kind: 'rank-up',
+                });
+                announcedSignalsRef.current.set(symbol, currentQuality);
+            } else {
+                // currPriority < prevPriority — degraded
+                if (currentQuality !== 'none') {
+                    // ── Rank DOWN but still announcement-worthy ───────────────
+                    const newLabel = SIGNAL_QUALITY_LABEL[currentQuality];
+                    newEntries.push({
+                        symbol,
+                        text: `${time} — ⬇️ ${displayName} has degraded/ranked down to ${newLabel}`,
+                        kind: 'rank-down',
+                    });
+                    announcedSignalsRef.current.set(symbol, currentQuality);
+                } else {
+                    // ── Fully invalidated — dropped out of announcement list ──
+                    const prevLabel = SIGNAL_QUALITY_LABEL[announcedQuality];
+                    newEntries.push({
+                        symbol,
+                        text: `${time} — ⚠️ SIGNAL INVALIDATED · ${displayName} · Was: ${prevLabel}`,
+                        kind: 'invalidated',
+                    });
+                    purgeSymbols.add(symbol);
+                    announcedSignalsRef.current.delete(symbol);
+                    notifiedMarketsRef.current.delete(symbol);
+                }
             }
         });
 
-        // ── Step 2: Detect new signals ────────────────────────────────────────
-        const signals: Array<{ candidate: TFilterCandidate; quality: TSignalQuality }> = [];
+        // ── Step 2: Detect new signals (not yet announced) ────────────────────
+        const newSignals: Array<{ candidate: TFilterCandidate; quality: TSignalQuality }> = [];
         ranked.forEach(c => {
             const quality = classifySignalQuality(c, enabledTfIds);
             if (quality !== 'none' && !notifiedMarketsRef.current.has(c.symbol)) {
-                signals.push({ candidate: c, quality });
+                newSignals.push({ candidate: c, quality });
                 notifiedMarketsRef.current.add(c.symbol);
                 announcedSignalsRef.current.set(c.symbol, quality);
             }
         });
 
-        if (!signals.length) return;
+        // Sort new signals by priority: highest tier first
+        newSignals.sort((a, b) => TIER_PRIORITY[b.quality] - TIER_PRIORITY[a.quality]);
 
-        // Sort by priority: highest tier first
-        signals.sort((a, b) => TIER_PRIORITY[b.quality] - TIER_PRIORITY[a.quality]);
-
-        // Build voice parts grouped by tier
-        const tierLists: Partial<Record<TSignalQuality, string[]>> = {};
-        signals.forEach(({ candidate, quality }) => {
-            if (!tierLists[quality]) tierLists[quality] = [];
-            tierLists[quality]!.push(candidate.display_name);
-        });
-
-        const orderedTiers: TSignalQuality[] = ['ultra-strong', 'strong', 'abnormal-strong', 'medium', 'normal'];
-        const parts: string[] = [];
-        orderedTiers.forEach(tier => {
-            const list = tierLists[tier];
-            if (list?.length) {
-                const label = tier === 'ultra-strong'    ? 'Ultra strong'
-                            : tier === 'strong'          ? 'Strong'
-                            : tier === 'abnormal-strong' ? 'Abnormal strong'
-                            : tier === 'medium'          ? 'Medium'
-                            : 'Normal';
-                parts.push(`${label} signal${list.length > 1 ? 's' : ''}: ${list.join(', ')}`);
-            }
-        });
-
-        // Write one journal entry per detected signal
-        signals.forEach(({ candidate, quality }) => {
+        newSignals.forEach(({ candidate, quality }) => {
             const label = SIGNAL_QUALITY_LABEL[quality];
-            setLogs(prev => [
-                `${time} — ${label} · ${candidate.display_name} (${candidate.side === 'rise' ? '↑ Rise' : '↓ Fall'}) · Score ${candidate.score.toFixed(1)}`,
-                ...prev,
-            ].slice(0, 80));
+            newEntries.push({
+                symbol: candidate.symbol,
+                text: `${time} — 🚀 ${label} · ${candidate.display_name} (${candidate.side === 'rise' ? '↑ Rise' : '↓ Fall'}) · Score ${candidate.score.toFixed(1)}`,
+                kind: 'new-signal',
+            });
         });
 
-        // Voice notification
-        if (voiceNotificationEnabled && parts.length) {
-            const topQuality = signals[0].quality;
-            const voiceText  = SIGNAL_QUALITY_VOICE[topQuality] + '. ' + parts.join('. ');
-            speakNotification(voiceText);
+        // ── Step 3: Apply all journal mutations atomically ────────────────────
+        if (newEntries.length > 0 || purgeSymbols.size > 0) {
+            setJournalEntries(prev => {
+                // Remove previous entries for fully-invalidated markets
+                const filtered = purgeSymbols.size > 0
+                    ? prev.filter(e => !purgeSymbols.has(e.symbol))
+                    : prev;
+
+                // Prepend new entries (newest on top)
+                const prepend = newEntries.map(e => {
+                    journalIdRef.current += 1;
+                    return { id: journalIdRef.current, ...e };
+                });
+                return [...prepend, ...filtered].slice(0, 80);
+            });
+        }
+
+        // ── Step 4: Voice notification for new signals only ───────────────────
+        if (voiceNotificationEnabled && newSignals.length) {
+            const orderedTiers: TSignalQuality[] = ['ultra-strong', 'strong', 'abnormal-strong', 'medium', 'normal'];
+            const tierLists: Partial<Record<TSignalQuality, string[]>> = {};
+            newSignals.forEach(({ candidate, quality }) => {
+                if (!tierLists[quality]) tierLists[quality] = [];
+                tierLists[quality]!.push(candidate.display_name);
+            });
+            const parts: string[] = [];
+            orderedTiers.forEach(tier => {
+                const list = tierLists[tier];
+                if (list?.length) {
+                    const label = tier === 'ultra-strong'    ? 'Ultra strong'
+                                : tier === 'strong'          ? 'Strong'
+                                : tier === 'abnormal-strong' ? 'Abnormal strong'
+                                : tier === 'medium'          ? 'Medium'
+                                : 'Normal';
+                    parts.push(`${label} signal${list.length > 1 ? 's' : ''}: ${list.join(', ')}`);
+                }
+            });
+            if (parts.length) {
+                const topQuality = newSignals[0].quality;
+                speakNotification(SIGNAL_QUALITY_VOICE[topQuality] + '. ' + parts.join('. '));
+            }
         }
     }, [enabledTfIds, voiceNotificationEnabled]);
 
@@ -1258,9 +1316,10 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         setLockedMarkets(new Set());
         notifiedMarketsRef.current  = new Set();
         announcedSignalsRef.current = new Map();
+        journalIdRef.current = 0;
         setPhase('idle');
         setStatus('Results cleared. Settings retained.');
-        setLogs(['Advanced Candle Master Filters ready.']);
+        setJournalEntries([{ id: 0, symbol: '', text: 'Advanced Candle Master Filters ready.', kind: 'system' }]);
     }, []);
 
     const resetSettings = React.useCallback(() => {
@@ -1282,9 +1341,10 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         setPurchaseDurationUnit(DEFAULT_SETTINGS.purchaseDurationUnit);
         setCandidates([]);
         setArmedCandidates(new Set());
+        journalIdRef.current = 0;
         setPhase('idle');
         setStatus('Settings reset to defaults.');
-        setLogs(['Settings reset to defaults.']);
+        setJournalEntries([{ id: 0, symbol: '', text: 'Settings reset to defaults.', kind: 'system' }]);
         writeSettings(DEFAULT_SETTINGS);
     }, []);
 
@@ -1851,15 +1911,23 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                         </Text>
                     )}
                     <div className='acf-panel__journal'>
-                        {logs.map((log, i) => {
+                        {journalEntries.map(entry => {
                             let entryClass = '';
-                            if (log.includes('SIGNAL INVALIDATED'))           entryClass = 'acf-panel__journal-entry--invalidated';
-                            else if (log.includes('ULTRA STRONG'))            entryClass = 'acf-panel__journal-entry--ultra-strong';
-                            else if (log.includes('ABNORMAL STRONG'))         entryClass = 'acf-panel__journal-entry--abnormal-strong';
-                            else if (log.includes('STRONG'))                  entryClass = 'acf-panel__journal-entry--strong';
-                            else if (log.includes('MEDIUM'))                  entryClass = 'acf-panel__journal-entry--medium';
-                            else if (log.includes('NORMAL'))                  entryClass = 'acf-panel__journal-entry--normal';
-                            return <div key={i} className={entryClass}>{log}</div>;
+                            if (entry.kind === 'invalidated') {
+                                entryClass = 'acf-panel__journal-entry--invalidated';
+                            } else if (entry.kind === 'rank-up') {
+                                entryClass = 'acf-panel__journal-entry--rank-up';
+                            } else if (entry.kind === 'rank-down') {
+                                entryClass = 'acf-panel__journal-entry--rank-down';
+                            } else if (entry.kind === 'new-signal') {
+                                // Colour by signal tier embedded in text
+                                if (entry.text.includes('ULTRA STRONG'))        entryClass = 'acf-panel__journal-entry--ultra-strong';
+                                else if (entry.text.includes('ABNORMAL STRONG')) entryClass = 'acf-panel__journal-entry--abnormal-strong';
+                                else if (entry.text.includes('STRONG'))          entryClass = 'acf-panel__journal-entry--strong';
+                                else if (entry.text.includes('MEDIUM'))          entryClass = 'acf-panel__journal-entry--medium';
+                                else if (entry.text.includes('NORMAL'))          entryClass = 'acf-panel__journal-entry--normal';
+                            }
+                            return <div key={entry.id} className={entryClass}>{entry.text}</div>;
                         })}
                     </div>
                 </section>
