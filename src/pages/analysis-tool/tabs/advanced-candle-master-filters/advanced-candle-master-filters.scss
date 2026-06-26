@@ -485,6 +485,34 @@
         }
     }
 
+    // ── Journal section divider (between active signals and invalidated) ───────
+    &__journal-divider {
+        align-items: center;
+        border-bottom: 1px solid var(--border-disabled);
+        display: flex;
+        gap: 0.8rem;
+        margin: 0.6rem 0 0.4rem;
+        padding-bottom: 0.4rem;
+
+        span {
+            color: var(--text-disabled);
+            font-size: 1rem;
+            font-style: italic;
+            letter-spacing: 0.04em;
+            text-transform: uppercase;
+            white-space: nowrap;
+        }
+
+        &::before,
+        &::after {
+            background: var(--border-disabled);
+            content: '';
+            flex: 1;
+            height: 1px;
+            opacity: 0.5;
+        }
+    }
+
     // ── Automation Controls ───────────────────────────────────────────────────
     &__auto-scan-controls {
         background: var(--general-section-1);
@@ -777,10 +805,11 @@
         }
 
         &--invalidated {
-            color: rgba(110, 121, 145, 0.7) !important;
-            font-weight: 600;
+            color: rgba(110, 121, 145, 0.55) !important;
+            font-size: 1.1rem;
             font-style: italic;
-            text-decoration: line-through;
+            font-weight: 500;
+            opacity: 0.75;
         }
 
         &--rank-up {

@@ -739,6 +739,8 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         symbol: string;  // '' for system/scan messages with no market association
         text: string;
         kind: 'system' | 'new-signal' | 'rank-up' | 'rank-down' | 'invalidated';
+        // For 'invalidated' entries: timestamp (ms) after which the entry should be wiped automatically
+        expiresAt?: number;
     };
     const journalIdRef = React.useRef(0);
     const [journalEntries, setJournalEntries] = React.useState<TJournalEntry[]>([
@@ -756,6 +758,18 @@ const AdvancedCandleMasterFilters: React.FC = () => {
     const announcedSignalsRef = React.useRef<Map<string, TSignalQuality>>(new Map());
     const stopRequestedRef   = React.useRef(false);
     const autoScanTimerRef   = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    // ── Auto-purge expired (invalidated) journal entries after 5 s ───────────
+    React.useEffect(() => {
+        const interval = setInterval(() => {
+            const now = Date.now();
+            setJournalEntries(prev => {
+                const next = prev.filter(e => !e.expiresAt || e.expiresAt > now);
+                return next.length === prev.length ? prev : next;
+            });
+        }, 1000);
+        return () => clearInterval(interval);
+    }, []);
 
     // Persist settings on every change
     React.useEffect(() => {
@@ -1110,18 +1124,39 @@ const AdvancedCandleMasterFilters: React.FC = () => {
 
         // ── Step 3: Apply all journal mutations atomically ────────────────────
         if (newEntries.length > 0 || purgeSymbols.size > 0) {
+            // Invalidated entries expire and auto-wipe after 5 s
+            const INVALIDATED_TTL_MS = 5000;
+            const now = Date.now();
+
             setJournalEntries(prev => {
                 // Remove previous entries for fully-invalidated markets
                 const filtered = purgeSymbols.size > 0
                     ? prev.filter(e => !purgeSymbols.has(e.symbol))
                     : prev;
 
-                // Prepend new entries (newest on top)
-                const prepend = newEntries.map(e => {
+                // Split new entries into active-signal entries and invalidated entries
+                const activeNewEntries = newEntries.filter(e => e.kind !== 'invalidated');
+                const invalidatedNewEntries = newEntries.filter(e => e.kind === 'invalidated');
+
+                const makeEntry = (e: typeof newEntries[number], extra?: Partial<TJournalEntry>) => {
                     journalIdRef.current += 1;
-                    return { id: journalIdRef.current, ...e };
-                });
-                return [...prepend, ...filtered].slice(0, 80);
+                    return { id: journalIdRef.current, ...e, ...extra };
+                };
+
+                // Active signals go to the top; invalidated go to the bottom of the list
+                const activeSignals   = filtered.filter(e => e.kind !== 'invalidated');
+                const invalidatedOld  = filtered.filter(e => e.kind === 'invalidated');
+
+                const activeEntries   = activeNewEntries.map(e => makeEntry(e));
+                const invalidEntries  = invalidatedNewEntries.map(e => makeEntry(e, { expiresAt: now + INVALIDATED_TTL_MS }));
+
+                // Layout: [new active signals] + [existing active] + [new invalidated] + [existing invalidated]
+                return [
+                    ...activeEntries,
+                    ...activeSignals,
+                    ...invalidEntries,
+                    ...invalidatedOld,
+                ].slice(0, 80);
             });
         }
 
@@ -1958,26 +1993,45 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                         </Text>
                     )}
                     <div className='acf-panel__journal'>
-                        {journalEntries.map(entry => {
-                            let entryClass = '';
-                            if (entry.kind === 'invalidated') {
-                                entryClass = 'acf-panel__journal-entry--invalidated';
-                            } else if (entry.kind === 'rank-up') {
-                                entryClass = 'acf-panel__journal-entry--rank-up';
-                            } else if (entry.kind === 'rank-down') {
-                                entryClass = 'acf-panel__journal-entry--rank-down';
-                            } else if (entry.kind === 'new-signal') {
-                                // Colour by signal tier embedded in text — check most-specific first
-                                if (entry.text.includes('SUPER ULTRA STRONG'))       entryClass = 'acf-panel__journal-entry--super-ultra-strong';
-                                else if (entry.text.includes('ADVANCED ULTRA HIGH'))  entryClass = 'acf-panel__journal-entry--advanced-ultra-high';
-                                else if (entry.text.includes('ULTRA STRONG'))         entryClass = 'acf-panel__journal-entry--ultra-strong';
-                                else if (entry.text.includes('ABNORMAL STRONG'))      entryClass = 'acf-panel__journal-entry--abnormal-strong';
-                                else if (entry.text.includes('STRONG'))               entryClass = 'acf-panel__journal-entry--strong';
-                                else if (entry.text.includes('MEDIUM'))               entryClass = 'acf-panel__journal-entry--medium';
-                                else if (entry.text.includes('NORMAL'))               entryClass = 'acf-panel__journal-entry--normal';
-                            }
-                            return <div key={entry.id} className={entryClass}>{entry.text}</div>;
-                        })}
+                        {(() => {
+                            const activeEntries     = journalEntries.filter(e => e.kind !== 'invalidated');
+                            const invalidatedEntries = journalEntries.filter(e => e.kind === 'invalidated');
+
+                            const renderEntry = (entry: TJournalEntry) => {
+                                let entryClass = '';
+                                if (entry.kind === 'rank-up') {
+                                    entryClass = 'acf-panel__journal-entry--rank-up';
+                                } else if (entry.kind === 'rank-down') {
+                                    entryClass = 'acf-panel__journal-entry--rank-down';
+                                } else if (entry.kind === 'new-signal') {
+                                    // Colour by signal tier embedded in text — check most-specific first
+                                    if (entry.text.includes('SUPER ULTRA STRONG'))       entryClass = 'acf-panel__journal-entry--super-ultra-strong';
+                                    else if (entry.text.includes('ADVANCED ULTRA HIGH'))  entryClass = 'acf-panel__journal-entry--advanced-ultra-high';
+                                    else if (entry.text.includes('ULTRA STRONG'))         entryClass = 'acf-panel__journal-entry--ultra-strong';
+                                    else if (entry.text.includes('ABNORMAL STRONG'))      entryClass = 'acf-panel__journal-entry--abnormal-strong';
+                                    else if (entry.text.includes('STRONG'))               entryClass = 'acf-panel__journal-entry--strong';
+                                    else if (entry.text.includes('MEDIUM'))               entryClass = 'acf-panel__journal-entry--medium';
+                                    else if (entry.text.includes('NORMAL'))               entryClass = 'acf-panel__journal-entry--normal';
+                                }
+                                return <div key={entry.id} className={entryClass}>{entry.text}</div>;
+                            };
+
+                            return (
+                                <>
+                                    {activeEntries.map(renderEntry)}
+                                    {invalidatedEntries.length > 0 && (
+                                        <div className='acf-panel__journal-divider'>
+                                            <span>Recently invalidated</span>
+                                        </div>
+                                    )}
+                                    {invalidatedEntries.map(entry => (
+                                        <div key={entry.id} className='acf-panel__journal-entry--invalidated'>
+                                            {entry.text}
+                                        </div>
+                                    ))}
+                                </>
+                            );
+                        })()}
                     </div>
                 </section>
             </div>
