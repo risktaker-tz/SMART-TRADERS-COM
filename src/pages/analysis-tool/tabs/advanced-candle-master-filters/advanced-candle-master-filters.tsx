@@ -1450,38 +1450,43 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         const xmlDoc  = new DOMParser().parseFromString(xmlText, 'application/xml');
         if (xmlDoc.querySelector('parsererror')) throw new Error('XML execution bot is not valid XML.');
 
-        // ── Candidate selection — mirrors CMS armed-candidate logic exactly ──
+        // ── Candidate selection ───────────────────────────────────────────────
         // Priority: locked markets (auto-scan) > armed candidates (click-to-lock) > top-1 fallback.
-        // ALL selected candidates are forwarded to the XML engine regardless of market count setting.
-        // The XML bot is told MARKET_COUNT = however many the user selected so it never stalls.
-        let finalCandidates: TFilterCandidate[];
+        // The XML engine's advanced_scanner_locked_execution block reads locked_candidates from
+        // session storage and counts only those where candidate.side === selected_side.
+        // Therefore ALL candidates pushed to the session payload MUST share the same side.
+        // We pick the dominant side (majority wins; tie → first candidate's side), then
+        // filter to keep only candidates matching that side, then set MARKET_COUNT = that filtered count.
+        // This is identical to the CMS path that works correctly.
+        let rawCandidates: TFilterCandidate[];
         if (lockedMarkets.size > 0) {
-            // Auto-scan locked markets — push ALL of them, no side filtering
-            finalCandidates = candidates.filter(c => lockedMarkets.has(c.symbol));
-            if (finalCandidates.length) {
-                appendLog(`${finalCandidates.length} locked market(s) pushed to XML engine.`);
-            }
+            rawCandidates = candidates.filter(c => lockedMarkets.has(c.symbol));
         } else if (armedCandidates.size > 0) {
-            // User clicked/armed specific market cards — push ALL armed, no side filtering
-            finalCandidates = candidates.filter(c => armedCandidates.has(c.symbol));
-            if (finalCandidates.length) {
-                appendLog(`${finalCandidates.length} armed market(s) pushed to XML engine.`);
-            }
+            rawCandidates = candidates.filter(c => armedCandidates.has(c.symbol));
         } else {
-            finalCandidates = candidates.slice(0, 1);
+            rawCandidates = candidates.slice(0, 1);
         }
-        if (!finalCandidates.length) throw new Error('No candidates selected for execution.');
+        if (!rawCandidates.length) throw new Error('No candidates selected for execution.');
 
-        // CRITICAL: Tell the XML engine to expect EXACTLY the number of markets the user selected.
-        // This mirrors the CMS fix: xmlMarketCount = finalLockedCandidates.length
-        // Without this, the XML bot logs "Need N qualified market(s), but only M are ready" and stalls.
+        // Determine dominant side across the raw selection (majority wins; tie → first entry).
+        const riseCount = rawCandidates.filter(c => c.side === 'rise').length;
+        const fallCount = rawCandidates.filter(c => c.side === 'fall').length;
+        const selectedSide: TSide = fallCount > riseCount ? 'fall' : rawCandidates[0].side;
+
+        // CRITICAL: Filter to the dominant side only — the XML bot counts candidates matching
+        // selected_side. Any candidate with the opposite side is silently ignored by the engine,
+        // causing "Need N but only M are ready" stalls. Keeping one side ensures count consistency.
+        const finalCandidates = rawCandidates.filter(c => c.side === selectedSide);
+        if (!finalCandidates.length) throw new Error('No candidates matched the selected direction.');
+
+        // MARKET_COUNT in the XML must equal exactly the number of same-side candidates pushed.
         const xmlMarketCount = finalCandidates.length;
 
-        // Determine direction from the dominant side across selected candidates.
-        // Count rise vs fall — majority wins; ties default to the first candidate's side.
-        const riseSideCount = finalCandidates.filter(c => c.side === 'rise').length;
-        const fallSideCount = finalCandidates.filter(c => c.side === 'fall').length;
-        const selectedSide: TSide = fallSideCount > riseSideCount ? 'fall' : (finalCandidates[0].side);
+        if (lockedMarkets.size > 0) {
+            appendLog(`${xmlMarketCount} locked ${selectedSide} market(s) pushed to XML engine.`);
+        } else if (armedCandidates.size > 0) {
+            appendLog(`${xmlMarketCount} armed ${selectedSide} market(s) pushed to XML engine.`);
+        }
 
         const defaultCandleSeconds = getNearestCandleGranularity(entryCandleTime, entryCandleUnit);
         const entrySeconds         = getDurationSeconds(entryCandleTime, entryCandleUnit);
