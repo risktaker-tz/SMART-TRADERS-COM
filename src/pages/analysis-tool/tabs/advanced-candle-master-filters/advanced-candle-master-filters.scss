@@ -486,6 +486,232 @@
     }
 }
 
+// ── Automation Controls ───────────────────────────────────────────────────────
+    &__auto-scan-controls {
+        background: var(--general-section-1);
+        border: 1px solid var(--border-normal);
+        border-radius: 8px;
+        box-shadow: 0 12px 28px rgba(14, 19, 31, 0.08);
+        display: flex;
+        flex-direction: column;
+        gap: 1.2rem;
+        padding: 1.6rem;
+    }
+
+    &__auto-scan-header {
+        display: flex;
+        flex-direction: column;
+        gap: 0.4rem;
+    }
+
+    &__auto-scan-toggles {
+        display: flex;
+        flex-direction: column;
+        gap: 0.8rem;
+    }
+
+    &__auto-toggle {
+        align-items: flex-start;
+        background: var(--general-main-1);
+        border: 1.5px solid rgba(110, 121, 145, 0.28);
+        border-radius: 8px;
+        cursor: pointer;
+        display: flex;
+        gap: 1.2rem;
+        padding: 1.2rem 1.4rem;
+        transition: border-color 180ms ease, background 180ms ease, box-shadow 180ms ease;
+
+        input[type='checkbox'] {
+            accent-color: var(--brand-red-coral);
+            appearance: none;
+            background: var(--general-section-1);
+            border: 2px solid rgba(110, 121, 145, 0.56);
+            border-radius: 4px;
+            box-shadow: inset 0 0 0 2px var(--general-section-1);
+            cursor: pointer;
+            flex: 0 0 2rem;
+            height: 2rem;
+            margin: 0;
+            margin-top: 0.2rem;
+            width: 2rem;
+
+            &:checked {
+                background: var(--brand-red-coral);
+                background-image: url("data:image/svg+xml,%3Csvg width='14' height='11' viewBox='0 0 14 11' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1.4 5.6L5.2 9.1L12.6 1.4' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+                background-position: center;
+                background-repeat: no-repeat;
+                background-size: 1.2rem 1rem;
+                border-color: var(--brand-red-coral);
+            }
+
+            &:disabled {
+                opacity: 0.45;
+                cursor: not-allowed;
+            }
+        }
+
+        &--active {
+            background: rgba(255, 68, 79, 0.05);
+            border-color: rgba(255, 68, 79, 0.5);
+            box-shadow: 0 0 0 1px rgba(255, 68, 79, 0.14);
+        }
+
+        &--nested {
+            background: rgba(0, 148, 117, 0.04);
+            border-color: rgba(0, 148, 117, 0.3);
+            margin-left: 2.4rem;
+
+            &.acf-panel__auto-toggle--active {
+                background: rgba(0, 148, 117, 0.07);
+                border-color: rgba(0, 148, 117, 0.55);
+                box-shadow: 0 0 0 1px rgba(0, 148, 117, 0.14);
+            }
+        }
+    }
+
+    &__auto-toggle-icon {
+        font-size: 1.8rem;
+        line-height: 1;
+        margin-top: 0.1rem;
+    }
+
+    &__auto-toggle-text {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        gap: 0.3rem;
+
+        strong {
+            color: var(--text-prominent);
+            font-size: 1.3rem;
+            font-weight: 700;
+        }
+
+        em {
+            color: var(--text-less-prominent);
+            font-size: 1.1rem;
+            font-style: normal;
+        }
+    }
+
+    &__auto-toggle-badge {
+        align-self: flex-start;
+        background: rgba(110, 121, 145, 0.12);
+        border-radius: 999px;
+        color: var(--text-less-prominent);
+        font-size: 1rem;
+        font-weight: 700;
+        letter-spacing: 0.05rem;
+        padding: 0.3rem 0.9rem;
+        white-space: nowrap;
+
+        &--on {
+            background: rgba(255, 68, 79, 0.14);
+            color: var(--brand-red-coral);
+        }
+    }
+
+    &__signal-legend {
+        background: rgba(110, 121, 145, 0.06);
+        border: 1px dashed rgba(110, 121, 145, 0.2);
+        border-radius: 6px;
+        padding: 0.8rem 1.2rem;
+    }
+
+// ── Signal quality badges ─────────────────────────────────────────────────────
+    &__signal-badge {
+        border-radius: 6px;
+        font-size: 1.15rem;
+        font-weight: 800;
+        letter-spacing: 0.02rem;
+        margin-bottom: 0.4rem;
+        padding: 0.5rem 1rem;
+
+        &--strong {
+            background: rgba(255, 68, 79, 0.12);
+            border: 1px solid rgba(255, 68, 79, 0.4);
+            color: var(--brand-red-coral);
+        }
+
+        &--medium {
+            background: rgba(255, 173, 58, 0.12);
+            border: 1px solid rgba(255, 173, 58, 0.4);
+            color: #8a5200;
+        }
+
+        &--normal {
+            background: rgba(0, 148, 117, 0.1);
+            border: 1px solid rgba(0, 148, 117, 0.35);
+            color: #007761;
+        }
+    }
+
+// ── Candidate with signal quality variant ─────────────────────────────────────
+    &__candidate {
+        &--locked {
+            border-color: #f0a500 !important;
+            box-shadow: 0 0 0 2px rgba(240, 165, 0, 0.22) !important;
+        }
+
+        &--signal-strong {
+            border-color: rgba(255, 68, 79, 0.55);
+        }
+
+        &--signal-medium {
+            border-color: rgba(255, 173, 58, 0.5);
+        }
+
+        &--signal-normal {
+            border-color: rgba(0, 148, 117, 0.45);
+        }
+    }
+
+    &__candidate-row {
+        align-items: flex-start;
+        display: flex;
+        gap: 0.8rem;
+    }
+
+// ── Lock button (per-candidate during auto-scan) ──────────────────────────────
+    &__lock-btn {
+        background: transparent;
+        border: 0;
+        border-radius: 4px;
+        cursor: pointer;
+        font-size: 1.5rem;
+        line-height: 1;
+        margin-left: auto;
+        padding: 0.2rem 0.4rem;
+        transition: transform 120ms ease;
+
+        &:hover {
+            transform: scale(1.2);
+        }
+
+        &--locked {
+            filter: drop-shadow(0 0 4px rgba(240, 165, 0, 0.7));
+        }
+    }
+
+// ── Journal signal entry colours ──────────────────────────────────────────────
+    &__journal-entry {
+        &--strong {
+            color: var(--brand-red-coral) !important;
+            font-weight: 700;
+        }
+
+        &--medium {
+            color: #8a5200 !important;
+            font-weight: 700;
+        }
+
+        &--normal {
+            color: #007761 !important;
+            font-weight: 700;
+        }
+    }
+}
+
 // ── Responsive ────────────────────────────────────────────────────────────────
 @media (max-width: 900px) {
     .acf-panel {

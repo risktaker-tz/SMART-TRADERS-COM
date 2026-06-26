@@ -586,6 +586,79 @@ const autoStartLoadedBot = async () => {
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Signal quality classification — driven purely by EMA+BB combined status
+// ─────────────────────────────────────────────────────────────────────────────
+
+type TSignalQuality = 'strong' | 'medium' | 'normal' | 'none';
+
+// Strong  — ALL enabled timeframes (including D1 & H4) have combinedStatus === 'both'
+// Medium  — ALL except D1 OR H4 have 'both' (one of those two missing but rest pass)
+// Normal  — H1, 5m and 1m all have 'both' (minimum baseline confirmation)
+// None    — does not satisfy any tier
+const classifySignalQuality = (candidate: TFilterCandidate, enabledTfIds: string[]): TSignalQuality => {
+    const enabled = candidate.timeframes.filter(tf => tf.enabled && enabledTfIds.includes(tf.id));
+    if (!enabled.length) return 'none';
+
+    const isBoth = (id: string) => {
+        const tf = candidate.timeframes.find(t => t.id === id);
+        return tf?.enabled && tf.combinedStatus === 'both';
+    };
+
+    // Strong: every enabled timeframe is 'both'
+    const allBoth = enabled.every(tf => tf.combinedStatus === 'both');
+    if (allBoth) return 'strong';
+
+    // Medium: all enabled timeframes are 'both' EXCEPT at most one of D1 or H4
+    const d1Enabled = enabledTfIds.includes('D1');
+    const h4Enabled = enabledTfIds.includes('H4');
+    const d1Both    = !d1Enabled || isBoth('D1');
+    const h4Both    = !h4Enabled || isBoth('H4');
+    const nonAnchorAllBoth = enabled
+        .filter(tf => tf.id !== 'D1' && tf.id !== 'H4')
+        .every(tf => tf.combinedStatus === 'both');
+    // Either D1 or H4 fails but not both, and all other TFs pass
+    const mediumD1Missing = !d1Both && h4Both && nonAnchorAllBoth && d1Enabled;
+    const mediumH4Missing = !h4Both && d1Both && nonAnchorAllBoth && h4Enabled;
+    if (mediumD1Missing || mediumH4Missing) return 'medium';
+
+    // Normal: H1, 5m and 1m must all be 'both' (if enabled)
+    const h1Both = !enabledTfIds.includes('H1') || isBoth('H1');
+    const m5Both = !enabledTfIds.includes('5m') || isBoth('5m');
+    const m1Both = !enabledTfIds.includes('1m') || isBoth('1m');
+    const anyOfThreeEnabled = enabledTfIds.includes('H1') || enabledTfIds.includes('5m') || enabledTfIds.includes('1m');
+    if (anyOfThreeEnabled && h1Both && m5Both && m1Both) return 'normal';
+
+    return 'none';
+};
+
+const SIGNAL_QUALITY_LABEL: Record<TSignalQuality, string> = {
+    strong: '🔴 STRONG SIGNAL FOUND',
+    medium: '🟡 MEDIUM QUALITY SIGNAL FOUND',
+    normal: '🟢 NORMAL SIGNAL FOUND',
+    none:   '',
+};
+
+const SIGNAL_QUALITY_VOICE: Record<TSignalQuality, string> = {
+    strong: 'Strong signal found',
+    medium: 'Medium quality signal found',
+    normal: 'Normal signal found',
+    none:   '',
+};
+
+// Voice notification via Web Speech API
+const speakNotification = (text: string) => {
+    if (typeof window === 'undefined') return;
+    const synth = window.speechSynthesis;
+    if (!synth) return;
+    synth.cancel();
+    const utt = new SpeechSynthesisUtterance(text);
+    utt.rate  = 0.95;
+    utt.pitch = 1;
+    utt.volume = 1;
+    synth.speak(utt);
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Component
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -610,14 +683,22 @@ const AdvancedCandleMasterFilters: React.FC = () => {
     const [purchaseDuration,    setPurchaseDuration]    = React.useState(saved.purchaseDuration);
     const [purchaseDurationUnit, setPurchaseDurationUnit] = React.useState<TDurationUnit>(saved.purchaseDurationUnit);
 
-    const [availableMarkets, setAvailableMarkets] = React.useState<TMarketSymbol[]>([]);
-    const [candidates,       setCandidates]        = React.useState<TFilterCandidate[]>([]);
-    const [armedCandidates,  setArmedCandidates]   = React.useState<Set<string>>(new Set());
-    const [phase,            setPhase]             = React.useState<TScanPhase>('idle');
-    const [status,           setStatus]            = React.useState('Ready. Select groups and timeframes, then scan.');
-    const [logs,             setLogs]              = React.useState<string[]>(['Advanced Candle Master Filters ready.']);
+    const [availableMarkets,   setAvailableMarkets]   = React.useState<TMarketSymbol[]>([]);
+    const [candidates,         setCandidates]          = React.useState<TFilterCandidate[]>([]);
+    const [armedCandidates,    setArmedCandidates]     = React.useState<Set<string>>(new Set());
+    const [lockedMarkets,      setLockedMarkets]       = React.useState<Set<string>>(new Set());
+    const [phase,              setPhase]               = React.useState<TScanPhase>('idle');
+    const [status,             setStatus]              = React.useState('Ready. Select groups and timeframes, then scan.');
+    const [logs,               setLogs]                = React.useState<string[]>(['Advanced Candle Master Filters ready.']);
 
-    const stopRequestedRef = React.useRef(false);
+    // ── Auto Scan + Voice Notification toggles (disabled by default) ──────────
+    const [autoScanEnabled,         setAutoScanEnabled]         = React.useState(false);
+    const [voiceNotificationEnabled, setVoiceNotificationEnabled] = React.useState(false);
+
+    // Tracks which markets already fired a notification in this auto-scan session
+    const notifiedMarketsRef = React.useRef<Set<string>>(new Set());
+    const stopRequestedRef   = React.useRef(false);
+    const autoScanTimerRef   = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
     // Persist settings on every change
     React.useEffect(() => {
@@ -874,67 +955,233 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         };
     }, [emaPeriod, bbPeriod, bbDeviation, enabledTfIds, fetchCandles]);
 
+    // ── Signal detection & notification ──────────────────────────────────────
+    const processSignals = React.useCallback((ranked: TFilterCandidate[], isAutoMode: boolean) => {
+        if (!isAutoMode) return;
+
+        const signals: Array<{ candidate: TFilterCandidate; quality: TSignalQuality }> = [];
+        ranked.forEach(c => {
+            const quality = classifySignalQuality(c, enabledTfIds);
+            if (quality !== 'none' && !notifiedMarketsRef.current.has(c.symbol)) {
+                signals.push({ candidate: c, quality });
+                notifiedMarketsRef.current.add(c.symbol);
+            }
+        });
+
+        if (!signals.length) return;
+
+        // Sort by priority: strong > medium > normal
+        const priority: Record<TSignalQuality, number> = { strong: 3, medium: 2, normal: 1, none: 0 };
+        signals.sort((a, b) => priority[b.quality] - priority[a.quality]);
+
+        // Build journal entries and compose voice message
+        const strongList  = signals.filter(s => s.quality === 'strong').map(s => s.candidate.display_name);
+        const mediumList  = signals.filter(s => s.quality === 'medium').map(s => s.candidate.display_name);
+        const normalList  = signals.filter(s => s.quality === 'normal').map(s => s.candidate.display_name);
+
+        const parts: string[] = [];
+        if (strongList.length)  parts.push(`Strong signal${strongList.length > 1 ? 's' : ''}: ${strongList.join(', ')}`);
+        if (mediumList.length)  parts.push(`Medium signal${mediumList.length > 1 ? 's' : ''}: ${mediumList.join(', ')}`);
+        if (normalList.length)  parts.push(`Normal signal${normalList.length > 1 ? 's' : ''}: ${normalList.join(', ')}`);
+
+        const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+        signals.forEach(({ candidate, quality }) => {
+            const label = SIGNAL_QUALITY_LABEL[quality];
+            setLogs(prev => [
+                `${time} — ${label} · ${candidate.display_name} (${candidate.side === 'rise' ? '↑ Rise' : '↓ Fall'}) · Score ${candidate.score.toFixed(1)}`,
+                ...prev,
+            ].slice(0, 60));
+        });
+
+        if (voiceNotificationEnabled && parts.length) {
+            // Compose compound voice message: highest priority first
+            const topQuality = signals[0].quality;
+            const voiceText = SIGNAL_QUALITY_VOICE[topQuality] + '. ' + parts.join('. ');
+            speakNotification(voiceText);
+        }
+    }, [enabledTfIds, voiceNotificationEnabled]);
+
+    // ── Single pass scan — returns fresh ranked list ─────────────────────────
+    const runSingleScan = React.useCallback(async (
+        markets: TMarketSymbol[],
+        isAutoMode: boolean,
+        existingRanked: TFilterCandidate[],
+    ): Promise<TFilterCandidate[]> => {
+        const ranked: TFilterCandidate[] = [...existingRanked];
+        const symbolMap = new Map(ranked.map(c => [c.symbol, c]));
+
+        const BATCH = 2;
+        for (let i = 0; i < markets.length; i += BATCH) {
+            if (stopRequestedRef.current) break;
+            const batch = markets.slice(i, i + BATCH);
+            const results = await Promise.allSettled(batch.map(m => scoreMarket(m)));
+            results.forEach(r => {
+                if (r.status === 'fulfilled' && r.value) {
+                    symbolMap.set(r.value.symbol, r.value);
+                }
+            });
+
+            // Chain-ranked update: re-sort all known markets, locked markets stay in place
+            const sorted = Array.from(symbolMap.values()).sort((a, b) => b.score - a.score);
+            setCandidates(sorted);
+            setStatus(`Scanning ${Math.min(i + BATCH, markets.length)} / ${markets.length}…`);
+            await sleep(400);
+        }
+
+        const final = Array.from(symbolMap.values()).sort((a, b) => b.score - a.score);
+        processSignals(final, isAutoMode);
+        return final;
+    }, [scoreMarket, processSignals]);
+
     // ── Scan ─────────────────────────────────────────────────────────────────
     const runScan = React.useCallback(async () => {
         if (phase === 'scanning') return;
         stopRequestedRef.current = false;
-        setCandidates([]);
-        setArmedCandidates(new Set());
+        notifiedMarketsRef.current = new Set();
+
+        if (!autoScanEnabled) {
+            // ── Normal single scan (unchanged behaviour) ──────────────────────
+            setCandidates([]);
+            setArmedCandidates(new Set());
+            setPhase('scanning');
+            try {
+                if (!api_base.api) await api_base.init();
+                const freshMarkets = await fetchAllMarkets();
+                setAvailableMarkets(freshMarkets);
+                const markets = getMarketsForGroups(freshMarkets, selectedGroupIds);
+                if (!markets.length) {
+                    setPhase('idle');
+                    setStatus('No active markets found in selected groups.');
+                    appendLog('Scan aborted: no markets available in selected groups.');
+                    return;
+                }
+                appendLog(`Scanning ${markets.length} market(s) across ${enabledTfIds.length} enabled timeframe(s).`);
+                setStatus(`Scanning 0 / ${markets.length} markets…`);
+                const ranked: TFilterCandidate[] = [];
+                const BATCH = 2;
+                for (let i = 0; i < markets.length; i += BATCH) {
+                    if (stopRequestedRef.current) break;
+                    const batch = markets.slice(i, i + BATCH);
+                    const results = await Promise.allSettled(batch.map(m => scoreMarket(m)));
+                    results.forEach(r => {
+                        if (r.status === 'fulfilled' && r.value) ranked.push(r.value);
+                    });
+                    const sorted = ranked.slice().sort((a, b) => b.score - a.score);
+                    setCandidates(sorted);
+                    setStatus(`Scanning ${Math.min(i + batch.length, markets.length)} / ${markets.length} markets…`);
+                    await sleep(400);
+                }
+                const sorted = ranked.slice().sort((a, b) => b.score - a.score);
+                setCandidates(sorted);
+                setPhase('complete');
+                setStatus(`Scan complete. ${sorted.length} market(s) ranked by combined EMA + BB strength.`);
+                appendLog(`Scan complete. ${sorted.length} market(s) ranked.`);
+            } catch (error) {
+                const msg = error instanceof Error ? error.message : 'Scan failed.';
+                setPhase('error');
+                setStatus(msg);
+                appendLog(`Error: ${msg}`);
+            }
+            return;
+        }
+
+        // ── Auto Scan Until Signal Found — seamless chain-rank loop ───────────
         setPhase('scanning');
+        setStatus('Auto-scan active. Monitoring markets for signals…');
+        appendLog('Auto-scan started — markets will update every 30 seconds.');
 
         try {
             if (!api_base.api) await api_base.init();
             const freshMarkets = await fetchAllMarkets();
             setAvailableMarkets(freshMarkets);
             const markets = getMarketsForGroups(freshMarkets, selectedGroupIds);
-
             if (!markets.length) {
                 setPhase('idle');
                 setStatus('No active markets found in selected groups.');
-                appendLog('Scan aborted: no markets available in selected groups.');
+                appendLog('Auto-scan aborted: no markets available.');
                 return;
             }
 
-            appendLog(`Scanning ${markets.length} market(s) across ${enabledTfIds.length} enabled timeframe(s).`);
-            setStatus(`Scanning 0 / ${markets.length} markets…`);
+            let currentRanked: TFilterCandidate[] = [];
+            let cycleCount = 0;
 
-            const ranked: TFilterCandidate[] = [];
-            const BATCH = 2;
-            for (let i = 0; i < markets.length; i += BATCH) {
-                if (stopRequestedRef.current) break;
-                const batch = markets.slice(i, i + BATCH);
-                const results = await Promise.allSettled(batch.map(m => scoreMarket(m)));
-                results.forEach(r => {
-                    if (r.status === 'fulfilled' && r.value) ranked.push(r.value);
-                });
-                // Live sort by combined score descending
-                const sorted = ranked.slice().sort((a, b) => b.score - a.score);
-                setCandidates(sorted);
-                setStatus(`Scanning ${Math.min(i + batch.length, markets.length)} / ${markets.length} markets…`);
-                await sleep(400);
-            }
+            const runCycle = async () => {
+                if (stopRequestedRef.current) {
+                    setPhase('complete');
+                    setStatus(`Auto-scan stopped after ${cycleCount} cycle(s).`);
+                    appendLog(`Auto-scan stopped. ${cycleCount} update cycle(s) completed.`);
+                    return;
+                }
 
-            const sorted = ranked.slice().sort((a, b) => b.score - a.score);
-            setCandidates(sorted);
-            setPhase('complete');
-            setStatus(`Scan complete. ${sorted.length} market(s) ranked by combined EMA + BB strength.`);
-            appendLog(`Scan complete. ${sorted.length} market(s) ranked.`);
+                cycleCount++;
+                if (cycleCount > 1) {
+                    appendLog(`Auto-scan cycle ${cycleCount} — refreshing market rankings…`);
+                }
+
+                currentRanked = await runSingleScan(markets, true, currentRanked);
+
+                if (stopRequestedRef.current) {
+                    setPhase('complete');
+                    setStatus(`Auto-scan stopped after ${cycleCount} cycle(s).`);
+                    return;
+                }
+
+                // Schedule next cycle in 30 seconds
+                autoScanTimerRef.current = setTimeout(runCycle, 30000);
+                setStatus(`Auto-scan active · Cycle ${cycleCount} complete · Next refresh in 30s`);
+            };
+
+            await runCycle();
         } catch (error) {
-            const msg = error instanceof Error ? error.message : 'Scan failed.';
+            const msg = error instanceof Error ? error.message : 'Auto-scan failed.';
             setPhase('error');
             setStatus(msg);
             appendLog(`Error: ${msg}`);
         }
-    }, [phase, selectedGroupIds, enabledTfIds, scoreMarket, appendLog]);
+    }, [
+        phase, autoScanEnabled, selectedGroupIds, enabledTfIds,
+        scoreMarket, appendLog, runSingleScan,
+    ]);
 
     const stopScan = React.useCallback(() => {
         stopRequestedRef.current = true;
+        if (autoScanTimerRef.current !== null) {
+            clearTimeout(autoScanTimerRef.current);
+            autoScanTimerRef.current = null;
+        }
         setStatus('Stopping…');
     }, []);
 
+    // Cleanup auto-scan timer on unmount
+    React.useEffect(() => {
+        return () => {
+            if (autoScanTimerRef.current !== null) clearTimeout(autoScanTimerRef.current);
+        };
+    }, []);
+
+    // ── Lock a market during auto-scan and push into XML engine ──────────────
+    const toggleLockedMarket = React.useCallback((symbol: string) => {
+        setLockedMarkets(prev => {
+            const next = new Set(prev);
+            if (next.has(symbol)) {
+                next.delete(symbol);
+                appendLog(`Market unlocked: ${symbol}`);
+            } else {
+                next.add(symbol);
+                appendLog(`Market locked for execution: ${symbol}`);
+            }
+            return next;
+        });
+    }, [appendLog]);
+
     const clearResults = React.useCallback(() => {
+        if (autoScanTimerRef.current !== null) clearTimeout(autoScanTimerRef.current);
+        stopRequestedRef.current = true;
         setCandidates([]);
         setArmedCandidates(new Set());
+        setLockedMarkets(new Set());
+        notifiedMarketsRef.current = new Set();
         setPhase('idle');
         setStatus('Results cleared. Settings retained.');
         setLogs(['Advanced Candle Master Filters ready.']);
@@ -974,7 +1221,10 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         if (xmlDoc.querySelector('parsererror')) throw new Error('XML execution bot is not valid XML.');
 
         let finalCandidates: TFilterCandidate[];
-        if (armedCandidates.size > 0) {
+        // Priority: locked markets (during auto-scan) > armed candidates > top-1
+        if (lockedMarkets.size > 0) {
+            finalCandidates = candidates.filter(c => lockedMarkets.has(c.symbol));
+        } else if (armedCandidates.size > 0) {
             finalCandidates = candidates.filter(c => armedCandidates.has(c.symbol));
         } else {
             finalCandidates = candidates.slice(0, 1);
@@ -1044,15 +1294,24 @@ const AdvancedCandleMasterFilters: React.FC = () => {
 
         return new XMLSerializer().serializeToString(xmlDoc);
     }, [
-        armedCandidates, candidates, selectedGroupIds,
+        armedCandidates, lockedMarkets, candidates, selectedGroupIds,
         stake, martingale, profitCycles,
         bbTime, bbTimeUnit, entryCandleTime, entryCandleUnit,
         purchaseDuration, purchaseDurationUnit,
     ]);
 
-    // ── Run XML engine ────────────────────────────────────────────────────────
+    // ── Run XML engine (works even mid-scan when markets are locked) ─────────
     const runXmlEngine = React.useCallback(async () => {
-        if (phase === 'scanning' || !candidates.length) return;
+        if (!candidates.length) return;
+        // During auto-scan: allow running if locked markets are selected
+        const isAutoScanRunning = autoScanEnabled && phase === 'scanning';
+        if (!isAutoScanRunning && phase === 'scanning') return;
+        // During auto-scan, at least one locked market must be selected
+        if (isAutoScanRunning && lockedMarkets.size === 0 && armedCandidates.size === 0) {
+            appendLog('Auto-scan is running. Lock at least one market to push to XML engine.');
+            setStatus('Lock a market first, then click Run XML Engine.');
+            return;
+        }
         setStatus('Opening XML execution bot in Bot Builder…');
         appendLog('ACF: opening XML execution bot with selected candidates.');
         try {
@@ -1071,10 +1330,13 @@ const AdvancedCandleMasterFilters: React.FC = () => {
             setStatus(msg);
             appendLog(`Error: ${msg}`);
         }
-    }, [appendLog, buildConfiguredXml, candidates.length, phase]);
+    }, [appendLog, buildConfiguredXml, candidates.length, phase, autoScanEnabled, lockedMarkets, armedCandidates]);
 
     const isScanning   = phase === 'scanning';
-    const canRunEngine = candidates.length > 0 && !isScanning;
+    // Allow Run XML Engine during auto-scan if user has locked markets
+    const canRunEngine = candidates.length > 0 && (
+        !isScanning || (autoScanEnabled && (lockedMarkets.size > 0 || armedCandidates.size > 0))
+    );
 
     const candidateCountByGroup = React.useMemo(() => {
         const counts = new Map<string, number>();
@@ -1264,10 +1526,75 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                 </div>
             </div>
 
+            {/* ── Automation Controls — Auto Scan + Voice Notification ─────── */}
+            <div className='acf-panel__auto-scan-controls'>
+                <div className='acf-panel__auto-scan-header'>
+                    <div>
+                        <Text as='h3' size='s' weight='bold' color='prominent'>Automation Controls</Text>
+                        <Text size='xxs' color='less-prominent'>
+                            Auto-scan continuously monitors markets every 30 seconds and detects signal quality in real-time.
+                        </Text>
+                    </div>
+                </div>
+                <div className='acf-panel__auto-scan-toggles'>
+                    {/* Toggle 1 — Auto Scan Until Signal Found */}
+                    <label className={`acf-panel__auto-toggle${autoScanEnabled ? ' acf-panel__auto-toggle--active' : ''}`}>
+                        <input
+                            type='checkbox'
+                            checked={autoScanEnabled}
+                            onChange={e => setAutoScanEnabled(e.target.checked)}
+                            disabled={isScanning}
+                        />
+                        <span className='acf-panel__auto-toggle-icon'>⟳</span>
+                        <span className='acf-panel__auto-toggle-text'>
+                            <strong>Auto Scan Until Signal Found</strong>
+                            <em>Continuously re-ranks markets every 30 s — signals surface to top automatically</em>
+                        </span>
+                        <span className={`acf-panel__auto-toggle-badge${autoScanEnabled ? ' acf-panel__auto-toggle-badge--on' : ''}`}>
+                            {autoScanEnabled ? 'ON' : 'OFF'}
+                        </span>
+                    </label>
+
+                    {/* Toggle 2 — Voice Notification (revealed only when auto-scan is ON) */}
+                    {autoScanEnabled && (
+                        <label className={`acf-panel__auto-toggle acf-panel__auto-toggle--nested${voiceNotificationEnabled ? ' acf-panel__auto-toggle--active' : ''}`}>
+                            <input
+                                type='checkbox'
+                                checked={voiceNotificationEnabled}
+                                onChange={e => setVoiceNotificationEnabled(e.target.checked)}
+                            />
+                            <span className='acf-panel__auto-toggle-icon'>🔔</span>
+                            <span className='acf-panel__auto-toggle-text'>
+                                <strong>Voice Signal Alerts</strong>
+                                <em>Announces "Strong / Medium / Normal signal found" with market name when detected</em>
+                            </span>
+                            <span className={`acf-panel__auto-toggle-badge${voiceNotificationEnabled ? ' acf-panel__auto-toggle-badge--on' : ''}`}>
+                                {voiceNotificationEnabled ? 'ON' : 'OFF'}
+                            </span>
+                        </label>
+                    )}
+
+                    {/* Signal quality legend */}
+                    {autoScanEnabled && (
+                        <div className='acf-panel__signal-legend'>
+                            <Text size='xxs' color='less-prominent'>
+                                Signal tiers — <strong>Strong:</strong> all timeframes EMA+BB ☑ &nbsp;·&nbsp;
+                                <strong>Medium:</strong> all except D1 or H4 ☑ &nbsp;·&nbsp;
+                                <strong>Normal:</strong> H1, 5m &amp; 1m ☑
+                            </Text>
+                        </div>
+                    )}
+                </div>
+            </div>
+
             {/* Actions */}
             <div className='acf-panel__actions'>
-                <Button primary onClick={runScan} is_disabled={isScanning}>Scan</Button>
-                <Button primary onClick={runXmlEngine} is_disabled={!canRunEngine}>Run XML Engine</Button>
+                <Button primary onClick={runScan} is_disabled={isScanning}>
+                    {autoScanEnabled ? '⟳ Start Auto Scan' : 'Scan'}
+                </Button>
+                <Button primary onClick={runXmlEngine} is_disabled={!canRunEngine}>
+                    {autoScanEnabled && isScanning ? '🔒 Push Locked to XML' : 'Run XML Engine'}
+                </Button>
                 <Button secondary onClick={stopScan} is_disabled={!isScanning}>Stop</Button>
                 <Button secondary onClick={clearResults} is_disabled={isScanning}>Clear</Button>
                 <Button secondary onClick={resetSettings} is_disabled={isScanning}>Reset settings</Button>
@@ -1284,49 +1611,84 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                             <Text as='span' size='xxs' color='less-prominent'>
                                 {' '}— {candidates.length} market(s)
                                 {armedCandidates.size > 0 && `, ${armedCandidates.size} armed`}
+                                {lockedMarkets.size > 0 && `, ${lockedMarkets.size} locked`}
                             </Text>
                         )}
                     </Text>
+                    {autoScanEnabled && isScanning && (
+                        <Text size='xxs' color='less-prominent'>
+                            Click the lock icon on any market to pin it for XML execution during live scanning.
+                        </Text>
+                    )}
                     <div className='acf-panel__list'>
                         {candidates.length ? (
                             candidates.map((candidate, rank) => {
-                                const isArmed = armedCandidates.has(candidate.symbol);
+                                const isArmed  = armedCandidates.has(candidate.symbol);
+                                const isLocked = lockedMarkets.has(candidate.symbol);
+                                const signalQuality = classifySignalQuality(candidate, enabledTfIds);
                                 const enabledTfs = candidate.timeframes.filter(tf => tf.enabled);
                                 return (
-                                    <label
+                                    <div
                                         key={candidate.symbol}
-                                        className={`acf-panel__candidate${isArmed ? ' acf-panel__candidate--armed' : ''}`}
+                                        className={[
+                                            'acf-panel__candidate',
+                                            isArmed  ? 'acf-panel__candidate--armed'  : '',
+                                            isLocked ? 'acf-panel__candidate--locked' : '',
+                                            signalQuality !== 'none' ? `acf-panel__candidate--signal-${signalQuality}` : '',
+                                        ].filter(Boolean).join(' ')}
                                     >
-                                        <input
-                                            type='checkbox'
-                                            className='acf-panel__candidate-check'
-                                            checked={isArmed}
-                                            onChange={() => toggleArmedCandidate(candidate.symbol)}
-                                        />
-
-                                        {/* Header row: rank · name · scores */}
-                                        <div className='acf-panel__candidate-header'>
-                                            <div className='acf-panel__candidate-rank'>#{rank + 1}</div>
-                                            <div className='acf-panel__candidate-name'>
-                                                <Text size='xs' weight='bold'>{candidate.display_name}</Text>
-                                                <span className={`acf-panel__side-badge acf-panel__side-badge--${candidate.side}`}>
-                                                    {candidate.side === 'rise' ? '↑ Rise' : '↓ Fall'}
-                                                </span>
+                                        {/* Signal quality badge */}
+                                        {signalQuality !== 'none' && (
+                                            <div className={`acf-panel__signal-badge acf-panel__signal-badge--${signalQuality}`}>
+                                                {SIGNAL_QUALITY_LABEL[signalQuality]}
                                             </div>
-                                            {/* Dual score display: EMA | BB | Combined */}
-                                            <div className='acf-panel__candidate-scores'>
-                                                <div className='acf-panel__candidate-score'>
-                                                    <Text size='xs' weight='bold' color='prominent'>{candidate.emaScore.toFixed(1)}</Text>
-                                                    <Text size='xxs' color='less-prominent'>EMA</Text>
+                                        )}
+
+                                        <div className='acf-panel__candidate-row'>
+                                            <label style={{ display: 'contents', cursor: 'pointer' }}>
+                                                <input
+                                                    type='checkbox'
+                                                    className='acf-panel__candidate-check'
+                                                    checked={isArmed}
+                                                    onChange={() => toggleArmedCandidate(candidate.symbol)}
+                                                />
+                                            </label>
+
+                                            {/* Header row: rank · name · scores · lock button */}
+                                            <div className='acf-panel__candidate-header' style={{ flex: 1 }}>
+                                                <div className='acf-panel__candidate-rank'>#{rank + 1}</div>
+                                                <div className='acf-panel__candidate-name'>
+                                                    <Text size='xs' weight='bold'>{candidate.display_name}</Text>
+                                                    <span className={`acf-panel__side-badge acf-panel__side-badge--${candidate.side}`}>
+                                                        {candidate.side === 'rise' ? '↑ Rise' : '↓ Fall'}
+                                                    </span>
                                                 </div>
-                                                <div className='acf-panel__candidate-score'>
-                                                    <Text size='xs' weight='bold' color='prominent'>{candidate.bbScore.toFixed(1)}</Text>
-                                                    <Text size='xxs' color='less-prominent'>BB</Text>
+                                                {/* Dual score display: EMA | BB | Combined */}
+                                                <div className='acf-panel__candidate-scores'>
+                                                    <div className='acf-panel__candidate-score'>
+                                                        <Text size='xs' weight='bold' color='prominent'>{candidate.emaScore.toFixed(1)}</Text>
+                                                        <Text size='xxs' color='less-prominent'>EMA</Text>
+                                                    </div>
+                                                    <div className='acf-panel__candidate-score'>
+                                                        <Text size='xs' weight='bold' color='prominent'>{candidate.bbScore.toFixed(1)}</Text>
+                                                        <Text size='xxs' color='less-prominent'>BB</Text>
+                                                    </div>
+                                                    <div className='acf-panel__candidate-score acf-panel__candidate-score--total'>
+                                                        <Text size='xs' weight='bold' color='prominent'>{candidate.score.toFixed(1)}</Text>
+                                                        <Text size='xxs' color='less-prominent'>Total</Text>
+                                                    </div>
                                                 </div>
-                                                <div className='acf-panel__candidate-score acf-panel__candidate-score--total'>
-                                                    <Text size='xs' weight='bold' color='prominent'>{candidate.score.toFixed(1)}</Text>
-                                                    <Text size='xxs' color='less-prominent'>Total</Text>
-                                                </div>
+                                                {/* Lock button — visible only during auto-scan */}
+                                                {autoScanEnabled && (
+                                                    <button
+                                                        type='button'
+                                                        className={`acf-panel__lock-btn${isLocked ? ' acf-panel__lock-btn--locked' : ''}`}
+                                                        title={isLocked ? 'Unlock market' : 'Lock market for XML execution'}
+                                                        onClick={e => { e.preventDefault(); toggleLockedMarket(candidate.symbol); }}
+                                                    >
+                                                        {isLocked ? '🔒' : '🔓'}
+                                                    </button>
+                                                )}
                                             </div>
                                         </div>
 
@@ -1349,7 +1711,7 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                                             ))}
                                         </div>
 
-                                        {/* Row 2: BB (Candle Master style) breakout status per timeframe */}
+                                        {/* Row 2: BB breakout status per timeframe */}
                                         <div className='acf-panel__tf-row-label'>
                                             <Text size='xxs' color='less-prominent'>BB</Text>
                                         </div>
@@ -1389,7 +1751,7 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                                                 </div>
                                             ))}
                                         </div>
-                                    </label>
+                                    </div>
                                 );
                             })
                         ) : (
@@ -1400,12 +1762,26 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                     </div>
                 </section>
 
-                {/* Log */}
+                {/* Signal journal / Scan log */}
                 <section>
-                    <Text as='h3' size='s' weight='bold' color='prominent'>Scan log</Text>
+                    <Text as='h3' size='s' weight='bold' color='prominent'>
+                        {autoScanEnabled ? 'Signal Journal' : 'Scan log'}
+                    </Text>
+                    {autoScanEnabled && (
+                        <Text size='xxs' color='less-prominent'>
+                            Signal notifications appear here. Click on a recommended market in the ranked list to lock it.
+                        </Text>
+                    )}
                     <div className='acf-panel__journal'>
                         {logs.map((log, i) => (
-                            <div key={i}>{log}</div>
+                            <div
+                                key={i}
+                                className={
+                                    log.includes('STRONG') ? 'acf-panel__journal-entry--strong' :
+                                    log.includes('MEDIUM') ? 'acf-panel__journal-entry--medium' :
+                                    log.includes('NORMAL') ? 'acf-panel__journal-entry--normal' : ''
+                                }
+                            >{log}</div>
                         ))}
                     </div>
                 </section>
