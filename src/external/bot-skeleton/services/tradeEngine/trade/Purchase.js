@@ -2354,9 +2354,16 @@ export default Engine =>
                 return Promise.resolve();
             }
 
-            const requestedCount = getRequestedMarketCount(resolvedConfig);
             const scannerLockedExecution = Boolean(resolvedConfig.scannerLockedExecution);
             const lockedCandidates = this.multiMarketSynchronizedEntryLocked;
+            // For scanner-locked execution, always derive requestedCount from the actual locked
+            // candidate list so it can never exceed what the ACF handed off.  This prevents the
+            // spurious "Need X but only Y ready" gate when a side-filter inside
+            // configureScannerLockedExecution silently reduced the candidate count below the raw
+            // marketCount that was stored in multiMarketSynchronizedEntry.
+            const requestedCount = scannerLockedExecution && lockedCandidates?.candidates?.length
+                ? lockedCandidates.candidates.length
+                : getRequestedMarketCount(resolvedConfig);
             const enabledGroups = (Array.isArray(resolvedConfig.groups) ? resolvedConfig.groups : [])
                 .filter(groupConfig => groupConfig?.enabled)
                 .map(groupConfig => groupConfig.group)
