@@ -465,6 +465,8 @@ type TSettings = {
     entryCandleUnit: TDurationUnit;
     purchaseDuration: string;
     purchaseDurationUnit: TDurationUnit;
+    autoScanEnabled: boolean;
+    voiceNotificationEnabled: boolean;
 };
 
 const DEFAULT_SETTINGS: TSettings = {
@@ -483,6 +485,8 @@ const DEFAULT_SETTINGS: TSettings = {
     entryCandleUnit:     'm',
     purchaseDuration:    '14',
     purchaseDurationUnit: 'm',
+    autoScanEnabled:          false,
+    voiceNotificationEnabled: false,
 };
 
 const readSettings = (): TSettings => {
@@ -513,6 +517,8 @@ const readSettings = (): TSettings => {
             entryCandleUnit:     normalizeDurationUnit(parsed.entryCandleUnit,     DEFAULT_SETTINGS.entryCandleUnit),
             purchaseDuration:    typeof parsed.purchaseDuration    === 'string' ? parsed.purchaseDuration    : DEFAULT_SETTINGS.purchaseDuration,
             purchaseDurationUnit: normalizeDurationUnit(parsed.purchaseDurationUnit, DEFAULT_SETTINGS.purchaseDurationUnit),
+            autoScanEnabled:          typeof parsed.autoScanEnabled          === 'boolean' ? parsed.autoScanEnabled          : DEFAULT_SETTINGS.autoScanEnabled,
+            voiceNotificationEnabled: typeof parsed.voiceNotificationEnabled === 'boolean' ? parsed.voiceNotificationEnabled : DEFAULT_SETTINGS.voiceNotificationEnabled,
         };
     } catch {
         return DEFAULT_SETTINGS;
@@ -747,9 +753,9 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         { id: 0, symbol: '', text: 'Advanced Candle Master Filters ready.', kind: 'system' },
     ]);
 
-    // ── Auto Scan + Voice Notification toggles (disabled by default) ──────────
-    const [autoScanEnabled,         setAutoScanEnabled]         = React.useState(false);
-    const [voiceNotificationEnabled, setVoiceNotificationEnabled] = React.useState(false);
+    // ── Auto Scan + Voice Notification toggles — persisted in session storage ─
+    const [autoScanEnabled,          setAutoScanEnabled]          = React.useState(saved.autoScanEnabled);
+    const [voiceNotificationEnabled, setVoiceNotificationEnabled] = React.useState(saved.voiceNotificationEnabled);
 
     // Tracks which markets already fired a notification in this auto-scan session
     const notifiedMarketsRef = React.useRef<Set<string>>(new Set());
@@ -773,19 +779,21 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         return () => clearInterval(interval);
     }, []);
 
-    // Persist settings on every change
+    // Persist settings on every change (including automation toggle states)
     React.useEffect(() => {
         writeSettings({
             emaPeriod, bbPeriod, bbDeviation, enabledTfIds, selectedGroupIds, expandedGroupId,
             stake, martingale, profitCycles,
             bbTime, bbTimeUnit, entryCandleTime, entryCandleUnit,
             purchaseDuration, purchaseDurationUnit,
+            autoScanEnabled, voiceNotificationEnabled,
         });
     }, [
         emaPeriod, bbPeriod, bbDeviation, enabledTfIds, selectedGroupIds, expandedGroupId,
         stake, martingale, profitCycles,
         bbTime, bbTimeUnit, entryCandleTime, entryCandleUnit,
         purchaseDuration, purchaseDurationUnit,
+        autoScanEnabled, voiceNotificationEnabled,
     ]);
 
     // Load markets on mount
@@ -1418,6 +1426,10 @@ const AdvancedCandleMasterFilters: React.FC = () => {
 
     const resetSettings = React.useCallback(() => {
         stopRequestedRef.current = true;
+        if (autoScanTimerRef.current !== null) {
+            clearTimeout(autoScanTimerRef.current);
+            autoScanTimerRef.current = null;
+        }
         setEmaPeriod(DEFAULT_SETTINGS.emaPeriod);
         setBbPeriod(DEFAULT_SETTINGS.bbPeriod);
         setBbDeviation(DEFAULT_SETTINGS.bbDeviation);
@@ -1433,8 +1445,14 @@ const AdvancedCandleMasterFilters: React.FC = () => {
         setEntryCandleUnit(DEFAULT_SETTINGS.entryCandleUnit);
         setPurchaseDuration(DEFAULT_SETTINGS.purchaseDuration);
         setPurchaseDurationUnit(DEFAULT_SETTINGS.purchaseDurationUnit);
+        // Reset automation toggles back to defaults
+        setAutoScanEnabled(DEFAULT_SETTINGS.autoScanEnabled);
+        setVoiceNotificationEnabled(DEFAULT_SETTINGS.voiceNotificationEnabled);
         setCandidates([]);
         setArmedCandidates(new Set());
+        setLockedMarkets(new Set());
+        notifiedMarketsRef.current  = new Set();
+        announcedSignalsRef.current = new Map();
         journalIdRef.current = 0;
         setPhase('idle');
         setStatus('Settings reset to defaults.');
@@ -1796,31 +1814,55 @@ const AdvancedCandleMasterFilters: React.FC = () => {
             </div>
 
             {/* ── Automation Controls — Auto Scan + Voice Notification ─────── */}
-            <div className='acf-panel__auto-scan-controls'>
+            <div className={`acf-panel__auto-scan-controls${autoScanEnabled && isScanning ? ' acf-panel__auto-scan-controls--live' : ''}`}>
                 <div className='acf-panel__auto-scan-header'>
                     <div>
                         <Text as='h3' size='s' weight='bold' color='prominent'>Automation Controls</Text>
                         <Text size='xxs' color='less-prominent'>
                             Auto-scan continuously monitors markets every 30 seconds and detects signal quality in real-time.
+                            {' '}Settings are remembered between sessions — reset only via the Reset settings button.
                         </Text>
                     </div>
+                    {/* Live scanning indicator — visible only while actively scanning */}
+                    {autoScanEnabled && isScanning && (
+                        <div className='acf-panel__scan-live-indicator'>
+                            <span className='acf-panel__scan-live-dot' />
+                            <span className='acf-panel__scan-live-text'>SCANNING LIVE</span>
+                        </div>
+                    )}
                 </div>
                 <div className='acf-panel__auto-scan-toggles'>
                     {/* Toggle 1 — Auto Scan Until Signal Found */}
-                    <label className={`acf-panel__auto-toggle${autoScanEnabled ? ' acf-panel__auto-toggle--active' : ''}`}>
+                    <label className={[
+                        'acf-panel__auto-toggle',
+                        autoScanEnabled ? 'acf-panel__auto-toggle--active' : '',
+                        autoScanEnabled && isScanning ? 'acf-panel__auto-toggle--scanning' : '',
+                    ].filter(Boolean).join(' ')}>
                         <input
                             type='checkbox'
                             checked={autoScanEnabled}
                             onChange={e => setAutoScanEnabled(e.target.checked)}
                             disabled={isScanning}
                         />
-                        <span className='acf-panel__auto-toggle-icon'>⟳</span>
+                        <span className={`acf-panel__auto-toggle-icon${autoScanEnabled && isScanning ? ' acf-panel__auto-toggle-icon--spin' : ''}`}>⟳</span>
                         <span className='acf-panel__auto-toggle-text'>
-                            <strong>Auto Scan Until Signal Found</strong>
-                            <em>Continuously re-ranks markets every 30 s — signals surface to top automatically</em>
+                            <strong>
+                                Auto Scan Until Signal Found
+                                {autoScanEnabled && isScanning && <span className='acf-panel__toggle-state-label'> — Active</span>}
+                                {autoScanEnabled && !isScanning && <span className='acf-panel__toggle-state-label acf-panel__toggle-state-label--ready'> — Enabled</span>}
+                            </strong>
+                            <em>
+                                {autoScanEnabled && isScanning
+                                    ? 'Re-scanning all markets every 30 s — signals surface to top automatically'
+                                    : 'Continuously re-ranks markets every 30 s — signals surface to top automatically'}
+                            </em>
                         </span>
-                        <span className={`acf-panel__auto-toggle-badge${autoScanEnabled ? ' acf-panel__auto-toggle-badge--on' : ''}`}>
-                            {autoScanEnabled ? 'ON' : 'OFF'}
+                        <span className={[
+                            'acf-panel__auto-toggle-badge',
+                            autoScanEnabled ? 'acf-panel__auto-toggle-badge--on' : '',
+                            autoScanEnabled && isScanning ? 'acf-panel__auto-toggle-badge--scanning' : '',
+                        ].filter(Boolean).join(' ')}>
+                            {autoScanEnabled && isScanning ? 'SCANNING' : autoScanEnabled ? 'ENABLED' : 'OFF'}
                         </span>
                     </label>
 
@@ -1834,11 +1876,14 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                             />
                             <span className='acf-panel__auto-toggle-icon'>🔔</span>
                             <span className='acf-panel__auto-toggle-text'>
-                                <strong>Voice Signal Alerts</strong>
+                                <strong>
+                                    Voice Signal Alerts
+                                    {voiceNotificationEnabled && <span className='acf-panel__toggle-state-label acf-panel__toggle-state-label--voice'> — Enabled</span>}
+                                </strong>
                                 <em>Announces "Strong / Medium / Normal signal found" with market name when detected</em>
                             </span>
-                            <span className={`acf-panel__auto-toggle-badge${voiceNotificationEnabled ? ' acf-panel__auto-toggle-badge--on' : ''}`}>
-                                {voiceNotificationEnabled ? 'ON' : 'OFF'}
+                            <span className={`acf-panel__auto-toggle-badge${voiceNotificationEnabled ? ' acf-panel__auto-toggle-badge--on acf-panel__auto-toggle-badge--voice' : ''}`}>
+                                {voiceNotificationEnabled ? 'ENABLED' : 'OFF'}
                             </span>
                         </label>
                     )}
@@ -1863,7 +1908,14 @@ const AdvancedCandleMasterFilters: React.FC = () => {
             {/* Actions */}
             <div className='acf-panel__actions'>
                 <Button primary onClick={runScan} is_disabled={isScanning}>
-                    {isPaused ? '⟳ Fresh Scan' : autoScanEnabled ? '⟳ Start Auto Scan' : 'Scan'}
+                    <span className='acf-panel__scan-btn-inner'>
+                        {autoScanEnabled && isScanning ? (
+                            <>
+                                <em className='acf-panel__scan-btn-spinner'>⟳</em>
+                                Auto Scanning...
+                            </>
+                        ) : isPaused ? '⟳ Fresh Scan' : autoScanEnabled ? '⟳ Start Auto Scan' : 'Scan'}
+                    </span>
                 </Button>
                 <Button primary onClick={runXmlEngine} is_disabled={!canRunEngine}>
                     {autoScanEnabled && isScanning ? '🔒 Push Locked to XML' : 'Run XML Engine'}
