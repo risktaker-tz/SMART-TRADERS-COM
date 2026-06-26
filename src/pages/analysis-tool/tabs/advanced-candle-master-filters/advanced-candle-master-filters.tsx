@@ -590,13 +590,15 @@ const autoStartLoadedBot = async () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 // Tier hierarchy (highest → lowest priority):
-//   ultra-strong    — ALL enabled TFs have combinedStatus === 'both'
-//   strong          — ALL TFs 'both' EXCEPT 1m (only 1m fails/missing, every other TF passes)
-//   abnormal-strong — ALL TFs 'both' EXCEPT 5m (only 5m fails/missing, every other TF passes)
-//   medium          — ALL TFs 'both' EXCEPT D1 or H4 (one of those two missing, rest pass)
-//   normal          — H1, 5m AND 1m all 'both' (if enabled), minimum baseline confirmation
-//   none            — does not satisfy any tier
-type TSignalQuality = 'ultra-strong' | 'strong' | 'abnormal-strong' | 'medium' | 'normal' | 'none';
+//   super-ultra-strong   — ALL enabled TFs 'both' INCLUDING both 30m AND 15m (when enabled)
+//   advanced-ultra-high  — ALL enabled TFs 'both' INCLUDING exactly ONE of 30m/15m (when enabled)
+//   ultra-strong         — ALL enabled TFs 'both' (30m/15m not enabled, or neither confirmed)
+//   strong               — ALL TFs 'both' EXCEPT 1m
+//   abnormal-strong      — ALL TFs 'both' EXCEPT 5m
+//   medium               — ALL TFs 'both' EXCEPT D1 or H4
+//   normal               — H1, 5m AND 1m all 'both' (if enabled)
+//   none                 — does not satisfy any tier
+type TSignalQuality = 'super-ultra-strong' | 'advanced-ultra-high' | 'ultra-strong' | 'strong' | 'abnormal-strong' | 'medium' | 'normal' | 'none';
 
 const classifySignalQuality = (candidate: TFilterCandidate, enabledTfIds: string[]): TSignalQuality => {
     const enabled = candidate.timeframes.filter(tf => tf.enabled && enabledTfIds.includes(tf.id));
@@ -607,8 +609,22 @@ const classifySignalQuality = (candidate: TFilterCandidate, enabledTfIds: string
         return !!(tf?.enabled && tf.combinedStatus === 'both');
     };
 
-    // ── Tier 1: Ultra-Strong — every single enabled TF is 'both' ─────────────
+    const has30m = enabledTfIds.includes('30m');
+    const has15m = enabledTfIds.includes('15m');
+
+    // ── Tier 1: Super-Ultra-Strong — ALL enabled TFs 'both', INCLUDING both 30m AND 15m ──
+    // Requires both 30m and 15m to be enabled AND confirmed 'both'
     const allBoth = enabled.every(tf => tf.combinedStatus === 'both');
+    if (allBoth && has30m && has15m && isBoth('30m') && isBoth('15m')) return 'super-ultra-strong';
+
+    // ── Tier 2: Advanced-Ultra-High — ALL enabled TFs 'both', INCLUDING exactly one of 30m/15m ──
+    // Requires at least one of 30m/15m to be enabled AND confirmed 'both'
+    const oneOf30m15m = (has30m && isBoth('30m') && (!has15m || !isBoth('15m')))
+                     || (has15m && isBoth('15m') && (!has30m || !isBoth('30m')));
+    if (allBoth && (has30m || has15m) && oneOf30m15m) return 'advanced-ultra-high';
+
+    // ── Tier 3: Ultra-Strong — every single enabled TF is 'both' ─────────────
+    // This fires when 30m/15m are not enabled, or enabled but neither is confirmed
     if (allBoth) return 'ultra-strong';
 
     // Helper: all enabled TFs are 'both' when the specified TF is excluded from the check.
@@ -616,28 +632,23 @@ const classifySignalQuality = (candidate: TFilterCandidate, enabledTfIds: string
     //   (a) the excluded TF is actually enabled (otherwise exclusion is meaningless), AND
     //   (b) every other enabled TF IS 'both'
     const allBothExcept = (excludeId: string): boolean => {
-        if (!enabledTfIds.includes(excludeId)) return false; // TF must be enabled to exclude it
+        if (!enabledTfIds.includes(excludeId)) return false;
         return enabled
             .filter(tf => tf.id !== excludeId)
             .every(tf => tf.combinedStatus === 'both');
     };
 
-    // ── Tier 2: Strong — all TFs 'both' except ONLY 1m ───────────────────────
-    // 1m fails (not 'both') but every other enabled TF IS 'both'.
-    // Excludes scenarios where more than just 1m is failing.
+    // ── Tier 4: Strong — all TFs 'both' except ONLY 1m ───────────────────────
     if (!isBoth('1m') && allBothExcept('1m')) return 'strong';
 
-    // ── Tier 3: Abnormal-Strong — all TFs 'both' except ONLY 5m ─────────────
-    // 5m fails (not 'both') but every other enabled TF IS 'both'.
-    // Approach with carefulness — valid signal but lower-timeframe anomaly.
+    // ── Tier 5: Abnormal-Strong — all TFs 'both' except ONLY 5m ─────────────
     if (!isBoth('5m') && allBothExcept('5m')) return 'abnormal-strong';
 
-    // ── Tier 4: Medium — all TFs 'both' except one of D1 or H4 ──────────────
+    // ── Tier 6: Medium — all TFs 'both' except one of D1 or H4 ──────────────
     const d1Enabled = enabledTfIds.includes('D1');
     const h4Enabled = enabledTfIds.includes('H4');
     const d1Both    = !d1Enabled || isBoth('D1');
     const h4Both    = !h4Enabled || isBoth('H4');
-    // All non-anchor TFs (excluding D1 and H4) must all be 'both'
     const nonAnchorAllBoth = enabled
         .filter(tf => tf.id !== 'D1' && tf.id !== 'H4')
         .every(tf => tf.combinedStatus === 'both');
@@ -645,7 +656,7 @@ const classifySignalQuality = (candidate: TFilterCandidate, enabledTfIds: string
     const mediumH4Missing = h4Enabled && !h4Both && d1Both && nonAnchorAllBoth;
     if (mediumD1Missing || mediumH4Missing) return 'medium';
 
-    // ── Tier 5: Normal — H1, 5m and 1m must all be 'both' (if enabled) ───────
+    // ── Tier 7: Normal — H1, 5m and 1m must all be 'both' (if enabled) ───────
     const h1Both = !enabledTfIds.includes('H1') || isBoth('H1');
     const m5Both = !enabledTfIds.includes('5m') || isBoth('5m');
     const m1Both = !enabledTfIds.includes('1m') || isBoth('1m');
@@ -656,21 +667,25 @@ const classifySignalQuality = (candidate: TFilterCandidate, enabledTfIds: string
 };
 
 const SIGNAL_QUALITY_LABEL: Record<TSignalQuality, string> = {
-    'ultra-strong':    '🔴 ULTRA STRONG SIGNAL FOUND',
-    'strong':          '🟠 STRONG SIGNAL FOUND',
-    'abnormal-strong': '🟡 ABNORMAL STRONG SIGNAL FOUND',
-    'medium':          '🔵 MEDIUM QUALITY SIGNAL FOUND',
-    'normal':          '🟢 NORMAL SIGNAL FOUND',
-    'none':            '',
+    'super-ultra-strong':  '🌟 SUPER ULTRA STRONG SIGNAL FOUND',
+    'advanced-ultra-high': '💎 ADVANCED ULTRA HIGH SIGNAL FOUND',
+    'ultra-strong':        '🔴 ULTRA STRONG SIGNAL FOUND',
+    'strong':              '🟠 STRONG SIGNAL FOUND',
+    'abnormal-strong':     '🟡 ABNORMAL STRONG SIGNAL FOUND',
+    'medium':              '🔵 MEDIUM QUALITY SIGNAL FOUND',
+    'normal':              '🟢 NORMAL SIGNAL FOUND',
+    'none':                '',
 };
 
 const SIGNAL_QUALITY_VOICE: Record<TSignalQuality, string> = {
-    'ultra-strong':    'Ultra strong signal found',
-    'strong':          'Strong signal found',
-    'abnormal-strong': 'Abnormal strong signal found — approach with carefulness',
-    'medium':          'Medium quality signal found',
-    'normal':          'Normal signal found',
-    'none':            '',
+    'super-ultra-strong':  'Super Ultra Strong signal found — maximum alignment across all timeframes including 30 minute and 15 minute',
+    'advanced-ultra-high': 'Advanced Ultra High signal found — all timeframes confirmed including an extended timeframe',
+    'ultra-strong':        'Ultra strong signal found',
+    'strong':              'Strong signal found',
+    'abnormal-strong':     'Abnormal strong signal found — approach with carefulness',
+    'medium':              'Medium quality signal found',
+    'normal':              'Normal signal found',
+    'none':                '',
 };
 
 // Voice notification via Web Speech API
@@ -1007,12 +1022,14 @@ const AdvancedCandleMasterFilters: React.FC = () => {
 
         // Priority weight for each tier (higher = better)
         const TIER_PRIORITY: Record<TSignalQuality, number> = {
-            'ultra-strong':    5,
-            'strong':          4,
-            'abnormal-strong': 3,
-            'medium':          2,
-            'normal':          1,
-            'none':            0,
+            'super-ultra-strong':  7,
+            'advanced-ultra-high': 6,
+            'ultra-strong':        5,
+            'strong':              4,
+            'abnormal-strong':     3,
+            'medium':              2,
+            'normal':              1,
+            'none':                0,
         };
 
         const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -1108,29 +1125,58 @@ const AdvancedCandleMasterFilters: React.FC = () => {
             });
         }
 
-        // ── Step 4: Voice notification for new signals only ───────────────────
-        if (voiceNotificationEnabled && newSignals.length) {
-            const orderedTiers: TSignalQuality[] = ['ultra-strong', 'strong', 'abnormal-strong', 'medium', 'normal'];
-            const tierLists: Partial<Record<TSignalQuality, string[]>> = {};
-            newSignals.forEach(({ candidate, quality }) => {
-                if (!tierLists[quality]) tierLists[quality] = [];
-                tierLists[quality]!.push(candidate.display_name);
-            });
-            const parts: string[] = [];
-            orderedTiers.forEach(tier => {
-                const list = tierLists[tier];
-                if (list?.length) {
-                    const label = tier === 'ultra-strong'    ? 'Ultra strong'
-                                : tier === 'strong'          ? 'Strong'
-                                : tier === 'abnormal-strong' ? 'Abnormal strong'
-                                : tier === 'medium'          ? 'Medium'
-                                : 'Normal';
-                    parts.push(`${label} signal${list.length > 1 ? 's' : ''}: ${list.join(', ')}`);
+        // ── Step 4: Voice notifications — new signals, rank-up, rank-down ─────
+        if (voiceNotificationEnabled) {
+            const voiceParts: string[] = [];
+
+            // New signals — grouped by tier
+            if (newSignals.length) {
+                const orderedTiers: TSignalQuality[] = [
+                    'super-ultra-strong', 'advanced-ultra-high',
+                    'ultra-strong', 'strong', 'abnormal-strong', 'medium', 'normal',
+                ];
+                const tierLists: Partial<Record<TSignalQuality, string[]>> = {};
+                newSignals.forEach(({ candidate, quality }) => {
+                    if (!tierLists[quality]) tierLists[quality] = [];
+                    tierLists[quality]!.push(candidate.display_name);
+                });
+                orderedTiers.forEach(tier => {
+                    const list = tierLists[tier];
+                    if (list?.length) {
+                        const voice = SIGNAL_QUALITY_VOICE[tier];
+                        voiceParts.push(`${voice}: ${list.join(', ')}`);
+                    }
+                });
+            }
+
+            // Rank-up events — individually named for clarity
+            newEntries.forEach(e => {
+                if (e.kind === 'rank-up') {
+                    // Extract market name (between '⬆️ ' and ' has ranked up')
+                    const match = e.text.match(/⬆️ (.+?) has ranked up to (.+)/);
+                    if (match) {
+                        voiceParts.push(`${match[1]} has ranked up to ${match[2].replace(/[🌟💎🔴🟠🟡🔵🟢]/gu, '').trim()}`);
+                    }
+                }
+                if (e.kind === 'rank-down') {
+                    const match = e.text.match(/⬇️ (.+?) has degraded\/ranked down to (.+)/);
+                    if (match) {
+                        voiceParts.push(`${match[1]} has degraded to ${match[2].replace(/[🌟💎🔴🟠🟡🔵🟢]/gu, '').trim()}`);
+                    }
+                }
+                if (e.kind === 'invalidated') {
+                    const match = e.text.match(/SIGNAL INVALIDATED · (.+?) · Was:/);
+                    if (match) {
+                        voiceParts.push(`Signal invalidated for ${match[1]}`);
+                    }
                 }
             });
-            if (parts.length) {
-                const topQuality = newSignals[0].quality;
-                speakNotification(SIGNAL_QUALITY_VOICE[topQuality] + '. ' + parts.join('. '));
+
+            if (voiceParts.length) {
+                // If new signals exist, lead with the top-tier voice label
+                const topNew = newSignals.length ? newSignals[0].quality : null;
+                const intro  = topNew ? SIGNAL_QUALITY_VOICE[topNew] + '. ' : '';
+                speakNotification(intro + voiceParts.join('. '));
             }
         }
     }, [enabledTfIds, voiceNotificationEnabled]);
@@ -1248,9 +1294,8 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                 }
 
                 cycleCount++;
-                if (cycleCount > 1) {
-                    appendLog(`Auto-scan cycle ${cycleCount} — refreshing market rankings…`);
-                }
+                // Update status bar seamlessly — no journal clutter per cycle
+                setStatus(`Auto-scan · Cycle ${cycleCount} · Scanning…`);
 
                 currentRanked = await runSingleScan(markets, true, currentRanked);
 
@@ -1260,7 +1305,7 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                     return;
                 }
 
-                // Schedule next cycle in 30 seconds
+                // Schedule next cycle in 30 seconds — status bar shows live cycle number
                 autoScanTimerRef.current = setTimeout(runCycle, 30000);
                 setStatus(`Auto-scan active · Cycle ${cycleCount} complete · Next refresh in 30s`);
             };
@@ -1714,7 +1759,9 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                     {autoScanEnabled && (
                         <div className='acf-panel__signal-legend'>
                             <Text size='xxs' color='less-prominent'>
-                                Signal tiers — <strong>🔴 Ultra Strong:</strong> ALL TFs EMA+BB ☑ &nbsp;·&nbsp;
+                                Signal tiers — <strong>🌟 Super Ultra Strong:</strong> ALL TFs ☑ + both 30m &amp; 15m ☑ &nbsp;·&nbsp;
+                                <strong>💎 Advanced Ultra High:</strong> ALL TFs ☑ + one of 30m/15m ☑ &nbsp;·&nbsp;
+                                <strong>🔴 Ultra Strong:</strong> ALL TFs EMA+BB ☑ &nbsp;·&nbsp;
                                 <strong>🟠 Strong:</strong> all except 1m ☑ &nbsp;·&nbsp;
                                 <strong>🟡 Abnormal Strong:</strong> all except 5m ☑ (caution) &nbsp;·&nbsp;
                                 <strong>🔵 Medium:</strong> all except D1 or H4 ☑ &nbsp;·&nbsp;
@@ -1920,12 +1967,14 @@ const AdvancedCandleMasterFilters: React.FC = () => {
                             } else if (entry.kind === 'rank-down') {
                                 entryClass = 'acf-panel__journal-entry--rank-down';
                             } else if (entry.kind === 'new-signal') {
-                                // Colour by signal tier embedded in text
-                                if (entry.text.includes('ULTRA STRONG'))        entryClass = 'acf-panel__journal-entry--ultra-strong';
-                                else if (entry.text.includes('ABNORMAL STRONG')) entryClass = 'acf-panel__journal-entry--abnormal-strong';
-                                else if (entry.text.includes('STRONG'))          entryClass = 'acf-panel__journal-entry--strong';
-                                else if (entry.text.includes('MEDIUM'))          entryClass = 'acf-panel__journal-entry--medium';
-                                else if (entry.text.includes('NORMAL'))          entryClass = 'acf-panel__journal-entry--normal';
+                                // Colour by signal tier embedded in text — check most-specific first
+                                if (entry.text.includes('SUPER ULTRA STRONG'))       entryClass = 'acf-panel__journal-entry--super-ultra-strong';
+                                else if (entry.text.includes('ADVANCED ULTRA HIGH'))  entryClass = 'acf-panel__journal-entry--advanced-ultra-high';
+                                else if (entry.text.includes('ULTRA STRONG'))         entryClass = 'acf-panel__journal-entry--ultra-strong';
+                                else if (entry.text.includes('ABNORMAL STRONG'))      entryClass = 'acf-panel__journal-entry--abnormal-strong';
+                                else if (entry.text.includes('STRONG'))               entryClass = 'acf-panel__journal-entry--strong';
+                                else if (entry.text.includes('MEDIUM'))               entryClass = 'acf-panel__journal-entry--medium';
+                                else if (entry.text.includes('NORMAL'))               entryClass = 'acf-panel__journal-entry--normal';
                             }
                             return <div key={entry.id} className={entryClass}>{entry.text}</div>;
                         })}

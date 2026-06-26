@@ -626,6 +626,20 @@
         margin-bottom: 0.4rem;
         padding: 0.5rem 1rem;
 
+        &--super-ultra-strong {
+            background: linear-gradient(135deg, rgba(255, 215, 0, 0.18), rgba(180, 0, 255, 0.18));
+            border: 1px solid rgba(200, 100, 255, 0.7);
+            color: #c000ff;
+            text-shadow: 0 0 8px rgba(200, 100, 255, 0.5);
+        }
+
+        &--advanced-ultra-high {
+            background: linear-gradient(135deg, rgba(0, 229, 255, 0.16), rgba(0, 80, 200, 0.16));
+            border: 1px solid rgba(0, 200, 255, 0.65);
+            color: #0090d0;
+            text-shadow: 0 0 6px rgba(0, 200, 255, 0.4);
+        }
+
         &--ultra-strong {
             background: rgba(255, 0, 20, 0.14);
             border: 1px solid rgba(255, 0, 20, 0.5);
@@ -662,6 +676,16 @@
         &--locked {
             border-color: #f0a500 !important;
             box-shadow: 0 0 0 2px rgba(240, 165, 0, 0.22) !important;
+        }
+
+        &--signal-super-ultra-strong {
+            border-color: rgba(200, 0, 255, 0.75);
+            box-shadow: 0 0 0 2px rgba(200, 0, 255, 0.22), 0 0 12px rgba(200, 0, 255, 0.12);
+        }
+
+        &--signal-advanced-ultra-high {
+            border-color: rgba(0, 200, 255, 0.7);
+            box-shadow: 0 0 0 2px rgba(0, 200, 255, 0.18), 0 0 10px rgba(0, 200, 255, 0.1);
         }
 
         &--signal-ultra-strong {
@@ -715,6 +739,18 @@
 
 // ── Journal signal entry colours ──────────────────────────────────────────────
     &__journal-entry {
+        &--super-ultra-strong {
+            color: #c000ff !important;
+            font-weight: 900;
+            text-shadow: 0 0 6px rgba(200, 0, 255, 0.35);
+        }
+
+        &--advanced-ultra-high {
+            color: #0090d0 !important;
+            font-weight: 800;
+            text-shadow: 0 0 5px rgba(0, 200, 255, 0.3);
+        }
+
         &--ultra-strong {
             color: #cc001a !important;
             font-weight: 800;
