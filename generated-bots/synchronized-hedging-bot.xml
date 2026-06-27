@@ -101,24 +101,19 @@
                                   </block>
                                 </value>
                                 <next>
-                                  <block type="advanced_simultaneous_configured_contracts" id="simultaneous_configured_contracts_candle_open_hedge">
+                                  <block type="advanced_independent_hedge_leg_recovery" id="independent_leg_recovery_candle_open_hedge">
                                     <field name="ENABLED">TRUE</field>
-                                    <next>
-                                      <block type="advanced_independent_hedge_leg_recovery" id="independent_leg_recovery_candle_open_hedge">
-                                        <field name="ENABLED">TRUE</field>
-                                        <field name="RECOVER_WINNING_LEG">FALSE</field>
-                                        <value name="BASE_STAKE">
-                                          <block type="variables_get" id="get_candle_current_stake_recovery_base">
-                                            <field name="VAR" id="co_current_stake" variabletype="">Current Stake</field>
-                                          </block>
-                                        </value>
-                                        <value name="FACTOR">
-                                          <block type="variables_get" id="get_candle_martingale_factor_recovery">
-                                            <field name="VAR" id="co_martingale_factor" variabletype="">Martingale Factor</field>
-                                          </block>
-                                        </value>
+                                    <field name="RECOVER_WINNING_LEG">FALSE</field>
+                                    <value name="BASE_STAKE">
+                                      <block type="variables_get" id="get_candle_current_stake_recovery_base">
+                                        <field name="VAR" id="co_current_stake" variabletype="">Current Stake</field>
                                       </block>
-                                    </next>
+                                    </value>
+                                    <value name="FACTOR">
+                                      <block type="variables_get" id="get_candle_martingale_factor_recovery">
+                                        <field name="VAR" id="co_martingale_factor" variabletype="">Martingale Factor</field>
+                                      </block>
+                                    </value>
                                   </block>
                                 </next>
                               </block>
@@ -164,61 +159,123 @@
   </block>
   <block type="after_purchase" id="after_purchase_candle_open_hedge" x="760" y="248">
     <statement name="AFTERPURCHASE_STACK">
-      <block type="advanced_stable_restart" id="stable_restart_candle_open_hedge"></block>
+      <block type="controls_if" id="check_trade_outcome">
+        <mutation else="1"></mutation>
+        <value name="IF0">
+          <block type="contract_check_result" id="is_win">
+            <field name="CHECK_RESULT">win</field>
+          </block>
+        </value>
+        <statement name="DO0">
+          <block type="variables_set" id="reset_stake_win">
+            <field name="VAR" id="co_current_stake" variabletype="">Current Stake</field>
+            <value name="VALUE">
+              <block type="variables_get" id="get_base_stake_win">
+                <field name="VAR" id="co_base_stake" variabletype="">Base Stake</field>
+              </block>
+            </value>
+            <next>
+              <block type="advanced_stable_restart" id="restart_after_win"></block>
+            </next>
+          </block>
+        </statement>
+        <statement name="ELSE">
+          <block type="variables_set" id="apply_martingale_loss">
+            <field name="VAR" id="co_current_stake" variabletype="">Current Stake</field>
+            <value name="VALUE">
+              <block type="math_arithmetic" id="mult_stake">
+                <field name="OP">MULTIPLY</field>
+                <value name="A">
+                  <block type="variables_get" id="get_current_stake_mult">
+                    <field name="VAR" id="co_current_stake" variabletype="">Current Stake</field>
+                  </block>
+                </value>
+                <value name="B">
+                  <block type="variables_get" id="get_martingale_mult">
+                    <field name="VAR" id="co_martingale_factor" variabletype="">Martingale Factor</field>
+                  </block>
+                </value>
+              </block>
+            </value>
+            <next>
+              <block type="advanced_stable_restart" id="restart_after_loss"></block>
+            </next>
+          </block>
+        </statement>
+      </block>
     </statement>
   </block>
   <block type="before_purchase" id="before_purchase_candle_open_hedge" x="0" y="700">
     <statement name="BEFOREPURCHASE_STACK">
-      <block type="controls_if" id="check_sync_or_normal">
-        <mutation else="1"></mutation>
+      <block type="controls_if" id="set_hedge_simultaneous_dynamic">
         <value name="IF0">
-          <block type="variables_get" id="get_sync_entry_enabled">
-            <field name="VAR" id="sync_entry_enabled" variabletype="">Synchronized Entry Enabled</field>
+          <block type="variables_get" id="get_hedge_before">
+            <field name="VAR" id="hedge_enabled" variabletype="">Hedge Enabled</field>
           </block>
         </value>
         <statement name="DO0">
-          <block type="purchase_candle_open_rise_fall" id="purchase_candle_open_strategy">
-            <field name="DIRECTION">CALL</field>
-            <field name="TIMEFRAME_MODE">DEFAULT</field>
-            <value name="CUSTOM_INTERVAL">
-              <shadow type="math_number_positive" id="custom_interval_candle_open_hedge">
-                <field name="NUM">60</field>
-              </shadow>
-            </value>
+          <block type="advanced_simultaneous_configured_contracts" id="sim_contracts_on">
+            <field name="ENABLED">TRUE</field>
           </block>
         </statement>
         <statement name="ELSE">
-          <block type="controls_if" id="purchase_hedge_or_rise">
+          <block type="advanced_simultaneous_configured_contracts" id="sim_contracts_off">
+            <field name="ENABLED">FALSE</field>
+          </block>
+        </statement>
+        <next>
+          <block type="controls_if" id="check_sync_or_normal">
             <mutation else="1"></mutation>
             <value name="IF0">
-              <block type="variables_get" id="get_hedge_enabled">
-                <field name="VAR" id="hedge_enabled" variabletype="">Hedge Enabled</field>
+              <block type="variables_get" id="get_sync_entry_enabled">
+                <field name="VAR" id="sync_entry_enabled" variabletype="">Synchronized Entry Enabled</field>
               </block>
             </value>
             <statement name="DO0">
-              <block type="purchase" id="purchase_both_legs">
-                <field name="PURCHASE_LIST">CALL</field>
-                <field name="BULK_ENABLED">FALSE</field>
-                <value name="BULK_COUNT">
-                  <shadow type="math_number_positive" id="default_bulk_count">
-                    <field name="NUM">5</field>
+              <block type="purchase_candle_open_rise_fall" id="purchase_candle_open_strategy">
+                <field name="DIRECTION">CALL</field>
+                <field name="TIMEFRAME_MODE">DEFAULT</field>
+                <value name="CUSTOM_INTERVAL">
+                  <shadow type="math_number_positive" id="custom_interval_candle_open_hedge">
+                    <field name="NUM">60</field>
                   </shadow>
                 </value>
               </block>
             </statement>
             <statement name="ELSE">
-              <block type="purchase" id="purchase_single_rise">
-                <field name="PURCHASE_LIST">CALL</field>
-                <field name="BULK_ENABLED">FALSE</field>
-                <value name="BULK_COUNT">
-                  <shadow type="math_number_positive" id="default_single_bulk_count">
-                    <field name="NUM">5</field>
-                  </shadow>
+              <block type="controls_if" id="purchase_hedge_or_rise">
+                <mutation else="1"></mutation>
+                <value name="IF0">
+                  <block type="variables_get" id="get_hedge_enabled">
+                    <field name="VAR" id="hedge_enabled" variabletype="">Hedge Enabled</field>
+                  </block>
                 </value>
+                <statement name="DO0">
+                  <block type="purchase" id="purchase_both_legs">
+                    <field name="PURCHASE_LIST">CALL</field>
+                    <field name="BULK_ENABLED">FALSE</field>
+                    <value name="BULK_COUNT">
+                      <shadow type="math_number_positive" id="default_bulk_count">
+                        <field name="NUM">5</field>
+                      </shadow>
+                    </value>
+                  </block>
+                </statement>
+                <statement name="ELSE">
+                  <block type="purchase" id="purchase_single_rise">
+                    <field name="PURCHASE_LIST">CALL</field>
+                    <field name="BULK_ENABLED">FALSE</field>
+                    <value name="BULK_COUNT">
+                      <shadow type="math_number_positive" id="default_single_bulk_count">
+                        <field name="NUM">5</field>
+                      </shadow>
+                    </value>
+                  </block>
+                </statement>
               </block>
             </statement>
           </block>
-        </statement>
+        </next>
       </block>
     </statement>
   </block>
