@@ -55,6 +55,9 @@ const formatDurationLabel = (duration, durationUnit) => {
     return `${value} ${labels[unit] || 'ticks'}`;
 };
 
+const getCoordinatedHedgeStartEpoch = (leadSeconds = 3) =>
+    Math.floor(Date.now() / 1000) + Math.max(1, Math.floor(toNumber(leadSeconds, 3)));
+
 const formatCandleMonitorInterval = seconds => {
     const value = Math.max(1, Math.floor(toNumber(seconds, 60)));
 
@@ -733,7 +736,16 @@ export default Engine =>
             });
         }
 
-        createDirectHedgeBuyRequest({ contractType, barrier, barrier2, amount, duration, durationUnit, selectedTick }) {
+        createDirectHedgeBuyRequest({
+            contractType,
+            barrier,
+            barrier2,
+            amount,
+            duration,
+            durationUnit,
+            selectedTick,
+            dateStart,
+        }) {
             const tradeOption = this.tradeOptions;
             const parameters = {
                 amount,
@@ -761,8 +773,8 @@ export default Engine =>
             if (hasValue(tradeOption.product_type)) {
                 parameters.product_type = tradeOption.product_type;
             }
-            if (hasValue(tradeOption.date_start)) {
-                parameters.date_start = tradeOption.date_start;
+            if (hasValue(dateStart || tradeOption.date_start)) {
+                parameters.date_start = dateStart || tradeOption.date_start;
             }
             if (hasValue(tradeOption.date_expiry)) {
                 parameters.date_expiry = tradeOption.date_expiry;
@@ -871,6 +883,7 @@ export default Engine =>
             this.accountInfo = api_base.account_info;
             this.token = api_base.token;
             this.isSold = false;
+            const coordinatedStartEpoch = getCoordinatedHedgeStartEpoch();
 
             const requests = [firstLeg, secondLeg].map(leg => ({
                 label: leg.label,
@@ -883,6 +896,7 @@ export default Engine =>
                     amount: legStake,
                     duration: leg.duration,
                     durationUnit: leg.durationUnit,
+                    dateStart: coordinatedStartEpoch,
                 }),
             }));
 
@@ -941,6 +955,7 @@ export default Engine =>
                     if (successful.length === 2) {
                         this.activeHedgePair = {
                             contractIds: [...this.bulkContractIds],
+                            coordinatedStartEpoch,
                             soldContracts: {},
                             legs: {
                                 first: { ...firstLeg, stake: legStake },
@@ -2210,10 +2225,7 @@ export default Engine =>
                 return this.purchase(contractTypes[0] || fallback_contract_type);
             }
 
-            const coordinatedStartEpoch =
-                this.tradeOptions?.duration_unit && this.tradeOptions.duration_unit !== 't'
-                    ? Math.floor(Date.now() / 1000) + 3
-                    : undefined;
+            const coordinatedStartEpoch = getCoordinatedHedgeStartEpoch();
 
             this.isSold = false;
 
@@ -2765,7 +2777,7 @@ export default Engine =>
                 return Promise.resolve();
             }
 
-            const coordinatedStartEpoch = undefined;
+            const coordinatedStartEpoch = getCoordinatedHedgeStartEpoch();
 
             this.isSold = false;
             this.setHedgePairEvent({
