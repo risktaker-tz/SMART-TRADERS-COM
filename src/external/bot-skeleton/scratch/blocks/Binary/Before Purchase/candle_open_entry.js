@@ -98,7 +98,7 @@ window.Blockly.Blocks.purchase_candle_open_rise_fall = {
     ensureShadowBlock() {
         const input = this.getInput('CUSTOM_INTERVAL');
         if (input && !input.connection.targetConnection && this.workspace) {
-            const shadowBlock = this.workspace.newBlock('math_number_positive');
+            const shadowBlock = this.workspace.newBlock('math_number');
             shadowBlock.setShadow(true);
             shadowBlock.setFieldValue('60', 'NUM');
             shadowBlock.outputConnection.connect(input.connection);
@@ -118,18 +118,19 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_candle_open_rise
     const customInterval = numberCode(block, 'CUSTOM_INTERVAL', '60');
 
     return `
+var candleOpenDirection = window.BinaryBotDynamicPurchaseContract || '${direction}';
 if (Bot.isCandleOpenEntry({
-    direction: '${direction}',
+    direction: candleOpenDirection,
     mode: '${mode}',
     customInterval: ${customInterval},
     blockId: '${block.id}'
 })) {
     if (Bot.isMultiMarketSynchronizedEntryEnabled()) {
-        Bot.purchaseMultiMarketSynchronizedEntry('${direction}');
+        Bot.purchaseMultiMarketSynchronizedEntry(candleOpenDirection);
     } else if (window.BinaryBotPurchaseAllConfiguredContracts) {
-        Bot.purchaseConfiguredContracts('${direction}');
+        Bot.purchaseConfiguredContracts(candleOpenDirection);
     } else {
-        Bot.purchase('${direction}');
+        Bot.purchase(candleOpenDirection);
     }
 } else if (
     typeof Bot.isCandleOpenWaitingForEntry === 'function' &&
@@ -205,7 +206,7 @@ window.Blockly.Blocks.purchase_strict_candle_open_rise_fall = {
     ensureShadowBlock() {
         const input = this.getInput('CUSTOM_INTERVAL');
         if (input && !input.connection.targetConnection && this.workspace) {
-            const shadowBlock = this.workspace.newBlock('math_number_positive');
+            const shadowBlock = this.workspace.newBlock('math_number');
             shadowBlock.setShadow(true);
             shadowBlock.setFieldValue('900', 'NUM');
             shadowBlock.outputConnection.connect(input.connection);
@@ -306,7 +307,7 @@ window.Blockly.Blocks.purchase_persistent_candle_open_rise_fall = {
     ensureShadowBlock() {
         const input = this.getInput('CUSTOM_INTERVAL');
         if (input && !input.connection.targetConnection && this.workspace) {
-            const shadowBlock = this.workspace.newBlock('math_number_positive');
+            const shadowBlock = this.workspace.newBlock('math_number');
             shadowBlock.setShadow(true);
             shadowBlock.setFieldValue('900', 'NUM');
             shadowBlock.outputConnection.connect(input.connection);

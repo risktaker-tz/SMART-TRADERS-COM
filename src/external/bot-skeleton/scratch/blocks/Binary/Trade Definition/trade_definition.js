@@ -226,6 +226,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition = block 
         window.BinaryBotPrivateMarketList = ${JSON.stringify(symbol_list)};
         window.BinaryBotPrivateMarketIndex = 0;
         window.BinaryBotPurchaseAllConfiguredContracts = false;
+        window.BinaryBotDynamicPurchaseContract = '${contract_type}' === 'both' ? undefined : '${contract_type}';
 
         Bot.init(Bot.getCurrentToken(), {
           symbol              : '${symbol}',

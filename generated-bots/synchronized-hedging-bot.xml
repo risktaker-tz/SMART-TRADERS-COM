@@ -243,35 +243,14 @@
               </block>
             </statement>
             <statement name="ELSE">
-              <block type="controls_if" id="purchase_hedge_or_rise">
-                <mutation else="1"></mutation>
-                <value name="IF0">
-                  <block type="variables_get" id="get_hedge_enabled">
-                    <field name="VAR" id="hedge_enabled" variabletype="">Hedge Enabled</field>
-                  </block>
+              <block type="purchase" id="purchase_selected_side_immediate">
+                <field name="PURCHASE_LIST">CALL</field>
+                <field name="BULK_ENABLED">FALSE</field>
+                <value name="BULK_COUNT">
+                  <shadow type="math_number_positive" id="default_selected_side_bulk_count">
+                    <field name="NUM">5</field>
+                  </shadow>
                 </value>
-                <statement name="DO0">
-                  <block type="purchase" id="purchase_both_legs">
-                    <field name="PURCHASE_LIST">CALL</field>
-                    <field name="BULK_ENABLED">FALSE</field>
-                    <value name="BULK_COUNT">
-                      <shadow type="math_number_positive" id="default_bulk_count">
-                        <field name="NUM">5</field>
-                      </shadow>
-                    </value>
-                  </block>
-                </statement>
-                <statement name="ELSE">
-                  <block type="purchase" id="purchase_single_rise">
-                    <field name="PURCHASE_LIST">CALL</field>
-                    <field name="BULK_ENABLED">FALSE</field>
-                    <value name="BULK_COUNT">
-                      <shadow type="math_number_positive" id="default_single_bulk_count">
-                        <field name="NUM">5</field>
-                      </shadow>
-                    </value>
-                  </block>
-                </statement>
               </block>
             </statement>
           </block>

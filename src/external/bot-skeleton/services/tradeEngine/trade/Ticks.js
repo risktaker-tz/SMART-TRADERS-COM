@@ -121,14 +121,18 @@ const getCandleIntervalFromConfig = (rawConfig, defaultInterval) => {
     const presetInterval = Number(mode);
     const interval =
         mode === 'CUSTOM'
-            ? configuredInterval
+            ? Number.isFinite(configuredInterval) && configuredInterval >= 0
+                ? configuredInterval
+                : defaultInterval
             : mode === 'DEFAULT'
               ? defaultInterval
               : Number.isFinite(presetInterval) && presetInterval > 0
                 ? presetInterval
                 : defaultInterval;
 
-    return Math.max(1, Math.floor(Number.isFinite(interval) && interval > 0 ? interval : 60));
+    return mode === 'CUSTOM'
+        ? Math.max(0, Math.floor(Number.isFinite(interval) ? interval : 0))
+        : Math.max(1, Math.floor(Number.isFinite(interval) && interval > 0 ? interval : 60));
 };
 
 const toRfTicks = prices =>
@@ -253,6 +257,17 @@ export default Engine =>
 
         getCandleOpenEntryDirectionLabel(fallbackDirection) {
             const fallbackLabel = fallbackDirection === 'PUT' ? 'Fall' : 'Rise';
+            const configuredContractTypes = Array.isArray(this.options?.contractTypes)
+                ? this.options.contractTypes.filter(Boolean)
+                : [];
+            const isConfiguredHedging =
+                Boolean(window.BinaryBotPurchaseAllConfiguredContracts) &&
+                new Set(configuredContractTypes.map(type => String(type).toUpperCase())).size > 1;
+
+            if (isConfiguredHedging) {
+                return 'Hedging';
+            }
+
             const multiMarketConfig = this.getMultiMarketSynchronizedEntryConfig?.();
             const bollingerConfig = this.getBollingerSideFilterConfig?.();
 
@@ -399,6 +414,11 @@ export default Engine =>
 
             const defaultInterval = Number(this.options?.candleInterval || window.BinaryBotPrivateCandleInterval || 60);
             const granularity = getCandleIntervalFromConfig(rawConfig, defaultInterval);
+            if (granularity <= 0) {
+                this.candleOpenWaitingForEntry = false;
+                this.clearCandleOpenMonitorCountdown();
+                return true;
+            }
             const lastTick = this.getCachedLastTickRaw();
             const epoch = Number(lastTick?.epoch || 0);
 
@@ -519,6 +539,11 @@ export default Engine =>
 
             const defaultInterval = Number(this.options?.candleInterval || window.BinaryBotPrivateCandleInterval || 60);
             const granularity = getCandleIntervalFromConfig(rawConfig, defaultInterval);
+            if (granularity <= 0) {
+                this.candleOpenWaitingForEntry = false;
+                this.clearCandleOpenMonitorCountdown();
+                return true;
+            }
             const lastTick = this.getCachedLastTickRaw();
             const epoch = Number(lastTick?.epoch || 0);
 
@@ -614,6 +639,11 @@ export default Engine =>
 
             const defaultInterval = Number(this.options?.candleInterval || window.BinaryBotPrivateCandleInterval || 60);
             const granularity = getCandleIntervalFromConfig(rawConfig, defaultInterval);
+            if (granularity <= 0) {
+                this.candleOpenWaitingForEntry = false;
+                this.clearCandleOpenMonitorCountdown();
+                return true;
+            }
             const lastTick = this.getCachedLastTickRaw();
             const epoch = Number(lastTick?.epoch || 0);
 

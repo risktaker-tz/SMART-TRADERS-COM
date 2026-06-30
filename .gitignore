@@ -47,3 +47,5 @@ cline_instructions.md
 .claude-instructions.md
 
 .vercel
+.env*
+supabase/.temp
