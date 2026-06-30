@@ -38,6 +38,32 @@ const normalizeCount = (value, fallback = 1) => {
     return Number.isFinite(count) && count > 0 ? Math.floor(count) : fallback;
 };
 
+const CONTRACT_SIDE_LABELS = {
+    CALL: 'Rise',
+    PUT: 'Fall',
+    CALLE: 'Rise Equals',
+    PUTE: 'Fall Equals',
+    DIGITEVEN: 'Even',
+    DIGITODD: 'Odd',
+    DIGITOVER: 'Over',
+    DIGITUNDER: 'Under',
+    DIGITMATCH: 'Matches',
+    DIGITDIFF: 'Differs',
+    TICKHIGH: 'High Tick',
+    TICKLOW: 'Low Tick',
+    RESETCALL: 'Reset Call',
+    RESETPUT: 'Reset Put',
+    CALLSPREAD: 'Call Spread',
+    PUTSPREAD: 'Put Spread',
+    MULTUP: 'Multiplier Up',
+    MULTDOWN: 'Multiplier Down',
+};
+
+const getContractSideLabel = contractType => {
+    const normalizedContractType = String(contractType || '').toUpperCase();
+    return CONTRACT_SIDE_LABELS[normalizedContractType] || normalizedContractType || 'Rise';
+};
+
 const getRankedDigits = (digits, mode = 'top') => {
     const frequency = Array.from({ length: 10 }, (_, digit) => ({
         digit: String(digit),
@@ -256,17 +282,16 @@ export default Engine =>
         }
 
         getCandleOpenEntryDirectionLabel(fallbackDirection) {
-            const fallbackLabel = fallbackDirection === 'PUT' ? 'Fall' : 'Rise';
+            if (Boolean(window.BinaryBotPurchaseAllConfiguredContracts)) {
+                return 'Hedging';
+            }
+
             const configuredContractTypes = Array.isArray(this.options?.contractTypes)
                 ? this.options.contractTypes.filter(Boolean)
                 : [];
-            const isConfiguredHedging =
-                Boolean(window.BinaryBotPurchaseAllConfiguredContracts) &&
-                new Set(configuredContractTypes.map(type => String(type).toUpperCase())).size > 1;
-
-            if (isConfiguredHedging) {
-                return 'Hedging';
-            }
+            const singleContractType =
+                window.BinaryBotDynamicPurchaseContract || configuredContractTypes[0] || fallbackDirection;
+            const fallbackLabel = getContractSideLabel(singleContractType);
 
             const multiMarketConfig = this.getMultiMarketSynchronizedEntryConfig?.();
             const bollingerConfig = this.getBollingerSideFilterConfig?.();
