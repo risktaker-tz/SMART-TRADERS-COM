@@ -1399,7 +1399,6 @@ export default Engine =>
             const evenFactor = Math.max(0.01, toNumber(rawConfig.evenFactor, this.independentPositionRecovery?.factor || 2));
             const duration = this.normalizeHedgeDuration(rawConfig.duration, 1);
             const durationUnit = rawConfig.durationUnit || 't';
-            const coordinatedStartEpoch = getCoordinatedHedgeStartEpoch();
             const effectiveTotalStake = Number((overStake + evenStake).toFixed(2));
 
             if (this.independentPositionRecovery?.enabled) {
@@ -1442,7 +1441,6 @@ export default Engine =>
                     amount: leg.stake,
                     duration: leg.duration,
                     durationUnit: leg.durationUnit,
-                    dateStart: coordinatedStartEpoch,
                 }),
             }));
 
@@ -1504,7 +1502,6 @@ export default Engine =>
                         this.activeHedgePair = {
                             type: 'independent_over_even_hedge',
                             startedAt: Date.now(),
-                            coordinatedStartEpoch,
                             contractIds: [...this.bulkContractIds],
                             soldContracts: {},
                             legsByContractId,
