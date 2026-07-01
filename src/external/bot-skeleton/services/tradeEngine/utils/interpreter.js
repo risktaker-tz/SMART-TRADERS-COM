@@ -178,8 +178,18 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'purchaseIndependentOverEvenHedge',
+            createAsync(js_interpreter, bot_interface.purchaseIndependentOverEvenHedge)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'purchaseDigitMatchHedge',
             createAsync(js_interpreter, bot_interface.purchaseDigitMatchHedge)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'getIndependentPositionStake',
+            js_interpreter.createNativeFunction(bot_interface.getIndependentPositionStake)
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,

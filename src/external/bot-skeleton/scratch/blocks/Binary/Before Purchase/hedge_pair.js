@@ -1274,6 +1274,97 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_independent_even
     });
 };
 
+window.Blockly.Blocks.purchase_independent_over_even_hedge = {
+    init() {
+        this.jsonInit({
+            message0: localize('Purchase independent Over/Even hedge'),
+            message1: localize('Over barrier %1'),
+            message2: localize('Over stake %1 Even stake %2'),
+            message3: localize('Duration %1 %2'),
+            message4: localize('before hedge request %1'),
+            message5: localize('when hedge pair is placed %1'),
+            message6: localize('when hedge is partial %1'),
+            message7: localize('when hedge is blocked or failed %1'),
+            args1: [{ type: 'input_value', name: 'OVER_BARRIER', check: 'Number' }],
+            args2: [
+                { type: 'input_value', name: 'OVER_STAKE', check: 'Number' },
+                { type: 'input_value', name: 'EVEN_STAKE', check: 'Number' },
+            ],
+            args3: [
+                { type: 'input_value', name: 'DURATION', check: 'Number' },
+                { type: 'field_dropdown', name: 'DURATION_UNIT', options: durationUnitOptions },
+            ],
+            args4: [{ type: 'input_statement', name: 'ON_REQUEST' }],
+            args5: [{ type: 'input_statement', name: 'ON_SUCCESS' }],
+            args6: [{ type: 'input_statement', name: 'ON_PARTIAL' }],
+            args7: [{ type: 'input_statement', name: 'ON_ERROR' }],
+            previousStatement: 'Purchase',
+            colour: window.Blockly.Colours.Special1.colour,
+            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+            tooltip: localize(
+                'Places DIGITOVER with a prediction barrier and DIGITEVEN together at the same entry while tracking each leg independently.'
+            ),
+            category: window.Blockly.Categories.Hedging,
+        });
+        this.setNextStatement(false);
+        this.setInputsInline(false);
+        this.has_loaded_default_notifications = false;
+    },
+    meta() {
+        return {
+            display_name: localize('Independent Over/Even hedge'),
+            description: localize(
+                'Buys Over and Even at the same entry with independent martingale recovery for each side.'
+            ),
+            key_words: localize('hedge, over, even, digit, prediction, independent, martingale'),
+        };
+    },
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+    onchange(event) {
+        if (!shouldLoadDefaultNotifications(this, event)) return;
+        this.has_loaded_default_notifications = true;
+        window.setTimeout(() => loadDefaultNotificationsForBlock(this, dualHedgeNotificationXml), 0);
+    },
+    getRequiredValueInputs() {
+        return {
+            OVER_BARRIER: null,
+            DURATION: null,
+        };
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_independent_over_even_hedge = block => {
+    const overBarrier = numberCode(block, 'OVER_BARRIER', '0');
+    const overStake = numberCode(
+        block,
+        'OVER_STAKE',
+        "Bot.getIndependentPositionStake('DIGITOVER', 0) || Bot.getHedgePairDefaultStake()"
+    );
+    const evenStake = numberCode(
+        block,
+        'EVEN_STAKE',
+        "Bot.getIndependentPositionStake('DIGITEVEN', 1) || Bot.getHedgePairDefaultStake()"
+    );
+    const duration = numberCode(block, 'DURATION', '1');
+    const durationUnit = block.getFieldValue('DURATION_UNIT') || 't';
+
+    return dualHedgeGenerator({
+        block,
+        purchaseMethod: 'purchaseIndependentOverEvenHedge',
+        statusPrefix: 'independent_over_even_hedge_status',
+        configCode: `{
+    overBarrier: ${overBarrier},
+    overStake: ${overStake},
+    evenStake: ${evenStake},
+    duration: ${duration},
+    durationUnit: '${durationUnit}'
+}`,
+    });
+};
+
 window.Blockly.Blocks.purchase_independent_rise_fall_recovery_v2_strategy = {
     init() {
         this.jsonInit({

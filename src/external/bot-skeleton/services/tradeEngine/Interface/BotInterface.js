@@ -59,6 +59,7 @@ const getBotInterface = tradeEngine => {
         purchaseDualContractHedge: config => tradeEngine.purchaseDualContractHedge(config),
         purchaseIndependentRiseFallHedge: config => tradeEngine.purchaseIndependentRiseFallHedge(config),
         purchaseIndependentEvenOddHedge: config => tradeEngine.purchaseIndependentEvenOddHedge(config),
+        purchaseIndependentOverEvenHedge: config => tradeEngine.purchaseIndependentOverEvenHedge(config),
         purchaseDigitMatchHedge: config => tradeEngine.purchaseDigitMatchHedge(config),
         requestHedgeStrategyStop: () => {
             tradeEngine.hedgeStrategyStopRequested = true;
@@ -76,6 +77,8 @@ const getBotInterface = tradeEngine => {
         getHedgePairEventDetails: () => tradeEngine.getHedgePairEvent().details,
         getHedgePairEventStatus: () => tradeEngine.getHedgePairEvent().status,
         getHedgePairDefaultStake: () => Number(tradeEngine.tradeOptions?.amount || 1),
+        getIndependentPositionStake: (contractType, index, symbol) =>
+            tradeEngine.getIndependentPositionStake(contractType, index, symbol),
         applyManagedStake: amount => tradeEngine.applyManagedStake(amount),
         setManagedBaseStake: amount => tradeEngine.setManagedBaseStake(amount),
         applyManagedMartingale: factor => tradeEngine.applyManagedMartingale(factor),
