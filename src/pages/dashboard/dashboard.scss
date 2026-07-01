@@ -774,5 +774,34 @@
             gap: 2.4rem;
             min-height: 10.8rem;
         }
+
+        &--competition {
+            border-color: rgba(19, 189, 182, 0.32);
+            position: relative;
+
+            &::after {
+                background: #13bdb6;
+                border-radius: 999px;
+                color: #ffffff;
+                content: 'REAL';
+                font-size: 1rem;
+                font-weight: 800;
+                padding: 0.4rem 0.8rem;
+                position: absolute;
+                right: 1.4rem;
+                top: 1.4rem;
+            }
+        }
+
+        &--competition-active {
+            background: linear-gradient(135deg, rgba(17, 23, 34, 0.96), rgba(29, 68, 95, 0.95));
+            border-color: rgba(19, 189, 182, 0.6);
+            box-shadow: 0 2.8rem 6rem rgba(19, 189, 182, 0.18);
+            color: #ffffff;
+
+            span {
+                color: rgba(255, 255, 255, 0.72);
+            }
+        }
     }
 }

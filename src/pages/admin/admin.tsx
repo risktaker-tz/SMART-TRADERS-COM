@@ -7,6 +7,7 @@ import AdminLogin from './components/admin-login';
 import BotForm from './components/bot-form';
 import BotManagement from './components/bot-management';
 import AdminGuidesManagement from './components/admin-guides-management';
+import CompetitionManagement from './components/competition-management';
 import { TBotData } from '@/types/bot';
 import { clearAdminSession, validateAdminSession } from '@/utils/supabase/adminSession';
 import './admin.scss';
@@ -62,6 +63,10 @@ const Admin = observer(() => {
         {
             label: localize('Admin Posts'),
             content: <AdminGuidesManagement />,
+        },
+        {
+            label: localize('Competitions'),
+            content: <CompetitionManagement />,
         },
     ];
 

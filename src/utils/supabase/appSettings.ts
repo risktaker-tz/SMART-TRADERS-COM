@@ -30,6 +30,8 @@ export const DEFAULT_APP_SETTINGS = {
     community_modal_enabled: 'true',
     apk_download_prompt_enabled: 'true',
     theme_selector_enabled: 'true',
+    competition_feature_enabled: 'false',
+    competition_public_summary: '{"feature_enabled":false,"status":"disabled","title":"Trading Competition","description":"Competitions are currently closed.","prizes":[]}',
     default_theme_preset: 'default-light',
     featured_theme_presets: 'default-light,default-dark,clean-deriv-red,black-red-elite',
     admin_session_timeout_minutes: '720',

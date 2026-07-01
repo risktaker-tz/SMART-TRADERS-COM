@@ -40,6 +40,7 @@ import {
     LabelPairedCircleEllipsisCaptionRegularIcon,
     LabelPairedCopySmRegularIcon,
 } from '@deriv/quill-icons/LabelPaired';
+import { Trophy } from 'lucide-react';
 import { LegacyHomeNewIcon } from '@deriv/quill-icons/Legacy';
 import { Localize, localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
@@ -59,6 +60,7 @@ const ChartWrapper = lazy(() => import('../chart/chart-wrapper'));
 const SmartTraderPro = lazy(() => import('../smart-trader-pro'));
 const FreeBots = lazy(() => import('../free-bots'));
 const CopyTrading = lazy(() => import('../copy-trading'));
+const Competition = lazy(() => import('../competition'));
 
 const AppWrapper = observer(() => {
     const { connectionStatus } = useApiBase();
@@ -103,6 +105,7 @@ const AppWrapper = observer(() => {
         'analysis',
         'free_bots',
         'copy_trading',
+        'competitions',
     ];
     const { isDesktop } = useDevice();
     const { flags } = usePublicFeatureFlags();
@@ -167,9 +170,24 @@ const AppWrapper = observer(() => {
                         <Localize i18n_default_text='Copy Trading' />
                     </>
                 );
+            case DBOT_TABS.COMPETITIONS:
+                return (
+                    <>
+                        <Trophy size={24} color='var(--text-general)' />
+                        <Localize i18n_default_text='Competition' />
+                    </>
+                );
             default:
                 return null;
         }
+    };
+
+    const getDynamicTabId = (tab_index: number) => {
+        if (tab_index === DBOT_TABS.TRADING_VIEW) return 'id-trading-view';
+        if (tab_index === DBOT_TABS.ANALYSIS) return 'id-analysis';
+        if (tab_index === DBOT_TABS.COPY_TRADING) return 'id-copy-trading';
+        if (tab_index === DBOT_TABS.COMPETITIONS) return 'id-competitions';
+        return 'id-free-bots';
     };
 
     // Handle More navbar tab clicks
@@ -245,11 +263,11 @@ const AppWrapper = observer(() => {
         if (init_render.current) {
             const url_hash = location.hash?.split('#')[1];
             const allowed_hashes = flags.free_bots_enabled
-                ? ['trading_view', 'analysis', 'free_bots', 'copy_trading']
-                : ['trading_view', 'analysis', 'copy_trading'];
+                ? ['trading_view', 'analysis', 'free_bots', 'copy_trading', 'competitions']
+                : ['trading_view', 'analysis', 'copy_trading', 'competitions'];
             if (url_hash && allowed_hashes.includes(url_hash)) {
                 const hash_index = hash.indexOf(url_hash);
-                if (hash_index > DBOT_TABS.MORE && hash_index <= DBOT_TABS.COPY_TRADING) {
+                if (hash_index > DBOT_TABS.MORE && hash_index <= DBOT_TABS.COMPETITIONS) {
                     // Add tab to open_tabs_after_more if not already present
                     setOpenTabsAfterMore(prev => {
                         if (!prev.includes(hash_index)) {
@@ -474,14 +492,7 @@ const AppWrapper = observer(() => {
                 const actual_tab_index = open_tabs_after_more[tab_index - (DBOT_TABS.MORE + 1)];
                 if (actual_tab_index !== undefined) {
                     setActiveTab(actual_tab_index);
-                    const el_id = 
-                        actual_tab_index === DBOT_TABS.TRADING_VIEW
-                            ? 'id-trading-view'
-                            : actual_tab_index === DBOT_TABS.ANALYSIS
-                            ? 'id-analysis'
-                            : actual_tab_index === DBOT_TABS.COPY_TRADING
-                            ? 'id-copy-trading'
-                            : 'id-free-bots';
+                    const el_id = getDynamicTabId(actual_tab_index);
                     if (el_id) {
                         const el_tab = document.getElementById(el_id);
                         setTimeout(() => {
@@ -671,15 +682,7 @@ const AppWrapper = observer(() => {
                                 <div
                                     key={tab_index}
                                     label={getTabLabel(tab_index)}
-                                    id={
-                                        tab_index === DBOT_TABS.TRADING_VIEW
-                                            ? 'id-trading-view'
-                                            : tab_index === DBOT_TABS.ANALYSIS
-                                            ? 'id-analysis'
-                                            : tab_index === DBOT_TABS.COPY_TRADING
-                                            ? 'id-copy-trading'
-                                            : 'id-free-bots'
-                                    }
+                                    id={getDynamicTabId(tab_index)}
                                 >
                                     {tab_index === DBOT_TABS.TRADING_VIEW ? (
                                         <Suspense
@@ -700,6 +703,12 @@ const AppWrapper = observer(() => {
                                             fallback={<ChunkLoader message={localize('Please wait, loading copy trading...')} />}
                                         >
                                             <CopyTrading />
+                                        </Suspense>
+                                    ) : tab_index === DBOT_TABS.COMPETITIONS ? (
+                                        <Suspense
+                                            fallback={<ChunkLoader message={localize('Please wait, loading competition...')} />}
+                                        >
+                                            <Competition />
                                         </Suspense>
                                     ) : (
                                         <div className='free-bots-wrapper'>

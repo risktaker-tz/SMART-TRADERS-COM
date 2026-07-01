@@ -3,6 +3,7 @@ import classNames from 'classnames';
 import { observer } from 'mobx-react-lite';
 import { DBOT_TABS } from '@/constants/bot-contents';
 import { useStore } from '@/hooks/useStore';
+import { fetchPublicCompetitionSummary, TPublicCompetitionSummary } from '@/utils/supabase/competitions';
 import { fetchAdminGuides, getActiveNotifications, TAdminGuide } from '@/utils/supabase/adminGuides';
 import { localize } from '@deriv-com/translations';
 
@@ -26,6 +27,7 @@ const Home = observer(({ handleTabChange, handleMoreTabClick }: THomeProps) => {
     });
     const currency = client.getCurrency?.() || '';
     const [adminPosts, setAdminPosts] = useState<TAdminGuide[]>([]);
+    const [competitionSummary, setCompetitionSummary] = useState<TPublicCompetitionSummary | null>(null);
     const [isBellOpen, setIsBellOpen] = useState(false);
     const [readIds, setReadIds] = useState<string[]>(() => {
         try {
@@ -42,6 +44,11 @@ const Home = observer(({ handleTabChange, handleMoreTabClick }: THomeProps) => {
                 if (isMounted) setAdminPosts(posts);
             })
             .catch(error => console.error('Failed to load home notifications:', error));
+        fetchPublicCompetitionSummary()
+            .then(summary => {
+                if (isMounted) setCompetitionSummary(summary);
+            })
+            .catch(error => console.error('Failed to load competition summary:', error));
 
         return () => {
             isMounted = false;
@@ -107,6 +114,13 @@ const Home = observer(({ handleTabChange, handleMoreTabClick }: THomeProps) => {
         handleTabChange(tabIndex);
     };
 
+    const competitionCardCaption =
+        competitionSummary?.feature_enabled && competitionSummary.status === 'active'
+            ? localize('Live challenge')
+            : competitionSummary?.feature_enabled && competitionSummary.status === 'scheduled'
+            ? localize('Coming soon')
+            : localize('Closed now');
+
     const cards = [
         {
             title: localize('Dashboard'),
@@ -132,6 +146,13 @@ const Home = observer(({ handleTabChange, handleMoreTabClick }: THomeProps) => {
             title: localize('Analysis Tool'),
             caption: localize('Scan markets'),
             action: () => handleTabChange(DBOT_TABS.ANALYSIS_TOOL),
+        },
+        {
+            title: localize('Competition'),
+            caption: competitionCardCaption,
+            action: () => openMoreTab(DBOT_TABS.COMPETITIONS),
+            isCompetition: true,
+            isActive: competitionSummary?.feature_enabled && competitionSummary.status === 'active',
         },
         {
             title: localize('Guides'),
@@ -203,7 +224,15 @@ const Home = observer(({ handleTabChange, handleMoreTabClick }: THomeProps) => {
                 <h1>A Home for Every Smart Trader</h1>
                 <div className='smart-home__cards'>
                     {cards.map(card => (
-                        <button className='smart-home__card' key={card.title} type='button' onClick={card.action}>
+                        <button
+                            className={classNames('smart-home__card', {
+                                'smart-home__card--competition': card.isCompetition,
+                                'smart-home__card--competition-active': card.isActive,
+                            })}
+                            key={card.title}
+                            type='button'
+                            onClick={card.action}
+                        >
                             <strong>{card.title}</strong>
                             <span>{card.caption}</span>
                         </button>

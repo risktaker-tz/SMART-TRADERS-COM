@@ -506,6 +506,74 @@
     }
 }
 
+.admin-competition {
+    display: flex;
+    flex-direction: column;
+    gap: 2.4rem;
+
+    &__grid {
+        display: grid;
+        gap: 1.6rem;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+
+        &--four {
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+        }
+
+        @include mobile-or-tablet-screen {
+            grid-template-columns: 1fr;
+        }
+    }
+
+    &__toggle {
+        align-items: center;
+        color: var(--text-prominent);
+        display: inline-flex;
+        font-size: 1.4rem;
+        font-weight: 700;
+        gap: 1rem;
+    }
+
+    &__note {
+        color: var(--text-less-prominent);
+        font-size: 1.3rem;
+        line-height: 1.5;
+        margin: 0;
+    }
+
+    &__reward-count {
+        max-width: 24rem;
+    }
+
+    &__prizes {
+        border: 1px solid var(--general-section-1);
+        border-radius: $BORDER_RADIUS;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+    }
+
+    &__prize-row {
+        align-items: center;
+        display: grid;
+        gap: 1.2rem;
+        grid-template-columns: 12rem minmax(0, 1fr) 11rem;
+        padding: 1.2rem;
+
+        &:not(:last-child) {
+            border-bottom: 1px solid var(--general-section-1);
+        }
+
+        @include mobile-screen {
+            grid-template-columns: 1fr;
+        }
+    }
+
+    &__terms {
+        min-height: 16rem;
+    }
+}
+
 @include mobile-screen {
     .admin-management {
         &__table-header,
