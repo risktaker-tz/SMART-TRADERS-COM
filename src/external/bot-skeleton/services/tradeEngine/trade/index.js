@@ -284,6 +284,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             lastCountedCycleId: enabled ? this.independentPositionRecovery?.lastCountedCycleId || '' : '',
             positionStakes: enabled ? this.independentPositionRecovery?.positionStakes || {} : {},
             positionResults: enabled ? this.independentPositionRecovery?.positionResults || {} : {},
+            positionFactors: enabled ? this.independentPositionRecovery?.positionFactors || {} : {},
             martingaleSteps: enabled ? this.independentPositionRecovery?.martingaleSteps || {} : {},
             lockedMarkets: enabled ? this.independentPositionRecovery?.lockedMarkets || {} : {},
         };
@@ -300,6 +301,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const key = this.normalizeIndependentPositionKey(contractType, index, symbol);
         recovery.positionStakes = recovery.positionStakes || {};
         recovery.positionResults = recovery.positionResults || {};
+        recovery.positionFactors = recovery.positionFactors || {};
         recovery.martingaleSteps = recovery.martingaleSteps || {};
         recovery.lockedMarkets = recovery.lockedMarkets || {};
         if (!Number.isFinite(Number(recovery.positionStakes[key])) || Number(recovery.positionStakes[key]) <= 0) {
@@ -319,12 +321,12 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         }
 
         const baseStake = Number(recovery.baseStake || this.tradeOptions?.amount || 1);
-        const factor = Number(recovery.factor || 2);
         const legs = hedgeResult.legs || {};
         const recoveryMessages = [];
 
         recovery.positionStakes = recovery.positionStakes || {};
         recovery.positionResults = recovery.positionResults || {};
+        recovery.positionFactors = recovery.positionFactors || {};
         recovery.martingaleSteps = recovery.martingaleSteps || {};
         recovery.lockedMarkets = recovery.lockedMarkets || {};
 
@@ -336,6 +338,10 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
 
             if (legResult === 'loss') {
                 const currentStake = Number(recovery.positionStakes[key] || leg.stake || baseStake);
+                const configuredFactor = Number(recovery.positionFactors[key]);
+                const factor = Number.isFinite(configuredFactor) && configuredFactor > 0
+                    ? configuredFactor
+                    : Number(recovery.factor || 2);
                 const nextStake = Number((currentStake * factor).toFixed(8));
                 const nextStep = Math.max(0, Number(recovery.martingaleSteps[key]) || 0) + 1;
                 recovery.positionStakes[key] = nextStake;

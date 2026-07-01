@@ -1280,24 +1280,29 @@ window.Blockly.Blocks.purchase_independent_over_even_hedge = {
             message0: localize('Purchase independent Over/Even hedge'),
             message1: localize('Over barrier %1'),
             message2: localize('Over stake %1 Even stake %2'),
-            message3: localize('Duration %1 %2'),
-            message4: localize('before hedge request %1'),
-            message5: localize('when hedge pair is placed %1'),
-            message6: localize('when hedge is partial %1'),
-            message7: localize('when hedge is blocked or failed %1'),
+            message3: localize('Martingale factors Over %1 Even %2'),
+            message4: localize('Duration %1 %2'),
+            message5: localize('before hedge request %1'),
+            message6: localize('when hedge pair is placed %1'),
+            message7: localize('when hedge is partial %1'),
+            message8: localize('when hedge is blocked or failed %1'),
             args1: [{ type: 'input_value', name: 'OVER_BARRIER', check: 'Number' }],
             args2: [
                 { type: 'input_value', name: 'OVER_STAKE', check: 'Number' },
                 { type: 'input_value', name: 'EVEN_STAKE', check: 'Number' },
             ],
             args3: [
+                { type: 'input_value', name: 'OVER_FACTOR', check: 'Number' },
+                { type: 'input_value', name: 'EVEN_FACTOR', check: 'Number' },
+            ],
+            args4: [
                 { type: 'input_value', name: 'DURATION', check: 'Number' },
                 { type: 'field_dropdown', name: 'DURATION_UNIT', options: durationUnitOptions },
             ],
-            args4: [{ type: 'input_statement', name: 'ON_REQUEST' }],
-            args5: [{ type: 'input_statement', name: 'ON_SUCCESS' }],
-            args6: [{ type: 'input_statement', name: 'ON_PARTIAL' }],
-            args7: [{ type: 'input_statement', name: 'ON_ERROR' }],
+            args5: [{ type: 'input_statement', name: 'ON_REQUEST' }],
+            args6: [{ type: 'input_statement', name: 'ON_SUCCESS' }],
+            args7: [{ type: 'input_statement', name: 'ON_PARTIAL' }],
+            args8: [{ type: 'input_statement', name: 'ON_ERROR' }],
             previousStatement: 'Purchase',
             colour: window.Blockly.Colours.Special1.colour,
             colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
@@ -1348,6 +1353,8 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_independent_over
         'EVEN_STAKE',
         "Bot.getIndependentPositionStake('DIGITEVEN', 1) || Bot.getHedgePairDefaultStake()"
     );
+    const overFactor = numberCode(block, 'OVER_FACTOR', '2');
+    const evenFactor = numberCode(block, 'EVEN_FACTOR', '2');
     const duration = numberCode(block, 'DURATION', '1');
     const durationUnit = block.getFieldValue('DURATION_UNIT') || 't';
 
@@ -1359,6 +1366,8 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_independent_over
     overBarrier: ${overBarrier},
     overStake: ${overStake},
     evenStake: ${evenStake},
+    overFactor: ${overFactor},
+    evenFactor: ${evenFactor},
     duration: ${duration},
     durationUnit: '${durationUnit}'
 }`,

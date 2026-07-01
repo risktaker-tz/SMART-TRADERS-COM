@@ -1395,10 +1395,18 @@ export default Engine =>
             const evenStakeFallback = this.getIndependentPositionStake?.('DIGITEVEN', 1) || this.tradeOptions.amount;
             const overStake = Number(Math.max(0.35, toNumber(rawConfig.overStake, overStakeFallback)).toFixed(2));
             const evenStake = Number(Math.max(0.35, toNumber(rawConfig.evenStake, evenStakeFallback)).toFixed(2));
+            const overFactor = Math.max(0.01, toNumber(rawConfig.overFactor, this.independentPositionRecovery?.factor || 2));
+            const evenFactor = Math.max(0.01, toNumber(rawConfig.evenFactor, this.independentPositionRecovery?.factor || 2));
             const duration = this.normalizeHedgeDuration(rawConfig.duration, 1);
             const durationUnit = rawConfig.durationUnit || 't';
             const coordinatedStartEpoch = getCoordinatedHedgeStartEpoch();
             const effectiveTotalStake = Number((overStake + evenStake).toFixed(2));
+
+            if (this.independentPositionRecovery?.enabled) {
+                this.independentPositionRecovery.positionFactors = this.independentPositionRecovery.positionFactors || {};
+                this.independentPositionRecovery.positionFactors[overKey] = overFactor;
+                this.independentPositionRecovery.positionFactors[evenKey] = evenFactor;
+            }
 
             this.accountInfo = api_base.account_info;
             this.token = api_base.token;
@@ -1411,6 +1419,7 @@ export default Engine =>
                 contractType: 'DIGITOVER',
                 barrier: overBarrier,
                 stake: overStake,
+                factor: overFactor,
                 duration,
                 durationUnit,
             };
@@ -1420,6 +1429,7 @@ export default Engine =>
                 label: 'EVEN',
                 contractType: 'DIGITEVEN',
                 stake: evenStake,
+                factor: evenFactor,
                 duration,
                 durationUnit,
             };
@@ -1509,7 +1519,9 @@ export default Engine =>
                             title: 'Independent Over/Even hedge placed',
                             details: `OVER ${overBarrier} ${duration}${durationUnit} @ ${overStake.toFixed(
                                 2
-                            )} ${currency} + EVEN ${duration}${durationUnit} @ ${evenStake.toFixed(2)} ${currency}.`,
+                            )} ${currency} x${overFactor} + EVEN ${duration}${durationUnit} @ ${evenStake.toFixed(
+                                2
+                            )} ${currency} x${evenFactor}.`,
                         });
                     } else if (successful.length === 1) {
                         this.lastHedgeResult = {

@@ -28,6 +28,7 @@ const purchase_block_types = [
     'purchase_digit_match_hedge',
     'purchase_independent_rise_fall_hedge',
     'purchase_independent_even_odd_hedge',
+    'purchase_independent_over_even_hedge',
     'purchase_independent_rise_fall_recovery_v2_strategy',
     'purchase_even_odd_streak_hedge_strategy',
     'purchase_outer_zone_over_under_recovery_strategy',

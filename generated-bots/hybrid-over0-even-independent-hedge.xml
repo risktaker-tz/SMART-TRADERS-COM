@@ -1,7 +1,8 @@
 <xml xmlns="http://www.w3.org/1999/xhtml" collection="false" is_dbot="true">
   <variables>
     <variable type="" id="hy_base_stake" islocal="false" iscloud="false">Hybrid Base Stake</variable>
-    <variable type="" id="hy_martingale_factor" islocal="false" iscloud="false">Hybrid Martingale Factor</variable>
+    <variable type="" id="hy_over_martingale_factor" islocal="false" iscloud="false">Over Martingale Factor</variable>
+    <variable type="" id="hy_even_martingale_factor" islocal="false" iscloud="false">Even Martingale Factor</variable>
     <variable type="" id="hy_duration" islocal="false" iscloud="false">Hybrid Duration</variable>
     <variable type="" id="hy_profit_cycles" islocal="false" iscloud="false">Hybrid Profit Cycles</variable>
   </variables>
@@ -50,47 +51,57 @@
           </shadow>
         </value>
         <next>
-          <block type="variables_set" id="set_hybrid_martingale_factor">
-            <field name="VAR" id="hy_martingale_factor" variabletype="">Hybrid Martingale Factor</field>
+          <block type="variables_set" id="set_hybrid_over_martingale_factor">
+            <field name="VAR" id="hy_over_martingale_factor" variabletype="">Over Martingale Factor</field>
             <value name="VALUE">
-              <shadow type="math_number" id="default_hybrid_martingale_factor">
+              <shadow type="math_number" id="default_hybrid_over_martingale_factor">
                 <field name="NUM">2</field>
               </shadow>
             </value>
             <next>
-              <block type="variables_set" id="set_hybrid_duration">
-                <field name="VAR" id="hy_duration" variabletype="">Hybrid Duration</field>
+              <block type="variables_set" id="set_hybrid_even_martingale_factor">
+                <field name="VAR" id="hy_even_martingale_factor" variabletype="">Even Martingale Factor</field>
                 <value name="VALUE">
-                  <shadow type="math_number" id="default_hybrid_duration">
-                    <field name="NUM">1</field>
+                  <shadow type="math_number" id="default_hybrid_even_martingale_factor">
+                    <field name="NUM">2</field>
                   </shadow>
                 </value>
                 <next>
-                  <block type="variables_set" id="set_hybrid_profit_cycles">
-                    <field name="VAR" id="hy_profit_cycles" variabletype="">Hybrid Profit Cycles</field>
+                  <block type="variables_set" id="set_hybrid_duration">
+                    <field name="VAR" id="hy_duration" variabletype="">Hybrid Duration</field>
                     <value name="VALUE">
-                      <shadow type="math_number" id="default_hybrid_profit_cycles">
-                        <field name="NUM">999</field>
+                      <shadow type="math_number" id="default_hybrid_duration">
+                        <field name="NUM">1</field>
                       </shadow>
                     </value>
                     <next>
-                      <block type="advanced_independent_position_recovery" id="configure_hybrid_independent_recovery">
-                        <field name="ENABLED">TRUE</field>
-                        <value name="BASE_STAKE">
-                          <block type="variables_get" id="get_hybrid_base_for_recovery">
-                            <field name="VAR" id="hy_base_stake" variabletype="">Hybrid Base Stake</field>
-                          </block>
+                      <block type="variables_set" id="set_hybrid_profit_cycles">
+                        <field name="VAR" id="hy_profit_cycles" variabletype="">Hybrid Profit Cycles</field>
+                        <value name="VALUE">
+                          <shadow type="math_number" id="default_hybrid_profit_cycles">
+                            <field name="NUM">999</field>
+                          </shadow>
                         </value>
-                        <value name="FACTOR">
-                          <block type="variables_get" id="get_hybrid_factor_for_recovery">
-                            <field name="VAR" id="hy_martingale_factor" variabletype="">Hybrid Martingale Factor</field>
+                        <next>
+                          <block type="advanced_independent_position_recovery" id="configure_hybrid_independent_recovery">
+                            <field name="ENABLED">TRUE</field>
+                            <value name="BASE_STAKE">
+                              <block type="variables_get" id="get_hybrid_base_for_recovery">
+                                <field name="VAR" id="hy_base_stake" variabletype="">Hybrid Base Stake</field>
+                              </block>
+                            </value>
+                            <value name="FACTOR">
+                              <block type="variables_get" id="get_hybrid_over_factor_for_recovery">
+                                <field name="VAR" id="hy_over_martingale_factor" variabletype="">Over Martingale Factor</field>
+                              </block>
+                            </value>
+                            <value name="CYCLE_TARGET">
+                              <block type="variables_get" id="get_hybrid_cycles_for_recovery">
+                                <field name="VAR" id="hy_profit_cycles" variabletype="">Hybrid Profit Cycles</field>
+                              </block>
+                            </value>
                           </block>
-                        </value>
-                        <value name="CYCLE_TARGET">
-                          <block type="variables_get" id="get_hybrid_cycles_for_recovery">
-                            <field name="VAR" id="hy_profit_cycles" variabletype="">Hybrid Profit Cycles</field>
-                          </block>
-                        </value>
+                        </next>
                       </block>
                     </next>
                   </block>
@@ -144,6 +155,16 @@
         <value name="DURATION">
           <block type="variables_get" id="get_hybrid_duration_purchase">
             <field name="VAR" id="hy_duration" variabletype="">Hybrid Duration</field>
+          </block>
+        </value>
+        <value name="OVER_FACTOR">
+          <block type="variables_get" id="get_hybrid_over_factor_purchase">
+            <field name="VAR" id="hy_over_martingale_factor" variabletype="">Over Martingale Factor</field>
+          </block>
+        </value>
+        <value name="EVEN_FACTOR">
+          <block type="variables_get" id="get_hybrid_even_factor_purchase">
+            <field name="VAR" id="hy_even_martingale_factor" variabletype="">Even Martingale Factor</field>
           </block>
         </value>
         <statement name="ON_REQUEST">
