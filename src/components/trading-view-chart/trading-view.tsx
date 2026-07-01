@@ -1,10 +1,15 @@
-import ChartWrapper from '@/pages/chart/chart-wrapper';
 import './trading-view.scss';
 
 const TradingViewComponent = () => {
     return (
         <div className='trading-view-chart'>
-            <ChartWrapper prefix='trading-view' show_digits_stats={false} />
+            <iframe
+                id='trading-view-iframe'
+                title='Deriv TradingView'
+                src='https://tradingview.deriv.com/'
+                allow='fullscreen; clipboard-read; clipboard-write'
+                referrerPolicy='strict-origin-when-cross-origin'
+            />
         </div>
     );
 };

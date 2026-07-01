@@ -5,8 +5,11 @@
     height: 100%;
     background: var(--general-main-1);
 
-    .dashboard__chart-wrapper {
+    #trading-view-iframe {
+        display: block;
+        border: 0;
         height: 100%;
         width: 100%;
+        background: var(--general-main-1);
     }
 }
