@@ -9,6 +9,7 @@ const TradingViewComponent = () => {
                 src='https://tradingview.deriv.com/'
                 allow='fullscreen; clipboard-read; clipboard-write'
                 referrerPolicy='strict-origin-when-cross-origin'
+                sandbox='allow-downloads allow-forms allow-modals allow-popups allow-presentation allow-scripts'
             />
         </div>
     );
