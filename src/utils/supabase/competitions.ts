@@ -30,6 +30,54 @@ export type TCompetitionAdminConfig = TPublicCompetitionSummary & {
     terms_text: string;
 };
 
+export type TCompetitionParticipantStatus =
+    | 'pending_start_balance'
+    | 'active'
+    | 'disqualified'
+    | 'closed'
+    | 'withdrawn';
+
+export type TAdminCompetitionParticipant = {
+    id: string;
+    competition_id: string;
+    display_name: string;
+    email: string;
+    phone: string;
+    country_code: string;
+    country_name: string;
+    trading_account_number: string | null;
+    deriv_loginid: string;
+    account_currency: string;
+    status: TCompetitionParticipantStatus;
+    disqualification_reason: string | null;
+    starting_balance: number | null;
+    current_balance: number | null;
+    growth_percent: number;
+    deposits_after_lock: number;
+    withdrawals_after_lock: number;
+    joined_at: string;
+    starting_balance_locked_at: string | null;
+    last_synced_at: string | null;
+};
+
+export type TCompetitionWinnerExportRow = {
+    rank_position: number;
+    prize_amount: number;
+    prize_currency: string;
+    display_name: string;
+    email: string;
+    phone: string;
+    country_code: string;
+    country_name: string;
+    deriv_loginid: string;
+    trading_account_number: string | null;
+    growth_percent: number;
+    starting_balance: number | null;
+    current_balance: number | null;
+    finalized_at: string;
+    paid_at: string | null;
+};
+
 export type TCompetitionLeaderboardRow = {
     rank_position: number;
     display_name: string;
@@ -177,5 +225,113 @@ export const registerCompetitionParticipant = async (payload: TCompetitionRegist
             success: false,
             message: error instanceof Error ? error.message : 'Competition signup failed.',
         };
+    }
+};
+
+export const syncCompetitionAccount = async (token: string, loginid: string) => {
+    try {
+        const response = await fetch('/api/competition-sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token, loginid }),
+        });
+        const payload = await response.json().catch(() => ({}));
+        return {
+            success: response.ok,
+            message: payload.error || payload.message || '',
+            recorded: payload.recorded || 0,
+        };
+    } catch (error) {
+        return {
+            success: false,
+            message: error instanceof Error ? error.message : 'Competition sync failed.',
+            recorded: 0,
+        };
+    }
+};
+
+export const fetchAdminCompetitionParticipants = async (
+    competitionId?: string
+): Promise<TAdminCompetitionParticipant[]> => {
+    try {
+        const { data, error } = await supabase.rpc('admin_list_competition_participants', {
+            p_session_token: requireAdminSessionToken(),
+            p_competition_id: competitionId || null,
+        });
+
+        if (error) {
+            console.error('Failed to load competition participants:', error);
+            return [];
+        }
+
+        return Array.isArray(data) ? (data as TAdminCompetitionParticipant[]) : [];
+    } catch (error) {
+        console.error('Failed to load competition participants:', error);
+        return [];
+    }
+};
+
+export const setCompetitionParticipantStatus = async (
+    participantId: string,
+    status: TCompetitionParticipantStatus,
+    reason?: string
+): Promise<boolean> => {
+    try {
+        const { data, error } = await supabase.rpc('admin_set_competition_participant_status', {
+            p_session_token: requireAdminSessionToken(),
+            p_participant_id: participantId,
+            p_status: status,
+            p_reason: reason || null,
+        });
+
+        if (error) {
+            console.error('Failed to update participant status:', error);
+            return false;
+        }
+
+        return data === true;
+    } catch (error) {
+        console.error('Failed to update participant status:', error);
+        return false;
+    }
+};
+
+export const finalizeCompetitionWinners = async (competitionId?: string) => {
+    try {
+        const { data, error } = await supabase.rpc('admin_finalize_competition_winners', {
+            p_session_token: requireAdminSessionToken(),
+            p_competition_id: competitionId || null,
+        });
+
+        if (error) {
+            console.error('Failed to finalize competition winners:', error);
+            return [];
+        }
+
+        return Array.isArray(data) ? data : [];
+    } catch (error) {
+        console.error('Failed to finalize competition winners:', error);
+        return [];
+    }
+};
+
+export const exportCompetitionWinners = async (
+    competitionId?: string
+): Promise<TCompetitionWinnerExportRow[]> => {
+    try {
+        const { data, error } = await supabase.rpc('admin_export_competition_winners', {
+            p_session_token: requireAdminSessionToken(),
+            p_competition_id: competitionId || null,
+        });
+
+        if (error) {
+            console.error('Failed to export competition winners:', error);
+            return [];
+        }
+
+        return Array.isArray(data) ? (data as TCompetitionWinnerExportRow[]) : [];
+    } catch (error) {
+        console.error('Failed to export competition winners:', error);
+        return [];
     }
 };

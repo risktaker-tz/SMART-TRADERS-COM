@@ -4,9 +4,15 @@ import { botNotification } from '@/components/bot-notification/bot-notification'
 import Button from '@/components/shared_ui/button';
 import Text from '@/components/shared_ui/text';
 import {
+    exportCompetitionWinners,
     fetchAdminCompetitionConfig,
+    fetchAdminCompetitionParticipants,
+    finalizeCompetitionWinners,
     saveCompetitionAdminConfig,
+    setCompetitionParticipantStatus,
+    TAdminCompetitionParticipant,
     TCompetitionAdminConfig,
+    TCompetitionParticipantStatus,
     TCompetitionPrize,
     TCompetitionStatus,
     TCompetitionUnit,
@@ -64,6 +70,18 @@ const CompetitionManagement = observer(() => {
     });
     const [isLoading, setIsLoading] = useState(true);
     const [isSaving, setIsSaving] = useState(false);
+    const [participants, setParticipants] = useState<TAdminCompetitionParticipant[]>([]);
+    const [isParticipantsLoading, setIsParticipantsLoading] = useState(false);
+
+    const loadParticipants = async (competitionId?: string) => {
+        setIsParticipantsLoading(true);
+        try {
+            const loadedParticipants = await fetchAdminCompetitionParticipants(competitionId);
+            setParticipants(loadedParticipants);
+        } finally {
+            setIsParticipantsLoading(false);
+        }
+    };
 
     useEffect(() => {
         let isMounted = true;
@@ -85,6 +103,7 @@ const CompetitionManagement = observer(() => {
                     })),
                     terms_text: loadedConfig.terms_text || DEFAULT_TERMS,
                 });
+                loadParticipants(loadedConfig.id);
             })
             .catch(error => {
                 console.error('Failed to load competition config:', error);
@@ -148,6 +167,7 @@ const CompetitionManagement = observer(() => {
             if (!saved) throw new Error('Competition save failed');
 
             setConfig(nextConfig);
+            loadParticipants(nextConfig.id);
             botNotification(localize('Competition settings saved successfully.'), undefined, { className: 'success-toast' });
         } catch (error) {
             console.error('Failed to save competition settings:', error);
@@ -155,6 +175,68 @@ const CompetitionManagement = observer(() => {
         } finally {
             setIsSaving(false);
         }
+    };
+
+    const downloadCsv = (filename: string, rows: Record<string, unknown>[]) => {
+        if (!rows.length) return;
+        const headers = Object.keys(rows[0]);
+        const escapeValue = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+        const csv = [headers.join(','), ...rows.map(row => headers.map(header => escapeValue(row[header])).join(','))].join('\n');
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        link.click();
+        URL.revokeObjectURL(url);
+    };
+
+    const handleExportParticipants = () => {
+        if (!participants.length) {
+            botNotification(localize('No participants to export yet.'), undefined, { className: 'error-toast' });
+            return;
+        }
+        downloadCsv('competition-participants.csv', participants as unknown as Record<string, unknown>[]);
+    };
+
+    const handleFinalizeWinners = async () => {
+        if (!confirm(localize('Finalize winners for this competition? This will close active participants for the current competition.'))) return;
+
+        const winners = await finalizeCompetitionWinners(config.id);
+        await loadParticipants(config.id);
+        botNotification(
+            winners.length
+                ? localize('Competition winners finalized successfully.')
+                : localize('No eligible winners were found to finalize.'),
+            undefined,
+            { className: winners.length ? 'success-toast' : 'error-toast' }
+        );
+    };
+
+    const handleExportWinners = async () => {
+        const winners = await exportCompetitionWinners(config.id);
+        if (!winners.length) {
+            botNotification(localize('No finalized winners to export yet.'), undefined, { className: 'error-toast' });
+            return;
+        }
+        downloadCsv('competition-winners.csv', winners as unknown as Record<string, unknown>[]);
+    };
+
+    const handleParticipantStatus = async (
+        participant: TAdminCompetitionParticipant,
+        status: TCompetitionParticipantStatus
+    ) => {
+        const reason =
+            status === 'disqualified'
+                ? prompt(localize('Reason for disqualification'), participant.disqualification_reason || '') || ''
+                : undefined;
+        const saved = await setCompetitionParticipantStatus(participant.id, status, reason);
+        if (!saved) {
+            botNotification(localize('Failed to update participant status.'), undefined, { className: 'error-toast' });
+            return;
+        }
+        await loadParticipants(config.id);
+        botNotification(localize('Participant status updated.'), undefined, { className: 'success-toast' });
     };
 
     if (isLoading) {
@@ -322,6 +404,92 @@ const CompetitionManagement = observer(() => {
                     </Button>
                 </div>
             </form>
+
+            <section className='admin-competition__participants'>
+                <div className='admin-competition__participants-header'>
+                    <div>
+                        <Text as='h2' size='m' weight='bold'>
+                            {localize('Participants and Rewards')}
+                        </Text>
+                        <p>{localize('Private contact details are visible only here for reward handling.')}</p>
+                    </div>
+                    <div className='admin-competition__participants-actions'>
+                        <Button secondary type='button' onClick={() => loadParticipants(config.id)} disabled={isParticipantsLoading}>
+                            {localize('Refresh')}
+                        </Button>
+                        <Button secondary type='button' onClick={handleExportParticipants}>
+                            {localize('Export Participants')}
+                        </Button>
+                        <Button secondary type='button' onClick={handleExportWinners}>
+                            {localize('Export Winners')}
+                        </Button>
+                        <Button primary type='button' onClick={handleFinalizeWinners}>
+                            {localize('Finalize Winners')}
+                        </Button>
+                    </div>
+                </div>
+
+                {isParticipantsLoading ? (
+                    <div className='admin-management__loading'>{localize('Loading participants...')}</div>
+                ) : participants.length === 0 ? (
+                    <div className='admin-management__empty'>{localize('No participants have joined this competition yet.')}</div>
+                ) : (
+                    <div className='admin-competition__participants-table'>
+                        <div className='admin-competition__participants-row admin-competition__participants-row--header'>
+                            <span>{localize('Trader')}</span>
+                            <span>{localize('Contact')}</span>
+                            <span>{localize('Account')}</span>
+                            <span>{localize('Growth')}</span>
+                            <span>{localize('Status')}</span>
+                            <span>{localize('Actions')}</span>
+                        </div>
+                        {participants.map(participant => (
+                            <div className='admin-competition__participants-row' key={participant.id}>
+                                <span>
+                                    <strong>{participant.display_name}</strong>
+                                    <small>{`${participant.country_code} · ${participant.country_name}`}</small>
+                                </span>
+                                <span>
+                                    <strong>{participant.email}</strong>
+                                    <small>{participant.phone}</small>
+                                </span>
+                                <span>
+                                    <strong>{participant.deriv_loginid}</strong>
+                                    <small>{participant.trading_account_number || localize('No optional account number')}</small>
+                                </span>
+                                <span>
+                                    <strong>{`${Number(participant.growth_percent || 0).toFixed(2)}%`}</strong>
+                                    <small>
+                                        {`${participant.starting_balance ?? '-'} → ${participant.current_balance ?? '-'} ${
+                                            participant.account_currency
+                                        }`}
+                                    </small>
+                                </span>
+                                <span>
+                                    <strong>{participant.status}</strong>
+                                    <small>{participant.disqualification_reason || localize('No issue recorded')}</small>
+                                </span>
+                                <span className='admin-competition__row-actions'>
+                                    <Button
+                                        secondary
+                                        type='button'
+                                        onClick={() => handleParticipantStatus(participant, 'active')}
+                                    >
+                                        {localize('Reinstate')}
+                                    </Button>
+                                    <Button
+                                        secondary
+                                        type='button'
+                                        onClick={() => handleParticipantStatus(participant, 'disqualified')}
+                                    >
+                                        {localize('Disqualify')}
+                                    </Button>
+                                </span>
+                            </div>
+                        ))}
+                    </div>
+                )}
+            </section>
         </div>
     );
 });

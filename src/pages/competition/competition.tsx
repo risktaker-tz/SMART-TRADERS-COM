@@ -8,6 +8,7 @@ import {
     fetchPublicCompetitionLeaderboard,
     fetchPublicCompetitionSummary,
     registerCompetitionParticipant,
+    syncCompetitionAccount,
     TCompetitionLeaderboardRow,
     TPublicCompetitionSummary,
 } from '@/utils/supabase/competitions';
@@ -147,6 +148,16 @@ const Competition = observer(() => {
             account_type: 'real',
             terms_version: summary.terms_version || 'v1',
         });
+
+        if (result.success) {
+            const token = typeof client.getToken === 'function' ? client.getToken(loginid) : '';
+            if (token) {
+                await syncCompetitionAccount(token, loginid);
+                const loadedLeaderboard = await fetchPublicCompetitionLeaderboard(summary.id);
+                setLeaderboard(loadedLeaderboard);
+            }
+        }
+
         setIsSubmitting(false);
 
         botNotification(result.message || localize(result.success ? 'Competition signup complete.' : 'Competition signup failed.'), undefined, {
