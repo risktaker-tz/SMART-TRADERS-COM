@@ -745,6 +745,7 @@ export default Engine =>
             durationUnit,
             selectedTick,
             dateStart,
+            ignoreDateStart,
         }) {
             const tradeOption = this.tradeOptions;
             const parameters = {
@@ -773,7 +774,7 @@ export default Engine =>
             if (hasValue(tradeOption.product_type)) {
                 parameters.product_type = tradeOption.product_type;
             }
-            if (hasValue(dateStart || tradeOption.date_start)) {
+            if (!ignoreDateStart && hasValue(dateStart || tradeOption.date_start)) {
                 parameters.date_start = dateStart || tradeOption.date_start;
             }
             if (hasValue(tradeOption.date_expiry)) {
@@ -1388,51 +1389,69 @@ export default Engine =>
             this.isHedgePairExecuting = true;
 
             const currency = this.tradeOptions.currency;
-            const overBarrier = Math.max(0, Math.floor(toNumber(rawConfig.overBarrier, 0)));
-            const overKey = this.normalizeIndependentPositionKey?.('DIGITOVER', 0) || 'DIGITOVER_0';
-            const evenKey = this.normalizeIndependentPositionKey?.('DIGITEVEN', 1) || 'DIGITEVEN_1';
-            const overStakeFallback = this.getIndependentPositionStake?.('DIGITOVER', 0) || this.tradeOptions.amount;
-            const evenStakeFallback = this.getIndependentPositionStake?.('DIGITEVEN', 1) || this.tradeOptions.amount;
-            const overStake = Number(Math.max(0.35, toNumber(rawConfig.overStake, overStakeFallback)).toFixed(2));
-            const evenStake = Number(Math.max(0.35, toNumber(rawConfig.evenStake, evenStakeFallback)).toFixed(2));
-            const overFactor = Math.max(0.01, toNumber(rawConfig.overFactor, this.independentPositionRecovery?.factor || 2));
-            const evenFactor = Math.max(0.01, toNumber(rawConfig.evenFactor, this.independentPositionRecovery?.factor || 2));
+            const normalizeContractType = (value, allowed, fallback) => {
+                const contractType = String(value || fallback).toUpperCase();
+                return allowed.includes(contractType) ? contractType : fallback;
+            };
+            const barrierContractType = normalizeContractType(
+                rawConfig.barrierContractType || rawConfig.overContractType,
+                ['DIGITOVER', 'DIGITUNDER'],
+                'DIGITOVER'
+            );
+            const parityContractType = normalizeContractType(
+                rawConfig.parityContractType || rawConfig.evenContractType,
+                ['DIGITEVEN', 'DIGITODD'],
+                'DIGITEVEN'
+            );
+            const overBarrier = Math.min(9, Math.max(0, Math.floor(toNumber(rawConfig.overBarrier, 0))));
+            const barrierKey = this.normalizeIndependentPositionKey?.(barrierContractType, 0) || `${barrierContractType}_0`;
+            const parityKey = this.normalizeIndependentPositionKey?.(parityContractType, 1) || `${parityContractType}_1`;
+            const barrierStakeFallback =
+                this.getIndependentPositionStake?.(barrierContractType, 0) || this.tradeOptions.amount;
+            const parityStakeFallback =
+                this.getIndependentPositionStake?.(parityContractType, 1) || this.tradeOptions.amount;
+            const overStake = Number(Math.max(0.35, toNumber(rawConfig.overStake, barrierStakeFallback)).toFixed(2));
+            const evenStake = Number(Math.max(0.35, toNumber(rawConfig.evenStake, parityStakeFallback)).toFixed(2));
+            const overFactor = Math.max(0.01, toNumber(rawConfig.overFactor, 3));
+            const evenFactor = Math.max(0.01, toNumber(rawConfig.evenFactor, 2));
             const duration = this.normalizeHedgeDuration(rawConfig.duration, 1);
             const durationUnit = rawConfig.durationUnit || 't';
             const effectiveTotalStake = Number((overStake + evenStake).toFixed(2));
 
             if (this.independentPositionRecovery?.enabled) {
                 this.independentPositionRecovery.positionFactors = this.independentPositionRecovery.positionFactors || {};
-                this.independentPositionRecovery.positionFactors[overKey] = overFactor;
-                this.independentPositionRecovery.positionFactors[evenKey] = evenFactor;
+                this.independentPositionRecovery.positionFactors[barrierKey] = overFactor;
+                this.independentPositionRecovery.positionFactors[parityKey] = evenFactor;
             }
 
             this.accountInfo = api_base.account_info;
             this.token = api_base.token;
             this.isSold = false;
 
-            const overLeg = {
-                key: overKey,
-                alias: 'over',
-                label: `OVER ${overBarrier}`,
-                contractType: 'DIGITOVER',
+            const barrierLabel = `${barrierContractType === 'DIGITUNDER' ? 'UNDER' : 'OVER'} ${overBarrier}`;
+            const parityLabel = parityContractType === 'DIGITODD' ? 'ODD' : 'EVEN';
+            const barrierLeg = {
+                key: barrierKey,
+                alias: barrierContractType === 'DIGITUNDER' ? 'under' : 'over',
+                label: barrierLabel,
+                contractType: barrierContractType,
                 barrier: overBarrier,
                 stake: overStake,
                 factor: overFactor,
                 duration,
                 durationUnit,
             };
-            const evenLeg = {
-                key: evenKey,
-                alias: 'even',
-                label: 'EVEN',
-                contractType: 'DIGITEVEN',
+            const parityLeg = {
+                key: parityKey,
+                alias: parityContractType === 'DIGITODD' ? 'odd' : 'even',
+                label: parityLabel,
+                contractType: parityContractType,
                 stake: evenStake,
                 factor: evenFactor,
                 duration,
                 durationUnit,
             };
-            const requests = [overLeg, evenLeg].map(leg => ({
+            const requests = [barrierLeg, parityLeg].map(leg => ({
                 label: leg.label,
                 leg,
                 request: this.createDirectHedgeBuyRequest({
@@ -1441,6 +1460,7 @@ export default Engine =>
                     amount: leg.stake,
                     duration: leg.duration,
                     durationUnit: leg.durationUnit,
+                    ignoreDateStart: true,
                 }),
             }));
 
@@ -1506,17 +1526,17 @@ export default Engine =>
                             soldContracts: {},
                             legsByContractId,
                             legs: {
-                                [overKey]: { ...overLeg },
-                                [evenKey]: { ...evenLeg },
+                                [barrierKey]: { ...barrierLeg },
+                                [parityKey]: { ...parityLeg },
                             },
                         };
                         this.store.dispatch(purchaseSuccessful());
                         this.setHedgePairEvent({
                             status: 'success',
-                            title: 'Independent Over/Even hedge placed',
-                            details: `OVER ${overBarrier} ${duration}${durationUnit} @ ${overStake.toFixed(
+                            title: 'Independent hybrid digit hedge placed',
+                            details: `${barrierLabel} ${duration}${durationUnit} @ ${overStake.toFixed(
                                 2
-                            )} ${currency} x${overFactor} + EVEN ${duration}${durationUnit} @ ${evenStake.toFixed(
+                            )} ${currency} x${overFactor} + ${parityLabel} ${duration}${durationUnit} @ ${evenStake.toFixed(
                                 2
                             )} ${currency} x${evenFactor}.`,
                         });
@@ -1532,7 +1552,7 @@ export default Engine =>
                         this.store.dispatch(purchaseSuccessful());
                         this.setHedgePairEvent({
                             status: 'partial',
-                            title: 'Independent Over/Even hedge partially placed',
+                            title: 'Independent hybrid digit hedge partially placed',
                             details: `${successful[0].label} leg placed, ${failed
                                 .map(result => result.label)
                                 .join(', ')} leg failed. Strategy paused for safety.`,
@@ -1549,7 +1569,7 @@ export default Engine =>
                         this.contractId = '';
                         this.setHedgePairEvent({
                             status: 'error',
-                            title: 'Independent Over/Even hedge failed',
+                            title: 'Independent hybrid digit hedge failed',
                             details: failed
                                 .map(result => result.error?.error?.message || result.error?.message || result.label)
                                 .join(' | '),

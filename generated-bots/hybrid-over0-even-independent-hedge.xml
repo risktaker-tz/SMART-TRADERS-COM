@@ -55,7 +55,7 @@
             <field name="VAR" id="hy_over_martingale_factor" variabletype="">Over Martingale Factor</field>
             <value name="VALUE">
               <shadow type="math_number" id="default_hybrid_over_martingale_factor">
-                <field name="NUM">2</field>
+                <field name="NUM">3</field>
               </shadow>
             </value>
             <next>
@@ -147,6 +147,8 @@
   <block type="before_purchase" id="before_purchase_hybrid_over_even" deletable="false" x="0" y="610">
     <statement name="BEFOREPURCHASE_STACK">
       <block type="purchase_independent_over_even_hedge" id="purchase_hybrid_over_even_pair">
+        <field name="BARRIER_CONTRACT_TYPE">DIGITOVER</field>
+        <field name="PARITY_CONTRACT_TYPE">DIGITEVEN</field>
         <value name="OVER_BARRIER">
           <shadow type="math_number" id="hybrid_over_barrier_zero">
             <field name="NUM">0</field>
