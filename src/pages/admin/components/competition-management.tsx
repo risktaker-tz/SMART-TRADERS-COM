@@ -21,7 +21,7 @@ import { localize } from '@deriv-com/translations';
 import '../admin.scss';
 
 const DEFAULT_TERMS =
-    'Competition is strictly for real Deriv accounts. Demo accounts are not eligible. By joining, the participant allows SMART TRADERS to monitor real-account trading activity for ranking. The first qualifying trade after signup locks the starting balance. Deposits after the starting balance is locked cause automatic disqualification. Withdrawals are allowed and reduce the growth calculation.';
+    'Competition is strictly for real Deriv accounts. Demo accounts are not eligible. By joining, the participant agrees that SMART TRADERS may review real-account trading activity for fair ranking. The first qualifying trade after signup locks the starting balance. Deposits after the starting balance is locked cause automatic disqualification. Withdrawals are allowed and reduce the growth calculation.';
 
 type TDescriptionPreset = {
     id: string;
@@ -43,28 +43,28 @@ const DESCRIPTION_PRESETS: TDescriptionPreset[] = [
         label: 'Scheduled growth challenge',
         status: 'scheduled',
         description:
-            'Registration is open for the next SMART TRADERS growth competition. Join with a real Deriv account before the start time, then rankings will be calculated automatically from backend-monitored percentage growth.',
+            'Registration is open for the next SMART TRADERS growth competition. Join with a real Deriv account before the start time and compete for the highest percentage growth during the competition period.',
     },
     {
         id: 'scheduled-short',
         label: 'Scheduled short challenge',
         status: 'scheduled',
         description:
-            'Registration is open for the next SMART TRADERS short trading challenge. Join with a real Deriv account before the start time and compete using official backend-calculated growth rankings.',
+            'Registration is open for the next SMART TRADERS short trading challenge. Join with a real Deriv account before the start time and aim for the strongest percentage growth before the timer ends.',
     },
     {
         id: 'active-growth',
         label: 'Live growth competition',
         status: 'active',
         description:
-            'The SMART TRADERS growth competition is live. Join with a real Deriv account, trade during the competition period, and rank by backend-calculated percentage growth.',
+            'The SMART TRADERS growth competition is live. Join with a real Deriv account, trade during the competition period, and climb the leaderboard by growing your starting balance.',
     },
     {
         id: 'active-short',
         label: 'Live short challenge',
         status: 'active',
         description:
-            'A SMART TRADERS short trading challenge is live. Join with a real Deriv account and compete for the available rewards using official backend-calculated growth rankings.',
+            'A SMART TRADERS short trading challenge is live. Join with a real Deriv account and compete for the available rewards by achieving the strongest percentage growth.',
     },
     {
         id: 'closed-review',
@@ -127,7 +127,7 @@ const CompetitionManagement = observer(() => {
         feature_enabled: false,
         status: 'disabled',
         title: 'Trading Competition',
-        description: 'Compete using a real Deriv account and rank by backend-calculated percentage growth.',
+        description: 'Compete using a real Deriv account and rank by percentage growth during the competition period.',
         competition_type: 'monthly',
         duration_value: 1,
         starts_at: null,

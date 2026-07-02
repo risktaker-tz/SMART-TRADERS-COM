@@ -173,7 +173,7 @@ const Competition = observer(() => {
         }
 
         if (!form.terms_accepted) {
-            botNotification(localize('Please accept the competition terms and monitoring consent.'), undefined, {
+            botNotification(localize('Please accept the competition terms before joining.'), undefined, {
                 className: 'error-toast',
             });
             return;
@@ -322,7 +322,7 @@ const Competition = observer(() => {
                         />
                         <span>
                             {localize(
-                                'I accept the competition terms and allow backend monitoring of my real-account trading activity for ranking.'
+                                'I accept the competition terms and allow SMART TRADERS to review my real-account trading activity for fair ranking.'
                             )}
                         </span>
                     </label>
@@ -366,7 +366,7 @@ const Competition = observer(() => {
                 <h2>{localize('Competition Rules')}</h2>
                 <div>
                     <p>{localize('Strictly real Deriv accounts only. Demo accounts cannot join.')}</p>
-                    <p>{localize('Backend calculations control the official ranking. The frontend only displays results.')}</p>
+                    <p>{localize('Rankings are based on percentage growth from your locked starting balance.')}</p>
                     <p>{localize('Deposits after starting balance lock cause automatic disqualification.')}</p>
                     <p>{localize('Withdrawals are allowed and reduce the growth percentage accordingly.')}</p>
                 </div>
