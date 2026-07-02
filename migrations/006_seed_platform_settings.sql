@@ -5,7 +5,7 @@ INSERT INTO public.app_settings (key, value, description) VALUES
 ('oauth_scopes', 'trade account_manage', 'Space-separated Deriv OAuth scopes requested during login'),
 ('legacy_auth_enabled', 'true', 'Allows the legacy App ID path while migration is still needed'),
 ('support_contact', '', 'Public support email, phone, WhatsApp, or support channel'),
-('public_site_url', 'https://dsmarttraders.site', 'Main customer-facing website URL'),
+('public_site_url', 'https://dsmarttraders.com', 'Main customer-facing website URL'),
 ('risk_disclaimer', 'Trading involves risk. Use bots responsibly and only trade with funds you can afford to lose.', 'Short public risk warning controlled by the owner'),
 ('signup_cta_text', 'Create Deriv account', 'Text shown on signup buttons'),
 ('signup_new_tab', 'true', 'Open signup links in a new browser tab'),

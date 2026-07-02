@@ -2,10 +2,10 @@
 
 This guide wires Supabase for SMART TRADERS and stores the new Deriv App ID:
 
-- Primary App ID: `33o1AwXxVY6L5Bj5WDP1y`
+- Primary App ID: `33Iv4avyjrjcCHpv0zWZi`
 - Legacy App ID: `122642`
-- Redirect URL: `https://dsmarttraders.site`
-- Public domain: `dsmarttraders.site`
+- Redirect URL: `https://dsmarttraders.com`
+- Public domain: `dsmarttraders.com`
 
 ## 1. Open Supabase
 
@@ -26,10 +26,10 @@ Run these files from the repo, in this exact order:
 The important final migration is `004_seed_deriv_app_config.sql`. It updates:
 
 ```sql
-app_id        = 33o1AwXxVY6L5Bj5WDP1y
+app_id        = 33Iv4avyjrjcCHpv0zWZi
 legacy_app_id = 122642
-redirect_url  = https://dsmarttraders.site
-public_domain = dsmarttraders.site
+redirect_url  = https://dsmarttraders.com
+public_domain = dsmarttraders.com
 ```
 
 ## 3. Quick Copy-Paste App Settings SQL
@@ -39,10 +39,10 @@ If you only want to update the Deriv app settings in an existing Supabase projec
 ```sql
 INSERT INTO public.app_settings (key, value, description)
 VALUES
-    ('app_id', '33o1AwXxVY6L5Bj5WDP1y', 'Deriv OAuth App ID'),
+    ('app_id', '33Iv4avyjrjcCHpv0zWZi', 'Deriv OAuth App ID'),
     ('legacy_app_id', '122642', 'Previous Deriv OAuth App ID used for migrated users'),
-    ('redirect_url', 'https://dsmarttraders.site', 'Deriv OAuth redirect URL registered for this App ID'),
-    ('public_domain', 'dsmarttraders.site', 'Public website domain without protocol')
+    ('redirect_url', 'https://dsmarttraders.com', 'Deriv OAuth redirect URL registered for this App ID'),
+    ('public_domain', 'dsmarttraders.com', 'Public website domain without protocol')
 ON CONFLICT (key) DO UPDATE
 SET
     value = EXCLUDED.value,
@@ -58,10 +58,10 @@ Confirm you see these rows:
 
 | key | value |
 | --- | --- |
-| `app_id` | `33o1AwXxVY6L5Bj5WDP1y` |
+| `app_id` | `33Iv4avyjrjcCHpv0zWZi` |
 | `legacy_app_id` | `122642` |
-| `redirect_url` | `https://dsmarttraders.site` |
-| `public_domain` | `dsmarttraders.site` |
+| `redirect_url` | `https://dsmarttraders.com` |
+| `public_domain` | `dsmarttraders.com` |
 
 The app reads `app_id` and `legacy_app_id` on startup and stores them in browser localStorage as `config.app_id` and `config.legacy_app_id`.
 
@@ -111,12 +111,12 @@ That is only a UI gate. Supabase must protect real admin operations with RLS and
 For local build/deployment, set:
 
 ```env
-APP_ID=33o1AwXxVY6L5Bj5WDP1y
+APP_ID=33Iv4avyjrjcCHpv0zWZi
 LEGACY_APP_ID=122642
 DERIV_REST_BASE_URL=https://api.derivws.com
 DERIV_PUBLIC_WS_URL=wss://api.derivws.com/trading/v1/options/ws/public
 USE_DERIV_V1_API=true
-SUPABASE_URL=https://syjtwagdbnohhiwufdax.supabase.co
+SUPABASE_URL=https://dlqubqbeemtjrqdbrvag.supabase.co
 SUPABASE_ANON_KEY=sb_publishable_qKkDwTrabziDM_IMvLrOdw_9peepAGP
 ```
 
@@ -126,9 +126,9 @@ The code can also load `app_id` from Supabase, which is preferred for this app b
 
 In the Deriv developer portal, confirm the app has:
 
-- Primary App ID: `33o1AwXxVY6L5Bj5WDP1y`
+- Primary App ID: `33Iv4avyjrjcCHpv0zWZi`
 - Legacy App ID fallback: `122642`
-- Redirect URL: `https://dsmarttraders.site`
+- Redirect URL: `https://dsmarttraders.com`
 - Correct scopes/permissions for the trading features you need.
 
 The new Deriv API authenticated trading flow needs:
@@ -171,7 +171,7 @@ https://localhost:8443/
 
 - Public landing page loads.
 - Admin page opens at `/admin_tz`.
-- Admin Settings shows App ID `33o1AwXxVY6L5Bj5WDP1y`.
+- Admin Settings shows App ID `33Iv4avyjrjcCHpv0zWZi`.
 - Admin Settings shows Legacy App ID `122642`.
-- Login with Deriv redirects back to `https://dsmarttraders.site` in production.
+- Login with Deriv redirects back to `https://dsmarttraders.com` in production.
 - Bot dashboard does not show an App ID missing error.

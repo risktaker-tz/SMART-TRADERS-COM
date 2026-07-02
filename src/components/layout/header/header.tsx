@@ -20,7 +20,7 @@ import PriceDisplay from './price-display';
 import './header.scss';
 
 // Default fallback affiliate link
-const DEFAULT_AFFILIATE_LINK = 'https://track.deriv.com/_lrL8kwhR7KFMjdsyM5hasGNd7ZgqdRLk/1/';
+const DEFAULT_AFFILIATE_LINK = 'https://track.deriv.com/_lrL8kwhR7KH1hit6RV3zsGNd7ZgqdRLk/1/';
 
 const getStoredActiveLoginid = () => {
     if (typeof window === 'undefined') return '';

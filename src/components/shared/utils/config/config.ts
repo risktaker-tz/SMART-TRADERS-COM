@@ -44,7 +44,7 @@ export const getDefaultAppIdAndUrl = () => {
  */
 export const getAppId = () => {
     // Read from localStorage (populated from Supabase database on page load)
-    return window.localStorage.getItem('config.app_id') || '33o1AwXxVY6L5Bj5WDP1y';
+    return window.localStorage.getItem('config.app_id') || '33Iv4avyjrjcCHpv0zWZi';
 };
 
 export const getSocketURL = () => {

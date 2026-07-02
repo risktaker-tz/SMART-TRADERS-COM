@@ -187,7 +187,7 @@ const setLocalStorageToken = async (
         const token = localStorage.getItem('authToken') || localStorage.getItem('session_token');
         if (!token) return false;
 
-        const appId = localStorage.getItem('config.app_id') || '33o1AwXxVY6L5Bj5WDP1y';
+        const appId = localStorage.getItem('config.app_id') || '33Iv4avyjrjcCHpv0zWZi';
         const response = await fetch('https://api.derivws.com/trading/v1/options/accounts', {
             method: 'GET',
             headers: {

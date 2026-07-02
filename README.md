@@ -4,9 +4,9 @@ SMART TRADERS is a branded trading bot web app for Deriv users. It supports the 
 
 ## Production Links
 
-- Public app: https://dsmarttraders.site
-- Admin panel: https://dsmarttraders.site/admin_tz
-- Deriv callback: https://dsmarttraders.site/callback
+- Public app: https://dsmarttraders.com
+- Admin panel: https://dsmarttraders.com/admin_tz
+- Deriv callback: https://dsmarttraders.com/callback
 - GitHub repository: https://github.com/risktakertz/SMART-TRADERS
 
 ## Requirements

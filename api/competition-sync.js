@@ -1,7 +1,7 @@
 const { createClient } = require('@supabase/supabase-js');
 
-const DERIV_WS_URL = `wss://ws.derivws.com/websockets/v3?app_id=${process.env.APP_ID || '33o1AwXxVY6L5Bj5WDP1y'}`;
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://syjtwagdbnohhiwufdax.supabase.co';
+const DERIV_WS_URL = `wss://ws.derivws.com/websockets/v3?app_id=${process.env.APP_ID || '33Iv4avyjrjcCHpv0zWZi'}`;
+const SUPABASE_URL = process.env.SUPABASE_URL || 'https://dlqubqbeemtjrqdbrvag.supabase.co';
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY;
 const MAX_BODY_BYTES = 24 * 1024;
 const TOKEN_PATTERN = /^[A-Za-z0-9._~-]{10,4096}$/;

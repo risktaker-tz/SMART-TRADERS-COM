@@ -4,10 +4,10 @@
 
 INSERT INTO public.app_settings (key, value, description)
 VALUES
-    ('app_id', '33o1AwXxVY6L5Bj5WDP1y', 'Deriv OAuth App ID'),
+    ('app_id', '33Iv4avyjrjcCHpv0zWZi', 'Deriv OAuth App ID'),
     ('legacy_app_id', '122642', 'Previous Deriv OAuth App ID used for migrated users'),
-    ('redirect_url', 'https://dsmarttraders.site/callback', 'Deriv OAuth redirect URL registered for this App ID'),
-    ('public_domain', 'dsmarttraders.site', 'Public website domain without protocol')
+    ('redirect_url', 'https://dsmarttraders.com/callback', 'Deriv OAuth redirect URL registered for this App ID'),
+    ('public_domain', 'dsmarttraders.com', 'Public website domain without protocol')
 ON CONFLICT (key) DO UPDATE
 SET
     value = EXCLUDED.value,

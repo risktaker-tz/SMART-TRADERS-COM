@@ -1,5 +1,5 @@
 const TOKEN_ENDPOINT = 'https://auth.deriv.com/oauth2/token';
-const ALLOWED_CLIENT_IDS = new Set(['33o1AwXxVY6L5Bj5WDP1y', process.env.APP_ID].filter(Boolean));
+const ALLOWED_CLIENT_IDS = new Set(['33Iv4avyjrjcCHpv0zWZi', process.env.APP_ID].filter(Boolean));
 const MAX_BODY_BYTES = 16 * 1024;
 const OAUTH_CODE_PATTERN = /^[A-Za-z0-9._~-]{10,2048}$/;
 const PKCE_VERIFIER_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/;

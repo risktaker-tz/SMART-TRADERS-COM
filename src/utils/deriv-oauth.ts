@@ -1,6 +1,6 @@
 const OAUTH_STATE_KEY = 'deriv_oauth_state';
 const OAUTH_CODE_VERIFIER_KEY = 'deriv_oauth_code_verifier';
-const DERIV_OAUTH_APP_ID = '33o1AwXxVY6L5Bj5WDP1y';
+const DERIV_OAUTH_APP_ID = '33Iv4avyjrjcCHpv0zWZi';
 const DEFAULT_OAUTH_SCOPES = 'trade';
 
 const safeStorageGet = (storage: Storage | undefined, key: string) => {
