@@ -97,15 +97,9 @@ const PLATFORM_SETTING_GROUPS: TPlatformSettingGroup[] = [
         fields: [
             {
                 key: 'app_id',
-                label: 'New Deriv OAuth App ID',
-                description: 'Current Deriv OAuth App ID used for new API authentication.',
+                label: 'Deriv OAuth App ID',
+                description: 'Current Deriv OAuth App ID used for API authentication.',
                 placeholder: DEFAULT_APP_SETTINGS.app_id,
-            },
-            {
-                key: 'legacy_app_id',
-                label: 'Legacy App ID',
-                description: 'Previous Deriv App ID retained for older users during migration.',
-                placeholder: DEFAULT_APP_SETTINGS.legacy_app_id,
             },
             {
                 key: 'redirect_url',
@@ -119,12 +113,6 @@ const PLATFORM_SETTING_GROUPS: TPlatformSettingGroup[] = [
                 label: 'OAuth Scopes',
                 description: 'Space-separated OAuth scopes requested during login.',
                 placeholder: DEFAULT_APP_SETTINGS.oauth_scopes,
-            },
-            {
-                key: 'legacy_auth_enabled',
-                label: 'Legacy fallback enabled',
-                description: 'Allows the legacy App ID path while migration is still needed.',
-                inputType: 'checkbox',
             },
             {
                 key: 'app_markup_percentage',
@@ -297,7 +285,6 @@ const PLATFORM_SETTING_GROUPS: TPlatformSettingGroup[] = [
 const CORE_SETTING_KEYS = [
     'app_name',
     'app_id',
-    'legacy_app_id',
     'app_markup_percentage',
     'redirect_url',
     'affiliate_link',
@@ -385,7 +372,6 @@ const PlatformSettingsSection: React.FC = () => {
             );
             if (success) {
                 if (field.key === 'app_id') localStorage.setItem('config.app_id', normalizedValue);
-                if (field.key === 'legacy_app_id') localStorage.setItem('config.legacy_app_id', normalizedValue);
                 if (field.key === 'redirect_url') localStorage.setItem('config.redirect_url', normalizedValue);
                 clearAppSettingsCache();
                 setFieldStatus(field.key, 'saved');
@@ -504,10 +490,7 @@ const PlatformSettingsSection: React.FC = () => {
                                         {`https://auth.deriv.com/oauth2/auth?response_type=code&client_id=${settings.app_id || DEFAULT_APP_SETTINGS.app_id}&redirect_uri=${encodeURIComponent(settings.redirect_url || DEFAULT_APP_SETTINGS.redirect_url)}&scope=${encodeURIComponent(settings.oauth_scopes || DEFAULT_APP_SETTINGS.oauth_scopes)}&state=...&code_challenge=...&code_challenge_method=S256`}
                                     </code>
                                     <Text as='p' size='xxs' className='settings-field__hint'>
-                                        {localize(
-                                            'Legacy App ID {{legacy_app_id}} stays configured separately so older token callbacks can still be accepted during migration.',
-                                            { legacy_app_id: settings.legacy_app_id || DEFAULT_APP_SETTINGS.legacy_app_id }
-                                        )}
+                                        {localize('Only the current Deriv OAuth API flow is supported for account authentication.')}
                                     </Text>
                                 </div>
                             </>

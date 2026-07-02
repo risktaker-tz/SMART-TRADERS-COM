@@ -64,7 +64,7 @@ const CallbackPage = () => {
                 broker?: string;
                 landing_company_name?: string;
             }>,
-            api_mode: 'deriv_v1' | 'legacy_ws' = 'legacy_ws'
+            api_mode: 'deriv_v1' = 'deriv_v1'
         ) => {
             const isDemoAccount = (account: (typeof user_accounts)[number]) =>
                 Boolean(account.is_virtual) ||
@@ -221,7 +221,6 @@ const CallbackPage = () => {
             try {
                 // Extract OAuth tokens from URL parameters
                 const urlParams = new URLSearchParams(window.location.search);
-                const tokens: Record<string, string> = {};
 
                 const oauthError = urlParams.get('error_description') || urlParams.get('error');
                 if (oauthError) {
@@ -232,44 +231,8 @@ const CallbackPage = () => {
                     await exchangeAuthorizationCode(urlParams);
                     return;
                 }
-                
-                // Parse all URL parameters
-                for (const [key, value] of urlParams.entries()) {
-                    tokens[key] = value;
-                }
 
-                // Check if we have OAuth tokens
-                if (!tokens.acct1 || !tokens.token1) {
-                    throw new Error('No OAuth tokens found in URL');
-                }
-
-                // Convert tokens to user accounts array as per Deriv docs
-                const user_accounts = [];
-                let accountIndex = 1;
-                
-                while (tokens[`acct${accountIndex}`] && tokens[`token${accountIndex}`]) {
-                    const account = tokens[`acct${accountIndex}`];
-                    const accountToken = tokens[`token${accountIndex}`];
-                    const currency = tokens[`cur${accountIndex}`] || 'USD';
-                    
-                    // Filter out wallet accounts (VRW/CRW) as they cannot trade via API
-                    if (!isWalletAccount(account)) {
-                        user_accounts.push({
-                            account,
-                            token: accountToken,
-                            currency
-                        });
-                    }
-                    accountIndex++;
-                }
-
-                // Check if we have any valid trading accounts after filtering
-                if (user_accounts.length === 0) {
-                    throw new Error('No valid trading accounts found. All accounts are wallet accounts (VRW/CRW) which cannot perform trading transactions via API.');
-                }
-
-                const activeAccount = storeUserAccounts(user_accounts, 'legacy_ws');
-                redirectToHome(activeAccount.currency || 'USD');
+                throw new Error('This login link is no longer supported. Please start a fresh Deriv login.');
             } catch (err) {
                 setError(err instanceof Error ? err.message : 'Unknown error');
                 setIsProcessing(false);

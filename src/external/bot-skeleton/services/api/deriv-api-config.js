@@ -10,17 +10,12 @@ export const getDerivAppId = () => {
     return stored_app_id || process.env.APP_ID || '';
 };
 
-export const getDerivLegacyAppId = () => {
-    const stored_legacy_app_id = window.localStorage.getItem('config.legacy_app_id');
-    return stored_legacy_app_id || process.env.LEGACY_APP_ID || '122642';
-};
-
 export const getDerivAppIds = () => {
-    const app_ids = [getDerivAppId(), getDerivLegacyAppId()].filter(Boolean);
+    const app_ids = [getDerivAppId()].filter(Boolean);
     return [...new Set(app_ids)];
 };
 
-export const getDerivLegacyWebSocketAppIds = () => {
-    const app_ids = [getDerivLegacyAppId(), getDerivAppId()].filter(app_id => /^\d+$/.test(`${app_id || ''}`));
+export const getDerivWebSocketAppIds = () => {
+    const app_ids = [getDerivAppId()].filter(app_id => /^\d+$/.test(`${app_id || ''}`));
     return [...new Set(app_ids)];
 };

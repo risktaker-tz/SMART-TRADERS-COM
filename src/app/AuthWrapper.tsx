@@ -44,21 +44,6 @@ const setLocalStorageToken = async (
         }
     };
 
-    const refreshLegacySessionInBackground = () => {
-        window.setTimeout(() => {
-            (async () => {
-                try {
-                    if (!api_base?.api) {
-                        await withTimeout(api_base.init(), 5000, 'Legacy API init');
-                    }
-                    await withTimeout(api_base?.reauthorizeOnLogin?.() || Promise.resolve(), 8000, 'Legacy reauthorization');
-                } catch (error) {
-                    console.warn('Legacy session live refresh was deferred:', error);
-                }
-            })();
-        }, 0);
-    };
-
     // Helper function to check if account is a wallet account (VRW or CRW)
     // Wallet accounts cannot perform trading transactions via API
     const isWalletAccount = (account: string): boolean => {
@@ -80,6 +65,10 @@ const setLocalStorageToken = async (
     // Check for OAuth tokens (acct1, token1, cur1, etc.)
     const token = urlParams.get('token1');
     const account = urlParams.get('acct1');
+
+    if (localStorage.getItem('auth.api_mode') === 'legacy_ws') {
+        clearAuthData();
+    }
 
     const persistAuthSession = (
         accountList: any[],
@@ -128,7 +117,7 @@ const setLocalStorageToken = async (
         }, 1200);
     };
 
-    const storeLegacyOAuthAccounts = (
+    const storeOAuthAccounts = (
         user_accounts: Array<{
             account: string;
             token: string;
@@ -183,7 +172,7 @@ const setLocalStorageToken = async (
         localStorage.setItem('callback_token', activeAccount.token);
         localStorage.setItem('authToken', activeAccount.token);
         localStorage.setItem('session_token', activeAccount.token);
-        localStorage.setItem('auth.api_mode', 'legacy_ws');
+        localStorage.setItem('auth.api_mode', 'deriv_v1');
         setLoggedInCookie();
         sessionStorage.setItem('account_token_map', JSON.stringify(tokenMap));
         sessionStorage.setItem('first_account_selected', 'true');
@@ -224,132 +213,18 @@ const setLocalStorageToken = async (
             landing_company_name: account.landing_company_name,
         }));
 
-        storeLegacyOAuthAccounts(normalizedAccounts, currentActiveLoginid || undefined);
+        storeOAuthAccounts(normalizedAccounts, currentActiveLoginid || undefined);
         localStorage.setItem('auth.api_mode', 'deriv_v1');
-        return true;
-    };
-
-    const hydrateStoredLegacySession = async () => {
-        if (localStorage.getItem('auth.api_mode') !== 'legacy_ws') return false;
-
-        const parseStoredJson = <T,>(key: string, fallback: T): T => {
-            try {
-                return JSON.parse(localStorage.getItem(key) || JSON.stringify(fallback));
-            } catch {
-                return fallback;
-            }
-        };
-
-        const tokenMap = parseStoredJson<Record<string, string>>('accountsList', {});
-        const clientAccounts = parseStoredJson<Record<string, any> | any[]>('clientAccounts', {});
-        const accountDetails = parseStoredJson<any[]>('client_account_details', []);
-        const storedAccounts = Array.isArray(clientAccounts)
-            ? clientAccounts
-            : Object.values(clientAccounts || {});
-        const detailAccounts = Array.isArray(accountDetails) ? accountDetails : Object.values(accountDetails || {});
-        const mergedAccountMap = [...storedAccounts, ...detailAccounts].reduce((acc, account) => {
-            const loginid = account?.loginid || account?.account || account?.login_id || account?.id;
-            if (!loginid || isWalletAccount(loginid)) return acc;
-            acc[loginid] = {
-                ...acc[loginid],
-                ...account,
-                loginid,
-                currency: account?.currency || localStorage.getItem('currency') || 'USD',
-                is_virtual:
-                    account?.is_virtual ??
-                    (`${account?.account_type || ''}`.toLowerCase() === 'demo' || loginid.toUpperCase().startsWith('VR')
-                        ? 1
-                        : 0),
-                balance: Number(account?.balance) || 0,
-            };
-            return acc;
-        }, {} as Record<string, any>);
-
-        const accountList = Object.values(mergedAccountMap);
-        const activeLoginid = localStorage.getItem('active_loginid');
-        const activeAccount =
-            (activeLoginid && mergedAccountMap[activeLoginid]) ||
-            accountList.find(account => !account.is_virtual) ||
-            accountList[0];
-
-        if (!activeAccount || !tokenMap[activeAccount.loginid]) return false;
-
-        const normalizedTokenMap = accountList.reduce((acc, account) => {
-            const token = tokenMap[account.loginid] || account?.token;
-            if (token) acc[account.loginid] = token;
-            return acc;
-        }, {} as Record<string, string>);
-
-        if (!Object.keys(normalizedTokenMap).length) return false;
-
-        const { default: ClientStore } = await import('@/stores/client-store');
-        const clientStore = new ClientStore();
-        clientStore.initializeAccountsFromAuth(
-            [
-                {
-                    ...activeAccount,
-                    account_list: accountList,
-                    balance: Number(activeAccount.balance) || 0,
-                    country: activeAccount.country || '',
-                    currency: activeAccount.currency || 'USD',
-                    email: activeAccount.email || '',
-                    fullname: activeAccount.fullname || '',
-                    is_virtual: activeAccount.is_virtual || 0,
-                    linked_to: [],
-                    local_currencies: {},
-                    loginid: activeAccount.loginid,
-                    preferred_language: activeAccount.preferred_language || '',
-                    scopes: ['trade'],
-                    user_id: activeAccount.user_id || 0,
-                } as TAuthData,
-            ],
-            normalizedTokenMap
-        );
-
-        sessionStorage.setItem('account_token_map', JSON.stringify(normalizedTokenMap));
-        localStorage.setItem('auth.api_mode', 'legacy_ws');
-
-        refreshLegacySessionInBackground();
-
         return true;
     };
 
     // Process OAuth tokens if present
     if (token && account) {
-        try {
-            // Parse ALL accounts from URL parameters as per Deriv docs
-            const user_accounts: Array<{account: string, token: string, currency: string}> = [];
-            let accountIndex = 1;
-            
-            while (urlParams.get(`acct${accountIndex}`) && urlParams.get(`token${accountIndex}`)) {
-                const account = urlParams.get(`acct${accountIndex}`);
-                const accountToken = urlParams.get(`token${accountIndex}`);
-                const currency = urlParams.get(`cur${accountIndex}`);
-                
-                if (account && accountToken) {
-                    // Filter out wallet accounts (VRW/CRW) as they cannot trade via API
-                    if (!isWalletAccount(account)) {
-                        user_accounts.push({
-                            account,
-                            token: accountToken,
-                            currency: currency || 'USD'
-                        });
-                    }
-                }
-                accountIndex++;
-            }
-            
-            if (user_accounts.length === 0) {
-                throw new Error('No valid trading accounts found. All accounts are wallet accounts (VRW/CRW) which cannot perform trading transactions via API.');
-            }
-
-            const activeAccount = storeLegacyOAuthAccounts(user_accounts);
-            window.location.replace(`${window.location.origin}/home?account=${activeAccount.currency || 'USD'}`);
-            return;
-        } catch (error) {
-            setTokenError(getDefaultError().description);
-            setIsAuthError(false);
-        }
+        clearAuthData();
+        setTokenError('This login method is no longer supported. Please sign in again with the current Deriv OAuth flow.');
+        setIsAuthError(false);
+        setIsAuthComplete(true);
+        return;
     } else if (loginInfo.length) {
         // Handle regular loginInfo (non-OAuth)
         URLUtils.filterSearchParams(paramsToDelete);
@@ -467,17 +342,7 @@ const setLocalStorageToken = async (
                     Boolean(localStorage.getItem('authToken') || localStorage.getItem('session_token'));
 
                 if (hasStoredAccountDetails) {
-                    const didSyncV1 = await withTimeout(
-                        syncDerivV1OptionsAccounts(),
-                        6000,
-                        'Deriv account sync'
-                    ).catch(() => false);
-                    if (!didSyncV1) {
-                        await hydrateStoredLegacySession().catch(error => {
-                            console.warn('Stored legacy session hydration failed:', error);
-                            return false;
-                        });
-                    }
+                    await withTimeout(syncDerivV1OptionsAccounts(), 6000, 'Deriv account sync').catch(() => false);
                     setLoggedInCookie();
                     setIsAuthComplete(true);
                     setIsAuthError(false);

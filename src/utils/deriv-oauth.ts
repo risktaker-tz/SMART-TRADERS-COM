@@ -1,7 +1,6 @@
 const OAUTH_STATE_KEY = 'deriv_oauth_state';
 const OAUTH_CODE_VERIFIER_KEY = 'deriv_oauth_code_verifier';
 const DERIV_OAUTH_APP_ID = '33o1AwXxVY6L5Bj5WDP1y';
-const LEGACY_APP_ID_FALLBACK = '122642';
 const DEFAULT_OAUTH_SCOPES = 'trade';
 
 const safeStorageGet = (storage: Storage | undefined, key: string) => {
@@ -98,25 +97,12 @@ export const clearStoredOauthState = () => {
     safeStorageRemove(window.localStorage, OAUTH_CODE_VERIFIER_KEY);
 };
 
-export const getLegacyAppId = () =>
-    safeStorageGet(window.localStorage, 'config.legacy_app_id')?.trim() || LEGACY_APP_ID_FALLBACK;
-
 export const getOAuthClientId = () =>
     safeStorageGet(window.localStorage, 'config.app_id')?.trim() || DERIV_OAUTH_APP_ID;
 
-export const generateLegacyDerivOAuthUrl = () => {
-    const url = new URL('https://oauth.deriv.com/oauth2/authorize');
-    url.searchParams.set('app_id', getLegacyAppId());
-    url.searchParams.set('brand', 'deriv');
-    url.searchParams.set('redirect', 'home');
-    url.searchParams.set('state', randomBase64Url(24));
-
-    return url.toString();
-};
-
 export const generateDerivOAuthUrl = async () => {
     if (!window.crypto?.subtle) {
-        return generateLegacyDerivOAuthUrl();
+        throw new Error('Secure Deriv OAuth is not available in this browser context.');
     }
 
     const code_verifier = randomBase64Url(64);
@@ -139,7 +125,6 @@ export const generateDerivOAuthUrl = async () => {
     url.searchParams.set('state', state);
     url.searchParams.set('code_challenge', code_challenge);
     url.searchParams.set('code_challenge_method', 'S256');
-    url.searchParams.set('app_id', getLegacyAppId());
 
     return url.toString();
 };

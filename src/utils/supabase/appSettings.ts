@@ -10,14 +10,12 @@ export type TAppSetting = {
 
 export const DEFAULT_APP_SETTINGS = {
     app_id: '33o1AwXxVY6L5Bj5WDP1y',
-    legacy_app_id: '122642',
     app_name: 'SMART TRADERS',
     app_markup_percentage: '0',
     redirect_url:
         typeof window !== 'undefined' ? `${window.location.origin}/callback` : 'https://dsmarttraders.site/callback',
     affiliate_link: 'https://track.deriv.com/_lrL8kwhR7KFMjdsyM5hasGNd7ZgqdRLk/1/',
     oauth_scopes: 'trade',
-    legacy_auth_enabled: 'true',
     support_contact: '',
     community_whatsapp_link: 'https://chat.whatsapp.com/K8hf56D3cHXK17BlyxUJaI',
     public_site_url: 'https://dsmarttraders.site',

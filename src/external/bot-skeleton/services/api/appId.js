@@ -4,11 +4,9 @@ import DerivAPIBasic from '@deriv/deriv-api/dist/DerivAPIBasic';
 import { getInitialLanguage } from '@deriv-com/translations';
 import APIMiddleware from './api-middleware';
 import DerivV1CompatibilityClient from './deriv-api-compat';
-import { USE_DERIV_V1_API, getDerivLegacyAppId } from './deriv-api-config';
+import { USE_DERIV_V1_API } from './deriv-api-config';
 
 export const generateDerivApiInstance = ({ token, accountId } = {}) => {
-    const auth_api_mode = window.localStorage.getItem('auth.api_mode');
-
     if (USE_DERIV_V1_API) {
         return new DerivV1CompatibilityClient({
             token: token || V2GetActiveToken(),
@@ -17,7 +15,7 @@ export const generateDerivApiInstance = ({ token, accountId } = {}) => {
     }
 
     const cleanedServer = getSocketURL().replace(/[^a-zA-Z0-9.]/g, '');
-    const appId = auth_api_mode === 'legacy_ws' ? getDerivLegacyAppId() : getAppId();
+    const appId = getAppId();
     const cleanedAppId = appId?.replace?.(/[^a-zA-Z0-9]/g, '') ?? appId;
     const socket_url = `wss://${cleanedServer}/websockets/v3?app_id=${cleanedAppId}&l=${getInitialLanguage()}&brand=${website_name.toLowerCase()}`;
     const deriv_socket = new WebSocket(socket_url);
@@ -70,21 +68,7 @@ export const V2GetActiveToken = () => {
 
 export const V2GetActiveClientId = () => {
     const activeLoginid = localStorage.getItem('active_loginid');
-    const auth_api_mode = window.localStorage.getItem('auth.api_mode');
-
-    if (auth_api_mode === 'deriv_v1') {
-        return activeLoginid || null;
-    }
-
-    const token = V2GetActiveToken();
-
-    if (!token) return null;
-    const account_list = JSON.parse(localStorage.getItem('accountsList'));
-    if (account_list && account_list !== 'null') {
-        const active_clientId = Object.keys(account_list).find(key => account_list[key] === token);
-        return active_clientId;
-    }
-    return null;
+    return activeLoginid || null;
 };
 
 export const getToken = () => {

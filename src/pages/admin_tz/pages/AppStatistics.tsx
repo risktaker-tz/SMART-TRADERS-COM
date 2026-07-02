@@ -133,7 +133,6 @@ const MarkupStatsCard: React.FC<{
 
 interface AppDetails {
     app_id: string | number;
-    legacy_app_id?: string | number;
     app_markup_percentage: number | string;
     name: string;
     redirect_uri: string;
@@ -148,7 +147,6 @@ interface MarkupStats {
 const AppStatistics: React.FC = () => {
     const [configuredDetails, setConfiguredDetails] = useState<AppDetails>({
         app_id: getAppId() || DEFAULT_APP_SETTINGS.app_id,
-        legacy_app_id: window.localStorage.getItem('config.legacy_app_id') || DEFAULT_APP_SETTINGS.legacy_app_id,
         app_markup_percentage: DEFAULT_APP_SETTINGS.app_markup_percentage,
         name: DEFAULT_APP_SETTINGS.app_name,
         redirect_uri: window.localStorage.getItem('config.redirect_url') || DEFAULT_APP_SETTINGS.redirect_url,
@@ -228,9 +226,8 @@ const AppStatistics: React.FC = () => {
     };
 
     const loadConfiguredDetails = async () => {
-        const [dbAppId, dbLegacyAppId, dbAppName, dbMarkupPercentage, dbRedirectUrl] = await Promise.all([
+        const [dbAppId, dbAppName, dbMarkupPercentage, dbRedirectUrl] = await Promise.all([
             getAppSetting('app_id'),
-            getAppSetting('legacy_app_id'),
             getAppSetting('app_name'),
             getAppSetting('app_markup_percentage'),
             getAppSetting('redirect_url'),
@@ -238,10 +235,6 @@ const AppStatistics: React.FC = () => {
 
         const nextDetails: AppDetails = {
             app_id: dbAppId || getAppId() || DEFAULT_APP_SETTINGS.app_id,
-            legacy_app_id:
-                dbLegacyAppId ||
-                window.localStorage.getItem('config.legacy_app_id') ||
-                DEFAULT_APP_SETTINGS.legacy_app_id,
             name: dbAppName || DEFAULT_APP_SETTINGS.app_name,
             app_markup_percentage: dbMarkupPercentage || DEFAULT_APP_SETTINGS.app_markup_percentage,
             redirect_uri:
@@ -257,7 +250,6 @@ const AppStatistics: React.FC = () => {
 
     const getDisplayDetails = () => ({
         app_id: appDetails?.app_id || configuredDetails.app_id,
-        legacy_app_id: appDetails?.legacy_app_id || configuredDetails.legacy_app_id || DEFAULT_APP_SETTINGS.legacy_app_id,
         name: appDetails?.name || configuredDetails.name,
         app_markup_percentage:
             appDetails?.app_markup_percentage ?? configuredDetails.app_markup_percentage ?? DEFAULT_APP_SETTINGS.app_markup_percentage,
@@ -315,7 +307,6 @@ const AppStatistics: React.FC = () => {
                 const { app_id: id, app_markup_percentage, name, redirect_uri } = response.app_get;
                 setAppDetails({
                     app_id: id || configured.app_id,
-                    legacy_app_id: configured.legacy_app_id,
                     app_markup_percentage: app_markup_percentage ?? configured.app_markup_percentage,
                     name: name || configured.name,
                     redirect_uri: redirect_uri || configured.redirect_uri,
@@ -513,13 +504,8 @@ const AppStatistics: React.FC = () => {
                 </Text>
                 <div style={{ display: 'flex', gap: '1.6rem', flexWrap: 'wrap' }}>
                     <AppDetailsCard 
-                        title="New OAuth App ID" 
+                        title="OAuth App ID" 
                         value={displayDetails.app_id || DEFAULT_APP_SETTINGS.app_id} 
-                        loading={appDetailsLoading}
-                    />
-                    <AppDetailsCard
-                        title="Legacy App ID"
-                        value={displayDetails.legacy_app_id || DEFAULT_APP_SETTINGS.legacy_app_id}
                         loading={appDetailsLoading}
                     />
                     <AppDetailsCard 
@@ -544,7 +530,7 @@ const AppStatistics: React.FC = () => {
                     />
                 </div>
                 <Text as='p' size='xs' style={{ marginTop: '1rem', color: 'var(--text-less-prominent)' }}>
-                    New users authenticate through the OAuth App ID and callback URL. Legacy users keep the fallback App ID available during migration.
+                    Users authenticate through the configured OAuth App ID and callback URL.
                 </Text>
             </div>
 

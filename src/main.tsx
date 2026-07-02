@@ -60,9 +60,7 @@ const ensureDefaultAppSettings = () => {
     if (!localStorage.getItem('config.app_id')) {
         localStorage.setItem('config.app_id', DEFAULT_APP_SETTINGS.app_id);
     }
-    if (!localStorage.getItem('config.legacy_app_id')) {
-        localStorage.setItem('config.legacy_app_id', DEFAULT_APP_SETTINGS.legacy_app_id);
-    }
+    localStorage.removeItem('config.legacy_app_id');
     if (!localStorage.getItem('config.redirect_url')) {
         localStorage.setItem('config.redirect_url', DEFAULT_APP_SETTINGS.redirect_url);
     }
@@ -83,7 +81,6 @@ const initializeAppSettings = async () => {
     ensureDefaultAppSettings();
 
     const currentLocalStorageAppId = localStorage.getItem('config.app_id');
-    const currentLocalStorageLegacyAppId = localStorage.getItem('config.legacy_app_id');
     const currentLocalStorageRedirectUrl = localStorage.getItem('config.redirect_url');
     const currentLocalStorageOauthScopes = localStorage.getItem('config.oauth_scopes');
     
@@ -92,7 +89,6 @@ const initializeAppSettings = async () => {
         const settings = await withTimeout(
             Promise.all([
                 getAppSetting('app_id'),
-                getAppSetting('legacy_app_id'),
                 getAppSetting('redirect_url'),
                 getAppSetting('oauth_scopes'),
             ]),
@@ -101,10 +97,9 @@ const initializeAppSettings = async () => {
 
         if (!settings) return;
 
-        const [dbAppId, dbLegacyAppId, dbRedirectUrl, dbOauthScopes] = settings;
+        const [dbAppId, dbRedirectUrl, dbOauthScopes] = settings;
         
         const appId = dbAppId || currentLocalStorageAppId || DEFAULT_APP_SETTINGS.app_id;
-        const legacyAppId = dbLegacyAppId || currentLocalStorageLegacyAppId || DEFAULT_APP_SETTINGS.legacy_app_id;
         const redirectUrl = dbRedirectUrl || currentLocalStorageRedirectUrl || DEFAULT_APP_SETTINGS.redirect_url;
         const oauthScopes = dbOauthScopes || currentLocalStorageOauthScopes || DEFAULT_APP_SETTINGS.oauth_scopes;
 
@@ -113,9 +108,6 @@ const initializeAppSettings = async () => {
             if (appId !== currentLocalStorageAppId) {
                 localStorage.setItem('config.app_id', appId);
             }
-        }
-        if (legacyAppId && legacyAppId !== currentLocalStorageLegacyAppId) {
-            localStorage.setItem('config.legacy_app_id', legacyAppId);
         }
         if (redirectUrl && redirectUrl !== currentLocalStorageRedirectUrl) {
             localStorage.setItem('config.redirect_url', redirectUrl);

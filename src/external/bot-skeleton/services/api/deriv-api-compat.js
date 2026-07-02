@@ -2,7 +2,7 @@ import {
     DERIV_PUBLIC_WS_URL,
     DERIV_REST_BASE_URL,
     getDerivAppIds,
-    getDerivLegacyWebSocketAppIds,
+    getDerivWebSocketAppIds,
 } from './deriv-api-config';
 
 const READY_STATE = {
@@ -455,7 +455,7 @@ class DerivV1CompatibilityClient {
     }
 
     async sendCopyTradingRequest(request) {
-        const app_ids = getDerivLegacyWebSocketAppIds();
+        const app_ids = getDerivWebSocketAppIds();
 
         for (const app_id of app_ids) {
             const response = await this.sendLegacyRequest(app_id, request, { authorize: true });
@@ -478,7 +478,7 @@ class DerivV1CompatibilityClient {
     }
 
     async sendActiveSymbols(request) {
-        const app_ids = getDerivLegacyWebSocketAppIds();
+        const app_ids = getDerivWebSocketAppIds();
         let best_response = null;
 
         for (const app_id of app_ids) {
@@ -501,7 +501,7 @@ class DerivV1CompatibilityClient {
     }
 
     async sendContractsFor(request) {
-        const app_ids = getDerivLegacyWebSocketAppIds();
+        const app_ids = getDerivWebSocketAppIds();
         const legacy_request = toLegacyOptionsRequest(request);
 
         for (const app_id of app_ids) {
@@ -602,7 +602,7 @@ class DerivV1CompatibilityClient {
     }
 
     sendLegacyTicksHistory(request) {
-        const app_ids = getDerivLegacyWebSocketAppIds();
+        const app_ids = getDerivWebSocketAppIds();
         const legacy_request = toLegacyOptionsRequest(request);
 
         return app_ids.reduce(
@@ -888,7 +888,7 @@ class DerivV1CompatibilityClient {
     async buyFromParametersLegacy(original_request, proposal_request) {
         if (!this.token) return null;
 
-        const app_ids = getDerivLegacyWebSocketAppIds();
+        const app_ids = getDerivWebSocketAppIds();
 
         for (const app_id of app_ids) {
             const proposal_response = await this.sendLegacyRequest(app_id, proposal_request, { authorize: true });
@@ -974,8 +974,8 @@ class DerivV1CompatibilityClient {
             last_error = result.error;
         }
 
-        const legacy_app_ids = getDerivLegacyWebSocketAppIds();
-        for (const app_id of legacy_app_ids) {
+        const websocket_app_ids = getDerivWebSocketAppIds();
+        for (const app_id of websocket_app_ids) {
             const result = await this.authorizeWithLegacyAppId(app_id);
             if (!result.error) {
                 this.authorizedAppId = app_id;
