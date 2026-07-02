@@ -86,6 +86,20 @@ export type TCompetitionLeaderboardRow = {
     growth_percent: number;
 };
 
+export type TCompetitionParticipantSnapshot = {
+    id?: string;
+    status: TCompetitionParticipantStatus | 'not_joined';
+    status_label: string;
+    message: string;
+    disqualification_reason?: string | null;
+    growth_percent?: number;
+    deposits_after_lock?: number;
+    withdrawals_after_lock?: number;
+    joined_at?: string | null;
+    starting_balance_locked_at?: string | null;
+    last_synced_at?: string | null;
+};
+
 type TCompetitionPublicSnapshot = {
     summary: TPublicCompetitionSummary;
     leaderboard: TCompetitionLeaderboardRow[];
@@ -261,12 +275,38 @@ export const registerCompetitionParticipant = async (payload: TCompetitionRegist
             return { success: false, message: error.message };
         }
 
-        return data as { success: boolean; message?: string; participant_id?: string; already_joined?: boolean };
+        return data as {
+            success: boolean;
+            message?: string;
+            participant_id?: string;
+            already_joined?: boolean;
+            participant?: TCompetitionParticipantSnapshot;
+        };
     } catch (error) {
         return {
             success: false,
             message: error instanceof Error ? error.message : 'Competition signup failed.',
         };
+    }
+};
+
+export const fetchCompetitionParticipantStatus = async (
+    competitionId: string,
+    loginid: string
+): Promise<TCompetitionParticipantSnapshot | null> => {
+    if (!competitionId || !loginid) return null;
+
+    try {
+        const response = await fetch('/api/competition-participant-status', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ competition_id: competitionId, loginid }),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) return null;
+        return (payload.participant || null) as TCompetitionParticipantSnapshot | null;
+    } catch {
+        return null;
     }
 };
 
@@ -282,12 +322,14 @@ export const syncCompetitionAccount = async (token: string, loginid: string) => 
             success: response.ok,
             message: payload.error || payload.message || '',
             recorded: payload.recorded || 0,
+            participant: payload.participant || null,
         };
     } catch (error) {
         return {
             success: false,
             message: error instanceof Error ? error.message : 'Competition sync failed.',
             recorded: 0,
+            participant: null,
         };
     }
 };

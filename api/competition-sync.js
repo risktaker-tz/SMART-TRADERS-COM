@@ -88,6 +88,57 @@ const toNumber = value => {
     return Number.isFinite(number) ? number : null;
 };
 
+const buildParticipantSnapshot = participant => {
+    if (!participant) return null;
+
+    const status = participant.status || 'not_joined';
+    const reason = participant.disqualification_reason || '';
+    const labels = {
+        pending_start_balance: 'Joined',
+        active: 'Competing',
+        disqualified: 'Disqualified',
+        closed: 'Completed',
+        withdrawn: 'Withdrawn',
+    };
+    const messages = {
+        pending_start_balance:
+            'You have joined. Your starting balance will lock on your first qualifying real-account trade.',
+        active: 'You are competing. Your ranking is based on percentage growth from your locked starting balance.',
+        disqualified: reason ? `You have been disqualified: ${reason}` : 'You have been disqualified from this competition.',
+        closed: 'Your competition entry is complete.',
+        withdrawn: 'Your competition entry has been withdrawn.',
+    };
+
+    return {
+        id: participant.id,
+        status,
+        status_label: labels[status] || status,
+        message: messages[status] || 'Competition status is available.',
+        disqualification_reason: participant.disqualification_reason,
+        growth_percent: Number(participant.growth_percent || 0),
+        deposits_after_lock: Number(participant.deposits_after_lock || 0),
+        withdrawals_after_lock: Number(participant.withdrawals_after_lock || 0),
+        joined_at: participant.joined_at,
+        starting_balance_locked_at: participant.starting_balance_locked_at,
+        last_synced_at: participant.last_synced_at,
+    };
+};
+
+const fetchParticipantStatus = async ({ supabase, loginid }) => {
+    const { data, error } = await supabase
+        .from('competition_participants')
+        .select(
+            'id,status,disqualification_reason,growth_percent,deposits_after_lock,withdrawals_after_lock,joined_at,starting_balance_locked_at,last_synced_at'
+        )
+        .eq('deriv_loginid', loginid.toUpperCase())
+        .order('joined_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+    if (error) return null;
+    return buildParticipantSnapshot(data);
+};
+
 const syncStatement = async ({ supabase, token, loginid }) => {
     const socket = await openDerivSocket();
     try {
@@ -171,7 +222,9 @@ const syncStatement = async ({ supabase, token, loginid }) => {
             });
         }
 
-        return { success: true, statusCode: 200, recorded, balance, currency };
+        const participant = await fetchParticipantStatus({ supabase, loginid: authorizedLoginid });
+
+        return { success: true, statusCode: 200, recorded, balance, currency, participant };
     } finally {
         socket.close();
     }
