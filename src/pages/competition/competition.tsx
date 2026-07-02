@@ -1,15 +1,29 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { observer } from 'mobx-react-lite';
-import { AlertCircle, CheckCircle2, Clock3, FileText, ShieldCheck, Trophy, UsersRound, X } from 'lucide-react';
+import {
+    AlertCircle,
+    CheckCircle2,
+    Clock3,
+    FileText,
+    History,
+    Medal,
+    ShieldCheck,
+    Trophy,
+    UsersRound,
+    Wallet,
+    X,
+} from 'lucide-react';
 import { botNotification } from '@/components/bot-notification/bot-notification';
 import Button from '@/components/shared_ui/button';
 import { useStore } from '@/hooks/useStore';
 import {
     fetchCompetitionParticipantStatus,
+    fetchPublicCompetitionHistory,
     fetchPublicCompetitionLeaderboard,
     fetchPublicCompetitionSummary,
     registerCompetitionParticipant,
     syncCompetitionAccount,
+    TCompetitionHistoryItem,
     TCompetitionLeaderboardRow,
     TCompetitionParticipantSnapshot,
     TPublicCompetitionSummary,
@@ -18,22 +32,22 @@ import { localize } from '@deriv-com/translations';
 import './competition.scss';
 
 const COUNTRIES = [
-    { code: 'TZ', name: 'Tanzania', flag: '\uD83C\uDDF9\uD83C\uDDFF' },
-    { code: 'KE', name: 'Kenya', flag: '\uD83C\uDDF0\uD83C\uDDEA' },
-    { code: 'UG', name: 'Uganda', flag: '\uD83C\uDDFA\uD83C\uDDEC' },
-    { code: 'RW', name: 'Rwanda', flag: '\uD83C\uDDF7\uD83C\uDDFC' },
-    { code: 'NG', name: 'Nigeria', flag: '\uD83C\uDDF3\uD83C\uDDEC' },
-    { code: 'GH', name: 'Ghana', flag: '\uD83C\uDDEC\uD83C\uDDED' },
-    { code: 'ZA', name: 'South Africa', flag: '\uD83C\uDDFF\uD83C\uDDE6' },
-    { code: 'IN', name: 'India', flag: '\uD83C\uDDEE\uD83C\uDDF3' },
-    { code: 'PK', name: 'Pakistan', flag: '\uD83C\uDDF5\uD83C\uDDF0' },
-    { code: 'BD', name: 'Bangladesh', flag: '\uD83C\uDDE7\uD83C\uDDE9' },
-    { code: 'ID', name: 'Indonesia', flag: '\uD83C\uDDEE\uD83C\uDDE9' },
-    { code: 'MY', name: 'Malaysia', flag: '\uD83C\uDDF2\uD83C\uDDFE' },
-    { code: 'BR', name: 'Brazil', flag: '\uD83C\uDDE7\uD83C\uDDF7' },
-    { code: 'US', name: 'United States', flag: '\uD83C\uDDFA\uD83C\uDDF8' },
-    { code: 'GB', name: 'United Kingdom', flag: '\uD83C\uDDEC\uD83C\uDDE7' },
-    { code: 'OTHER', name: 'Other', flag: '\uD83C\uDF10' },
+    { code: 'TZ', name: 'Tanzania', flag: '\uD83C\uDDF9\uD83C\uDDFF', dial_code: '+255' },
+    { code: 'KE', name: 'Kenya', flag: '\uD83C\uDDF0\uD83C\uDDEA', dial_code: '+254' },
+    { code: 'UG', name: 'Uganda', flag: '\uD83C\uDDFA\uD83C\uDDEC', dial_code: '+256' },
+    { code: 'RW', name: 'Rwanda', flag: '\uD83C\uDDF7\uD83C\uDDFC', dial_code: '+250' },
+    { code: 'NG', name: 'Nigeria', flag: '\uD83C\uDDF3\uD83C\uDDEC', dial_code: '+234' },
+    { code: 'GH', name: 'Ghana', flag: '\uD83C\uDDEC\uD83C\uDDED', dial_code: '+233' },
+    { code: 'ZA', name: 'South Africa', flag: '\uD83C\uDDFF\uD83C\uDDE6', dial_code: '+27' },
+    { code: 'IN', name: 'India', flag: '\uD83C\uDDEE\uD83C\uDDF3', dial_code: '+91' },
+    { code: 'PK', name: 'Pakistan', flag: '\uD83C\uDDF5\uD83C\uDDF0', dial_code: '+92' },
+    { code: 'BD', name: 'Bangladesh', flag: '\uD83C\uDDE7\uD83C\uDDE9', dial_code: '+880' },
+    { code: 'ID', name: 'Indonesia', flag: '\uD83C\uDDEE\uD83C\uDDE9', dial_code: '+62' },
+    { code: 'MY', name: 'Malaysia', flag: '\uD83C\uDDF2\uD83C\uDDFE', dial_code: '+60' },
+    { code: 'BR', name: 'Brazil', flag: '\uD83C\uDDE7\uD83C\uDDF7', dial_code: '+55' },
+    { code: 'US', name: 'United States', flag: '\uD83C\uDDFA\uD83C\uDDF8', dial_code: '+1' },
+    { code: 'GB', name: 'United Kingdom', flag: '\uD83C\uDDEC\uD83C\uDDE7', dial_code: '+44' },
+    { code: 'OTHER', name: 'Other', flag: '\uD83C\uDF10', dial_code: '' },
 ];
 
 const COMPETITION_TERMS = [
@@ -113,6 +127,7 @@ const Competition = observer(() => {
     const { client } = useStore();
     const [summary, setSummary] = useState<TPublicCompetitionSummary | null>(null);
     const [leaderboard, setLeaderboard] = useState<TCompetitionLeaderboardRow[]>([]);
+    const [history, setHistory] = useState<TCompetitionHistoryItem[]>([]);
     const [isLoading, setIsLoading] = useState(true);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [isTermsOpen, setIsTermsOpen] = useState(false);
@@ -120,7 +135,7 @@ const Competition = observer(() => {
     const [form, setForm] = useState({
         display_name: '',
         email: '',
-        phone: '',
+        phone: '+255 ',
         country_code: 'TZ',
         trading_account_number: '',
         terms_accepted: false,
@@ -138,10 +153,12 @@ const Competition = observer(() => {
         const loadCompetition = async () => {
             const loadedSummary = await fetchPublicCompetitionSummary();
             const loadedLeaderboard = await fetchPublicCompetitionLeaderboard(loadedSummary.id);
+            const loadedHistory = await fetchPublicCompetitionHistory();
 
             if (isMounted) {
                 setSummary(loadedSummary);
                 setLeaderboard(loadedLeaderboard);
+                setHistory(loadedHistory);
                 setIsLoading(false);
             }
         };
@@ -181,11 +198,48 @@ const Competition = observer(() => {
         };
     }, [loginid, summary?.id]);
 
+    useEffect(() => {
+        if (!summary?.id) return undefined;
+
+        const refreshLeaderboard = async () => {
+            const loadedLeaderboard = await fetchPublicCompetitionLeaderboard(summary.id);
+            setLeaderboard(loadedLeaderboard);
+        };
+        const refreshTimer = window.setInterval(refreshLeaderboard, 30000);
+
+        return () => window.clearInterval(refreshTimer);
+    }, [summary?.id]);
+
     const topPrize = useMemo(() => {
         const firstPrize = summary?.prizes?.find(prize => prize.rank_position === 1);
         if (!firstPrize || firstPrize.prize_amount <= 0) return localize('Prize details coming soon');
         return `${firstPrize.prize_amount.toLocaleString()} ${firstPrize.prize_currency}`;
     }, [summary?.prizes]);
+
+    const hasJoinedCompetition = participantStatus && participantStatus.status !== 'not_joined';
+    const handleCountryChange = (countryCode: string) => {
+        const nextCountry = COUNTRIES.find(country => country.code === countryCode) || COUNTRIES[0];
+        setForm(current => {
+            const currentCountry = COUNTRIES.find(country => country.code === current.country_code) || COUNTRIES[0];
+            const trimmedPhone = current.phone.trim();
+            const shouldReplacePrefix =
+                !trimmedPhone ||
+                trimmedPhone === currentCountry.dial_code ||
+                trimmedPhone === `${currentCountry.dial_code}` ||
+                (Boolean(currentCountry.dial_code) && trimmedPhone.startsWith(`${currentCountry.dial_code} `));
+
+            return {
+                ...current,
+                country_code: countryCode,
+                phone:
+                    nextCountry.code === 'OTHER'
+                        ? current.phone
+                        : shouldReplacePrefix
+                          ? `${nextCountry.dial_code} `
+                          : current.phone,
+            };
+        });
+    };
 
     const handleSubmit = async (event: React.FormEvent) => {
         event.preventDefault();
@@ -315,24 +369,16 @@ const Competition = observer(() => {
             </div>
 
             <div className='competition-page__grid'>
-                <form className='competition-card competition-signup' onSubmit={handleSubmit}>
-                    <div className='competition-card__header'>
-                        <UsersRound size={22} />
-                        <div>
-                            <h2>{getJoinTitle(summary)}</h2>
-                            <p>{localize('Your starting balance locks on your first qualifying real-account trade.')}</p>
+                {hasJoinedCompetition ? (
+                    <div className='competition-card competition-dashboard'>
+                        <div className='competition-card__header'>
+                            <Medal size={22} />
+                            <div>
+                                <h2>{localize('Your Competition Dashboard')}</h2>
+                                <p>{localize('Your position updates automatically as qualifying results are recorded.')}</p>
+                            </div>
                         </div>
-                    </div>
 
-                    {canRegisterForCompetition(summary) && isDemoAccount && (
-                        <div className='competition-warning'>
-                            {localize(
-                                'This account is a demo account. Competitions are only available for real Deriv accounts, so this entry cannot be accepted.'
-                            )}
-                        </div>
-                    )}
-
-                    {participantStatus && participantStatus.status !== 'not_joined' && (
                         <div className={`competition-status competition-status--${participantStatus.status}`}>
                             {participantStatus.status === 'disqualified' ? (
                                 <AlertCircle size={20} />
@@ -345,92 +391,151 @@ const Competition = observer(() => {
                                 {participantStatus.status === 'disqualified' && participantStatus.disqualification_reason && (
                                     <small>{`${localize('Reason')}: ${participantStatus.disqualification_reason}`}</small>
                                 )}
-                                {participantStatus.status !== 'disqualified' &&
-                                    typeof participantStatus.growth_percent === 'number' && (
-                                        <small>{`${localize('Current growth')}: ${participantStatus.growth_percent.toFixed(2)}%`}</small>
-                                    )}
                             </div>
                         </div>
-                    )}
 
-                    <div className='competition-signup__fields'>
-                        <input
-                            required
-                            placeholder={localize('Name')}
-                            value={form.display_name}
-                            onChange={event => setForm(current => ({ ...current, display_name: event.target.value }))}
-                        />
-                        <input
-                            required
-                            placeholder={localize('Email')}
-                            type='email'
-                            value={form.email}
-                            onChange={event => setForm(current => ({ ...current, email: event.target.value }))}
-                        />
-                        <input
-                            required
-                            placeholder={localize('Phone number')}
-                            value={form.phone}
-                            onChange={event => setForm(current => ({ ...current, phone: event.target.value }))}
-                        />
-                        <select
-                            value={form.country_code}
-                            onChange={event => setForm(current => ({ ...current, country_code: event.target.value }))}
-                        >
-                            {COUNTRIES.map(country => (
-                                <option value={country.code} key={country.code}>
-                                    {`${country.flag} ${country.name}`}
-                                </option>
-                            ))}
-                        </select>
-                        <input
-                            placeholder={localize('Trading account number (optional)')}
-                            value={form.trading_account_number}
-                            onChange={event =>
-                                setForm(current => ({ ...current, trading_account_number: event.target.value }))
-                            }
-                        />
+                        <div className='competition-dashboard__stats'>
+                            <div>
+                                <Trophy size={20} />
+                                <strong>
+                                    {participantStatus.rank_position ? `#${participantStatus.rank_position}` : localize('Pending')}
+                                </strong>
+                                <span>{localize('Current rank')}</span>
+                            </div>
+                            <div>
+                                <Wallet size={20} />
+                                <strong>{`${Number(participantStatus.growth_percent || 0).toFixed(2)}%`}</strong>
+                                <span>{localize('Growth')}</span>
+                            </div>
+                            <div>
+                                <Clock3 size={20} />
+                                <strong>
+                                    {participantStatus.starting_balance_locked_at ? localize('Locked') : localize('Waiting')}
+                                </strong>
+                                <span>{localize('Analytics status')}</span>
+                            </div>
+                        </div>
+
+                        <div className='competition-dashboard__balances'>
+                            <span>
+                                {localize('Starting balance')}
+                                <strong>
+                                    {participantStatus.starting_balance == null
+                                        ? localize('Not locked yet')
+                                        : `${participantStatus.starting_balance} ${participantStatus.account_currency || currency}`}
+                                </strong>
+                            </span>
+                            <span>
+                                {localize('Current balance')}
+                                <strong>
+                                    {participantStatus.current_balance == null
+                                        ? localize('Waiting for sync')
+                                        : `${participantStatus.current_balance} ${participantStatus.account_currency || currency}`}
+                                </strong>
+                            </span>
+                        </div>
                     </div>
+                ) : (
+                    <form className='competition-card competition-signup' onSubmit={handleSubmit}>
+                        <div className='competition-card__header'>
+                            <UsersRound size={22} />
+                            <div>
+                                <h2>{getJoinTitle(summary)}</h2>
+                                <p>{localize('Your starting balance locks on your first qualifying real-account trade.')}</p>
+                            </div>
+                        </div>
 
-                    <label className='competition-signup__terms'>
-                        <input
-                            type='checkbox'
-                            checked={form.terms_accepted}
-                            onChange={event => setForm(current => ({ ...current, terms_accepted: event.target.checked }))}
-                        />
-                        <span className='competition-signup__checkbox' aria-hidden='true' />
-                        <span>
-                            {localize('I have read and accept the')}{' '}
-                            <button
-                            type='button'
-                            className='competition-signup__terms-link'
-                            onClick={event => {
-                                event.preventDefault();
-                                event.stopPropagation();
-                                setIsTermsOpen(true);
-                            }}
-                        >
-                                {localize('competition terms and conditions')}
-                            </button>
-                            {localize(', including real-account participation and fair ranking review.')}
-                        </span>
-                    </label>
+                        {canRegisterForCompetition(summary) && isDemoAccount && (
+                            <div className='competition-warning'>
+                                {localize(
+                                    'This account is a demo account. Competitions are only available for real Deriv accounts, so this entry cannot be accepted.'
+                                )}
+                            </div>
+                        )}
 
-                    <Button
-                        primary
-                        type='submit'
-                        disabled={!canRegisterForCompetition(summary) || isSubmitting}
-                    >
-                        {getJoinButtonText(summary, isSubmitting)}
-                    </Button>
-                </form>
+                        <div className='competition-signup__fields'>
+                            <input
+                                required
+                                placeholder={localize('Name')}
+                                value={form.display_name}
+                                onChange={event => setForm(current => ({ ...current, display_name: event.target.value }))}
+                            />
+                            <input
+                                required
+                                placeholder={localize('Email')}
+                                type='email'
+                                value={form.email}
+                                onChange={event => setForm(current => ({ ...current, email: event.target.value }))}
+                            />
+                            <select value={form.country_code} onChange={event => handleCountryChange(event.target.value)}>
+                                {COUNTRIES.map(country => (
+                                    <option value={country.code} key={country.code}>
+                                        {`${country.flag} ${country.name}`}
+                                    </option>
+                                ))}
+                            </select>
+                            <label className='competition-signup__phone'>
+                                <input
+                                    required
+                                    placeholder={
+                                        selectedCountry.code === 'OTHER'
+                                            ? localize('Phone number with country code, e.g. +255 700 000 000')
+                                            : `${selectedCountry.dial_code} ${localize('phone number')}`
+                                    }
+                                    value={form.phone}
+                                    onChange={event => setForm(current => ({ ...current, phone: event.target.value }))}
+                                />
+                                <small>
+                                    {selectedCountry.code === 'OTHER'
+                                        ? localize('Start with your country code.')
+                                        : `${localize('Country code')}: ${selectedCountry.dial_code}`}
+                                </small>
+                            </label>
+                            <input
+                                placeholder={localize('Trading account number (optional)')}
+                                value={form.trading_account_number}
+                                onChange={event =>
+                                    setForm(current => ({ ...current, trading_account_number: event.target.value }))
+                                }
+                            />
+                        </div>
+
+                        <label className='competition-signup__terms'>
+                            <input
+                                type='checkbox'
+                                checked={form.terms_accepted}
+                                onChange={event => setForm(current => ({ ...current, terms_accepted: event.target.checked }))}
+                            />
+                            <span className='competition-signup__checkbox' aria-hidden='true' />
+                            <span>
+                                {localize('I have read and accept the')}{' '}
+                                <button
+                                    type='button'
+                                    className='competition-signup__terms-link'
+                                    onClick={event => {
+                                        event.preventDefault();
+                                        event.stopPropagation();
+                                        setIsTermsOpen(true);
+                                    }}
+                                >
+                                    {localize('competition terms and conditions')}
+                                </button>
+                                {localize(', including real-account participation and fair ranking review.')}
+                            </span>
+                        </label>
+
+                        <Button primary type='submit' disabled={!canRegisterForCompetition(summary) || isSubmitting}>
+                            {getJoinButtonText(summary, isSubmitting)}
+                        </Button>
+                    </form>
+                )}
 
                 <div className='competition-card'>
                     <div className='competition-card__header'>
                         <Trophy size={22} />
                         <div>
-                            <h2>{localize('Leaderboard')}</h2>
-                            <p>{localize('Rankings show growth percentage only. Contact details stay private.')}</p>
+                            <h2>{localize('Live Leaderboard')}</h2>
+                            <p>{localize('Rankings update automatically from qualified competition activity.')}</p>
                         </div>
                     </div>
                     {leaderboard.length === 0 ? (
@@ -440,9 +545,17 @@ const Competition = observer(() => {
                     ) : (
                         <div className='competition-leaderboard'>
                             {leaderboard.map(row => (
-                                <div className='competition-leaderboard__row' key={`${row.rank_position}-${row.display_name}`}>
-                                    <strong>{`#${row.rank_position}`}</strong>
-                                    <span>{`${row.display_name} - ${row.country_code}`}</span>
+                                <div
+                                    className={`competition-leaderboard__row ${
+                                        row.is_prize_position ? 'competition-leaderboard__row--prize' : ''
+                                    } ${row.status === 'disqualified' ? 'competition-leaderboard__row--muted' : ''}`}
+                                    key={`${row.rank_position || row.joined_at}-${row.display_name}`}
+                                >
+                                    <strong>{row.rank_position ? `#${row.rank_position}` : '-'}</strong>
+                                    <span>
+                                        {`${row.display_name} - ${row.country_code}`}
+                                        <small>{row.status_label || row.status}</small>
+                                    </span>
                                     <b>{`${Number(row.growth_percent).toFixed(2)}%`}</b>
                                 </div>
                             ))}
@@ -490,10 +603,36 @@ const Competition = observer(() => {
                 <div>
                     <p>{localize('Strictly real Deriv accounts only. Demo accounts cannot join.')}</p>
                     <p>{localize('Rankings are based on percentage growth from your locked starting balance.')}</p>
-                    <p>{localize('Deposits after starting balance lock cause automatic disqualification.')}</p>
-                    <p>{localize('Withdrawals are allowed and reduce the growth percentage accordingly.')}</p>
+                    <p>{localize('Deposits before the first qualifying trade are allowed. Deposits after lock cause automatic disqualification.')}</p>
+                    <p>{localize('After analytics start, settled balances below the minimum tradable margin are disqualified.')}</p>
                 </div>
             </div>
+
+            {history.length > 0 && (
+                <div className='competition-card competition-history'>
+                    <div className='competition-card__header'>
+                        <History size={22} />
+                        <div>
+                            <h2>{localize('Previous Competitions')}</h2>
+                            <p>{localize('Review completed competitions and winner history.')}</p>
+                        </div>
+                    </div>
+                    <div className='competition-history__grid'>
+                        {history.map(item => (
+                            <article key={item.id}>
+                                <h3>{item.title}</h3>
+                                <p>{formatDate(item.ends_at)}</p>
+                                {item.top_results.slice(0, 3).map(result => (
+                                    <span key={`${item.id}-${result.display_name}`}>
+                                        <strong>{result.rank_position ? `#${result.rank_position}` : '-'}</strong>
+                                        {`${result.display_name} - ${Number(result.growth_percent || 0).toFixed(2)}%`}
+                                    </span>
+                                ))}
+                            </article>
+                        ))}
+                    </div>
+                </div>
+            )}
         </section>
     );
 });

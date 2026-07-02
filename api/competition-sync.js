@@ -118,6 +118,9 @@ const buildParticipantSnapshot = participant => {
         growth_percent: Number(participant.growth_percent || 0),
         deposits_after_lock: Number(participant.deposits_after_lock || 0),
         withdrawals_after_lock: Number(participant.withdrawals_after_lock || 0),
+        starting_balance: participant.starting_balance,
+        current_balance: participant.current_balance,
+        account_currency: participant.account_currency,
         joined_at: participant.joined_at,
         starting_balance_locked_at: participant.starting_balance_locked_at,
         last_synced_at: participant.last_synced_at,
@@ -128,7 +131,7 @@ const fetchParticipantStatus = async ({ supabase, loginid }) => {
     const { data, error } = await supabase
         .from('competition_participants')
         .select(
-            'id,status,disqualification_reason,growth_percent,deposits_after_lock,withdrawals_after_lock,joined_at,starting_balance_locked_at,last_synced_at'
+            'id,status,disqualification_reason,growth_percent,deposits_after_lock,withdrawals_after_lock,starting_balance,current_balance,account_currency,joined_at,starting_balance_locked_at,last_synced_at'
         )
         .eq('deriv_loginid', loginid.toUpperCase())
         .order('joined_at', { ascending: false })

@@ -70,6 +70,10 @@ const buildParticipantSnapshot = participant => {
         growth_percent: Number(participant.growth_percent || 0),
         deposits_after_lock: Number(participant.deposits_after_lock || 0),
         withdrawals_after_lock: Number(participant.withdrawals_after_lock || 0),
+        rank_position: participant.rank_position || null,
+        starting_balance: participant.starting_balance,
+        current_balance: participant.current_balance,
+        account_currency: participant.account_currency,
         joined_at: participant.joined_at,
         starting_balance_locked_at: participant.starting_balance_locked_at,
         last_synced_at: participant.last_synced_at,
@@ -126,7 +130,7 @@ module.exports = async (request, response) => {
         const { data, error } = await supabase
             .from('competition_participants')
             .select(
-                'id,status,disqualification_reason,growth_percent,deposits_after_lock,withdrawals_after_lock,joined_at,starting_balance_locked_at,last_synced_at'
+                'id,status,disqualification_reason,growth_percent,deposits_after_lock,withdrawals_after_lock,starting_balance,current_balance,account_currency,joined_at,starting_balance_locked_at,last_synced_at'
             )
             .eq('competition_id', competitionId)
             .eq('deriv_loginid', loginid)
@@ -135,8 +139,23 @@ module.exports = async (request, response) => {
             .maybeSingle();
 
         if (error) throw error;
+        let participant = data;
 
-        sendJson(response, 200, { participant: buildParticipantSnapshot(data) });
+        if (participant && ['active', 'closed'].includes(participant.status) && participant.starting_balance !== null) {
+            const { data: rankedRows } = await supabase
+                .from('competition_participants')
+                .select('id,status,starting_balance,growth_percent,joined_at')
+                .eq('competition_id', competitionId)
+                .in('status', ['active', 'closed'])
+                .not('starting_balance', 'is', null)
+                .order('growth_percent', { ascending: false })
+                .order('joined_at', { ascending: true });
+
+            const rankIndex = (rankedRows || []).findIndex(row => row.id === participant.id);
+            participant = { ...participant, rank_position: rankIndex >= 0 ? rankIndex + 1 : null };
+        }
+
+        sendJson(response, 200, { participant: buildParticipantSnapshot(participant) });
     } catch (error) {
         sendJson(response, 500, {
             error: error instanceof Error ? error.message : 'Competition status service failed.',

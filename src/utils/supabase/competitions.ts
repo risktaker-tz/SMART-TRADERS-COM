@@ -79,11 +79,30 @@ export type TCompetitionWinnerExportRow = {
 };
 
 export type TCompetitionLeaderboardRow = {
-    rank_position: number;
+    rank_position: number | null;
     display_name: string;
     country_code: string;
     country_name: string;
+    status?: TCompetitionParticipantStatus;
+    status_label?: string;
+    disqualification_reason?: string | null;
     growth_percent: number;
+    starting_balance?: number | null;
+    current_balance?: number | null;
+    account_currency?: string;
+    is_prize_position?: boolean;
+    joined_at?: string | null;
+    starting_balance_locked_at?: string | null;
+};
+
+export type TCompetitionHistoryItem = {
+    id: string;
+    title: string;
+    description: string;
+    starts_at?: string | null;
+    ends_at?: string | null;
+    prize_positions: number;
+    top_results: TCompetitionLeaderboardRow[];
 };
 
 export type TCompetitionParticipantSnapshot = {
@@ -95,6 +114,10 @@ export type TCompetitionParticipantSnapshot = {
     growth_percent?: number;
     deposits_after_lock?: number;
     withdrawals_after_lock?: number;
+    rank_position?: number | null;
+    starting_balance?: number | null;
+    current_balance?: number | null;
+    account_currency?: string;
     joined_at?: string | null;
     starting_balance_locked_at?: string | null;
     last_synced_at?: string | null;
@@ -103,6 +126,7 @@ export type TCompetitionParticipantSnapshot = {
 type TCompetitionPublicSnapshot = {
     summary: TPublicCompetitionSummary;
     leaderboard: TCompetitionLeaderboardRow[];
+    history?: TCompetitionHistoryItem[];
 };
 
 export type TCompetitionRegistrationPayload = {
@@ -213,6 +237,15 @@ export const fetchPublicCompetitionLeaderboard = async (
 
         if (error) return [];
         return (data || []) as TCompetitionLeaderboardRow[];
+    } catch {
+        return [];
+    }
+};
+
+export const fetchPublicCompetitionHistory = async (): Promise<TCompetitionHistoryItem[]> => {
+    try {
+        const snapshot = await fetchPublicCompetitionSnapshot();
+        return Array.isArray(snapshot?.history) ? snapshot.history : [];
     } catch {
         return [];
     }
@@ -417,5 +450,26 @@ export const exportCompetitionWinners = async (
     } catch (error) {
         console.error('Failed to export competition winners:', error);
         return [];
+    }
+};
+
+export const clearCompetitionRecords = async (competitionId?: string): Promise<boolean> => {
+    if (!competitionId) return false;
+
+    try {
+        const { data, error } = await supabase.rpc('admin_clear_competition_records', {
+            p_session_token: requireAdminSessionToken(),
+            p_competition_id: competitionId,
+        });
+
+        if (error) {
+            console.error('Failed to clear competition records:', error);
+            return false;
+        }
+
+        return data === true;
+    } catch (error) {
+        console.error('Failed to clear competition records:', error);
+        return false;
     }
 };

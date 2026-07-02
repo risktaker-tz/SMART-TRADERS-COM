@@ -38,6 +38,57 @@ const parseSummary = rawValue => {
     }
 };
 
+const statusLabel = status => {
+    const labels = {
+        pending_start_balance: 'Joined',
+        active: 'Qualified',
+        disqualified: 'Disqualified',
+        closed: 'Completed',
+        withdrawn: 'Withdrawn',
+    };
+    return labels[status] || status || 'Joined';
+};
+
+const buildLeaderboardRows = (participants = [], prizePositions = 3) => {
+    const eligible = participants
+        .filter(participant => ['active', 'closed'].includes(participant.status) && participant.starting_balance !== null)
+        .sort((a, b) => Number(b.growth_percent || 0) - Number(a.growth_percent || 0) || new Date(a.joined_at) - new Date(b.joined_at));
+    const rankById = new Map();
+
+    eligible.forEach((participant, index) => {
+        rankById.set(participant.id, index + 1);
+    });
+
+    return participants
+        .slice()
+        .sort((a, b) => {
+            const rankA = rankById.get(a.id) || 999999;
+            const rankB = rankById.get(b.id) || 999999;
+            if (rankA !== rankB) return rankA - rankB;
+            const statusOrder = { pending_start_balance: 2, active: 1, closed: 1, withdrawn: 3, disqualified: 4 };
+            return (statusOrder[a.status] || 9) - (statusOrder[b.status] || 9) || new Date(a.joined_at) - new Date(b.joined_at);
+        })
+        .map(participant => {
+            const rank = rankById.get(participant.id) || null;
+            return {
+                rank_position: rank,
+                display_name: participant.display_name,
+                country_code: participant.country_code,
+                country_name: participant.country_name,
+                status: participant.status,
+                status_label: statusLabel(participant.status),
+                disqualification_reason: participant.disqualification_reason,
+                growth_percent: Number(participant.growth_percent || 0),
+                starting_balance: participant.starting_balance,
+                current_balance: participant.current_balance,
+                account_currency: participant.account_currency,
+                is_prize_position: Boolean(rank && rank <= prizePositions),
+                joined_at: participant.joined_at,
+                starting_balance_locked_at: participant.starting_balance_locked_at,
+            };
+        });
+};
+
 module.exports = async (request, response) => {
     if (request.method !== 'GET') {
         response.setHeader('Allow', 'GET');
@@ -77,20 +128,56 @@ module.exports = async (request, response) => {
         };
         if (!featureEnabled) summary.status = 'disabled';
 
+        const isPublicCompetitionVisible = summary.feature_enabled === true && !['disabled', 'cancelled'].includes(summary.status);
         let leaderboard = [];
-        if (summary.id) {
-            const { data: leaderboardRows, error: leaderboardError } = await supabase
-                .from('competition_public_leaderboard')
-                .select('rank_position,display_name,country_code,country_name,growth_percent')
+        if (isPublicCompetitionVisible && summary.id) {
+            const { data: participants, error: participantsError } = await supabase
+                .from('competition_participants')
+                .select(
+                    'id,display_name,country_code,country_name,status,disqualification_reason,growth_percent,starting_balance,current_balance,account_currency,joined_at,starting_balance_locked_at'
+                )
                 .eq('competition_id', summary.id)
-                .order('rank_position', { ascending: true })
-                .limit(25);
+                .order('growth_percent', { ascending: false })
+                .limit(100);
 
-            if (leaderboardError) throw leaderboardError;
-            leaderboard = leaderboardRows || [];
+            if (participantsError) throw participantsError;
+            leaderboard = buildLeaderboardRows(participants || [], Number(summary.prize_positions || 3));
         }
 
-        sendJson(response, 200, { summary, leaderboard });
+        if (!isPublicCompetitionVisible) {
+            sendJson(response, 200, { summary, leaderboard: [], history: [] });
+            return;
+        }
+
+        const { data: pastCompetitions, error: historyError } = await supabase
+            .from('competitions')
+            .select('id,title,description,starts_at,ends_at,prize_positions')
+            .eq('feature_enabled', true)
+            .eq('status', 'closed')
+            .neq('id', summary.id || '00000000-0000-0000-0000-000000000000')
+            .order('ends_at', { ascending: false })
+            .limit(6);
+
+        if (historyError) throw historyError;
+
+        const history = [];
+        for (const competition of pastCompetitions || []) {
+            const { data: rows } = await supabase
+                .from('competition_participants')
+                .select(
+                    'id,display_name,country_code,country_name,status,disqualification_reason,growth_percent,starting_balance,current_balance,account_currency,joined_at,starting_balance_locked_at'
+                )
+                .eq('competition_id', competition.id)
+                .order('growth_percent', { ascending: false })
+                .limit(10);
+
+            history.push({
+                ...competition,
+                top_results: buildLeaderboardRows(rows || [], Number(competition.prize_positions || 3)).slice(0, 10),
+            });
+        }
+
+        sendJson(response, 200, { summary, leaderboard, history });
     } catch (error) {
         sendJson(response, 500, {
             summary: DEFAULT_SUMMARY,

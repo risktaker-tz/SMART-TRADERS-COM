@@ -4,6 +4,7 @@ import { botNotification } from '@/components/bot-notification/bot-notification'
 import Button from '@/components/shared_ui/button';
 import Text from '@/components/shared_ui/text';
 import {
+    clearCompetitionRecords,
     exportCompetitionWinners,
     fetchAdminCompetitionConfig,
     fetchAdminCompetitionParticipants,
@@ -386,6 +387,28 @@ const CompetitionManagement = observer(() => {
         downloadCsv('competition-winners.csv', winners as unknown as Record<string, unknown>[]);
     };
 
+    const handleClearRecords = async () => {
+        if (!config.id) return;
+        if (!['closed', 'cancelled', 'disabled'].includes(config.status)) {
+            botNotification(localize('Close or cancel the competition before deleting participant records.'), undefined, {
+                className: 'error-toast',
+            });
+            return;
+        }
+        if (!confirm(localize('Delete participant, trade, cash, and winner records for this competition? The competition setup will remain.'))) {
+            return;
+        }
+
+        const cleared = await clearCompetitionRecords(config.id);
+        if (!cleared) {
+            botNotification(localize('Failed to delete competition records.'), undefined, { className: 'error-toast' });
+            return;
+        }
+
+        await loadParticipants(config.id);
+        botNotification(localize('Competition records deleted.'), undefined, { className: 'success-toast' });
+    };
+
     const handleParticipantStatus = async (
         participant: TAdminCompetitionParticipant,
         status: TCompetitionParticipantStatus
@@ -611,6 +634,9 @@ const CompetitionManagement = observer(() => {
                         </Button>
                         <Button primary type='button' onClick={handleFinalizeWinners}>
                             {localize('Finalize Winners')}
+                        </Button>
+                        <Button secondary type='button' onClick={handleClearRecords}>
+                            {localize('Delete Records')}
                         </Button>
                     </div>
                 </div>
