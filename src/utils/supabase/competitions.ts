@@ -86,6 +86,11 @@ export type TCompetitionLeaderboardRow = {
     growth_percent: number;
 };
 
+type TCompetitionPublicSnapshot = {
+    summary: TPublicCompetitionSummary;
+    leaderboard: TCompetitionLeaderboardRow[];
+};
+
 export type TCompetitionRegistrationPayload = {
     competition_id: string;
     display_name: string;
@@ -130,7 +135,41 @@ const parseSummary = (rawValue?: string | null): TPublicCompetitionSummary => {
     }
 };
 
+const fetchPublicCompetitionSnapshot = async (): Promise<TCompetitionPublicSnapshot | null> => {
+    try {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? window.setTimeout(() => controller.abort(), 10000) : null;
+
+        const response = await fetch('/api/competition-public', {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+            signal: controller?.signal,
+        });
+
+        if (timer) window.clearTimeout(timer);
+        if (!response.ok) return null;
+
+        const payload = await response.json();
+        if (!payload?.summary) return null;
+
+        return {
+            summary: {
+                ...DEFAULT_SUMMARY,
+                ...payload.summary,
+                feature_enabled: payload.summary.feature_enabled === true,
+                prizes: Array.isArray(payload.summary.prizes) ? payload.summary.prizes : [],
+            },
+            leaderboard: Array.isArray(payload.leaderboard) ? payload.leaderboard : [],
+        };
+    } catch {
+        return null;
+    }
+};
+
 export const fetchPublicCompetitionSummary = async (): Promise<TPublicCompetitionSummary> => {
+    const snapshot = await fetchPublicCompetitionSnapshot();
+    if (snapshot?.summary) return snapshot.summary;
+
     const settings = await getAppSettingsByKeys([COMPETITION_FEATURE_KEY, COMPETITION_SUMMARY_KEY]);
     const summary = parseSummary(settings[COMPETITION_SUMMARY_KEY] || DEFAULT_APP_SETTINGS.competition_public_summary);
     const featureEnabled = settings[COMPETITION_FEATURE_KEY] === 'true';
@@ -148,6 +187,9 @@ export const fetchPublicCompetitionLeaderboard = async (
     if (!competitionId) return [];
 
     try {
+        const snapshot = await fetchPublicCompetitionSnapshot();
+        if (snapshot?.summary?.id === competitionId) return snapshot.leaderboard;
+
         const { data, error } = await supabase
             .from('competition_public_leaderboard')
             .select('rank_position,display_name,country_code,country_name,growth_percent')
