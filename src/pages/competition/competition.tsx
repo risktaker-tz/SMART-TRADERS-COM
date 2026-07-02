@@ -55,8 +55,46 @@ const getTimeRemaining = (endsAt?: string | null) => {
     return `${hours}h ${Math.floor((remainingMs % 3600000) / 60000)}m`;
 };
 
-const isCompetitionOpen = (summary: TPublicCompetitionSummary) =>
-    summary.feature_enabled && summary.status === 'active' && Boolean(summary.id);
+const isCompetitionVisible = (summary: TPublicCompetitionSummary) =>
+    summary.feature_enabled && !['disabled', 'cancelled'].includes(summary.status);
+
+const canRegisterForCompetition = (summary: TPublicCompetitionSummary) =>
+    summary.feature_enabled && ['scheduled', 'active'].includes(summary.status) && Boolean(summary.id);
+
+const getCompetitionStatusLabel = (summary: TPublicCompetitionSummary) => {
+    if (summary.status === 'active') return localize('Live Competition');
+    if (summary.status === 'scheduled') return localize('Registration Open');
+    if (summary.status === 'closed') return localize('Competition Closed');
+    return localize('Coming Soon');
+};
+
+const getCompetitionTimeLabel = (summary: TPublicCompetitionSummary) => {
+    if (summary.status === 'scheduled') {
+        return summary.starts_at ? `${localize('Starts')} ${formatDate(summary.starts_at)}` : localize('Start time coming soon');
+    }
+    if (summary.status === 'closed') return localize('Competition closed');
+    return getTimeRemaining(summary.ends_at);
+};
+
+const getCompetitionTimeCaption = (summary: TPublicCompetitionSummary) => {
+    if (summary.status === 'scheduled') return localize('Start time');
+    if (summary.status === 'closed') return localize('Status');
+    return localize('Remaining');
+};
+
+const getJoinTitle = (summary: TPublicCompetitionSummary) => {
+    if (canRegisterForCompetition(summary)) {
+        return summary.status === 'scheduled' ? localize('Register Before Start') : localize('Join Competition');
+    }
+    return localize('Registration closed');
+};
+
+const getJoinButtonText = (summary: TPublicCompetitionSummary, isSubmitting: boolean) => {
+    if (isSubmitting) return localize('Joining...');
+    if (summary.status === 'scheduled') return localize('Register with Real Account');
+    if (summary.status === 'active') return localize('Join with Real Account');
+    return localize('Registration Closed');
+};
 
 const Competition = observer(() => {
     const { client } = useStore();
@@ -112,6 +150,13 @@ const Competition = observer(() => {
     const handleSubmit = async (event: React.FormEvent) => {
         event.preventDefault();
         if (!summary?.id) return;
+
+        if (!canRegisterForCompetition(summary)) {
+            botNotification(localize('Registration is not open for this competition.'), undefined, {
+                className: 'error-toast',
+            });
+            return;
+        }
 
         if (!isLoggedIn) {
             botNotification(localize('Please log in with your Deriv real account before joining.'), undefined, {
@@ -169,7 +214,7 @@ const Competition = observer(() => {
         return <div className='competition-page competition-page--center'>{localize('Loading competition...')}</div>;
     }
 
-    if (!summary?.feature_enabled || summary.status === 'disabled' || summary.status === 'cancelled') {
+    if (!summary || !isCompetitionVisible(summary)) {
         return (
             <section className='competition-page competition-page--center'>
                 <div className='competition-empty'>
@@ -190,7 +235,7 @@ const Competition = observer(() => {
             <div className='competition-hero'>
                 <div>
                     <span className='competition-hero__status'>
-                        {summary.status === 'active' ? localize('Live Competition') : localize('Coming Soon')}
+                        {getCompetitionStatusLabel(summary)}
                     </span>
                     <h1>{summary.title}</h1>
                     <p>{summary.description}</p>
@@ -203,8 +248,8 @@ const Competition = observer(() => {
                     </div>
                     <div>
                         <Clock3 size={22} />
-                        <strong>{getTimeRemaining(summary.ends_at)}</strong>
-                        <span>{localize('Remaining')}</span>
+                        <strong>{getCompetitionTimeLabel(summary)}</strong>
+                        <span>{getCompetitionTimeCaption(summary)}</span>
                     </div>
                     <div>
                         <ShieldCheck size={22} />
@@ -219,12 +264,12 @@ const Competition = observer(() => {
                     <div className='competition-card__header'>
                         <UsersRound size={22} />
                         <div>
-                            <h2>{isCompetitionOpen(summary) ? localize('Join Competition') : localize('Registration opens soon')}</h2>
+                            <h2>{getJoinTitle(summary)}</h2>
                             <p>{localize('Your starting balance locks on your first qualifying real-account trade.')}</p>
                         </div>
                     </div>
 
-                    {isDemoAccount && (
+                    {canRegisterForCompetition(summary) && isDemoAccount && (
                         <div className='competition-warning'>
                             {localize('You are currently on a demo account. Switch to a real Deriv account to join.')}
                         </div>
@@ -285,9 +330,9 @@ const Competition = observer(() => {
                     <Button
                         primary
                         type='submit'
-                        disabled={!isCompetitionOpen(summary) || isDemoAccount || isSubmitting}
+                        disabled={!canRegisterForCompetition(summary) || isDemoAccount || isSubmitting}
                     >
-                        {isSubmitting ? localize('Joining...') : localize('Join with Real Account')}
+                        {getJoinButtonText(summary, isSubmitting)}
                     </Button>
                 </form>
 

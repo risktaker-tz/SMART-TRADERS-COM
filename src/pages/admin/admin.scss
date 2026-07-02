@@ -541,6 +541,13 @@
         margin: 0;
     }
 
+    &__description-note {
+        color: var(--text-less-prominent);
+        font-size: 1.2rem;
+        line-height: 1.5;
+        margin: -0.2rem 0 0;
+    }
+
     &__reward-count {
         max-width: 24rem;
     }

@@ -23,6 +23,75 @@ import '../admin.scss';
 const DEFAULT_TERMS =
     'Competition is strictly for real Deriv accounts. Demo accounts are not eligible. By joining, the participant allows SMART TRADERS to monitor real-account trading activity for ranking. The first qualifying trade after signup locks the starting balance. Deposits after the starting balance is locked cause automatic disqualification. Withdrawals are allowed and reduce the growth calculation.';
 
+type TDescriptionPreset = {
+    id: string;
+    label: string;
+    status: TCompetitionStatus;
+    description: string;
+};
+
+const DESCRIPTION_PRESETS: TDescriptionPreset[] = [
+    {
+        id: 'disabled-preparing',
+        label: 'Closed / preparing next challenge',
+        status: 'disabled',
+        description:
+            'Competitions are currently closed. We are preparing the next trading challenge and will announce it here once registration opens.',
+    },
+    {
+        id: 'scheduled-growth',
+        label: 'Scheduled growth challenge',
+        status: 'scheduled',
+        description:
+            'Registration is open for the next SMART TRADERS growth competition. Join with a real Deriv account before the start time, then rankings will be calculated automatically from backend-monitored percentage growth.',
+    },
+    {
+        id: 'scheduled-short',
+        label: 'Scheduled short challenge',
+        status: 'scheduled',
+        description:
+            'Registration is open for the next SMART TRADERS short trading challenge. Join with a real Deriv account before the start time and compete using official backend-calculated growth rankings.',
+    },
+    {
+        id: 'active-growth',
+        label: 'Live growth competition',
+        status: 'active',
+        description:
+            'The SMART TRADERS growth competition is live. Join with a real Deriv account, trade during the competition period, and rank by backend-calculated percentage growth.',
+    },
+    {
+        id: 'active-short',
+        label: 'Live short challenge',
+        status: 'active',
+        description:
+            'A SMART TRADERS short trading challenge is live. Join with a real Deriv account and compete for the available rewards using official backend-calculated growth rankings.',
+    },
+    {
+        id: 'closed-review',
+        label: 'Closed / results review',
+        status: 'closed',
+        description:
+            'This competition is closed. Rankings are being reviewed and eligible winners will be handled from the admin panel.',
+    },
+    {
+        id: 'cancelled-default',
+        label: 'Cancelled competition',
+        status: 'cancelled',
+        description: 'This competition has been cancelled. Please wait for the next official SMART TRADERS competition announcement.',
+    },
+];
+
+const PUBLIC_COMPETITION_STATUSES: TCompetitionStatus[] = ['scheduled', 'active', 'closed'];
+
+const getDescriptionPresetsForStatus = (status: TCompetitionStatus) =>
+    DESCRIPTION_PRESETS.filter(preset => preset.status === status);
+
+const findMatchingDescriptionPreset = (status: TCompetitionStatus, description?: string) =>
+    getDescriptionPresetsForStatus(status).find(preset => preset.description === description);
+
+const isPresetDescription = (description?: string) =>
+    DESCRIPTION_PRESETS.some(preset => preset.description === description);
+
 const toDatetimeLocal = (value?: string | null) => {
     if (!value) return '';
     const date = new Date(value);
@@ -72,6 +141,7 @@ const CompetitionManagement = observer(() => {
     const [isSaving, setIsSaving] = useState(false);
     const [participants, setParticipants] = useState<TAdminCompetitionParticipant[]>([]);
     const [isParticipantsLoading, setIsParticipantsLoading] = useState(false);
+    const [selectedDescriptionPreset, setSelectedDescriptionPreset] = useState('');
 
     const loadParticipants = async (competitionId?: string) => {
         setIsParticipantsLoading(true);
@@ -92,7 +162,7 @@ const CompetitionManagement = observer(() => {
                 const prizeCount = Math.min(Math.max(Number(loadedConfig.prize_positions || 3), 1), 10);
                 const loadedPrizes = loadedConfig.prizes?.length ? loadedConfig.prizes : createDefaultPrizes(prizeCount);
 
-                setConfig({
+                const normalizedConfig = {
                     ...loadedConfig,
                     competition_type: loadedConfig.competition_type || 'monthly',
                     duration_value: loadedConfig.duration_value || 1,
@@ -102,7 +172,12 @@ const CompetitionManagement = observer(() => {
                         ...(loadedPrizes.find(prize => prize.rank_position === defaultPrize.rank_position) || {}),
                     })),
                     terms_text: loadedConfig.terms_text || DEFAULT_TERMS,
-                });
+                };
+
+                setConfig(normalizedConfig);
+                setSelectedDescriptionPreset(
+                    findMatchingDescriptionPreset(normalizedConfig.status, normalizedConfig.description)?.id || ''
+                );
                 loadParticipants(loadedConfig.id);
             })
             .catch(error => {
@@ -125,6 +200,34 @@ const CompetitionManagement = observer(() => {
 
     const updateConfig = <K extends keyof TCompetitionAdminConfig>(key: K, value: TCompetitionAdminConfig[K]) => {
         setConfig(currentConfig => ({ ...currentConfig, [key]: value }));
+    };
+
+    const updateStatus = (status: TCompetitionStatus) => {
+        setConfig(currentConfig => {
+            const statusPresets = getDescriptionPresetsForStatus(status);
+            const shouldReplaceDescription =
+                !currentConfig.description.trim() || isPresetDescription(currentConfig.description);
+            const nextPreset = statusPresets[0];
+            const nextDescription =
+                shouldReplaceDescription && nextPreset ? nextPreset.description : currentConfig.description;
+
+            setSelectedDescriptionPreset(
+                findMatchingDescriptionPreset(status, nextDescription)?.id || (shouldReplaceDescription && nextPreset ? nextPreset.id : '')
+            );
+
+            return {
+                ...currentConfig,
+                status,
+                feature_enabled: PUBLIC_COMPETITION_STATUSES.includes(status),
+                description: nextDescription,
+            };
+        });
+    };
+
+    const applyDescriptionPreset = (presetId: string) => {
+        setSelectedDescriptionPreset(presetId);
+        const preset = DESCRIPTION_PRESETS.find(item => item.id === presetId);
+        if (preset) updateConfig('description', preset.description);
     };
 
     const updatePrizeCount = (value: number) => {
@@ -158,9 +261,14 @@ const CompetitionManagement = observer(() => {
         setIsSaving(true);
 
         try {
+            const startsAt =
+                config.starts_at || (config.status === 'active' ? new Date().toISOString() : config.starts_at);
+            const endsAt = addDuration(startsAt, config.competition_type, config.duration_value);
             const nextConfig = {
                 ...config,
-                ends_at: calculatedEndsAt,
+                feature_enabled: PUBLIC_COMPETITION_STATUSES.includes(config.status),
+                starts_at: startsAt,
+                ends_at: endsAt,
                 prizes: config.prizes.slice(0, config.prize_positions || 3),
             };
             const saved = await saveCompetitionAdminConfig(nextConfig);
@@ -277,7 +385,7 @@ const CompetitionManagement = observer(() => {
                         <select
                             className='admin-login__select'
                             value={config.status}
-                            onChange={event => updateConfig('status', event.target.value as TCompetitionStatus)}
+                            onChange={event => updateStatus(event.target.value as TCompetitionStatus)}
                         >
                             <option value='disabled'>{localize('Disabled')}</option>
                             <option value='scheduled'>{localize('Scheduled')}</option>
@@ -289,11 +397,33 @@ const CompetitionManagement = observer(() => {
                 </div>
 
                 <label className='admin-login__field'>
+                    <Text size='xs' weight='bold'>{localize('Quick description')}</Text>
+                    <select
+                        className='admin-login__select'
+                        value={selectedDescriptionPreset}
+                        onChange={event => applyDescriptionPreset(event.target.value)}
+                    >
+                        <option value=''>{localize('Custom description')}</option>
+                        {getDescriptionPresetsForStatus(config.status).map(preset => (
+                            <option value={preset.id} key={preset.id}>
+                                {localize(preset.label)}
+                            </option>
+                        ))}
+                    </select>
+                    <p className='admin-competition__description-note'>
+                        {localize('Choose a prepared message for this status, then edit the public description if needed.')}
+                    </p>
+                </label>
+
+                <label className='admin-login__field'>
                     <Text size='xs' weight='bold'>{localize('Public description')}</Text>
                     <textarea
                         className='admin-login__textarea'
                         value={config.description}
-                        onChange={event => updateConfig('description', event.target.value)}
+                        onChange={event => {
+                            setSelectedDescriptionPreset('');
+                            updateConfig('description', event.target.value);
+                        }}
                     />
                 </label>
 
