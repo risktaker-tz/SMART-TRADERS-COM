@@ -39,6 +39,20 @@ const DESCRIPTION_PRESETS: TDescriptionPreset[] = [
             'Competitions are currently closed. We are preparing the next trading challenge and will announce it here once registration opens.',
     },
     {
+        id: 'disabled-no-live-event',
+        label: 'No live competition',
+        status: 'disabled',
+        description:
+            'There is no live competition at the moment. Please check this page again for the next official SMART TRADERS challenge.',
+    },
+    {
+        id: 'disabled-maintenance',
+        label: 'Paused / improving rewards',
+        status: 'disabled',
+        description:
+            'Competitions are temporarily paused while we prepare a better trading challenge experience, clear rules, and updated rewards.',
+    },
+    {
         id: 'scheduled-growth',
         label: 'Scheduled growth challenge',
         status: 'scheduled',
@@ -51,6 +65,13 @@ const DESCRIPTION_PRESETS: TDescriptionPreset[] = [
         status: 'scheduled',
         description:
             'Registration is open for the next SMART TRADERS short trading challenge. Join with a real Deriv account before the start time and aim for the strongest percentage growth before the timer ends.',
+    },
+    {
+        id: 'scheduled-reward-race',
+        label: 'Scheduled reward race',
+        status: 'scheduled',
+        description:
+            'A new SMART TRADERS reward race has been scheduled. Register early, prepare your real account, and compete for the top leaderboard positions when the challenge begins.',
     },
     {
         id: 'active-growth',
@@ -67,6 +88,13 @@ const DESCRIPTION_PRESETS: TDescriptionPreset[] = [
             'A SMART TRADERS short trading challenge is live. Join with a real Deriv account and compete for the available rewards by achieving the strongest percentage growth.',
     },
     {
+        id: 'active-reward-race',
+        label: 'Live reward race',
+        status: 'active',
+        description:
+            'The SMART TRADERS reward race is live. Join with a real account, protect your locked starting balance, and aim for a top reward position.',
+    },
+    {
         id: 'closed-review',
         label: 'Closed / results review',
         status: 'closed',
@@ -74,10 +102,38 @@ const DESCRIPTION_PRESETS: TDescriptionPreset[] = [
             'This competition is closed. Rankings are being reviewed and eligible winners will be handled from the admin panel.',
     },
     {
+        id: 'closed-winners-soon',
+        label: 'Closed / winners soon',
+        status: 'closed',
+        description:
+            'This competition has ended. Final results are being checked, and eligible winners will be contacted using the details provided during registration.',
+    },
+    {
+        id: 'closed-results-final',
+        label: 'Closed / final results',
+        status: 'closed',
+        description:
+            'This competition is complete. Thank you to everyone who participated, and congratulations to the traders who reached the top positions.',
+    },
+    {
         id: 'cancelled-default',
         label: 'Cancelled competition',
         status: 'cancelled',
         description: 'This competition has been cancelled. Please wait for the next official SMART TRADERS competition announcement.',
+    },
+    {
+        id: 'cancelled-rescheduled',
+        label: 'Cancelled / rescheduling',
+        status: 'cancelled',
+        description:
+            'This competition has been cancelled and will be rescheduled. A new launch notice will be shared once the next challenge is ready.',
+    },
+    {
+        id: 'cancelled-fairness',
+        label: 'Cancelled / fairness review',
+        status: 'cancelled',
+        description:
+            'This competition has been cancelled to protect fairness for all traders. Please wait for the next official SMART TRADERS challenge.',
     },
 ];
 
