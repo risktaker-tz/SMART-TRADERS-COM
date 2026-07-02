@@ -158,7 +158,23 @@ const toDatetimeLocal = (value?: string | null) => {
 
 const fromDatetimeLocal = (value: string) => (value ? new Date(value).toISOString() : null);
 
-const addDuration = (startsAt: string | null | undefined, unit?: TCompetitionUnit, durationValue?: number) => {
+type TEditablePrize = Omit<TCompetitionPrize, 'prize_amount'> & {
+    prize_amount: number | string;
+};
+
+type TEditableCompetitionConfig = Omit<TCompetitionAdminConfig, 'duration_value' | 'prize_positions' | 'prizes'> & {
+    duration_value?: number | string;
+    prize_positions?: number | string;
+    prizes: TEditablePrize[];
+};
+
+const toBoundedNumber = (value: number | string | undefined, fallback: number, min: number, max?: number) => {
+    const parsed = Number(value);
+    const safeValue = Number.isFinite(parsed) ? parsed : fallback;
+    return Math.min(Math.max(safeValue, min), max ?? safeValue);
+};
+
+const addDuration = (startsAt: string | null | undefined, unit?: TCompetitionUnit, durationValue?: number | string) => {
     if (!startsAt) return null;
     const date = new Date(startsAt);
     if (!Number.isFinite(date.getTime())) return null;
@@ -172,7 +188,7 @@ const addDuration = (startsAt: string | null | undefined, unit?: TCompetitionUni
     return date.toISOString();
 };
 
-const createDefaultPrizes = (count = 3): TCompetitionPrize[] =>
+const createDefaultPrizes = (count = 3): TEditablePrize[] =>
     Array.from({ length: count }, (_, index) => ({
         rank_position: index + 1,
         prize_amount: 0,
@@ -180,7 +196,7 @@ const createDefaultPrizes = (count = 3): TCompetitionPrize[] =>
     }));
 
 const CompetitionManagement = observer(() => {
-    const [config, setConfig] = useState<TCompetitionAdminConfig>({
+    const [config, setConfig] = useState<TEditableCompetitionConfig>({
         feature_enabled: false,
         status: 'disabled',
         title: 'Trading Competition',
@@ -255,7 +271,7 @@ const CompetitionManagement = observer(() => {
         [config.competition_type, config.duration_value, config.starts_at]
     );
 
-    const updateConfig = <K extends keyof TCompetitionAdminConfig>(key: K, value: TCompetitionAdminConfig[K]) => {
+    const updateConfig = <K extends keyof TEditableCompetitionConfig>(key: K, value: TEditableCompetitionConfig[K]) => {
         setConfig(currentConfig => ({ ...currentConfig, [key]: value }));
     };
 
@@ -287,8 +303,8 @@ const CompetitionManagement = observer(() => {
         if (preset) updateConfig('description', preset.description);
     };
 
-    const updatePrizeCount = (value: number) => {
-        const nextCount = Math.min(Math.max(value, 1), 10);
+    const resizePrizes = (value: number | string | undefined) => {
+        const nextCount = toBoundedNumber(value, 3, 1, 10);
         setConfig(currentConfig => ({
             ...currentConfig,
             prize_positions: nextCount,
@@ -299,6 +315,14 @@ const CompetitionManagement = observer(() => {
         }));
     };
 
+    const updatePrizeCount = (value: string) => {
+        if (value === '') {
+            setConfig(currentConfig => ({ ...currentConfig, prize_positions: '' }));
+            return;
+        }
+        resizePrizes(value);
+    };
+
     const updatePrize = (rankPosition: number, field: keyof TCompetitionPrize, value: string) => {
         setConfig(currentConfig => ({
             ...currentConfig,
@@ -306,7 +330,21 @@ const CompetitionManagement = observer(() => {
                 prize.rank_position === rankPosition
                     ? {
                           ...prize,
-                          [field]: field === 'prize_amount' ? Number(value || 0) : value.toUpperCase(),
+                          [field]: field === 'prize_amount' ? value : value.toUpperCase(),
+                      }
+                    : prize
+            ),
+        }));
+    };
+
+    const normalizePrizeAmount = (rankPosition: number) => {
+        setConfig(currentConfig => ({
+            ...currentConfig,
+            prizes: currentConfig.prizes.map(prize =>
+                prize.rank_position === rankPosition
+                    ? {
+                          ...prize,
+                          prize_amount: Math.max(0, Number(prize.prize_amount || 0)),
                       }
                     : prize
             ),
@@ -318,15 +356,27 @@ const CompetitionManagement = observer(() => {
         setIsSaving(true);
 
         try {
+            const normalizedDuration = toBoundedNumber(config.duration_value, 1, 1);
+            const normalizedPrizePositions = toBoundedNumber(config.prize_positions, 3, 1, 10);
+            const normalizedPrizes: TCompetitionPrize[] = createDefaultPrizes(normalizedPrizePositions).map(defaultPrize => {
+                const currentPrize = config.prizes.find(prize => prize.rank_position === defaultPrize.rank_position);
+                return {
+                    rank_position: defaultPrize.rank_position,
+                    prize_amount: Math.max(0, Number(currentPrize?.prize_amount || 0)),
+                    prize_currency: String(currentPrize?.prize_currency || defaultPrize.prize_currency || 'USD').toUpperCase(),
+                };
+            });
             const startsAt =
                 config.starts_at || (config.status === 'active' ? new Date().toISOString() : config.starts_at);
-            const endsAt = addDuration(startsAt, config.competition_type, config.duration_value);
-            const nextConfig = {
+            const endsAt = addDuration(startsAt, config.competition_type, normalizedDuration);
+            const nextConfig: TCompetitionAdminConfig = {
                 ...config,
+                duration_value: normalizedDuration,
+                prize_positions: normalizedPrizePositions,
                 feature_enabled: PUBLIC_COMPETITION_STATUSES.includes(config.status),
                 starts_at: startsAt,
                 ends_at: endsAt,
-                prizes: config.prizes.slice(0, config.prize_positions || 3),
+                prizes: normalizedPrizes,
             };
             const saved = await saveCompetitionAdminConfig(nextConfig);
             if (!saved) throw new Error('Competition save failed');
@@ -526,8 +576,9 @@ const CompetitionManagement = observer(() => {
                             className='admin-login__input-field'
                             min='1'
                             type='number'
-                            value={config.duration_value || 1}
-                            onChange={event => updateConfig('duration_value', Math.max(1, Number(event.target.value || 1)))}
+                            value={config.duration_value ?? ''}
+                            onChange={event => updateConfig('duration_value', event.target.value)}
+                            onBlur={() => updateConfig('duration_value', toBoundedNumber(config.duration_value, 1, 1))}
                         />
                     </label>
                     <label className='admin-login__field'>
@@ -556,8 +607,9 @@ const CompetitionManagement = observer(() => {
                             min='1'
                             max='10'
                             type='number'
-                            value={config.prize_positions || 3}
-                            onChange={event => updatePrizeCount(Number(event.target.value || 1))}
+                            value={config.prize_positions ?? ''}
+                            onChange={event => updatePrizeCount(event.target.value)}
+                            onBlur={() => resizePrizes(config.prize_positions)}
                         />
                     </label>
                     <div className='admin-competition__prizes'>
@@ -571,6 +623,7 @@ const CompetitionManagement = observer(() => {
                                     type='number'
                                     value={prize.prize_amount}
                                     onChange={event => updatePrize(prize.rank_position, 'prize_amount', event.target.value)}
+                                    onBlur={() => normalizePrizeAmount(prize.rank_position)}
                                 />
                                 <input
                                     className='admin-login__input-field'
