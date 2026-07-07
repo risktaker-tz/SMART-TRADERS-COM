@@ -1,22 +1,28 @@
 -- Clean Smart Traders COM bot catalog.
--- Keep the default builder/runtime untouched, but expose only the protected
--- launch bots for the clean dsmarttraders.com start.
+-- Keep the default builder/runtime untouched, keep every admin category ready
+-- for future uploads, and expose only the protected launch bots for now.
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 INSERT INTO public.bot_categories (category_name, display_order, is_archived)
 VALUES
-    ('ADVANCED HEDGING BOTS', 10, false),
-    ('UP AND DOWN BOTS', 20, false)
+    ('DIGITS TRADING BOTS', 10, false),
+    ('UP AND DOWN BOTS', 20, false),
+    ('TOUCH/NO TOUCH BOTS', 30, false),
+    ('IN/OUT BOTS', 40, false),
+    ('ASIANS BOTS', 50, false),
+    ('RESET CALL/RESET PUT BOTS', 60, false),
+    ('HIGH/LOW TICKS BOTS', 70, false),
+    ('ONLY UPS & ONLY DOWNS BOTS', 80, false),
+    ('MULTIPLIERS BOTS', 90, false),
+    ('ACCUMULATORS BOTS', 100, false),
+    ('ADVANCED HEDGING BOTS', 110, false),
+    ('ACCUMULATORS', 120, false),
+    ('HYBRID BOTS', 130, false)
 ON CONFLICT (category_name) DO UPDATE
 SET display_order = EXCLUDED.display_order,
     is_archived = false,
     updated_at = now();
-
-UPDATE public.bot_categories
-SET is_archived = true,
-    updated_at = now()
-WHERE category_name NOT IN ('ADVANCED HEDGING BOTS', 'UP AND DOWN BOTS');
 
 DELETE FROM public.bots_data
 WHERE bot_name NOT IN ('ULTIMATE HEDGING BOT', 'CANDLE MASTER PRO SMART TRADER BOT')
