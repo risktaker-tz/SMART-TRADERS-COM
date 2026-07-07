@@ -514,8 +514,9 @@ class APIBase {
             );
         };
 
-        // Ported from protrades: subscribe to proposal_open_contract so run panel summary/transactions receive updates
-        const streamsToSubscribe = ['balance', 'transaction', 'proposal_open_contract'];
+        // Contract updates are subscribed per bought contract. A global proposal_open_contract
+        // subscription has no contract id and Deriv rejects it as an unknown proposal.
+        const streamsToSubscribe = ['balance', 'transaction'];
 
         await Promise.all(streamsToSubscribe.map(subscribeToStream));
         this.bridgeAccountMessages();
