@@ -2250,8 +2250,11 @@ export default Engine =>
             ).then(onSuccess);
         }
         purchaseBulk(contract_type, count) {
-            // Validate count
-            const bulkCount = Math.max(1, Math.min(1000, Math.floor(Number(count) || 1)));
+            const defaultBulkCount = 5;
+            const maxBulkCount = 10;
+            const requestedBulkCount = Number(count);
+            const normalizedBulkCount = Number.isFinite(requestedBulkCount) ? requestedBulkCount : defaultBulkCount;
+            const bulkCount = Math.max(1, Math.min(maxBulkCount, Math.floor(normalizedBulkCount)));
             
             // Prevent calling purchase twice
             if (this.store.getState().scope !== BEFORE_PURCHASE) {

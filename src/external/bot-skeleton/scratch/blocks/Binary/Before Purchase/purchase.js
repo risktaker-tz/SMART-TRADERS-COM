@@ -2,6 +2,9 @@ import { localize } from '@deriv-com/translations';
 import { getContractTypeOptions } from '../../../shared';
 import { excludeOptionFromContextMenu, modifyContextMenu } from '../../../utils';
 
+const DEFAULT_BULK_COUNT = '5';
+const MAX_BULK_COUNT = 10;
+
 window.Blockly.Blocks.purchase = {
     init() {
         this.jsonInit(this.definition());
@@ -67,7 +70,6 @@ window.Blockly.Blocks.purchase = {
             if (event.name === 'TYPE_LIST' || event.name === 'TRADETYPE_LIST') {
                 this.populatePurchaseList(event);
             } else if (event.name === 'NUM') {
-                // Validate bulk count input - cap at 10
                 this.validateBulkCount(event);
             }
         } else if (event.type === window.Blockly.Events.BLOCK_DRAG && !event.isStart && event.blockId === this.id) {
@@ -100,9 +102,8 @@ window.Blockly.Blocks.purchase = {
         const numField = connectedBlock.getField('NUM');
         if (numField) {
             const currentValue = parseFloat(numField.getValue());
-            if (!isNaN(currentValue) && currentValue > 10) {
-                // Cap at 10
-                numField.setValue('10');
+            if (!isNaN(currentValue) && currentValue > MAX_BULK_COUNT) {
+                numField.setValue(String(MAX_BULK_COUNT));
             }
         }
     },
@@ -112,7 +113,7 @@ window.Blockly.Blocks.purchase = {
         if (bulkCountInput && !bulkCountInput.connection.targetConnection && this.workspace) {
             const shadowBlock = this.workspace.newBlock('math_number_positive');
             shadowBlock.setShadow(true);
-            shadowBlock.setFieldValue('5', 'NUM');
+            shadowBlock.setFieldValue(DEFAULT_BULK_COUNT, 'NUM');
             shadowBlock.outputConnection.connect(bulkCountInput.connection);
             shadowBlock.initSvg();
             shadowBlock.render();
@@ -155,10 +156,9 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase = block => {
             block,
             'BULK_COUNT',
             window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC
-        ) || '5';
+        ) || DEFAULT_BULK_COUNT;
         
-        // Enforce maximum of 10 contracts - even for variables
-        const code = `Bot.purchaseBulk(${purchaseContract}, Math.min(Math.max(1, Math.floor(${bulkCount})), 10));\n`;
+        const code = `Bot.purchaseBulk(${purchaseContract}, Math.min(Math.max(1, Math.floor(${bulkCount})), ${MAX_BULK_COUNT}));\n`;
         return code;
     } else {
         const code = `if (window.BinaryBotPurchaseAllConfiguredContracts) {
