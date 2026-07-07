@@ -1041,9 +1041,15 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                         const is_same_contract = contract.contract_id === data.transaction.contract_id;
                         const is_open_contract = contract.status === 'open';
                         if (is_same_contract && is_open_contract) {
-                            doUntilDone(() => {
-                                api_base.api.send({ proposal_open_contract: 1, contract_id: contract.contract_id });
-                            }, ['PriceMoved']);
+                            api_base.api
+                                .send({ proposal_open_contract: 1, contract_id: contract.contract_id })
+                                .then(response => {
+                                    const openContract = response?.proposal_open_contract;
+                                    if (openContract?.contract_id) {
+                                        this.handleOpenContract?.(openContract);
+                                    }
+                                })
+                                .catch(() => null);
                         }
                     }, 1500);
                 }
