@@ -142,6 +142,11 @@ export default Engine =>
                 clearTimeout(this.transaction_recovery_timeout);
 
                 if (!is_hedge_contract) {
+                    if (Array.isArray(this.bulkContractIds)) {
+                        this.bulkContractIds = this.bulkContractIds.filter(
+                            contract_id => String(contract_id) !== String(contract.contract_id)
+                        );
+                    }
                     this.updateTotals(contract);
                     contractStatus({
                         id: 'contract.sold',

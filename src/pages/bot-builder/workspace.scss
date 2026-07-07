@@ -6,6 +6,7 @@
     width: calc(100vw - 3.2rem);
     height: var(--bot-content-height);
     top: 0;
+    overscroll-behavior: contain;
 
     @include mobile-or-tablet-screen {
         width: 100%;
@@ -31,4 +32,5 @@
     position: relative;
     touch-action: none;
     overflow: hidden;
+    overscroll-behavior: contain;
 }

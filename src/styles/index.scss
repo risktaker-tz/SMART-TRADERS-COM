@@ -7,12 +7,14 @@ body {
     min-height: 100svh;
     overflow-x: hidden;
     overflow-y: hidden; /* Prevent body scroll - layout container handles scrolling */
+    overscroll-behavior: none;
     
     /* Prevent white flash on landing page and enable body scrolling */
     &.landing-page-active {
         background: #0b0e18;
         overflow-y: auto; /* Only body scrolls for landing page */
         height: 100vh; /* Ensure body takes full height */
+        overscroll-behavior: auto;
     }
 }
 

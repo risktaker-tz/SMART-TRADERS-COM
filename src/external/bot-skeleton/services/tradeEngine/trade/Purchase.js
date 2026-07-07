@@ -2163,9 +2163,16 @@ export default Engine =>
                     buy,
                 });
 
-                // Ported from protrades: set contractId and dispatch; no explicit POC subscribe (OpenContract onMessage receives updates)
+                // Fast tick can start another contract before the previous one settles, so keep every active id tracked.
                 this.contractId = buy.contract_id;
-                this.bulkContractIds = [];
+                if (this.options?.fastTickExecutionEnabled) {
+                    this.bulkContractIds = Array.isArray(this.bulkContractIds) ? this.bulkContractIds : [];
+                    if (!this.bulkContractIds.some(contract_id => String(contract_id) === String(buy.contract_id))) {
+                        this.bulkContractIds.push(buy.contract_id);
+                    }
+                } else {
+                    this.bulkContractIds = [];
+                }
                 this.store.dispatch(purchaseSuccessful());
 
                 this.subscribeOpenContractSilently(buy.contract_id);
