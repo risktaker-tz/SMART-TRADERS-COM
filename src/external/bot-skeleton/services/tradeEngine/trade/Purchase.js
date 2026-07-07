@@ -2268,6 +2268,7 @@ export default Engine =>
 
             // Store contract IDs for tracking
             const contractIds = [];
+            this.bulkContractIds = [];
             
             // Create purchase function that can be called multiple times
             const createPurchasePromise = (index) => {
@@ -2281,18 +2282,19 @@ export default Engine =>
                             buy,
                         });
 
-                        if (!this.options?.fastTickExecutionEnabled) {
-                            // Subscribe to this specific contract's updates
-                            doUntilDone(() => {
-                                return api_base.api.send({
-                                    proposal_open_contract: 1,
-                                    contract_id: buy.contract_id,
-                                    subscribe: 1,
-                                });
-                            }).catch(() => {
-                                // Subscription error handled silently
+                        contractIds.push(buy.contract_id);
+                        this.bulkContractIds.push(buy.contract_id);
+                        this.contractId = buy.contract_id;
+
+                        doUntilDone(() => {
+                            return api_base.api.send({
+                                proposal_open_contract: 1,
+                                contract_id: buy.contract_id,
+                                subscribe: 1,
                             });
-                        }
+                        }).catch(() => {
+                            // Subscription error handled silently
+                        });
 
                         log(LogTypes.PURCHASE, { longcode: buy.longcode, transaction_id: buy.transaction_id });
                         // CRITICAL: Each contract counts as a separate run
@@ -2305,7 +2307,6 @@ export default Engine =>
                             buy_price: buy.buy_price,
                         });
 
-                        contractIds.push(buy.contract_id);
                         resolve(response);
                     };
 

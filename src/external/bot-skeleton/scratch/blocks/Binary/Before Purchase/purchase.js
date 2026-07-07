@@ -149,7 +149,9 @@ window.Blockly.Blocks.purchase = {
 window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase = block => {
     const purchaseList = block.getFieldValue('PURCHASE_LIST');
     const bulkEnabled = block.getFieldValue('BULK_ENABLED') === 'TRUE';
-    const purchaseContract = `(window.BinaryBotDynamicPurchaseContract || '${purchaseList}')`;
+    const purchaseContract =
+        `(window.BinaryBotDynamicPurchaseContract || '${purchaseList}' || ` +
+        `(window.BinaryBotPrivateContractTypes && window.BinaryBotPrivateContractTypes[0]) || 'CALL')`;
     
     if (bulkEnabled) {
         const bulkCount = window.Blockly.JavaScript.javascriptGenerator.valueToCode(
