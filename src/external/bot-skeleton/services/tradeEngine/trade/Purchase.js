@@ -726,7 +726,8 @@ export default Engine =>
 
             return api_base.api.send(fast_request).catch(error => {
                 const error_text = `${error?.error?.code ?? ''} ${error?.error?.message ?? ''}`.toLowerCase();
-                const is_subscribe_rejected = error_text.includes('subscribe');
+                const is_subscribe_rejected =
+                    error_text.includes('subscribe') || error_text.includes('unknown contract proposal');
 
                 if (is_subscribe_rejected) {
                     return api_base.api.send(request);
@@ -2327,7 +2328,7 @@ export default Engine =>
                     const action = () => {
                         this.accountInfo = api_base.account_info;
                         this.token = api_base.token;
-                        return this.buyWithFastContractStream(trade_option);
+                        return api_base.api.send(trade_option);
                     };
 
                     if (index === 0) {
@@ -2339,7 +2340,7 @@ export default Engine =>
                     }
 
                     const runAction = () =>
-                        doUntilDone(action).catch(error => {
+                        action().catch(error => {
                             if (isUnknownContractProposalError(error)) {
                                 return api_base.api.send(trade_option);
                             }
