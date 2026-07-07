@@ -2255,6 +2255,11 @@ export default Engine =>
             const requestedBulkCount = Number(count);
             const normalizedBulkCount = Number.isFinite(requestedBulkCount) ? requestedBulkCount : defaultBulkCount;
             const bulkCount = Math.max(1, Math.min(maxBulkCount, Math.floor(normalizedBulkCount)));
+            const isUnknownContractProposalError = error => {
+                const code = error?.error?.code || error?.code || '';
+                const message = error?.error?.message || error?.message || '';
+                return `${code} ${message}`.toLowerCase().includes('unknown contract proposal');
+            };
             
             // Prevent calling purchase twice
             if (this.store.getState().scope !== BEFORE_PURCHASE) {
@@ -2314,83 +2319,49 @@ export default Engine =>
                         reject(error);
                     };
 
-                    // Execute the purchase
-                    if (this.is_proposal_subscription_required) {
-                        const { id, askPrice } = this.selectProposal(contract_type);
+                    const trade_option = tradeOptionToBuy(contract_type, this.tradeOptions);
+                    const action = () => {
+                        this.accountInfo = api_base.account_info;
+                        this.token = api_base.token;
+                        return this.buyWithFastContractStream(trade_option);
+                    };
 
-                        const action = () => {
-                            this.accountInfo = api_base.account_info;
-                            this.token = api_base.token;
-                            return this.buyWithFastContractStream({ buy: id, price: askPrice });
-                        };
+                    if (index === 0) {
+                        this.isSold = false;
+                        contractStatus({
+                            id: 'contract.purchase_sent',
+                            data: this.tradeOptions.amount,
+                        });
+                    }
 
-                        if (index === 0) {
-                            this.isSold = false;
-                            contractStatus({
-                                id: 'contract.purchase_sent',
-                                data: askPrice,
-                            });
-                        }
+                    const runAction = () =>
+                        doUntilDone(action).catch(error => {
+                            if (isUnknownContractProposalError(error)) {
+                                return api_base.api.send(trade_option);
+                            }
+                            throw error;
+                        });
 
-                        if (!this.options.timeMachineEnabled) {
-                            doUntilDone(action).then(onSuccess).catch(onError);
-                        } else {
-                            recoverFromError(
-                                action,
-                                (errorCode, makeDelay) => {
-                                    if (errorCode !== 'DisconnectError') {
-                                        this.renewProposalsAfterPurchase();
-                                    } else {
-                                        this.clearProposals();
-                                    }
-
-                                    const unsubscribe = this.store.subscribe(() => {
-                                        const { scope, proposalsReady } = this.store.getState();
-                                        if (scope === BEFORE_PURCHASE && proposalsReady) {
-                                            makeDelay().then(() => this.observer.emit('REVERT', 'before'));
-                                            unsubscribe();
-                                        }
-                                    });
-                                },
-                                ['PriceMoved', 'InvalidContractProposal'],
-                                delayIndex++
-                            ).then(onSuccess).catch(onError);
-                        }
+                    if (!this.options.timeMachineEnabled) {
+                        runAction().then(onSuccess).catch(onError);
                     } else {
-                        const trade_option = tradeOptionToBuy(contract_type, this.tradeOptions);
-                        const action = () => {
-                            return this.buyWithFastContractStream(trade_option);
-                        };
-
-                        if (index === 0) {
-                            this.isSold = false;
-                            contractStatus({
-                                id: 'contract.purchase_sent',
-                                data: this.tradeOptions.amount,
-                            });
-                        }
-
-                        if (!this.options.timeMachineEnabled) {
-                            doUntilDone(action).then(onSuccess).catch(onError);
-                        } else {
-                            recoverFromError(
-                                action,
-                                (errorCode, makeDelay) => {
-                                    if (errorCode === 'DisconnectError') {
-                                        this.clearProposals();
+                        recoverFromError(
+                            runAction,
+                            (errorCode, makeDelay) => {
+                                if (errorCode === 'DisconnectError') {
+                                    this.clearProposals();
+                                }
+                                const unsubscribe = this.store.subscribe(() => {
+                                    const { scope } = this.store.getState();
+                                    if (scope === BEFORE_PURCHASE) {
+                                        makeDelay().then(() => this.observer.emit('REVERT', 'before'));
+                                        unsubscribe();
                                     }
-                                    const unsubscribe = this.store.subscribe(() => {
-                                        const { scope } = this.store.getState();
-                                        if (scope === BEFORE_PURCHASE) {
-                                            makeDelay().then(() => this.observer.emit('REVERT', 'before'));
-                                            unsubscribe();
-                                        }
-                                    });
-                                },
-                                ['PriceMoved', 'InvalidContractProposal'],
-                                delayIndex++
-                            ).then(onSuccess).catch(onError);
-                        }
+                                });
+                            },
+                            ['PriceMoved', 'InvalidContractProposal'],
+                            delayIndex++
+                        ).then(onSuccess).catch(onError);
                     }
                 });
             };

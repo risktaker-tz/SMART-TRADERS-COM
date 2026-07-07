@@ -38,6 +38,7 @@ const watchDuring = store =>
  * which leads to the same problem we try to solve. So prevTick is isolated
  */
 let prevTick;
+let fastTickSignal = 0;
 const watchScope = ({ store, stopScope, passScope, passFlag }) => {
     const currentState = store.getState();
     // in case watch is called after stop is fired
@@ -67,6 +68,11 @@ const watchScope = ({ store, stopScope, passScope, passFlag }) => {
             prevTick = newState.newTick;
         });
     });
+};
+
+export const dispatchFastTickSignal = store => {
+    fastTickSignal += 1;
+    store.dispatch({ type: constants.NEW_TICK, payload: `fast-${Date.now()}-${fastTickSignal}` });
 };
 
 export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Proposal(Ticks(Total(class {}))))))) {
@@ -120,6 +126,10 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.tradeOptions = { ...validated_trade_options, symbol: this.options.symbol };
         this.store.dispatch(start());
         this.checkLimits(validated_trade_options);
+
+        if (this.options?.fastTickExecutionEnabled) {
+            dispatchFastTickSignal(this.store);
+        }
 
         this.makeDirectPurchaseDecision();
     }
