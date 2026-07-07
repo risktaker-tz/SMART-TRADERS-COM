@@ -736,6 +736,26 @@ export default Engine =>
             });
         }
 
+        subscribeOpenContractSilently(contractId) {
+            if (!contractId) {
+                return;
+            }
+
+            api_base.api
+                .send({
+                    proposal_open_contract: 1,
+                    contract_id: contractId,
+                    subscribe: 1,
+                })
+                .then(response => {
+                    const contract = response?.proposal_open_contract;
+                    if (contract?.contract_id) {
+                        this.handleOpenContract?.(contract);
+                    }
+                })
+                .catch(() => null);
+        }
+
         createDirectHedgeBuyRequest({
             contractType,
             barrier,
@@ -2147,15 +2167,7 @@ export default Engine =>
                 this.bulkContractIds = [];
                 this.store.dispatch(purchaseSuccessful());
 
-                if (buy.contract_id) {
-                    doUntilDone(() =>
-                        api_base.api.send({
-                            proposal_open_contract: 1,
-                            contract_id: buy.contract_id,
-                            subscribe: 1,
-                        })
-                    ).catch(() => null);
-                }
+                this.subscribeOpenContractSilently(buy.contract_id);
 
                 if (this.is_proposal_subscription_required) {
                     this.renewProposalsAfterPurchase();
@@ -2291,15 +2303,7 @@ export default Engine =>
                         this.bulkContractIds.push(buy.contract_id);
                         this.contractId = buy.contract_id;
 
-                        doUntilDone(() => {
-                            return api_base.api.send({
-                                proposal_open_contract: 1,
-                                contract_id: buy.contract_id,
-                                subscribe: 1,
-                            });
-                        }).catch(() => {
-                            // Subscription error handled silently
-                        });
+                        this.subscribeOpenContractSilently(buy.contract_id);
 
                         log(LogTypes.PURCHASE, { longcode: buy.longcode, transaction_id: buy.transaction_id });
                         // CRITICAL: Each contract counts as a separate run
