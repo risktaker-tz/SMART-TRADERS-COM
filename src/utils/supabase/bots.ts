@@ -39,22 +39,6 @@ type TGeneratedFreeBot = Omit<TBotData, 'category_id' | 'category_name'> & {
 
 const GENERATED_FREE_BOTS: TGeneratedFreeBot[] = [
     {
-        uuid: 'generated-odd-under7-even-over2-distribution',
-        bot_id: '7107',
-        bot_name: 'Odd Under 7 / Even Over 2 Distribution',
-        bot_description:
-            'Trades UNDER 7 when the last two digits are odd digits below 7 and the top-three digit distribution excludes 7, 8, and 9. Otherwise it waits for an OVER 2 setup where the last two digits are even digits above 2 and the top-three distribution excludes 0, 1, and 2. Run-start controls use 10% of balance by default, then 20% of balance after a loss until a win resets the stake.',
-        bot_file_url: '/generated-bots/odd-under7-even-over2-distribution.xml?v=1780775000',
-        created_at: '2026-06-06T00:00:00.000Z',
-        updated_at: '2026-06-06T00:00:00.000Z',
-        is_archived: false,
-        is_featured: false,
-        featured_order: null,
-        featured_at: null,
-        category_hint: 'DIGITS',
-        category_fallback: 'DIGITS TRADING BOTS',
-    },
-    {
         uuid: 'generated-candle-master-pro-smart-trader',
         bot_id: '3150',
         bot_name: 'CANDLE MASTER PRO SMART TRADER BOT',

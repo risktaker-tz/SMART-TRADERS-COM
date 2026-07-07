@@ -76,6 +76,8 @@ const HedgeContractTypeBlock = ({
     </Block>
 );
 
+const ENABLE_EXPERIMENTAL_HEDGING_TOOLBOX = false;
+
 export const ToolboxItems = () =>
     ReactDomServer.renderToStaticMarkup(
         <Xml xmlns='http://www.w3.org/1999/xhtml' id='toolbox'>
@@ -306,6 +308,7 @@ export const ToolboxItems = () =>
                     </Value>
                 </Block>
             </Category>
+            {ENABLE_EXPERIMENTAL_HEDGING_TOOLBOX && (
             <Category id='hedging' name={localize('Hedging')}>
                 <Category id='hedging_over_under' name={localize('Over/Under hedge')}>
                     <Block type='purchase_over_under_hedge'>
@@ -729,6 +732,7 @@ export const ToolboxItems = () =>
                     <Block type='hedge_pair_event_details' />
                 </Category>
             </Category>
+            )}
             <Category id='advanced_market' name={localize('Advanced')}>
                 <Category id='advanced_money_management' name={localize('Money management')}>
                     <Block type='money_set_stake_variable'>
