@@ -2318,7 +2318,11 @@ export default Engine =>
             const createPurchasePromise = (proposal, index) => {
                 return new Promise((resolve, reject) => {
                     const onSuccess = response => {
-                        const { buy } = response;
+                        const buy = response?.buy || response;
+
+                        if (!buy?.contract_id || !buy?.transaction_id) {
+                            throw new Error('Bulk buy response did not include contract details.');
+                        }
 
                         contractStatus({
                             id: 'contract.purchase_received',
@@ -2343,7 +2347,7 @@ export default Engine =>
                             buy_price: buy.buy_price,
                         });
 
-                        resolve(response);
+                        resolve({ buy });
                     };
 
                     const onError = (error) => {
