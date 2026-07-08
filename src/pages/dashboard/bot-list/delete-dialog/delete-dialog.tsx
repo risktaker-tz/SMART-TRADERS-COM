@@ -11,6 +11,9 @@ import { TStrategy } from '@/types';
 import { localize } from '@deriv-com/translations';
 import './delete-dialog.scss';
 
+const isDefaultUnsavedStrategy = (strategy?: TStrategy) =>
+    strategy?.name === localize('Untitled Bot') && String(strategy?.save_type || '').toLowerCase() === 'unsaved';
+
 const DeleteDialog = observer(() => {
     const { load_modal, dashboard } = useStore();
     const {
@@ -24,7 +27,16 @@ const DeleteDialog = observer(() => {
     } = load_modal;
     const { setOpenSettings } = dashboard;
 
-    const resetStrategiesAfterDelete = async (deleted_strategy_id: string, updated_workspaces: Array<TStrategy>) => {
+    const resetStrategiesAfterDelete = async (
+        deleted_strategy_id: string,
+        deleted_strategy: TStrategy | undefined,
+        updated_workspaces: Array<TStrategy>
+    ) => {
+        if (selected_strategy_id === deleted_strategy_id && isDefaultUnsavedStrategy(deleted_strategy)) {
+            resetBotBuilderStrategy();
+            return;
+        }
+
         if (updated_workspaces.length) {
             if (selected_strategy_id === deleted_strategy_id) {
                 await loadStrategyToBuilder(updated_workspaces?.[0]);
@@ -38,13 +50,16 @@ const DeleteDialog = observer(() => {
 
     const removeBotStrategy = async (strategy_id: string) => {
         const workspaces = await getSavedWorkspaces();
+        const deleted_strategy = workspaces.find(
+            (strategy_from_workspace: TStrategy) => strategy_from_workspace.id === strategy_id
+        );
         const updated_workspaces = workspaces.filter(
             (strategy_from_workspace: TStrategy) => strategy_from_workspace.id !== strategy_id
         );
         setDashboardStrategies(updated_workspaces);
         // TODO: Need to move this to skeleton
         localForage.setItem('saved_workspaces', LZString.compress(JSON.stringify(updated_workspaces)));
-        await resetStrategiesAfterDelete(strategy_id, updated_workspaces);
+        await resetStrategiesAfterDelete(strategy_id, deleted_strategy, updated_workspaces);
         onToggleDeleteDialog(false);
     };
     return (

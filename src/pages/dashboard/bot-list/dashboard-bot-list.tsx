@@ -9,7 +9,6 @@ import Dialog from '@/components/shared_ui/dialog';
 import Text from '@/components/shared_ui/text';
 import { DBOT_TABS } from '@/constants/bot-contents';
 import { getSavedWorkspaces } from '@/external/bot-skeleton';
-import main_xml from '@/external/bot-skeleton/scratch/xml/main.xml';
 import { useStore } from '@/hooks/useStore';
 import { TStrategy } from '@/types';
 import { Localize, localize } from '@deriv-com/translations';
@@ -38,20 +37,6 @@ const HEADERS: THeader[] = [
     },
 ];
 
-const getBlockTypeSignature = (xml: string) => {
-    try {
-        const xmlDoc = new DOMParser().parseFromString(xml, 'text/xml');
-        return Array.from(xmlDoc.getElementsByTagName('block'))
-            .map(block => block.getAttribute('type') || '')
-            .sort()
-            .join('|');
-    } catch {
-        return '';
-    }
-};
-
-const defaultWorkspaceSignature = getBlockTypeSignature(main_xml);
-
 export const getDashboardManageableStrategies = (strategies: { [key: string]: string }[] = []) =>
     strategies.filter(strategy => {
         const name = (strategy?.name || '').trim();
@@ -61,12 +46,11 @@ export const getDashboardManageableStrategies = (strategies: { [key: string]: st
         if (!xml) return false;
         if (!name) return false;
         if (!saveType || saveType === 'null' || saveType === 'undefined') return false;
-
-        const isDefaultShell = getBlockTypeSignature(xml) === defaultWorkspaceSignature;
-        const isDefaultUntitledWorkspace =
-            name === localize('Untitled Bot') && saveType === 'unsaved' && isDefaultShell;
-        return !isDefaultUntitledWorkspace;
+        return true;
     });
+
+const isDefaultUnsavedStrategy = (strategy?: TStrategy) =>
+    strategy?.name === localize('Untitled Bot') && String(strategy?.save_type || '').toLowerCase() === 'unsaved';
 
 const DashboardBotList = observer(() => {
     const { load_modal, dashboard } = useStore();
@@ -158,13 +142,16 @@ const DashboardBotList = observer(() => {
 
         const selected_ids = new Set(selected_manageable_strategy_ids);
         const workspaces = await getSavedWorkspaces();
+        const deleted_selected_strategy = workspaces.find((strategy: TStrategy) => strategy.id === selected_strategy_id);
         const updated_workspaces = workspaces.filter((strategy: TStrategy) => !selected_ids.has(strategy.id));
 
         setDashboardStrategies(updated_workspaces);
         await localForage.setItem('saved_workspaces', LZString.compress(JSON.stringify(updated_workspaces)));
 
         if (selected_ids.has(selected_strategy_id)) {
-            if (updated_workspaces.length) {
+            if (isDefaultUnsavedStrategy(deleted_selected_strategy)) {
+                resetBotBuilderStrategy();
+            } else if (updated_workspaces.length) {
                 setSelectedStrategyId(updated_workspaces[0].id);
                 await loadStrategyToBuilder(updated_workspaces[0]);
             } else {

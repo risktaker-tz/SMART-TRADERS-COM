@@ -305,16 +305,9 @@ export default Engine =>
 
             return new Promise(resolve => {
                 let settled = false;
-                let listenerKey = null;
-                let timeout = null;
-
                 const settle = epoch => {
                     if (settled) return;
                     settled = true;
-                    if (timeout) clearTimeout(timeout);
-                    if (listenerKey) {
-                        this.$scope.ticksService.stopMonitor({ symbol, key: listenerKey }).catch(() => null);
-                    }
                     resolve(epoch || getCurrentKey() || previousKey);
                 };
 
@@ -327,17 +320,9 @@ export default Engine =>
                 };
 
                 this.$scope.ticksService
-                    .monitor({ symbol, callback })
-                    .then(key => {
-                        listenerKey = key;
-                        const latestKey = getCurrentKey();
-                        if (latestKey && latestKey !== previousKey) {
-                            settle(latestKey);
-                        }
-                    })
+                    .waitForNextTick(symbol, 1200)
+                    .then(callback)
                     .catch(() => settle(getCurrentKey()));
-
-                timeout = setTimeout(() => settle(getCurrentKey()), 3000);
             });
         }
 

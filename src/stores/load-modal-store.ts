@@ -319,6 +319,9 @@ export default class LoadModalStore {
             workspace.asyncClear();
             window.Blockly.Xml.domToWorkspace(window.Blockly.utils.xml.textToDom(workspace.cached_xml.main), workspace);
             workspace.strategy_to_load = workspace.cached_xml.main;
+            workspace.current_strategy_id = window.Blockly.utils.idGenerator.genUid();
+            this.selected_strategy_id = '';
+            this.current_workspace_id = workspace.current_strategy_id;
         }
     };
 

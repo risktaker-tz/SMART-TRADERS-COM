@@ -63,6 +63,7 @@ export default class TicksService {
         this.candles = new Map();
         this.tickListeners = new Map();
         this.ohlcListeners = new Map();
+        this.tickWaiters = new Map();
         this.subscriptions = new Map();
         this.ticks_history_promise = null;
         this.active_symbols_promise = null;
@@ -197,6 +198,33 @@ export default class TicksService {
         if (listeners) {
             listeners.forEach(callback => callback(this.ticks.get(symbol)));
         }
+
+        const waiters = this.tickWaiters.get(symbol);
+        if (waiters?.length) {
+            this.tickWaiters = this.tickWaiters.delete(symbol);
+            waiters.forEach(waiter => {
+                clearTimeout(waiter.timeout);
+                waiter.resolve(this.ticks.get(symbol));
+            });
+        }
+    }
+
+    waitForNextTick(symbol, timeoutMs = 1200) {
+        return new Promise(resolve => {
+            const waiters = this.tickWaiters.get(symbol) || [];
+            const waiter = {
+                resolve,
+                timeout: setTimeout(() => {
+                    const activeWaiters = this.tickWaiters.get(symbol) || [];
+                    this.tickWaiters = this.tickWaiters.set(
+                        symbol,
+                        activeWaiters.filter(item => item !== waiter)
+                    );
+                    resolve(this.ticks.get(symbol) || []);
+                }, timeoutMs),
+            };
+            this.tickWaiters = this.tickWaiters.set(symbol, [...waiters, waiter]);
+        });
     }
 
     updateCandlesAndCallListeners(address, candles) {
