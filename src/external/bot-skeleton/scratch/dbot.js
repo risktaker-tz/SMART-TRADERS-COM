@@ -367,9 +367,7 @@ class DBot {
                     sleep(window.BinaryBotPrivateFastTickExecutionEnabled ? 0.01 : 1);
                     continue;
                 }
-                if (window.BinaryBotPrivateFastTickExecutionEnabled) {
-                    BinaryBotPrivateRun(BinaryBotPrivateDuringPurchase);
-                } else {
+                if (!window.BinaryBotPrivateFastTickExecutionEnabled) {
                     while (watch('during')) {
                         BinaryBotPrivateTickAnalysis();
                         BinaryBotPrivateRun(BinaryBotPrivateDuringPurchase);

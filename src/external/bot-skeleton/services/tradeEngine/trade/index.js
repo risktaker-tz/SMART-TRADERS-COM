@@ -151,6 +151,11 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const tradeReplaceKey = this.activeCandleOpenTradeCountdown?.replaceKey;
         const tradeBlockId = this.activeCandleOpenTradeCountdown?.blockId;
         const stoppedScanToken = `stopped:${Date.now()}`;
+        const hadCandleOpenMonitor = Boolean(monitorReplaceKey || monitorBlockId);
+        const hadActiveTradeCountdown = Boolean(tradeReplaceKey || tradeBlockId);
+        const hadMarketScan =
+            this.multiMarketSynchronizedEntryScanInProgress ||
+            Boolean(this.pendingMultiMarketScanToken && !`${this.pendingMultiMarketScanToken}`.startsWith('stopped:'));
 
         this.runtimeMonitorsStopped = true;
         this.clearCandleOpenRuntimeMonitors?.();
@@ -160,21 +165,25 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.multiMarketSynchronizedEntryScanInProgress = false;
         this.candleOpenWaitingForEntry = false;
 
-        notify('journal__text--info', 'Bot stopped: candle-open monitoring is off.', {
-            block_id: monitorBlockId,
-            replace_key: monitorReplaceKey || 'candle-open-monitor-stopped',
-        });
+        if (hadCandleOpenMonitor) {
+            notify('journal__text--info', 'Bot stopped: candle-open monitoring is off.', {
+                block_id: monitorBlockId,
+                replace_key: monitorReplaceKey || 'candle-open-monitor-stopped',
+            });
+        }
 
-        if (tradeReplaceKey) {
+        if (hadActiveTradeCountdown) {
             notify('journal__text--info', 'Bot stopped: active candle countdown is off.', {
                 block_id: tradeBlockId,
                 replace_key: tradeReplaceKey,
             });
         }
 
-        notify('journal__text--info', 'Bot stopped: market evaluation is off.', {
-            replace_key: 'multi-market-pre-entry-scan',
-        });
+        if (hadMarketScan) {
+            notify('journal__text--info', 'Bot stopped: market evaluation is off.', {
+                replace_key: 'multi-market-pre-entry-scan',
+            });
+        }
 
         api_base.toggleRunButton(false);
     }

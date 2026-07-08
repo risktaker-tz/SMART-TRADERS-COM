@@ -2275,7 +2275,7 @@ export default Engine =>
             const requestedBulkCount = Number(count);
             const normalizedBulkCount = Number.isFinite(requestedBulkCount) ? requestedBulkCount : defaultBulkCount;
             const bulkCount = Math.max(1, Math.min(maxBulkCount, Math.floor(normalizedBulkCount)));
-            
+
             // Prevent calling purchase twice
             if (this.store.getState().scope !== BEFORE_PURCHASE) {
                 return Promise.resolve();
@@ -2286,13 +2286,41 @@ export default Engine =>
                 return this.purchase(contract_type);
             }
 
-            // Store contract IDs for tracking
-            const contractIds = [];
             this.bulkContractIds = [];
-            
-            const createPurchasePromise = (index) => {
-                return new Promise((resolve, reject) => {
-                    const onSuccess = response => {
+
+            this.isSold = false;
+            contractStatus({
+                id: 'contract.purchase_sent',
+                data: this.tradeOptions.amount,
+            });
+
+            const isRetryableBulkError = error => {
+                const code = error?.error?.code || error?.code || error?.name || '';
+                const message = error?.error?.message || error?.message || '';
+                const errorText = `${code} ${message}`.toLowerCase();
+
+                return (
+                    errorText.includes('unknown contract proposal') ||
+                    errorText.includes('invalidcontractproposal') ||
+                    errorText.includes('price moved') ||
+                    errorText.includes('wrongresponse') ||
+                    errorText.includes('buycontractfailure') ||
+                    errorText.includes('getproposalfailure')
+                );
+            };
+
+            const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+
+            const buyBulkLeg = async index => {
+                let lastError = null;
+
+                for (let attempt = 0; attempt < 3; attempt++) {
+                    try {
+                        this.accountInfo = api_base.account_info;
+                        this.token = api_base.token;
+
+                        const trade_option = tradeOptionToBuy(contract_type, this.tradeOptions);
+                        const response = await this.buyWithFastContractStream(trade_option);
                         const buy = response?.buy || response;
 
                         if (!buy?.contract_id || !buy?.transaction_id) {
@@ -2305,15 +2333,11 @@ export default Engine =>
                             buy,
                         });
 
-                        contractIds.push(buy.contract_id);
                         this.bulkContractIds.push(buy.contract_id);
                         this.contractId = buy.contract_id;
-
                         this.subscribeOpenContractSilently(buy.contract_id);
 
                         log(LogTypes.PURCHASE, { longcode: buy.longcode, transaction_id: buy.transaction_id });
-                        // CRITICAL: Each contract counts as a separate run
-                        // 5 contracts = 5 runs (not 1 run with 5 contracts)
                         info({
                             accountID: this.accountInfo.loginid,
                             totalRuns: this.updateAndReturnTotalRuns(),
@@ -2322,121 +2346,34 @@ export default Engine =>
                             buy_price: buy.buy_price,
                         });
 
-                        resolve({ buy });
-                    };
-
-                    const onError = (error) => {
-                        reject(error);
-                    };
-
-                    const trade_option = tradeOptionToBuy(contract_type, this.tradeOptions);
-                    const launchDelayMs = index * 120;
-                    const bulkBuy = () => {
-                        if (typeof api_base.api.buyFromParametersLegacy === 'function') {
-                            const proposal_request = {
-                                proposal: 1,
-                                ...(trade_option.parameters || {}),
-                            };
-
-                            return api_base.api
-                                .buyFromParametersLegacy(trade_option, proposal_request)
-                                .then(response => {
-                                    if (response?.buy?.transaction_id) {
-                                        return response;
-                                    }
-                                    return api_base.api.send(trade_option);
-                                });
-                        }
-
-                        return api_base.api.send(trade_option);
-                    };
-                    const action = () => {
-                        this.accountInfo = api_base.account_info;
-                        this.token = api_base.token;
-                        return new Promise(resolveDelay => setTimeout(resolveDelay, launchDelayMs)).then(() =>
-                            bulkBuy()
-                        );
-                    };
-
-                    if (index === 0) {
-                        this.isSold = false;
-                        contractStatus({
-                            id: 'contract.purchase_sent',
-                            data: this.tradeOptions.amount,
-                        });
-                    }
-
-                    const runAction = () =>
-                        action().catch(error => {
-                            const code = error?.error?.code || error?.code || '';
-                            const message = error?.error?.message || error?.message || '';
-                            const isUnknownContractProposal = `${code} ${message}`
-                                .toLowerCase()
-                                .includes('unknown contract proposal');
-
-                            if (isUnknownContractProposal) {
-                                return new Promise(resolveDelay => setTimeout(resolveDelay, 250)).then(() =>
-                                    bulkBuy()
-                                );
-                            }
-
+                        return { buy, index };
+                    } catch (error) {
+                        lastError = error;
+                        if (!isRetryableBulkError(error) || attempt === 2) {
                             throw error;
-                        });
-
-                    if (!this.options.timeMachineEnabled) {
-                        runAction().then(onSuccess).catch(onError);
-                    } else {
-                        recoverFromError(
-                            runAction,
-                            (errorCode, makeDelay) => {
-                                if (errorCode === 'DisconnectError') {
-                                    this.clearProposals();
-                                }
-                                const unsubscribe = this.store.subscribe(() => {
-                                    const { scope } = this.store.getState();
-                                    if (scope === BEFORE_PURCHASE) {
-                                        makeDelay().then(() => this.observer.emit('REVERT', 'before'));
-                                        unsubscribe();
-                                    }
-                                });
-                            },
-                            ['PriceMoved', 'InvalidContractProposal'],
-                            delayIndex++
-                        ).then(onSuccess).catch(onError);
+                        }
+                        await wait(150 + attempt * 150);
                     }
-                });
+                }
+
+                throw lastError || new Error('Bulk buy failed.');
             };
 
-            const purchasePromises = [];
-            for (let i = 0; i < bulkCount; i++) {
-                purchasePromises.push(createPurchasePromise(i));
-            }
+            return Promise.all([...Array(bulkCount)].map((_, index) => buyBulkLeg(index))).then(responses => {
+                const orderedContractIds = responses
+                    .sort((left, right) => left.index - right.index)
+                    .map(response => response.buy.contract_id);
 
-            return Promise.all(purchasePromises).then(responses => {
-                // After all purchases complete, mark as ready for proposals
+                this.bulkContractIds = orderedContractIds;
+                this.contractId = orderedContractIds[orderedContractIds.length - 1];
+
                 this.store.dispatch(purchaseSuccessful());
-                
+
                 if (this.is_proposal_subscription_required) {
                     this.renewProposalsAfterPurchase();
                 }
 
                 delayIndex = 0;
-                
-                // Store ALL contract IDs for bulk purchases
-                if (responses.length > 0) {
-                    // Clear previous bulk contracts
-                    this.bulkContractIds = [];
-                    
-                    // Add all contract IDs
-                    responses.forEach(response => {
-                        this.bulkContractIds.push(response.buy.contract_id);
-                    });
-                    
-                    // Set main contractId to the last one (for backward compatibility)
-                    const lastResponse = responses[responses.length - 1];
-                    this.contractId = lastResponse.buy.contract_id;
-                }
-
                 return responses;
             }).catch(error => {
                 throw error;
