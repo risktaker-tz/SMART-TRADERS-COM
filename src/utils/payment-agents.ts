@@ -170,23 +170,37 @@ const toSearchParams = (params: Record<string, string>) => {
     return searchParams.toString();
 };
 
-export const fetchPaymentAgents = async (account: TPaymentAccount) => {
-    const query = toSearchParams({ currency: account.currency, country: account.country });
+const normalizeAgentList = (data: TPaymentAgent[] | { agents?: TPaymentAgent[] }) =>
+    Array.isArray(data) ? data : data.agents || [];
+
+const sortPaymentAgents = (agents: TPaymentAgent[]) =>
+    [...agents].sort((first, second) => {
+        if (first.is_listed !== second.is_listed) return first.is_listed ? -1 : 1;
+        return `${first.name || first.summary || first.id}`.localeCompare(`${second.name || second.summary || second.id}`);
+    });
+
+const fetchAgentsForQuery = async (account: TPaymentAccount, country = '') => {
+    const query = toSearchParams({ currency: account.currency, country });
     const data = await paymentAgentRequest<TPaymentAgent[] | { agents?: TPaymentAgent[] }>(
         `/payment-agents/v1/agents${query ? `?${query}` : ''}`,
         { token: account.token }
     );
-    const agents = Array.isArray(data) ? data : data.agents || [];
 
-    if (agents.length || !account.country) return agents;
+    return normalizeAgentList(data);
+};
 
-    const fallbackQuery = toSearchParams({ currency: account.currency });
-    const fallbackData = await paymentAgentRequest<TPaymentAgent[] | { agents?: TPaymentAgent[] }>(
-        `/payment-agents/v1/agents${fallbackQuery ? `?${fallbackQuery}` : ''}`,
-        { token: account.token }
-    );
+export const fetchPaymentAgents = async (account: TPaymentAccount) => {
+    const primaryAgents = account.country ? await fetchAgentsForQuery(account, account.country) : [];
+    const settledCurrencyAgents = await Promise.allSettled([fetchAgentsForQuery(account)]);
+    const agentsById = new Map<string, TPaymentAgent>();
 
-    return Array.isArray(fallbackData) ? fallbackData : fallbackData.agents || [];
+    [primaryAgents, ...settledCurrencyAgents.map(result => (result.status === 'fulfilled' ? result.value : []))].forEach(agentList => {
+        agentList.forEach(agent => {
+            agentsById.set(`${agent.id}`, agent);
+        });
+    });
+
+    return sortPaymentAgents(Array.from(agentsById.values()));
 };
 
 export const fetchPaymentAgentStatistics = async (token?: string) =>

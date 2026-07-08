@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
     BadgeDollarSign,
+    Camera,
     CheckCircle2,
     Copy,
+    Download,
     Info,
+    Mail,
     RefreshCw,
     Search,
     ShieldCheck,
@@ -36,6 +39,8 @@ type TOperationStatus = {
     text: string;
 };
 
+type TPaymentMode = 'deposit' | 'withdraw';
+
 const getErrorMessage = (error: unknown) => {
     if (error instanceof PaymentAgentApiError) {
         if (error.status === 401 || error.status === 403) {
@@ -57,6 +62,7 @@ const Payments = () => {
     const [selectedAgentId, setSelectedAgentId] = useState<string>('');
     const [selectedAgentDetails, setSelectedAgentDetails] = useState<TPaymentAgent | null>(null);
     const [searchTerm, setSearchTerm] = useState('');
+    const [paymentMode, setPaymentMode] = useState<TPaymentMode>('deposit');
     const [isLoading, setIsLoading] = useState(true);
     const [isRefreshingAgent, setIsRefreshingAgent] = useState(false);
     const [status, setStatus] = useState<TOperationStatus | null>(null);
@@ -68,6 +74,7 @@ const Payments = () => {
     const [isSubmittingWithdrawal, setIsSubmittingWithdrawal] = useState(false);
     const [isCheckingWithdrawal, setIsCheckingWithdrawal] = useState(false);
     const [needsPaymentReconnect, setNeedsPaymentReconnect] = useState(false);
+    const [hasRequestedWithdrawCode, setHasRequestedWithdrawCode] = useState(false);
 
     const activeAgent = useMemo(
         () => agents.find(agent => `${agent.id}` === selectedAgentId) || selectedAgentDetails,
@@ -124,12 +131,12 @@ const Payments = () => {
             ]);
             setAgents(agentList);
             setStatistics(stats);
-            setSelectedAgentId(current => current || `${agentList[0]?.id || ''}`);
+            setSelectedAgentId(current => (current && agentList.some(agent => `${agent.id}` === current) ? current : `${agentList[0]?.id || ''}`));
             if (!agentList.length) {
                 setStatus({
                     tone: 'info',
                     text: localize(
-                        'No agents are available for this currency right now. Try another real account currency or check again later.'
+                        'No payment agents are available for this currency right now. Try another real account currency or check again later.'
                     ),
                 });
             }
@@ -197,6 +204,7 @@ const Payments = () => {
         setStatus(null);
         try {
             await requestWithdrawalVerificationCode(account, activeAgent.id, withdrawAmount);
+            setHasRequestedWithdrawCode(true);
             setStatus({
                 tone: 'success',
                 text: localize('Verification code requested. Check your Deriv registered email or phone.'),
@@ -264,216 +272,307 @@ const Payments = () => {
         }
     };
 
+    const downloadWithdrawalScreenshot = () => {
+        const canvas = document.createElement('canvas');
+        const context = canvas.getContext('2d');
+        if (!context) return;
+
+        const rows = [
+            ['Account', account?.loginid || 'Not available'],
+            ['Agent', activeAgent ? getAgentName(activeAgent) : 'Not selected'],
+            ['Amount', `${withdrawAmount || '0'} ${account?.currency || ''}`.trim()],
+            ['Request ID', withdrawRequestId || 'Pending'],
+            ['Generated', new Date().toLocaleString()],
+        ];
+
+        canvas.width = 960;
+        canvas.height = 560;
+        context.fillStyle = '#ffffff';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.fillStyle = '#101722';
+        context.fillRect(0, 0, canvas.width, 120);
+        context.fillStyle = '#ffffff';
+        context.font = '700 34px Arial';
+        context.fillText('SMART TRADERS', 48, 52);
+        context.font = '600 22px Arial';
+        context.fillText('Withdrawal Screenshot', 48, 88);
+        context.fillStyle = '#111722';
+        context.font = '700 24px Arial';
+        context.fillText('Payment Agent Withdrawal', 48, 170);
+        context.font = '16px Arial';
+        context.fillStyle = '#687385';
+        context.fillText('Use this screenshot as your in-app withdrawal reference.', 48, 198);
+
+        rows.forEach(([label, value], index) => {
+            const top = 245 + index * 52;
+            context.fillStyle = '#f8fbff';
+            context.fillRect(48, top - 28, 864, 42);
+            context.fillStyle = '#687385';
+            context.font = '700 15px Arial';
+            context.fillText(label, 70, top);
+            context.fillStyle = '#111722';
+            context.font = '700 16px Arial';
+            context.fillText(value, 260, top);
+        });
+
+        const link = document.createElement('a');
+        link.href = canvas.toDataURL('image/png');
+        link.download = `smart-traders-withdrawal-${account?.loginid || 'account'}-${Date.now()}.png`;
+        link.click();
+    };
+
+    const renderAgentList = () => (
+        <div className='payments-agent-browser'>
+            <div className='payments-agent-browser__header'>
+                <div>
+                    <h2>{localize('Payment Agents')}</h2>
+                    <p>{localize('Available Deriv payment agents for your account country and currency.')}</p>
+                </div>
+                <Search size={20} />
+            </div>
+            <input
+                className='payments-input'
+                type='search'
+                value={searchTerm}
+                placeholder={localize('Search by name, method, or email')}
+                onChange={event => setSearchTerm(event.target.value)}
+            />
+            {isLoading ? (
+                <div className='payments-empty'>{localize('Loading payment agents...')}</div>
+            ) : (
+                <div className='payments-agent-list'>
+                    {filteredAgents.map(agent => (
+                        <button
+                            className={`payments-agent-card${
+                                `${agent.id}` === selectedAgentId ? ' payments-agent-card--active' : ''
+                            }`}
+                            key={agent.id}
+                            type='button'
+                            onClick={() => setSelectedAgentId(`${agent.id}`)}
+                        >
+                            <strong>{getAgentName(agent)}</strong>
+                            <span>{(agent.payment_methods || []).join(', ') || localize('Local payment methods')}</span>
+                        </button>
+                    ))}
+                    {!filteredAgents.length && <div className='payments-empty'>{localize('No matching agents found.')}</div>}
+                </div>
+            )}
+        </div>
+    );
+
+    const renderAgentDetails = () => (
+        <div className='payments-agent-details'>
+            <div className='payments-panel__header'>
+                <div>
+                    <h2>{activeAgent ? getAgentName(activeAgent) : localize('Agent details')}</h2>
+                    <p>{isRefreshingAgent ? localize('Refreshing details...') : localize('Confirm the agent details before continuing.')}</p>
+                </div>
+                <BadgeDollarSign size={22} />
+            </div>
+            {activeAgent ? (
+                <div className='payments-details'>
+                    <div>
+                        <span>{localize('Limits')}</span>
+                        <strong>
+                            {agentBounds.min || agentBounds.max
+                                ? `${agentBounds.min || 0} - ${agentBounds.max || localize('No max')} ${account?.currency || ''}`
+                                : localize('Not provided')}
+                        </strong>
+                    </div>
+                    <div>
+                        <span>{localize('Email')}</span>
+                        <strong>{activeAgent.email || localize('Not provided')}</strong>
+                    </div>
+                    <div>
+                        <span>{localize('Phone')}</span>
+                        <strong>{(activeAgent.phone_numbers || []).join(', ') || localize('Not provided')}</strong>
+                    </div>
+                    <div>
+                        <span>{localize('Methods')}</span>
+                        <strong>{(activeAgent.payment_methods || []).join(', ') || localize('Local transfer')}</strong>
+                    </div>
+                    {activeAgent.further_information && <p className='payments-details__note'>{activeAgent.further_information}</p>}
+                </div>
+            ) : (
+                <div className='payments-empty'>{localize('Select a payment agent to continue.')}</div>
+            )}
+        </div>
+    );
+
     return (
         <section className='payments-page' aria-label={localize('Payments')}>
-            <div className='payments-hero'>
-                <div>
-                    <span className='payments-hero__badge'>
-                        <ShieldCheck size={16} />
-                        {localize('Deriv Payment Agents')}
-                    </span>
-                    <h1>{localize('Deposit and Withdraw')}</h1>
-                    <p>
-                        {localize(
-                            'Find available payment agents, copy your account number for deposits, and submit verified withdrawal requests.'
-                        )}
-                    </p>
-                </div>
-                <div className='payments-hero__account'>
-                    <span>{localize('Active account')}</span>
-                    <strong>{account?.loginid || localize('Not logged in')}</strong>
-                    <small>{`${account?.currency || client.currency || 'USD'} ${account?.country ? `- ${account.country.toUpperCase()}` : ''}`}</small>
-                    <button type='button' onClick={refreshAgents}>
-                        <RefreshCw size={16} />
-                        {localize('Refresh')}
-                    </button>
-                </div>
-            </div>
-
-            {status && (
-                <div className={`payments-status payments-status--${status.tone}`}>
-                    <span>{status.text}</span>
-                    {needsPaymentReconnect && (
-                        <button type='button' onClick={reconnectWithPaymentPermission}>
-                            {localize('Reconnect with payment permission')}
-                        </button>
-                    )}
-                </div>
-            )}
-
-            <div className='payments-grid'>
-                <div className='payments-panel payments-panel--agents'>
-                    <div className='payments-panel__header'>
-                        <div>
-                            <h2>{localize('Payment Agents')}</h2>
-                            <p>{localize('Choose an agent that supports your account currency and country.')}</p>
-                        </div>
-                        <Search size={20} />
-                    </div>
-                    <input
-                        className='payments-input'
-                        type='search'
-                        value={searchTerm}
-                        placeholder={localize('Search by name, method, or email')}
-                        onChange={event => setSearchTerm(event.target.value)}
-                    />
-                    {isLoading ? (
-                        <div className='payments-empty'>{localize('Loading payment agents...')}</div>
-                    ) : (
-                        <div className='payments-agent-list'>
-                            {filteredAgents.map(agent => (
-                                <button
-                                    className={`payments-agent-card${
-                                        `${agent.id}` === selectedAgentId ? ' payments-agent-card--active' : ''
-                                    }`}
-                                    key={agent.id}
-                                    type='button'
-                                    onClick={() => setSelectedAgentId(`${agent.id}`)}
-                                >
-                                    <strong>{getAgentName(agent)}</strong>
-                                    <span>{(agent.payment_methods || []).join(', ') || localize('Local payment methods')}</span>
-                                </button>
-                            ))}
-                            {!filteredAgents.length && <div className='payments-empty'>{localize('No matching agents found.')}</div>}
-                        </div>
-                    )}
-                </div>
-
-                <div className='payments-panel payments-panel--details'>
-                    <div className='payments-panel__header'>
-                        <div>
-                            <h2>{activeAgent ? getAgentName(activeAgent) : localize('Agent details')}</h2>
-                            <p>{isRefreshingAgent ? localize('Refreshing details...') : localize('Use these details before sending funds.')}</p>
-                        </div>
-                        <BadgeDollarSign size={22} />
-                    </div>
-                    {activeAgent ? (
-                        <div className='payments-details'>
-                            <div>
-                                <span>{localize('Limits')}</span>
-                                <strong>
-                                    {agentBounds.min || agentBounds.max
-                                        ? `${agentBounds.min || 0} - ${agentBounds.max || localize('No max')} ${
-                                              account?.currency || ''
-                                          }`
-                                        : localize('Not provided')}
-                                </strong>
-                            </div>
-                            <div>
-                                <span>{localize('Email')}</span>
-                                <strong>{activeAgent.email || localize('Not provided')}</strong>
-                            </div>
-                            <div>
-                                <span>{localize('Phone')}</span>
-                                <strong>{(activeAgent.phone_numbers || []).join(', ') || localize('Not provided')}</strong>
-                            </div>
-                            <div>
-                                <span>{localize('Methods')}</span>
-                                <strong>{(activeAgent.payment_methods || []).join(', ') || localize('Local transfer')}</strong>
-                            </div>
-                            {activeAgent.further_information && (
-                                <p className='payments-details__note'>{activeAgent.further_information}</p>
-                            )}
-                        </div>
-                    ) : (
-                        <div className='payments-empty'>{localize('Select a payment agent to continue.')}</div>
-                    )}
-                </div>
-
-                <div className='payments-panel payments-panel--deposit'>
-                    <div className='payments-panel__header'>
-                        <div>
-                            <h2>{localize('Deposit')}</h2>
-                            <p>{localize('Contact the selected agent and give them your account number.')}</p>
-                        </div>
-                        <WalletCards size={22} />
-                    </div>
-                    <div className='payments-account-copy'>
-                        <span>{localize('Your account number')}</span>
-                        <strong>{account?.loginid || localize('Not available')}</strong>
-                        <button type='button' onClick={copyAccountId} disabled={!account?.loginid}>
-                            <Copy size={16} />
-                            {localize('Copy')}
-                        </button>
-                    </div>
-                    <div className='payments-note'>
-                        <Info size={18} />
-                        <span>
-                            {localize(
-                                'Agree on the local payment method with the selected agent. The agent completes the deposit from their approved payment-agent account.'
-                            )}
+            <div className='payments-shell'>
+                <div className='payments-hero'>
+                    <div>
+                        <span className='payments-hero__badge'>
+                            <ShieldCheck size={16} />
+                            {localize('Deriv Payment Agents')}
                         </span>
+                        <h1>{localize('Deposit and Withdraw')}</h1>
+                        <p>{localize('Choose Deposit or Withdraw, select a payment agent, and complete the action from one clean workspace.')}</p>
+                    </div>
+                    <div className='payments-hero__account'>
+                        <span>{localize('Active account')}</span>
+                        <strong>{account?.loginid || localize('Not logged in')}</strong>
+                        <small>{`${account?.currency || client.currency || 'USD'} ${account?.country ? `- ${account.country.toUpperCase()}` : ''}`}</small>
+                        <button type='button' onClick={refreshAgents}>
+                            <RefreshCw size={16} />
+                            {localize('Refresh')}
+                        </button>
                     </div>
                 </div>
 
-                <div className='payments-panel'>
-                    <div className='payments-panel__header'>
-                        <div>
-                            <h2>{localize('Withdraw')}</h2>
-                            <p>{localize('Request a verification code, then submit the withdrawal to the selected agent.')}</p>
+                <div className='payments-mode-tabs' role='tablist' aria-label={localize('Payment action')}>
+                    {(['deposit', 'withdraw'] as TPaymentMode[]).map(mode => (
+                        <button
+                            aria-selected={paymentMode === mode}
+                            className={paymentMode === mode ? 'payments-mode-tabs__button--active' : ''}
+                            key={mode}
+                            onClick={() => {
+                                setPaymentMode(mode);
+                                setStatus(null);
+                            }}
+                            role='tab'
+                            type='button'
+                        >
+                            {mode === 'deposit' ? <WalletCards size={18} /> : <CheckCircle2 size={18} />}
+                            {mode === 'deposit' ? localize('Deposit') : localize('Withdraw')}
+                        </button>
+                    ))}
+                </div>
+
+                {status && (
+                    <div className={`payments-status payments-status--${status.tone}`}>
+                        <span>{status.text}</span>
+                        {needsPaymentReconnect && (
+                            <button type='button' onClick={reconnectWithPaymentPermission}>
+                                {localize('Reconnect with payment permission')}
+                            </button>
+                        )}
+                    </div>
+                )}
+
+                {paymentMode === 'deposit' ? (
+                    <div className='payments-flow-card payments-flow-card--deposit'>
+                        <div className='payments-flow-main'>
+                            {renderAgentList()}
+                            {renderAgentDetails()}
                         </div>
-                        <CheckCircle2 size={22} />
+                        <aside className='payments-action-panel'>
+                            <div className='payments-panel__header'>
+                                <div>
+                                    <h2>{localize('Deposit')}</h2>
+                                    <p>{localize('Give your account number to the selected agent.')}</p>
+                                </div>
+                                <WalletCards size={22} />
+                            </div>
+                            <div className='payments-account-copy'>
+                                <span>{localize('Your account number')}</span>
+                                <strong>{account?.loginid || localize('Not available')}</strong>
+                                <button type='button' onClick={copyAccountId} disabled={!account?.loginid}>
+                                    <Copy size={16} />
+                                    {localize('Copy')}
+                                </button>
+                            </div>
+                            <div className='payments-note'>
+                                <Info size={18} />
+                                <span>
+                                    {localize(
+                                        'Agree on the local payment method with the selected agent. The agent completes the deposit from their approved payment-agent account.'
+                                    )}
+                                </span>
+                            </div>
+                        </aside>
                     </div>
-                    <input
-                        className='payments-input'
-                        inputMode='decimal'
-                        value={withdrawAmount}
-                        placeholder={`${localize('Amount')} ${account?.currency || ''}`.trim()}
-                        onChange={event => setWithdrawAmount(event.target.value)}
-                    />
-                    <button
-                        className='payments-secondary-button'
-                        type='button'
-                        disabled={!account || !activeAgent || isRequestingCode}
-                        onClick={requestCode}
-                    >
-                        {isRequestingCode ? localize('Requesting...') : localize('Request Verification Code')}
-                    </button>
-                    <input
-                        className='payments-input'
-                        inputMode='numeric'
-                        maxLength={6}
-                        value={withdrawCode}
-                        placeholder={localize('6-digit verification code')}
-                        onChange={event => setWithdrawCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
-                    />
-                    <textarea
-                        className='payments-textarea'
-                        value={withdrawNotes}
-                        placeholder={localize('Withdrawal notes')}
-                        onChange={event => setWithdrawNotes(event.target.value)}
-                    />
-                    <button
-                        className='payments-primary-button'
-                        type='button'
-                        disabled={!account || !activeAgent || isSubmittingWithdrawal}
-                        onClick={submitWithdrawal}
-                    >
-                        {isSubmittingWithdrawal ? localize('Submitting...') : localize('Submit Withdrawal')}
-                    </button>
-                    <div className='payments-divider' />
-                    <input
-                        className='payments-input'
-                        value={withdrawRequestId}
-                        placeholder={localize('Withdrawal request ID')}
-                        onChange={event => setWithdrawRequestId(event.target.value)}
-                    />
-                    <button
-                        className='payments-secondary-button'
-                        type='button'
-                        disabled={!account || !withdrawRequestId.trim() || isCheckingWithdrawal}
-                        onClick={checkWithdrawal}
-                    >
-                        {isCheckingWithdrawal ? localize('Checking...') : localize('Check Status')}
-                    </button>
-                </div>
-            </div>
+                ) : (
+                    <div className='payments-flow-card payments-flow-card--withdraw'>
+                        <div className='payments-flow-main'>
+                            {renderAgentList()}
+                            {renderAgentDetails()}
+                        </div>
+                        <aside className='payments-action-panel'>
+                            <div className='payments-panel__header'>
+                                <div>
+                                    <h2>{localize('Withdraw')}</h2>
+                                    <p>{localize('Select an agent, enter amount, request code, then confirm.')}</p>
+                                </div>
+                                <Mail size={22} />
+                            </div>
+                            <input
+                                className='payments-input'
+                                inputMode='decimal'
+                                value={withdrawAmount}
+                                placeholder={`${localize('Amount')} ${account?.currency || ''}`.trim()}
+                                onChange={event => {
+                                    setWithdrawAmount(event.target.value);
+                                    setHasRequestedWithdrawCode(false);
+                                }}
+                            />
+                            <button
+                                className='payments-secondary-button'
+                                type='button'
+                                disabled={!account || !activeAgent || isRequestingCode}
+                                onClick={requestCode}
+                            >
+                                {isRequestingCode ? localize('Requesting...') : localize('Request verification code')}
+                            </button>
+                            <input
+                                className='payments-input'
+                                inputMode='numeric'
+                                maxLength={6}
+                                value={withdrawCode}
+                                placeholder={localize('6-digit verification code')}
+                                onChange={event => setWithdrawCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                            />
+                            <textarea
+                                className='payments-textarea'
+                                value={withdrawNotes}
+                                placeholder={localize('Withdrawal notes')}
+                                onChange={event => setWithdrawNotes(event.target.value)}
+                            />
+                            <button
+                                className='payments-primary-button'
+                                type='button'
+                                disabled={!account || !activeAgent || !hasRequestedWithdrawCode || isSubmittingWithdrawal}
+                                onClick={submitWithdrawal}
+                            >
+                                {isSubmittingWithdrawal ? localize('Submitting...') : localize('Confirm withdrawal')}
+                            </button>
+                            <div className='payments-divider' />
+                            <input
+                                className='payments-input'
+                                value={withdrawRequestId}
+                                placeholder={localize('Withdrawal request ID')}
+                                onChange={event => setWithdrawRequestId(event.target.value)}
+                            />
+                            <button
+                                className='payments-secondary-button'
+                                type='button'
+                                disabled={!account || !withdrawRequestId.trim() || isCheckingWithdrawal}
+                                onClick={checkWithdrawal}
+                            >
+                                {isCheckingWithdrawal ? localize('Checking...') : localize('Check status')}
+                            </button>
+                            <button
+                                className='payments-screenshot-button'
+                                type='button'
+                                disabled={!account || !activeAgent || !withdrawAmount}
+                                onClick={downloadWithdrawalScreenshot}
+                            >
+                                <Camera size={16} />
+                                <Download size={16} />
+                                {localize('Download screenshot')}
+                            </button>
+                        </aside>
+                    </div>
+                )}
 
-            {statistics && (
-                <div className='payments-footer-note'>
-                    {localize('Agent directory refreshed from Deriv. Available currencies and countries depend on Deriv availability.')}
-                </div>
-            )}
+                {statistics && (
+                    <div className='payments-footer-note'>
+                        {localize('Agent directory refreshed from Deriv. Available currencies and countries depend on Deriv availability.')}
+                    </div>
+                )}
+            </div>
         </section>
     );
 };

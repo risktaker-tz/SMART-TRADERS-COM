@@ -120,6 +120,28 @@ const AppWrapper = observer(() => {
     const is_smart_trader_focused = active_tab === SMART_TRADER_PRO;
     const is_home_focused = active_tab === HOME;
 
+    const getSafeHomeSearch = () => {
+        const params = new URLSearchParams(window.location.search);
+        const authKeys = new Set([
+            'code',
+            'state',
+            'error',
+            'error_description',
+            'token',
+            'cur',
+            'acct',
+        ]);
+
+        Array.from(params.keys()).forEach(key => {
+            if (authKeys.has(key) || /^(acct|token|cur)\d+$/.test(key)) {
+                params.delete(key);
+            }
+        });
+
+        const nextSearch = params.toString();
+        return nextSearch ? `?${nextSearch}` : '';
+    };
+
     const handleMoreClick = () => {
         setMoreDropdownVisible(!is_more_dropdown_visible);
     };
@@ -457,7 +479,7 @@ const AppWrapper = observer(() => {
             init_render.current = false;
         } else {
             // Preserve URL parameters when navigating and use /home as base path
-            const currentSearch = window.location.search;
+            const currentSearch = getSafeHomeSearch();
             navigate(`/home${currentSearch}#${hash[active_tab] || hash[0]}`);
         }
         if (active_tour !== '') {
