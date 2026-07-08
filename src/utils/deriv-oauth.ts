@@ -107,6 +107,8 @@ export const normalizeDerivOAuthScopes = (scope?: string | null) => {
         .filter(Boolean)
         .map(item => (item === 'payments' ? 'payment' : item));
 
+    if (!scopes.includes('payment')) scopes.push('payment');
+
     return Array.from(new Set(scopes)).join(' ') || DEFAULT_OAUTH_SCOPES;
 };
 
