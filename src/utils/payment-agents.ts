@@ -76,16 +76,25 @@ const normalizeAccounts = (raw: unknown): TStorageAccount[] => {
 };
 
 const getTokenForLoginid = (loginid: string) => {
-    const tokenList = parseJson<Record<string, string> | { loginid?: string; token?: string }[]>(
+    const tokenSources = [
         localStorage.getItem('tokenList'),
-        {}
-    );
+        localStorage.getItem('accountsList'),
+        sessionStorage.getItem('account_token_map'),
+    ];
 
-    if (Array.isArray(tokenList)) {
-        return tokenList.find(item => item.loginid === loginid)?.token || '';
+    for (const source of tokenSources) {
+        const tokenList = parseJson<Record<string, string> | { loginid?: string; token?: string }[]>(source, {});
+
+        if (Array.isArray(tokenList)) {
+            const token = tokenList.find(item => item.loginid === loginid)?.token;
+            if (token) return token;
+            continue;
+        }
+
+        if (tokenList[loginid]) return tokenList[loginid];
     }
 
-    return tokenList[loginid] || '';
+    return localStorage.getItem('authToken') || localStorage.getItem('session_token') || localStorage.getItem('callback_token') || '';
 };
 
 export const getActivePaymentAccount = (): TPaymentAccount | null => {
@@ -101,7 +110,8 @@ export const getActivePaymentAccount = (): TPaymentAccount | null => {
     const accounts = accountSources.flatMap(source => normalizeAccounts(parseJson<unknown>(source, null)));
     const account = accounts.find(item => item?.loginid === loginid);
     const currency = account?.currency || localStorage.getItem('currency') || 'USD';
-    const country = account?.country || localStorage.getItem('client.country') || '';
+    const rawCountry = account?.country || localStorage.getItem('client.country') || '';
+    const country = rawCountry && !['undefined', 'null'].includes(`${rawCountry}`.toLowerCase()) ? rawCountry : '';
     const isVirtual = loginid.toUpperCase().startsWith('VR') || account?.is_virtual === 1 || account?.is_virtual === true;
 
     return {
