@@ -27,7 +27,12 @@ const updateTicks = (ticks = [], newTick) => {
         return [newTick];
     }
 
-    return lastTick.epoch >= newTick.epoch ? ticks : [...ticks.slice(1), newTick];
+    const lastTickEpoch = Number(lastTick.epoch);
+    const newTickEpoch = Number(newTick.epoch);
+    const isOlderTick = lastTickEpoch > newTickEpoch;
+    const isSameTick = lastTickEpoch === newTickEpoch && Number(lastTick.quote) === Number(newTick.quote);
+
+    return isOlderTick || isSameTick ? ticks : [...ticks.slice(1), newTick];
 };
 
 const updateCandles = (candles, ohlc) => {

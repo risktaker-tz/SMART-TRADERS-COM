@@ -305,6 +305,7 @@ class DBot {
             var BinaryBotPrivateDuringPurchase;
             var BinaryBotPrivateAfterPurchase;
             var BinaryBotPrivateLastTickTime;
+            var BinaryBotPrivateFastTickLastPurchaseEpoch = 0;
             var BinaryBotPrivateTickAnalysisList = [];
             var BinaryBotPrivateHasCalledTradeOptions = false;
 
@@ -336,7 +337,7 @@ class DBot {
                     sleep(0.05);
                     return;
                 }
-                currentTickTime = currentTickTime.epoch;
+                currentTickTime = String(currentTickTime.epoch) + ':' + String(currentTickTime.quote);
                 if (currentTickTime === BinaryBotPrivateLastTickTime) {
                     sleep(window.BinaryBotPrivateFastTickExecutionEnabled ? 0.01 : 0.05);
                     return;
@@ -355,6 +356,9 @@ class DBot {
                 if (!BinaryBotPrivateHasCalledTradeOptions) {
                     sleep(window.BinaryBotPrivateFastTickExecutionEnabled ? 0.01 : 1);
                     continue;
+                }
+                if (window.BinaryBotPrivateFastTickExecutionEnabled) {
+                    BinaryBotPrivateFastTickLastPurchaseEpoch = Bot.waitForNextTick(BinaryBotPrivateFastTickLastPurchaseEpoch);
                 }
                 while (watch('before')) {
                     BinaryBotPrivateTickAnalysis();

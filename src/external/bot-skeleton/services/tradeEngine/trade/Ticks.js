@@ -281,6 +281,66 @@ export default Engine =>
             return ticks[ticks.length - 1] || null;
         }
 
+        waitForNextTick(previousTickKey = '') {
+            const symbol = this.symbol;
+            const previousKey = String(previousTickKey || '');
+            const getTickKey = tick => {
+                const epoch = Math.floor(Number(tick?.epoch) || 0);
+                if (!epoch) return '';
+                return `${epoch}:${tick?.quote ?? ''}`;
+            };
+            const getCurrentKey = () => {
+                const latestTick = this.getCachedLastTickRaw();
+                return getTickKey(latestTick);
+            };
+
+            if (!symbol) {
+                return Promise.resolve(getCurrentKey());
+            }
+
+            const currentKey = getCurrentKey();
+            if (currentKey && currentKey !== previousKey) {
+                return Promise.resolve(currentKey);
+            }
+
+            return new Promise(resolve => {
+                let settled = false;
+                let listenerKey = null;
+                let timeout = null;
+
+                const settle = epoch => {
+                    if (settled) return;
+                    settled = true;
+                    if (timeout) clearTimeout(timeout);
+                    if (listenerKey) {
+                        this.$scope.ticksService.stopMonitor({ symbol, key: listenerKey }).catch(() => null);
+                    }
+                    resolve(epoch || getCurrentKey() || previousKey);
+                };
+
+                const callback = ticks => {
+                    const latestTick = ticks.slice(-1)[0];
+                    const key = getTickKey(latestTick);
+                    if (key && key !== previousKey) {
+                        settle(key);
+                    }
+                };
+
+                this.$scope.ticksService
+                    .monitor({ symbol, callback })
+                    .then(key => {
+                        listenerKey = key;
+                        const latestKey = getCurrentKey();
+                        if (latestKey && latestKey !== previousKey) {
+                            settle(latestKey);
+                        }
+                    })
+                    .catch(() => settle(getCurrentKey()));
+
+                timeout = setTimeout(() => settle(getCurrentKey()), 3000);
+            });
+        }
+
         getCandleOpenEntryDirectionLabel(fallbackDirection) {
             if (Boolean(window.BinaryBotPurchaseAllConfiguredContracts)) {
                 return 'Hedging';

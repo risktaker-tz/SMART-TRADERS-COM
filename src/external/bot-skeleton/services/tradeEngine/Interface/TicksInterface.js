@@ -4,6 +4,7 @@ const getTicksInterface = tradeEngine => {
         getCurrentStat: (...args) => tradeEngine.getCurrentStat(...args),
         getStatList: (...args) => tradeEngine.getStatList(...args),
         getLastTick: (...args) => tradeEngine.getLastTick(...args),
+        waitForNextTick: (...args) => tradeEngine.waitForNextTick(...args),
         getLastDigit: (...args) => tradeEngine.getLastDigit(...args),
         getTicks: (...args) => tradeEngine.getTicks(...args),
         checkDirection: (...args) => tradeEngine.checkDirection(...args),
