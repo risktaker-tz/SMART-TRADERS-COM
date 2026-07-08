@@ -93,6 +93,14 @@
     }
 }
 
+.payments-mode-input {
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+    position: absolute;
+    width: 1px;
+}
+
 .payments-mode-tabs {
     background: #ffffff;
     border: 1px solid rgba(17, 23, 34, 0.08);
@@ -103,7 +111,7 @@
     margin-top: 1.4rem;
     padding: 0.6rem;
 
-    button {
+    label {
         align-items: center;
         background: transparent;
         border: 0;
@@ -118,11 +126,21 @@
         min-height: 4.4rem;
         padding: 1rem;
     }
+}
 
-    &__button--active {
-        background: #111722 !important;
-        color: #ffffff !important;
-    }
+#payments-mode-deposit:checked ~ .payments-mode-tabs label[for='payments-mode-deposit'],
+#payments-mode-withdraw:checked ~ .payments-mode-tabs label[for='payments-mode-withdraw'] {
+    background: #111722;
+    color: #ffffff;
+}
+
+.payments-mode-content {
+    display: none;
+}
+
+#payments-mode-deposit:checked ~ .payments-mode-content--deposit,
+#payments-mode-withdraw:checked ~ .payments-mode-content--withdraw {
+    display: block;
 }
 
 .payments-status {

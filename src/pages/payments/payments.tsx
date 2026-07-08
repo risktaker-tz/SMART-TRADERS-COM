@@ -39,8 +39,6 @@ type TOperationStatus = {
     text: string;
 };
 
-type TPaymentMode = 'deposit' | 'withdraw';
-
 const getErrorMessage = (error: unknown) => {
     if (error instanceof PaymentAgentApiError) {
         if (error.status === 401 || error.status === 403) {
@@ -62,7 +60,6 @@ const Payments = () => {
     const [selectedAgentId, setSelectedAgentId] = useState<string>('');
     const [selectedAgentDetails, setSelectedAgentDetails] = useState<TPaymentAgent | null>(null);
     const [searchTerm, setSearchTerm] = useState('');
-    const [paymentMode, setPaymentMode] = useState<TPaymentMode>('deposit');
     const [isLoading, setIsLoading] = useState(true);
     const [isRefreshingAgent, setIsRefreshingAgent] = useState(false);
     const [status, setStatus] = useState<TOperationStatus | null>(null);
@@ -422,23 +419,28 @@ const Payments = () => {
                     </div>
                 </div>
 
+                <input
+                    className='payments-mode-input'
+                    defaultChecked
+                    id='payments-mode-deposit'
+                    name='payments-mode'
+                    type='radio'
+                />
+                <input
+                    className='payments-mode-input'
+                    id='payments-mode-withdraw'
+                    name='payments-mode'
+                    type='radio'
+                />
                 <div className='payments-mode-tabs' role='tablist' aria-label={localize('Payment action')}>
-                    {(['deposit', 'withdraw'] as TPaymentMode[]).map(mode => (
-                        <button
-                            aria-selected={paymentMode === mode}
-                            className={paymentMode === mode ? 'payments-mode-tabs__button--active' : ''}
-                            key={mode}
-                            onClick={() => {
-                                setPaymentMode(mode);
-                                setStatus(null);
-                            }}
-                            role='tab'
-                            type='button'
-                        >
-                            {mode === 'deposit' ? <WalletCards size={18} /> : <CheckCircle2 size={18} />}
-                            {mode === 'deposit' ? localize('Deposit') : localize('Withdraw')}
-                        </button>
-                    ))}
+                    <label htmlFor='payments-mode-deposit' role='tab'>
+                        <WalletCards size={18} />
+                        {localize('Deposit')}
+                    </label>
+                    <label htmlFor='payments-mode-withdraw' role='tab'>
+                        <CheckCircle2 size={18} />
+                        {localize('Withdraw')}
+                    </label>
                 </div>
 
                 {status && (
@@ -452,7 +454,7 @@ const Payments = () => {
                     </div>
                 )}
 
-                {paymentMode === 'deposit' ? (
+                <div className='payments-mode-content payments-mode-content--deposit'>
                     <div className='payments-flow-card payments-flow-card--deposit'>
                         <div className='payments-flow-main'>
                             {renderAgentList()}
@@ -484,7 +486,9 @@ const Payments = () => {
                             </div>
                         </aside>
                     </div>
-                ) : (
+                </div>
+
+                <div className='payments-mode-content payments-mode-content--withdraw'>
                     <div className='payments-flow-card payments-flow-card--withdraw'>
                         <div className='payments-flow-main'>
                             {renderAgentList()}
@@ -565,7 +569,7 @@ const Payments = () => {
                             </button>
                         </aside>
                     </div>
-                )}
+                </div>
 
                 {statistics && (
                     <div className='payments-footer-note'>
