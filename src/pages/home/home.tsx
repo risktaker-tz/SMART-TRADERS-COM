@@ -148,6 +148,11 @@ const Home = observer(({ handleTabChange, handleMoreTabClick }: THomeProps) => {
             action: () => handleTabChange(DBOT_TABS.ANALYSIS_TOOL),
         },
         {
+            title: localize('Payments'),
+            caption: localize('Agents and withdrawals'),
+            action: () => openMoreTab(DBOT_TABS.PAYMENTS),
+        },
+        {
             title: localize('Competition'),
             caption: competitionCardCaption,
             action: () => openMoreTab(DBOT_TABS.COMPETITIONS),

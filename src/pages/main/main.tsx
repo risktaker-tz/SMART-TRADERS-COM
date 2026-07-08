@@ -40,7 +40,7 @@ import {
     LabelPairedCircleEllipsisCaptionRegularIcon,
     LabelPairedCopySmRegularIcon,
 } from '@deriv/quill-icons/LabelPaired';
-import { Trophy } from 'lucide-react';
+import { CreditCard, Trophy } from 'lucide-react';
 import { LegacyHomeNewIcon } from '@deriv/quill-icons/Legacy';
 import { Localize, localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
@@ -61,6 +61,7 @@ const SmartTraderPro = lazy(() => import('../smart-trader-pro'));
 const FreeBots = lazy(() => import('../free-bots'));
 const CopyTrading = lazy(() => import('../copy-trading'));
 const Competition = lazy(() => import('../competition'));
+const Payments = lazy(() => import('../payments/payments'));
 
 const AppWrapper = observer(() => {
     const { connectionStatus } = useApiBase();
@@ -106,6 +107,7 @@ const AppWrapper = observer(() => {
         'free_bots',
         'copy_trading',
         'competitions',
+        'payments',
     ];
     const { isDesktop } = useDevice();
     const { flags } = usePublicFeatureFlags();
@@ -177,6 +179,13 @@ const AppWrapper = observer(() => {
                         <Localize i18n_default_text='Competition' />
                     </>
                 );
+            case DBOT_TABS.PAYMENTS:
+                return (
+                    <>
+                        <CreditCard size={24} color='var(--text-general)' />
+                        <Localize i18n_default_text='Payments' />
+                    </>
+                );
             default:
                 return null;
         }
@@ -187,6 +196,7 @@ const AppWrapper = observer(() => {
         if (tab_index === DBOT_TABS.ANALYSIS) return 'id-analysis';
         if (tab_index === DBOT_TABS.COPY_TRADING) return 'id-copy-trading';
         if (tab_index === DBOT_TABS.COMPETITIONS) return 'id-competitions';
+        if (tab_index === DBOT_TABS.PAYMENTS) return 'id-payments';
         return 'id-free-bots';
     };
 
@@ -263,11 +273,11 @@ const AppWrapper = observer(() => {
         if (init_render.current) {
             const url_hash = location.hash?.split('#')[1];
             const allowed_hashes = flags.free_bots_enabled
-                ? ['trading_view', 'analysis', 'free_bots', 'copy_trading', 'competitions']
-                : ['trading_view', 'analysis', 'copy_trading', 'competitions'];
+                ? ['trading_view', 'analysis', 'free_bots', 'copy_trading', 'competitions', 'payments']
+                : ['trading_view', 'analysis', 'copy_trading', 'competitions', 'payments'];
             if (url_hash && allowed_hashes.includes(url_hash)) {
                 const hash_index = hash.indexOf(url_hash);
-                if (hash_index > DBOT_TABS.MORE && hash_index <= DBOT_TABS.COMPETITIONS) {
+                if (hash_index > DBOT_TABS.MORE && hash_index <= DBOT_TABS.PAYMENTS) {
                     // Add tab to open_tabs_after_more if not already present
                     setOpenTabsAfterMore(prev => {
                         if (!prev.includes(hash_index)) {
@@ -709,6 +719,12 @@ const AppWrapper = observer(() => {
                                             fallback={<ChunkLoader message={localize('Please wait, loading competition...')} />}
                                         >
                                             <Competition />
+                                        </Suspense>
+                                    ) : tab_index === DBOT_TABS.PAYMENTS ? (
+                                        <Suspense
+                                            fallback={<ChunkLoader message={localize('Please wait, loading payments...')} />}
+                                        >
+                                            <Payments />
                                         </Suspense>
                                     ) : (
                                         <div className='free-bots-wrapper'>

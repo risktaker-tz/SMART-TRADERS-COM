@@ -101,7 +101,7 @@ export const generateOAuthURL = () => {
     const redirect_uri = `${window.location.origin}/callback`;
     return `https://auth.deriv.com/oauth2/auth?response_type=code&client_id=${app_id}&redirect_uri=${encodeURIComponent(
         redirect_uri
-    )}&scope=${encodeURIComponent('trade')}`;
+    )}&scope=${encodeURIComponent('trade payments')}`;
 };
 
 export const generateSignupURL = () => {

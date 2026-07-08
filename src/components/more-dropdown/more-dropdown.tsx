@@ -9,6 +9,7 @@ import {
     LabelPairedCircleStarCaptionRegularIcon,
     LabelPairedCopySmRegularIcon,
 } from '@deriv/quill-icons/LabelPaired';
+import { CreditCard } from 'lucide-react';
 import { Localize } from '@deriv-com/translations';
 import classNames from 'classnames';
 import './more-dropdown.scss';
@@ -76,6 +77,12 @@ const MoreDropdown = ({ is_open, onClose, onTabClick, active_tab }: TMoreDropdow
             id: 'id-copy-trading',
             label: <Localize i18n_default_text='Copy Trading' />,
             icon: <LabelPairedCopySmRegularIcon height='24px' width='24px' fill='var(--text-general)' />,
+        },
+        {
+            index: DBOT_TABS.PAYMENTS,
+            id: 'id-payments',
+            label: <Localize i18n_default_text='Payments' />,
+            icon: <CreditCard height='24px' width='24px' color='var(--text-general)' />,
         },
         {
             index: DBOT_TABS.ANALYSIS,
