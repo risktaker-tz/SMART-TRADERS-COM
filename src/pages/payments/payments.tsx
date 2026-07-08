@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { botNotification } from '@/components/bot-notification/bot-notification';
 import { useStore } from '@/hooks/useStore';
+import { generateDerivOAuthUrl } from '@/utils/deriv-oauth';
 import {
     fetchPaymentAgentDetails,
     fetchPaymentAgents,
@@ -66,6 +67,7 @@ const Payments = () => {
     const [isRequestingCode, setIsRequestingCode] = useState(false);
     const [isSubmittingWithdrawal, setIsSubmittingWithdrawal] = useState(false);
     const [isCheckingWithdrawal, setIsCheckingWithdrawal] = useState(false);
+    const [needsPaymentReconnect, setNeedsPaymentReconnect] = useState(false);
 
     const activeAgent = useMemo(
         () => agents.find(agent => `${agent.id}` === selectedAgentId) || selectedAgentDetails,
@@ -113,6 +115,7 @@ const Payments = () => {
 
         setIsLoading(true);
         setStatus(null);
+        setNeedsPaymentReconnect(false);
         try {
             await fetchPaymentAgentClientSettings(activeAccount.token);
             const [agentList, stats] = await Promise.all([
@@ -132,10 +135,16 @@ const Payments = () => {
             }
         } catch (error) {
             setAgents([]);
+            setNeedsPaymentReconnect(error instanceof PaymentAgentApiError && [401, 403].includes(error.status));
             setStatus({ tone: 'error', text: getErrorMessage(error) });
         } finally {
             setIsLoading(false);
         }
+    };
+
+    const reconnectWithPaymentPermission = async () => {
+        const oauthUrl = await generateDerivOAuthUrl();
+        window.location.assign(oauthUrl);
     };
 
     useEffect(() => {
@@ -281,7 +290,16 @@ const Payments = () => {
                 </div>
             </div>
 
-            {status && <div className={`payments-status payments-status--${status.tone}`}>{status.text}</div>}
+            {status && (
+                <div className={`payments-status payments-status--${status.tone}`}>
+                    <span>{status.text}</span>
+                    {needsPaymentReconnect && (
+                        <button type='button' onClick={reconnectWithPaymentPermission}>
+                            {localize('Reconnect with payment permission')}
+                        </button>
+                    )}
+                </div>
+            )}
 
             <div className='payments-grid'>
                 <div className='payments-panel payments-panel--agents'>
