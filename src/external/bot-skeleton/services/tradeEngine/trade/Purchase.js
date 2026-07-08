@@ -2174,6 +2174,9 @@ export default Engine =>
                     this.bulkContractIds = [];
                 }
                 this.store.dispatch(purchaseSuccessful());
+                if (this.options?.fastTickExecutionEnabled) {
+                    this.prepareFastTickNextPurchase?.();
+                }
 
                 this.subscribeOpenContractSilently(buy.contract_id);
 
@@ -2368,6 +2371,9 @@ export default Engine =>
                 this.contractId = orderedContractIds[orderedContractIds.length - 1];
 
                 this.store.dispatch(purchaseSuccessful());
+                if (this.options?.fastTickExecutionEnabled) {
+                    this.prepareFastTickNextPurchase?.();
+                }
 
                 if (this.is_proposal_subscription_required) {
                     this.renewProposalsAfterPurchase();
