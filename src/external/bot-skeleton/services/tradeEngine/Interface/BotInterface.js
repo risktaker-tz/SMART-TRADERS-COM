@@ -53,6 +53,7 @@ const getBotInterface = tradeEngine => {
         purchaseMultiMarketSynchronizedEntry: fallback_contract_type =>
             tradeEngine.purchaseMultiMarketSynchronizedEntry(fallback_contract_type),
         purchaseBulk: (contract_type, count) => tradeEngine.purchaseBulk(contract_type, count),
+        prepareFastTickNextPurchase: () => tradeEngine.prepareFastTickNextPurchase(),
         purchaseOverUnderHedge: config => tradeEngine.purchaseOverUnderHedge(config),
         purchaseDigitOverUnder: config => tradeEngine.purchaseDigitOverUnder(config),
         purchaseOnlyRunsHedge: config => tradeEngine.purchaseOnlyRunsHedge(config),

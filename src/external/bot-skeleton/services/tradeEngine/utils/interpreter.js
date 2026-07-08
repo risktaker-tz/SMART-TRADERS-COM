@@ -138,6 +138,11 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'prepareFastTickNextPurchase',
+            js_interpreter.nativeToPseudo(bot_interface.prepareFastTickNextPurchase)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'purchaseConfiguredContracts',
             createAsync(js_interpreter, bot_interface.purchaseConfiguredContracts)
         );

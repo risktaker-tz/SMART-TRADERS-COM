@@ -378,8 +378,12 @@ class DBot {
                     }
                 }
                 BinaryBotPrivateTickAnalysis();
-                if (!BinaryBotPrivateRun(BinaryBotPrivateAfterPurchase)) {
+                var BinaryBotPrivateShouldContinue = BinaryBotPrivateRun(BinaryBotPrivateAfterPurchase);
+                if (!BinaryBotPrivateShouldContinue) {
                     break;
+                }
+                if (window.BinaryBotPrivateFastTickExecutionEnabled && typeof Bot.prepareFastTickNextPurchase === 'function') {
+                    Bot.prepareFastTickNextPurchase();
                 }
             }
             

@@ -1081,6 +1081,16 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return watchDuring(this.store);
     }
 
+    prepareFastTickNextPurchase() {
+        if (!this.options?.fastTickExecutionEnabled) {
+            return false;
+        }
+
+        this.store.dispatch({ type: constants.START });
+        this.makeDirectPurchaseDecision();
+        return true;
+    }
+
     makeDirectPurchaseDecision() {
         const { has_payout_block, is_basis_payout } = checkBlocksForProposalRequest();
         this.is_proposal_subscription_required = has_payout_block || is_basis_payout;
