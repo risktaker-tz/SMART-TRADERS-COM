@@ -54,6 +54,22 @@ const GENERATED_FREE_BOTS: TGeneratedFreeBot[] = [
         category_hint: 'UP',
         category_fallback: 'UP AND DOWN BOTS',
     },
+    {
+        uuid: 'generated-under4-over5-recovery-hedge',
+        bot_id: '4505',
+        bot_name: 'UNDER 4 OVER 5 RECOVERY HEDGE BOT',
+        bot_description:
+            'A digit hedge bot that purchases UNDER 4 and OVER 5 together with the same entry and expiry. The default base stake is 0.35 per leg, with an editable additive martingale step that keeps increasing recovery stake until the combined cycle profit turns positive, then resets back to base stake.',
+        bot_file_url: '/generated-bots/under4-over5-hedging-bot.xml?v=1783540000',
+        created_at: '2026-07-08T00:00:00.000Z',
+        updated_at: '2026-07-08T00:00:00.000Z',
+        is_archived: false,
+        is_featured: true,
+        featured_order: 3,
+        featured_at: '2026-07-08T00:00:00.000Z',
+        category_hint: 'HEDGING',
+        category_fallback: 'ADVANCED HEDGING BOTS',
+    },
 ];
 
 const getGeneratedFreeBots = (categories: TBotCategory[]): TBotData[] => {

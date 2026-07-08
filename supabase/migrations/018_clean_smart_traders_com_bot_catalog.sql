@@ -25,8 +25,8 @@ SET display_order = EXCLUDED.display_order,
     updated_at = now();
 
 DELETE FROM public.bots_data
-WHERE bot_name NOT IN ('ULTIMATE HEDGING BOT', 'CANDLE MASTER PRO SMART TRADER BOT')
-  AND bot_id NOT IN ('14', '3150');
+WHERE bot_name NOT IN ('ULTIMATE HEDGING BOT', 'CANDLE MASTER PRO SMART TRADER BOT', 'UNDER 4 OVER 5 RECOVERY HEDGE BOT')
+  AND bot_id NOT IN ('14', '3150', '4505');
 
 INSERT INTO public.bots_data (
     bot_id,
@@ -103,5 +103,38 @@ SET bot_name = EXCLUDED.bot_name,
     is_archived = false,
     is_featured = true,
     featured_order = 2,
+    featured_at = COALESCE(public.bots_data.featured_at, now()),
+    updated_at = now();
+
+INSERT INTO public.bots_data (
+    bot_id,
+    bot_name,
+    bot_description,
+    category_id,
+    bot_file_url,
+    is_archived,
+    is_featured,
+    featured_order,
+    featured_at
+)
+VALUES (
+    '4505',
+    'UNDER 4 OVER 5 RECOVERY HEDGE BOT',
+    'A digit hedge bot that purchases UNDER 4 and OVER 5 together with the same entry and expiry. The default base stake is 0.35 per leg, with an editable additive martingale step that keeps increasing recovery stake until the combined cycle profit turns positive, then resets back to base stake.',
+    (SELECT id FROM public.bot_categories WHERE category_name = 'ADVANCED HEDGING BOTS' LIMIT 1),
+    '/generated-bots/under4-over5-hedging-bot.xml?v=1783540000',
+    false,
+    true,
+    3,
+    COALESCE((SELECT featured_at FROM public.bots_data WHERE bot_id = '4505'), now())
+)
+ON CONFLICT (bot_id) DO UPDATE
+SET bot_name = EXCLUDED.bot_name,
+    bot_description = EXCLUDED.bot_description,
+    category_id = EXCLUDED.category_id,
+    bot_file_url = EXCLUDED.bot_file_url,
+    is_archived = false,
+    is_featured = true,
+    featured_order = 3,
     featured_at = COALESCE(public.bots_data.featured_at, now()),
     updated_at = now();

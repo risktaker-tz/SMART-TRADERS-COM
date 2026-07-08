@@ -2,6 +2,7 @@ import { getCurrencyDisplayCode } from '@/components/shared';
 import { localize } from '@deriv-com/translations';
 import { DURATIONS } from '../../../../../../components/shared/utils/common-data';
 import { config } from '../../../../constants/config';
+import ApiHelpers from '../../../../services/api/api-helpers';
 import { excludeOptionFromContextMenu, modifyContextMenu, runIrreversibleEvents, setCurrency } from '../../../utils';
 
 const stableDurationOptions = () => DURATIONS.map(duration => [localize(duration.display), duration.unit]);
@@ -91,29 +92,141 @@ window.Blockly.Blocks.trade_definition_stable_tradeoptions = {
             return;
         }
 
-        this.durations = DURATIONS;
-        this.selected_duration = this.getFieldValue('DURATIONTYPE_LIST');
-
         const trade_definition_block = this.workspace
             .getAllBlocks(true)
             .find(block => block.type === 'trade_definition');
+        if (!trade_definition_block) {
+            return;
+        }
+
         const market_block = trade_definition_block?.getChildByType('trade_definition_market');
         const trade_type_block = trade_definition_block?.getChildByType('trade_definition_tradetype');
+        if (!market_block || !trade_type_block) {
+            return;
+        }
 
-        this.selected_market = market_block?.getFieldValue('MARKET_LIST');
-        this.selected_trade_type = trade_type_block?.getFieldValue('TRADETYPE_LIST');
+        this.selected_symbol = market_block.getFieldValue('SYMBOL_LIST');
+        this.selected_market = market_block.getFieldValue('MARKET_LIST');
+        this.selected_trade_type_category = trade_type_block.getFieldValue('TRADETYPECAT_LIST');
+        this.selected_trade_type = trade_type_block.getFieldValue('TRADETYPE_LIST');
+        this.selected_duration = this.getFieldValue('DURATIONTYPE_LIST');
+        this.selected_barrier_types = [
+            this.getFieldValue('BARRIEROFFSETTYPE_LIST') || config().BARRIER_TYPES[0][1],
+            this.getFieldValue('SECONDBARRIEROFFSETTYPE_LIST') || config().BARRIER_TYPES[1][1],
+        ];
 
         if (
             (event.type === window.Blockly.Events.BLOCK_CREATE && event.ids.includes(this.id)) ||
-            (event.type === window.Blockly.Events.BLOCK_DRAG && !event.isStart && event.blockId === this.id)
+            (event.type === window.Blockly.Events.BLOCK_DRAG && !event.isStart)
         ) {
             setCurrency(this);
             this.updateAmountLimits?.();
+        }
+
+        const is_load_event = /^dbot-load/.test(event.group);
+
+        if (event.type === window.Blockly.Events.BLOCK_CREATE && event.ids.includes(this.id)) {
+            this.updateDurationInput(false, false);
+            this.updateBarrierInputs(!is_load_event, !is_load_event);
+            this.enforceSingleBarrierType('BARRIEROFFSETTYPE_LIST', true);
+            this.updatePredictionInput(!is_load_event);
+            this.updateAmountLimits?.();
+        } else if (event.type === window.Blockly.Events.BLOCK_CHANGE) {
+            if (is_load_event) {
+                if (event.name === 'TRADETYPE_LIST') {
+                    this.updateDurationInput(false, false);
+                    this.updateBarrierInputs(false, false);
+                    this.enforceSingleBarrierType(event.name, true);
+                    this.updatePredictionInput(false);
+                }
+            } else if (event.blockId === this.id) {
+                switch (event.name) {
+                    case 'DURATIONTYPE_LIST':
+                        this.updateBarrierInputs(true, true);
+                        this.enforceSingleBarrierType('BARRIEROFFSETTYPE_LIST', true);
+                        this.updateDurationInput(false, false);
+                        break;
+                    case 'BARRIEROFFSETTYPE_LIST':
+                    case 'SECONDBARRIEROFFSETTYPE_LIST':
+                        this.updateBarrierInputs(false, true);
+                        this.enforceSingleBarrierType(event.name, false);
+                        break;
+                    default:
+                        break;
+                }
+            } else if (event.name === 'SYMBOL_LIST' || event.name === 'TRADETYPE_LIST') {
+                this.updateDurationInput(false, false);
+                this.updateBarrierInputs(true, true);
+                this.enforceSingleBarrierType(event.name, true);
+                this.updatePredictionInput(true);
+                this.updateAmountLimits?.();
+            }
+        } else if (event.type === window.Blockly.Events.BLOCK_DRAG && !event.isStart && event.blockId === this.id) {
+            if (!this.selected_duration) {
+                const fake_creation_event = new window.Blockly.Events.BlockCreate(this);
+                fake_creation_event.recordUndo = false;
+                window.Blockly.Events.fire(fake_creation_event);
+            }
         }
     },
     createPredictionInput: window.Blockly.Blocks.trade_definition_tradeoptions.createPredictionInput,
     createBarrierInputs: window.Blockly.Blocks.trade_definition_tradeoptions.createBarrierInputs,
     updateAmountLimits: window.Blockly.Blocks.trade_definition_tradeoptions.updateAmountLimits,
+    updateDurationInput(should_use_default_unit, should_update_value) {
+        if (['accumulator', 'multiplier'].includes(this.selected_trade_type)) {
+            window.Blockly.Blocks.trade_definition_tradeoptions.updateDurationInput.call(
+                this,
+                should_use_default_unit,
+                should_update_value
+            );
+            return;
+        }
+
+        const { contracts_for } = ApiHelpers?.instance ?? {};
+        if (!contracts_for) return;
+
+        contracts_for
+            .getDurations(this.selected_symbol, this.selected_trade_type)
+            .then(durations => {
+                const available_durations = durations?.length ? durations : DURATIONS;
+                this.durations = available_durations;
+
+                const duration_field_dropdown = this.getField('DURATIONTYPE_LIST');
+                const duration_input = this.getInput('DURATION');
+                const current_unit = duration_field_dropdown?.getValue();
+                const unit_still_allowed = available_durations.some(duration => duration.unit === current_unit);
+                const default_value = should_use_default_unit || !unit_still_allowed ? undefined : current_unit;
+
+                duration_field_dropdown?.updateOptions(
+                    available_durations.map(duration => [duration.display, duration.unit]),
+                    { default_value }
+                );
+
+                this.selected_duration = duration_field_dropdown?.getValue();
+
+                if (should_update_value && duration_input?.connection) {
+                    const target_block = duration_input.connection.targetBlock();
+                    const selected_duration = available_durations.find(
+                        duration => duration.unit === this.selected_duration
+                    );
+
+                    if (target_block?.isShadow() && selected_duration) {
+                        runIrreversibleEvents(() => {
+                            target_block.setFieldValue(selected_duration.min, 'NUM');
+                        });
+                    }
+                }
+            })
+            .catch(error => {
+                this.durations = DURATIONS;
+                this.getField('DURATIONTYPE_LIST')?.updateOptions(stableDurationOptions(), {
+                    default_value: this.getFieldValue('DURATIONTYPE_LIST'),
+                });
+                console.error('Error fetching stable trade option durations:', error);
+            });
+    },
+    updateBarrierInputs: window.Blockly.Blocks.trade_definition_tradeoptions.updateBarrierInputs,
+    updatePredictionInput: window.Blockly.Blocks.trade_definition_tradeoptions.updatePredictionInput,
     enforceSingleBarrierType: window.Blockly.Blocks.trade_definition_tradeoptions.enforceSingleBarrierType,
     domToMutation: window.Blockly.Blocks.trade_definition_tradeoptions.domToMutation,
     mutationToDom: window.Blockly.Blocks.trade_definition_tradeoptions.mutationToDom,
@@ -141,7 +254,9 @@ window.Blockly.Blocks.trade_definition_stable_tradeoptions = {
             },
             DURATION: input => {
                 const input_number = Number(input);
-                const duration = DURATIONS.find(d => d.unit === this.getFieldValue('DURATIONTYPE_LIST'));
+                const duration = (this.durations?.length ? this.durations : DURATIONS).find(
+                    d => d.unit === this.getFieldValue('DURATIONTYPE_LIST')
+                );
 
                 if (isNaN(input_number) || !duration) {
                     this.error_message = localize('Duration must be a positive number.');
