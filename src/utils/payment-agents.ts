@@ -38,6 +38,10 @@ export type TPaymentAgentStatistics = {
     currencies?: Record<string, string | number>;
 };
 
+export type TPaymentAgentClientSettings = {
+    show_real_name?: boolean;
+};
+
 type TPaymentRequestOptions = {
     body?: unknown;
     method?: 'GET' | 'PATCH' | 'POST';
@@ -162,12 +166,24 @@ export const fetchPaymentAgents = async (account: TPaymentAccount) => {
         `/payment-agents/v1/agents${query ? `?${query}` : ''}`,
         { token: account.token }
     );
+    const agents = Array.isArray(data) ? data : data.agents || [];
 
-    return Array.isArray(data) ? data : data.agents || [];
+    if (agents.length || !account.country) return agents;
+
+    const fallbackQuery = toSearchParams({ currency: account.currency });
+    const fallbackData = await paymentAgentRequest<TPaymentAgent[] | { agents?: TPaymentAgent[] }>(
+        `/payment-agents/v1/agents${fallbackQuery ? `?${fallbackQuery}` : ''}`,
+        { token: account.token }
+    );
+
+    return Array.isArray(fallbackData) ? fallbackData : fallbackData.agents || [];
 };
 
 export const fetchPaymentAgentStatistics = async (token?: string) =>
     paymentAgentRequest<TPaymentAgentStatistics>('/payment-agents/v1/agent-statistics', { token });
+
+export const fetchPaymentAgentClientSettings = async (token: string) =>
+    paymentAgentRequest<TPaymentAgentClientSettings>('/payment-agents/v1/clients/me', { token });
 
 export const fetchPaymentAgentDetails = async (agentId: string | number, token?: string) =>
     paymentAgentRequest<TPaymentAgent>(`/payment-agents/v1/agents/${agentId}`, { token });

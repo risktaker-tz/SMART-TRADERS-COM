@@ -6,6 +6,7 @@ export type TPublicFeatureFlags = {
     apk_download_prompt_enabled: boolean;
     community_modal_enabled: boolean;
     free_bots_enabled: boolean;
+    payment_agents_enabled: boolean;
     competition_feature_enabled: boolean;
     theme_selector_enabled: boolean;
 };
@@ -15,6 +16,7 @@ const PUBLIC_FEATURE_KEYS = [
     'apk_download_prompt_enabled',
     'community_modal_enabled',
     'free_bots_enabled',
+    'payment_agents_enabled',
     'competition_feature_enabled',
     'theme_selector_enabled',
 ] as const;
@@ -26,6 +28,7 @@ const getDefaultFlags = (): TPublicFeatureFlags => ({
     apk_download_prompt_enabled: toBoolean(DEFAULT_APP_SETTINGS.apk_download_prompt_enabled),
     community_modal_enabled: toBoolean(DEFAULT_APP_SETTINGS.community_modal_enabled),
     free_bots_enabled: toBoolean(DEFAULT_APP_SETTINGS.free_bots_enabled),
+    payment_agents_enabled: toBoolean(DEFAULT_APP_SETTINGS.payment_agents_enabled),
     competition_feature_enabled: DEFAULT_APP_SETTINGS.competition_feature_enabled === 'true',
     theme_selector_enabled: toBoolean(DEFAULT_APP_SETTINGS.theme_selector_enabled),
 });

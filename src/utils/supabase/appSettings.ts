@@ -15,7 +15,7 @@ export const DEFAULT_APP_SETTINGS = {
     redirect_url:
         typeof window !== 'undefined' ? `${window.location.origin}/callback` : 'https://dsmarttraders.com/callback',
     affiliate_link: 'https://track.deriv.com/_lrL8kwhR7KH1hit6RV3zsGNd7ZgqdRLk/1/',
-    oauth_scopes: 'trade payments',
+    oauth_scopes: 'trade payment',
     support_contact: '',
     community_whatsapp_link: 'https://chat.whatsapp.com/K8hf56D3cHXK17BlyxUJaI',
     public_site_url: 'https://dsmarttraders.com',
@@ -24,6 +24,7 @@ export const DEFAULT_APP_SETTINGS = {
     signup_cta_text: 'Create Deriv account',
     signup_new_tab: 'true',
     free_bots_enabled: 'true',
+    payment_agents_enabled: 'true',
     ai_bot_enabled: 'true',
     community_modal_enabled: 'true',
     apk_download_prompt_enabled: 'true',

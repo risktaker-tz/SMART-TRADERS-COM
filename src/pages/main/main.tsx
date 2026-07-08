@@ -110,7 +110,7 @@ const AppWrapper = observer(() => {
         'payments',
     ];
     const { isDesktop } = useDevice();
-    const { flags } = usePublicFeatureFlags();
+    const { flags, isLoaded: areFeatureFlagsLoaded } = usePublicFeatureFlags();
     const location = useLocation();
     const navigate = useNavigate();
     const [left_tab_shadow, setLeftTabShadow] = useState<boolean>(false);
@@ -203,6 +203,7 @@ const AppWrapper = observer(() => {
     // Handle More navbar tab clicks
     const handleMoreNavbarTabClick = (tab_index: number) => {
         if (tab_index === DBOT_TABS.FREE_BOTS && !flags.free_bots_enabled) return;
+        if (tab_index === DBOT_TABS.PAYMENTS && !flags.payment_agents_enabled) return;
 
         // Check if tab is already open
         const tab_index_in_array = open_tabs_after_more.indexOf(tab_index);
@@ -224,6 +225,13 @@ const AppWrapper = observer(() => {
         setActiveTab(tab_index);
         setMoreDropdownVisible(false);
     };
+
+    React.useEffect(() => {
+        if (areFeatureFlagsLoaded && !flags.payment_agents_enabled && active_tab === DBOT_TABS.PAYMENTS) {
+            setActiveTab(HOME);
+            setOpenTabsAfterMore(prev => prev.filter(tab_index => tab_index !== DBOT_TABS.PAYMENTS));
+        }
+    }, [active_tab, areFeatureFlagsLoaded, flags.payment_agents_enabled, HOME, setActiveTab]);
 
     // Trade type modal state
     const [tradeTypeModalState, setTradeTypeModalState] = useState(getModalState());
@@ -272,9 +280,14 @@ const AppWrapper = observer(() => {
     React.useEffect(() => {
         if (init_render.current) {
             const url_hash = location.hash?.split('#')[1];
-            const allowed_hashes = flags.free_bots_enabled
-                ? ['trading_view', 'analysis', 'free_bots', 'copy_trading', 'competitions', 'payments']
-                : ['trading_view', 'analysis', 'copy_trading', 'competitions', 'payments'];
+            const allowed_hashes = [
+                'trading_view',
+                'analysis',
+                ...(flags.free_bots_enabled ? ['free_bots'] : []),
+                'copy_trading',
+                'competitions',
+                ...(flags.payment_agents_enabled ? ['payments'] : []),
+            ];
             if (url_hash && allowed_hashes.includes(url_hash)) {
                 const hash_index = hash.indexOf(url_hash);
                 if (hash_index > DBOT_TABS.MORE && hash_index <= DBOT_TABS.PAYMENTS) {
@@ -296,7 +309,7 @@ const AppWrapper = observer(() => {
             }
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [flags.free_bots_enabled]);
+    }, [flags.free_bots_enabled, flags.payment_agents_enabled]);
 
     // Set up modal state change listener
     React.useEffect(() => {
@@ -433,8 +446,14 @@ const AppWrapper = observer(() => {
             setTourDialogVisibility(false);
         }
         if (init_render.current) {
-            setActiveTab(Number(active_hash_tab));
-            if (!isDesktop) handleTabChange(Number(active_hash_tab));
+            const requested_tab = Number(active_hash_tab);
+            const guarded_tab =
+                (requested_tab === DBOT_TABS.FREE_BOTS && !flags.free_bots_enabled) ||
+                (requested_tab === DBOT_TABS.PAYMENTS && !flags.payment_agents_enabled)
+                    ? HOME
+                    : requested_tab;
+            setActiveTab(guarded_tab);
+            if (!isDesktop) handleTabChange(guarded_tab);
             init_render.current = false;
         } else {
             // Preserve URL parameters when navigating and use /home as base path
@@ -688,7 +707,10 @@ const AppWrapper = observer(() => {
                                 is_trigger={true}
                             />
                             {/* Dynamically render tabs from More navbar */}
-                            {(open_tabs_after_more || []).filter(tab_index => flags.free_bots_enabled || tab_index !== DBOT_TABS.FREE_BOTS).map((tab_index) => (
+                            {(open_tabs_after_more || [])
+                                .filter(tab_index => flags.free_bots_enabled || tab_index !== DBOT_TABS.FREE_BOTS)
+                                .filter(tab_index => flags.payment_agents_enabled || tab_index !== DBOT_TABS.PAYMENTS)
+                                .map((tab_index) => (
                                 <div
                                     key={tab_index}
                                     label={getTabLabel(tab_index)}

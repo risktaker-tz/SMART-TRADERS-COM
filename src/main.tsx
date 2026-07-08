@@ -5,6 +5,7 @@ import { AuthWrapper } from './app/AuthWrapper';
 import { installChunkRecovery } from './utils/chunk-recovery';
 import { performVersionCheck } from './utils/version-check';
 import { DEFAULT_APP_SETTINGS, getAppSetting } from './utils/supabase/appSettings';
+import { normalizeDerivOAuthScopes } from './utils/deriv-oauth';
 import './styles/index.scss';
 
 // Configure MobX to handle multiple instances in production builds
@@ -66,6 +67,8 @@ const ensureDefaultAppSettings = () => {
     }
     if (!localStorage.getItem('config.oauth_scopes')) {
         localStorage.setItem('config.oauth_scopes', DEFAULT_APP_SETTINGS.oauth_scopes);
+    } else {
+        localStorage.setItem('config.oauth_scopes', normalizeDerivOAuthScopes(localStorage.getItem('config.oauth_scopes')));
     }
 };
 
@@ -101,7 +104,9 @@ const initializeAppSettings = async () => {
         
         const appId = dbAppId || currentLocalStorageAppId || DEFAULT_APP_SETTINGS.app_id;
         const redirectUrl = dbRedirectUrl || currentLocalStorageRedirectUrl || DEFAULT_APP_SETTINGS.redirect_url;
-        const oauthScopes = dbOauthScopes || currentLocalStorageOauthScopes || DEFAULT_APP_SETTINGS.oauth_scopes;
+        const oauthScopes = normalizeDerivOAuthScopes(
+            dbOauthScopes || currentLocalStorageOauthScopes || DEFAULT_APP_SETTINGS.oauth_scopes
+        );
 
         if (appId) {
             // Only update localStorage if the value is different (avoid unnecessary writes)

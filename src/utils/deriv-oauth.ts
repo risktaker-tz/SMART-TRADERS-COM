@@ -1,7 +1,7 @@
 const OAUTH_STATE_KEY = 'deriv_oauth_state';
 const OAUTH_CODE_VERIFIER_KEY = 'deriv_oauth_code_verifier';
 const DERIV_OAUTH_APP_ID = '33Iv4avyjrjcCHpv0zWZi';
-const DEFAULT_OAUTH_SCOPES = 'trade payments';
+const DEFAULT_OAUTH_SCOPES = 'trade payment';
 
 const safeStorageGet = (storage: Storage | undefined, key: string) => {
     try {
@@ -100,6 +100,18 @@ export const clearStoredOauthState = () => {
 export const getOAuthClientId = () =>
     safeStorageGet(window.localStorage, 'config.app_id')?.trim() || DERIV_OAUTH_APP_ID;
 
+export const normalizeDerivOAuthScopes = (scope?: string | null) => {
+    const scopes = `${scope || DEFAULT_OAUTH_SCOPES}`
+        .split(/\s+/)
+        .map(item => item.trim())
+        .filter(Boolean)
+        .map(item => (item === 'payments' ? 'payment' : item));
+
+    return Array.from(new Set(scopes)).join(' ') || DEFAULT_OAUTH_SCOPES;
+};
+
+export const getOAuthScopes = () => normalizeDerivOAuthScopes(safeStorageGet(window.localStorage, 'config.oauth_scopes'));
+
 export const generateDerivOAuthUrl = async () => {
     if (!window.crypto?.subtle) {
         throw new Error('Secure Deriv OAuth is not available in this browser context.');
@@ -109,7 +121,7 @@ export const generateDerivOAuthUrl = async () => {
     const code_challenge = await createCodeChallenge(code_verifier);
     const state = randomBase64Url(24);
     const redirect_uri = getDerivRedirectUri();
-    const scope = DEFAULT_OAUTH_SCOPES;
+    const scope = getOAuthScopes();
     const client_id = getOAuthClientId();
 
     safeStorageSet(window.sessionStorage, OAUTH_STATE_KEY, state);

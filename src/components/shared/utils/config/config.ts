@@ -1,4 +1,5 @@
 import brandConfig from '../../../../../brand.config.json';
+import { normalizeDerivOAuthScopes } from '@/utils/deriv-oauth';
 
 const production_domains = ['dbot.deriv.com', 'dbot.deriv.be', 'dbot.deriv.me'];
 
@@ -99,9 +100,10 @@ export const getDebugServiceWorker = () => {
 export const generateOAuthURL = () => {
     const app_id = getAppId();
     const redirect_uri = `${window.location.origin}/callback`;
+    const scope = normalizeDerivOAuthScopes(window.localStorage.getItem('config.oauth_scopes'));
     return `https://auth.deriv.com/oauth2/auth?response_type=code&client_id=${app_id}&redirect_uri=${encodeURIComponent(
         redirect_uri
-    )}&scope=${encodeURIComponent('trade payments')}`;
+    )}&scope=${encodeURIComponent(scope)}`;
 };
 
 export const generateSignupURL = () => {

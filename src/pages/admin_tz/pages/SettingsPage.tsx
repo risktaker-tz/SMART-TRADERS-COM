@@ -10,6 +10,7 @@ import {
     upsertAppSetting,
     clearAppSettingsCache 
 } from '@/utils/supabase/appSettings';
+import { normalizeDerivOAuthScopes } from '@/utils/deriv-oauth';
 import { 
     getAllCommunityLinks, 
     addCommunityLink, 
@@ -201,6 +202,12 @@ const PLATFORM_SETTING_GROUPS: TPlatformSettingGroup[] = [
                 inputType: 'checkbox',
             },
             {
+                key: 'payment_agents_enabled',
+                label: 'Payment agents enabled',
+                description: 'Controls whether the Deposit and Withdraw card is visible on the public home page.',
+                inputType: 'checkbox',
+            },
+            {
                 key: 'ai_bot_enabled',
                 label: 'AI bot modal enabled',
                 description: 'Controls AI bot launch surfaces.',
@@ -302,6 +309,10 @@ const EXTRA_SETTING_GROUPS = PLATFORM_SETTING_GROUPS.map(group => ({
 const normalizePlatformSettingValue = (field: TPlatformSettingField, value: string) => {
     const trimmed = value.trim();
 
+    if (field.key === 'oauth_scopes') {
+        return normalizeDerivOAuthScopes(trimmed);
+    }
+
     if (field.inputType === 'url' && trimmed && !trimmed.startsWith('http')) {
         return `https://${trimmed}`;
     }
@@ -331,7 +342,11 @@ const PlatformSettingsSection: React.FC = () => {
                 const entries = await Promise.all(
                     fields.map(async field => {
                         const value = await getAppSetting(field.key);
-                        return [field.key, value || DEFAULT_APP_SETTINGS[field.key] || ''];
+                        const settingValue = value || DEFAULT_APP_SETTINGS[field.key] || '';
+                        return [
+                            field.key,
+                            field.key === 'oauth_scopes' ? normalizeDerivOAuthScopes(settingValue) : settingValue,
+                        ];
                     })
                 );
                 setSettings(Object.fromEntries(entries));
@@ -373,6 +388,7 @@ const PlatformSettingsSection: React.FC = () => {
             if (success) {
                 if (field.key === 'app_id') localStorage.setItem('config.app_id', normalizedValue);
                 if (field.key === 'redirect_url') localStorage.setItem('config.redirect_url', normalizedValue);
+                if (field.key === 'oauth_scopes') localStorage.setItem('config.oauth_scopes', normalizedValue);
                 clearAppSettingsCache();
                 setFieldStatus(field.key, 'saved');
                 setTimeout(() => setFieldStatus(field.key, 'idle'), 2000);

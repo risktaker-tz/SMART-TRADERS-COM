@@ -3,6 +3,7 @@ import classNames from 'classnames';
 import { observer } from 'mobx-react-lite';
 import { DBOT_TABS } from '@/constants/bot-contents';
 import { useStore } from '@/hooks/useStore';
+import usePublicFeatureFlags from '@/hooks/usePublicFeatureFlags';
 import { fetchPublicCompetitionSummary, TPublicCompetitionSummary } from '@/utils/supabase/competitions';
 import { fetchAdminGuides, getActiveNotifications, TAdminGuide } from '@/utils/supabase/adminGuides';
 import { localize } from '@deriv-com/translations';
@@ -20,6 +21,7 @@ const getReadNotificationKey = (loginid?: string) => `smart_traders_read_notific
 
 const Home = observer(({ handleTabChange, handleMoreTabClick }: THomeProps) => {
     const { client } = useStore();
+    const { flags, isLoaded: areFeatureFlagsLoaded } = usePublicFeatureFlags();
     const loginid = (client as { loginid?: string }).loginid || (client as { active_loginid?: string }).active_loginid || 'guest';
     const balance = Number((client as { balance?: number | string }).balance || 0).toLocaleString(undefined, {
         minimumFractionDigits: 2,
@@ -147,9 +149,9 @@ const Home = observer(({ handleTabChange, handleMoreTabClick }: THomeProps) => {
             caption: localize('Scan markets'),
             action: () => handleTabChange(DBOT_TABS.ANALYSIS_TOOL),
         },
-        {
-            title: localize('Payments'),
-            caption: localize('Agents and withdrawals'),
+        areFeatureFlagsLoaded && flags.payment_agents_enabled && {
+            title: localize('Deposit & Withdraw'),
+            caption: localize('Payment agents'),
             action: () => openMoreTab(DBOT_TABS.PAYMENTS),
         },
         {
@@ -164,7 +166,13 @@ const Home = observer(({ handleTabChange, handleMoreTabClick }: THomeProps) => {
             caption: localize('Read updates'),
             action: () => openMoreTab(DBOT_TABS.FREE_BOTS, 'strategy'),
         },
-    ];
+    ].filter(Boolean) as {
+        action: () => void;
+        caption: string;
+        isActive?: boolean;
+        isCompetition?: boolean;
+        title: string;
+    }[];
 
     return (
         <section className='smart-home' aria-label={localize('SMART TRADERS home')}>

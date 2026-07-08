@@ -14,13 +14,13 @@ import { useStore } from '@/hooks/useStore';
 import {
     fetchPaymentAgentDetails,
     fetchPaymentAgents,
+    fetchPaymentAgentClientSettings,
     fetchPaymentAgentStatistics,
     fetchWithdrawalStatus,
     getActivePaymentAccount,
     getAgentAmountBounds,
     PaymentAgentApiError,
     requestWithdrawalVerificationCode,
-    submitPaymentAgentTransfer,
     submitPaymentAgentWithdrawal,
     TPaymentAccount,
     TPaymentAgent,
@@ -38,7 +38,7 @@ type TOperationStatus = {
 const getErrorMessage = (error: unknown) => {
     if (error instanceof PaymentAgentApiError) {
         if (error.status === 401 || error.status === 403) {
-            return localize('Your Deriv login needs Payments permission. Please log out and log in again.');
+            return localize('Your Deriv login needs payment permission. Please log out and log in again.');
         }
         return error.message;
     }
@@ -66,10 +66,6 @@ const Payments = () => {
     const [isRequestingCode, setIsRequestingCode] = useState(false);
     const [isSubmittingWithdrawal, setIsSubmittingWithdrawal] = useState(false);
     const [isCheckingWithdrawal, setIsCheckingWithdrawal] = useState(false);
-    const [transferNickname, setTransferNickname] = useState('');
-    const [transferAmount, setTransferAmount] = useState('');
-    const [transferNotes, setTransferNotes] = useState('');
-    const [isSubmittingTransfer, setIsSubmittingTransfer] = useState(false);
 
     const activeAgent = useMemo(
         () => agents.find(agent => `${agent.id}` === selectedAgentId) || selectedAgentDetails,
@@ -118,6 +114,7 @@ const Payments = () => {
         setIsLoading(true);
         setStatus(null);
         try {
+            await fetchPaymentAgentClientSettings(activeAccount.token);
             const [agentList, stats] = await Promise.all([
                 fetchPaymentAgents(activeAccount),
                 fetchPaymentAgentStatistics(activeAccount.token).catch(() => null),
@@ -128,7 +125,9 @@ const Payments = () => {
             if (!agentList.length) {
                 setStatus({
                     tone: 'info',
-                    text: localize('No payment agents are available for this account country and currency yet.'),
+                    text: localize(
+                        'No agents are available for this currency right now. Try another real account currency or check again later.'
+                    ),
                 });
             }
         } catch (error) {
@@ -256,41 +255,6 @@ const Payments = () => {
         }
     };
 
-    const submitTransfer = async () => {
-        if (!account) return;
-        const amountError = validatePaymentAmount(transferAmount);
-        if (amountError) {
-            setStatus({ tone: 'error', text: amountError });
-            return;
-        }
-
-        if (!transferNickname.trim()) {
-            setStatus({ tone: 'error', text: localize('Enter the client nickname or payment-agent nickname.') });
-            return;
-        }
-
-        setIsSubmittingTransfer(true);
-        setStatus(null);
-        try {
-            const response = await submitPaymentAgentTransfer(
-                account,
-                transferNickname.trim(),
-                transferAmount,
-                transferNotes.trim()
-            );
-            setStatus({
-                tone: 'success',
-                text: response.transaction_id
-                    ? `${localize('Transfer submitted. Transaction ID')}: ${response.transaction_id}`
-                    : localize('Transfer submitted.'),
-            });
-        } catch (error) {
-            setStatus({ tone: 'error', text: getErrorMessage(error) });
-        } finally {
-            setIsSubmittingTransfer(false);
-        }
-    };
-
     return (
         <section className='payments-page' aria-label={localize('Payments')}>
             <div className='payments-hero'>
@@ -302,7 +266,7 @@ const Payments = () => {
                     <h1>{localize('Deposit and Withdraw')}</h1>
                     <p>
                         {localize(
-                            'Find available payment agents for your account, prepare deposits, and submit verified withdrawal requests from one secure workspace.'
+                            'Find available payment agents, copy your account number for deposits, and submit verified withdrawal requests.'
                         )}
                     </p>
                 </div>
@@ -398,7 +362,7 @@ const Payments = () => {
                     )}
                 </div>
 
-                <div className='payments-panel'>
+                <div className='payments-panel payments-panel--deposit'>
                     <div className='payments-panel__header'>
                         <div>
                             <h2>{localize('Deposit')}</h2>
@@ -418,42 +382,10 @@ const Payments = () => {
                         <Info size={18} />
                         <span>
                             {localize(
-                                'Deposits are completed when an approved payment agent transfers funds to your account after you agree on the local payment method.'
+                                'Agree on the local payment method with the selected agent. The agent completes the deposit from their approved payment-agent account.'
                             )}
                         </span>
                     </div>
-                    <div className='payments-divider' />
-                    <h3>{localize('Approved agent transfer')}</h3>
-                    <p className='payments-muted'>
-                        {localize('Use this only from an account that Deriv has approved as a payment agent.')}
-                    </p>
-                    <input
-                        className='payments-input'
-                        value={transferNickname}
-                        placeholder={localize('Client nickname')}
-                        onChange={event => setTransferNickname(event.target.value)}
-                    />
-                    <input
-                        className='payments-input'
-                        inputMode='decimal'
-                        value={transferAmount}
-                        placeholder={`${localize('Amount')} ${account?.currency || ''}`.trim()}
-                        onChange={event => setTransferAmount(event.target.value)}
-                    />
-                    <textarea
-                        className='payments-textarea'
-                        value={transferNotes}
-                        placeholder={localize('Transfer notes')}
-                        onChange={event => setTransferNotes(event.target.value)}
-                    />
-                    <button
-                        className='payments-primary-button'
-                        type='button'
-                        disabled={!account || isSubmittingTransfer}
-                        onClick={submitTransfer}
-                    >
-                        {isSubmittingTransfer ? localize('Submitting...') : localize('Submit Transfer')}
-                    </button>
                 </div>
 
                 <div className='payments-panel'>
