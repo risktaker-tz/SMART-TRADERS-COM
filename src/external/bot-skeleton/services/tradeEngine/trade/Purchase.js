@@ -3,7 +3,7 @@ import { api_base } from '../../api/api-base';
 import { observer as globalObserver } from '../../../utils/observer';
 import { contractStatus, info, log, notify } from '../utils/broadcast';
 import { getAdvancedMarketGroupSymbols } from '../utils/advanced-market-scanner';
-import { doUntilDone, getUUID, recoverFromError, tradeOptionToBuy, tradeOptionToProposal } from '../utils/helpers';
+import { doUntilDone, getUUID, recoverFromError, tradeOptionToBuy } from '../utils/helpers';
 import { purchaseSuccessful } from './state/actions';
 import { BEFORE_PURCHASE } from './state/constants';
 
@@ -2289,33 +2289,8 @@ export default Engine =>
             // Store contract IDs for tracking
             const contractIds = [];
             this.bulkContractIds = [];
-
-            const createBulkProposalRequest = () => {
-                const [proposal_request] = tradeOptionToProposal(
-                    {
-                        ...this.tradeOptions,
-                        contractTypes: [contract_type],
-                        fastTickExecutionEnabled: false,
-                    },
-                    getUUID()
-                );
-                const { passthrough: _passthrough, subscribe: _subscribe, ...request } = proposal_request;
-                return request;
-            };
             
-            const createProposalPromise = () => {
-                this.accountInfo = api_base.account_info;
-                this.token = api_base.token;
-                return api_base.api.send(createBulkProposalRequest()).then(response => {
-                    const proposal = response?.proposal;
-                    if (!proposal?.id || proposal.ask_price === undefined) {
-                        throw new Error('Bulk proposal response did not include a proposal id.');
-                    }
-                    return proposal;
-                });
-            };
-
-            const createPurchasePromise = (proposal, index) => {
+            const createPurchasePromise = (index) => {
                 return new Promise((resolve, reject) => {
                     const onSuccess = response => {
                         const buy = response?.buy || response;
@@ -2354,10 +2329,14 @@ export default Engine =>
                         reject(error);
                     };
 
+                    const trade_option = tradeOptionToBuy(contract_type, this.tradeOptions);
+                    const launchDelayMs = index * 120;
                     const action = () => {
                         this.accountInfo = api_base.account_info;
                         this.token = api_base.token;
-                        return api_base.api.send({ buy: proposal.id, price: proposal.ask_price });
+                        return new Promise(resolveDelay => setTimeout(resolveDelay, launchDelayMs)).then(() =>
+                            api_base.api.send(trade_option)
+                        );
                     };
 
                     if (index === 0) {
@@ -2368,11 +2347,28 @@ export default Engine =>
                         });
                     }
 
+                    const runAction = () =>
+                        action().catch(error => {
+                            const code = error?.error?.code || error?.code || '';
+                            const message = error?.error?.message || error?.message || '';
+                            const isUnknownContractProposal = `${code} ${message}`
+                                .toLowerCase()
+                                .includes('unknown contract proposal');
+
+                            if (isUnknownContractProposal) {
+                                return new Promise(resolveDelay => setTimeout(resolveDelay, 250)).then(() =>
+                                    api_base.api.send(trade_option)
+                                );
+                            }
+
+                            throw error;
+                        });
+
                     if (!this.options.timeMachineEnabled) {
-                        action().then(onSuccess).catch(onError);
+                        runAction().then(onSuccess).catch(onError);
                     } else {
                         recoverFromError(
-                            action,
+                            runAction,
                             (errorCode, makeDelay) => {
                                 if (errorCode === 'DisconnectError') {
                                     this.clearProposals();
@@ -2392,14 +2388,12 @@ export default Engine =>
                 });
             };
 
-            const proposalPromises = [];
+            const purchasePromises = [];
             for (let i = 0; i < bulkCount; i++) {
-                proposalPromises.push(createProposalPromise());
+                purchasePromises.push(createPurchasePromise(i));
             }
 
-            return Promise.all(proposalPromises).then(proposals => Promise.all(
-                proposals.map((proposal, index) => createPurchasePromise(proposal, index))
-            )).then(responses => {
+            return Promise.all(purchasePromises).then(responses => {
                 // After all purchases complete, mark as ready for proposals
                 this.store.dispatch(purchaseSuccessful());
                 
