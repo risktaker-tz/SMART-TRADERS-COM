@@ -34,6 +34,8 @@ export type TPaymentAgent = {
 };
 
 export type TPaymentAgentStatistics = {
+    available_countries?: Record<string, string | number> | string[];
+    available_currencies?: Record<string, string | number> | string[];
     countries?: Record<string, string | number>;
     currencies?: Record<string, string | number>;
 };
@@ -179,8 +181,16 @@ const sortPaymentAgents = (agents: TPaymentAgent[]) =>
         return `${first.name || first.summary || first.id}`.localeCompare(`${second.name || second.summary || second.id}`);
     });
 
+const normalizeStatisticsValues = (value?: Record<string, string | number> | string[]) => {
+    if (!value) return [];
+    if (Array.isArray(value)) return value.map(item => `${item}`.toLowerCase());
+    return Object.keys(value).map(item => item.toLowerCase());
+};
+
+const hasStatisticsValue = (values: string[], value: string) => !values.length || values.includes(value.toLowerCase());
+
 const fetchAgentsForQuery = async (account: TPaymentAccount, country = '') => {
-    const query = toSearchParams({ currency: account.currency, country });
+    const query = toSearchParams({ currency: account.currency, country, per_page: '100' });
     const data = await paymentAgentRequest<TPaymentAgent[] | { agents?: TPaymentAgent[] }>(
         `/payment-agents/v1/agents${query ? `?${query}` : ''}`,
         { token: account.token }
@@ -189,9 +199,13 @@ const fetchAgentsForQuery = async (account: TPaymentAccount, country = '') => {
     return normalizeAgentList(data);
 };
 
-export const fetchPaymentAgents = async (account: TPaymentAccount) => {
-    const primaryAgents = account.country ? await fetchAgentsForQuery(account, account.country) : [];
-    const settledCurrencyAgents = await Promise.allSettled([fetchAgentsForQuery(account)]);
+export const fetchPaymentAgents = async (account: TPaymentAccount, statistics?: TPaymentAgentStatistics | null) => {
+    const availableCountries = normalizeStatisticsValues(statistics?.available_countries || statistics?.countries);
+    const availableCurrencies = normalizeStatisticsValues(statistics?.available_currencies || statistics?.currencies);
+    const canQueryCurrency = hasStatisticsValue(availableCurrencies, account.currency);
+    const canQueryCountry = Boolean(account.country) && hasStatisticsValue(availableCountries, account.country);
+    const primaryAgents = canQueryCurrency && canQueryCountry ? await fetchAgentsForQuery(account, account.country) : [];
+    const settledCurrencyAgents = canQueryCurrency ? await Promise.allSettled([fetchAgentsForQuery(account)]) : [];
     const agentsById = new Map<string, TPaymentAgent>();
 
     [primaryAgents, ...settledCurrencyAgents.map(result => (result.status === 'fulfilled' ? result.value : []))].forEach(agentList => {
