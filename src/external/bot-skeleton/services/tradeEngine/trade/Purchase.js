@@ -2331,11 +2331,30 @@ export default Engine =>
 
                     const trade_option = tradeOptionToBuy(contract_type, this.tradeOptions);
                     const launchDelayMs = index * 120;
+                    const bulkBuy = () => {
+                        if (typeof api_base.api.buyFromParametersLegacy === 'function') {
+                            const proposal_request = {
+                                proposal: 1,
+                                ...(trade_option.parameters || {}),
+                            };
+
+                            return api_base.api
+                                .buyFromParametersLegacy(trade_option, proposal_request)
+                                .then(response => {
+                                    if (response?.buy?.transaction_id) {
+                                        return response;
+                                    }
+                                    return api_base.api.send(trade_option);
+                                });
+                        }
+
+                        return api_base.api.send(trade_option);
+                    };
                     const action = () => {
                         this.accountInfo = api_base.account_info;
                         this.token = api_base.token;
                         return new Promise(resolveDelay => setTimeout(resolveDelay, launchDelayMs)).then(() =>
-                            api_base.api.send(trade_option)
+                            bulkBuy()
                         );
                     };
 
@@ -2357,7 +2376,7 @@ export default Engine =>
 
                             if (isUnknownContractProposal) {
                                 return new Promise(resolveDelay => setTimeout(resolveDelay, 250)).then(() =>
-                                    api_base.api.send(trade_option)
+                                    bulkBuy()
                                 );
                             }
 
