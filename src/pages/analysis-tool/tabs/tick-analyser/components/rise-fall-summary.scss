@@ -78,10 +78,11 @@
     }
 
     &__bar-label {
-        font-size: 0.7rem;
+        font-size: 0.75rem;
         font-weight: 600;
         text-transform: uppercase;
         letter-spacing: 0.05em;
+        opacity: 1;
 
         &--rise {
             color: #22c55e;
@@ -120,8 +121,9 @@
     }
 
     &__bar-pct {
-        font-size: 0.8rem;
+        font-size: 1.05rem;
         font-weight: 700;
+        opacity: 1;
 
         &--rise {
             color: #22c55e;

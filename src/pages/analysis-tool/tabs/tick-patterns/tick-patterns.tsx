@@ -140,6 +140,13 @@ const ConfigSection = ({ tradeType, setTradeType, tickCount, setTickCount, barri
     );
 };
 
+// --------------- Shared: Consecutive Badge ---------------
+const ConsecutiveBadge = ({ count, type, typeLabel }: { count: number; type: string; typeLabel: string }) => (
+    <div className={classNames('tp__counter', `tp__counter--${type}`)}>
+        <Text size='xs' weight='bold' color='colored-background'>{count}x {typeLabel}</Text>
+    </div>
+);
+
 // --------------- Shared: Live Strip ---------------
 const LiveStrip = ({ items }: { items: { letter: string; type: string }[] }) => (
     <div className='tp__live-strip'>
@@ -205,6 +212,11 @@ const ProbComparison = ({ rows }: { rows: { label: string; theoretical: string; 
 
 // --------------- Rise/Fall Panel ---------------
 const RiseFallPanel = ({ quotes, decimalPlaces, tickCount }: { quotes: number[]; decimalPlaces: number | null; tickCount: number }) => {
+    const [consecutiveCount, setConsecutiveCount] = useState(0);
+    const [currentType, setCurrentType] = useState<'rise' | 'fall' | null>(null);
+    const lastProcessedRef = useRef<number | null>(null);
+    const currentTypeRef = useRef<'rise' | 'fall' | null>(null);
+
     const data = useMemo(() => {
         const dp = decimalPlaces ?? 2;
         const relevant = quotes.slice(-tickCount - 1);
@@ -229,11 +241,42 @@ const RiseFallPanel = ({ quotes, decimalPlaces, tickCount }: { quotes: number[];
         };
     }, [quotes, decimalPlaces, tickCount]);
 
+    useEffect(() => {
+        if (quotes.length < 2) {
+            currentTypeRef.current = null;
+            lastProcessedRef.current = null;
+            setConsecutiveCount(0);
+            setCurrentType(null);
+            return;
+        }
+        const lastQuote = quotes[quotes.length - 1];
+        const prevQuote = quotes[quotes.length - 2];
+        if (!lastQuote || !prevQuote) return;
+        if (lastProcessedRef.current === lastQuote) return;
+        lastProcessedRef.current = lastQuote;
+        const diff = lastQuote - prevQuote;
+        let newType: 'rise' | 'fall' | null = null;
+        if (diff > 0) newType = 'rise';
+        else if (diff < 0) newType = 'fall';
+        if (newType && newType === currentTypeRef.current) {
+            setConsecutiveCount(prev => prev + 1);
+        } else if (newType) {
+            currentTypeRef.current = newType;
+            setCurrentType(newType);
+            setConsecutiveCount(1);
+        }
+    }, [quotes]);
+
     if (!data) return <div className='tp__section'><div className='tp__empty'><Text size='xs' color='less-prominent'>Waiting for data...</Text></div></div>;
+
+    const showCounter = consecutiveCount > 0 && currentType !== null;
 
     return (
         <div className='tp__section'>
-            <div className='tp__section-header'><Text size='m' weight='bold' color='prominent'>Rise/Fall Analysis</Text></div>
+            <div className='tp__section-header'>
+                <Text size='m' weight='bold' color='prominent'>Rise/Fall Analysis</Text>
+                {showCounter && <ConsecutiveBadge count={consecutiveCount} type={currentType!} typeLabel={currentType === 'rise' ? 'Rise' : 'Fall'} />}
+            </div>
             <LiveStrip items={data.last10} />
             <CompetitionBar leftLabel='Rise' rightLabel='Fall' leftPct={data.risePct} rightPct={data.fallPct} leftColor='#22c55e' rightColor='#f87171' />
             <CountBoxes leftLabel='Rise' rightLabel='Fall' leftCount={data.riseCount} rightCount={data.fallCount} leftColor='#22c55e' rightColor='#f87171' />
@@ -249,6 +292,11 @@ const RiseFallPanel = ({ quotes, decimalPlaces, tickCount }: { quotes: number[];
 const EVEN_DIGITS = [0, 2, 4, 6, 8];
 
 const EvenOddPanel = ({ quotes, decimalPlaces, tickCount }: { quotes: number[]; decimalPlaces: number | null; tickCount: number }) => {
+    const [consecutiveCount, setConsecutiveCount] = useState(0);
+    const [currentType, setCurrentType] = useState<'even' | 'odd' | null>(null);
+    const lastProcessedRef = useRef<number | null>(null);
+    const currentTypeRef = useRef<'even' | 'odd' | null>(null);
+
     const data = useMemo(() => {
         const dp = decimalPlaces ?? 2;
         const relevant = quotes.slice(-tickCount);
@@ -273,11 +321,39 @@ const EvenOddPanel = ({ quotes, decimalPlaces, tickCount }: { quotes: number[]; 
         };
     }, [quotes, decimalPlaces, tickCount]);
 
+    useEffect(() => {
+        if (!quotes.length || decimalPlaces === null) {
+            currentTypeRef.current = null;
+            lastProcessedRef.current = null;
+            setConsecutiveCount(0);
+            setCurrentType(null);
+            return;
+        }
+        const lastQuote = quotes[quotes.length - 1];
+        if (!lastQuote) return;
+        if (lastProcessedRef.current === lastQuote) return;
+        lastProcessedRef.current = lastQuote;
+        const lastDigit = Number(lastQuote.toFixed(decimalPlaces ?? 2).slice(-1));
+        const newType = EVEN_DIGITS.includes(lastDigit) ? 'even' : 'odd';
+        if (newType === currentTypeRef.current) {
+            setConsecutiveCount(prev => prev + 1);
+        } else {
+            currentTypeRef.current = newType;
+            setCurrentType(newType);
+            setConsecutiveCount(1);
+        }
+    }, [quotes, decimalPlaces]);
+
     if (!data) return <div className='tp__section'><div className='tp__empty'><Text size='xs' color='less-prominent'>Waiting for data...</Text></div></div>;
+
+    const showCounter = consecutiveCount > 0 && currentType !== null;
 
     return (
         <div className='tp__section'>
-            <div className='tp__section-header'><Text size='m' weight='bold' color='prominent'>Even/Odd Analysis</Text></div>
+            <div className='tp__section-header'>
+                <Text size='m' weight='bold' color='prominent'>Even/Odd Analysis</Text>
+                {showCounter && <ConsecutiveBadge count={consecutiveCount} type={currentType!} typeLabel={currentType === 'even' ? 'Even' : 'Odd'} />}
+            </div>
             <LiveStrip items={data.last10} />
             <CompetitionBar leftLabel='Even' rightLabel='Odd' leftPct={data.evenPct} rightPct={data.oddPct} leftColor='#22c55e' rightColor='#f87171' />
             <CountBoxes leftLabel='Even' rightLabel='Odd' leftCount={data.evenCount} rightCount={data.oddCount} leftColor='#22c55e' rightColor='#f87171' />
@@ -291,6 +367,11 @@ const EvenOddPanel = ({ quotes, decimalPlaces, tickCount }: { quotes: number[]; 
 
 // --------------- Over/Under Panel ---------------
 const OverUnderPanel = ({ quotes, decimalPlaces, tickCount, barrier }: { quotes: number[]; decimalPlaces: number | null; tickCount: number; barrier: number }) => {
+    const [consecutiveCount, setConsecutiveCount] = useState(0);
+    const [currentType, setCurrentType] = useState<'over' | 'under' | null>(null);
+    const lastProcessedRef = useRef<number | null>(null);
+    const currentTypeRef = useRef<'over' | 'under' | null>(null);
+
     const data = useMemo(() => {
         const dp = decimalPlaces ?? 2;
         const relevant = quotes.slice(-tickCount);
@@ -320,11 +401,41 @@ const OverUnderPanel = ({ quotes, decimalPlaces, tickCount, barrier }: { quotes:
         };
     }, [quotes, decimalPlaces, tickCount, barrier]);
 
+    useEffect(() => {
+        if (!quotes.length || decimalPlaces === null) {
+            currentTypeRef.current = null;
+            lastProcessedRef.current = null;
+            setConsecutiveCount(0);
+            setCurrentType(null);
+            return;
+        }
+        const lastQuote = quotes[quotes.length - 1];
+        if (!lastQuote) return;
+        if (lastProcessedRef.current === lastQuote) return;
+        lastProcessedRef.current = lastQuote;
+        const lastDigit = Number(lastQuote.toFixed(decimalPlaces ?? 2).slice(-1));
+        let newType: 'over' | 'under' | null = null;
+        if (lastDigit > barrier) newType = 'over';
+        else if (lastDigit < barrier) newType = 'under';
+        if (newType && newType === currentTypeRef.current) {
+            setConsecutiveCount(prev => prev + 1);
+        } else if (newType) {
+            currentTypeRef.current = newType;
+            setCurrentType(newType);
+            setConsecutiveCount(1);
+        }
+    }, [quotes, decimalPlaces, barrier]);
+
     if (!data) return <div className='tp__section'><div className='tp__empty'><Text size='xs' color='less-prominent'>Waiting for data...</Text></div></div>;
+
+    const showCounter = consecutiveCount > 0 && currentType !== null;
 
     return (
         <div className='tp__section'>
-            <div className='tp__section-header'><Text size='m' weight='bold' color='prominent'>Over/Under Analysis <Text size='xs' color='less-prominent'>(Barrier: {barrier})</Text></Text></div>
+            <div className='tp__section-header'>
+                <Text size='m' weight='bold' color='prominent'>Over/Under Analysis <Text size='xs' color='less-prominent'>(Barrier: {barrier})</Text></Text>
+                {showCounter && <ConsecutiveBadge count={consecutiveCount} type={currentType!} typeLabel={currentType === 'over' ? 'Over' : 'Under'} />}
+            </div>
             <LiveStrip items={data.last10} />
             <CompetitionBar leftLabel='Over' rightLabel='Under' leftPct={data.overPct} rightPct={data.underPct} leftColor='#818cf8' rightColor='#f59e0b' />
             <CountBoxes leftLabel='Over' rightLabel='Under' leftCount={data.overCount} rightCount={data.underCount} leftColor='#818cf8' rightColor='#f59e0b' />
