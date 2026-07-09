@@ -1672,13 +1672,17 @@ export default Engine =>
                             buy,
                         });
 
-                        doUntilDone(() =>
-                            api_base.api.send({
-                                proposal_open_contract: 1,
-                                contract_id: buy.contract_id,
-                                subscribe: 1,
-                            })
-                        ).catch(() => null);
+                        if (!this.options?.fastTickExecutionEnabled) {
+                            doUntilDone(() =>
+                                api_base.api.send({
+                                    proposal_open_contract: 1,
+                                    contract_id: buy.contract_id,
+                                    subscribe: 1,
+                                })
+                            ).catch(() => null);
+                        } else {
+                            this.subscribeOpenContractSilently(buy.contract_id);
+                        }
 
                         log(LogTypes.PURCHASE, { longcode: buy.longcode, transaction_id: buy.transaction_id });
                         info({
