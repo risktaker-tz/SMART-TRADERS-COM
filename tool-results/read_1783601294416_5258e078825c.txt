@@ -1,0 +1,2002 @@
+     1→import { localize } from '@deriv-com/translations';
+     2→import { config } from '../../../../constants/config';
+     3→import { modifyContextMenu, runGroupedEvents } from '../../../utils';
+     4→import { minusIconDark, plusIconDark } from '../../images';
+     5→
+     6→const numberCode = (block, inputName, fallback) =>
+     7→    window.Blockly.JavaScript.javascriptGenerator.valueToCode(
+     8→        block,
+     9→        inputName,
+    10→        window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC
+    11→    ) || fallback;
+    12→
+    13→const valueCode = (block, inputName, fallback) =>
+    14→    window.Blockly.JavaScript.javascriptGenerator.valueToCode(
+    15→        block,
+    16→        inputName,
+    17→        window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC
+    18→    ) || fallback;
+    19→
+    20→const getBlockNodeFromXml = blockXml => {
+    21→    const dom = window.Blockly.utils.xml.textToDom(blockXml);
+    22→    return dom.nodeName === 'block' ? dom : dom.querySelector?.('block') || dom.firstElementChild || dom.firstChild;
+    23→};
+    24→
+    25→const hedgeNotificationXml = {
+    26→    ON_REQUEST: `
+    27→        <block type="notify">
+    28→            <field name="NOTIFICATION_TYPE">info</field>
+    29→            <field name="NOTIFICATION_SOUND">silent</field>
+    30→            <value name="MESSAGE">
+    31→                <shadow type="text">
+    32→                    <field name="TEXT">Hedge pair: sending UNDER + OVER together</field>
+    33→                </shadow>
+    34→            </value>
+    35→        </block>`,
+    36→    ON_SUCCESS: `
+    37→        <block type="notify">
+    38→            <field name="NOTIFICATION_TYPE">success</field>
+    39→            <field name="NOTIFICATION_SOUND">silent</field>
+    40→            <value name="MESSAGE">
+    41→                <block type="hedge_pair_event_title" />
+    42→            </value>
+    43→        </block>`,
+    44→    ON_PARTIAL: `
+    45→        <block type="notify">
+    46→            <field name="NOTIFICATION_TYPE">warn</field>
+    47→            <field name="NOTIFICATION_SOUND">silent</field>
+    48→            <value name="MESSAGE">
+    49→                <block type="hedge_pair_event_title" />
+    50→            </value>
+    51→        </block>`,
+    52→    ON_ERROR: `
+    53→        <block type="notify">
+    54→            <field name="NOTIFICATION_TYPE">error</field>
+    55→            <field name="NOTIFICATION_SOUND">silent</field>
+    56→            <value name="MESSAGE">
+    57→                <block type="hedge_pair_event_title" />
+    58→            </value>
+    59→        </block>`,
+    60→};
+    61→
+    62→const runsHedgeNotificationXml = {
+    63→    ON_REQUEST: `
+    64→        <block type="notify">
+    65→            <field name="NOTIFICATION_TYPE">info</field>
+    66→            <field name="NOTIFICATION_SOUND">silent</field>
+    67→            <value name="MESSAGE">
+    68→                <shadow type="text">
+    69→                    <field name="TEXT">Only Ups/Downs hedge: sending both legs together</field>
+    70→                </shadow>
+    71→            </value>
+    72→        </block>`,
+    73→    ON_SUCCESS: hedgeNotificationXml.ON_SUCCESS,
+    74→    ON_PARTIAL: hedgeNotificationXml.ON_PARTIAL,
+    75→    ON_ERROR: hedgeNotificationXml.ON_ERROR,
+    76→};
+    77→
+    78→const dualHedgeNotificationXml = {
+    79→    ON_REQUEST: `
+    80→        <block type="notify">
+    81→            <field name="NOTIFICATION_TYPE">info</field>
+    82→            <field name="NOTIFICATION_SOUND">silent</field>
+    83→            <value name="MESSAGE">
+    84→                <shadow type="text">
+    85→                    <field name="TEXT">Dual hedge: sending both contracts together</field>
+    86→                </shadow>
+    87→            </value>
+    88→        </block>`,
+    89→    ON_SUCCESS: hedgeNotificationXml.ON_SUCCESS,
+    90→    ON_PARTIAL: hedgeNotificationXml.ON_PARTIAL,
+    91→    ON_ERROR: hedgeNotificationXml.ON_ERROR,
+    92→};
+    93→
+    94→const digitSingleNotificationXml = {
+    95→    ON_REQUEST: `
+    96→        <block type="notify">
+    97→            <field name="NOTIFICATION_TYPE">info</field>
+    98→            <field name="NOTIFICATION_SOUND">silent</field>
+    99→            <value name="MESSAGE">
+   100→                <shadow type="text">
+   101→                    <field name="TEXT">Digit signal qualified. Sending selected Over/Under contract.</field>
+   102→                </shadow>
+   103→            </value>
+   104→        </block>`,
+   105→    ON_SUCCESS: hedgeNotificationXml.ON_SUCCESS,
+   106→    ON_ERROR: hedgeNotificationXml.ON_ERROR,
+   107→};
+   108→
+   109→const timedHedgeContractOptions = [
+   110→    [localize('Rise'), 'CALL'],
+   111→    [localize('Fall'), 'PUT'],
+   112→    [localize('Only Ups'), 'RUNHIGH'],
+   113→    [localize('Only Downs'), 'RUNLOW'],
+   114→    [localize('High Tick'), 'TICKHIGH'],
+   115→    [localize('Low Tick'), 'TICKLOW'],
+   116→    [localize('Asian Up'), 'ASIANU'],
+   117→    [localize('Asian Down'), 'ASIAND'],
+   118→];
+   119→
+   120→const singleBarrierHedgeContractOptions = [
+   121→    [localize('Digit Over'), 'DIGITOVER'],
+   122→    [localize('Digit Under'), 'DIGITUNDER'],
+   123→    [localize('Digit Matches'), 'DIGITMATCH'],
+   124→    [localize('Digit Differs'), 'DIGITDIFF'],
+   125→    [localize('Touch'), 'ONETOUCH'],
+   126→    [localize('No Touch'), 'NOTOUCH'],
+   127→    [localize('Higher'), 'CALL'],
+   128→    [localize('Lower'), 'PUT'],
+   129→    [localize('Reset Call'), 'RESETCALL'],
+   130→    [localize('Reset Put'), 'RESETPUT'],
+   131→];
+   132→
+   133→const doubleBarrierHedgeContractOptions = [
+   134→    [localize('Ends Between'), 'EXPIRYRANGE'],
+   135→    [localize('Ends Outside'), 'EXPIRYMISS'],
+   136→    [localize('Stays Between'), 'RANGE'],
+   137→    [localize('Goes Outside'), 'UPORDOWN'],
+   138→];
+   139→
+   140→const durationUnitOptions = config().DEFAULT_DURATION_DROPDOWN_OPTIONS;
+   141→const MIN_MATCH_PREDICTIONS = 1;
+   142→const MAX_MATCH_PREDICTIONS = 10;
+   143→
+   144→const hedgeTradeTypeOptions = Object.entries(config().TRADE_TYPE_CATEGORY_NAMES).map(([value, label]) => [label, value]);
+   145→
+   146→const getContractsForTradeType = tradeType => {
+   147→    const { TRADE_TYPE_CATEGORIES, opposites, NOT_AVAILABLE_DROPDOWN_OPTIONS } = config();
+   148→    const categories = TRADE_TYPE_CATEGORIES[tradeType] || [];
+   149→    const options = categories.flatMap(category =>
+   150→        (opposites[category.toUpperCase()] || []).map(contract => Object.entries(contract)[0].reverse())
+   151→    );
+   152→
+   153→    return options.length ? options : NOT_AVAILABLE_DROPDOWN_OPTIONS;
+   154→};
+   155→
+   156→const getAllHedgeContractOptions = () => {
+   157→    const { TRADE_TYPE_CATEGORIES, opposites } = config();
+   158→    const seen = new Set();
+   159→    return Object.values(TRADE_TYPE_CATEGORIES)
+   160→        .flat()
+   161→        .flatMap(category => opposites[category.toUpperCase()] || [])
+   162→        .map(contract => Object.entries(contract)[0].reverse())
+   163→        .filter(option => {
+   164→            if (seen.has(option[1])) return false;
+   165→            seen.add(option[1]);
+   166→            return true;
+   167→        });
+   168→};
+   169→
+   170→const updateContractTypeDropdown = block => {
+   171→    const tradeType = block.getFieldValue('TRADE_TYPE') || hedgeTradeTypeOptions[0]?.[1];
+   172→    const contractField = block.getField('CONTRACT_TYPE');
+   173→    const currentContract = contractField?.getValue();
+   174→    const options = getContractsForTradeType(tradeType);
+   175→    const hasCurrent = options.some(option => option[1] === currentContract);
+   176→
+   177→    contractField?.updateOptions(options, {
+   178→        default_value: hasCurrent ? currentContract : options[0]?.[1],
+   179→        should_pretend_empty: true,
+   180→    });
+   181→};
+   182→
+   183→const shouldLoadDefaultNotifications = (block, event) =>
+   184→    block.workspace &&
+   185→    !block.workspace.options.readOnly &&
+   186→    !window.Blockly.derivWorkspace.isFlyoutVisible &&
+   187→    !block.has_loaded_default_notifications &&
+   188→    event.type === window.Blockly.Events.BLOCK_CREATE &&
+   189→    event.ids?.includes(block.id);
+   190→
+   191→const loadDefaultNotificationsForBlock = (block, notificationXml) => {
+   192→    if (!block.workspace || block.isDisposed?.()) {
+   193→        return;
+   194→    }
+   195→
+   196→    runGroupedEvents(false, () => {
+   197→        Object.entries(notificationXml).forEach(([inputName, blockXml]) => {
+   198→            const input = block.getInput(inputName);
+   199→
+   200→            if (!input?.connection || input.connection.targetBlock()) {
+   201→                return;
+   202→            }
+   203→
+   204→            const blockNode = getBlockNodeFromXml(blockXml);
+   205→            const notificationBlock = window.Blockly.Xml.domToBlock(blockNode, block.workspace);
+   206→
+   207→            input.connection.connect(notificationBlock.previousConnection);
+   208→            notificationBlock.initSvg();
+   209→            notificationBlock.renderEfficiently();
+   210→        });
+   211→    });
+   212→};
+   213→
+   214→const appendMatchPredictionInput = (block, index) => {
+   215→    block
+   216→        .appendValueInput(`PREDICTION${index}`)
+   217→        .setCheck('Number')
+   218→        .appendField(index === 0 ? localize('prediction') : localize('or prediction'));
+   219→};
+   220→
+   221→const appendMatchPredictionControls = block => {
+   222→    if (block.getInput('MATCH_PREDICTION_CONTROLS')) {
+   223→        block.removeInput('MATCH_PREDICTION_CONTROLS');
+   224→    }
+   225→
+   226→    const addImage = new window.Blockly.FieldImage(plusIconDark, 25, 25, '+', block.addPredictionInput.bind(block));
+   227→    const removeImage = new window.Blockly.FieldImage(
+   228→        minusIconDark,
+   229→        25,
+   230→        25,
+   231→        '-',
+   232→        block.removeLastPredictionInput.bind(block)
+   233→    );
+   234→
+   235→    block
+   236→        .appendDummyInput('MATCH_PREDICTION_CONTROLS')
+   237→        .appendField(addImage)
+   238→        .appendField(removeImage)
+   239→        .appendField(localize('add/remove prediction'));
+   240→};
+   241→
+   242→const dualHedgeGenerator = ({ block, configCode, statusPrefix, purchaseMethod = 'purchaseDualContractHedge' }) => {
+   243→    const requestCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_REQUEST');
+   244→    const successCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_SUCCESS');
+   245→    const partialCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_PARTIAL');
+   246→    const errorCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_ERROR');
+   247→    const statusVar = `${statusPrefix}_${block.id.replace(/[^a-zA-Z0-9_$]/g, '_')}`;
+   248→
+   249→    return `Bot.highlightBlock('${block.id}');
+   250→${requestCode}
+   251→Bot.${purchaseMethod}(${configCode});
+   252→var ${statusVar} = Bot.getHedgePairEventStatus();
+   253→if (${statusVar} === 'success') {
+   254→${successCode}}
+   255→if (${statusVar} === 'partial') {
+   256→${partialCode}}
+   257→if (${statusVar} === 'blocked' || ${statusVar} === 'error') {
+   258→${errorCode}}
+   259→Bot.consumeHedgePairEvent();\n`;
+   260→};
+   261→
+   262→window.Blockly.Blocks.purchase_over_under_hedge = {
+   263→    init() {
+   264→        this.jsonInit({
+   265→            message0: localize('Purchase hedge pair UNDER %1 and OVER %2'),
+   266→            message1: localize('Total hedge stake, auto minimum 0.35 each leg: %1'),
+   267→            message2: localize('before hedge request %1'),
+   268→            message3: localize('when hedge pair is placed %1'),
+   269→            message4: localize('when hedge is partial %1'),
+   270→            message5: localize('when hedge is blocked or failed %1'),
+   271→            args0: [
+   272→                {
+   273→                    type: 'input_value',
+   274→                    name: 'UNDER_BARRIER',
+   275→                    check: 'Number',
+   276→                },
+   277→                {
+   278→                    type: 'input_value',
+   279→                    name: 'OVER_BARRIER',
+   280→                    check: 'Number',
+   281→                },
+   282→            ],
+   283→            args1: [
+   284→                {
+   285→                    type: 'input_value',
+   286→                    name: 'TOTAL_STAKE',
+   287→                    check: 'Number',
+   288→                },
+   289→            ],
+   290→            args2: [
+   291→                {
+   292→                    type: 'input_statement',
+   293→                    name: 'ON_REQUEST',
+   294→                },
+   295→            ],
+   296→            args3: [
+   297→                {
+   298→                    type: 'input_statement',
+   299→                    name: 'ON_SUCCESS',
+   300→                },
+   301→            ],
+   302→            args4: [
+   303→                {
+   304→                    type: 'input_statement',
+   305→                    name: 'ON_PARTIAL',
+   306→                },
+   307→            ],
+   308→            args5: [
+   309→                {
+   310→                    type: 'input_statement',
+   311→                    name: 'ON_ERROR',
+   312→                },
+   313→            ],
+   314→            previousStatement: 'Purchase',
+   315→            colour: window.Blockly.Colours.Special1.colour,
+   316→            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+   317→            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+   318→            tooltip: localize(
+   319→                'Places UNDER and OVER digit contracts together as one hedge pair. The total stake is split equally, and each leg uses at least 0.35.'
+   320→            ),
+   321→            category: window.Blockly.Categories.Hedging,
+   322→        });
+   323→        this.setNextStatement(false);
+   324→        this.setInputsInline(false);
+   325→        this.has_loaded_default_notifications = false;
+   326→    },
+   327→    meta() {
+   328→        return {
+   329→            display_name: localize('Purchase hedge pair'),
+   330→            description: localize(
+   331→                'Buys DIGITUNDER and DIGITOVER at the same signal moment with editable barriers and editable notifications.'
+   332→            ),
+   333→            key_words: localize('hedge, over, under, pair, digit'),
+   334→        };
+   335→    },
+   336→    customContextMenu(menu) {
+   337→        modifyContextMenu(menu);
+   338→    },
+   339→    onchange(event) {
+   340→        if (
+   341→            !this.workspace ||
+   342→            this.workspace.options.readOnly ||
+   343→            window.Blockly.derivWorkspace.isFlyoutVisible ||
+   344→            this.has_loaded_default_notifications
+   345→        ) {
+   346→            return;
+   347→        }
+   348→
+   349→        if (event.type !== window.Blockly.Events.BLOCK_CREATE || !event.ids?.includes(this.id)) {
+   350→            return;
+   351→        }
+   352→
+   353→        this.has_loaded_default_notifications = true;
+   354→        window.setTimeout(() => this.loadDefaultNotifications(), 0);
+   355→    },
+   356→    loadDefaultNotifications() {
+   357→        if (!this.workspace || this.isDisposed?.()) {
+   358→            return;
+   359→        }
+   360→
+   361→        runGroupedEvents(false, () => {
+   362→            Object.entries(hedgeNotificationXml).forEach(([inputName, blockXml]) => {
+   363→                const input = this.getInput(inputName);
+   364→
+   365→                if (!input?.connection || input.connection.targetBlock()) {
+   366→                    return;
+   367→                }
+   368→
+   369→                const blockNode = getBlockNodeFromXml(blockXml);
+   370→                const block = window.Blockly.Xml.domToBlock(blockNode, this.workspace);
+   371→
+   372→                input.connection.connect(block.previousConnection);
+   373→                block.initSvg();
+   374→                block.renderEfficiently();
+   375→            });
+   376→        });
+   377→    },
+   378→    getRequiredValueInputs() {
+   379→        return {
+   380→            UNDER_BARRIER: null,
+   381→            OVER_BARRIER: null,
+   382→            TOTAL_STAKE: null,
+   383→        };
+   384→    },
+   385→};
+   386→
+   387→window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_over_under_hedge = block => {
+   388→    const underBarrier = numberCode(block, 'UNDER_BARRIER', '4');
+   389→    const overBarrier = numberCode(block, 'OVER_BARRIER', '5');
+   390→    const totalStake = numberCode(block, 'TOTAL_STAKE', 'Bot.getHedgePairDefaultStake()');
+   391→    const requestCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_REQUEST');
+   392→    const successCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_SUCCESS');
+   393→    const partialCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_PARTIAL');
+   394→    const errorCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_ERROR');
+   395→    const statusVar = `hedge_status_${block.id.replace(/[^a-zA-Z0-9_$]/g, '_')}`;
+   396→
+   397→    return `Bot.highlightBlock('${block.id}');
+   398→${requestCode}
+   399→Bot.purchaseOverUnderHedge({
+   400→    underBarrier: ${underBarrier},
+   401→    overBarrier: ${overBarrier},
+   402→    totalStake: ${totalStake}
+   403→});
+   404→var ${statusVar} = Bot.getHedgePairEventStatus();
+   405→if (${statusVar} === 'success') {
+   406→${successCode}}
+   407→if (${statusVar} === 'partial') {
+   408→${partialCode}}
+   409→if (${statusVar} === 'blocked' || ${statusVar} === 'error') {
+   410→${errorCode}}
+   411→Bot.consumeHedgePairEvent();\n`;
+   412→};
+   413→
+   414→window.Blockly.Blocks.purchase_digit_over_under = {
+   415→    init() {
+   416→        this.jsonInit({
+   417→            message0: localize('Purchase digit %1 barrier %2'),
+   418→            message1: localize('Stake, auto minimum 0.35: %1'),
+   419→            message2: localize('before purchase request %1'),
+   420→            message3: localize('when purchase is placed %1'),
+   421→            message4: localize('when purchase is blocked or failed %1'),
+   422→            args0: [
+   423→                {
+   424→                    type: 'field_dropdown',
+   425→                    name: 'CONTRACT_TYPE',
+   426→                    options: [
+   427→                        [localize('Under'), 'DIGITUNDER'],
+   428→                        [localize('Over'), 'DIGITOVER'],
+   429→                    ],
+   430→                },
+   431→                {
+   432→                    type: 'input_value',
+   433→                    name: 'BARRIER',
+   434→                    check: 'Number',
+   435→                },
+   436→            ],
+   437→            args1: [
+   438→                {
+   439→                    type: 'input_value',
+   440→                    name: 'STAKE',
+   441→                    check: 'Number',
+   442→                },
+   443→            ],
+   444→            args2: [{ type: 'input_statement', name: 'ON_REQUEST' }],
+   445→            args3: [{ type: 'input_statement', name: 'ON_SUCCESS' }],
+   446→            args4: [{ type: 'input_statement', name: 'ON_ERROR' }],
+   447→            previousStatement: 'Purchase',
+   448→            colour: window.Blockly.Colours.Special1.colour,
+   449→            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+   450→            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+   451→            tooltip: localize('Buys one Digit Over or Digit Under contract with an editable prediction barrier.'),
+   452→            category: window.Blockly.Categories.Hedging,
+   453→        });
+   454→        this.restricted_parents = ['before_purchase'];
+   455→        this.setNextStatement(false);
+   456→        this.setInputsInline(false);
+   457→        this.has_loaded_default_notifications = false;
+   458→    },
+   459→    meta() {
+   460→        return {
+   461→            display_name: localize('Purchase digit Over/Under'),
+   462→            description: localize(
+   463→                'Buys a single Digit Over or Digit Under contract from custom logic, with editable barrier, stake, and notifications.'
+   464→            ),
+   465→            key_words: localize('digit, over, under, prediction, barrier'),
+   466→        };
+   467→    },
+   468→    customContextMenu(menu) {
+   469→        modifyContextMenu(menu);
+   470→    },
+   471→    onchange(event) {
+   472→        if (!shouldLoadDefaultNotifications(this, event)) return;
+   473→        this.has_loaded_default_notifications = true;
+   474→        window.setTimeout(() => loadDefaultNotificationsForBlock(this, digitSingleNotificationXml), 0);
+   475→    },
+   476→    getRequiredValueInputs() {
+   477→        return {
+   478→            BARRIER: null,
+   479→            STAKE: null,
+   480→        };
+   481→    },
+   482→};
+   483→
+   484→window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_digit_over_under = block => {
+   485→    const contractType = block.getFieldValue('CONTRACT_TYPE') || 'DIGITUNDER';
+   486→    const barrier = numberCode(block, 'BARRIER', contractType === 'DIGITOVER' ? '2' : '7');
+   487→    const stake = numberCode(block, 'STAKE', 'Bot.getHedgePairDefaultStake()');
+   488→    const requestCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_REQUEST');
+   489→    const successCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_SUCCESS');
+   490→    const errorCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_ERROR');
+   491→    const statusVar = `digit_ou_status_${block.id.replace(/[^a-zA-Z0-9_$]/g, '_')}`;
+   492→
+   493→    return `Bot.highlightBlock('${block.id}');
+   494→${requestCode}
+   495→Bot.purchaseDigitOverUnder({
+   496→    contractType: '${contractType}',
+   497→    barrier: ${barrier},
+   498→    stake: ${stake}
+   499→});
+   500→var ${statusVar} = Bot.getHedgePairEventStatus();
+   501→if (${statusVar} === 'success') {
+   502→${successCode}}
+   503→if (${statusVar} === 'blocked' || ${statusVar} === 'error') {
+   504→${errorCode}}
+   505→Bot.consumeHedgePairEvent();\n`;
+   506→};
+   507→
+   508→window.Blockly.Blocks.purchase_digit_match_hedge = {
+   509→    init() {
+   510→        this.itemCount_ = 1;
+   511→        this.jsonInit({
+   512→            message0: localize('Purchase multi-prediction hedge entry'),
+   513→            message1: localize('Stake per prediction, auto minimum 0.35: %1'),
+   514→            message2: localize('Duration: %1 %2'),
+   515→            message3: localize('before hedge request %1'),
+   516→            message4: localize('when hedge is placed %1'),
+   517→            message5: localize('when hedge is partial %1'),
+   518→            message6: localize('when hedge is blocked or failed %1'),
+   519→            args1: [{ type: 'input_value', name: 'STAKE_PER_PREDICTION', check: 'Number' }],
+   520→            args2: [
+   521→                { type: 'input_value', name: 'DURATION', check: 'Number' },
+   522→                { type: 'field_dropdown', name: 'DURATION_UNIT', options: durationUnitOptions },
+   523→            ],
+   524→            args3: [{ type: 'input_statement', name: 'ON_REQUEST' }],
+   525→            args4: [{ type: 'input_statement', name: 'ON_SUCCESS' }],
+   526→            args5: [{ type: 'input_statement', name: 'ON_PARTIAL' }],
+   527→            args6: [{ type: 'input_statement', name: 'ON_ERROR' }],
+   528→            previousStatement: 'Purchase',
+   529→            colour: window.Blockly.Colours.Special1.colour,
+   530→            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+   531→            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+   532→            tooltip: localize(
+   533→                'Buys multiple DIGITMATCH predictions at the same entry. Use + or - to add/remove prediction barriers. Each prediction uses the same editable stake.'
+   534→            ),
+   535→            category: window.Blockly.Categories.Hedging,
+   536→        });
+   537→        appendMatchPredictionInput(this, 0);
+   538→        appendMatchPredictionControls(this);
+   539→        this.setNextStatement(false);
+   540→        this.setInputsInline(false);
+   541→        this.has_loaded_default_notifications = false;
+   542→    },
+   543→    mutationToDom() {
+   544→        const container = document.createElement('mutation');
+   545→        container.setAttribute('items', this.itemCount_);
+   546→        return container;
+   547→    },
+   548→    domToMutation(xmlElement) {
+   549→        const items = Math.min(
+   550→            MAX_MATCH_PREDICTIONS,
+   551→            Math.max(MIN_MATCH_PREDICTIONS, Number(xmlElement.getAttribute('items')) || 1)
+   552→        );
+   553→
+   554→        if (this.getInput('MATCH_PREDICTION_CONTROLS')) {
+   555→            this.removeInput('MATCH_PREDICTION_CONTROLS');
+   556→        }
+   557→        for (let i = 0; this.getInput(`PREDICTION${i}`); i++) {
+   558→            this.removeInput(`PREDICTION${i}`);
+   559→        }
+   560→
+   561→        this.itemCount_ = items;
+   562→        for (let i = 0; i < this.itemCount_; i++) {
+   563→            appendMatchPredictionInput(this, i);
+   564→        }
+   565→        appendMatchPredictionControls(this);
+   566→    },
+   567→    addPredictionInput() {
+   568→        if (this.workspace.options.readOnly || window.Blockly.derivWorkspace.isFlyoutVisible) {
+   569→            return;
+   570→        }
+   571→        if (this.itemCount_ >= MAX_MATCH_PREDICTIONS) {
+   572→            return;
+   573→        }
+   574→
+   575→        runGroupedEvents(false, () => {
+   576→            if (this.getInput('MATCH_PREDICTION_CONTROLS')) {
+   577→                this.removeInput('MATCH_PREDICTION_CONTROLS');
+   578→            }
+   579→            appendMatchPredictionInput(this, this.itemCount_);
+   580→            this.itemCount_ += 1;
+   581→            appendMatchPredictionControls(this);
+   582→            this.renderEfficiently();
+   583→        });
+   584→    },
+   585→    removeLastPredictionInput() {
+   586→        if (this.workspace.options.readOnly || window.Blockly.derivWorkspace.isFlyoutVisible) {
+   587→            return;
+   588→        }
+   589→        if (this.itemCount_ <= MIN_MATCH_PREDICTIONS) {
+   590→            return;
+   591→        }
+   592→
+   593→        runGroupedEvents(false, () => {
+   594→            if (this.getInput('MATCH_PREDICTION_CONTROLS')) {
+   595→                this.removeInput('MATCH_PREDICTION_CONTROLS');
+   596→            }
+   597→            this.itemCount_ -= 1;
+   598→            this.removeInput(`PREDICTION${this.itemCount_}`);
+   599→            appendMatchPredictionControls(this);
+   600→            this.renderEfficiently();
+   601→        });
+   602→    },
+   603→    meta() {
+   604→        return {
+   605→            display_name: localize('Multi-prediction hedge entry'),
+   606→            description: localize(
+   607→                'Buys multiple prediction legs together at one entry, treating the set as one hedge cycle.'
+   608→            ),
+   609→            key_words: localize('hedge, prediction, multi prediction, match, digit'),
+   610→        };
+   611→    },
+   612→    customContextMenu(menu) {
+   613→        modifyContextMenu(menu);
+   614→    },
+   615→    onchange(event) {
+   616→        if (!shouldLoadDefaultNotifications(this, event)) return;
+   617→        this.has_loaded_default_notifications = true;
+   618→        window.setTimeout(() => loadDefaultNotificationsForBlock(this, dualHedgeNotificationXml), 0);
+   619→    },
+   620→    getRequiredValueInputs() {
+   621→        const inputs = {
+   622→            STAKE_PER_PREDICTION: null,
+   623→            DURATION: null,
+   624→        };
+   625→        for (let i = 0; i < this.itemCount_; i++) {
+   626→            inputs[`PREDICTION${i}`] = null;
+   627→        }
+   628→        return inputs;
+   629→    },
+   630→};
+   631→
+   632→window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_digit_match_hedge = block => {
+   633→    const predictions = [];
+   634→    for (let i = 0; i < block.itemCount_; i++) {
+   635→        predictions.push(valueCode(block, `PREDICTION${i}`, '0'));
+   636→    }
+   637→
+   638→    const stakePerPrediction = numberCode(block, 'STAKE_PER_PREDICTION', 'Bot.getHedgePairDefaultStake()');
+   639→    const duration = numberCode(block, 'DURATION', '1');
+   640→    const durationUnit = block.getFieldValue('DURATION_UNIT') || 't';
+   641→
+   642→    return dualHedgeGenerator({
+   643→        block,
+   644→        statusPrefix: 'digit_match_hedge_status',
+   645→        purchaseMethod: 'purchaseDigitMatchHedge',
+   646→        configCode: `{
+   647→    predictions: [${predictions.join(', ')}],
+   648→    stakePerPrediction: ${stakePerPrediction},
+   649→    duration: ${duration},
+   650→    durationUnit: '${durationUnit}'
+   651→}`,
+   652→    });
+   653→};
+   654→
+   655→window.Blockly.Blocks.purchase_only_runs_hedge = {
+   656→    init() {
+   657→        this.jsonInit({
+   658→            message0: localize('Purchase Only Ups/Only Downs hedge'),
+   659→            message1: localize('Duration ticks: %1'),
+   660→            message2: localize('Total hedge stake, auto minimum 0.35 each leg: %1'),
+   661→            message3: localize('before hedge request %1'),
+   662→            message4: localize('when hedge pair is placed %1'),
+   663→            message5: localize('when hedge is partial %1'),
+   664→            message6: localize('when hedge is blocked or failed %1'),
+   665→            args0: [],
+   666→            args1: [{ type: 'input_value', name: 'DURATION_TICKS', check: 'Number' }],
+   667→            args2: [{ type: 'input_value', name: 'TOTAL_STAKE', check: 'Number' }],
+   668→            args3: [{ type: 'input_statement', name: 'ON_REQUEST' }],
+   669→            args4: [{ type: 'input_statement', name: 'ON_SUCCESS' }],
+   670→            args5: [{ type: 'input_statement', name: 'ON_PARTIAL' }],
+   671→            args6: [{ type: 'input_statement', name: 'ON_ERROR' }],
+   672→            previousStatement: 'Purchase',
+   673→            colour: window.Blockly.Colours.Special1.colour,
+   674→            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+   675→            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+   676→            tooltip: localize(
+   677→                'Places Only Ups and Only Downs together as one hedge pair. Duration defaults to 2 ticks, the total stake is split equally, and each leg uses at least 0.35.'
+   678→            ),
+   679→            category: window.Blockly.Categories.Hedging,
+   680→        });
+   681→        this.setNextStatement(false);
+   682→        this.setInputsInline(false);
+   683→        this.has_loaded_default_notifications = false;
+   684→    },
+   685→    meta() {
+   686→        return {
+   687→            display_name: localize('Purchase Only Ups/Downs hedge'),
+   688→            description: localize(
+   689→                'Buys RUNHIGH and RUNLOW together at one signal moment with editable duration, stake, and notifications.'
+   690→            ),
+   691→            key_words: localize('hedge, only ups, only downs, runhigh, runlow'),
+   692→        };
+   693→    },
+   694→    customContextMenu(menu) {
+   695→        modifyContextMenu(menu);
+   696→    },
+   697→    onchange(event) {
+   698→        if (
+   699→            !this.workspace ||
+   700→            this.workspace.options.readOnly ||
+   701→            window.Blockly.derivWorkspace.isFlyoutVisible ||
+   702→            this.has_loaded_default_notifications
+   703→        ) {
+   704→            return;
+   705→        }
+   706→
+   707→        if (event.type !== window.Blockly.Events.BLOCK_CREATE || !event.ids?.includes(this.id)) {
+   708→            return;
+   709→        }
+   710→
+   711→        this.has_loaded_default_notifications = true;
+   712→        window.setTimeout(() => this.loadDefaultNotifications(), 0);
+   713→    },
+   714→    loadDefaultNotifications() {
+   715→        if (!this.workspace || this.isDisposed?.()) return;
+   716→
+   717→        runGroupedEvents(false, () => {
+   718→            Object.entries(runsHedgeNotificationXml).forEach(([inputName, blockXml]) => {
+   719→                const input = this.getInput(inputName);
+   720→                if (!input?.connection || input.connection.targetBlock()) return;
+   721→
+   722→                const blockNode = getBlockNodeFromXml(blockXml);
+   723→                const block = window.Blockly.Xml.domToBlock(blockNode, this.workspace);
+   724→                input.connection.connect(block.previousConnection);
+   725→                block.initSvg();
+   726→                block.renderEfficiently();
+   727→            });
+   728→        });
+   729→    },
+   730→    getRequiredValueInputs() {
+   731→        return {
+   732→            DURATION_TICKS: null,
+   733→            TOTAL_STAKE: null,
+   734→        };
+   735→    },
+   736→};
+   737→
+   738→window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_only_runs_hedge = block => {
+   739→    const durationTicks = numberCode(block, 'DURATION_TICKS', '2');
+   740→    const totalStake = numberCode(block, 'TOTAL_STAKE', 'Bot.getHedgePairDefaultStake()');
+   741→    const requestCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_REQUEST');
+   742→    const successCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_SUCCESS');
+   743→    const partialCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_PARTIAL');
+   744→    const errorCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_ERROR');
+   745→    const statusVar = `runs_hedge_status_${block.id.replace(/[^a-zA-Z0-9_$]/g, '_')}`;
+   746→
+   747→    return `Bot.highlightBlock('${block.id}');
+   748→${requestCode}
+   749→Bot.purchaseOnlyRunsHedge({
+   750→    durationTicks: ${durationTicks},
+   751→    totalStake: ${totalStake}
+   752→});
+   753→var ${statusVar} = Bot.getHedgePairEventStatus();
+   754→if (${statusVar} === 'success') {
+   755→${successCode}}
+   756→if (${statusVar} === 'partial') {
+   757→${partialCode}}
+   758→if (${statusVar} === 'blocked' || ${statusVar} === 'error') {
+   759→${errorCode}}
+   760→Bot.consumeHedgePairEvent();\n`;
+   761→};
+   762→
+   763→window.Blockly.Blocks.purchase_digit_zone_hedge_strategy = {
+   764→    init() {
+   765→        this.jsonInit({
+   766→            message0: localize('Digit-zone hedge after last %1 digit(s) inside %2'),
+   767→            message1: localize('breakout %1 %2'),
+   768→            message2: localize('ignore when watched digits are in top %1 distribution'),
+   769→            message3: localize('buy UNDER %1 and OVER %2'),
+   770→            message4: localize('total hedge stake %1'),
+   771→            message5: localize('while monitoring %1'),
+   772→            message6: localize('when zone is armed %1'),
+   773→            message7: localize('when breakout is confirmed %1'),
+   774→            message8: localize('when breakout is ignored %1'),
+   775→            message9: localize('before hedge request %1'),
+   776→            message10: localize('when hedge pair is placed %1'),
+   777→            message11: localize('when hedge is partial %1'),
+   778→            message12: localize('when hedge is blocked or failed %1'),
+   779→            args0: [
+   780→                { type: 'input_value', name: 'COUNT', check: 'Number' },
+   781→                { type: 'input_value', name: 'WATCHED_DIGITS' },
+   782→            ],
+   783→            args1: [
+   784→                {
+   785→                    type: 'field_dropdown',
+   786→                    name: 'BREAKOUT_MODE',
+   787→                    options: [
+   788→                        [localize('any outside watched'), 'any'],
+   789→                        [localize('only into list'), 'list'],
+   790→                    ],
+   791→                },
+   792→                { type: 'input_value', name: 'BREAKOUT_DIGITS' },
+   793→            ],
+   794→            args2: [{ type: 'input_value', name: 'RANK_COUNT', check: 'Number' }],
+   795→            args3: [
+   796→                { type: 'input_value', name: 'UNDER_BARRIER', check: 'Number' },
+   797→                { type: 'input_value', name: 'OVER_BARRIER', check: 'Number' },
+   798→            ],
+   799→            args4: [{ type: 'input_value', name: 'TOTAL_STAKE', check: 'Number' }],
+   800→            args5: [{ type: 'input_statement', name: 'ON_MONITORING' }],
+   801→            args6: [{ type: 'input_statement', name: 'ON_ARMED' }],
+   802→            args7: [{ type: 'input_statement', name: 'ON_BREAKOUT' }],
+   803→            args8: [{ type: 'input_statement', name: 'ON_IGNORED' }],
+   804→            args9: [{ type: 'input_statement', name: 'ON_REQUEST' }],
+   805→            args10: [{ type: 'input_statement', name: 'ON_SUCCESS' }],
+   806→            args11: [{ type: 'input_statement', name: 'ON_PARTIAL' }],
+   807→            args12: [{ type: 'input_statement', name: 'ON_ERROR' }],
+   808→            previousStatement: 'Purchase',
+   809→            colour: window.Blockly.Colours.Special1.colour,
+   810→            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+   811→            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+   812→            tooltip: localize(
+   813→                'Monitors a repeated digit zone, reports live Journal updates, filters distribution quality, then places one UNDER/OVER hedge pair on breakout.'
+   814→            ),
+   815→            category: window.Blockly.Categories.Hedging,
+   816→        });
+   817→        this.setNextStatement(false);
+   818→        this.setInputsInline(false);
+   819→    },
+   820→    meta() {
+   821→        return {
+   822→            display_name: localize('Digit-zone hedge strategy'),
+   823→            description: localize(
+   824→                'A complete editable purchase-condition block for repeated digit-zone breakout hedging.'
+   825→            ),
+   826→            key_words: localize('digit, zone, breakout, hedge, under, over'),
+   827→        };
+   828→    },
+   829→    customContextMenu(menu) {
+   830→        modifyContextMenu(menu);
+   831→    },
+   832→    getRequiredValueInputs() {
+   833→        return {
+   834→            COUNT: null,
+   835→            WATCHED_DIGITS: null,
+   836→            RANK_COUNT: null,
+   837→            UNDER_BARRIER: null,
+   838→            OVER_BARRIER: null,
+   839→            TOTAL_STAKE: null,
+   840→        };
+   841→    },
+   842→    restricted_parents: ['before_purchase'],
+   843→};
+   844→
+   845→window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_digit_zone_hedge_strategy = block => {
+   846→    const count = valueCode(block, 'COUNT', '2');
+   847→    const watchedDigits = valueCode(block, 'WATCHED_DIGITS', '[4, 5]');
+   848→    const breakoutDigits =
+   849→        block.getFieldValue('BREAKOUT_MODE') === 'list' ? valueCode(block, 'BREAKOUT_DIGITS', '[3, 6]') : '[]';
+   850→    const rankCount = valueCode(block, 'RANK_COUNT', '3');
+   851→    const underBarrier = numberCode(block, 'UNDER_BARRIER', '4');
+   852→    const overBarrier = numberCode(block, 'OVER_BARRIER', '5');
+   853→    const totalStake = numberCode(block, 'TOTAL_STAKE', '1');
+   854→    const monitoringCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_MONITORING');
+   855→    const armedCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_ARMED');
+   856→    const breakoutCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_BREAKOUT');
+   857→    const ignoredCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_IGNORED');
+   858→    const requestCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_REQUEST');
+   859→    const successCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_SUCCESS');
+   860→    const partialCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_PARTIAL');
+   861→    const errorCode = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'ON_ERROR');
+   862→    const id = block.id.replace(/[^a-zA-Z0-9_$]/g, '_');
+   863→
+   864→    return `Bot.highlightBlock('${block.id}');
+   865→var digit_zone_ready_${id} = Bot.isDigitBreakoutFromList(${count}, ${watchedDigits}, ${breakoutDigits});
+   866→var digit_zone_event_${id} = Bot.consumeDigitZoneEvent();
+   867→if (digit_zone_event_${id} === 'monitoring') {
+   868→${monitoringCode}}
+   869→if (digit_zone_event_${id} === 'armed') {
+   870→${armedCode}}
+   871→if (digit_zone_event_${id} === 'breakout') {
+   872→${breakoutCode}}
+   873→if (digit_zone_event_${id} === 'ignored') {
+   874→${ignoredCode}}
+   875→if (digit_zone_ready_${id}) {
+   876→    if (Bot.areDigitsInDistributionRank(${watchedDigits}, ${rankCount}, 'top')) {
+   877→        Bot.notify({ className: 'journal__text--warn', message: 'Signal ignored: watched digits are in top ' + ${rankCount} + ' distribution.', sound: 'silent', block_id: '${block.id}', replace_key: 'digit-zone:rank-filter:${block.id}' });
+   878→    } else {
+   879→${requestCode}
+   880→        Bot.purchaseOverUnderHedge({
+   881→            underBarrier: ${underBarrier},
+   882→            overBarrier: ${overBarrier},
+   883→            totalStake: ${totalStake}
+   884→        });
+   885→        var hedge_status_${id} = Bot.getHedgePairEventStatus();
+   886→        if (hedge_status_${id} === 'success') {
+   887→${successCode}        }
+   888→        if (hedge_status_${id} === 'partial') {
+   889→${partialCode}        }
+   890→        if (hedge_status_${id} === 'blocked' || hedge_status_${id} === 'error') {
+   891→${errorCode}        }
+   892→        Bot.consumeHedgePairEvent();
+   893→    }
+   894→}\n`;
+   895→};
+   896→
+   897→window.Blockly.Blocks.hedge_trade_type_value = {
+   898→    init() {
+   899→        this.jsonInit({
+   900→            message0: localize('trade type %1'),
+   901→            args0: [{ type: 'field_dropdown', name: 'TRADE_TYPE', options: hedgeTradeTypeOptions }],
+   902→            output: 'String',
+   903→            outputShape: window.Blockly.OUTPUT_SHAPE_ROUND,
+   904→            colour: window.Blockly.Colours.Base.colour,
+   905→            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
+   906→            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
+   907→            tooltip: localize('Outputs a Deriv trade type family such as Up/Down, Digits, or Only Ups/Only Downs.'),
+   908→            category: window.Blockly.Categories.Hedging,
+   909→        });
+   910→    },
+   911→    meta() {
+   912→        return {
+   913→            display_name: localize('Hedge trade type'),
+   914→            description: localize('A connectable value block for selecting a Deriv trade type family.'),
+   915→            key_words: localize('hedge, trade type, family, up down, digits'),
+   916→        };
+   917→    },
+   918→    customContextMenu(menu) {
+   919→        modifyContextMenu(menu);
+   920→    },
+   921→};
+   922→
+   923→window.Blockly.JavaScript.javascriptGenerator.forBlock.hedge_trade_type_value = block => [
+   924→    `'${block.getFieldValue('TRADE_TYPE') || 'callput'}'`,
+   925→    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+   926→];
+   927→
+   928→window.Blockly.Blocks.hedge_contract_type_value = {
+   929→    init() {
+   930→        this.jsonInit({
+   931→            message0: localize('contract type %1 %2'),
+   932→            args0: [
+   933→                { type: 'field_dropdown', name: 'TRADE_TYPE', options: hedgeTradeTypeOptions },
+   934→                { type: 'field_dropdown', name: 'CONTRACT_TYPE', options: getAllHedgeContractOptions() },
+   935→            ],
+   936→            output: 'String',
+   937→            outputShape: window.Blockly.OUTPUT_SHAPE_ROUND,
+   938→            colour: window.Blockly.Colours.Base.colour,
+   939→            colourSecondary: window.Blockly.Colours.Base.colourSecondary,
+   940→            colourTertiary: window.Blockly.Colours.Base.colourTertiary,
+   941→            tooltip: localize('Outputs one contract type from the selected trade type family.'),
+   942→            category: window.Blockly.Categories.Hedging,
+   943→        });
+   944→    },
+   945→    onchange(event) {
+   946→        if (event?.blockId === this.id && event.name === 'TRADE_TYPE') {
+   947→            updateContractTypeDropdown(this);
+   948→        }
+   949→    },
+   950→    meta() {
+   951→        return {
+   952→            display_name: localize('Hedge contract type'),
+   953→            description: localize('A connectable contract-type value, for example Up/Down > Rise or Digits > Over.'),
+   954→            key_words: localize('hedge, contract, rise, fall, over, under, match'),
+   955→        };
+   956→    },
+   957→    customContextMenu(menu) {
+   958→        modifyContextMenu(menu);
+   959→    },
+   960→};
+   961→
+   962→window.Blockly.JavaScript.javascriptGenerator.forBlock.hedge_contract_type_value = block => [
+   963→    `'${block.getFieldValue('CONTRACT_TYPE') || 'CALL'}'`,
+   964→    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+   965→];
+   966→
+   967→window.Blockly.Blocks.hedge_contract_type_is = {
+   968→    init() {
+   969→        this.jsonInit({
+   970→            message0: localize('contract %1 is %2 %3'),
+   971→            args0: [
+   972→                { type: 'input_value', name: 'CONTRACT', check: 'String' },
+   973→                { type: 'field_dropdown', name: 'TRADE_TYPE', options: hedgeTradeTypeOptions },
+   974→                { type: 'field_dropdown', name: 'CONTRACT_TYPE', options: getAllHedgeContractOptions() },
+   975→            ],
+   976→            output: 'Boolean',
+   977→            outputShape: window.Blockly.OUTPUT_SHAPE_HEXAGONAL,
+   978→            colour: window.Blockly.Colours.Special2.colour,
+   979→            colourSecondary: window.Blockly.Colours.Special2.colourSecondary,
+   980→            colourTertiary: window.Blockly.Colours.Special2.colourTertiary,
+   981→            tooltip: localize('Use inside if blocks to check whether a connected contract type matches the selected contract.'),
+   982→            category: window.Blockly.Categories.Hedging,
+   983→        });
+   984→    },
+   985→    onchange(event) {
+   986→        if (event?.blockId === this.id && event.name === 'TRADE_TYPE') {
+   987→            updateContractTypeDropdown(this);
+   988→        }
+   989→    },
+   990→    meta() {
+   991→        return {
+   992→            display_name: localize('If hedge contract type is'),
+   993→            description: localize('Boolean block for placing hedge contract logic inside if conditions.'),
+   994→            key_words: localize('if, hedge, contract, condition'),
+   995→        };
+   996→    },
+   997→    customContextMenu(menu) {
+   998→        modifyContextMenu(menu);
+   999→    },
+  1000→    getRequiredValueInputs() {
+  1001→        return {
+  1002→            CONTRACT: null,
+  1003→        };
+  1004→    },
+  1005→};
+  1006→
+  1007→window.Blockly.JavaScript.javascriptGenerator.forBlock.hedge_contract_type_is = block => {
+  1008→    const contractCode = valueCode(block, 'CONTRACT', "''");
+  1009→    const contractType = block.getFieldValue('CONTRACT_TYPE') || 'CALL';
+  1010→
+  1011→    return [
+  1012→        `String(${contractCode}) === '${contractType}'`,
+  1013→        window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+  1014→    ];
+  1015→};
+  1016→
+  1017→window.Blockly.Blocks.purchase_dual_timed_hedge = {
+  1018→    init() {
+  1019→        this.jsonInit({
+  1020→            message0: localize('Purchase timed hedge %1 for %2 %3 and %4 for %5 %6'),
+  1021→            message1: localize('Total hedge stake, auto minimum 0.35 each leg: %1'),
+  1022→            message2: localize('before hedge request %1'),
+  1023→            message3: localize('when hedge pair is placed %1'),
+  1024→            message4: localize('when hedge is partial %1'),
+  1025→            message5: localize('when hedge is blocked or failed %1'),
+  1026→            args0: [
+  1027→                { type: 'input_value', name: 'CONTRACT_A', check: 'String' },
+  1028→                { type: 'input_value', name: 'DURATION_A', check: 'Number' },
+  1029→                { type: 'field_dropdown', name: 'DURATION_UNIT_A', options: durationUnitOptions },
+  1030→                { type: 'input_value', name: 'CONTRACT_B', check: 'String' },
+  1031→                { type: 'input_value', name: 'DURATION_B', check: 'Number' },
+  1032→                { type: 'field_dropdown', name: 'DURATION_UNIT_B', options: durationUnitOptions },
+  1033→            ],
+  1034→            args1: [{ type: 'input_value', name: 'TOTAL_STAKE', check: 'Number' }],
+  1035→            args2: [{ type: 'input_statement', name: 'ON_REQUEST' }],
+  1036→            args3: [{ type: 'input_statement', name: 'ON_SUCCESS' }],
+  1037→            args4: [{ type: 'input_statement', name: 'ON_PARTIAL' }],
+  1038→            args5: [{ type: 'input_statement', name: 'ON_ERROR' }],
+  1039→            previousStatement: 'Purchase',
+  1040→            colour: window.Blockly.Colours.Special1.colour,
+  1041→            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+  1042→            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+  1043→            tooltip: localize(
+  1044→                'Places two no-barrier contracts at the same entry. Contract type blocks plug into each leg, and each leg can use ticks, seconds, minutes, hours, or days.'
+  1045→            ),
+  1046→            category: window.Blockly.Categories.Hedging,
+  1047→        });
+  1048→        this.setNextStatement(false);
+  1049→        this.setInputsInline(false);
+  1050→        this.has_loaded_default_notifications = false;
+  1051→    },
+  1052→    meta() {
+  1053→        return {
+  1054→            display_name: localize('Timed dual hedge'),
+  1055→            description: localize(
+  1056→                'Buys two duration-only contracts together. Use Hedge contract type blocks to choose Rise, Fall, Only Ups, Only Downs, High Tick, Low Tick, or other supported no-barrier contracts.'
+  1057→            ),
+  1058→            key_words: localize('hedge, rise, fall, only ups, only downs, high tick, low tick'),
+  1059→        };
+  1060→    },
+  1061→    customContextMenu(menu) {
+  1062→        modifyContextMenu(menu);
+  1063→    },
+  1064→    onchange(event) {
+  1065→        if (!shouldLoadDefaultNotifications(this, event)) return;
+  1066→        this.has_loaded_default_notifications = true;
+  1067→        window.setTimeout(() => loadDefaultNotificationsForBlock(this, dualHedgeNotificationXml), 0);
+  1068→    },
+  1069→    getRequiredValueInputs() {
+  1070→        return {
+  1071→            DURATION_A: null,
+  1072→            CONTRACT_A: null,
+  1073→            CONTRACT_B: null,
+  1074→            DURATION_B: null,
+  1075→            TOTAL_STAKE: null,
+  1076→        };
+  1077→    },
+  1078→};
+  1079→
+  1080→window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_dual_timed_hedge = block => {
+  1081→    const contractA = valueCode(block, 'CONTRACT_A', "'CALL'");
+  1082→    const contractB = valueCode(block, 'CONTRACT_B', "'PUT'");
+  1083→    const durationA = numberCode(block, 'DURATION_A', '1');
+  1084→    const durationB = numberCode(block, 'DURATION_B', '1');
+  1085→    const durationUnitA = block.getFieldValue('DURATION_UNIT_A') || 't';
+  1086→    const durationUnitB = block.getFieldValue('DURATION_UNIT_B') || 't';
+  1087→    const totalStake = numberCode(block, 'TOTAL_STAKE', 'Bot.getHedgePairDefaultStake()');
+  1088→
+  1089→    return dualHedgeGenerator({
+  1090→        block,
+  1091→        statusPrefix: 'timed_dual_hedge_status',
+  1092→        configCode: `{
+  1093→    labelA: ${contractA},
+  1094→    contractTypeA: ${contractA},
+  1095→    durationA: ${durationA},
+  1096→    durationUnitA: '${durationUnitA}',
+  1097→    labelB: ${contractB},
+  1098→    contractTypeB: ${contractB},
+  1099→    durationB: ${durationB},
+  1100→    durationUnitB: '${durationUnitB}',
+  1101→    totalStake: ${totalStake}
+  1102→}`,
+  1103→    });
+  1104→};
+  1105→
+  1106→window.Blockly.Blocks.purchase_independent_rise_fall_hedge = {
+  1107→    init() {
+  1108→        this.jsonInit({
+  1109→            message0: localize('Purchase independent Rise/Fall hedge trend %1'),
+  1110→            message1: localize('Rise stake %1 duration %2 %3'),
+  1111→            message2: localize('Fall stake %1 duration %2 %3'),
+  1112→            message3: localize('before hedge request %1'),
+  1113→            message4: localize('when hedge pair is placed %1'),
+  1114→            message5: localize('when hedge is partial %1'),
+  1115→            message6: localize('when hedge is blocked or failed %1'),
+  1116→            args0: [{ type: 'input_value', name: 'TREND', check: 'String' }],
+  1117→            args1: [
+  1118→                { type: 'input_value', name: 'RISE_STAKE', check: 'Number' },
+  1119→                { type: 'input_value', name: 'RISE_DURATION', check: 'Number' },
+  1120→                { type: 'field_dropdown', name: 'RISE_DURATION_UNIT', options: durationUnitOptions },
+  1121→            ],
+  1122→            args2: [
+  1123→                { type: 'input_value', name: 'FALL_STAKE', check: 'Number' },
+  1124→                { type: 'input_value', name: 'FALL_DURATION', check: 'Number' },
+  1125→                { type: 'field_dropdown', name: 'FALL_DURATION_UNIT', options: durationUnitOptions },
+  1126→            ],
+  1127→            args3: [{ type: 'input_statement', name: 'ON_REQUEST' }],
+  1128→            args4: [{ type: 'input_statement', name: 'ON_SUCCESS' }],
+  1129→            args5: [{ type: 'input_statement', name: 'ON_PARTIAL' }],
+  1130→            args6: [{ type: 'input_statement', name: 'ON_ERROR' }],
+  1131→            previousStatement: 'Purchase',
+  1132→            colour: window.Blockly.Colours.Special1.colour,
+  1133→            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+  1134→            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+  1135→            tooltip: localize(
+  1136→                'Places Rise and Fall together at the same entry while keeping separate stake, duration, and recovery tracking for each side.'
+  1137→            ),
+  1138→            category: window.Blockly.Categories.Hedging,
+  1139→        });
+  1140→        this.setNextStatement(false);
+  1141→        this.setInputsInline(false);
+  1142→        this.has_loaded_default_notifications = false;
+  1143→    },
+  1144→    meta() {
+  1145→        return {
+  1146→            display_name: localize('Independent Rise/Fall hedge'),
+  1147→            description: localize(
+  1148→                'Buys Rise and Fall at the same entry with independent Rise stake and Fall stake. Use this for separate martingale engines.'
+  1149→            ),
+  1150→            key_words: localize('hedge, rise, fall, independent, martingale, recovery'),
+  1151→        };
+  1152→    },
+  1153→    customContextMenu(menu) {
+  1154→        modifyContextMenu(menu);
+  1155→    },
+  1156→    onchange(event) {
+  1157→        if (!shouldLoadDefaultNotifications(this, event)) return;
+  1158→        this.has_loaded_default_notifications = true;
+  1159→        window.setTimeout(() => loadDefaultNotificationsForBlock(this, dualHedgeNotificationXml), 0);
+  1160→    },
+  1161→    getRequiredValueInputs() {
+  1162→        return {
+  1163→            TREND: null,
+  1164→            RISE_STAKE: null,
+  1165→            RISE_DURATION: null,
+  1166→            FALL_STAKE: null,
+  1167→            FALL_DURATION: null,
+  1168→        };
+  1169→    },
+  1170→};
+  1171→
+  1172→window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_independent_rise_fall_hedge = block => {
+  1173→    const trend = valueCode(block, 'TREND', "'uptrend'");
+  1174→    const riseStake = numberCode(block, 'RISE_STAKE', 'Bot.getHedgePairDefaultStake()');
+  1175→    const fallStake = numberCode(block, 'FALL_STAKE', 'Bot.getHedgePairDefaultStake()');
+  1176→    const riseDuration = numberCode(block, 'RISE_DURATION', '1');
+  1177→    const fallDuration = numberCode(block, 'FALL_DURATION', '2');
+  1178→    const riseDurationUnit = block.getFieldValue('RISE_DURATION_UNIT') || 't';
+  1179→    const fallDurationUnit = block.getFieldValue('FALL_DURATION_UNIT') || 't';
+  1180→
+  1181→    return dualHedgeGenerator({
+  1182→        block,
+  1183→        purchaseMethod: 'purchaseIndependentRiseFallHedge',
+  1184→        statusPrefix: 'independent_rise_fall_hedge_status',
+  1185→        configCode: `{
+  1186→    trend: ${trend},
+  1187→    riseStake: ${riseStake},
+  1188→    fallStake: ${fallStake},
+  1189→    riseDuration: ${riseDuration},
+  1190→    riseDurationUnit: '${riseDurationUnit}',
+  1191→    fallDuration: ${fallDuration},
+  1192→    fallDurationUnit: '${fallDurationUnit}'
+  1193→}`,
+  1194→    });
+  1195→};
+  1196→
+  1197→window.Blockly.Blocks.purchase_independent_even_odd_hedge = {
+  1198→    init() {
+  1199→        this.jsonInit({
+  1200→            message0: localize('Purchase independent Even/Odd hedge'),
+  1201→            message1: localize('Even stake %1 Odd stake %2'),
+  1202→            message2: localize('Duration %1 %2'),
+  1203→            message3: localize('before hedge request %1'),
+  1204→            message4: localize('when hedge pair is placed %1'),
+  1205→            message5: localize('when hedge is partial %1'),
+  1206→            message6: localize('when hedge is blocked or failed %1'),
+  1207→            args1: [
+  1208→                { type: 'input_value', name: 'EVEN_STAKE', check: 'Number' },
+  1209→                { type: 'input_value', name: 'ODD_STAKE', check: 'Number' },
+  1210→            ],
+  1211→            args2: [
+  1212→                { type: 'input_value', name: 'DURATION', check: 'Number' },
+  1213→                { type: 'field_dropdown', name: 'DURATION_UNIT', options: durationUnitOptions },
+  1214→            ],
+  1215→            args3: [{ type: 'input_statement', name: 'ON_REQUEST' }],
+  1216→            args4: [{ type: 'input_statement', name: 'ON_SUCCESS' }],
+  1217→            args5: [{ type: 'input_statement', name: 'ON_PARTIAL' }],
+  1218→            args6: [{ type: 'input_statement', name: 'ON_ERROR' }],
+  1219→            previousStatement: 'Purchase',
+  1220→            colour: window.Blockly.Colours.Special1.colour,
+  1221→            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+  1222→            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+  1223→            tooltip: localize(
+  1224→                'Places DIGITEVEN and DIGITODD together at the same entry while keeping separate recovery tracking for each side.'
+  1225→            ),
+  1226→            category: window.Blockly.Categories.Hedging,
+  1227→        });
+  1228→        this.setNextStatement(false);
+  1229→        this.setInputsInline(false);
+  1230→        this.has_loaded_default_notifications = false;
+  1231→    },
+  1232→    meta() {
+  1233→        return {
+  1234→            display_name: localize('Independent Even/Odd hedge'),
+  1235→            description: localize(
+  1236→                'Buys Even and Odd at the same entry with independent stake control for each side.'
+  1237→            ),
+  1238→            key_words: localize('hedge, even, odd, digit, independent, martingale'),
+  1239→        };
+  1240→    },
+  1241→    customContextMenu(menu) {
+  1242→        modifyContextMenu(menu);
+  1243→    },
+  1244→    onchange(event) {
+  1245→        if (!shouldLoadDefaultNotifications(this, event)) return;
+  1246→        this.has_loaded_default_notifications = true;
+  1247→        window.setTimeout(() => loadDefaultNotificationsForBlock(this, dualHedgeNotificationXml), 0);
+  1248→    },
+  1249→    getRequiredValueInputs() {
+  1250→        return {
+  1251→            EVEN_STAKE: null,
+  1252→            ODD_STAKE: null,
+  1253→            DURATION: null,
+  1254→        };
+  1255→    },
+  1256→};
+  1257→
+  1258→window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_independent_even_odd_hedge = block => {
+  1259→    const evenStake = numberCode(block, 'EVEN_STAKE', 'Bot.getHedgePairDefaultStake()');
+  1260→    const oddStake = numberCode(block, 'ODD_STAKE', 'Bot.getHedgePairDefaultStake()');
+  1261→    const duration = numberCode(block, 'DURATION', '1');
+  1262→    const durationUnit = block.getFieldValue('DURATION_UNIT') || 't';
+  1263→
+  1264→    return dualHedgeGenerator({
+  1265→        block,
+  1266→        purchaseMethod: 'purchaseIndependentEvenOddHedge',
+  1267→        statusPrefix: 'independent_even_odd_hedge_status',
+  1268→        configCode: `{
+  1269→    evenStake: ${evenStake},
+  1270→    oddStake: ${oddStake},
+  1271→    duration: ${duration},
+  1272→    durationUnit: '${durationUnit}'
+  1273→}`,
+  1274→    });
+  1275→};
+  1276→
+  1277→window.Blockly.Blocks.purchase_independent_over_even_hedge = {
+  1278→    init() {
+  1279→        this.jsonInit({
+  1280→            message0: localize('Purchase independent digit hybrid hedge'),
+  1281→            message1: localize('Barrier leg %1 prediction %2'),
+  1282→            message2: localize('Parity leg %1'),
+  1283→            message3: localize('Barrier stake %1 Parity stake %2'),
+  1284→            message4: localize('Martingale factors Barrier %1 Parity %2'),
+  1285→            message5: localize('Duration %1 %2'),
+  1286→            message6: localize('before hedge request %1'),
+  1287→            message7: localize('when hedge pair is placed %1'),
+  1288→            message8: localize('when hedge is partial %1'),
+  1289→            message9: localize('when hedge is blocked or failed %1'),
+  1290→            args1: [
+  1291→                {
+  1292→                    type: 'field_dropdown',
+  1293→                    name: 'BARRIER_CONTRACT_TYPE',
+  1294→                    options: [
+  1295→                        [localize('Over'), 'DIGITOVER'],
+  1296→                        [localize('Under'), 'DIGITUNDER'],
+  1297→                    ],
+  1298→                },
+  1299→                { type: 'input_value', name: 'OVER_BARRIER', check: 'Number' },
+  1300→            ],
+  1301→            args2: [
+  1302→                {
+  1303→                    type: 'field_dropdown',
+  1304→                    name: 'PARITY_CONTRACT_TYPE',
+  1305→                    options: [
+  1306→                        [localize('Even'), 'DIGITEVEN'],
+  1307→                        [localize('Odd'), 'DIGITODD'],
+  1308→                    ],
+  1309→                },
+  1310→            ],
+  1311→            args3: [
+  1312→                { type: 'input_value', name: 'OVER_STAKE', check: 'Number' },
+  1313→                { type: 'input_value', name: 'EVEN_STAKE', check: 'Number' },
+  1314→            ],
+  1315→            args4: [
+  1316→                { type: 'input_value', name: 'OVER_FACTOR', check: 'Number' },
+  1317→                { type: 'input_value', name: 'EVEN_FACTOR', check: 'Number' },
+  1318→            ],
+  1319→            args5: [
+  1320→                { type: 'input_value', name: 'DURATION', check: 'Number' },
+  1321→                { type: 'field_dropdown', name: 'DURATION_UNIT', options: durationUnitOptions },
+  1322→            ],
+  1323→            args6: [{ type: 'input_statement', name: 'ON_REQUEST' }],
+  1324→            args7: [{ type: 'input_statement', name: 'ON_SUCCESS' }],
+  1325→            args8: [{ type: 'input_statement', name: 'ON_PARTIAL' }],
+  1326→            args9: [{ type: 'input_statement', name: 'ON_ERROR' }],
+  1327→            previousStatement: 'Purchase',
+  1328→            colour: window.Blockly.Colours.Special1.colour,
+  1329→            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+  1330→            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+  1331→            tooltip: localize(
+  1332→                'Places an Over/Under digit prediction and an Even/Odd digit contract together while tracking each leg independently.'
+  1333→            ),
+  1334→            category: window.Blockly.Categories.Hedging,
+  1335→        });
+  1336→        this.setNextStatement(false);
+  1337→        this.setInputsInline(false);
+  1338→        this.has_loaded_default_notifications = false;
+  1339→    },
+  1340→    meta() {
+  1341→        return {
+  1342→            display_name: localize('Independent Over/Even hedge'),
+  1343→            description: localize(
+  1344→                'Buys a configurable Over/Under prediction leg and an Even/Odd parity leg together with independent martingale recovery for each side.'
+  1345→            ),
+  1346→            key_words: localize('hedge, over, under, even, odd, digit, prediction, independent, martingale'),
+  1347→        };
+  1348→    },
+  1349→    customContextMenu(menu) {
+  1350→        modifyContextMenu(menu);
+  1351→    },
+  1352→    onchange(event) {
+  1353→        if (!shouldLoadDefaultNotifications(this, event)) return;
+  1354→        this.has_loaded_default_notifications = true;
+  1355→        window.setTimeout(() => loadDefaultNotificationsForBlock(this, dualHedgeNotificationXml), 0);
+  1356→    },
+  1357→    getRequiredValueInputs() {
+  1358→        return {
+  1359→            OVER_BARRIER: null,
+  1360→            DURATION: null,
+  1361→        };
+  1362→    },
+  1363→};
+  1364→
+  1365→window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_independent_over_even_hedge = block => {
+  1366→    const barrierContractType = block.getFieldValue('BARRIER_CONTRACT_TYPE') || 'DIGITOVER';
+  1367→    const parityContractType = block.getFieldValue('PARITY_CONTRACT_TYPE') || 'DIGITEVEN';
+  1368→    const overBarrier = numberCode(block, 'OVER_BARRIER', '0');
+  1369→    const overStake = numberCode(
+  1370→        block,
+  1371→        'OVER_STAKE',
+  1372→        `Bot.getIndependentPositionStake('${barrierContractType}', 0) || Bot.getHedgePairDefaultStake()`
+  1373→    );
+  1374→    const evenStake = numberCode(
+  1375→        block,
+  1376→        'EVEN_STAKE',
+  1377→        `Bot.getIndependentPositionStake('${parityContractType}', 1) || Bot.getHedgePairDefaultStake()`
+  1378→    );
+  1379→    const overFactor = numberCode(block, 'OVER_FACTOR', '3');
+  1380→    const evenFactor = numberCode(block, 'EVEN_FACTOR', '2');
+  1381→    const duration = numberCode(block, 'DURATION', '1');
+  1382→    const durationUnit = block.getFieldValue('DURATION_UNIT') || 't';
+  1383→
+  1384→    return dualHedgeGenerator({
+  1385→        block,
+  1386→        purchaseMethod: 'purchaseIndependentOverEvenHedge',
+  1387→        statusPrefix: 'independent_over_even_hedge_status',
+  1388→        configCode: `{
+  1389→    barrierContractType: '${barrierContractType}',
+  1390→    parityContractType: '${parityContractType}',
+  1391→    overBarrier: ${overBarrier},
+  1392→    overStake: ${overStake},
+  1393→    evenStake: ${evenStake},
+  1394→    overFactor: ${overFactor},
+  1395→    evenFactor: ${evenFactor},
+  1396→    duration: ${duration},
+  1397→    durationUnit: '${durationUnit}'
+  1398→}`,
+  1399→    });
+  1400→};
+  1401→
+  1402→window.Blockly.Blocks.purchase_independent_rise_fall_recovery_v2_strategy = {
+  1403→    init() {
+  1404→        this.jsonInit({
+  1405→            message0: localize('Independent Rise/Fall V2 strategy'),
+  1406→            message1: localize('stakes Rise %1 Fall %2 recovery leg %3'),
+  1407→            message2: localize('scan group %1 markets %2 history %3 batch %4'),
+  1408→            message3: localize('Bollinger period %1 deviation %2 shift %3 timeframe %4'),
+  1409→            message4: localize('MA fast %1 slow %2'),
+  1410→            args1: [
+  1411→                { type: 'input_value', name: 'RISE_STAKE', check: 'Number' },
+  1412→                { type: 'input_value', name: 'FALL_STAKE', check: 'Number' },
+  1413→                { type: 'field_variable', name: 'RECOVERY_LEG', variable: 'recovery_leg' },
+  1414→            ],
+  1415→            args2: [
+  1416→                { type: 'input_value', name: 'GROUP' },
+  1417→                { type: 'input_value', name: 'MAX_MARKETS', check: 'Number' },
+  1418→                { type: 'input_value', name: 'HISTORY_COUNT', check: 'Number' },
+  1419→                { type: 'input_value', name: 'BATCH_SIZE', check: 'Number' },
+  1420→            ],
+  1421→            args3: [
+  1422→                { type: 'input_value', name: 'PERIOD', check: 'Number' },
+  1423→                { type: 'input_value', name: 'DEVIATION', check: 'Number' },
+  1424→                { type: 'input_value', name: 'SHIFT', check: 'Number' },
+  1425→                {
+  1426→                    type: 'field_dropdown',
+  1427→                    name: 'TIMEFRAME',
+  1428→                    options: [
+  1429→                        [localize('default'), 'default'],
+  1430→                        [localize('1 minute'), '60'],
+  1431→                        [localize('2 minutes'), '120'],
+  1432→                        [localize('3 minutes'), '180'],
+  1433→                        [localize('5 minutes'), '300'],
+  1434→                        [localize('10 minutes'), '600'],
+  1435→                        [localize('15 minutes'), '900'],
+  1436→                    ],
+  1437→                },
+  1438→            ],
+  1439→            args4: [
+  1440→                { type: 'input_value', name: 'FAST_MA', check: 'Number' },
+  1441→                { type: 'input_value', name: 'SLOW_MA', check: 'Number' },
+  1442→            ],
+  1443→            previousStatement: 'Purchase',
+  1444→            colour: window.Blockly.Colours.Special1.colour,
+  1445→            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+  1446→            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+  1447→            tooltip: localize(
+  1448→                'V2 Rise/Fall dual hedge: first entry scans MA+Bollinger markets, recovery entries wait for two matching R/F ticks from the losing leg. Both legs use 1 tick.'
+  1449→            ),
+  1450→            category: window.Blockly.Categories.Hedging,
+  1451→        });
+  1452→        this.setNextStatement(false);
+  1453→        this.setInputsInline(false);
+  1454→    },
+  1455→    meta() {
+  1456→        return {
+  1457→            display_name: localize('Independent Rise/Fall V2 strategy'),
+  1458→            description: localize(
+  1459→                'Scans for a qualified Rise/Fall hedge entry, then recovery waits for two live ticks matching the side that lost.'
+  1460→            ),
+  1461→            key_words: localize('rise fall, hedge, recovery, bollinger, ma, v2'),
+  1462→        };
+  1463→    },
+  1464→    customContextMenu(menu) {
+  1465→        modifyContextMenu(menu);
+  1466→    },
+  1467→    getRequiredValueInputs() {
+  1468→        return {
+  1469→            RISE_STAKE: null,
+  1470→            FALL_STAKE: null,
+  1471→            GROUP: null,
+  1472→            MAX_MARKETS: null,
+  1473→            HISTORY_COUNT: null,
+  1474→            BATCH_SIZE: null,
+  1475→            PERIOD: null,
+  1476→            DEVIATION: null,
+  1477→            SHIFT: null,
+  1478→            FAST_MA: null,
+  1479→            SLOW_MA: null,
+  1480→        };
+  1481→    },
+  1482→    restricted_parents: ['before_purchase'],
+  1483→};
+  1484→
+  1485→window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_independent_rise_fall_recovery_v2_strategy = block => {
+  1486→    const riseStake = numberCode(block, 'RISE_STAKE', 'rise_current_stake');
+  1487→    const fallStake = numberCode(block, 'FALL_STAKE', 'fall_current_stake');
+  1488→    const recoveryLeg = window.Blockly.JavaScript.variableDB_.getName(
+  1489→        block.getFieldValue('RECOVERY_LEG'),
+  1490→        window.Blockly.Variables.CATEGORY_NAME
+  1491→    );
+  1492→    const group = valueCode(block, 'GROUP', "'continuous_indices'");
+  1493→    const maxMarkets = numberCode(block, 'MAX_MARKETS', '64');
+  1494→    const historyCount = numberCode(block, 'HISTORY_COUNT', '120');
+  1495→    const batchSize = numberCode(block, 'BATCH_SIZE', '4');
+  1496→    const period = numberCode(block, 'PERIOD', '10');
+  1497→    const deviation = numberCode(block, 'DEVIATION', '0.9');
+  1498→    const shift = numberCode(block, 'SHIFT', '0');
+  1499→    const fastMa = numberCode(block, 'FAST_MA', '14');
+  1500→    const slowMa = numberCode(block, 'SLOW_MA', '50');
+  1501→    const timeframe = block.getFieldValue('TIMEFRAME') || 'default';
+  1502→    const id = block.id.replace(/[^a-zA-Z0-9_$]/g, '_');
+  1503→
+  1504→    return `Bot.highlightBlock('${block.id}');
+  1505→if (Bot.isHedgeStrategyStopped()) {
+  1506→    Bot.notify({
+  1507→        className: 'journal__text--warn',
+  1508→        message: 'Independent Rise/Fall V2 is stopped. No new scan or hedge will be placed.',
+  1509→        sound: 'silent',
+  1510→        block_id: '${block.id}',
+  1511→        replace_key: 'rise-fall-v2:stopped:${block.id}'
+  1512→    });
+  1513→} else {
+  1514→var recovery_leg_${id} = String(${recoveryLeg} || '');
+  1515→if (recovery_leg_${id} === 'rise' || recovery_leg_${id} === 'fall') {
+  1516→    Bot.notify({
+  1517→        className: 'journal__text--info',
+  1518→        message: 'Recovery monitor: waiting for ' + recovery_leg_${id}.toUpperCase() + ' tick chain | Latest R/F: ' + Bot.getLatestRfTicks(20),
+  1519→        sound: 'silent',
+  1520→        block_id: '${block.id}',
+  1521→        replace_key: 'rise-fall-v2:recovery:${block.id}'
+  1522→    });
+  1523→    if (Bot.areLatestRfTicks(recovery_leg_${id}, 2)) {
+  1524→        Bot.notify({
+  1525→            className: 'journal__text--success',
+  1526→            message: 'Recovery entry confirmed by ' + recovery_leg_${id}.toUpperCase() + ' tick chain. Buying 1t Rise/Fall hedge.',
+  1527→            sound: 'silent',
+  1528→            block_id: '${block.id}'
+  1529→        });
+  1530→        Bot.purchaseIndependentRiseFallHedge({
+  1531→            trend: recovery_leg_${id} === 'fall' ? 'downtrend' : 'uptrend',
+  1532→            riseStake: ${riseStake},
+  1533→            fallStake: ${fallStake},
+  1534→            riseDuration: 1,
+  1535→            riseDurationUnit: 't',
+  1536→            fallDuration: 1,
+  1537→            fallDurationUnit: 't'
+  1538→        });
+  1539→    }
+  1540→} else {
+  1541→    Bot.advancedScanIndependentDualHedgeMarkets({
+  1542→        group: ${group},
+  1543→        maxMarkets: ${maxMarkets},
+  1544→        historyCount: ${historyCount},
+  1545→        batchSize: ${batchSize},
+  1546→        period: ${period},
+  1547→        deviation: ${deviation},
+  1548→        shift: ${shift},
+  1549→        timeframe: '${timeframe}',
+  1550→        applyTo: 'close',
+  1551→        fastMaPeriod: ${fastMa},
+  1552→        slowMaPeriod: ${slowMa}
+  1553→    });
+  1554→    Bot.notify({
+  1555→        className: 'journal__text--info',
+  1556→        message: Bot.getAdvancedQualityScanDetails(),
+  1557→        sound: 'silent',
+  1558→        block_id: '${block.id}',
+  1559→        replace_key: 'rise-fall-v2:scan:${block.id}'
+  1560→    });
+  1561→    if (Bot.getAdvancedBestMarketFound()) {
+  1562→        Bot.switchToAdvancedBestMarket();
+  1563→        var v2_trend_${id} = Bot.getAdvancedBestMarketTrend();
+  1564→        Bot.notify({
+  1565→            className: 'journal__text--success',
+  1566→            message: 'Market locked for Independent Rise/Fall V2: ' + Bot.getAdvancedQualityScanDetails(),
+  1567→            sound: 'silent',
+  1568→            block_id: '${block.id}'
+  1569→        });
+  1570→        Bot.purchaseIndependentRiseFallHedge({
+  1571→            trend: v2_trend_${id},
+  1572→            riseStake: ${riseStake},
+  1573→            fallStake: ${fallStake},
+  1574→            riseDuration: 1,
+  1575→            riseDurationUnit: 't',
+  1576→            fallDuration: 1,
+  1577→            fallDurationUnit: 't'
+  1578→        });
+  1579→    }
+  1580→}
+  1581→}
+  1582→var v2_status_${id} = Bot.getHedgePairEventStatus();
+  1583→if (v2_status_${id} === 'success') {
+  1584→    Bot.notify({ className: 'journal__text--success', message: Bot.getHedgePairEventTitle(), sound: 'silent', block_id: '${block.id}' });
+  1585→}
+  1586→if (v2_status_${id} === 'partial') {
+  1587→    Bot.notify({ className: 'journal__text--warn', message: Bot.getHedgePairEventTitle(), sound: 'silent', block_id: '${block.id}' });
+  1588→}
+  1589→if (v2_status_${id} === 'blocked' || v2_status_${id} === 'error') {
+  1590→    Bot.notify({ className: 'journal__text--error', message: Bot.getHedgePairEventTitle(), sound: 'silent', block_id: '${block.id}' });
+  1591→}
+  1592→Bot.consumeHedgePairEvent();\n`;
+  1593→};
+  1594→
+  1595→window.Blockly.Blocks.purchase_outer_zone_over_under_recovery_strategy = {
+  1596→    init() {
+  1597→        this.jsonInit({
+  1598→            message0: localize('Outer-zone Over/Under recovery hedge'),
+  1599→            message1: localize('UNDER barrier %1 stake %2 OVER barrier %3 stake %4'),
+  1600→            message2: localize('scan group %1 max markets %2 history ticks %3 rank filter top %4 batch %5'),
+  1601→            message3: localize('force next-market scan variable %1'),
+  1602→            args1: [
+  1603→                { type: 'input_value', name: 'UNDER_BARRIER', check: 'Number' },
+  1604→                { type: 'input_value', name: 'UNDER_STAKE', check: 'Number' },
+  1605→                { type: 'input_value', name: 'OVER_BARRIER', check: 'Number' },
+  1606→                { type: 'input_value', name: 'OVER_STAKE', check: 'Number' },
+  1607→            ],
+  1608→            args2: [
+  1609→                { type: 'input_value', name: 'GROUP' },
+  1610→                { type: 'input_value', name: 'MAX_MARKETS', check: 'Number' },
+  1611→                { type: 'input_value', name: 'HISTORY_COUNT', check: 'Number' },
+  1612→                { type: 'input_value', name: 'RANK_COUNT', check: 'Number' },
+  1613→                { type: 'input_value', name: 'BATCH_SIZE', check: 'Number' },
+  1614→            ],
+  1615→            args3: [{ type: 'field_variable', name: 'FORCE_SWITCH', variable: 'outer_force_switch' }],
+  1616→            previousStatement: 'Purchase',
+  1617→            colour: window.Blockly.Colours.Special1.colour,
+  1618→            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+  1619→            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+  1620→            tooltip: localize(
+  1621→                'Scans digit-compatible markets for outer-zone quality, then buys UNDER and OVER together with independent staged recovery stakes.'
+  1622→            ),
+  1623→            category: window.Blockly.Categories.Hedging,
+  1624→        });
+  1625→        this.setNextStatement(false);
+  1626→        this.setInputsInline(false);
+  1627→    },
+  1628→    meta() {
+  1629→        return {
+  1630→            display_name: localize('Outer-zone Over/Under recovery hedge'),
+  1631→            description: localize(
+  1632→                'Locks the best market where outer digits are not top-ranked and are losing percentage, then buys UNDER/OVER together.'
+  1633→            ),
+  1634→            key_words: localize('over under, hedge, outer zone, recovery, martingale, market scan'),
+  1635→        };
+  1636→    },
+  1637→    customContextMenu(menu) {
+  1638→        modifyContextMenu(menu);
+  1639→    },
+  1640→    getRequiredValueInputs() {
+  1641→        return {
+  1642→            UNDER_BARRIER: null,
+  1643→            UNDER_STAKE: null,
+  1644→            OVER_BARRIER: null,
+  1645→            OVER_STAKE: null,
+  1646→            GROUP: null,
+  1647→            MAX_MARKETS: null,
+  1648→            HISTORY_COUNT: null,
+  1649→            RANK_COUNT: null,
+  1650→            BATCH_SIZE: null,
+  1651→        };
+  1652→    },
+  1653→    restricted_parents: ['before_purchase'],
+  1654→};
+  1655→
+  1656→window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_outer_zone_over_under_recovery_strategy = block => {
+  1657→    const underBarrier = numberCode(block, 'UNDER_BARRIER', '8');
+  1658→    const underStake = numberCode(block, 'UNDER_STAKE', 'outer_under_stake');
+  1659→    const overBarrier = numberCode(block, 'OVER_BARRIER', '1');
+  1660→    const overStake = numberCode(block, 'OVER_STAKE', 'outer_over_stake');
+  1661→    const group = valueCode(block, 'GROUP', "'digit_supported_indices'");
+  1662→    const maxMarkets = numberCode(block, 'MAX_MARKETS', '64');
+  1663→    const historyCount = numberCode(block, 'HISTORY_COUNT', '1000');
+  1664→    const rankCount = numberCode(block, 'RANK_COUNT', '3');
+  1665→    const batchSize = numberCode(block, 'BATCH_SIZE', '64');
+  1666→    const forceSwitch = window.Blockly.JavaScript.variableDB_.getName(
+  1667→        block.getFieldValue('FORCE_SWITCH'),
+  1668→        window.Blockly.Variables.CATEGORY_NAME
+  1669→    );
+  1670→    const id = block.id.replace(/[^a-zA-Z0-9_$]/g, '_');
+  1671→
+  1672→    return `Bot.highlightBlock('${block.id}');
+  1673→var outer_should_scan_${id} = Boolean(${forceSwitch}) || !Bot.getAdvancedBestMarketFound();
+  1674→if (outer_should_scan_${id}) {
+  1675→    Bot.advancedScanOuterZoneHedgeMarkets({
+  1676→        group: ${group},
+  1677→        maxMarkets: ${maxMarkets},
+  1678→        historyCount: ${historyCount},
+  1679→        batchSize: ${batchSize},
+  1680→        rankCount: ${rankCount},
+  1681→        watchedDigits: '0,1,8,9',
+  1682→        preferredDigits: '0,9',
+  1683→        parallelAllMarkets: true
+  1684→    });
+  1685→    Bot.notify({
+  1686→        className: 'journal__text--info',
+  1687→        message: 'Outer-zone scanner | ' + Bot.getAdvancedQualityScanDetails(),
+  1688→        sound: 'silent',
+  1689→        block_id: '${block.id}',
+  1690→        replace_key: 'outer-zone:scan:${block.id}'
+  1691→    });
+  1692→    if (Bot.getAdvancedBestMarketFound()) {
+  1693→        Bot.switchToAdvancedBestMarket();
+  1694→        ${forceSwitch} = false;
+  1695→        Bot.notify({
+  1696→            className: 'journal__text--success',
+  1697→            message: 'Outer-zone market locked | ' + Bot.getAdvancedQualityScanDetails(),
+  1698→            sound: 'silent',
+  1699→            block_id: '${block.id}'
+  1700→        });
+  1701→    }
+  1702→} else {
+  1703→    Bot.notify({
+  1704→        className: 'journal__text--info',
+  1705→        message: 'Outer-zone hedge active | ' + Bot.getAdvancedBestMarketName() + ' | digit chain: ' + Bot.getAdvancedLatestDigits(20),
+  1706→        sound: 'silent',
+  1707→        block_id: '${block.id}',
+  1708→        replace_key: 'outer-zone:active:${block.id}'
+  1709→    });
+  1710→}
+  1711→if (Bot.getAdvancedBestMarketFound()) {
+  1712→    Bot.purchaseOverUnderHedge({
+  1713→        underBarrier: ${underBarrier},
+  1714→        overBarrier: ${overBarrier},
+  1715→        underStake: ${underStake},
+  1716→        overStake: ${overStake}
+  1717→    });
+  1718→}
+  1719→var outer_status_${id} = Bot.getHedgePairEventStatus();
+  1720→if (outer_status_${id} === 'success') {
+  1721→    Bot.notify({ className: 'journal__text--success', message: Bot.getHedgePairEventTitle(), sound: 'silent', block_id: '${block.id}' });
+  1722→}
+  1723→if (outer_status_${id} === 'partial') {
+  1724→    Bot.notify({ className: 'journal__text--warn', message: Bot.getHedgePairEventTitle(), sound: 'silent', block_id: '${block.id}' });
+  1725→}
+  1726→if (outer_status_${id} === 'blocked' || outer_status_${id} === 'error') {
+  1727→    Bot.notify({ className: 'journal__text--error', message: Bot.getHedgePairEventTitle(), sound: 'silent', block_id: '${block.id}' });
+  1728→}
+  1729→Bot.consumeHedgePairEvent();\n`;
+  1730→};
+  1731→
+  1732→window.Blockly.Blocks.purchase_even_odd_streak_hedge_strategy = {
+  1733→    init() {
+  1734→        this.jsonInit({
+  1735→            message0: localize('Even/Odd streak breakout hedge strategy'),
+  1736→            message1: localize('last %1 one-sided parity digits before breakout'),
+  1737→            message2: localize('Even stake %1 Odd stake %2 duration %3 %4'),
+  1738→            message3: localize('recovery active variable %1'),
+  1739→            args1: [{ type: 'input_value', name: 'STREAK_COUNT', check: 'Number' }],
+  1740→            args2: [
+  1741→                { type: 'input_value', name: 'EVEN_STAKE', check: 'Number' },
+  1742→                { type: 'input_value', name: 'ODD_STAKE', check: 'Number' },
+  1743→                { type: 'input_value', name: 'DURATION', check: 'Number' },
+  1744→                { type: 'field_dropdown', name: 'DURATION_UNIT', options: durationUnitOptions },
+  1745→            ],
+  1746→            args3: [{ type: 'field_variable', name: 'RECOVERY_ACTIVE', variable: 'even_odd_recovery_active' }],
+  1747→            previousStatement: 'Purchase',
+  1748→            colour: window.Blockly.Colours.Special1.colour,
+  1749→            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+  1750→            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+  1751→            tooltip: localize(
+  1752→                'Watches for a one-sided even/odd digit streak, waits for opposite parity breakout, then buys Even and Odd together. Recovery keeps buying until hedge P/L is positive.'
+  1753→            ),
+  1754→            category: window.Blockly.Categories.Hedging,
+  1755→        });
+  1756→        this.setNextStatement(false);
+  1757→        this.setInputsInline(false);
+  1758→    },
+  1759→    meta() {
+  1760→        return {
+  1761→            display_name: localize('Even/Odd streak hedge strategy'),
+  1762→            description: localize(
+  1763→                'Professional Even/Odd streak breakout hedge with stable Journal monitoring and independent per-leg recovery.'
+  1764→            ),
+  1765→            key_words: localize('even, odd, hedge, streak, breakout, martingale'),
+  1766→        };
+  1767→    },
+  1768→    customContextMenu(menu) {
+  1769→        modifyContextMenu(menu);
+  1770→    },
+  1771→    getRequiredValueInputs() {
+  1772→        return {
+  1773→            STREAK_COUNT: null,
+  1774→            EVEN_STAKE: null,
+  1775→            ODD_STAKE: null,
+  1776→            DURATION: null,
+  1777→        };
+  1778→    },
+  1779→    restricted_parents: ['before_purchase'],
+  1780→};
+  1781→
+  1782→window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_even_odd_streak_hedge_strategy = block => {
+  1783→    const streakCount = numberCode(block, 'STREAK_COUNT', '5');
+  1784→    const evenStake = numberCode(block, 'EVEN_STAKE', 'even_current_stake');
+  1785→    const oddStake = numberCode(block, 'ODD_STAKE', 'odd_current_stake');
+  1786→    const duration = numberCode(block, 'DURATION', '1');
+  1787→    const durationUnit = block.getFieldValue('DURATION_UNIT') || 't';
+  1788→    const recoveryActive = window.Blockly.JavaScript.variableDB_.getName(
+  1789→        block.getFieldValue('RECOVERY_ACTIVE'),
+  1790→        window.Blockly.Variables.CATEGORY_NAME
+  1791→    );
+  1792→    const id = block.id.replace(/[^a-zA-Z0-9_$]/g, '_');
+  1793→
+  1794→    return `Bot.highlightBlock('${block.id}');
+  1795→var even_odd_ready_${id} = Boolean(${recoveryActive});
+  1796→if (even_odd_ready_${id}) {
+  1797→    Bot.notify({
+  1798→        className: 'journal__text--info',
+  1799→        message: 'Even/Odd recovery active | Chain: ' + Bot.getEvenOddLatestParityChain(),
+  1800→        sound: 'silent',
+  1801→        block_id: '${block.id}',
+  1802→        replace_key: 'even-odd-streak:recovery:${block.id}'
+  1803→    });
+  1804→} else {
+  1805→    even_odd_ready_${id} = Bot.isEvenOddStreakBreakout(${streakCount});
+  1806→    var even_odd_event_${id} = Bot.consumeEvenOddStreakEvent();
+  1807→    if (even_odd_event_${id}) {
+  1808→        Bot.notify({
+  1809→            className: even_odd_event_${id} === 'breakout' ? 'journal__text--success' : 'journal__text--info',
+  1810→            message: Bot.getEvenOddStreakEventDetails(),
+  1811→            sound: 'silent',
+  1812→            block_id: '${block.id}',
+  1813→            replace_key: 'even-odd-streak:monitor:${block.id}'
+  1814→        });
+  1815→    }
+  1816→}
+  1817→if (even_odd_ready_${id}) {
+  1818→    ${recoveryActive} = true;
+  1819→    Bot.purchaseIndependentEvenOddHedge({
+  1820→        evenStake: ${evenStake},
+  1821→        oddStake: ${oddStake},
+  1822→        duration: ${duration},
+  1823→        durationUnit: '${durationUnit}'
+  1824→    });
+  1825→}
+  1826→var even_odd_status_${id} = Bot.getHedgePairEventStatus();
+  1827→if (even_odd_status_${id} === 'success') {
+  1828→    Bot.notify({ className: 'journal__text--success', message: Bot.getHedgePairEventTitle(), sound: 'silent', block_id: '${block.id}' });
+  1829→}
+  1830→if (even_odd_status_${id} === 'partial') {
+  1831→    Bot.notify({ className: 'journal__text--warn', message: Bot.getHedgePairEventTitle(), sound: 'silent', block_id: '${block.id}' });
+  1832→}
+  1833→if (even_odd_status_${id} === 'blocked' || even_odd_status_${id} === 'error') {
+  1834→    Bot.notify({ className: 'journal__text--error', message: Bot.getHedgePairEventTitle(), sound: 'silent', block_id: '${block.id}' });
+  1835→}
+  1836→Bot.consumeHedgePairEvent();\n`;
+  1837→};
+  1838→
+  1839→window.Blockly.Blocks.purchase_dual_single_barrier_hedge = {
+  1840→    init() {
+  1841→        this.jsonInit({
+  1842→            message0: localize('Purchase barrier hedge %1 barrier %2 for %3 %4 and %5 barrier %6 for %7 %8'),
+  1843→            message1: localize('Total hedge stake, auto minimum 0.35 each leg: %1'),
+  1844→            message2: localize('before hedge request %1'),
+  1845→            message3: localize('when hedge pair is placed %1'),
+  1846→            message4: localize('when hedge is partial %1'),
+  1847→            message5: localize('when hedge is blocked or failed %1'),
+  1848→            args0: [
+  1849→                { type: 'input_value', name: 'CONTRACT_A', check: 'String' },
+  1850→                { type: 'input_value', name: 'BARRIER_A' },
+  1851→                { type: 'input_value', name: 'DURATION_A', check: 'Number' },
+  1852→                { type: 'field_dropdown', name: 'DURATION_UNIT_A', options: durationUnitOptions },
+  1853→                { type: 'input_value', name: 'CONTRACT_B', check: 'String' },
+  1854→                { type: 'input_value', name: 'BARRIER_B' },
+  1855→                { type: 'input_value', name: 'DURATION_B', check: 'Number' },
+  1856→                { type: 'field_dropdown', name: 'DURATION_UNIT_B', options: durationUnitOptions },
+  1857→            ],
+  1858→            args1: [{ type: 'input_value', name: 'TOTAL_STAKE', check: 'Number' }],
+  1859→            args2: [{ type: 'input_statement', name: 'ON_REQUEST' }],
+  1860→            args3: [{ type: 'input_statement', name: 'ON_SUCCESS' }],
+  1861→            args4: [{ type: 'input_statement', name: 'ON_PARTIAL' }],
+  1862→            args5: [{ type: 'input_statement', name: 'ON_ERROR' }],
+  1863→            previousStatement: 'Purchase',
+  1864→            colour: window.Blockly.Colours.Special1.colour,
+  1865→            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+  1866→            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+  1867→            tooltip: localize(
+  1868→                'Places two single-barrier or prediction contracts at the same entry. Plug contract type blocks into each leg, then set barriers/predictions and duration units.'
+  1869→            ),
+  1870→            category: window.Blockly.Categories.Hedging,
+  1871→        });
+  1872→        this.setNextStatement(false);
+  1873→        this.setInputsInline(false);
+  1874→        this.has_loaded_default_notifications = false;
+  1875→    },
+  1876→    meta() {
+  1877→        return {
+  1878→            display_name: localize('Single-barrier dual hedge'),
+  1879→            description: localize(
+  1880→                'Buys two contracts together where each leg has one editable barrier or prediction value and its own duration unit.'
+  1881→            ),
+  1882→            key_words: localize('hedge, barrier, prediction, match, differs, touch, over, under'),
+  1883→        };
+  1884→    },
+  1885→    customContextMenu(menu) {
+  1886→        modifyContextMenu(menu);
+  1887→    },
+  1888→    onchange(event) {
+  1889→        if (!shouldLoadDefaultNotifications(this, event)) return;
+  1890→        this.has_loaded_default_notifications = true;
+  1891→        window.setTimeout(() => loadDefaultNotificationsForBlock(this, dualHedgeNotificationXml), 0);
+  1892→    },
+  1893→    getRequiredValueInputs() {
+  1894→        return {
+  1895→            BARRIER_A: null,
+  1896→            CONTRACT_A: null,
+  1897→            DURATION_A: null,
+  1898→            CONTRACT_B: null,
+  1899→            BARRIER_B: null,
+  1900→            DURATION_B: null,
+  1901→            TOTAL_STAKE: null,
+  1902→        };
+  1903→    },
+  1904→};
+  1905→
+  1906→window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase_dual_single_barrier_hedge = block => {
+  1907→    const contractA = valueCode(block, 'CONTRACT_A', "'DIGITUNDER'");
+  1908→    const contractB = valueCode(block, 'CONTRACT_B', "'DIGITOVER'");
+  1909→    const barrierA = valueCode(block, 'BARRIER_A', '4');
+  1910→    const barrierB = valueCode(block, 'BARRIER_B', '5');
+  1911→    const durationA = numberCode(block, 'DURATION_A', '1');
+  1912→    const durationB = numberCode(block, 'DURATION_B', '1');
+  1913→    const durationUnitA = block.getFieldValue('DURATION_UNIT_A') || 't';
+  1914→    const durationUnitB = block.getFieldValue('DURATION_UNIT_B') || 't';
+  1915→    const totalStake = numberCode(block, 'TOTAL_STAKE', 'Bot.getHedgePairDefaultStake()');
+  1916→
+  1917→    return dualHedgeGenerator({
+  1918→        block,
+  1919→        statusPrefix: 'single_barrier_dual_hedge_status',
+  1920→        configCode: `{
+  1921→    labelA: ${contractA},
+  1922→    contractTypeA: ${contractA},
+  1923→    barrierA: ${barrierA},
+  1924→    durationA: ${durationA},
+  1925→    durationUnitA: '${durationUnitA}',
+  1926→    labelB: ${contractB},
+  1927→    contractTypeB: ${contractB},
+  1928→    barrierB: ${barrierB},
+  1929→    durationB: ${durationB},
+  1930→    durationUnitB: '${durationUnitB}',
+  1931→    totalStake: ${totalStake}
+  1932→}`,
+  1933→    });
+  1934→};
+  1935→
+  1936→window.Blockly.Blocks.purchase_dual_symmetric_barrier_hedge = {
+  1937→    init() {
+  1938→        this.jsonInit({
+  1939→            message0: localize('Purchase +/- barrier hedge %1 and %2 with positive barrier %3'),
+  1940→            message1: localize('Duration: %1 %2 and %3 %4'),
+  1941→            message2: localize('Total hedge stake, auto minimum 0.35 each leg: %1'),
+  1942→            message3: localize('before hedge request %1'),
+  1943→            message4: localize('when hedge pair is placed %1'),
+  1944→            message5: localize('when hedge is partial %1'),
+  1945→            message6: localize('when hedge is blocked or failed %1'),
+  1946→            args0: [
+  1947→                { type: 'input_value', name: 'CONTRACT_A', check: 'String' },
+  1948→                { type: 'input_value', name: 'CONTRACT_B', check: 'String' },
+  1949→                { type: 'input_value', name: 'POSITIVE_BARRIER' },
+  1950→            ],
+  1951→            args1: [
+  1952→                { type: 'input_value', name: 'DURATION_A', check: 'Number' },
+  1953→                { type: 'field_dropdown', name: 'DURATION_UNIT_A', options: durationUnitOptions },
+  1954→                { type: 'input_value', name: 'DURATION_B', check: 'Number' },
+  1955→                { type: 'field_dropdown', name: 'DURATION_UNIT_B', options: durationUnitOptions },
+  1956→            ],
+  1957→            args2: [{ type: 'input_value', name: 'TOTAL_STAKE', check: 'Number' }],
+  1958→            args3: [{ type: 'input_statement', name: 'ON_REQUEST' }],
+  1959→            args4: [{ type: 'input_statement', name: 'ON_SUCCESS' }],
+  1960→            args5: [{ type: 'input_statement', name: 'ON_PARTIAL' }],
+  1961→            args6: [{ type: 'input_statement', name: 'ON_ERROR' }],
+  1962→            previousStatement: 'Purchase',
+  1963→            colour: window.Blockly.Colours.Special1.colour,
+  1964→            colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
+  1965→            colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
+  1966→            tooltip: localize(
+  1967→                'Places two double-barrier contracts at the same entry. Enter one positive barrier; the opposite barrier is generated automatically as the negative value.'
+  1968→            ),
+  1969→            category: window.Blockly.Categories.Hedging,
+  1970→        });
+  1971→        this.setNextStatement(false);
+  1972→        this.setInputsInline(false);
+  1973→        this.has_loaded_default_notifications = false;
+  1974→    },
+  1975→    meta() {
+  1976→        return {
+  1977→            display_name: localize('Symmetric +/- barrier hedge'),
+  1978→            description: localize(
+  1979→                'Buys two double-barrier contracts together using +barrier and -barrier automatically.'
+  1980→            ),
+  1981→            key_words: localize('hedge, ends between, ends outside, stays between, goes outside, barrier2'),
+  1982→        };
+  1983→    },
+  1984→    customContextMenu(menu) {
+  1985→        modifyContextMenu(menu);
+  1986→    },
+  1987→    onchange(event) {
+  1988→        if (!shouldLoadDefaultNotifications(this, event)) return;
+  1989→        this.has_loaded_default_notifications = true;
+  1990→        window.setTimeout(() => loadDefaultNotificationsForBlock(this, dualHedgeNotificationXml), 0);
+  1991→    },
+  1992→    getRequiredValueInputs() {
+  1993→        return {
+  1994→            POSITIVE_BARRIER: null,
+  1995→            CONTRACT_A: null,
+  1996→            CONTRACT_B: null,
+  1997→            DURATION_A: null,
+  1998→            DURATION_B: null,
+  1999→            TOTAL_STAKE: null,
+  2000→        };
+
+[showing lines 1-2000 of 2092; use offset=2001 with limit to continue reading]
