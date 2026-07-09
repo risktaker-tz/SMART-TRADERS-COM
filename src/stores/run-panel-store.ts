@@ -125,12 +125,9 @@ export default class RunPanelStore {
     }
 
     get is_stop_button_disabled() {
-        if (this.is_contracy_buying_in_progress) {
-            return false;
-        }
-        return [contract_stages.PURCHASE_SENT as number, contract_stages.IS_STOPPING as number].includes(
-            this.contract_stage
-        );
+        // Only disable during IS_STOPPING to prevent double-click
+        // PURCHASE_SENT is intentionally removed — user must always be able to stop instantly
+        return this.contract_stage === (contract_stages.IS_STOPPING as number);
     }
 
     get is_clear_stat_disabled() {

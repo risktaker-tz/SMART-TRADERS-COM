@@ -112,7 +112,7 @@ const TradeAnimation = observer(({ className, should_show_overlay }: TTradeAnima
     const should_show_tooltip = !is_stop_button_visible && !is_bot_builder_tab && has_no_bots;
 
     const button_props = React.useMemo(() => {
-        if (is_stop_button_visible && !is_stop_button_disabled) {
+        if (is_stop_button_visible) {
             return {
                 id: 'db-animation__stop-button',
                 class: 'animation__stop-button',
@@ -126,7 +126,7 @@ const TradeAnimation = observer(({ className, should_show_overlay }: TTradeAnima
             text: <Localize i18n_default_text='Run' />,
             icon: <LabelPairedPlayLgFillIcon fill='#fff' />,
         };
-    }, [is_stop_button_visible, is_stop_button_disabled]);
+    }, [is_stop_button_visible]);
     const show_overlay = should_show_overlay && is_contract_completed;
 
     // Fix TypeScript error by ensuring active_tab is a number
@@ -192,16 +192,16 @@ const TradeAnimation = observer(({ className, should_show_overlay }: TTradeAnima
                 </div>
             ) : (
                 <Button
-                    is_disabled={(is_disabled && !is_unavailable_for_payment_agent) || contract_stage === 3}
+                    is_disabled={is_stop_button_visible ? is_stop_button_disabled : (is_disabled && !is_unavailable_for_payment_agent)}
                     className={button_props.class}
                     id={button_props.id}
                     icon={button_props.icon}
                     onClick={() => {
-                        setShouldDisable(true);
                         if (is_stop_button_visible) {
                             onStopBotClick();
                             return;
                         }
+                        setShouldDisable(true);
                         onRunButtonClick();
                     }}
                     has_effect
