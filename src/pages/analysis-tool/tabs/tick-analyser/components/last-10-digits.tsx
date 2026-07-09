@@ -20,11 +20,13 @@ type InsightData = {
 
 /**
  * Analyse digit percentages across the tick window.
- * - "Consistently gaining": digit with the largest positive % difference
- *   from the older half to the newer half.
- * - "Maintaining distribution": digit with the LOWEST variance in
- *   percentage across multiple sub-windows — i.e. the digit whose % is
- *   most stable, neither dropping nor gaining much over time.
+ * - "Consistently gaining": digit whose percentage NEVER drops across
+ *   sub-windows (monotonically non-decreasing) AND has the largest
+ *   overall gain from first window to last window.
+ *   Shows "from X% → Y%" (starting % to current %).
+ * - "Most stable": digit with the LOWEST variance in percentage across
+ *   sub-windows — i.e. the digit whose % is most flat, neither gaining
+ *   nor losing meaningfully over time.
  */
 const computeInsights = (
     quotes: number[],
@@ -51,41 +53,10 @@ const computeInsights = (
 
     const allDigits = extractDigits(relevantQuotes);
 
-    // ---- Consistently Gaining (split into two halves) ----
-    const mid = Math.floor(relevantQuotes.length / 2);
-    const olderDigits = extractDigits(relevantQuotes.slice(0, mid));
-    const newerDigits = extractDigits(relevantQuotes.slice(mid));
-
-    const olderCounts = new Array(10).fill(0) as number[];
-    const newerCounts = new Array(10).fill(0) as number[];
-
-    olderDigits.forEach(d => { olderCounts[d] += 1; });
-    newerDigits.forEach(d => { newerCounts[d] += 1; });
-
-    const olderTotal = olderDigits.length || 1;
-    const newerTotal = newerDigits.length || 1;
-
-    let maxGain = -Infinity;
-    let gainingDigit: number | null = null;
-
-    for (let d = 0; d < 10; d++) {
-        const olderPct = (olderCounts[d] / olderTotal) * 100;
-        const newerPct = (newerCounts[d] / newerTotal) * 100;
-        const gain = newerPct - olderPct;
-        if (gain > maxGain) {
-            maxGain = gain;
-            gainingDigit = d;
-        }
-    }
-
-    // ---- Maintaining Distribution (lowest variance across sub-windows) ----
-    // Split into NUM_WINDOWS sub-windows and compute per-digit % in each.
-    // The digit with the smallest variance (most stable %) is the maintainer.
+    // Split into sub-windows for both analyses
     const NUM_WINDOWS = 8;
     const windowSize = Math.floor(allDigits.length / NUM_WINDOWS);
-    if (windowSize < 2) return { ...defaultInsight, gainingDigit, gainingDetail: gainingDigit !== null
-        ? `${maxGain > 0 ? '+' : ''}${maxGain.toFixed(1)}% shift · now ${((newerCounts[gainingDigit!] / newerTotal) * 100).toFixed(1)}%`
-        : defaultInsight.gainingDetail };
+    if (windowSize < 2) return defaultInsight;
 
     // Collect per-digit percentages in each sub-window
     const digitPctByWindow: number[][] = Array.from({ length: 10 }, () => []);
@@ -103,7 +74,38 @@ const computeInsights = (
         }
     }
 
-    // Compute variance for each digit
+    // ---- Consistently Gaining ----
+    // Must be monotonically non-decreasing across all sub-windows.
+    // Among qualifying digits, pick the one with the biggest gain
+    // from first window % to last window %.
+    let gainingDigit: number | null = null;
+    let maxTotalGain = -Infinity;
+    let gainingFrom = 0;
+    let gainingTo = 0;
+
+    for (let d = 0; d < 10; d++) {
+        const pcts = digitPctByWindow[d];
+        // Check monotonic non-decrease: each window >= previous
+        let isNonDecreasing = true;
+        for (let i = 1; i < pcts.length; i++) {
+            if (pcts[i] < pcts[i - 1] - 0.05) {
+                // Allow tiny floating-point tolerance of 0.05%
+                isNonDecreasing = false;
+                break;
+            }
+        }
+        if (!isNonDecreasing) continue;
+
+        const totalGain = pcts[pcts.length - 1] - pcts[0];
+        if (totalGain > maxTotalGain && totalGain > 0) {
+            maxTotalGain = totalGain;
+            gainingDigit = d;
+            gainingFrom = pcts[0];
+            gainingTo = pcts[pcts.length - 1];
+        }
+    }
+
+    // ---- Most Stable (lowest variance) ----
     let minVariance = Infinity;
     let stableDigit: number | null = null;
 
@@ -117,18 +119,14 @@ const computeInsights = (
         }
     }
 
-    const gainingPct = gainingDigit !== null
-        ? ((newerCounts[gainingDigit] / newerTotal) * 100).toFixed(1)
-        : null;
-
     const stableMean = stableDigit !== null
         ? digitPctByWindow[stableDigit].reduce((a, b) => a + b, 0) / digitPctByWindow[stableDigit].length
         : null;
 
     return {
         gainingDigit,
-        gainingDetail: gainingPct !== null
-            ? `${maxGain > 0 ? '+' : ''}${maxGain.toFixed(1)}% shift · now ${gainingPct}%`
+        gainingDetail: gainingDigit !== null
+            ? `${gainingFrom.toFixed(1)}% → ${gainingTo.toFixed(1)}%`
             : defaultInsight.gainingDetail,
         stableDigit,
         stableDetail: stableMean !== null
