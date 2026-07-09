@@ -77,39 +77,39 @@
         cursor: default;
         flex-shrink: 0;
 
-        // ---- Premium: 1st Most (rich emerald gradient) ----
+        // ---- PREMIUM: 1st Most (rich emerald with gold accent glow) ----
         &--max {
-            background: linear-gradient(135deg, rgba(19, 171, 57, 0.32) 0%, rgba(19, 171, 57, 0.14) 100%);
-            border-color: var(--brand-pigment-green-500);
-            box-shadow: 0 0 0 3px rgba(19, 171, 57, 0.15), 0 4px 14px rgba(19, 171, 57, 0.3);
+            background: linear-gradient(145deg, rgba(16, 185, 80, 0.38) 0%, rgba(5, 150, 65, 0.16) 100%);
+            border-color: #22c55e;
+            box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18), 0 0 20px rgba(34, 197, 94, 0.2), 0 6px 18px rgba(34, 197, 94, 0.25);
         }
 
-        // ---- Premium: 2nd Most (royal indigo) ----
+        // ---- PREMIUM: 2nd Most (deep sapphire with luminous edge) ----
         &--second {
-            background: linear-gradient(135deg, rgba(63, 81, 181, 0.28) 0%, rgba(63, 81, 181, 0.10) 100%);
-            border-color: #5c6bc0;
-            box-shadow: 0 0 0 3px rgba(63, 81, 181, 0.12), 0 4px 14px rgba(63, 81, 181, 0.25);
+            background: linear-gradient(145deg, rgba(79, 70, 229, 0.34) 0%, rgba(55, 48, 163, 0.12) 100%);
+            border-color: #818cf8;
+            box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.15), 0 0 18px rgba(129, 140, 248, 0.18), 0 6px 18px rgba(99, 102, 241, 0.22);
         }
 
-        // ---- 3rd Most (teal) ----
+        // ---- 3rd Most (subtle teal) ----
         &--third {
-            background-color: rgba(0, 176, 155, 0.16);
-            border-color: #00a08b;
-            box-shadow: 0 2px 10px rgba(0, 176, 155, 0.18);
+            background-color: rgba(20, 184, 166, 0.14);
+            border-color: #2dd4bf;
+            box-shadow: 0 2px 10px rgba(20, 184, 166, 0.15);
         }
 
-        // ---- Least: warm crimson ----
+        // ---- MODERATE: Least appearing (soft muted rose) ----
         &--min {
-            background: linear-gradient(135deg, rgba(229, 57, 53, 0.28) 0%, rgba(229, 57, 53, 0.10) 100%);
-            border-color: var(--brand-imperial-red-500);
-            box-shadow: 0 0 0 3px rgba(229, 57, 53, 0.12), 0 4px 12px rgba(229, 57, 53, 0.22);
+            background-color: rgba(244, 114, 122, 0.14);
+            border-color: #f87171;
+            box-shadow: 0 2px 8px rgba(244, 114, 122, 0.12);
         }
 
-        // ---- 2nd Least: distinct violet (clearly different from all others) ----
+        // ---- MODERATE: 2nd Least appearing (cool steel slate) ----
         &--second-min {
-            background: linear-gradient(135deg, rgba(156, 39, 176, 0.22) 0%, rgba(156, 39, 176, 0.08) 100%);
-            border-color: #ab47bc;
-            box-shadow: 0 0 0 2px rgba(156, 39, 176, 0.10), 0 3px 10px rgba(156, 39, 176, 0.18);
+            background-color: rgba(148, 163, 184, 0.14);
+            border-color: #94a3b8;
+            box-shadow: 0 2px 8px rgba(148, 163, 184, 0.10);
         }
 
         // ---- Active (latest tick) always uses coral ----
@@ -183,6 +183,68 @@
     }
 }
 
+// ---- Insight Boxes ----
+.digit-cycle__insights {
+    display: flex;
+    gap: 1.2rem;
+    margin-top: 1.6rem;
+    width: 100%;
+    justify-content: center;
+}
+
+.digit-cycle__insight-box {
+    flex: 1;
+    max-width: 280px;
+    background: var(--general-main-2);
+    border-radius: 10px;
+    padding: 1rem 1.2rem;
+    border-left: 3.5px solid transparent;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+
+    &--gaining {
+        border-left-color: #22c55e;
+        background: linear-gradient(135deg, rgba(34, 197, 94, 0.06) 0%, var(--general-main-2) 100%);
+    }
+
+    &--stable {
+        border-left-color: #818cf8;
+        background: linear-gradient(135deg, rgba(129, 140, 248, 0.06) 0%, var(--general-main-2) 100%);
+    }
+
+    &-label {
+        font-size: 0.7rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--text-less-prominent);
+        line-height: 1.2;
+    }
+
+    &-digit {
+        font-size: 1.8rem;
+        font-weight: 800;
+        line-height: 1.1;
+        color: var(--text-prominent);
+    }
+
+    &-detail {
+        font-size: 0.72rem;
+        font-weight: 500;
+        color: var(--text-less-prominent);
+        line-height: 1.3;
+    }
+
+    &--gaining &-digit {
+        color: #22c55e;
+    }
+
+    &--stable &-digit {
+        color: #818cf8;
+    }
+}
+
 @media screen and (max-width: 768px) {
     .digit-cycle {
         padding: 1.2rem;
@@ -215,6 +277,19 @@
     .digit-cycle__row:last-child .digit-cycle__cell--active .digit-cycle__arrow {
         bottom: -14px;
         border-bottom-width: 9px;
+    }
+
+    .digit-cycle__insights {
+        gap: 0.8rem;
+        margin-top: 1.2rem;
+    }
+
+    .digit-cycle__insight-box {
+        padding: 0.8rem 1rem;
+
+        &-digit {
+            font-size: 1.5rem;
+        }
     }
 }
 
@@ -250,5 +325,33 @@
     .digit-cycle__row:last-child .digit-cycle__cell--active .digit-cycle__arrow {
         bottom: -12px;
         border-bottom-width: 8px;
+    }
+
+    .digit-cycle__insights {
+        flex-direction: column;
+        align-items: center;
+        gap: 0.6rem;
+    }
+
+    .digit-cycle__insight-box {
+        max-width: 100%;
+        flex-direction: row;
+        align-items: center;
+        gap: 0.8rem;
+        padding: 0.7rem 1rem;
+
+        &-digit {
+            font-size: 1.4rem;
+            min-width: 2rem;
+            text-align: center;
+        }
+
+        &-label {
+            font-size: 0.65rem;
+        }
+
+        &-detail {
+            font-size: 0.65rem;
+        }
     }
 }
