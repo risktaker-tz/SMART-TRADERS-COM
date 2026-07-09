@@ -19,11 +19,12 @@ type InsightData = {
 };
 
 /**
- * Analyse digit percentages across two halves of the tick window.
+ * Analyse digit percentages across the tick window.
  * - "Consistently gaining": digit with the largest positive % difference
  *   from the older half to the newer half.
- * - "Maintaining distribution": digit whose percentage is closest to 10%
- *   (ideal uniform) across the full window.
+ * - "Maintaining distribution": digit with the LOWEST variance in
+ *   percentage across multiple sub-windows — i.e. the digit whose % is
+ *   most stable, neither dropping nor gaining much over time.
  */
 const computeInsights = (
     quotes: number[],
@@ -48,12 +49,13 @@ const computeInsights = (
             return Number(formatted.slice(-1));
         });
 
+    const allDigits = extractDigits(relevantQuotes);
+
+    // ---- Consistently Gaining (split into two halves) ----
     const mid = Math.floor(relevantQuotes.length / 2);
     const olderDigits = extractDigits(relevantQuotes.slice(0, mid));
     const newerDigits = extractDigits(relevantQuotes.slice(mid));
-    const allDigits = extractDigits(relevantQuotes);
 
-    // ---- Consistently Gaining ----
     const olderCounts = new Array(10).fill(0) as number[];
     const newerCounts = new Array(10).fill(0) as number[];
 
@@ -76,19 +78,41 @@ const computeInsights = (
         }
     }
 
-    const allCounts = new Array(10).fill(0) as number[];
-    allDigits.forEach(d => { allCounts[d] += 1; });
-    const allTotal = allDigits.length || 1;
+    // ---- Maintaining Distribution (lowest variance across sub-windows) ----
+    // Split into NUM_WINDOWS sub-windows and compute per-digit % in each.
+    // The digit with the smallest variance (most stable %) is the maintainer.
+    const NUM_WINDOWS = 8;
+    const windowSize = Math.floor(allDigits.length / NUM_WINDOWS);
+    if (windowSize < 2) return { ...defaultInsight, gainingDigit, gainingDetail: gainingDigit !== null
+        ? `${maxGain > 0 ? '+' : ''}${maxGain.toFixed(1)}% shift · now ${((newerCounts[gainingDigit!] / newerTotal) * 100).toFixed(1)}%`
+        : defaultInsight.gainingDetail };
 
-    // ---- Maintaining Distribution (closest to 10%) ----
-    let minDeviation = Infinity;
+    // Collect per-digit percentages in each sub-window
+    const digitPctByWindow: number[][] = Array.from({ length: 10 }, () => []);
+
+    for (let w = 0; w < NUM_WINDOWS; w++) {
+        const start = w * windowSize;
+        const end = w === NUM_WINDOWS - 1 ? allDigits.length : start + windowSize;
+        const windowDigits = allDigits.slice(start, end);
+        const wCounts = new Array(10).fill(0) as number[];
+        windowDigits.forEach(d => { wCounts[d] += 1; });
+        const wTotal = windowDigits.length || 1;
+
+        for (let d = 0; d < 10; d++) {
+            digitPctByWindow[d].push((wCounts[d] / wTotal) * 100);
+        }
+    }
+
+    // Compute variance for each digit
+    let minVariance = Infinity;
     let stableDigit: number | null = null;
 
     for (let d = 0; d < 10; d++) {
-        const pct = (allCounts[d] / allTotal) * 100;
-        const deviation = Math.abs(pct - 10);
-        if (deviation < minDeviation) {
-            minDeviation = deviation;
+        const pcts = digitPctByWindow[d];
+        const mean = pcts.reduce((a, b) => a + b, 0) / pcts.length;
+        const variance = pcts.reduce((sum, p) => sum + (p - mean) ** 2, 0) / pcts.length;
+        if (variance < minVariance) {
+            minVariance = variance;
             stableDigit = d;
         }
     }
@@ -97,8 +121,8 @@ const computeInsights = (
         ? ((newerCounts[gainingDigit] / newerTotal) * 100).toFixed(1)
         : null;
 
-    const stablePct = stableDigit !== null
-        ? ((allCounts[stableDigit] / allTotal) * 100).toFixed(1)
+    const stableMean = stableDigit !== null
+        ? digitPctByWindow[stableDigit].reduce((a, b) => a + b, 0) / digitPctByWindow[stableDigit].length
         : null;
 
     return {
@@ -107,8 +131,8 @@ const computeInsights = (
             ? `${maxGain > 0 ? '+' : ''}${maxGain.toFixed(1)}% shift · now ${gainingPct}%`
             : defaultInsight.gainingDetail,
         stableDigit,
-        stableDetail: stablePct !== null
-            ? `${stablePct}% · deviation ${minDeviation.toFixed(1)}%`
+        stableDetail: stableMean !== null
+            ? `avg ${stableMean.toFixed(1)}% · variance ${minVariance.toFixed(2)}`
             : defaultInsight.stableDetail,
     };
 };

@@ -15,30 +15,33 @@ const RiseFallSummary = ({ tickCount }: RiseFallSummaryProps) => {
     const lastProcessedQuoteRef = useRef<number | null>(null);
     const currentTypeRef = useRef<'rise' | 'fall' | null>(null);
 
-    const { risePercentage, fallPercentage, isRiseHigher } = useMemo(() => {
+    const stats = useMemo(() => {
         if (quotes.length < 2) {
-            return { risePercentage: 0, fallPercentage: 0, isRiseHigher: false };
+            return { riseCount: 0, fallCount: 0, risePercentage: 0, fallPercentage: 0, last10: [] as ('R' | 'F')[] };
         }
 
         const relevantQuotes = quotes.slice(-tickCount - 1);
         let riseCount = 0;
         let fallCount = 0;
+        const moves: ('R' | 'F')[] = [];
 
         for (let i = 1; i < relevantQuotes.length; i += 1) {
             const diff = relevantQuotes[i] - relevantQuotes[i - 1];
-            if (diff > 0) riseCount += 1;
-            else if (diff < 0) fallCount += 1;
+            if (diff > 0) {
+                riseCount += 1;
+                moves.push('R');
+            } else if (diff < 0) {
+                fallCount += 1;
+                moves.push('F');
+            }
         }
 
         const totalMoves = riseCount + fallCount || 1;
         const risePercentage = (riseCount / totalMoves) * 100;
         const fallPercentage = (fallCount / totalMoves) * 100;
+        const last10 = moves.slice(-10);
 
-        return {
-            risePercentage,
-            fallPercentage,
-            isRiseHigher: risePercentage > fallPercentage,
-        };
+        return { riseCount, fallCount, risePercentage, fallPercentage, last10 };
     }, [quotes, tickCount]);
 
     // Track consecutive occurrences
@@ -55,7 +58,6 @@ const RiseFallSummary = ({ tickCount }: RiseFallSummaryProps) => {
         const prevQuote = quotes[quotes.length - 2];
         if (!lastQuote || !prevQuote) return;
 
-        // Only process if this is a new quote (different from last processed)
         if (lastProcessedQuoteRef.current === lastQuote) return;
         lastProcessedQuoteRef.current = lastQuote;
 
@@ -81,9 +83,7 @@ const RiseFallSummary = ({ tickCount }: RiseFallSummaryProps) => {
         return (
             <div className='rise-fall-summary'>
                 <div className='rise-fall-summary__header'>
-                    <Text size='m' weight='bold' color='prominent'>
-                        Rise and Fall Summary
-                    </Text>
+                    <Text size='m' weight='bold' color='prominent'>Rise and Fall Summary</Text>
                 </div>
                 <div className='rise-fall-summary__loading'>
                     <Text size='xs' color='less-prominent'>Loading...</Text>
@@ -96,9 +96,7 @@ const RiseFallSummary = ({ tickCount }: RiseFallSummaryProps) => {
         return (
             <div className='rise-fall-summary'>
                 <div className='rise-fall-summary__header'>
-                    <Text size='m' weight='bold' color='prominent'>
-                        Rise and Fall Summary
-                    </Text>
+                    <Text size='m' weight='bold' color='prominent'>Rise and Fall Summary</Text>
                 </div>
                 <div className='rise-fall-summary__error'>
                     <Text size='xs' color='loss-danger'>{error}</Text>
@@ -107,16 +105,12 @@ const RiseFallSummary = ({ tickCount }: RiseFallSummaryProps) => {
         );
     }
 
-    const dominantType = isRiseHigher ? 'rise' : 'fall';
-    const dominantPercentage = isRiseHigher ? risePercentage : fallPercentage;
     const showCounter = consecutiveCount > 0 && currentType !== null;
 
     return (
         <div className='rise-fall-summary'>
             <div className='rise-fall-summary__header'>
-                <Text size='m' weight='bold' color='prominent'>
-                    Rise and Fall Summary
-                </Text>
+                <Text size='m' weight='bold' color='prominent'>Rise and Fall Summary</Text>
                 {showCounter && (
                     <div
                         className={classNames('rise-fall-summary__counter', {
@@ -124,36 +118,71 @@ const RiseFallSummary = ({ tickCount }: RiseFallSummaryProps) => {
                             'rise-fall-summary__counter--fall': currentType === 'fall',
                         })}
                     >
-                        <Text size='xs' weight='bold' color='prominent'>
+                        <Text size='xs' weight='bold' color='colored-background'>
                             {consecutiveCount}x {currentType === 'rise' ? 'Rise' : 'Fall'}
                         </Text>
                     </div>
                 )}
             </div>
-            <div className='rise-fall-summary__content'>
-                {isRiseHigher ? (
-                    <div className='rise-fall-summary__item rise-fall-summary__item--active rise-fall-summary__item--rise'>
-                        <Text size='s' weight='bold' color='prominent'>
-                            Rise
-                        </Text>
-                        <Text size='l' weight='bold' color='prominent'>
-                            {risePercentage.toFixed(1)}%
-                        </Text>
-                    </div>
-                ) : (
-                    <div className='rise-fall-summary__item rise-fall-summary__item--active rise-fall-summary__item--fall'>
-                        <Text size='s' weight='bold' color='prominent'>
-                            Fall
-                        </Text>
-                        <Text size='l' weight='bold' color='prominent'>
-                            {fallPercentage.toFixed(1)}%
-                        </Text>
-                    </div>
-                )}
+
+            {/* Last 10 live R/F string */}
+            <div className='rise-fall-summary__live-strip'>
+                {stats.last10.map((letter, i) => (
+                    <span
+                        key={i}
+                        className={classNames('rise-fall-summary__live-char', {
+                            'rise-fall-summary__live-char--rise': letter === 'R',
+                            'rise-fall-summary__live-char--fall': letter === 'F',
+                        })}
+                    >
+                        {letter}
+                    </span>
+                ))}
+            </div>
+
+            {/* Percentage competition bar */}
+            <div className='rise-fall-summary__bar-section'>
+                <div className='rise-fall-summary__bar-labels'>
+                    <span className='rise-fall-summary__bar-label rise-fall-summary__bar-label--rise'>
+                        Rise
+                    </span>
+                    <span className='rise-fall-summary__bar-label rise-fall-summary__bar-label--fall'>
+                        Fall
+                    </span>
+                </div>
+                <div className='rise-fall-summary__bar-track'>
+                    <div
+                        className='rise-fall-summary__bar-fill rise-fall-summary__bar-fill--rise'
+                        style={{ width: `${stats.risePercentage}%` }}
+                    />
+                    <div
+                        className='rise-fall-summary__bar-fill rise-fall-summary__bar-fill--fall'
+                        style={{ width: `${stats.fallPercentage}%` }}
+                    />
+                </div>
+                <div className='rise-fall-summary__bar-pcts'>
+                    <span className='rise-fall-summary__bar-pct rise-fall-summary__bar-pct--rise'>
+                        {stats.risePercentage.toFixed(1)}%
+                    </span>
+                    <span className='rise-fall-summary__bar-pct rise-fall-summary__bar-pct--fall'>
+                        {stats.fallPercentage.toFixed(1)}%
+                    </span>
+                </div>
+            </div>
+
+            {/* Count boxes */}
+            <div className='rise-fall-summary__counts'>
+                <div className='rise-fall-summary__count-box rise-fall-summary__count-box--rise'>
+                    <span className='rise-fall-summary__count-value'>{stats.riseCount}</span>
+                    <span className='rise-fall-summary__count-label'>Rise</span>
+                </div>
+                <div className='rise-fall-summary__count-box rise-fall-summary__count-box--fall'>
+                    <span className='rise-fall-summary__count-value'>{stats.fallCount}</span>
+                    <span className='rise-fall-summary__count-label'>Fall</span>
+                </div>
             </div>
         </div>
     );
 };
 
 export default RiseFallSummary;
-
