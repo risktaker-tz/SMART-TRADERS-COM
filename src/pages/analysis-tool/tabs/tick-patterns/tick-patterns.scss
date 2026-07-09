@@ -148,20 +148,20 @@
     // ---- Live strip ----
     &__live-strip {
         display: flex;
-        gap: 0.5rem;
+        gap: 0.55rem;
         justify-content: center;
         margin-bottom: 1.2rem;
     }
 
     &__live-char {
-        width: 2.2rem;
-        height: 2.2rem;
-        border-radius: 6px;
+        width: 2.8rem;
+        height: 2.8rem;
+        border-radius: 7px;
         display: flex;
         align-items: center;
         justify-content: center;
-        font-weight: 700;
-        font-size: 0.85rem;
+        font-weight: 800;
+        font-size: 1.05rem;
         flex-shrink: 0;
         transition: background-color 0.15s ease;
 
@@ -406,9 +406,9 @@
         }
 
         &__live-char {
-            width: 2rem;
-            height: 2rem;
-            font-size: 0.78rem;
+            width: 2.4rem;
+            height: 2.4rem;
+            font-size: 0.92rem;
         }
 
         &__count-value {
@@ -434,14 +434,14 @@
         }
 
         &__live-char {
-            width: 1.8rem;
-            height: 1.8rem;
-            font-size: 0.72rem;
-            border-radius: 4px;
+            width: 2.1rem;
+            height: 2.1rem;
+            font-size: 0.84rem;
+            border-radius: 5px;
         }
 
         &__live-strip {
-            gap: 0.35rem;
+            gap: 0.4rem;
         }
 
         &__freq-grid {
