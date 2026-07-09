@@ -319,8 +319,9 @@ export default Engine =>
                     }
                 };
 
+                const tickTimeout = this.options?.fastTickExecutionEnabled ? 200 : 1200;
                 this.$scope.ticksService
-                    .waitForNextTick(symbol, 1200)
+                    .waitForNextTick(symbol, tickTimeout)
                     .then(callback)
                     .catch(() => settle(getCurrentKey()));
             });

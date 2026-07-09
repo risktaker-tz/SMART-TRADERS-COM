@@ -63,9 +63,13 @@ export default Engine =>
             this.store.dispatch(clearProposals());
 
             if (this.isFastTickExecutionEnabled() && this.has_hot_proposal_subscriptions) {
+                // In fast tick mode, skip the serial forget_all call.
+                // New proposals get a fresh purchase_reference via regeneratePurchaseReference(),
+                // so old proposal subscriptions are naturally ignored by observeProposals().
+                // This removes a serial API round-trip that causes inconsistent purchase timing.
                 doUntilDone(() => api_base.api.send({ forget_all: 'proposal' }))
-                    .catch(() => null)
-                    .finally(() => this.requestProposals());
+                    .catch(() => null);
+                this.requestProposals();
                 return;
             }
 
