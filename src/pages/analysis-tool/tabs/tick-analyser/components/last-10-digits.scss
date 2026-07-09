@@ -77,36 +77,39 @@
         cursor: default;
         flex-shrink: 0;
 
-        // ---- Top 3 most appearing (vivid green / blue / teal) ----
+        // ---- Premium: 1st Most (rich emerald gradient) ----
         &--max {
-            background-color: rgba(19, 171, 57, 0.22);
-            border-color: var(--brand-pigment-green-600);
-            box-shadow: 0 2px 10px rgba(19, 171, 57, 0.25);
+            background: linear-gradient(135deg, rgba(19, 171, 57, 0.32) 0%, rgba(19, 171, 57, 0.14) 100%);
+            border-color: var(--brand-pigment-green-500);
+            box-shadow: 0 0 0 3px rgba(19, 171, 57, 0.15), 0 4px 14px rgba(19, 171, 57, 0.3);
         }
 
+        // ---- Premium: 2nd Most (royal indigo) ----
         &--second {
-            background-color: rgba(30, 136, 229, 0.18);
-            border-color: var(--brand-blue-600);
-            box-shadow: 0 2px 10px rgba(30, 136, 229, 0.2);
+            background: linear-gradient(135deg, rgba(63, 81, 181, 0.28) 0%, rgba(63, 81, 181, 0.10) 100%);
+            border-color: #5c6bc0;
+            box-shadow: 0 0 0 3px rgba(63, 81, 181, 0.12), 0 4px 14px rgba(63, 81, 181, 0.25);
         }
 
+        // ---- 3rd Most (teal) ----
         &--third {
             background-color: rgba(0, 176, 155, 0.16);
             border-color: #00a08b;
             box-shadow: 0 2px 10px rgba(0, 176, 155, 0.18);
         }
 
-        // ---- Bottom 2 least appearing (vivid red / amber) ----
+        // ---- Least: warm crimson ----
         &--min {
-            background-color: rgba(255, 68, 79, 0.22);
-            border-color: var(--brand-imperial-red-600);
-            box-shadow: 0 2px 10px rgba(255, 68, 79, 0.25);
+            background: linear-gradient(135deg, rgba(229, 57, 53, 0.28) 0%, rgba(229, 57, 53, 0.10) 100%);
+            border-color: var(--brand-imperial-red-500);
+            box-shadow: 0 0 0 3px rgba(229, 57, 53, 0.12), 0 4px 12px rgba(229, 57, 53, 0.22);
         }
 
+        // ---- 2nd Least: distinct violet (clearly different from all others) ----
         &--second-min {
-            background-color: rgba(213, 170, 63, 0.20);
-            border-color: var(--brand-citrine-600);
-            box-shadow: 0 2px 10px rgba(213, 170, 63, 0.22);
+            background: linear-gradient(135deg, rgba(156, 39, 176, 0.22) 0%, rgba(156, 39, 176, 0.08) 100%);
+            border-color: #ab47bc;
+            box-shadow: 0 0 0 2px rgba(156, 39, 176, 0.10), 0 3px 10px rgba(156, 39, 176, 0.18);
         }
 
         // ---- Active (latest tick) always uses coral ----
