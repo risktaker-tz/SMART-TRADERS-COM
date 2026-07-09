@@ -1,4 +1,4 @@
-.last-10-digits {
+.digit-cycle {
     background-color: var(--general-section-1);
     border-radius: 8px;
     padding: 1.6rem;
@@ -11,57 +11,219 @@
         padding-bottom: 0.8rem;
     }
 
-    &__container {
-        display: flex;
-        flex-wrap: nowrap;
-        gap: 0.8rem;
-        align-items: center;
-        justify-content: center;
-    }
-
-    &__box {
-        flex: 1 1 0;
-        min-width: 0;
-        min-height: 4.8rem;
-        aspect-ratio: 1;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        border-radius: 8px;
-        background-color: var(--general-main-2);
-        border: 2px solid var(--border-normal);
-        transition: all 0.2s ease;
-
-        &--most {
-            background-color: var(--brand-pigment-green-500);
-            border-color: var(--brand-pigment-green-600);
-            box-shadow: 0 2px 8px rgba(19, 171, 57, 0.3);
-        }
-
-        &--least {
-            background-color: var(--brand-imperial-red-500);
-            border-color: var(--brand-imperial-red-600);
-            box-shadow: 0 2px 8px rgba(255, 68, 79, 0.3);
-        }
-    }
-
     &__loading,
     &__error {
         padding: 1.6rem 0;
         text-align: center;
     }
-}
 
-@media screen and (max-width: 768px) {
-    .last-10-digits {
-        &__container {
-            gap: 0.4rem;
+    &__wheel {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 0;
+        position: relative;
+    }
+
+    &__row {
+        display: flex;
+        gap: 1rem;
+        justify-content: center;
+        align-items: center;
+        width: 100%;
+    }
+
+    &__divider {
+        width: 80%;
+        max-width: 520px;
+        height: 2px;
+        background: linear-gradient(
+            90deg,
+            transparent 0%,
+            var(--brand-coral-500) 20%,
+            var(--brand-coral-500) 80%,
+            transparent 100%
+        );
+        margin: 0.6rem 0;
+        position: relative;
+
+        &::before {
+            content: '|';
+            position: absolute;
+            left: 50%;
+            top: 50%;
+            transform: translate(-50%, -50%);
+            color: var(--brand-coral-500);
+            font-weight: 700;
+            font-size: 1rem;
+            background: var(--general-section-1);
+            padding: 0 0.5rem;
+            line-height: 1;
+        }
+    }
+
+    &__cell {
+        position: relative;
+        width: 5.6rem;
+        height: 5.6rem;
+        border-radius: 50%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background-color: var(--general-main-2);
+        border: 2px solid var(--border-normal);
+        transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.15s ease;
+        cursor: default;
+        flex-shrink: 0;
+
+        &--active {
+            border-color: var(--brand-coral-500);
+            box-shadow: 0 0 0 3px rgba(255, 159, 28, 0.25), 0 4px 12px rgba(255, 159, 28, 0.2);
+            transform: scale(1.08);
+            z-index: 2;
         }
 
-        &__box {
-            min-height: 3.6rem;
-            font-size: 1.2rem;
+        &--max {
+            border-color: var(--brand-pigment-green-500);
+            background-color: rgba(19, 171, 57, 0.08);
         }
+
+        &--min {
+            border-color: var(--brand-imperial-red-500);
+            background-color: rgba(255, 68, 79, 0.08);
+        }
+
+        &--second {
+            border-color: var(--brand-blue-500);
+            background-color: rgba(30, 136, 229, 0.06);
+        }
+
+        &--second-min {
+            border-color: var(--brand-gold-500);
+            background-color: rgba(213, 170, 63, 0.06);
+        }
+    }
+
+    &__digit {
+        font-size: 1.4rem;
+        font-weight: 700;
+        line-height: 1;
+        color: var(--text-prominent);
+    }
+
+    &__percent {
+        font-size: 0.7rem;
+        font-weight: 500;
+        line-height: 1;
+        color: var(--text-less-prominent);
+        margin-top: 0.15rem;
+    }
+
+    &__arrow {
+        position: absolute;
+        top: -14px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 0;
+        height: 0;
+        border-left: 7px solid transparent;
+        border-right: 7px solid transparent;
+        border-top: 9px solid var(--brand-coral-500);
+        animation: digit-cycle-arrow-bounce 0.6s ease-in-out infinite alternate;
     }
 }
 
+// Active state always overrides rank colors
+.digit-cycle__cell--active.digit-cycle__cell--max,
+.digit-cycle__cell--active.digit-cycle__cell--min,
+.digit-cycle__cell--active.digit-cycle__cell--second,
+.digit-cycle__cell--active.digit-cycle__cell--second-min {
+    border-color: var(--brand-coral-500);
+    box-shadow: 0 0 0 3px rgba(255, 159, 28, 0.25), 0 4px 12px rgba(255, 159, 28, 0.2);
+}
+
+// Bottom row arrow points UP instead of down
+.digit-cycle__row:last-child .digit-cycle__cell--active .digit-cycle__arrow {
+    top: auto;
+    bottom: -14px;
+    border-top: none;
+    border-bottom: 9px solid var(--brand-coral-500);
+    animation-name: digit-cycle-arrow-bounce-up;
+}
+
+@keyframes digit-cycle-arrow-bounce {
+    0% {
+        transform: translateX(-50%) translateY(0);
+        opacity: 1;
+    }
+    100% {
+        transform: translateX(-50%) translateY(3px);
+        opacity: 0.7;
+    }
+}
+
+@keyframes digit-cycle-arrow-bounce-up {
+    0% {
+        transform: translateX(-50%) translateY(0);
+        opacity: 1;
+    }
+    100% {
+        transform: translateX(-50%) translateY(-3px);
+        opacity: 0.7;
+    }
+}
+
+@media screen and (max-width: 768px) {
+    .digit-cycle {
+        &__cell {
+            width: 4.4rem;
+            height: 4.4rem;
+        }
+
+        &__digit {
+            font-size: 1.1rem;
+        }
+
+        &__percent {
+            font-size: 0.6rem;
+        }
+
+        &__row {
+            gap: 0.6rem;
+        }
+
+        &__arrow {
+            top: -11px;
+            border-left-width: 6px;
+            border-right-width: 6px;
+            border-top-width: 7px;
+        }
+    }
+
+    .digit-cycle__row:last-child .digit-cycle__cell--active .digit-cycle__arrow {
+        bottom: -11px;
+        border-bottom-width: 7px;
+    }
+}
+
+@media screen and (max-width: 400px) {
+    .digit-cycle {
+        &__cell {
+            width: 3.6rem;
+            height: 3.6rem;
+        }
+
+        &__digit {
+            font-size: 1rem;
+        }
+
+        &__percent {
+            font-size: 0.55rem;
+        }
+
+        &__row {
+            gap: 0.4rem;
+        }
+    }
+}

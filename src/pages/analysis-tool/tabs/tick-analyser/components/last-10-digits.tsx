@@ -1,5 +1,4 @@
 import React, { useMemo } from 'react';
-import classNames from 'classnames';
 import Text from '@/components/shared_ui/text';
 import { useDigitAnalysisContext } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
 import { buildDigitStats } from '@/utils/digit-stats';
@@ -9,12 +8,72 @@ type Last10DigitsProps = {
     tickCount: number;
 };
 
-const Last10Digits = ({ tickCount }: Last10DigitsProps) => {
-    const { quotes, decimalPlaces: streamDecimalPlaces, isLoading, error } = useDigitAnalysisContext();
+const UPPER_DIGITS = [0, 1, 2, 3, 4] as const;
+const LOWER_DIGITS = [5, 6, 7, 8, 9] as const;
 
-    const { last10Digits, mostAppearing, leastAppearing } = useMemo(() => {
+const DigitCell = ({
+    digit,
+    percentage,
+    isActive,
+    rankLabel,
+}: {
+    digit: number;
+    percentage: number;
+    isActive: boolean;
+    rankLabel?: string;
+}) => {
+    const rankClass =
+        rankLabel === 'max'
+            ? 'digit-cycle__cell--max'
+            : rankLabel === 'min'
+            ? 'digit-cycle__cell--min'
+            : rankLabel === 'second'
+            ? 'digit-cycle__cell--second'
+            : rankLabel === 'secondMin'
+            ? 'digit-cycle__cell--second-min'
+            : '';
+
+    return (
+        <div className={`digit-cycle__cell ${rankClass} ${isActive ? 'digit-cycle__cell--active' : ''}`}>
+            <span className='digit-cycle__digit'>{digit}</span>
+            <span className='digit-cycle__percent'>{percentage.toFixed(1)}%</span>
+            {isActive && <div className='digit-cycle__arrow' />}
+        </div>
+    );
+};
+
+const DigitRow = ({
+    digits,
+    statsMap,
+    latestDigit,
+}: {
+    digits: readonly number[];
+    statsMap: Map<number, { percentage: number; rankLabel?: string }>;
+    latestDigit: number | null;
+}) => (
+    <div className='digit-cycle__row'>
+        {digits.map(d => {
+            const stat = statsMap.get(d);
+            return (
+                <DigitCell
+                    key={d}
+                    digit={d}
+                    percentage={stat?.percentage ?? 0}
+                    isActive={latestDigit === d}
+                    rankLabel={stat?.rankLabel}
+                />
+            );
+        })}
+    </div>
+);
+
+const Last10Digits = ({ tickCount }: Last10DigitsProps) => {
+    const { quotes, latestDigit, decimalPlaces: streamDecimalPlaces, isLoading, error } =
+        useDigitAnalysisContext();
+
+    const statsMap = useMemo(() => {
         if (!quotes.length || streamDecimalPlaces === null) {
-            return { last10Digits: [], mostAppearing: null, leastAppearing: null };
+            return new Map<number, { percentage: number; rankLabel?: string }>();
         }
 
         const decimalPlaces = streamDecimalPlaces ?? 2;
@@ -24,35 +83,33 @@ const Last10Digits = ({ tickCount }: Last10DigitsProps) => {
             return Number(formatted.slice(-1));
         });
 
-        // Get last 10 digits
-        const last10 = digits.slice(-10);
-
-        // Calculate most and least appearing from the configured tick count range
-        const digitCounts = new Array(10).fill(0);
+        const digitCounts = new Array(10).fill(0) as number[];
         digits.forEach(d => {
             digitCounts[d] += 1;
         });
 
-        const stats = buildDigitStats(digitCounts, digits.length);
-        const maxStat = stats.find(s => s.rankLabel === 'max');
-        const minStat = stats.find(s => s.rankLabel === 'min');
+        const rankedStats = buildDigitStats(digitCounts, digits.length);
 
-        return {
-            last10Digits: last10,
-            mostAppearing: maxStat?.digit ?? null,
-            leastAppearing: minStat?.digit ?? null,
-        };
+        const map = new Map<number, { percentage: number; rankLabel?: string }>();
+        rankedStats.forEach(stat => {
+            map.set(stat.digit, {
+                percentage: stat.percentage,
+                rankLabel: stat.rankLabel,
+            });
+        });
+
+        return map;
     }, [quotes, streamDecimalPlaces, tickCount]);
 
     if (isLoading) {
         return (
-            <div className='last-10-digits'>
-                <div className='last-10-digits__header'>
+            <div className='digit-cycle'>
+                <div className='digit-cycle__header'>
                     <Text size='m' weight='bold' color='prominent'>
-                        Last 10 Digits
+                        Live Digit Distribution
                     </Text>
                 </div>
-                <div className='last-10-digits__loading'>
+                <div className='digit-cycle__loading'>
                     <Text size='xs' color='less-prominent'>Loading...</Text>
                 </div>
             </div>
@@ -61,13 +118,13 @@ const Last10Digits = ({ tickCount }: Last10DigitsProps) => {
 
     if (error) {
         return (
-            <div className='last-10-digits'>
-                <div className='last-10-digits__header'>
+            <div className='digit-cycle'>
+                <div className='digit-cycle__header'>
                     <Text size='m' weight='bold' color='prominent'>
-                        Last 10 Digits
+                        Live Digit Distribution
                     </Text>
                 </div>
-                <div className='last-10-digits__error'>
+                <div className='digit-cycle__error'>
                     <Text size='xs' color='loss-danger'>{error}</Text>
                 </div>
             </div>
@@ -75,38 +132,19 @@ const Last10Digits = ({ tickCount }: Last10DigitsProps) => {
     }
 
     return (
-        <div className='last-10-digits'>
-            <div className='last-10-digits__header'>
+        <div className='digit-cycle'>
+            <div className='digit-cycle__header'>
                 <Text size='m' weight='bold' color='prominent'>
-                    Last 10 Digits
+                    Live Digit Distribution
                 </Text>
             </div>
-            <div className='last-10-digits__container'>
-                {last10Digits.length > 0 ? (
-                    last10Digits.map((digit, index) => {
-                        const isMost = digit === mostAppearing;
-                        const isLeast = digit === leastAppearing;
-
-                        const boxClass = classNames('last-10-digits__box', {
-                            'last-10-digits__box--most': isMost,
-                            'last-10-digits__box--least': isLeast,
-                        });
-
-                        return (
-                            <div key={index} className={boxClass}>
-                                <Text size='l' weight='bold' color='prominent'>
-                                    {digit}
-                                </Text>
-                            </div>
-                        );
-                    })
-                ) : (
-                    <Text size='xs' color='less-prominent'>No data available</Text>
-                )}
+            <div className='digit-cycle__wheel'>
+                <DigitRow digits={UPPER_DIGITS} statsMap={statsMap} latestDigit={latestDigit} />
+                <div className='digit-cycle__divider' />
+                <DigitRow digits={LOWER_DIGITS} statsMap={statsMap} latestDigit={latestDigit} />
             </div>
         </div>
     );
 };
 
 export default Last10Digits;
-

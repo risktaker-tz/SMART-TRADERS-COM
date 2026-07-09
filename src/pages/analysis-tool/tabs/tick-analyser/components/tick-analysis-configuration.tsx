@@ -20,7 +20,7 @@ const TickAnalysisConfiguration = ({ tickCount, setTickCount }: TickAnalysisConf
         setLocalTickCount(val);
         if (val === '') return;
         const num = parseInt(val);
-        if (!isNaN(num)) setTickCount(Math.min(1000, Math.max(10, num)));
+        if (!isNaN(num)) setTickCount(Math.min(20000, Math.max(5, num)));
     };
 
     return (
@@ -38,14 +38,14 @@ const TickAnalysisConfiguration = ({ tickCount, setTickCount }: TickAnalysisConf
 
                 <div className='tick-analysis-configuration__field'>
                     <Text size='xs' color='less-prominent'>
-                        Number of Ticks to Analyze (10 - 1000)
+                        Number of Ticks to Analyze (5 - 20,000)
                     </Text>
                     <input
                         type='number'
                         className='tick-analysis-configuration__input'
                         value={localTickCount}
-                        min={10}
-                        max={1000}
+                        min={5}
+                        max={20000}
                         onChange={handleTickCountChange}
                         onBlur={() => setLocalTickCount(tickCount.toString())}
                     />

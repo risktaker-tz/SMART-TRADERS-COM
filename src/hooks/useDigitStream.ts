@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api_base, analysis_api } from '@/external/bot-skeleton';
 import { useStore } from '@/hooks/useStore';
 
-const MAX_DIGIT_HISTORY = 1000;
+const MAX_DIGIT_HISTORY = 20000;
 
 const getDecimalPlacesFromPipValue = (pip: number): number => {
     if (!Number.isFinite(pip) || pip === 0) return 0;
