@@ -1639,15 +1639,19 @@ export default Engine =>
             this.token = api_base.token;
             this.isSold = false;
 
-            const underRequest = this.createHedgeLegBuyRequest({
+            const coordinatedStartEpoch = getCoordinatedHedgeStartEpoch();
+
+            const underRequest = this.createDirectHedgeBuyRequest({
                 contractType: 'DIGITUNDER',
                 barrier: underBarrier,
                 amount: underStake,
+                dateStart: coordinatedStartEpoch,
             });
-            const overRequest = this.createHedgeLegBuyRequest({
+            const overRequest = this.createDirectHedgeBuyRequest({
                 contractType: 'DIGITOVER',
                 barrier: overBarrier,
                 amount: overStake,
+                dateStart: coordinatedStartEpoch,
             });
 
             contractStatus({
