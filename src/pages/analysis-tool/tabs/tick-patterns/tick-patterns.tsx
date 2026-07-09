@@ -324,7 +324,7 @@ const OverUnderPanel = ({ quotes, decimalPlaces, tickCount, barrier }: { quotes:
 
     return (
         <div className='tp__section'>
-            <div className='tp__section-header'><Text size='m' weight='bold' color='prominent'>Over/Under Analysis <Text size='xs' color='less-prominent'>(Barrier: {barrier})</Text></div></div>
+            <div className='tp__section-header'><Text size='m' weight='bold' color='prominent'>Over/Under Analysis <Text size='xs' color='less-prominent'>(Barrier: {barrier})</Text></Text></div>
             <LiveStrip items={data.last10} />
             <CompetitionBar leftLabel='Over' rightLabel='Under' leftPct={data.overPct} rightPct={data.underPct} leftColor='#818cf8' rightColor='#f59e0b' />
             <CountBoxes leftLabel='Over' rightLabel='Under' leftCount={data.overCount} rightCount={data.underCount} leftColor='#818cf8' rightColor='#f59e0b' />
