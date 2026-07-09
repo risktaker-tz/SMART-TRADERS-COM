@@ -1672,15 +1672,13 @@ export default Engine =>
                             buy,
                         });
 
-                        if (!this.options?.fastTickExecutionEnabled) {
-                            doUntilDone(() =>
-                                api_base.api.send({
-                                    proposal_open_contract: 1,
-                                    contract_id: buy.contract_id,
-                                    subscribe: 1,
-                                })
-                            ).catch(() => null);
-                        }
+                        doUntilDone(() =>
+                            api_base.api.send({
+                                proposal_open_contract: 1,
+                                contract_id: buy.contract_id,
+                                subscribe: 1,
+                            })
+                        ).catch(() => null);
 
                         log(LogTypes.PURCHASE, { longcode: buy.longcode, transaction_id: buy.transaction_id });
                         info({
