@@ -1,7 +1,7 @@
 @use 'components/shared/styles/mixins' as *;
 
 .analysis-tool {
-    height: calc(100vh - 130px);
+    height: 100%;
     overflow-y: auto;
     padding: 1.6rem;
     background-color: var(--general-main-1);
@@ -42,8 +42,8 @@
     }
 
     &__tab {
-        flex: 1;
-        padding: 1.2rem 0;
+        flex: 0 0 auto;
+        padding: 1.2rem 0.8rem;
         cursor: pointer;
         color: var(--text-less-prominent);
         font-weight: bold;
@@ -72,10 +72,9 @@
 @media (max-width: 768px) {
     .analysis-tool {
         padding: 1.2rem 1.2rem 8rem;
-        height: calc(100vh - 110px);
 
         &__tabs {
-            gap: 1.6rem;
+            gap: 0.5rem;
         }
     }
 }
