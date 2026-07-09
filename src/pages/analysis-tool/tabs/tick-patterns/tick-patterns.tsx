@@ -5,6 +5,7 @@ import Icon from '@/components/shared_ui/icon/icon';
 import MarketSelector from '@/components/shared_ui/market-selector';
 import { useDigitAnalysisContext } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
 import { useOnClickOutside } from '@/hooks/useOnClickOutside';
+import { buildDigitStats } from '@/utils/digit-stats';
 import './tick-patterns.scss';
 
 // --------------- Types ---------------
@@ -21,7 +22,7 @@ const TRADE_TYPES: { value: TradeType; label: string }[] = [
 const STORAGE_KEY = 'tick_patterns_config';
 
 const TickPatterns = () => {
-    const { quotes, decimalPlaces: streamDecimalPlaces, isLoading } = useDigitAnalysisContext();
+    const { quotes, decimalPlaces: streamDecimalPlaces, latestDigit, isLoading } = useDigitAnalysisContext();
 
     const [tradeType, setTradeType] = useState<TradeType>(() => {
         try { const s = localStorage.getItem(STORAGE_KEY); return s ? JSON.parse(s).tradeType ?? 'rise_fall' : 'rise_fall'; } catch { return 'rise_fall'; }
@@ -69,7 +70,7 @@ const TickPatterns = () => {
                 <OverUnderPanel quotes={quotes} decimalPlaces={streamDecimalPlaces} tickCount={tickCount} barrier={barrier} />
             )}
             {tradeType === 'digit_frequency' && (
-                <DigitFrequencyPanel quotes={quotes} decimalPlaces={streamDecimalPlaces} tickCount={tickCount} />
+                <DigitFrequencyPanel quotes={quotes} decimalPlaces={streamDecimalPlaces} tickCount={tickCount} latestDigit={latestDigit} />
             )}
         </div>
     );
@@ -448,41 +449,79 @@ const OverUnderPanel = ({ quotes, decimalPlaces, tickCount, barrier }: { quotes:
 };
 
 // --------------- Digit Frequency Panel ---------------
-const DigitFrequencyPanel = ({ quotes, decimalPlaces, tickCount }: { quotes: number[]; decimalPlaces: number | null; tickCount: number }) => {
-    const data = useMemo(() => {
+const UPPER_DIGITS = [0, 1, 2, 3, 4] as const;
+const LOWER_DIGITS = [5, 6, 7, 8, 9] as const;
+
+const FreqCell = ({ digit, percentage, count, isActive, rankLabel }: {
+    digit: number; percentage: number; count: number; isActive: boolean; rankLabel?: string;
+}) => {
+    const rankClass = rankLabel === 'max'
+        ? 'tp__freq-box--max'
+        : rankLabel === 'second'
+        ? 'tp__freq-box--second'
+        : rankLabel === 'min'
+        ? 'tp__freq-box--min'
+        : rankLabel === 'secondMin'
+        ? 'tp__freq-box--second-min'
+        : '';
+
+    return (
+        <div className={classNames('tp__freq-box', rankClass, { 'tp__freq-box--active': isActive })}>
+            {isActive && <div className='tp__freq-arrow' />}
+            <span className='tp__freq-box-digit'>{digit}</span>
+            <span className='tp__freq-box-pct'>{percentage.toFixed(1)}%</span>
+            <span className='tp__freq-box-count'>{count}</span>
+        </div>
+    );
+};
+
+const FreqRow = ({ digits, statsMap, latestDigit }: {
+    digits: readonly number[]; statsMap: Map<number, { percentage: number; count: number; rankLabel?: string }>; latestDigit: number | null;
+}) => (
+    <div className='tp__freq-row'>
+        {digits.map(d => {
+            const stat = statsMap.get(d);
+            return (
+                <FreqCell
+                    key={d}
+                    digit={d}
+                    percentage={stat?.percentage ?? 0}
+                    count={stat?.count ?? 0}
+                    isActive={latestDigit === d}
+                    rankLabel={stat?.rankLabel}
+                />
+            );
+        })}
+    </div>
+);
+
+const DigitFrequencyPanel = ({ quotes, decimalPlaces, tickCount, latestDigit }: { quotes: number[]; decimalPlaces: number | null; tickCount: number; latestDigit: number | null }) => {
+    const statsMap = useMemo(() => {
         const dp = decimalPlaces ?? 2;
         const relevant = quotes.slice(-tickCount);
-        if (!relevant.length) return null;
+        if (!relevant.length) return new Map<number, { percentage: number; count: number; rankLabel?: string }>();
 
         const digits = relevant.map(q => Number(q.toFixed(dp).slice(-1)));
         const counts = new Array(10).fill(0) as number[];
         digits.forEach(d => { counts[d]++; });
-        const total = digits.length || 1;
-        const max = Math.max(...counts);
-        const min = Math.min(...counts);
 
-        return counts.map((count, digit) => ({
-            digit,
-            count,
-            pct: (count / total) * 100,
-            isMax: count === max && count > 0,
-            isMin: count === min,
-        }));
+        const rankedStats = buildDigitStats(counts, digits.length);
+        const map = new Map<number, { percentage: number; count: number; rankLabel?: string }>();
+        rankedStats.forEach(stat => {
+            map.set(stat.digit, { percentage: stat.percentage, count: counts[stat.digit], rankLabel: stat.rankLabel });
+        });
+        return map;
     }, [quotes, decimalPlaces, tickCount]);
 
-    if (!data) return <div className='tp__section'><div className='tp__empty'><Text size='xs' color='less-prominent'>Waiting for data...</Text></div></div>;
+    if (!statsMap.size) return <div className='tp__section'><div className='tp__empty'><Text size='xs' color='less-prominent'>Waiting for data...</Text></div></div>;
 
     return (
         <div className='tp__section'>
             <div className='tp__section-header'><Text size='m' weight='bold' color='prominent'>Digit Frequency Analysis</Text></div>
-            <div className='tp__freq-grid'>
-                {data.map(d => (
-                    <div key={d.digit} className={classNames('tp__freq-cell', { 'tp__freq-cell--max': d.isMax, 'tp__freq-cell--min': d.isMin })}>
-                        <span className='tp__freq-digit'>{d.digit}</span>
-                        <span className='tp__freq-pct'>{d.pct.toFixed(1)}%</span>
-                        <span className='tp__freq-count'>{d.count}</span>
-                    </div>
-                ))}
+            <div className='tp__freq-wheel'>
+                <FreqRow digits={UPPER_DIGITS} statsMap={statsMap} latestDigit={latestDigit} />
+                <div className='tp__freq-divider' />
+                <FreqRow digits={LOWER_DIGITS} statsMap={statsMap} latestDigit={latestDigit} />
             </div>
         </div>
     );

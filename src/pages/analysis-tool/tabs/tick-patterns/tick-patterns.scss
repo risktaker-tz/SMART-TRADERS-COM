@@ -336,54 +336,166 @@
         opacity: 1;
     }
 
-    // ---- Digit frequency grid ----
-    &__freq-grid {
-        display: flex;
-        gap: 0.6rem;
-        flex-wrap: wrap;
-        justify-content: center;
-    }
-
-    &__freq-cell {
-        width: 5.5rem;
-        padding: 0.7rem 0.4rem;
-        border-radius: 8px;
-        background-color: var(--general-main-2);
-        border: 1.5px solid var(--border-normal);
+    // ---- Digit frequency two-row wheel ----
+    &__freq-wheel {
         display: flex;
         flex-direction: column;
         align-items: center;
-        gap: 0.15rem;
-        transition: all 0.2s ease;
+        gap: 0;
+        position: relative;
+    }
 
+    &__freq-row {
+        display: flex;
+        gap: 1rem;
+        justify-content: center;
+        align-items: center;
+        width: 100%;
+    }
+
+    &__freq-divider {
+        width: 80%;
+        max-width: 580px;
+        height: 2px;
+        background: linear-gradient(
+            90deg,
+            transparent 0%,
+            var(--brand-coral-500) 20%,
+            var(--brand-coral-500) 80%,
+            transparent 100%
+        );
+        margin: 0.6rem 0;
+        position: relative;
+
+        &::before {
+            content: '|';
+            position: absolute;
+            left: 50%;
+            top: 50%;
+            transform: translate(-50%, -50%);
+            color: var(--brand-coral-500);
+            font-weight: 700;
+            font-size: 1.1rem;
+            background: var(--general-section-1);
+            padding: 0 0.5rem;
+            line-height: 1;
+        }
+    }
+
+    &__freq-box {
+        position: relative;
+        width: 7.5rem;
+        padding: 0.9rem 0.5rem;
+        border-radius: 12px;
+        background-color: var(--general-main-2);
+        border: 2px solid var(--border-normal);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 0.2rem;
+        transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.15s ease, background-color 0.2s ease;
+        cursor: default;
+        flex-shrink: 0;
+
+        // ---- PREMIUM: Most appearing ----
         &--max {
-            background-color: rgba(34, 197, 94, 0.12);
-            border-color: rgba(34, 197, 94, 0.5);
+            background: linear-gradient(145deg, rgba(16, 185, 80, 0.38) 0%, rgba(5, 150, 65, 0.16) 100%);
+            border-color: #22c55e;
+            box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18), 0 0 20px rgba(34, 197, 94, 0.2), 0 6px 18px rgba(34, 197, 94, 0.25);
         }
 
+        // ---- PREMIUM: Second most ----
+        &--second {
+            background: linear-gradient(145deg, rgba(79, 70, 229, 0.34) 0%, rgba(55, 48, 163, 0.12) 100%);
+            border-color: #818cf8;
+            box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.15), 0 0 18px rgba(129, 140, 248, 0.18), 0 6px 18px rgba(99, 102, 241, 0.22);
+        }
+
+        // ---- MODERATE: Least appearing ----
         &--min {
-            background-color: rgba(248, 113, 113, 0.10);
-            border-color: rgba(248, 113, 113, 0.4);
+            background: linear-gradient(135deg, rgba(229, 57, 53, 0.15) 0%, rgba(229, 57, 53, 0.05) 100%);
+            border-color: var(--brand-imperial-red-500);
+            box-shadow: 0 0 0 2px rgba(229, 57, 53, 0.08), 0 3px 10px rgba(229, 57, 53, 0.12);
+        }
+
+        // ---- MODERATE: Second least ----
+        &--second-min {
+            background: linear-gradient(135deg, rgba(156, 39, 176, 0.14) 0%, rgba(156, 39, 176, 0.04) 100%);
+            border-color: #ab47bc;
+            box-shadow: 0 0 0 2px rgba(156, 39, 176, 0.07), 0 3px 10px rgba(156, 39, 176, 0.10);
+        }
+
+        // ---- Active (latest tick) ----
+        &--active {
+            border-color: var(--brand-coral-500) !important;
+            box-shadow: 0 0 0 4px rgba(255, 159, 28, 0.25), 0 4px 14px rgba(255, 159, 28, 0.2) !important;
+            transform: scale(1.06);
+            z-index: 2;
         }
     }
 
-    &__freq-digit {
-        font-size: 1.2rem;
-        font-weight: 800;
-        color: var(--text-prominent);
-        line-height: 1.1;
+    &__freq-arrow {
+        position: absolute;
+        top: -16px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 0;
+        height: 0;
+        border-left: 8px solid transparent;
+        border-right: 8px solid transparent;
+        border-top: 10px solid var(--brand-coral-500);
+        animation: tp-freq-arrow-bounce 0.6s ease-in-out infinite alternate;
     }
 
-    &__freq-pct {
-        font-size: 0.88rem;
+    &__freq-box-digit {
+        font-size: 1.8rem;
+        font-weight: 800;
+        line-height: 1.1;
+        color: var(--text-prominent);
+    }
+
+    &__freq-box-pct {
+        font-size: 0.95rem;
         font-weight: 700;
         color: var(--text-prominent);
         opacity: 1;
     }
 
-    &__freq-count {
-        font-size: 0.6rem;
+    &__freq-box-count {
+        font-size: 0.7rem;
         color: var(--text-less-prominent);
+        opacity: 0.8;
+    }
+}
+
+// Bottom row arrow points UP instead of down
+.tp__freq-row:last-child .tp__freq-box--active .tp__freq-arrow {
+    top: auto;
+    bottom: -16px;
+    border-top: none;
+    border-bottom: 10px solid var(--brand-coral-500);
+    animation-name: tp-freq-arrow-bounce-up;
+}
+
+@keyframes tp-freq-arrow-bounce {
+    0% {
+        transform: translateX(-50%) translateY(0);
+        opacity: 1;
+    }
+    100% {
+        transform: translateX(-50%) translateY(3px);
+        opacity: 0.7;
+    }
+}
+
+@keyframes tp-freq-arrow-bounce-up {
+    0% {
+        transform: translateX(-50%) translateY(0);
+        opacity: 1;
+    }
+    100% {
+        transform: translateX(-50%) translateY(-3px);
         opacity: 0.7;
     }
 }
@@ -415,12 +527,21 @@
             font-size: 1.1rem;
         }
 
-        &__freq-cell {
-            width: 4.5rem;
+        &__freq-row {
+            gap: 0.7rem;
         }
 
-        &__freq-digit {
-            font-size: 1rem;
+        &__freq-box {
+            width: 6.2rem;
+            padding: 0.7rem 0.4rem;
+        }
+
+        &__freq-box-digit {
+            font-size: 1.5rem;
+        }
+
+        &__freq-box-pct {
+            font-size: 0.82rem;
         }
     }
 }
@@ -444,21 +565,22 @@
             gap: 0.4rem;
         }
 
-        &__freq-grid {
-            gap: 0.4rem;
+        &__freq-row {
+            gap: 0.45rem;
         }
 
-        &__freq-cell {
-            width: 3.8rem;
-            padding: 0.5rem 0.3rem;
+        &__freq-box {
+            width: 5.2rem;
+            padding: 0.55rem 0.3rem;
+            border-radius: 8px;
         }
 
-        &__freq-digit {
-            font-size: 0.9rem;
+        &__freq-box-digit {
+            font-size: 1.3rem;
         }
 
-        &__freq-pct {
-            font-size: 0.78rem;
+        &__freq-box-pct {
+            font-size: 0.72rem;
         }
 
         &__prob-theory-label,
