@@ -1715,6 +1715,9 @@ export default Engine =>
                             },
                         };
                         this.store.dispatch(purchaseSuccessful());
+                        if (this.options?.fastTickExecutionEnabled) {
+                            this.prepareFastTickNextPurchase?.();
+                        }
                         this.setHedgePairEvent({
                             status: 'success',
                             title: 'Hedge pair placed',
@@ -1730,6 +1733,9 @@ export default Engine =>
                         this.activeHedgePair = null;
                         this.bulkContractIds = successful.map(result => result.response.buy.contract_id);
                         this.store.dispatch(purchaseSuccessful());
+                        if (this.options?.fastTickExecutionEnabled) {
+                            this.prepareFastTickNextPurchase?.();
+                        }
                         this.setHedgePairEvent({
                             status: 'partial',
                             title: 'Hedge pair partially placed',

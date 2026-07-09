@@ -13,7 +13,7 @@
         <field name="SUBMARKET_LIST">random_index</field>
         <field name="SYMBOL_LIST">R_100</field>
         <field name="MARKET_CYCLING_ENABLED">FALSE</field>
-        <field name="FAST_TICK_EXECUTION_ENABLED">TRUE</field>
+        <field name="FAST_TICK_EXECUTION_ENABLED">FALSE</field>
         <next>
           <block type="trade_definition_tradetype" id="u45_tradetype" deletable="false" movable="false">
             <field name="TRADETYPECAT_LIST">digits</field>
@@ -238,6 +238,7 @@
           </block>
         </statement>
       </block>
+      <block type="trade_again" id="u45_fallback_trade_again"></block>
     </statement>
   </block>
 </xml>
