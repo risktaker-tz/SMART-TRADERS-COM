@@ -51,6 +51,16 @@
 
         &__tabs-wrapper {
             position: relative;
+            height: 100%;
+        }
+
+        .dc-tabs {
+            height: 100%;
+        }
+
+        .dc-tabs__content {
+            min-height: 0;
+            overflow: hidden;
         }
 
         &__more-navbar-wrapper {
