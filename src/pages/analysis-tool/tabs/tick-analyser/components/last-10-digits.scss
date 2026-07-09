@@ -73,35 +73,48 @@
         justify-content: center;
         background-color: var(--general-main-2);
         border: 2.5px solid var(--border-normal);
-        transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.15s ease;
+        transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.15s ease, background-color 0.2s ease;
         cursor: default;
         flex-shrink: 0;
 
-        &--active {
-            border-color: var(--brand-coral-500);
-            box-shadow: 0 0 0 4px rgba(255, 159, 28, 0.25), 0 4px 14px rgba(255, 159, 28, 0.2);
-            transform: scale(1.08);
-            z-index: 2;
-        }
-
+        // ---- Top 3 most appearing (vivid green / blue / teal) ----
         &--max {
-            border-color: var(--brand-pigment-green-500);
-            background-color: rgba(19, 171, 57, 0.08);
-        }
-
-        &--min {
-            border-color: var(--brand-imperial-red-500);
-            background-color: rgba(255, 68, 79, 0.08);
+            background-color: rgba(19, 171, 57, 0.22);
+            border-color: var(--brand-pigment-green-600);
+            box-shadow: 0 2px 10px rgba(19, 171, 57, 0.25);
         }
 
         &--second {
-            border-color: var(--brand-blue-500);
-            background-color: rgba(30, 136, 229, 0.06);
+            background-color: rgba(30, 136, 229, 0.18);
+            border-color: var(--brand-blue-600);
+            box-shadow: 0 2px 10px rgba(30, 136, 229, 0.2);
+        }
+
+        &--third {
+            background-color: rgba(0, 176, 155, 0.16);
+            border-color: #00a08b;
+            box-shadow: 0 2px 10px rgba(0, 176, 155, 0.18);
+        }
+
+        // ---- Bottom 2 least appearing (vivid red / amber) ----
+        &--min {
+            background-color: rgba(255, 68, 79, 0.22);
+            border-color: var(--brand-imperial-red-600);
+            box-shadow: 0 2px 10px rgba(255, 68, 79, 0.25);
         }
 
         &--second-min {
-            border-color: var(--brand-gold-500);
-            background-color: rgba(213, 170, 63, 0.06);
+            background-color: rgba(213, 170, 63, 0.20);
+            border-color: var(--brand-citrine-600);
+            box-shadow: 0 2px 10px rgba(213, 170, 63, 0.22);
+        }
+
+        // ---- Active (latest tick) always uses coral ----
+        &--active {
+            border-color: var(--brand-coral-500) !important;
+            box-shadow: 0 0 0 4px rgba(255, 159, 28, 0.25), 0 4px 14px rgba(255, 159, 28, 0.2) !important;
+            transform: scale(1.08);
+            z-index: 2;
         }
     }
 
@@ -110,13 +123,15 @@
         font-weight: 700;
         line-height: 1;
         color: var(--text-prominent);
+        opacity: 1;
     }
 
     &__percent {
         font-size: 0.8rem;
-        font-weight: 500;
+        font-weight: 600;
         line-height: 1;
-        color: var(--text-less-prominent);
+        color: var(--text-prominent);
+        opacity: 0.92;
         margin-top: 0.2rem;
     }
 
@@ -132,15 +147,6 @@
         border-top: 10px solid var(--brand-coral-500);
         animation: digit-cycle-arrow-bounce 0.6s ease-in-out infinite alternate;
     }
-}
-
-// Active state always overrides rank colors
-.digit-cycle__cell--active.digit-cycle__cell--max,
-.digit-cycle__cell--active.digit-cycle__cell--min,
-.digit-cycle__cell--active.digit-cycle__cell--second,
-.digit-cycle__cell--active.digit-cycle__cell--second-min {
-    border-color: var(--brand-coral-500);
-    box-shadow: 0 0 0 4px rgba(255, 159, 28, 0.25), 0 4px 14px rgba(255, 159, 28, 0.2);
 }
 
 // Bottom row arrow points UP instead of down

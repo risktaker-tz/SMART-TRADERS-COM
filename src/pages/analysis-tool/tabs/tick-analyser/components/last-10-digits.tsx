@@ -25,10 +25,12 @@ const DigitCell = ({
     const rankClass =
         rankLabel === 'max'
             ? 'digit-cycle__cell--max'
-            : rankLabel === 'min'
-            ? 'digit-cycle__cell--min'
             : rankLabel === 'second'
             ? 'digit-cycle__cell--second'
+            : rankLabel === 'third'
+            ? 'digit-cycle__cell--third'
+            : rankLabel === 'min'
+            ? 'digit-cycle__cell--min'
             : rankLabel === 'secondMin'
             ? 'digit-cycle__cell--second-min'
             : '';
