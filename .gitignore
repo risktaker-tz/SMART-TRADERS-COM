@@ -49,3 +49,5 @@ cline_instructions.md
 .vercel
 .env*
 supabase/.temp
+tool-results/
+upload/
