@@ -28,6 +28,8 @@ export default class ClientStore {
     private authDataSubscription: { unsubscribe: () => void } | null = null;
     private is_balance_observer_registered = false;
     private balance_refresh_timeout: ReturnType<typeof setTimeout> | null = null;
+    private balance_polling_interval: ReturnType<typeof setInterval> | null = null;
+    private last_balance_update_time = 0;
 
     // TODO: fix with self exclusion
 
@@ -105,6 +107,9 @@ export default class ClientStore {
         } catch (error) {
             console.error('Error fetching balances after authorization:', error);
         }
+
+        // Start periodic balance polling as a safety net for WS drops
+        this.startBalancePolling();
     };
 
     // Method to populate accounts from stored authorization data (Deriv's approach)
@@ -281,6 +286,8 @@ export default class ClientStore {
             setAllAccountsBalance: action,
             setBalance: action,
             setCurrency: action,
+            startBalancePolling: action,
+            stopBalancePolling: action,
             setIsLoggedIn: action,
             setIsLoggingOut: action,
             setLoginId: action,
@@ -1130,35 +1137,71 @@ export default class ClientStore {
     // Handle real-time balance updates
     handleBalanceUpdate = (balanceData: any) => {
         try {
+            // Track last update time for health monitoring
+            this.last_balance_update_time = Date.now();
+
             if (balanceData.accounts) {
-                // Update all account balances using MobX action
+                // Multi-account balance update (from WS subscription or REST balance call)
+                let hasUpdates = false;
+                const updatedAccounts: Record<string, any> = {};
+
                 Object.keys(balanceData.accounts).forEach(loginid => {
-                    if (this.accounts[loginid] && balanceData.accounts[loginid].balance !== undefined) {
-                        // Create a new account object to trigger MobX reactivity
-                        this.accounts[loginid] = {
-                            ...this.accounts[loginid],
-                            balance: balanceData.accounts[loginid].balance
-                        };
+                    const newBalance = balanceData.accounts[loginid].balance;
+                    if (newBalance !== undefined) {
+                        updatedAccounts[loginid] = { balance: newBalance, currency: balanceData.accounts[loginid].currency || '' };
+
+                        // Update the accounts map — create entry if missing (resilient)
+                        if (this.accounts[loginid]) {
+                            this.accounts[loginid] = {
+                                ...this.accounts[loginid],
+                                balance: newBalance,
+                            };
+                        }
+
+                        // Update current account balance string for header display
+                        if (loginid === this.loginid) {
+                            this.setBalance(newBalance.toString());
+                        }
+                        hasUpdates = true;
                     }
                 });
 
-                // Update current account balance
-                if (this.loginid && balanceData.accounts[this.loginid] && balanceData.accounts[this.loginid].balance !== undefined) {
-                    this.setBalance(balanceData.accounts[this.loginid].balance.toString());
+                // CRITICAL: Keep all_accounts_balance in sync so useActiveAccount works
+                if (hasUpdates) {
+                    const prev = this.all_accounts_balance?.accounts || {};
+                    this.setAllAccountsBalance({
+                        ...this.all_accounts_balance,
+                        accounts: { ...prev, ...updatedAccounts },
+                    } as Balance);
                 }
             } else if (balanceData.balance !== undefined) {
                 // Single account balance update
                 const loginid = balanceData.loginid || balanceData.account || this.loginid;
-                if (loginid && this.accounts[loginid]) {
-                    // Create a new account object to trigger MobX reactivity
-                    this.accounts[loginid] = {
-                        ...this.accounts[loginid],
-                        balance: balanceData.balance
-                    };
-                }
-                
-                if (this.loginid === loginid || !balanceData.loginid) {
-                    this.setBalance(balanceData.balance.toString());
+                const newBalance = balanceData.balance;
+
+                if (loginid) {
+                    // Update accounts map — create entry if missing (resilient)
+                    if (this.accounts[loginid]) {
+                        this.accounts[loginid] = {
+                            ...this.accounts[loginid],
+                            balance: newBalance,
+                        };
+                    }
+
+                    // Update current account balance string
+                    if (this.loginid === loginid || !balanceData.loginid) {
+                        this.setBalance(newBalance.toString());
+                    }
+
+                    // CRITICAL: Keep all_accounts_balance in sync
+                    const prev = this.all_accounts_balance?.accounts || {};
+                    this.setAllAccountsBalance({
+                        ...this.all_accounts_balance,
+                        accounts: {
+                            ...prev,
+                            [loginid]: { balance: newBalance, currency: balanceData.currency || this.accounts[loginid]?.currency || '' },
+                        },
+                    } as Balance);
                 }
             }
 
@@ -1175,14 +1218,43 @@ export default class ClientStore {
             clearTimeout(this.balance_refresh_timeout);
         }
 
-        // Fire immediately — the dedup above already prevents flooding.
+        // Fire on next tick — the dedup above prevents flooding.
         // The WS balance subscription provides the real-time push; this REST
-        // call is a fallback that must not add visible latency.
+        // call is a fallback for when WS updates are missed.
+        // setTimeout(0) is intentionally used (not setTimeout(200)) to
+        // minimize visible latency after trade settlement.
         this.balance_refresh_timeout = setTimeout(() => {
             this.refreshBalances().catch(error => {
                 console.error('Error refreshing balance after settlement:', error);
             });
         }, 0);
+    };
+
+    // Periodic balance polling — safety net for WS drops or missed updates
+    startBalancePolling = () => {
+        this.stopBalancePolling();
+
+        // Poll every 10 seconds while logged in
+        this.balance_polling_interval = setInterval(() => {
+            if (!this.is_logged_in || !this.loginid) return;
+
+            // If we received a WS balance update in the last 15 seconds, skip this poll
+            // This avoids unnecessary REST calls when WS is healthy
+            if (Date.now() - this.last_balance_update_time < 15000) {
+                return;
+            }
+
+            this.refreshBalances().catch(() => {
+                // Silent — this is a background health check
+            });
+        }, 10000);
+    };
+
+    stopBalancePolling = () => {
+        if (this.balance_polling_interval) {
+            clearInterval(this.balance_polling_interval);
+            this.balance_polling_interval = null;
+        }
     };
 
 
@@ -1295,6 +1367,9 @@ export default class ClientStore {
     };
 
     logout = async () => {
+        // Stop periodic polling
+        this.stopBalancePolling();
+
         // reset all the states
         this.account_list = [];
 
@@ -1360,5 +1435,6 @@ export default class ClientStore {
             clearTimeout(this.balance_refresh_timeout);
             this.balance_refresh_timeout = null;
         }
+        this.stopBalancePolling();
     }
 }
