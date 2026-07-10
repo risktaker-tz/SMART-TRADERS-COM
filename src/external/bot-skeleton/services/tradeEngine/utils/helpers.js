@@ -125,6 +125,40 @@ export const tradeOptionToBuy = (contract_type, trade_option) => {
     return buy;
 };
 
+// Direction opposites map — used by the Change Direction button to swap trade direction at runtime.
+export const DIRECTION_OPPOSITES = {
+    CALL: 'PUT',
+    PUT: 'CALL',
+    CALLE: 'PUTE',
+    PUTE: 'CALLE',
+    DIGITOVER: 'DIGITUNDER',
+    DIGITUNDER: 'DIGITOVER',
+    DIGITEVEN: 'DIGITODD',
+    DIGITODD: 'DIGITEVEN',
+    DIGITMATCH: 'DIGITDIFF',
+    DIGITDIFF: 'DIGITMATCH',
+    RUNHIGH: 'RUNLOW',
+    RUNLOW: 'RUNHIGH',
+    TICKHIGH: 'TICKLOW',
+    TICKLOW: 'TICKHIGH',
+    MULTUP: 'MULTDOWN',
+    MULTDOWN: 'MULTUP',
+    ASIANU: 'ASIAND',
+    ASIAND: 'ASIANU',
+    ONETOUCH: 'NOTOUCH',
+    NOTOUCH: 'ONETOUCH',
+    EXPIRYRANGE: 'EXPIRYMISS',
+    EXPIRYMISS: 'EXPIRYRANGE',
+    RANGE: 'UPORDOWN',
+    UPORDOWN: 'RANGE',
+    RESETCALL: 'RESETPUT',
+    RESETPUT: 'RESETCALL',
+    CALLSPREAD: 'PUTSPREAD',
+    PUTSPREAD: 'CALLSPREAD',
+};
+
+export const getOppositeContractType = (contract_type) => DIRECTION_OPPOSITES[contract_type] || contract_type;
+
 export const getDirection = ticks => {
     const { length } = ticks;
     const [tickOld, tickNew] = ticks.slice(-2);

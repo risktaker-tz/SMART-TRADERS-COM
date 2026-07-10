@@ -22,6 +22,25 @@
         }
     }
 
+    .change-direction-button {
+        margin-inline-start: 12px;
+        transition: all 0.2s ease;
+        white-space: nowrap;
+        font-size: 11px;
+        padding: 0 8px;
+
+        &--reversed {
+            margin-inline-start: 12px;
+            transition: all 0.2s ease;
+            white-space: nowrap;
+            font-size: 11px;
+            padding: 0 8px;
+            background-color: var(--brand-red-coral) !important;
+            color: #fff !important;
+            border-color: var(--brand-red-coral) !important;
+        }
+    }
+
     .transaction-details {
         &__button-container {
             display: flex;

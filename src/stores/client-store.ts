@@ -1175,11 +1175,14 @@ export default class ClientStore {
             clearTimeout(this.balance_refresh_timeout);
         }
 
+        // Fire immediately — the dedup above already prevents flooding.
+        // The WS balance subscription provides the real-time push; this REST
+        // call is a fallback that must not add visible latency.
         this.balance_refresh_timeout = setTimeout(() => {
             this.refreshBalances().catch(error => {
                 console.error('Error refreshing balance after settlement:', error);
             });
-        }, 200);
+        }, 0);
     };
 
 

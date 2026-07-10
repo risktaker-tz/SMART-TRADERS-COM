@@ -55,10 +55,26 @@ const TransactionItem = ({ row = false, onClickTransaction, active_transaction_i
 
 const Transactions = observer(({ is_drawer_open }: TTransactions) => {
     const [active_transaction_id, setActiveTransactionId] = React.useState<number | null>(null);
+    const [isDirectionReversed, setIsDirectionReversed] = React.useState(false);
     const { run_panel, transactions } = useStore();
     const { contract_stage } = run_panel;
     const { transactions: transaction_list, toggleTransactionDetailsModal, recoverPendingContracts } = transactions;
     const { isDesktop } = useDevice();
+
+    // Reset direction toggle when bot stops/restarts
+    React.useEffect(() => {
+        if (contract_stage < 1) {
+            setIsDirectionReversed(false);
+            window.BinaryBotDirectionReversed = false;
+        }
+    }, [contract_stage]);
+
+    // Initialize window flag on mount
+    React.useEffect(() => {
+        if (window.BinaryBotDirectionReversed === undefined) {
+            window.BinaryBotDirectionReversed = false;
+        }
+    }, []);
 
     React.useEffect(() => {
         window.addEventListener('click', onClickOutsideTransaction);
@@ -114,6 +130,20 @@ const Transactions = observer(({ is_drawer_open }: TTransactions) => {
                     secondary
                 >
                     <Localize i18n_default_text='View Detail' />
+                </Button>
+                <Button
+                    id='change-direction-button'
+                    className={isDirectionReversed ? 'change-direction-button--reversed' : 'change-direction-button'}
+                    onClick={() => {
+                        const next = !isDirectionReversed;
+                        window.BinaryBotDirectionReversed = next;
+                        setIsDirectionReversed(next);
+                    }}
+                    secondary
+                >
+                    <Localize
+                        i18n_default_text={isDirectionReversed ? 'Return to Original Direction' : 'Change Direction'}
+                    />
                 </Button>
             </div>
             <div className='transactions__header'>

@@ -3,7 +3,7 @@ import { api_base } from '../../api/api-base';
 import { observer as globalObserver } from '../../../utils/observer';
 import { contractStatus, info, log, notify } from '../utils/broadcast';
 import { getAdvancedMarketGroupSymbols } from '../utils/advanced-market-scanner';
-import { doUntilDone, getUUID, recoverFromError, tradeOptionToBuy } from '../utils/helpers';
+import { doUntilDone, getUUID, recoverFromError, tradeOptionToBuy, getOppositeContractType } from '../utils/helpers';
 import { purchaseSuccessful } from './state/actions';
 import { BEFORE_PURCHASE } from './state/constants';
 
@@ -2161,6 +2161,14 @@ export default Engine =>
                 return Promise.resolve();
             }
 
+            // Change Direction button: swap to opposite direction if user toggled it
+            if (window.BinaryBotDirectionReversed) {
+                const opposite = getOppositeContractType(contract_type);
+                if (opposite !== contract_type) {
+                    contract_type = opposite;
+                }
+            }
+
             const onSuccess = response => {
                 // Don't unnecessarily send a forget request for a purchased contract.
                 const { buy } = response;
@@ -2204,7 +2212,17 @@ export default Engine =>
             };
 
             if (this.is_proposal_subscription_required) {
-                const { id, askPrice } = this.selectProposal(contract_type);
+                let proposalInfo;
+                try {
+                    proposalInfo = this.selectProposal(contract_type);
+                } catch (e) {
+                    // Direction was reversed but opposite proposal doesn't exist (single-direction config).
+                    // Fall through to direct buy path which works without proposal subscription.
+                    proposalInfo = null;
+                }
+
+                if (proposalInfo) {
+                const { id, askPrice } = proposalInfo;
 
                 const action = () => {
                 // Update accountInfo and token to ensure we use the current active account
@@ -2245,6 +2263,7 @@ export default Engine =>
                     ['PriceMoved', 'InvalidContractProposal'],
                     delayIndex++
                 ).then(onSuccess);
+                }
             }
             const trade_option = tradeOptionToBuy(contract_type, this.tradeOptions);
             const action = () => {
@@ -2290,6 +2309,14 @@ export default Engine =>
             // Prevent calling purchase twice
             if (this.store.getState().scope !== BEFORE_PURCHASE) {
                 return Promise.resolve();
+            }
+
+            // Change Direction button: swap to opposite direction if user toggled it
+            if (window.BinaryBotDirectionReversed) {
+                const opposite = getOppositeContractType(contract_type);
+                if (opposite !== contract_type) {
+                    contract_type = opposite;
+                }
             }
 
             // For single contract, use regular purchase

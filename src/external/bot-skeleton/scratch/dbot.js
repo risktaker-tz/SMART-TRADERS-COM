@@ -178,19 +178,33 @@ class DBot {
                 window.Blockly.getMainWorkspace().RTL = isDbotRTL();
 
                 const file_name = config().default_file_name;
-                // Always start with a clean default bot.
-                // Loaded bots remain in recent list for easy manual reload/delete.
-                // Recent files are still saved on load, run, and explicit save.
+
+                // Load the latest explicitly-saved bot if one exists, otherwise default.
+                const explicitly_saved = (recent_files || [])
+                    .filter(w => w.save_type && w.save_type !== save_types.UNSAVED && w.xml)
+                    .sort((a, b) => b.timestamp - a.timestamp);
+                const latest_saved = explicitly_saved.length > 0 ? explicitly_saved[0] : null;
+
+                const xml_to_load = latest_saved
+                    ? latest_saved.xml
+                    : window.Blockly.derivWorkspace.strategy_to_load;
+                const bot_name = latest_saved
+                    ? latest_saved.name || file_name
+                    : file_name;
+                const strategy_id = latest_saved
+                    ? latest_saved.id
+                    : this.workspace.current_strategy_id;
 
                 const event_group = `dbot-load${Date.now()}`;
                 window.Blockly.Events.setGroup(event_group);
                 window.Blockly.Xml.domToWorkspace(
-                    window.Blockly.utils.xml.textToDom(window.Blockly.derivWorkspace.strategy_to_load),
+                    window.Blockly.utils.xml.textToDom(xml_to_load),
                     this.workspace
                 );
                 const { save_modal } = DBotStore.instance;
 
-                save_modal.updateBotName(file_name);
+                save_modal.updateBotName(bot_name);
+                this.workspace.current_strategy_id = strategy_id;
                 this.workspace.cleanUp(0, is_mobile ? 60 : 56);
                 this.workspace.clearUndo();
 
