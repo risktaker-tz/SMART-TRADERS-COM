@@ -138,9 +138,10 @@ const Transactions = observer(({ is_drawer_open }: TTransactions) => {
                         window.BinaryBotDirectionReversed = next;
                         setIsDirectionReversed(next);
                     }}
+                    secondary
                 >
                     <Localize
-                        i18n_default_text={isDirectionReversed ? 'Return to Original' : 'Change Direction'}
+                        i18n_default_text={isDirectionReversed ? 'Reversing' : 'Change Direction'}
                     />
                 </Button>
             </div>

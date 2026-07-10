@@ -31,28 +31,25 @@
 
     .change-direction-button {
         margin-inline-start: 8px;
-        width: 72px;
-        min-width: 72px;
-        max-width: 72px;
+        width: 80px;
+        min-width: 80px;
+        max-width: 80px;
         height: 32px;
-        padding: 0 4px;
+        padding: 0 6px;
         line-height: 1.2;
         white-space: normal;
         word-break: break-word;
         font-size: 10px;
         text-align: center;
-        background-color: var(--status-success) !important;
-        color: #fff !important;
-        border-color: var(--status-success) !important;
         transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
 
         &--reversed {
             margin-inline-start: 8px;
-            width: 72px;
-            min-width: 72px;
-            max-width: 72px;
+            width: 80px;
+            min-width: 80px;
+            max-width: 80px;
             height: 32px;
-            padding: 0 4px;
+            padding: 0 6px;
             line-height: 1.2;
             white-space: normal;
             word-break: break-word;
