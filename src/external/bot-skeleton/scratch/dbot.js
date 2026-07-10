@@ -177,15 +177,10 @@ class DBot {
                 window.Blockly.getMainWorkspace().strategy_to_load = main_xml;
                 window.Blockly.getMainWorkspace().RTL = isDbotRTL();
 
-                let file_name = config().default_file_name;
-                if (recent_files && recent_files.length) {
-                    const latest_file = recent_files[0];
-                    window.Blockly.derivWorkspace.strategy_to_load = latest_file.xml;
-                    window.Blockly.getMainWorkspace().strategy_to_load = latest_file.xml;
-                    file_name = latest_file.name;
-                    window.Blockly.derivWorkspace.current_strategy_id = latest_file.id;
-                    window.Blockly.getMainWorkspace().current_strategy_id = latest_file.id;
-                }
+                const file_name = config().default_file_name;
+                // Always start with a clean default bot.
+                // Loaded bots remain in recent list for easy manual reload/delete.
+                // Recent files are still saved on load, run, and explicit save.
 
                 const event_group = `dbot-load${Date.now()}`;
                 window.Blockly.Events.setGroup(event_group);

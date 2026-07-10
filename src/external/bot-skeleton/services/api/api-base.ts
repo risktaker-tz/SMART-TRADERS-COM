@@ -533,6 +533,14 @@ class APIBase {
                 return;
             }
 
+            if (data.msg_type === 'buy' && data.buy) {
+                globalObserver.emit('balance.refresh', {
+                    source: 'purchase',
+                    contract_id: data.buy.contract_id,
+                });
+                return;
+            }
+
             if (data.msg_type === 'transaction' && data.transaction?.action === 'sell') {
                 globalObserver.emit('balance.refresh', {
                     source: 'transaction',

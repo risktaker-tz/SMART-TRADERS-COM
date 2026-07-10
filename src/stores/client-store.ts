@@ -1179,7 +1179,7 @@ export default class ClientStore {
             this.refreshBalances().catch(error => {
                 console.error('Error refreshing balance after settlement:', error);
             });
-        }, 800);
+        }, 200);
     };
 
 
