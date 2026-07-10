@@ -22,29 +22,39 @@
         }
     }
 
-    .change-direction-button {
-        margin-inline-start: 12px;
-        transition: all 0.2s ease;
-        white-space: nowrap;
-        font-size: 11px;
-        padding: 0 8px;
-
-        &--reversed {
-            margin-inline-start: 12px;
-            transition: all 0.2s ease;
-            white-space: nowrap;
-            font-size: 11px;
-            padding: 0 8px;
-            background-color: var(--brand-red-coral) !important;
-            color: #fff !important;
-            border-color: var(--brand-red-coral) !important;
-        }
-    }
-
     .transaction-details {
         &__button-container {
             display: flex;
             align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+    }
+
+    .change-direction-button {
+        flex: 1 1 100%;
+        min-width: 0;
+        transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        font-size: 11px;
+        padding: 0 8px;
+        text-align: center;
+
+        &--reversed {
+            flex: 1 1 100%;
+            min-width: 0;
+            transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            font-size: 11px;
+            padding: 0 8px;
+            text-align: center;
+            background-color: var(--status-success) !important;
+            color: #fff !important;
+            border-color: var(--status-success) !important;
         }
     }
 
