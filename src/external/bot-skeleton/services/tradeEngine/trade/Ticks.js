@@ -319,7 +319,7 @@ export default Engine =>
                     }
                 };
 
-                const tickTimeout = this.options?.fastTickExecutionEnabled ? 200 : 1200;
+                const tickTimeout = this.options?.fastTickExecutionEnabled ? 150 : 1200;
                 this.$scope.ticksService
                     .waitForNextTick(symbol, tickTimeout)
                     .then(callback)

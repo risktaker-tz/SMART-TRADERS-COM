@@ -334,12 +334,12 @@ class DBot {
                     currentTickTime = Bot.getLastTick(true);
                 }
                 if (!currentTickTime || !currentTickTime.epoch) {
-                    sleep(0.05);
+                    sleep(0.01);
                     return;
                 }
                 currentTickTime = String(currentTickTime.epoch) + ':' + String(currentTickTime.quote);
                 if (currentTickTime === BinaryBotPrivateLastTickTime) {
-                    sleep(window.BinaryBotPrivateFastTickExecutionEnabled ? 0.01 : 0.05);
+                    sleep(0.01);
                     return;
                 }
                 BinaryBotPrivateLastTickTime = currentTickTime;
