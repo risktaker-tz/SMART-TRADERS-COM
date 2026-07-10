@@ -61,7 +61,8 @@ const Transactions = observer(({ is_drawer_open }: TTransactions) => {
     const { transactions: transaction_list, toggleTransactionDetailsModal, recoverPendingContracts } = transactions;
     const { isDesktop } = useDevice();
 
-    // Reset direction toggle when bot stops/restarts
+    // Always ensure clean state: original direction when bot is not running.
+    // The window flag is read synchronously by purchase() — zero lag.
     React.useEffect(() => {
         if (contract_stage < 1) {
             setIsDirectionReversed(false);
@@ -69,11 +70,9 @@ const Transactions = observer(({ is_drawer_open }: TTransactions) => {
         }
     }, [contract_stage]);
 
-    // Initialize window flag on mount
+    // Force-reset window flag on mount to guarantee original direction
     React.useEffect(() => {
-        if (window.BinaryBotDirectionReversed === undefined) {
-            window.BinaryBotDirectionReversed = false;
-        }
+        window.BinaryBotDirectionReversed = false;
     }, []);
 
     React.useEffect(() => {
