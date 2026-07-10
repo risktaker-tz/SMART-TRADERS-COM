@@ -31,34 +31,55 @@
 
     .change-direction-button {
         margin-inline-start: 8px;
-        width: 80px;
-        min-width: 80px;
-        max-width: 80px;
+        width: 96px;
+        min-width: 96px;
+        max-width: 96px;
         height: 32px;
-        padding: 0 6px;
+        padding: 0 8px;
         line-height: 1.2;
         white-space: normal;
         word-break: break-word;
         font-size: 10px;
         text-align: center;
-        transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+        background: rgba(16, 185, 129, 0.1) !important;
+        border: 1px solid rgba(16, 185, 129, 0.35) !important;
+        color: #10b981 !important;
+        box-shadow: 0 0 6px rgba(16, 185, 129, 0.12);
+        backdrop-filter: blur(4px);
+        transition: all 0.25s ease;
+
+        @include mobile-or-tablet-screen {
+            width: auto;
+            min-width: 80px;
+            max-width: none;
+            flex: 1 1 auto;
+        }
 
         &--reversed {
             margin-inline-start: 8px;
-            width: 80px;
-            min-width: 80px;
-            max-width: 80px;
+            width: 96px;
+            min-width: 96px;
+            max-width: 96px;
             height: 32px;
-            padding: 0 6px;
+            padding: 0 8px;
             line-height: 1.2;
             white-space: normal;
             word-break: break-word;
             font-size: 10px;
             text-align: center;
-            background-color: var(--status-success) !important;
-            color: #fff !important;
-            border-color: var(--status-success) !important;
-            transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+            background: rgba(16, 185, 129, 0.22) !important;
+            border: 1px solid rgba(16, 185, 129, 0.5) !important;
+            color: #6ee7b7 !important;
+            box-shadow: 0 0 10px rgba(16, 185, 129, 0.2);
+            backdrop-filter: blur(4px);
+            transition: all 0.25s ease;
+
+            @include mobile-or-tablet-screen {
+                width: auto;
+                min-width: 80px;
+                max-width: none;
+                flex: 1 1 auto;
+            }
         }
     }
 
