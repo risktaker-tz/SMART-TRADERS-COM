@@ -30,6 +30,12 @@ export type TExternalMMMode = 'default' | 'martingale' | 'add_stake' | 'percenta
 
 const MM_MODE_CYCLE: TExternalMMMode[] = ['default', 'martingale', 'add_stake', 'percentage'];
 
+const MM_MODE_DEFAULTS: Record<string, number> = {
+    martingale: 2,
+    add_stake: 1,
+    percentage: 10,
+};
+
 export default class RunPanelStore {
     root_store: RootStore;
     dbot: TDbot;
@@ -97,10 +103,11 @@ export default class RunPanelStore {
             // External MM
             external_mm_mode: observable,
             external_mm_value: observable,
-            external_mm_armed: observable,
+            external_mm_active: observable,
             cycleExternalMM: action,
             setExternalMMValue: action,
-            toggleExternalMMArm: action,
+            activateExternalMM: action,
+            deactivateExternalMM: action,
             resetExternalMM: action,
         });
 
@@ -126,7 +133,7 @@ export default class RunPanelStore {
     // External Money Management
     external_mm_mode: TExternalMMMode = 'default';
     external_mm_value: number = 2;
-    external_mm_armed: boolean = false;
+    external_mm_active: boolean = false;
 
     run_id = '';
     onOkButtonClick: (() => void) | null = null;
@@ -546,13 +553,14 @@ export default class RunPanelStore {
             () => ({
                 mode: this.external_mm_mode,
                 value: this.external_mm_value,
-                armed: this.external_mm_armed,
+                active: this.external_mm_active,
             }),
-            ({ mode, value, armed }) => {
+            ({ mode, value, active }) => {
                 (window as any).BinaryBotExternalMM = {
                     mode,
                     value,
-                    active: armed && mode !== 'default',
+                    active: active && mode !== 'default',
+                    currentStake: (window as any).BinaryBotExternalMM?.currentStake || null,
                 };
             },
             { fireImmediately: true }
@@ -590,6 +598,9 @@ export default class RunPanelStore {
     };
 
     onBotStopEvent = () => {
+        // Auto-deactivate external MM when bot stops
+        this.deactivateExternalMM();
+
         const { summary_card } = this.root_store;
         const { ui } = this.core;
         const indicateBotStopped = () => {
@@ -815,14 +826,23 @@ export default class RunPanelStore {
     };
 
     // ─── External Money Management ───
+    //
+    // Interaction model:
+    //   Not running           → click cycles modes, value editable
+    //   Running + default     → click cycles modes
+    //   Running + non-default + NOT active → click ACTIVATES (engine applies MM every trade)
+    //   Running + non-default + ACTIVE     → click DEACTIVATES (resets to base stake)
+    //   While ACTIVE          → cycling is LOCKED
 
     cycleExternalMM = () => {
+        // Cannot cycle while MM is actively applying trades
+        if (this.external_mm_active) return;
         const idx = MM_MODE_CYCLE.indexOf(this.external_mm_mode);
         const next = MM_MODE_CYCLE[(idx + 1) % MM_MODE_CYCLE.length];
         this.external_mm_mode = next;
-        // Disarm when switching back to default
-        if (next === 'default') {
-            this.external_mm_armed = false;
+        // Auto-fill default value for the new mode
+        if (next !== 'default' && MM_MODE_DEFAULTS[next] !== undefined) {
+            this.external_mm_value = MM_MODE_DEFAULTS[next];
         }
     };
 
@@ -830,14 +850,37 @@ export default class RunPanelStore {
         this.external_mm_value = val;
     };
 
-    toggleExternalMMArm = () => {
+    /**
+     * Activate: user clicked the MM label while bot is running + non-default mode.
+     * The trade engine will now apply the MM system on every subsequent trade.
+     */
+    activateExternalMM = () => {
         if (this.external_mm_mode === 'default') return;
-        this.external_mm_armed = !this.external_mm_armed;
+        this.external_mm_active = true;
+        // Reset accumulated stake so engine starts fresh from base
+        const ext = (window as any).BinaryBotExternalMM;
+        if (ext) ext.currentStake = null;
+    };
+
+    /**
+     * Deactivate: user clicked again while active, or bot stopped.
+     * Next trade uses the original Blockly amount (base stake).
+     */
+    deactivateExternalMM = () => {
+        this.external_mm_active = false;
+        const ext = (window as any).BinaryBotExternalMM;
+        if (ext) ext.currentStake = null;
     };
 
     resetExternalMM = () => {
         this.external_mm_mode = 'default';
         this.external_mm_value = 2;
-        this.external_mm_armed = false;
+        this.external_mm_active = false;
+        (window as any).BinaryBotExternalMM = {
+            mode: 'default',
+            value: 2,
+            active: false,
+            currentStake: null,
+        };
     };
 }

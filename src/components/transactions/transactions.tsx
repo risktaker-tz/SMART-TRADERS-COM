@@ -25,53 +25,73 @@ const MM_MODE_LABELS: Record<TExternalMMMode, string> = {
 
 const ExternalMMControls = observer(() => {
     const { run_panel } = useStore();
-    const { external_mm_mode, external_mm_value, external_mm_armed, cycleExternalMM, setExternalMMValue, toggleExternalMMArm } = run_panel;
+    const {
+        is_running, external_mm_mode, external_mm_value, external_mm_active,
+        cycleExternalMM, setExternalMMValue, activateExternalMM, deactivateExternalMM,
+    } = run_panel;
     const { isDesktop } = useDevice();
 
     const [draft, setDraft] = useState(String(external_mm_value));
 
-    // Click ALWAYS cycles through all 4 modes.
-    // If currently armed, disarm first then advance.
+    // Keep draft in sync when mode changes (auto-fills default value)
+    React.useEffect(() => {
+        setDraft(String(external_mm_value));
+    }, [external_mm_value]);
+
     const handleLabelClick = useCallback(() => {
-        if (external_mm_armed) {
-            toggleExternalMMArm(); // disarm
+        if (external_mm_active) {
+            // ACTIVE → deactivate (resets to base stake)
+            deactivateExternalMM();
+        } else if (is_running && external_mm_mode !== 'default') {
+            // Running + non-default + not active → ACTIVATE
+            activateExternalMM();
+        } else {
+            // Not running, or running + default → cycle
+            cycleExternalMM();
         }
-        cycleExternalMM(); // always advance to next mode
-    }, [external_mm_armed, cycleExternalMM, toggleExternalMMArm]);
+    }, [external_mm_active, is_running, external_mm_mode, cycleExternalMM, activateExternalMM, deactivateExternalMM]);
 
     const handleInputChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
         setDraft(e.target.value);
     }, []);
 
-    // Confirming a value auto-arms the selected mode
     const handleInputBlur = useCallback(() => {
         const num = parseFloat(draft);
         if (Number.isFinite(num) && num > 0) {
-            setExternalMMValue(num);
-            setDraft(String(num));
-            // Auto-arm when a valid value is set on a non-default mode
-            if (external_mm_mode !== 'default' && !external_mm_armed) {
-                toggleExternalMMArm();
+            // Enforce mode-specific limits
+            let clamped = num;
+            if (external_mm_mode === 'martingale') {
+                clamped = Math.max(1.01, Math.min(1000, num));
+            } else if (external_mm_mode === 'percentage') {
+                clamped = Math.max(0.01, Math.min(100, num));
             }
+            // add_stake: min 0.01, no max
+            if (external_mm_mode === 'add_stake') {
+                clamped = Math.max(0.01, num);
+            }
+            setExternalMMValue(clamped);
+            setDraft(String(clamped));
         } else {
             setDraft(String(external_mm_value));
         }
-    }, [draft, external_mm_value, external_mm_mode, external_mm_armed, setExternalMMValue, toggleExternalMMArm]);
+    }, [draft, external_mm_value, external_mm_mode, setExternalMMValue]);
 
     const has_value = external_mm_mode !== 'default';
-    const is_armed = external_mm_armed && has_value;
+    const is_active = external_mm_active && has_value;
 
     return (
         <div className='external-mm'>
             <button
                 className={classnames('external-mm__label', {
                     'external-mm__label--default': external_mm_mode === 'default',
-                    'external-mm__label--standby': has_value && !external_mm_armed,
-                    'external-mm__label--armed': is_armed,
+                    'external-mm__label--standby': has_value && !external_mm_active,
+                    'external-mm__label--armed': is_active,
                 })}
                 onClick={handleLabelClick}
             >
-                {is_armed ? `ARMED: ${MM_MODE_LABELS[external_mm_mode]}` : MM_MODE_LABELS[external_mm_mode]}
+                {is_active
+                    ? `ACTIVE: ${MM_MODE_LABELS[external_mm_mode]}`
+                    : MM_MODE_LABELS[external_mm_mode]}
             </button>
             {has_value && (
                 <input
@@ -81,6 +101,9 @@ const ExternalMMControls = observer(() => {
                     onChange={handleInputChange}
                     onBlur={handleInputBlur}
                     step='any'
+                    min={external_mm_mode === 'martingale' ? '1.01' : '0.01'}
+                    max={external_mm_mode === 'martingale' ? '1000' : external_mm_mode === 'percentage' ? '100' : undefined}
+                    readOnly={external_mm_active}
                 />
             )}
         </div>

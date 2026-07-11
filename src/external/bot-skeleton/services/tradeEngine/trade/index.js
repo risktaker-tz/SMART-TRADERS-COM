@@ -273,42 +273,66 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
 
     /**
      * Apply external money management from the UI controls.
-     * Called on EVERY trade when external MM is armed.
-     * - martingale: multiply current stake by X
-     * - add_stake:  add X to current stake
-     * - percentage: set stake to X% of balance (min 0.35, all-in below 0.70)
+     * Called on EVERY trade when external MM is active.
+     *
+     * Compounding model:
+     *   - martingale: previous_stake * X  (compounds each trade)
+     *   - add_stake:  previous_stake + X  (compounds each trade)
+     *   - percentage: always X% of current balance
+     *
+     * Percentage edge cases (Deriv minimum tradeable is ~0.35 USD):
+     *   - balance < 0.35  → stake = 0.35 (hard minimum)
+     *   - balance < 0.70  → stake = balance (all-in, can't split further)
+     *   - balance >= 0.70 → stake = balance * (pct / 100)
      */
     _applyExternalMoneyManagement() {
         const ext = window.BinaryBotExternalMM;
         if (!ext || !ext.active || !this.tradeOptions) return;
 
-        const currentAmount = Number(this.tradeOptions.amount || 1);
+        const baseAmount = Number(this.tradeOptions.amount || 1);
+
+        // First trade after activation: seed currentStake from the Blockly base
+        if (ext.currentStake == null) {
+            ext.currentStake = baseAmount;
+        }
+
         const x = Number(ext.value) || 1;
+        let newStake;
 
         switch (ext.mode) {
             case 'martingale': {
-                const newStake = currentAmount * x;
-                this.tradeOptions.amount = Number(newStake.toFixed(8));
+                newStake = ext.currentStake * x;
                 break;
             }
             case 'add_stake': {
-                const newStake = currentAmount + x;
-                this.tradeOptions.amount = Number(newStake.toFixed(8));
+                newStake = ext.currentStake + x;
                 break;
             }
             case 'percentage': {
                 const balance = Number(this.getBalance('NUM') || 0);
-                if (!balance) break;
-                let pct = x;
-                if (pct < 0.35) pct = 0.35;
-                if (pct >= 0.70) pct = 100; // all-in
-                const newStake = (balance * pct) / 100;
+                if (!balance) { newStake = ext.currentStake; break; }
+                if (balance < 0.35) {
+                    newStake = 0.35;
+                } else if (balance < 0.70) {
+                    newStake = balance; // all-in
+                } else {
+                    let pct = x;
+                    if (pct < 0.35) pct = 0.35;   // minimum 0.35% of balance
+                    if (pct >= 0.70) pct = 100;    // 0.70%+ treated as all-in
+                    newStake = (balance * pct) / 100;
+                }
+                // Percentage doesn't compound — always recalculated from balance
+                ext.currentStake = newStake;
                 this.tradeOptions.amount = Number(newStake.toFixed(8));
-                break;
+                return;
             }
             default:
-                break;
+                return;
         }
+
+        // For martingale/add_stake: store compounded stake for next trade
+        ext.currentStake = Number(newStake.toFixed(8));
+        this.tradeOptions.amount = ext.currentStake;
     }
 
     normalizeConfiguredHedgeLegKey(contractType, index = 0, symbol = '') {
