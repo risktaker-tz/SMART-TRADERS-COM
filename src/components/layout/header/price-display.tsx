@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState, useRef, useCallback } from 'react';
 import { observer } from 'mobx-react-lite';
 import { useApiBase } from '@/hooks/useApiBase';
 import { useStore } from '@/hooks/useStore';
@@ -31,7 +31,10 @@ const PriceDisplay = observer(() => {
     const isLoadingRef = useRef<boolean>(false);
     const lastUpdateTimeRef = useRef<number>(0);
     const subscriptionCheckIntervalRef = useRef<NodeJS.Timeout | null>(null);
-    const formattedPriceRef = useRef<string>(''); // Track latest formatted price for transition capture
+    const formattedPriceRef = useRef<string>('');
+    // Tracks the symbol we're actively subscribing to — prevents stale ticks
+    // from a dying old subscription from overwriting the new market's price.
+    const activeSubscriptionSymbolRef = useRef<string | null>(null);
 
     // Get symbol from chart_store (already synced with workspace)
     const symbol = chart_store?.symbol;
@@ -40,14 +43,14 @@ const PriceDisplay = observer(() => {
     // Note: api_base.pip_sizes[symbol] already contains the decimal places number directly
     // (not the pip_size value itself, but the calculated decimal places)
     // Returns null if unavailable - no fallback for security (critical trading data)
-    const getDecimalPlaces = (symbol: string): number | null => {
-        if (!symbol || !api_base?.pip_sizes) return null;
-        const decimal_places = (api_base.pip_sizes as Record<string, number>)[symbol];
+    const getDecimalPlaces = (sym: string): number | null => {
+        if (!sym || !api_base?.pip_sizes) return null;
+        const decimal_places = (api_base.pip_sizes as Record<string, number>)[sym];
         if (decimal_places !== undefined) return decimal_places;
 
         const active_symbol = api_base.active_symbols?.find((item: any) => {
             const code = item.underlying_symbol || item.symbol;
-            return code === symbol;
+            return code === sym;
         }) as any;
         const pip = active_symbol?.pip || active_symbol?.pip_size;
         if (!pip) return null;
@@ -60,8 +63,8 @@ const PriceDisplay = observer(() => {
 
     // Format price exactly like chart - NO commas, full decimal
     // Returns null if decimal places unavailable - don't show price with wrong format
-    const formatPrice = (price: number, symbol: string): string | null => {
-        const decimal_places = getDecimalPlaces(symbol);
+    const formatPrice = (price: number, sym: string): string | null => {
+        const decimal_places = getDecimalPlaces(sym);
         if (decimal_places === null) return null; // Can't format without decimal places
         // Simple toFixed - NO comma formatting, full decimal
         return price.toFixed(decimal_places);
@@ -83,7 +86,7 @@ const PriceDisplay = observer(() => {
     };
 
     // Cleanup subscription - async to ensure cleanup completes before new subscription
-    const requestForgetStream = async (subscription_id: string | null) => {
+    const requestForgetStream = useCallback(async (subscription_id: string | null) => {
         if (subscription_id && price_display_api?.api) {
             try {
                 await price_display_api.api.forget(subscription_id);
@@ -91,17 +94,16 @@ const PriceDisplay = observer(() => {
                 // Ignore errors during cleanup - subscription might already be forgotten
             }
         }
-    };
+    }, []);
 
     // Subscribe to ticks - create independent subscription (not reusing chart's)
-    const requestSubscribe = async (req: TicksStreamRequest, _symbol: string) => {
+    const requestSubscribe = useCallback(async (req: TicksStreamRequest, targetSymbol: string) => {
         // Ensure price_display_api is initialized
         if (!price_display_api?.api) {
             try {
                 await price_display_api.init();
             } catch (e) {
                 setIsLoading(false);
-                setCurrentPrice(null);
                 isLoadingRef.current = false;
                 return;
             }
@@ -119,8 +121,14 @@ const PriceDisplay = observer(() => {
                 await requestForgetStream(oldSubscriptionId);
             }
 
+            // Tag this subscription with the symbol it's for
+            activeSubscriptionSymbolRef.current = targetSymbol;
+
             const history = await price_display_api.api.send(req);
-            
+
+            // If symbol changed again while we awaited, discard this response entirely
+            if (activeSubscriptionSymbolRef.current !== targetSymbol) return;
+
             if (history?.subscription?.id) {
                 chartSubscriptionIdRef.current = history.subscription.id;
             }
@@ -132,12 +140,12 @@ const PriceDisplay = observer(() => {
                     const lastTick = ticks[ticks.length - 1];
                     if (lastTick && lastTick.quote !== undefined) {
                         const price = Number(lastTick.quote);
-                    if (!isNaN(price)) {
-                        setCurrentPrice(price);
-                        setIsLoading(false);
-                        isLoadingRef.current = false;
-                        lastUpdateTimeRef.current = Date.now();
-                    }
+                        if (!isNaN(price)) {
+                            setCurrentPrice(price);
+                            setIsLoading(false);
+                            isLoadingRef.current = false;
+                            lastUpdateTimeRef.current = Date.now();
+                        }
                     }
                 }
             }
@@ -150,8 +158,14 @@ const PriceDisplay = observer(() => {
                         // Handle tick updates
                         if (data?.msg_type === 'tick' && data?.tick) {
                             const tick = data.tick as any;
-                            // Only process ticks for our subscribed symbol
-                            if (tick?.symbol === symbolRef.current && tick?.quote !== undefined) {
+                            // Only process ticks for the symbol we're ACTIVELY subscribed to.
+                            // This prevents stale ticks from a dying old subscription
+                            // (whose forget() is still in-flight) from overwriting the
+                            // new market's price during cycle-through-markets.
+                            if (
+                                tick?.symbol === activeSubscriptionSymbolRef.current &&
+                                tick?.quote !== undefined
+                            ) {
                                 const price = Number(tick.quote);
                                 if (!isNaN(price)) {
                                     setCurrentPrice(price);
@@ -164,6 +178,9 @@ const PriceDisplay = observer(() => {
                     });
             }
         } catch (e: any) {
+            // If symbol changed again while we awaited, ignore this error
+            if (activeSubscriptionSymbolRef.current !== targetSymbol) return;
+
             // Handle market closed errors gracefully (like chart does)
             if (e?.error?.code === 'MarketIsClosed') {
                 setIsLoading(false);
@@ -178,7 +195,7 @@ const PriceDisplay = observer(() => {
                 isLoadingRef.current = false;
             }
         }
-    };
+    }, [requestForgetStream]);
 
     // Subscribe to ticks when symbol changes
     useEffect(() => {
@@ -191,6 +208,7 @@ const PriceDisplay = observer(() => {
             requestForgetStream(chartSubscriptionIdRef.current);
             chartSubscriptionIdRef.current = null;
             symbolRef.current = null;
+            activeSubscriptionSymbolRef.current = null;
             // Clear subscription check interval
             if (subscriptionCheckIntervalRef.current) {
                 clearInterval(subscriptionCheckIntervalRef.current);
@@ -206,15 +224,21 @@ const PriceDisplay = observer(() => {
             return;
         }
 
-        // Market cycling: keep old price visible during transition instead of showing skeleton
+        // Market cycling: snapshot the old formatted price for crossfade.
+        // Use the ref — state is stale inside this effect's closure.
         const cycling = symbolRef.current !== null && symbolRef.current !== symbol;
         if (cycling && formattedPriceRef.current) {
             setOutgoingPrice(formattedPriceRef.current);
             setIsTransitioning(true);
+            // Do NOT null currentPrice — keep it visible during the transition gap.
+            // The crossfade UI renders outgoingPrice (old) until new price arrives.
         }
 
         symbolRef.current = symbol;
-        setIsLoading(!cycling); // Don't show skeleton during cycling
+        // During cycling, skip isLoading so no skeleton appears.
+        // currentPrice still holds the old value, but the transition UI
+        // uses outgoingPrice for display, so this is safe.
+        setIsLoading(!cycling);
         isLoadingRef.current = !cycling;
         lastUpdateTimeRef.current = Date.now();
 
@@ -274,7 +298,7 @@ const PriceDisplay = observer(() => {
             }
             chartSubscriptionIdRef.current = null;
         };
-    }, [isAuthorized, symbol]);
+    }, [isAuthorized, symbol, requestForgetStream, requestSubscribe]);
 
     // Format price when it updates
     useEffect(() => {
@@ -285,8 +309,6 @@ const PriceDisplay = observer(() => {
                 formattedPriceRef.current = formatted;
                 // Trigger animation by updating key
                 setAnimationKey(prev => prev + 1);
-                // If we were transitioning, clear it now that the new price has arrived
-                setIsTransitioning(false);
             } else {
                 // Can't format price - hide it (decimal places unavailable)
                 setCurrentPrice(null);
@@ -295,6 +317,20 @@ const PriceDisplay = observer(() => {
             }
         }
     }, [currentPrice, symbol]);
+
+    // Clear transition state only when the new market's price is ready.
+    // This is decoupled from the price-format effect to avoid the race where
+    // a stale old-subscription tick clears the transition prematurely.
+    useEffect(() => {
+        if (isTransitioning && formattedPrice && currentPrice !== null && symbol) {
+            // Only clear if the formatted price matches the current active symbol
+            // (i.e. this is the NEW market's price, not a late tick from the old one)
+            if (symbolRef.current === symbol) {
+                setIsTransitioning(false);
+                setOutgoingPrice('');
+            }
+        }
+    }, [isTransitioning, formattedPrice, currentPrice, symbol]);
 
     // Don't render if not logged in or no symbol
     // Note: isBotRunning intentionally excluded — price tag must remain visible
@@ -309,11 +345,12 @@ const PriceDisplay = observer(() => {
         return null;
     }
 
-    // During market cycling transition, show the outgoing price sliding out
-    // while the new price loads in the background (no skeleton flicker)
+    // ── Market cycling crossfade ──
+    // Old price fades out while new price fades in, stacked in the same space.
+    // The tag is NEVER blank during a market switch.
     if (isTransitioning && outgoingPrice) {
         const { before: outBefore, last: outLast } = splitPriceForAnimation(outgoingPrice);
-        // If new price is already available, show crossfade chain instead
+        // New price is already available — render crossfade: both visible, opposite opacity
         if (formattedPrice && currentPrice !== null) {
             const { before: inBefore, last: inLast } = splitPriceForAnimation(formattedPrice);
             return (
@@ -329,9 +366,10 @@ const PriceDisplay = observer(() => {
                 </div>
             );
         }
+        // New price not yet arrived — show only outgoing (still visible, never blank)
         return (
             <div className='price-display price-display--cycling'>
-                <span className='price-display__price price-display__price--outgoing'>
+                <span className='price-display__price'>
                     {outBefore}
                     <span className='price-display__last-digit'>{outLast}</span>
                 </span>
