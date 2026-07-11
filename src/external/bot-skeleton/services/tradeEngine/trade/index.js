@@ -312,14 +312,11 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                 const balance = Number(this.getBalance('NUM') || 0);
                 if (!balance) { newStake = ext.currentStake; break; }
                 if (balance < 0.35) {
-                    newStake = 0.35;
+                    newStake = 0.35;          // balance too low — use hard minimum
                 } else if (balance < 0.70) {
-                    newStake = balance; // all-in
+                    newStake = balance;        // all-in, can't split further
                 } else {
-                    let pct = x;
-                    if (pct < 0.35) pct = 0.35;   // minimum 0.35% of balance
-                    if (pct >= 0.70) pct = 100;    // 0.70%+ treated as all-in
-                    newStake = (balance * pct) / 100;
+                    newStake = (balance * x) / 100;  // x is already validated 0.01–100
                 }
                 // Percentage doesn't compound — always recalculated from balance
                 ext.currentStake = newStake;

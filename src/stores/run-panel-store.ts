@@ -835,8 +835,8 @@ export default class RunPanelStore {
     //   While ACTIVE          → cycling is LOCKED
 
     cycleExternalMM = () => {
-        // Cannot cycle while MM is actively applying trades
-        if (this.external_mm_active) return;
+        // Cannot cycle while bot is running or MM is actively applying trades
+        if (this.is_running || this.external_mm_active) return;
         const idx = MM_MODE_CYCLE.indexOf(this.external_mm_mode);
         const next = MM_MODE_CYCLE[(idx + 1) % MM_MODE_CYCLE.length];
         this.external_mm_mode = next;

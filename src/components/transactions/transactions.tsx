@@ -39,17 +39,26 @@ const ExternalMMControls = observer(() => {
     }, [external_mm_value]);
 
     const handleLabelClick = useCallback(() => {
-        if (external_mm_active) {
-            // ACTIVE → deactivate (resets to base stake)
-            deactivateExternalMM();
-        } else if (is_running && external_mm_mode !== 'default') {
-            // Running + non-default + not active → ACTIVATE
-            activateExternalMM();
-        } else {
-            // Not running, or running + default → cycle
-            cycleExternalMM();
+        if (is_running) {
+            // When bot is running: completely locked, no mode switching
+            if (external_mm_mode === 'default') {
+                // Default MM during running → do nothing, bot uses original Blockly MM
+                return;
+            }
+            // Non-default mode during running → only toggle arm/disarm
+            if (external_mm_active) {
+                deactivateExternalMM();
+            } else {
+                activateExternalMM();
+            }
+            return;
         }
-    }, [external_mm_active, is_running, external_mm_mode, cycleExternalMM, activateExternalMM, deactivateExternalMM]);
+        // Bot NOT running → cycle through modes freely
+        if (external_mm_active) {
+            deactivateExternalMM();
+        }
+        cycleExternalMM();
+    }, [is_running, external_mm_mode, external_mm_active, cycleExternalMM, activateExternalMM, deactivateExternalMM]);
 
     const handleInputChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
         setDraft(e.target.value);
