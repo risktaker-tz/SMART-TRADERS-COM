@@ -59,24 +59,30 @@ export default Engine =>
         }
 
         renewProposalsOnPurchase() {
-            this.data.proposals = [];
-            this.store.dispatch(clearProposals());
-
             if (this.isFastTickExecutionEnabled() && this.has_hot_proposal_subscriptions) {
-                // In fast tick mode, skip the serial forget_all call.
-                // New proposals get a fresh purchase_reference via regeneratePurchaseReference(),
-                // so old proposal subscriptions are naturally ignored by observeProposals().
-                // This removes a serial API round-trip that causes inconsistent purchase timing.
-                doUntilDone(() => api_base.api.send({ forget_all: 'proposal' }))
-                    .catch(() => null);
+                // In fast-tick mode with hot subscriptions, proposals auto-update
+                // via the subscription stream after each purchase (buyWithFastContractStream
+                // sends subscribe:1). Do NOT clear proposals or proposalsReady — that
+                // would create a gap where watch('before') hangs waiting for proposals
+                // that are already being streamed. Do NOT forget_all — it races with
+                // the active subscription and can kill it. Just re-request to ensure
+                // subscriptions stay alive.
                 this.requestProposals();
                 return;
             }
 
+            this.data.proposals = [];
+            this.store.dispatch(clearProposals());
             this.requestProposals();
         }
 
         renewProposalsAfterPurchase() {
+            if (this.isFastTickExecutionEnabled()) {
+                // Fast-tick hot subscriptions keep proposals fresh automatically.
+                // Calling renewProposalsOnPurchase here would create a race with
+                // prepareFastTickNextPurchase which is already setting up the next cycle.
+                return;
+            }
             this.renewProposalsOnPurchase();
         }
 
