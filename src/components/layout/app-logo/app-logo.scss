@@ -5,6 +5,7 @@
         height: 64px;
         display: flex;
         align-items: center;
+        flex-shrink: 0; // Never let the logo compress or shift
 
         // Only show border on desktop when menu links are present
         @media (width >= 768px) {

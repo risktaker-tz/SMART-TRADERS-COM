@@ -6,6 +6,10 @@
     align-items: center;
     padding: 0 1.6rem;
     height: 100%;
+    // Lock width so the flex parent never re-distributes space
+    // when the price string length changes between markets.
+    // This prevents the adjacent app logo from shifting.
+    flex-shrink: 0;
 
     &__price {
         @include typeface(--paragraph-center-bold-black, none);
@@ -85,6 +89,10 @@
     // Skeleton loader styling (RectangleSkeleton already has its own styles)
     .skeleton {
         border-radius: 2px;
+    }
+
+    @include desktop-screen {
+        min-width: 8rem; // Reserve space for longest typical price string
     }
 
     @include mobile-or-tablet-screen {
