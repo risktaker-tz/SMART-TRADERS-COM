@@ -19,7 +19,7 @@ const subscriptions: TSubscription = {};
 
 const PriceDisplay = observer(() => {
     const { isAuthorized } = useApiBase();
-    const { chart_store, run_panel } = useStore() ?? {};
+    const { chart_store } = useStore() ?? {};
     const [currentPrice, setCurrentPrice] = useState<number | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [formattedPrice, setFormattedPrice] = useState<string>('');
@@ -32,7 +32,6 @@ const PriceDisplay = observer(() => {
 
     // Get symbol from chart_store (already synced with workspace)
     const symbol = chart_store?.symbol;
-    const isBotRunning = Boolean(run_panel?.is_running);
 
     // Get decimal places for formatting from pip_size (like chart does)
     // Note: api_base.pip_sizes[symbol] already contains the decimal places number directly
@@ -180,7 +179,10 @@ const PriceDisplay = observer(() => {
 
     // Subscribe to ticks when symbol changes
     useEffect(() => {
-        if (!isAuthorized || !symbol || isBotRunning) {
+        // Note: isBotRunning intentionally excluded — the price tag must keep its
+        // tick subscription alive during bot execution. It uses its own independent
+        // WebSocket (price_display_api), separate from the trade engine's api_base.
+        if (!isAuthorized || !symbol) {
             setCurrentPrice(null);
             setIsLoading(false);
             requestForgetStream(chartSubscriptionIdRef.current);
@@ -262,7 +264,7 @@ const PriceDisplay = observer(() => {
             }
             chartSubscriptionIdRef.current = null;
         };
-    }, [isAuthorized, symbol, isBotRunning]);
+    }, [isAuthorized, symbol]);
 
     // Format price when it updates
     useEffect(() => {
@@ -281,7 +283,10 @@ const PriceDisplay = observer(() => {
     }, [currentPrice, symbol]);
 
     // Don't render if not logged in or no symbol
-    if (!isAuthorized || !symbol || isBotRunning) {
+    // Note: isBotRunning intentionally excluded — price tag must remain visible
+    // during bot execution. It uses its own independent WebSocket (price_display_api)
+    // so it cannot interfere with the trade engine.
+    if (!isAuthorized || !symbol) {
         return null;
     }
 

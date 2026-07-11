@@ -1,6 +1,6 @@
 import { action, computed, makeObservable, observable, reaction } from 'mobx';
 import { LocalStore } from '@/components/shared';
-import { api_base } from '@/external/bot-skeleton';
+import { api_base, observer } from '@/external/bot-skeleton';
 import RootStore from './root-store';
 
 type TSubscription = {
@@ -24,6 +24,7 @@ export default class ChartStore {
             setChartStatus: action,
             restoreFromStorage: action,
             chart_subscription_id: observable,
+            onMarketCycled: action,
             setChartSubscriptionId: action,
         });
 
@@ -34,6 +35,11 @@ export default class ChartStore {
             () => run_panel.is_running,
             () => (run_panel.is_running ? this.onStartBot() : this.onStopBot())
         );
+
+        // Listen for market changes during bot execution (cycle-through-markets,
+        // market_changer block, advanced scanner). Updates chart_store.symbol so
+        // the price tag and other UI components can seamlessly track the active market.
+        observer.register('market.cycled', this.onMarketCycled);
 
         this.restoreFromStorage();
     }
@@ -57,6 +63,14 @@ export default class ChartStore {
 
     onStartBot = () => {
         this.updateSymbol();
+    };
+
+    // Called when the bot switches to a different market at runtime
+    // (e.g. cycle-through-markets, market_changer block, advanced scanner)
+    onMarketCycled = (data: { symbol: string }) => {
+        if (data?.symbol && data.symbol !== this.symbol) {
+            this.symbol = data.symbol;
+        }
     };
 
     // eslint-disable-next-line
@@ -274,4 +288,8 @@ export default class ChartStore {
     setChartSubscriptionId = (chartSubscriptionId: string) => {
         this.chart_subscription_id = chartSubscriptionId;
     };
+
+    destroy() {
+        observer.unregister('market.cycled', this.onMarketCycled);
+    }
 }

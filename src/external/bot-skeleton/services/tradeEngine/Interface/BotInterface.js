@@ -45,7 +45,15 @@ const getBotInterface = tradeEngine => {
     const getDetail = i => createDetails(tradeEngine.data.contract)[i];
 
     return {
-        init: (...args) => tradeEngine.init(...args),
+        init: (...args) => {
+            const result = tradeEngine.init(...args);
+            // Notify UI (e.g. price tag) when symbol changes during bot execution
+            const [, options] = args;
+            if (options?.symbol) {
+                globalObserver.emit('market.cycled', { symbol: options.symbol });
+            }
+            return result;
+        },
         start: (...args) => tradeEngine.start(...args),
         stop: (...args) => tradeEngine.stop(...args),
         purchase: contract_type => tradeEngine.purchase(contract_type),
