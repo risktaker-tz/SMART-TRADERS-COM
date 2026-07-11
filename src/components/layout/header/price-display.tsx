@@ -110,20 +110,25 @@ const PriceDisplay = observer(() => {
         }
 
         try {
-            // Cleanup previous navbar subscription and its message subscription
+            // Cleanup previous subscription's local listener immediately (no network).
+            // Fire-and-forget the WebSocket forget — do NOT await it.
+            // Awaiting it added a full RTT before the new subscription could start,
+            // causing the price tag to lag behind the bot during fast cycling.
             const oldSubscriptionId = chartSubscriptionIdRef.current;
             if (oldSubscriptionId) {
                 if (subscriptions[oldSubscriptionId]) {
                     subscriptions[oldSubscriptionId]?.unsubscribe?.();
                     delete subscriptions[oldSubscriptionId];
                 }
-                // Wait for cleanup to complete before subscribing
-                await requestForgetStream(oldSubscriptionId);
+                // Fire-and-forget: old subscription stops on the server eventually.
+                // activeSubscriptionSymbolRef guard below ensures stale ticks are rejected.
+                requestForgetStream(oldSubscriptionId);
             }
 
             // Tag this subscription with the symbol it's for
             activeSubscriptionSymbolRef.current = targetSymbol;
 
+            // Subscribe to new market immediately — no delay from old cleanup
             const history = await price_display_api.api.send(req);
 
             // If symbol changed again while we awaited, discard this response entirely
