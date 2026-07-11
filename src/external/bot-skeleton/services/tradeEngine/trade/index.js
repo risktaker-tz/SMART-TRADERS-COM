@@ -309,8 +309,9 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                 break;
             }
             case 'percentage': {
+                // Percentage mode: completely ignore configured stake, always use X% of account balance
                 const balance = Number(this.getBalance('NUM') || 0);
-                if (!balance) { newStake = ext.currentStake; break; }
+                if (!balance) return;  // can't calculate % without balance — skip, let base amount pass
                 if (balance < 0.35) {
                     newStake = 0.35;          // balance too low — use hard minimum
                 } else if (balance < 0.70) {
@@ -319,8 +320,8 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                     newStake = (balance * x) / 100;  // x is already validated 0.01–100
                 }
                 // Percentage doesn't compound — always recalculated from balance
-                ext.currentStake = newStake;
-                this.tradeOptions.amount = Number(newStake.toFixed(8));
+                ext.currentStake = Number(newStake.toFixed(2));
+                this.tradeOptions.amount = ext.currentStake;
                 return;
             }
             default:
@@ -328,7 +329,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         }
 
         // For martingale/add_stake: store compounded stake for next trade
-        ext.currentStake = Number(newStake.toFixed(8));
+        ext.currentStake = Number(newStake.toFixed(2));
         this.tradeOptions.amount = ext.currentStake;
     }
 
