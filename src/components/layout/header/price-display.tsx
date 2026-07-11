@@ -24,11 +24,14 @@ const PriceDisplay = observer(() => {
     const [isLoading, setIsLoading] = useState(true);
     const [formattedPrice, setFormattedPrice] = useState<string>('');
     const [animationKey, setAnimationKey] = useState(0);
+    const [isTransitioning, setIsTransitioning] = useState(false);
+    const [outgoingPrice, setOutgoingPrice] = useState<string>('');
     const chartSubscriptionIdRef = useRef<string | null>(null);
     const symbolRef = useRef<string | null>(null);
     const isLoadingRef = useRef<boolean>(false);
     const lastUpdateTimeRef = useRef<number>(0);
     const subscriptionCheckIntervalRef = useRef<NodeJS.Timeout | null>(null);
+    const formattedPriceRef = useRef<string>(''); // Track latest formatted price for transition capture
 
     // Get symbol from chart_store (already synced with workspace)
     const symbol = chart_store?.symbol;
@@ -203,9 +206,16 @@ const PriceDisplay = observer(() => {
             return;
         }
 
+        // Market cycling: keep old price visible during transition instead of showing skeleton
+        const cycling = symbolRef.current !== null && symbolRef.current !== symbol;
+        if (cycling && formattedPriceRef.current) {
+            setOutgoingPrice(formattedPriceRef.current);
+            setIsTransitioning(true);
+        }
+
         symbolRef.current = symbol;
-        setIsLoading(true);
-        isLoadingRef.current = true;
+        setIsLoading(!cycling); // Don't show skeleton during cycling
+        isLoadingRef.current = !cycling;
         lastUpdateTimeRef.current = Date.now();
 
         // Request ticks subscription - exactly like chart component
@@ -272,12 +282,16 @@ const PriceDisplay = observer(() => {
             const formatted = formatPrice(currentPrice, symbol);
             if (formatted !== null) {
                 setFormattedPrice(formatted);
+                formattedPriceRef.current = formatted;
                 // Trigger animation by updating key
                 setAnimationKey(prev => prev + 1);
+                // If we were transitioning, clear it now that the new price has arrived
+                setIsTransitioning(false);
             } else {
                 // Can't format price - hide it (decimal places unavailable)
                 setCurrentPrice(null);
                 setFormattedPrice('');
+                formattedPriceRef.current = '';
             }
         }
     }, [currentPrice, symbol]);
@@ -295,7 +309,37 @@ const PriceDisplay = observer(() => {
         return null;
     }
 
-    // Show skeleton loader while loading
+    // During market cycling transition, show the outgoing price sliding out
+    // while the new price loads in the background (no skeleton flicker)
+    if (isTransitioning && outgoingPrice) {
+        const { before: outBefore, last: outLast } = splitPriceForAnimation(outgoingPrice);
+        // If new price is already available, show crossfade chain instead
+        if (formattedPrice && currentPrice !== null) {
+            const { before: inBefore, last: inLast } = splitPriceForAnimation(formattedPrice);
+            return (
+                <div className='price-display price-display--cycling'>
+                    <span className='price-display__price price-display__price--outgoing'>
+                        {outBefore}
+                        <span className='price-display__last-digit'>{outLast}</span>
+                    </span>
+                    <span className='price-display__price price-display__price--incoming'>
+                        {inBefore}
+                        <span className='price-display__last-digit' key={`digit-${animationKey}`}>{inLast}</span>
+                    </span>
+                </div>
+            );
+        }
+        return (
+            <div className='price-display price-display--cycling'>
+                <span className='price-display__price price-display__price--outgoing'>
+                    {outBefore}
+                    <span className='price-display__last-digit'>{outLast}</span>
+                </span>
+            </div>
+        );
+    }
+
+    // Show skeleton loader while loading (not during cycling)
     if (isLoading || currentPrice === null || formattedPrice === '') {
         return (
             <div className='price-display'>

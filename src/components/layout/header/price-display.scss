@@ -6,6 +6,8 @@
     align-items: center;
     padding: 0 1.6rem;
     height: 100%;
+    position: relative;
+    overflow: hidden;
 
     &__price {
         @include typeface(--paragraph-center-bold-black, none);
@@ -40,6 +42,53 @@
         }
     }
 
+    // ── Market cycling: smooth chain-shift transition ──
+    // When cycle-through-markets switches symbols, instead of blinking
+    // to a skeleton and back, the old price slides left while the new
+    // price slides in from the right — like links in a chain passing through.
+
+    &--cycling {
+        // Stack the outgoing and incoming prices in the same space
+        display: inline-flex;
+        position: relative;
+    }
+
+    // The outgoing (old market) price — slides left and fades out
+    &__price--outgoing {
+        animation: chainSlideOut 0.38s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+        will-change: transform, opacity;
+    }
+
+    // The incoming (new market) price — slides in from right
+    &__price--incoming {
+        position: absolute;
+        left: 0;
+        animation: chainSlideIn 0.38s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+        will-change: transform, opacity;
+    }
+
+    @keyframes chainSlideOut {
+        0% {
+            transform: translateX(0);
+            opacity: 1;
+        }
+        100% {
+            transform: translateX(-100%);
+            opacity: 0;
+        }
+    }
+
+    @keyframes chainSlideIn {
+        0% {
+            transform: translateX(100%);
+            opacity: 0;
+        }
+        100% {
+            transform: translateX(0);
+            opacity: 1;
+        }
+    }
+
     // Skeleton loader styling (RectangleSkeleton already has its own styles)
     .skeleton {
         border-radius: 2px;
@@ -49,4 +98,3 @@
         padding: 0 1rem;
     }
 }
-
