@@ -2252,13 +2252,15 @@ export default Engine =>
                             this.clearProposals();
                         }
 
-                        const unsubscribe = this.store.subscribe(() => {
+                        const tryRevert = () => {
                             const { scope, proposalsReady } = this.store.getState();
                             if (scope === BEFORE_PURCHASE && proposalsReady) {
                                 makeDelay().then(() => this.observer.emit('REVERT', 'before'));
                                 unsubscribe();
                             }
-                        });
+                        };
+                        tryRevert();
+                        const unsubscribe = this.store.subscribe(tryRevert);
                     },
                     ['PriceMoved', 'InvalidContractProposal'],
                     delayIndex++

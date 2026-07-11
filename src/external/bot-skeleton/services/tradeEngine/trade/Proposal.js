@@ -77,9 +77,6 @@ export default Engine =>
         }
 
         renewProposalsAfterPurchase() {
-            if (this.isFastTickExecutionEnabled()) {
-                return;
-            }
             this.renewProposalsOnPurchase();
         }
 
