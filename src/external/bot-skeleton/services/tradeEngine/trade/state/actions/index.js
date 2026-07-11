@@ -31,11 +31,17 @@ export const purchaseSuccessful = () => (dispatch, getState) =>
     dispatchIfBeforePurchaseReady({ dispatch, getState, data: { type: constants.PURCHASE_SUCCESSFUL } });
 
 export const openContractReceived = () => (dispatch, getState) => {
-    const { scope: currentScope } = getState();
+    const { scope: currentScope, openContract } = getState();
     if (currentScope === constants.DURING_PURCHASE) {
         dispatch({ type: constants.OPEN_CONTRACT });
     }
-    dispatchIfBeforePurchaseReady({ dispatch, getState, data: { type: constants.OPEN_CONTRACT } });
+    // In fast-tick, scope is BEFORE_PURCHASE for the next trade while
+    // previous contracts are still settling. Only dispatch OPEN_CONTRACT
+    // when no contract is already being tracked, preventing state corruption
+    // that causes purchase() to silently no-op via its scope guard.
+    if (!openContract) {
+        dispatchIfBeforePurchaseReady({ dispatch, getState, data: { type: constants.OPEN_CONTRACT } });
+    }
 };
 
 export const sell = () => (dispatch, getState) =>
