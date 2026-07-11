@@ -30,33 +30,36 @@ const ExternalMMControls = observer(() => {
 
     const [draft, setDraft] = useState(String(external_mm_value));
 
+    // Click ALWAYS cycles through all 4 modes.
+    // If currently armed, disarm first then advance.
     const handleLabelClick = useCallback(() => {
-        if (external_mm_mode === 'default') {
-            cycleExternalMM();
-        } else {
-            toggleExternalMMArm();
+        if (external_mm_armed) {
+            toggleExternalMMArm(); // disarm
         }
-    }, [external_mm_mode, cycleExternalMM, toggleExternalMMArm]);
+        cycleExternalMM(); // always advance to next mode
+    }, [external_mm_armed, cycleExternalMM, toggleExternalMMArm]);
 
     const handleInputChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
         setDraft(e.target.value);
     }, []);
 
+    // Confirming a value auto-arms the selected mode
     const handleInputBlur = useCallback(() => {
         const num = parseFloat(draft);
         if (Number.isFinite(num) && num > 0) {
             setExternalMMValue(num);
             setDraft(String(num));
+            // Auto-arm when a valid value is set on a non-default mode
+            if (external_mm_mode !== 'default' && !external_mm_armed) {
+                toggleExternalMMArm();
+            }
         } else {
             setDraft(String(external_mm_value));
         }
-    }, [draft, external_mm_value, setExternalMMValue]);
+    }, [draft, external_mm_value, external_mm_mode, external_mm_armed, setExternalMMValue, toggleExternalMMArm]);
 
     const has_value = external_mm_mode !== 'default';
     const is_armed = external_mm_armed && has_value;
-
-    // Mobile: don't render at all
-    if (!isDesktop) return null;
 
     return (
         <div className='external-mm'>

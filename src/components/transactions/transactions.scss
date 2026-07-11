@@ -181,7 +181,7 @@
         height: calc(100% - 13.4rem); // 11rem base + 2.4rem for external MM bar
 
         &--mobile {
-            height: calc(100% - 4.2rem); // UNTOUCHED — mobile has no MM bar
+            height: calc(100% - 6.6rem); // 4.2rem base + 2.4rem for external MM bar
         }
     }
 
@@ -335,9 +335,9 @@
     }
 }
 
-// ─── External Money Management Bar (desktop only) ───
-// Column-aligned with Download / View Detail / Change Direction buttons above.
-// Hidden on mobile via the React component (returns null when !isDesktop).
+// ─── External Money Management Bar ───
+// Desktop: column-aligned with Download / View Detail / Change Direction buttons above.
+// Mobile: compact flex row, label + input side by side.
 
 .external-mm {
     display: grid;
@@ -421,7 +421,31 @@
         -moz-appearance: textfield;
     }
 
+    // ─── Mobile: compact flex row ───
     @include mobile-or-tablet-screen {
-        display: none;
+        display: flex;
+        height: 2.4rem;
+        padding: 0 8px;
+        border-left: none;
+        border-right: none;
+        gap: 6px;
+
+        &__label {
+            grid-column: unset;
+            flex: 1 1 auto;
+            font-size: 10px;
+            letter-spacing: 0.3px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        &__input {
+            grid-column: unset;
+            width: 70px;
+            min-width: 70px;
+            flex: 0 0 70px;
+            font-size: 10px;
+        }
     }
 }
