@@ -26,6 +26,10 @@ export type TContractState = {
     id: string;
 };
 
+export type TExternalMMMode = 'default' | 'martingale' | 'add_stake' | 'percentage';
+
+const MM_MODE_CYCLE: TExternalMMMode[] = ['default', 'martingale', 'add_stake', 'percentage'];
+
 export default class RunPanelStore {
     root_store: RootStore;
     dbot: TDbot;
@@ -90,6 +94,14 @@ export default class RunPanelStore {
             preloadAudio: action,
             onMount: action,
             onUnmount: action,
+            // External MM
+            external_mm_mode: observable,
+            external_mm_value: observable,
+            external_mm_armed: observable,
+            cycleExternalMM: action,
+            setExternalMMValue: action,
+            toggleExternalMMArm: action,
+            resetExternalMM: action,
         });
 
         this.root_store = root_store;
@@ -110,6 +122,11 @@ export default class RunPanelStore {
     is_sell_requested = false;
     show_bot_stop_message = false;
     is_contracy_buying_in_progress = false;
+
+    // External Money Management
+    external_mm_mode: TExternalMMMode = 'default';
+    external_mm_value: number = 2;
+    external_mm_armed: boolean = false;
 
     run_id = '';
     onOkButtonClick: (() => void) | null = null;
@@ -524,6 +541,23 @@ export default class RunPanelStore {
             }
         );
 
+        // Sync external MM state to window.BinaryBotExternalMM for the trade engine
+        const disposeExternalMMListener = reaction(
+            () => ({
+                mode: this.external_mm_mode,
+                value: this.external_mm_value,
+                armed: this.external_mm_armed,
+            }),
+            ({ mode, value, armed }) => {
+                (window as any).BinaryBotExternalMM = {
+                    mode,
+                    value,
+                    active: armed && mode !== 'default',
+                };
+            },
+            { fireImmediately: true }
+        );
+
         return () => {
             if (typeof disposeIsSocketOpenedListener === 'function') {
                 disposeIsSocketOpenedListener();
@@ -535,6 +569,10 @@ export default class RunPanelStore {
 
             if (typeof disposeStopBotListener === 'function') {
                 disposeStopBotListener();
+            }
+
+            if (typeof disposeExternalMMListener === 'function') {
+                disposeExternalMMListener();
             }
         };
     };
@@ -774,5 +812,32 @@ export default class RunPanelStore {
             audioElement.pause();
             audioElement.muted = false;
         });
+    };
+
+    // ─── External Money Management ───
+
+    cycleExternalMM = () => {
+        const idx = MM_MODE_CYCLE.indexOf(this.external_mm_mode);
+        const next = MM_MODE_CYCLE[(idx + 1) % MM_MODE_CYCLE.length];
+        this.external_mm_mode = next;
+        // Disarm when switching back to default
+        if (next === 'default') {
+            this.external_mm_armed = false;
+        }
+    };
+
+    setExternalMMValue = (val: number) => {
+        this.external_mm_value = val;
+    };
+
+    toggleExternalMMArm = () => {
+        if (this.external_mm_mode === 'default') return;
+        this.external_mm_armed = !this.external_mm_armed;
+    };
+
+    resetExternalMM = () => {
+        this.external_mm_mode = 'default';
+        this.external_mm_value = 2;
+        this.external_mm_armed = false;
     };
 }

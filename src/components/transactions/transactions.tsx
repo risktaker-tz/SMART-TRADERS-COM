@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useCallback } from 'react';
 import classnames from 'classnames';
 import { observer } from 'mobx-react-lite';
 import Download from '@/components/download';
@@ -6,6 +6,7 @@ import Button from '@/components/shared_ui/button';
 import DataList from '@/components/shared_ui/data-list';
 import Text from '@/components/shared_ui/text';
 import { TContractInfo } from '@/components/summary/summary-card.types';
+import type { TExternalMMMode } from '@/stores/run-panel-store';
 import { contract_stages } from '@/constants/contract-stage';
 import { transaction_elements } from '@/constants/transactions';
 import { useStore } from '@/hooks/useStore';
@@ -14,6 +15,74 @@ import { Localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
 import ThemedScrollbars from '../shared_ui/themed-scrollbars';
 import Transaction from './transaction';
+
+const MM_MODE_LABELS: Record<TExternalMMMode, string> = {
+    default: 'Default MM',
+    martingale: 'Martingale X',
+    add_stake: 'Add Stake X',
+    percentage: 'Percentage X',
+};
+
+const ExternalMMControls = observer(() => {
+    const { run_panel } = useStore();
+    const { external_mm_mode, external_mm_value, external_mm_armed, cycleExternalMM, setExternalMMValue, toggleExternalMMArm } = run_panel;
+    const { isDesktop } = useDevice();
+
+    const [draft, setDraft] = useState(String(external_mm_value));
+
+    const handleLabelClick = useCallback(() => {
+        if (external_mm_mode === 'default') {
+            cycleExternalMM();
+        } else {
+            toggleExternalMMArm();
+        }
+    }, [external_mm_mode, cycleExternalMM, toggleExternalMMArm]);
+
+    const handleInputChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+        setDraft(e.target.value);
+    }, []);
+
+    const handleInputBlur = useCallback(() => {
+        const num = parseFloat(draft);
+        if (Number.isFinite(num) && num > 0) {
+            setExternalMMValue(num);
+            setDraft(String(num));
+        } else {
+            setDraft(String(external_mm_value));
+        }
+    }, [draft, external_mm_value, setExternalMMValue]);
+
+    const has_value = external_mm_mode !== 'default';
+    const is_armed = external_mm_armed && has_value;
+
+    // Mobile: don't render at all
+    if (!isDesktop) return null;
+
+    return (
+        <div className='external-mm'>
+            <button
+                className={classnames('external-mm__label', {
+                    'external-mm__label--default': external_mm_mode === 'default',
+                    'external-mm__label--standby': has_value && !external_mm_armed,
+                    'external-mm__label--armed': is_armed,
+                })}
+                onClick={handleLabelClick}
+            >
+                {is_armed ? `ARMED: ${MM_MODE_LABELS[external_mm_mode]}` : MM_MODE_LABELS[external_mm_mode]}
+            </button>
+            {has_value && (
+                <input
+                    className='external-mm__input'
+                    type='number'
+                    value={draft}
+                    onChange={handleInputChange}
+                    onBlur={handleInputBlur}
+                    step='any'
+                />
+            )}
+        </div>
+    );
+});
 
 type TTransactions = {
     is_drawer_open: boolean;
@@ -145,6 +214,7 @@ const Transactions = observer(({ is_drawer_open }: TTransactions) => {
                     />
                 </Button>
             </div>
+            <ExternalMMControls />
             <div className='transactions__header'>
                 <span className='transactions__header-column transactions__header-type'>
                     <Localize i18n_default_text='Type' />

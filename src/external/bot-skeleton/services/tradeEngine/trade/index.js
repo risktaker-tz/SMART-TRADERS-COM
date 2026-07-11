@@ -127,6 +127,9 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.store.dispatch(start());
         this.checkLimits(validated_trade_options);
 
+        // Apply external MM before every trade
+        this._applyExternalMoneyManagement();
+
         if (this.options?.fastTickExecutionEnabled) {
             dispatchFastTickSignal(this.store);
         }
@@ -207,6 +210,10 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
     }
 
     applyManagedStake(amount) {
+        // External MM guard: if external MM is active, skip Blockly-managed stake
+        if (window.BinaryBotExternalMM && window.BinaryBotExternalMM.active) {
+            return this.tradeOptions?.amount || amount;
+        }
         const state = this.ensureManagedStakeState();
         const numericAmount = Number(amount);
         if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
@@ -262,6 +269,46 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
     getManagedStake() {
         const state = this.ensureManagedStakeState();
         return Number(state.currentStake || this.tradeOptions?.amount || 1);
+    }
+
+    /**
+     * Apply external money management from the UI controls.
+     * Called on EVERY trade when external MM is armed.
+     * - martingale: multiply current stake by X
+     * - add_stake:  add X to current stake
+     * - percentage: set stake to X% of balance (min 0.35, all-in below 0.70)
+     */
+    _applyExternalMoneyManagement() {
+        const ext = window.BinaryBotExternalMM;
+        if (!ext || !ext.active || !this.tradeOptions) return;
+
+        const currentAmount = Number(this.tradeOptions.amount || 1);
+        const x = Number(ext.value) || 1;
+
+        switch (ext.mode) {
+            case 'martingale': {
+                const newStake = currentAmount * x;
+                this.tradeOptions.amount = Number(newStake.toFixed(8));
+                break;
+            }
+            case 'add_stake': {
+                const newStake = currentAmount + x;
+                this.tradeOptions.amount = Number(newStake.toFixed(8));
+                break;
+            }
+            case 'percentage': {
+                const balance = Number(this.getBalance('NUM') || 0);
+                if (!balance) break;
+                let pct = x;
+                if (pct < 0.35) pct = 0.35;
+                if (pct >= 0.70) pct = 100; // all-in
+                const newStake = (balance * pct) / 100;
+                this.tradeOptions.amount = Number(newStake.toFixed(8));
+                break;
+            }
+            default:
+                break;
+        }
     }
 
     normalizeConfiguredHedgeLegKey(contractType, index = 0, symbol = '') {
