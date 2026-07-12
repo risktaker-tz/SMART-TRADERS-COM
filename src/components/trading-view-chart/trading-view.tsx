@@ -6,7 +6,7 @@ const TradingViewComponent = () => {
             <iframe
                 id='trading-view-iframe'
                 title='Deriv TradingView'
-                src='https://tradingview.deriv.com/'
+                src='https://charts.deriv.com/'
                 allow='fullscreen; clipboard-read; clipboard-write'
                 referrerPolicy='strict-origin-when-cross-origin'
                 sandbox='allow-downloads allow-forms allow-modals allow-popups allow-presentation allow-scripts'
