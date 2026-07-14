@@ -221,8 +221,8 @@ const PLATFORM_SETTING_GROUPS: TPlatformSettingGroup[] = [
             },
             {
                 key: 'apk_download_prompt_enabled',
-                label: 'APK download prompt enabled',
-                description: 'Controls install/download prompts shown inside the app.',
+                label: 'App install prompt enabled',
+                description: 'Controls app installation prompts shown inside the public app.',
                 inputType: 'checkbox',
             },
             {

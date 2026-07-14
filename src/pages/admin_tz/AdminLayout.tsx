@@ -36,8 +36,8 @@ const AdminLayout: React.FC = () => {
 		navigate(`${ADMIN_ROUTE}#bots_management`);
 	};
 
-	const onDownloadApk = () => {
-		window.open('/downloads/smart-traders-admin.apk', '_blank', 'noopener,noreferrer');
+	const onInstallAdminApp = () => {
+		window.open('/admin-install.html', '_blank', 'noopener,noreferrer');
 	};
 
     const onSelectThemePreset = (preset_id: string) => {
@@ -92,7 +92,7 @@ const AdminLayout: React.FC = () => {
                 </div>
                 <div className='admin-layout__header-right'>
                     <Button onClick={() => setIsThemeSelectorOpen(true)} text={localize('Color Themes')} secondary small />
-                    <Button onClick={onDownloadApk} text={localize('Download APK')} secondary small />
+                    <Button onClick={onInstallAdminApp} text={localize('Install Admin App')} secondary small />
                     <Button onClick={onLogout} text={localize('Logout')} secondary small />
                 </div>
             </div>

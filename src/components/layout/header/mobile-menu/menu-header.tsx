@@ -45,25 +45,13 @@ const MenuHeader = ({ hideLanguageSetting, openLanguageSetting }: TMenuHeader) =
             return;
         }
 
-        // Check if PWA is installable (has manifest and service worker)
+        // The browser prompt is the source of truth for installability.
         const checkInstallability = () => {
-            // Check if we have a manifest link
-            const manifestLink = document.querySelector('link[rel="manifest"]');
-            const hasManifest = !!manifestLink;
-            
-            // Check if service worker is registered
-            const hasServiceWorker = 'serviceWorker' in navigator;
-            
-            // App is installable if it has manifest and service worker support
-            // We'll show the button regardless of whether we captured the prompt event
-            const canInstall = hasManifest && hasServiceWorker && !checkIfInstalled();
-            
-            if (canInstall) {
+            const prompt = (window as any).deferredPrompt as BeforeInstallPromptEvent | undefined;
+
+            if (prompt && !checkIfInstalled()) {
                 setIsInstallable(true);
-                // Always sync the deferred prompt from global window object
-                if ((window as any).deferredPrompt) {
-                    setDeferredPrompt((window as any).deferredPrompt as BeforeInstallPromptEvent);
-                }
+                setDeferredPrompt(prompt);
             } else {
                 setIsInstallable(false);
             }
@@ -98,17 +86,9 @@ const MenuHeader = ({ hideLanguageSetting, openLanguageSetting }: TMenuHeader) =
 
         window.addEventListener('appinstalled', handleAppInstalled);
 
-        // Periodically check installability status
-        const intervalId = setInterval(() => {
-            if (!checkIfInstalled()) {
-                checkInstallability();
-            }
-        }, 1000);
-
         return () => {
             window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
             window.removeEventListener('appinstalled', handleAppInstalled);
-            clearInterval(intervalId);
         };
     }, []);
 
@@ -116,24 +96,24 @@ const MenuHeader = ({ hideLanguageSetting, openLanguageSetting }: TMenuHeader) =
         // Get the deferred prompt - check window object first (captured globally in main.tsx)
         const prompt = (window as any).deferredPrompt || deferredPrompt;
         
-        if (prompt) {
-            try {
-                // Show the install prompt
-                await prompt.prompt();
+        if (!prompt) {
+            setIsInstallable(false);
+            return;
+        }
 
-                // Wait for the user to respond
-                const { outcome } = await prompt.userChoice;
+        try {
+            await prompt.prompt();
+            const { outcome } = await prompt.userChoice;
 
-                if (outcome === 'accepted') {
-                    setIsInstalled(true);
-                    setIsInstallable(false);
-                }
-            } catch (error) {
-                // Prompt was already used or failed - clear it
-                setDeferredPrompt(null);
-                (window as any).deferredPrompt = null;
-                sessionStorage.removeItem('deferredPrompt');
+            if (outcome === 'accepted') {
+                setIsInstalled(true);
             }
+        } finally {
+            // A browser install prompt is single-use, including after dismissal.
+            setIsInstallable(false);
+            setDeferredPrompt(null);
+            (window as any).deferredPrompt = null;
+            sessionStorage.removeItem('deferredPrompt');
         }
     };
 
