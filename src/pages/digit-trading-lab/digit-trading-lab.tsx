@@ -128,11 +128,14 @@ const DigitTradingLabInner = () => {
     const currentSymbol = chart_store?.symbol || 'R_100';
     const currentCurrency = client.currency || 'USD';
 
-    // Config updater
+    // Config updater — updates BOTH state AND ref immediately so fireTrade
+    // always reads the latest config on the next tick, even mid-session.
     const updateConfig = useCallback((ct: DigitContractType, patch: Partial<ContractTypeConfig>) => {
         setConfigs(prev => {
             const next = { ...prev, [ct]: { ...prev[ct], ...patch } };
             saveConfig(ct, next[ct]);
+            // Update ref IMMEDIATELY so fireTrade (which runs in setTimeout/settlement callbacks) sees the change
+            configsRef.current = next;
             return next;
         });
     }, []);
@@ -875,7 +878,6 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                             className={classNames('dtl__prediction-btn', { 'dtl__prediction-btn--active': config.prediction === opt.value })}
                             style={config.prediction === opt.value ? { borderColor: panelColor, backgroundColor: `${panelColor}22`, color: panelColor } : undefined}
                             onClick={() => updateConfig(contractType, { prediction: opt.value })}
-                            disabled={session.isRunning}
                         >
                             {opt.label}
                         </button>
@@ -948,17 +950,16 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                 <div className='dtl__mm-body'>
                     {/* Base Stake + Take Profit + Stop Loss + Duration */}
                     <div className='dtl__mm-row'>
-                        <NumberField label='Base Stake ($)' hint='Initial amount per trade' value={config.baseStake} onChange={v => updateConfig(contractType, { baseStake: v })} min={0.35} step={0.01} disabled={session.isRunning} />
-                        <NumberField label='Take Profit ($)' hint='Stop when session profit reaches this' value={config.takeProfit} onChange={v => updateConfig(contractType, { takeProfit: v })} min={0} step={0.5} disabled={session.isRunning} />
-                        <NumberField label='Stop Loss ($)' hint='Stop when session loss reaches this' value={config.stopLoss} onChange={v => updateConfig(contractType, { stopLoss: v })} min={0} step={0.5} disabled={session.isRunning} />
-                        <NumberField label='Duration (ticks)' hint='Ticks per contract (1-10)' value={config.purchaseDuration} onChange={v => updateConfig(contractType, { purchaseDuration: Math.min(10, Math.max(1, Math.round(v))) })} min={1} max={10} step={1} disabled={session.isRunning} />
+                        <NumberField label='Base Stake ($)' hint='Initial amount per trade' value={config.baseStake} onChange={v => updateConfig(contractType, { baseStake: v })} min={0.35} step={0.01} />
+                        <NumberField label='Take Profit ($)' hint='Stop when session profit reaches this' value={config.takeProfit} onChange={v => updateConfig(contractType, { takeProfit: v })} min={0} step={0.5} />
+                        <NumberField label='Stop Loss ($)' hint='Stop when session loss reaches this' value={config.stopLoss} onChange={v => updateConfig(contractType, { stopLoss: v })} min={0} step={0.5} />
+                        <NumberField label='Duration (ticks)' hint='Ticks per contract (1-10)' value={config.purchaseDuration} onChange={v => updateConfig(contractType, { purchaseDuration: Math.min(10, Math.max(1, Math.round(v))) })} min={1} max={10} step={1} />
                         <DropdownField
                             label='Tick Speed'
                             hint='Execution speed between trades'
                             value={config.tickSpeed}
                             options={TICK_SPEED_OPTIONS.map(o => ({ value: o.value, label: o.label }))}
                             onChange={v => updateConfig(contractType, { tickSpeed: v as TickSpeed })}
-                            disabled={session.isRunning}
                         />
                     </div>
 
@@ -973,7 +974,6 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 const newMm = v as MmType;
                                 updateConfig(contractType, { mmType: newMm, mmParam: getMmDefaultParam(newMm) });
                             }}
-                            disabled={session.isRunning}
                         />
                         {config.mmType !== 'none' && mmDesc && (
                             <div className='dtl__mm-desc'>
@@ -988,7 +988,6 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 onChange={v => updateConfig(contractType, { mmParam: v })}
                                 min={config.mmType === 'percentage' ? 1 : config.mmType === 'martingale' ? 1.1 : 0.01}
                                 step={config.mmType === 'percentage' ? 1 : 0.1}
-                                disabled={session.isRunning}
                             />
                         )}
                         {['compound_win', 'compound_loss'].includes(config.mmType) && (
@@ -1019,7 +1018,6 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                         value={config.activationTrigger || 'loss'}
                                         options={ACTIVATION_OPTIONS}
                                         onChange={v => updateConfig(contractType, { activationTrigger: v as ActivationTrigger })}
-                                        disabled={session.isRunning}
                                         noLabel
                                     />
                                     {config.activationTrigger !== 'recovery_win' && (
@@ -1029,7 +1027,6 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                             value={config.activationCount}
                                             onChange={v => updateConfig(contractType, { activationCount: v })}
                                             min={1} step={1}
-                                            disabled={session.isRunning}
                                             noLabel
                                             suffix={config.activationTrigger === 'loss' ? 'consecutive loss(es)' : 'consecutive win(s)'}
                                         />
