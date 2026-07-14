@@ -352,6 +352,11 @@ const DigitTradingLabInner = () => {
                         ...settledContract,
                         id: (settledContract as any).contract_id,
                         accountID: client.loginid,
+                        shortcode: derivType,
+                        contract_type: derivType,
+                        underlying_symbol: currentSymbol,
+                        display_name: marketName,
+                        currency: currentCurrency,
                         is_sold: true,
                         is_completed: true,
                         buy_price: result?.buy_price,
@@ -433,14 +438,14 @@ const DigitTradingLabInner = () => {
             run_panel?.toggleDrawer(true);
         } catch (e) { /* non-critical */ }
 
-        // ── Register bot.contract listeners for Summary + Transactions ──
-        // These are normally registered by run_panel.registerBotListeners() in the XML bot flow.
-        // The lab bypasses that flow, so we register them here directly.
+        // ── Ensure bot.contract listeners are registered for Summary + Transactions ──
+        // run_panel.registerBotListeners() already registers these, but the lab bypasses
+        // the XML bot flow. Unregister first to prevent duplicates, then re-register.
         try {
-            observer.unregister('bot.contract', summary_card?.onBotContractEvent);
-            observer.register('bot.contract', summary_card?.onBotContractEvent);
-            observer.unregister('bot.contract', transactions?.onBotContractEvent);
-            observer.register('bot.contract', transactions?.onBotContractEvent);
+            const scHandler = summary_card?.onBotContractEvent;
+            const txHandler = transactions?.onBotContractEvent;
+            if (scHandler) { observer.unregister('bot.contract', scHandler); observer.register('bot.contract', scHandler); }
+            if (txHandler) { observer.unregister('bot.contract', txHandler); observer.register('bot.contract', txHandler); }
         } catch (e) { /* non-critical */ }
 
         setTimeout(() => fireTrade(ct), 300);
