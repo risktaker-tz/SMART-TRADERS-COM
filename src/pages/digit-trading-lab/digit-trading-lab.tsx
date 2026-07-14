@@ -39,6 +39,8 @@ import {
     DurationUnit,
     DURATION_UNIT_OPTIONS,
     getDurationLimits,
+    computeExpiryEpoch,
+    formatCountdown,
 } from './digit-trading-engine';
 import './digit-trading-lab.scss';
 
@@ -81,7 +83,20 @@ const emitContractStatus = (data: number | Record<string, unknown>) => {
 // --------------- Inner Component (inside Provider) ---------------
 const DigitTradingLabInner = () => {
     const { quotes, decimalPlaces: streamDecimalPlaces, isLoading } = useDigitAnalysisContext();
-    const { client, chart_store, run_panel, summary_card, transactions } = useStore();
+    const { client, chart_store, run_panel, summary_card, transactions, common } = useStore();
+
+    // ── Active contract expiry tracking (for countdown display) ──
+    // Maps contractType → { expiryEpoch: number | null, isTicks: boolean }
+    // Set after purchase, cleared on settlement or stop.
+    const activeContractRef = useRef<Record<DigitContractType, { expiryEpoch: number | null; isTicks: boolean }>>({
+        over_under: { expiryEpoch: null, isTicks: true },
+        even_odd: { expiryEpoch: null, isTicks: true },
+        matches_differs: { expiryEpoch: null, isTicks: true },
+        rise_fall: { expiryEpoch: null, isTicks: true },
+        only_ups_downs: { expiryEpoch: null, isTicks: true },
+    });
+    // Force re-render every second for countdown by ticking a dummy state off server_time
+    const [, setCountdownTick] = useState(0);
 
     const [contractType, setContractType] = useState<DigitContractType>(() => {
         try { const s = localStorage.getItem(ANALYSIS_STORAGE_KEY); return s ? JSON.parse(s).contractType ?? 'over_under' : 'over_under'; } catch { return 'over_under'; }
@@ -125,6 +140,16 @@ const DigitTradingLabInner = () => {
     const purchaseInFlightRef = useRef<Record<DigitContractType, boolean>>({
         over_under: false, even_odd: false, matches_differs: false, rise_fall: false, only_ups_downs: false,
     });
+
+    // ── Tick countdown re-render every second via common.server_time ──
+    useEffect(() => {
+        if (!common) return;
+        const dispose = reaction(
+            () => common.server_time?.unix(),
+            () => setCountdownTick(t => t + 1),
+        );
+        return dispose;
+    }, [common]);
 
     useEffect(() => { saveAnalysisPrefs({ contractType, tickCount, barrier }); }, [contractType, tickCount, barrier]);
 
@@ -210,8 +235,53 @@ const DigitTradingLabInner = () => {
             sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isWaitingForSettlement: true } };
         }
 
+        // ── Track active contract expiry for countdown display ──
+        const durUnit = configsRef.current[ct].durationUnit;
+        const isTicks = durUnit === 't';
+        if (result.buy_time) {
+            const expiry = computeExpiryEpoch(result.buy_time, config.purchaseDuration, durUnit);
+            activeContractRef.current[ct] = { expiryEpoch: expiry, isTicks };
+        }
+
         // Emit purchase event to journal
         emitToJournal(LogTypes.PURCHASE, { currency: currentCurrency });
+
+        // ── Journal countdown for Rise/Fall non-tick contracts ──
+        if (ct === 'rise_fall' && !isTicks && result.buy_time) {
+            const totalSeconds = (() => {
+                const d = config.purchaseDuration;
+                switch (durUnit) {
+                    case 's': return d;
+                    case 'm': return d * 60;
+                    case 'h': return d * 3600;
+                    case 'd': return d * 86400;
+                    default: return 0;
+                }
+            })();
+            if (totalSeconds > 0) {
+                const unitLabel = DURATION_UNIT_OPTIONS.find(o => o.value === durUnit)?.label || durUnit;
+                emitToJournal(LogTypes.PURCHASE, { currency: currentCurrency });
+                safeEmit('ui.log.success', {
+                    log_type: LogTypes.PURCHASE,
+                    extra: { currency: currentCurrency },
+                    message: `Contract active: ${config.purchaseDuration} ${unitLabel} (${formatCountdown(totalSeconds)} remaining)`,
+                });
+                // Update journal every 5 seconds with remaining time
+                let countdownSecs = totalSeconds;
+                const countdownInterval = setInterval(() => {
+                    countdownSecs -= 5;
+                    if (countdownSecs <= 0 || !runningLoopRef.current[ct]) {
+                        clearInterval(countdownInterval);
+                        return;
+                    }
+                    safeEmit('ui.log.success', {
+                        log_type: LogTypes.PURCHASE,
+                        extra: { currency: currentCurrency },
+                        message: `Contract closing in ${formatCountdown(countdownSecs)}`,
+                    });
+                }, 5000);
+            }
+        }
 
         // Emit contract.status: purchase_sent
         emitContractStatus({ id: result.contract_id, data: 1 });
@@ -278,6 +348,8 @@ const DigitTradingLabInner = () => {
 
                 // Update state AND ref immediately
                 newSession.isWaitingForSettlement = false;
+                // Clear countdown — contract settled
+                activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
                 sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
                 setSessions(prev => ({ ...prev, [ct]: newSession }));
 
@@ -339,6 +411,8 @@ const DigitTradingLabInner = () => {
         purchaseInFlightRef.current[ct] = false;
         unsubRefs.current[ct]?.();
         unsubRefs.current[ct] = null;
+        // Clear countdown on stop
+        activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
         // Update sessionsRef IMMEDIATELY so fireTrade guard catches it (don't wait for React render)
         const stoppedSession = { ...sessionsRef.current[ct], isRunning: false, isWaitingForSettlement: false };
         sessionsRef.current = { ...sessionsRef.current, [ct]: stoppedSession };
@@ -443,6 +517,9 @@ const DigitTradingLabInner = () => {
         );
     }
 
+    // Server time epoch for countdown (updates every second via MobX reaction)
+    const serverTimeEpoch = common?.server_time?.unix() ?? null;
+
     return (
         <div className='dtl__scroll-wrap'>
             <div className='dtl'>
@@ -472,6 +549,8 @@ const DigitTradingLabInner = () => {
                             ]}
                             panelLabel='Over/Under'
                             panelColor='#818cf8'
+                            contractInfo={activeContractRef.current.over_under}
+                            serverTimeEpoch={serverTimeEpoch}
                         />
                     </>
                 )}
@@ -492,6 +571,8 @@ const DigitTradingLabInner = () => {
                             ]}
                             panelLabel='Even/Odd'
                             panelColor='#22c55e'
+                            contractInfo={activeContractRef.current.even_odd}
+                            serverTimeEpoch={serverTimeEpoch}
                         />
                     </>
                 )}
@@ -512,6 +593,8 @@ const DigitTradingLabInner = () => {
                             ]}
                             panelLabel='Matches/Differs'
                             panelColor='#22c55e'
+                            contractInfo={activeContractRef.current.matches_differs}
+                            serverTimeEpoch={serverTimeEpoch}
                         />
                     </>
                 )}
@@ -532,6 +615,8 @@ const DigitTradingLabInner = () => {
                             ]}
                             panelLabel='Rise/Fall'
                             panelColor='#3b82f6'
+                            contractInfo={activeContractRef.current.rise_fall}
+                            serverTimeEpoch={serverTimeEpoch}
                         />
                     </>
                 )}
@@ -552,6 +637,8 @@ const DigitTradingLabInner = () => {
                             ]}
                             panelLabel='Only Ups/Downs'
                             panelColor='#f59e0b'
+                            contractInfo={activeContractRef.current.only_ups_downs}
+                            serverTimeEpoch={serverTimeEpoch}
                         />
                     </>
                 )}
@@ -991,6 +1078,11 @@ const OnlyUpsDownsPanel = ({ quotes, tickCount }: { quotes: number[]; tickCount:
         } else if (lastQuote < prevQuote) {
             if (currentTypeRef.current === 'fall') { setConsecutiveCount(prev => prev + 1); }
             else { currentTypeRef.current = 'fall'; setConsecutiveCount(1); setCurrentType('fall'); }
+        } else {
+            // Equal ticks (=) break the streak — reset to no streak
+            currentTypeRef.current = null;
+            setConsecutiveCount(0);
+            setCurrentType(null);
         }
     }, [quotes]);
 
@@ -998,22 +1090,16 @@ const OnlyUpsDownsPanel = ({ quotes, tickCount }: { quotes: number[]; tickCount:
 
     const streakLevel = getStreakLevel(consecutiveCount);
     const showSignal = streakLevel !== null && currentType !== null;
-    const signalColor = currentType === 'rise' ? '#22c55e' : '#f87171';
-    const signalBg = currentType === 'rise' ? '#22c55e' : '#f87171';
     const signalDirection = currentType === 'rise' ? 'Only Ups' : 'Only Downs';
+    const isExtreme = streakLevel === 'Extreme';
 
     return (
         <div className='dtl__section'>
             <div className='dtl__section-header'>
                 <Text size='m' weight='bold' color='prominent'>Only Ups/Downs Analysis</Text>
                 {showSignal && (
-                    <div style={{
-                        padding: '2px 10px', borderRadius: 4, background: `${signalBg}22`,
-                        border: `1px solid ${signalBg}66`, borderLeft: `3px solid ${signalBg}`,
-                    }}>
-                        <Text size='xs' weight='bold' style={{ color: signalColor }}>
-                            {consecutiveCount}x {streakLevel} {signalDirection}
-                        </Text>
+                    <div className={classNames('dtl__streak-signal', `dtl__streak-signal--${currentType}`, { 'dtl__streak-signal--extreme': isExtreme })}>
+                        {consecutiveCount}x {streakLevel} {signalDirection}
                     </div>
                 )}
             </div>
@@ -1024,6 +1110,51 @@ const OnlyUpsDownsPanel = ({ quotes, tickCount }: { quotes: number[]; tickCount:
                 { label: 'Rise', theoretical: '50.0%', observed: `${data.risePct.toFixed(1)}%`, observedColor: data.risePct >= 50 ? '#22c55e' : '#f87171' },
                 { label: 'Fall', theoretical: '50.0%', observed: `${data.fallPct.toFixed(1)}%`, observedColor: data.fallPct >= 50 ? '#22c55e' : '#f87171' },
             ]} />
+        </div>
+    );
+};
+
+// ═══════════════════════════════════════════════════════════════════
+// CONTRACT COUNTDOWN — live countdown timer in stats bar
+// ═══════════════════════════════════════════════════════════════════
+
+const ContractCountdown: React.FC<{
+    contractInfo: { expiryEpoch: number | null; isTicks: boolean };
+    serverTimeEpoch: number | null;
+}> = ({ contractInfo, serverTimeEpoch }) => {
+    const { expiryEpoch, isTicks } = contractInfo;
+
+    // No active contract
+    if (!expiryEpoch || serverTimeEpoch === null) return null;
+
+    const remaining = expiryEpoch - serverTimeEpoch;
+
+    // Contract expired — flash green briefly
+    if (remaining <= 0) {
+        return (
+            <div className='dtl__countdown dtl__countdown--done'>
+                <span className='dtl__countdown-value'>Done</span>
+            </div>
+        );
+    }
+
+    if (isTicks) {
+        // Tick contracts — show a pulsing "Tick" indicator (no predictable time)
+        return (
+            <div className='dtl__countdown dtl__countdown--ticks'>
+                <span className='dtl__countdown-label'>Tick</span>
+                <span className='dtl__countdown-value'>Active</span>
+            </div>
+        );
+    }
+
+    // Time-based contract — show live countdown
+    const text = formatCountdown(remaining);
+    const isUrgent = remaining <= 10; // last 10 seconds → red blink
+    return (
+        <div className={classNames('dtl__countdown', { 'dtl__countdown--urgent': isUrgent })}>
+            <span className='dtl__countdown-label'>Closes</span>
+            <span className='dtl__countdown-value'>{text}</span>
         </div>
     );
 };
@@ -1043,12 +1174,15 @@ interface TradingPanelProps {
     predictionOptions: { value: PredictionSide; label: string }[];
     panelLabel: string;
     panelColor: string;
+    contractInfo: { expiryEpoch: number | null; isTicks: boolean };
+    serverTimeEpoch: number | null;
 }
 
 const TradingPanel: React.FC<TradingPanelProps> = ({
     contractType, config, session, updateConfig,
     startTrading, stopTrading, resetSession,
     predictionOptions, panelColor,
+    contractInfo, serverTimeEpoch,
 }) => {
     const pnlColor = session.sessionPnl > 0 ? '#22c55e' : session.sessionPnl < 0 ? '#f87171' : 'var(--text-prominent)';
     const mmDesc = getMmDescription(config.mmType);
@@ -1121,9 +1255,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                         </div>
                     )}
                     {session.isWaitingForSettlement && (
-                        <div className='dtl__stat'>
-                            <span className='dtl__stat-value dtl__stat-pending'>Trading...</span>
-                        </div>
+                        <ContractCountdown contractInfo={contractInfo} serverTimeEpoch={serverTimeEpoch} />
                     )}
                 </div>
             )}

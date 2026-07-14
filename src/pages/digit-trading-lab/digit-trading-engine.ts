@@ -181,6 +181,35 @@ export function getDurationLimits(ct: DigitContractType, unit?: DurationUnit): {
     return { min: 1, max: 10 };
 }
 
+/**
+ * Compute the expiry epoch (seconds) given a buy_time epoch and duration config.
+ * For tick-based contracts (durationUnit='t'), returns null — tick expiry is
+ * determined server-side and not predictable from buy_time.
+ */
+export function computeExpiryEpoch(buyTimeEpoch: number, duration: number, durationUnit: DurationUnit): number | null {
+    if (durationUnit === 't') return null; // ticks — server determines expiry
+    const buyMoment = buyTimeEpoch;
+    switch (durationUnit) {
+        case 's': return buyMoment + duration;
+        case 'm': return buyMoment + duration * 60;
+        case 'h': return buyMoment + duration * 3600;
+        case 'd': return buyMoment + duration * 86400;
+        default: return null;
+    }
+}
+
+/**
+ * Format remaining seconds into a human-readable countdown string.
+ * Returns '' when time is up or negative.
+ */
+export function formatCountdown(remainingSeconds: number): string {
+    if (remainingSeconds <= 0) return '';
+    if (remainingSeconds < 60) return `${Math.ceil(remainingSeconds)}s`;
+    const mins = Math.floor(remainingSeconds / 60);
+    const secs = Math.ceil(remainingSeconds % 60);
+    return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+}
+
 // ───────────── Core: Calculate next stake ─────────────
 export function calculateNextStake(
     config: ContractTypeConfig,

@@ -192,13 +192,13 @@
         flex-shrink: 0;
         transition: background-color 0.15s ease;
 
-        &--even, &--over, &--matches {
+        &--even, &--over, &--matches, &--rise {
             background-color: rgba(34, 197, 94, 0.15);
             color: #22c55e;
             border: 1.5px solid rgba(34, 197, 94, 0.35);
         }
 
-        &--odd, &--under, &--differs {
+        &--odd, &--under, &--differs, &--fall {
             background-color: rgba(248, 113, 113, 0.15);
             color: #f87171;
             border: 1.5px solid rgba(248, 113, 113, 0.35);
@@ -687,6 +687,100 @@
         flex: 1;
         align-items: flex-end;
     }
+
+    // ═══════════════════════════════════════════════════════════
+    // CONTRACT COUNTDOWN TIMER (in stats bar)
+    // ═══════════════════════════════════════════════════════════
+
+    &__countdown {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        padding: 0.3rem 0.7rem;
+        border-radius: 6px;
+        background-color: rgba(59, 130, 246, 0.1);
+        border: 1px solid rgba(59, 130, 246, 0.25);
+        min-width: 72px;
+        justify-content: center;
+
+        &-label {
+            font-size: 0.75rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--text-less-prominent);
+        }
+
+        &-value {
+            font-size: 1.35rem;
+            font-weight: 800;
+            color: #3b82f6;
+            font-variant-numeric: tabular-nums;
+            line-height: 1.2;
+        }
+
+        &--ticks {
+            background-color: rgba(129, 140, 248, 0.1);
+            border-color: rgba(129, 140, 248, 0.25);
+
+            .dtl__countdown-value {
+                color: #818cf8;
+            }
+        }
+
+        &--urgent {
+            background-color: rgba(248, 113, 113, 0.1);
+            border-color: rgba(248, 113, 113, 0.25);
+            animation: dtl-blink 1s ease-in-out infinite;
+
+            .dtl__countdown-value {
+                color: #f87171;
+            }
+        }
+
+        &--done {
+            background-color: rgba(34, 197, 94, 0.1);
+            border-color: rgba(34, 197, 94, 0.25);
+
+            .dtl__countdown-value {
+                color: #22c55e;
+            }
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    // STREAK SIGNAL BADGE (Only Ups/Downs)
+    // ═══════════════════════════════════════════════════════════
+
+    &__streak-signal {
+        padding: 0.3rem 1rem;
+        border-radius: 6px;
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+        flex-shrink: 0;
+        font-weight: 800;
+        font-size: 0.95rem;
+        animation: dtl-streak-glow 2s ease-in-out infinite;
+
+        &--rise {
+            background-color: rgba(34, 197, 94, 0.12);
+            border: 1.5px solid rgba(34, 197, 94, 0.4);
+            border-left: 3px solid #22c55e;
+            color: #22c55e;
+        }
+
+        &--fall {
+            background-color: rgba(248, 113, 113, 0.12);
+            border: 1.5px solid rgba(248, 113, 113, 0.4);
+            border-left: 3px solid #f87171;
+            color: #f87171;
+        }
+
+        &--extreme {
+            animation: dtl-streak-pulse 0.8s ease-in-out infinite;
+        }
+    }
 }
 
 // ---- Animations ----
@@ -698,6 +792,16 @@
 @keyframes dtl-blink {
     0%, 100% { opacity: 1; }
     50% { opacity: 0.4; }
+}
+
+@keyframes dtl-streak-glow {
+    0%, 100% { box-shadow: 0 0 4px rgba(129, 140, 248, 0.2); }
+    50% { box-shadow: 0 0 12px rgba(129, 140, 248, 0.4); }
+}
+
+@keyframes dtl-streak-pulse {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.04); }
 }
 
 // ---- Responsive ----
@@ -758,6 +862,24 @@
 
         &__stat-label {
             font-size: 0.75rem;
+        }
+
+        &__countdown {
+            padding: 0.2rem 0.5rem;
+            min-width: 58px;
+
+            &-value {
+                font-size: 1.15rem;
+            }
+
+            &-label {
+                font-size: 0.65rem;
+            }
+        }
+
+        &__streak-signal {
+            font-size: 0.8rem;
+            padding: 0.2rem 0.6rem;
         }
 
         &__mm-field {
