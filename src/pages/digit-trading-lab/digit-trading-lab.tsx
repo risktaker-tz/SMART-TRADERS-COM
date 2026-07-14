@@ -280,7 +280,7 @@ const DigitTradingLabInner = () => {
     }, [fireTrade, summary_card, transactions]);
 
     // Stop trading
-    const stopTrading = useCallback((ct: DigitContractType) => {
+    const stopTrading = useCallback((ct: DigitContractType, fromDrawer = false) => {
         runningLoopRef.current[ct] = false;
         unsubRefs.current[ct]?.();
         unsubRefs.current[ct] = null;
@@ -291,6 +291,12 @@ const DigitTradingLabInner = () => {
             run_panel?.setIsRunning(false);
             run_panel?.setHasOpenContract(false);
         } catch (e) { /* non-critical */ }
+
+        // ── When stopped from drawer, emit bot.stop so the drawer transitions properly ──
+        if (fromDrawer) {
+            try { observer.emit('bot.stop'); } catch (_e) { /* non-critical */ }
+            try { observer.emit('bot.trade_again', false); } catch (_e) { /* non-critical */ }
+        }
 
         // ── Unregister bot.contract listeners ──
         try {
@@ -304,15 +310,24 @@ const DigitTradingLabInner = () => {
     // Keep stopTradingRef updated so the observer listener always calls the latest version
     stopTradingRef.current = stopTrading;
 
-    // ── Register listener for drawer Stop/Run button clicks ──
+    // ── Register listener for drawer Stop button clicks ──
     useEffect(() => {
         // When user clicks Stop in the drawer, stop any running lab bot
         const onDrawerStop = () => {
+            let hadLabRunning = false;
             (Object.keys(runningLoopRef.current) as DigitContractType[]).forEach(ct => {
                 if (runningLoopRef.current[ct]) {
-                    stopTradingRef.current(ct);
+                    hadLabRunning = true;
+                    stopTradingRef.current(ct, true);
                 }
             });
+            // The store's onStopButtonClick → stopBot → onBotStopEvent → unregisterBotListeners()
+            // removes ALL bot.click_stop listeners (including ours). Re-register after a tick.
+            if (hadLabRunning) {
+                setTimeout(() => {
+                    observer.register('bot.click_stop', onDrawerStop);
+                }, 0);
+            }
         };
         observer.register('bot.click_stop', onDrawerStop);
         return () => {
