@@ -357,14 +357,17 @@ const DigitTradingLabInner = () => {
     // Keep stopTradingRef updated so the reaction always calls the latest version
     stopTradingRef.current = stopTrading;
 
-    // ── Watch drawer Stop button via MobX reaction on run_panel.is_running ──
-    // This is MORE reliable than observer events because the store's stopBot()
-    // calls unregisterBotListeners() which nukes all bot.click_stop listeners
-    // mid-iteration (Map.forEach + Map.delete = skipped callbacks).
+    // ── Watch drawer Stop button via MobX reactions ──
+    // Two reactions are needed because the store's stopBot() has two code paths:
+    //   1. has_open_contract=false → setIsRunning(false) immediately → reaction on is_running catches it
+    //   2. has_open_contract=true  → setContractStage(IS_STOPPING) but is_running stays TRUE
+    //      The lab sets has_open_contract=true, so path 2 is what actually fires.
+    //      We must watch contract_stage for IS_STOPPING and force-stop the lab.
     useEffect(() => {
         if (!run_panel) return;
 
-        const dispose = reaction(
+        // Reaction 1: is_running → false (covers the no-open-contract path)
+        const disposeRunning = reaction(
             () => run_panel.is_running,
             (isRunning) => {
                 if (isRunning) return; // only care about stop
@@ -376,7 +379,21 @@ const DigitTradingLabInner = () => {
             },
         );
 
-        return () => dispose();
+        // Reaction 2: contract_stage → IS_STOPPING (covers the has-open-contract path)
+        const disposeStage = reaction(
+            () => run_panel.contract_stage,
+            (stage) => {
+                // IS_STOPPING = 5 — the store enters this when stopBot() sees has_open_contract=true
+                if (stage !== 5) return;
+                (Object.keys(runningLoopRef.current) as DigitContractType[]).forEach(ct => {
+                    if (runningLoopRef.current[ct]) {
+                        stopTradingRef.current(ct, true);
+                    }
+                });
+            },
+        );
+
+        return () => { disposeRunning(); disposeStage(); };
     }, [run_panel]);
 
     // Cleanup on unmount — also reset drawer state
