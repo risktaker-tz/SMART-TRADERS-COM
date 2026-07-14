@@ -135,14 +135,14 @@ export function getMmDefaultParam(mmType: MmType): number {
 // ───────────── Tick Speed helpers ─────────────
 export const TICK_SPEED_OPTIONS: { value: TickSpeed; label: string; description: string }[] = [
     { value: 'normal', label: 'Normal', description: 'Standard speed — 1.2s between trades' },
-    { value: 'medium', label: 'Medium', description: 'Faster execution — 0.3s between trades' },
+    { value: 'medium', label: 'Medium', description: 'Faster execution — 0.1s between trades' },
     { value: 'fast', label: 'Fast', description: 'Maximum speed — purchases on every single tick' },
 ];
 
 export function getTickDelay(speed: TickSpeed): number {
     switch (speed) {
         case 'fast': return 0;    // Fire immediately on every tick settlement
-        case 'medium': return 300; // Balanced speed between normal and fast
+        case 'medium': return 100; // Much faster, close to fast
         default: return 1200;
     }
 }
@@ -150,7 +150,7 @@ export function getTickDelay(speed: TickSpeed): number {
 export function getSettlementPollInterval(speed: TickSpeed): number {
     switch (speed) {
         case 'fast': return 200;   // Fast polling for fast tick mode
-        case 'medium': return 500; // Medium polling
+        case 'medium': return 300; // Faster polling for medium
         default: return 1500;
     }
 }
@@ -167,11 +167,6 @@ export function calculateNextStake(
         isRecoveryMode, recoveryWins, sessionPnl,
         lossStreakAccumulatedLoss, currentStake, lastProfit,
     } = session;
-
-    // Recovery mode: if PnL turned positive, reset to base
-    if (isRecoveryMode && sessionPnl > 0) {
-        return baseStake;
-    }
 
     // Check activation: only apply MM if activation condition is met
     const activationMet = checkActivation(
@@ -298,13 +293,15 @@ export function processTradeResult(
         newSession.consecutiveWins += 1;
         newSession.consecutiveLosses = 0;
 
+        // Track whether we just entered recovery this trade
+        let justEnteredRecovery = false;
+
         if (newSession.isRecoveryMode) {
             newSession.recoveryWins += 1;
         }
 
         // Enter recovery mode: after any loss streak, the FIRST win triggers recovery.
-        // This happens regardless of whether total PnL is positive or negative.
-        // MM starts from base stake and levels up with each recovery win.
+        // MM MUST be applied at least once regardless of whether PnL is already positive.
         if (
             !newSession.isRecoveryMode &&
             config.activationTrigger === 'recovery_win' &&
@@ -312,12 +309,14 @@ export function processTradeResult(
             (newSession.losses > 0) // only if there was at least one loss previously in session
         ) {
             newSession.isRecoveryMode = true;
-            // The first qualifying win counts as recovery win #1
-            newSession.recoveryWins = newSession.consecutiveWins;
+            newSession.recoveryWins = 1;
+            justEnteredRecovery = true;
         }
 
-        // Recovery complete: PnL turned positive → full reset to base
-        if (newSession.isRecoveryMode && newSession.sessionPnl > 0) {
+        // Recovery complete: PnL turned positive → full reset to base.
+        // BUT: skip this check on the activation trade itself — MM must apply at least once.
+        // On subsequent recovery trades, if PnL is positive, recovery is done.
+        if (newSession.isRecoveryMode && !justEnteredRecovery && newSession.sessionPnl > 0) {
             newSession.isRecoveryMode = false;
             newSession.recoveryWins = 0;
             newSession.lossStreakAccumulatedLoss = 0;

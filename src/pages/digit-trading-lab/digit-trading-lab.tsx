@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { reaction } from 'mobx';
 import classNames from 'classnames';
 import Text from '@/components/shared_ui/text';
 import Icon from '@/components/shared_ui/icon/icon';
@@ -353,33 +354,30 @@ const DigitTradingLabInner = () => {
         emitToJournal(LogTypes.SELL, { currency: currentCurrency });
     }, [updateSession, currentCurrency, summary_card, transactions]);
 
-    // Keep stopTradingRef updated so the observer listener always calls the latest version
+    // Keep stopTradingRef updated so the reaction always calls the latest version
     stopTradingRef.current = stopTrading;
 
-    // ── Register listener for drawer Stop button clicks ──
+    // ── Watch drawer Stop button via MobX reaction on run_panel.is_running ──
+    // This is MORE reliable than observer events because the store's stopBot()
+    // calls unregisterBotListeners() which nukes all bot.click_stop listeners
+    // mid-iteration (Map.forEach + Map.delete = skipped callbacks).
     useEffect(() => {
-        // When user clicks Stop in the drawer, stop any running lab bot
-        const onDrawerStop = () => {
-            let hadLabRunning = false;
-            (Object.keys(runningLoopRef.current) as DigitContractType[]).forEach(ct => {
-                if (runningLoopRef.current[ct]) {
-                    hadLabRunning = true;
-                    stopTradingRef.current(ct, true);
-                }
-            });
-            // The store's onStopButtonClick → stopBot → onBotStopEvent → unregisterBotListeners()
-            // removes ALL bot.click_stop listeners (including ours). Re-register after a tick.
-            if (hadLabRunning) {
-                setTimeout(() => {
-                    observer.register('bot.click_stop', onDrawerStop);
-                }, 0);
-            }
-        };
-        observer.register('bot.click_stop', onDrawerStop);
-        return () => {
-            observer.unregister('bot.click_stop', onDrawerStop);
-        };
-    }, []);
+        if (!run_panel) return;
+
+        const dispose = reaction(
+            () => run_panel.is_running,
+            (isRunning) => {
+                if (isRunning) return; // only care about stop
+                (Object.keys(runningLoopRef.current) as DigitContractType[]).forEach(ct => {
+                    if (runningLoopRef.current[ct]) {
+                        stopTradingRef.current(ct, true);
+                    }
+                });
+            },
+        );
+
+        return () => dispose();
+    }, [run_panel]);
 
     // Cleanup on unmount — also reset drawer state
     useEffect(() => {
