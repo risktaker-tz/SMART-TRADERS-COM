@@ -6,17 +6,19 @@
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 
 // ───────────── Types ─────────────
-export type DigitContractType = 'over_under' | 'even_odd' | 'matches_differs';
+export type DigitContractType = 'over_under' | 'even_odd' | 'matches_differs' | 'rise_fall' | 'only_ups_downs';
 export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'compound_win' | 'compound_loss';
 export type TickSpeed = 'normal' | 'medium' | 'fast';
+export type DurationUnit = 't' | 's' | 'm' | 'h' | 'd';
 export type ActivationTrigger = 'loss' | 'win' | 'recovery_win';
-export type PredictionSide = 'over' | 'under' | 'even' | 'odd' | 'matches' | 'differs';
+export type PredictionSide = 'over' | 'under' | 'even' | 'odd' | 'matches' | 'differs' | 'rise' | 'fall' | 'only_ups' | 'only_downs';
 
 export interface ContractTypeConfig {
     baseStake: number;
     takeProfit: number;
     stopLoss: number;
     purchaseDuration: number;   // ticks (1-10, default 1)
+    durationUnit: DurationUnit;
     mmType: MmType;
     mmParam: number;
     activationTrigger: ActivationTrigger | null;
@@ -53,6 +55,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     activationTrigger: null,
     activationCount: 1,
     tickSpeed: 'normal',
+    durationUnit: 't',
     prediction: null,
 };
 
@@ -81,6 +84,10 @@ const PREDICTION_TO_CONTRACT: Record<PredictionSide, string> = {
     odd: 'DIGITODD',
     matches: 'DIGITMATCH',
     differs: 'DIGITDIFF',
+    rise: 'CALL',
+    fall: 'PUT',
+    only_ups: 'RUNHIGH',
+    only_downs: 'RUNLOW',
 };
 
 const NEEDS_BARRIER = new Set<string>(['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF']);
@@ -155,6 +162,23 @@ export function getSettlementPollInterval(speed: TickSpeed): number {
         case 'medium': return 300; // Faster polling for medium
         default: return 1500;
     }
+}
+
+export const DURATION_UNIT_OPTIONS: { value: DurationUnit; label: string; min: number; max: number }[] = [
+    { value: 't', label: 'Ticks', min: 1, max: 10 },
+    { value: 's', label: 'Seconds', min: 1, max: 15 },
+    { value: 'm', label: 'Minutes', min: 1, max: 60 },
+    { value: 'h', label: 'Hours', min: 1, max: 24 },
+    { value: 'd', label: 'Days', min: 1, max: 365 },
+];
+
+export function getDurationLimits(ct: DigitContractType, unit?: DurationUnit): { min: number; max: number } {
+    if (ct === 'only_ups_downs') return { min: 2, max: 5 };
+    if (ct === 'rise_fall' && unit) {
+        const opt = DURATION_UNIT_OPTIONS.find(o => o.value === unit);
+        return opt ? { min: opt.min, max: opt.max } : { min: 1, max: 10 };
+    }
+    return { min: 1, max: 10 };
 }
 
 // ───────────── Core: Calculate next stake ─────────────
@@ -368,6 +392,7 @@ export async function purchaseDigitContract(params: {
     contractType: string;
     barrier?: number;
     duration: number;         // ticks (1-10)
+    durationUnit?: DurationUnit;
 }): Promise<{ contract_id: string; buy_price: number; payout: number; balance_after: number; buy_time?: number; transaction_ids?: { buy: number }; error?: string } | null> {
     if (!api_base?.api) return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'API not connected' };
 
@@ -377,7 +402,7 @@ export async function purchaseDigitContract(params: {
         contract_type: params.contractType,
         currency: params.currency,
         duration: params.duration,
-        duration_unit: 't',
+        duration_unit: params.durationUnit || 't',
         symbol: params.symbol,
     };
 
@@ -534,18 +559,24 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             over_under: { ...DEFAULT_CONFIG },
             even_odd: { ...DEFAULT_CONFIG },
             matches_differs: { ...DEFAULT_CONFIG },
+            rise_fall: { ...DEFAULT_CONFIG, purchaseDuration: 3 },
+            only_ups_downs: { ...DEFAULT_CONFIG, purchaseDuration: 2 },
         };
         const parsed = JSON.parse(raw) as StoredConfig;
         return {
             over_under: { ...DEFAULT_CONFIG, ...parsed.over_under },
             even_odd: { ...DEFAULT_CONFIG, ...parsed.even_odd },
             matches_differs: { ...DEFAULT_CONFIG, ...parsed.matches_differs },
+            rise_fall: { ...DEFAULT_CONFIG, purchaseDuration: 3, ...parsed.rise_fall },
+            only_ups_downs: { ...DEFAULT_CONFIG, purchaseDuration: 2, ...parsed.only_ups_downs },
         };
     } catch {
         return {
             over_under: { ...DEFAULT_CONFIG },
             even_odd: { ...DEFAULT_CONFIG },
             matches_differs: { ...DEFAULT_CONFIG },
+            rise_fall: { ...DEFAULT_CONFIG, purchaseDuration: 3 },
+            only_ups_downs: { ...DEFAULT_CONFIG, purchaseDuration: 2 },
         };
     }
 }

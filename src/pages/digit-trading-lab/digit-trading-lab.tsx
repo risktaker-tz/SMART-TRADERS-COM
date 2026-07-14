@@ -36,6 +36,9 @@ import {
     TICK_SPEED_OPTIONS,
     getTickDelay,
     getSettlementPollInterval,
+    DurationUnit,
+    DURATION_UNIT_OPTIONS,
+    getDurationLimits,
 } from './digit-trading-engine';
 import './digit-trading-lab.scss';
 
@@ -44,6 +47,8 @@ const CONTRACT_TYPES: { value: DigitContractType; label: string }[] = [
     { value: 'over_under', label: 'Over/Under' },
     { value: 'even_odd', label: 'Even/Odd' },
     { value: 'matches_differs', label: 'Matches/Differs' },
+    { value: 'rise_fall', label: 'Rise/Fall' },
+    { value: 'only_ups_downs', label: 'Only Ups/Downs' },
 ];
 
 const ANALYSIS_STORAGE_KEY = 'digit_trading_lab_config';
@@ -94,6 +99,8 @@ const DigitTradingLabInner = () => {
         over_under: { ...DEFAULT_SESSION },
         even_odd: { ...DEFAULT_SESSION },
         matches_differs: { ...DEFAULT_SESSION },
+        rise_fall: { ...DEFAULT_SESSION },
+        only_ups_downs: { ...DEFAULT_SESSION },
     });
 
     // ── Refs to avoid stale closures ──
@@ -106,17 +113,17 @@ const DigitTradingLabInner = () => {
 
     // Unsubscribe refs per contract type
     const unsubRefs = useRef<Record<DigitContractType, (() => void) | null>>({
-        over_under: null, even_odd: null, matches_differs: null,
+        over_under: null, even_odd: null, matches_differs: null, rise_fall: null, only_ups_downs: null,
     });
 
     // Running loop refs per contract type
     const runningLoopRef = useRef<Record<DigitContractType, boolean>>({
-        over_under: false, even_odd: false, matches_differs: false,
+        over_under: false, even_odd: false, matches_differs: false, rise_fall: false, only_ups_downs: false,
     });
 
     // Purchase-in-flight guard per contract type (prevents concurrent API calls in fast mode)
     const purchaseInFlightRef = useRef<Record<DigitContractType, boolean>>({
-        over_under: false, even_odd: false, matches_differs: false,
+        over_under: false, even_odd: false, matches_differs: false, rise_fall: false, only_ups_downs: false,
     });
 
     useEffect(() => { saveAnalysisPrefs({ contractType, tickCount, barrier }); }, [contractType, tickCount, barrier]);
@@ -177,6 +184,7 @@ const DigitTradingLabInner = () => {
             contractType: derivType,
             barrier: needsBarrier ? currentBarrier : undefined,
             duration: config.purchaseDuration,
+            durationUnit: configsRef.current[ct].durationUnit,
         });
 
         // Clear purchase-in-flight immediately after API returns
@@ -281,7 +289,7 @@ const DigitTradingLabInner = () => {
                     }, tickDelay);
                 }
             },
-            getSettlementPollInterval(config.tickSpeed),
+            configsRef.current[ct].durationUnit !== 't' ? 5000 : getSettlementPollInterval(config.tickSpeed),
         );
 
         unsubRefs.current[ct] = unsubscribe;
@@ -504,6 +512,46 @@ const DigitTradingLabInner = () => {
                             ]}
                             panelLabel='Matches/Differs'
                             panelColor='#22c55e'
+                        />
+                    </>
+                )}
+                {contractType === 'rise_fall' && (
+                    <>
+                        <RiseFallPanel quotes={quotes} tickCount={tickCount} />
+                        <TradingPanel
+                            contractType='rise_fall'
+                            config={configs.rise_fall}
+                            session={sessions.rise_fall}
+                            updateConfig={updateConfig}
+                            startTrading={startTrading}
+                            stopTrading={stopTrading}
+                            resetSession={resetSession}
+                            predictionOptions={[
+                                { value: 'rise' as PredictionSide, label: 'Rise' },
+                                { value: 'fall' as PredictionSide, label: 'Fall' },
+                            ]}
+                            panelLabel='Rise/Fall'
+                            panelColor='#3b82f6'
+                        />
+                    </>
+                )}
+                {contractType === 'only_ups_downs' && (
+                    <>
+                        <OnlyUpsDownsPanel quotes={quotes} tickCount={tickCount} />
+                        <TradingPanel
+                            contractType='only_ups_downs'
+                            config={configs.only_ups_downs}
+                            session={sessions.only_ups_downs}
+                            updateConfig={updateConfig}
+                            startTrading={startTrading}
+                            stopTrading={stopTrading}
+                            resetSession={resetSession}
+                            predictionOptions={[
+                                { value: 'only_ups' as PredictionSide, label: 'Only Ups' },
+                                { value: 'only_downs' as PredictionSide, label: 'Only Downs' },
+                            ]}
+                            panelLabel='Only Ups/Downs'
+                            panelColor='#f59e0b'
                         />
                     </>
                 )}
@@ -842,6 +890,144 @@ const MatchesDiffersPanel = ({ quotes, decimalPlaces, tickCount, barrier }: { qu
     );
 };
 
+// --------------- Rise/Fall Panel ---------------
+const RiseFallPanel = ({ quotes, tickCount }: { quotes: number[]; tickCount: number }) => {
+    const [consecutiveCount, setConsecutiveCount] = useState(0);
+    const [currentType, setCurrentType] = useState<'rise' | 'fall' | null>(null);
+    const lastProcessedRef = useRef<number | null>(null);
+    const currentTypeRef = useRef<'rise' | 'fall' | null>(null);
+
+    const data = useMemo(() => {
+        const relevant = quotes.slice(-tickCount);
+        if (!relevant.length || relevant.length < 2) return null;
+        let riseCount = 0;
+        const strip: { letter: string; type: string }[] = [];
+        for (let i = 1; i < relevant.length; i++) {
+            if (relevant[i] > relevant[i - 1]) { riseCount++; strip.push({ letter: 'R', type: 'rise' }); }
+            else if (relevant[i] < relevant[i - 1]) { strip.push({ letter: 'F', type: 'fall' }); }
+            else { strip.push({ letter: '=', type: 'neutral' }); }
+        }
+        const fallCount = strip.filter(s => s.type === 'fall').length;
+        const total = (riseCount + fallCount) || 1;
+        return { riseCount, fallCount, risePct: (riseCount / total) * 100, fallPct: (fallCount / total) * 100, last10: strip.slice(-10) };
+    }, [quotes, tickCount]);
+
+    useEffect(() => {
+        if (quotes.length < 2) { currentTypeRef.current = null; lastProcessedRef.current = null; setConsecutiveCount(0); setCurrentType(null); return; }
+        const lastQuote = quotes[quotes.length - 1];
+        const prevQuote = quotes[quotes.length - 2];
+        if (!lastQuote || !prevQuote || lastProcessedRef.current === lastQuote) return;
+        lastProcessedRef.current = lastQuote;
+        if (lastQuote > prevQuote) {
+            if (currentTypeRef.current === 'rise') { setConsecutiveCount(prev => prev + 1); }
+            else { currentTypeRef.current = 'rise'; setConsecutiveCount(1); setCurrentType('rise'); }
+        } else if (lastQuote < prevQuote) {
+            if (currentTypeRef.current === 'fall') { setConsecutiveCount(prev => prev + 1); }
+            else { currentTypeRef.current = 'fall'; setConsecutiveCount(1); setCurrentType('fall'); }
+        }
+    }, [quotes]);
+
+    if (!data) return <div className='dtl__section'><div className='dtl__empty'><Text size='xs' color='less-prominent'>Waiting for data...</Text></div></div>;
+    const showCounter = consecutiveCount > 0 && currentType !== null;
+    return (
+        <div className='dtl__section'>
+            <div className='dtl__section-header'>
+                <Text size='m' weight='bold' color='prominent'>Rise/Fall Analysis</Text>
+                {showCounter && <ConsecutiveBadge count={consecutiveCount} type={currentType!} typeLabel={currentType === 'rise' ? 'Rise' : 'Fall'} />}
+            </div>
+            <LiveStrip items={data.last10} />
+            <CompetitionBar leftLabel='Rise' rightLabel='Fall' leftPct={data.risePct} rightPct={data.fallPct} leftColor='#3b82f6' rightColor='#f87171' />
+            <CountBoxes leftLabel='Rise' rightLabel='Fall' leftCount={data.riseCount} rightCount={data.fallCount} leftColor='#3b82f6' rightColor='#f87171' />
+            <ProbComparison rows={[
+                { label: 'Rise', theoretical: '50.0%', observed: `${data.risePct.toFixed(1)}%`, observedColor: data.risePct >= 50 ? '#22c55e' : '#f87171' },
+                { label: 'Fall', theoretical: '50.0%', observed: `${data.fallPct.toFixed(1)}%`, observedColor: data.fallPct >= 50 ? '#22c55e' : '#f87171' },
+            ]} />
+        </div>
+    );
+};
+
+// --------------- Only Ups/Downs Panel ---------------
+const OnlyUpsDownsPanel = ({ quotes, tickCount }: { quotes: number[]; tickCount: number }) => {
+    const [consecutiveCount, setConsecutiveCount] = useState(0);
+    const [currentType, setCurrentType] = useState<'rise' | 'fall' | null>(null);
+    const lastProcessedRef = useRef<number | null>(null);
+    const currentTypeRef = useRef<'rise' | 'fall' | null>(null);
+
+    const STREAK_LEVELS = ['Normal', 'Medium', 'Strong', 'Extreme'] as const;
+    type StreakLevel = typeof STREAK_LEVELS[number];
+
+    const getStreakLevel = (count: number): StreakLevel | null => {
+        if (count >= 5) return 'Extreme';
+        if (count >= 4) return 'Strong';
+        if (count >= 3) return 'Medium';
+        if (count >= 2) return 'Normal';
+        return null;
+    };
+
+    const data = useMemo(() => {
+        const relevant = quotes.slice(-tickCount);
+        if (!relevant.length || relevant.length < 2) return null;
+        let riseCount = 0;
+        const strip: { letter: string; type: string }[] = [];
+        for (let i = 1; i < relevant.length; i++) {
+            if (relevant[i] > relevant[i - 1]) { riseCount++; strip.push({ letter: 'R', type: 'rise' }); }
+            else if (relevant[i] < relevant[i - 1]) { strip.push({ letter: 'F', type: 'fall' }); }
+            else { strip.push({ letter: '=', type: 'neutral' }); }
+        }
+        const fallCount = strip.filter(s => s.type === 'fall').length;
+        const total = (riseCount + fallCount) || 1;
+        return { riseCount, fallCount, risePct: (riseCount / total) * 100, fallPct: (fallCount / total) * 100, last10: strip.slice(-10) };
+    }, [quotes, tickCount]);
+
+    useEffect(() => {
+        if (quotes.length < 2) { currentTypeRef.current = null; lastProcessedRef.current = null; setConsecutiveCount(0); setCurrentType(null); return; }
+        const lastQuote = quotes[quotes.length - 1];
+        const prevQuote = quotes[quotes.length - 2];
+        if (!lastQuote || !prevQuote || lastProcessedRef.current === lastQuote) return;
+        lastProcessedRef.current = lastQuote;
+        if (lastQuote > prevQuote) {
+            if (currentTypeRef.current === 'rise') { setConsecutiveCount(prev => prev + 1); }
+            else { currentTypeRef.current = 'rise'; setConsecutiveCount(1); setCurrentType('rise'); }
+        } else if (lastQuote < prevQuote) {
+            if (currentTypeRef.current === 'fall') { setConsecutiveCount(prev => prev + 1); }
+            else { currentTypeRef.current = 'fall'; setConsecutiveCount(1); setCurrentType('fall'); }
+        }
+    }, [quotes]);
+
+    if (!data) return <div className='dtl__section'><div className='dtl__empty'><Text size='xs' color='less-prominent'>Waiting for data...</Text></div></div>;
+
+    const streakLevel = getStreakLevel(consecutiveCount);
+    const showSignal = streakLevel !== null && currentType !== null;
+    const signalColor = currentType === 'rise' ? '#22c55e' : '#f87171';
+    const signalBg = currentType === 'rise' ? '#22c55e' : '#f87171';
+    const signalDirection = currentType === 'rise' ? 'Only Ups' : 'Only Downs';
+
+    return (
+        <div className='dtl__section'>
+            <div className='dtl__section-header'>
+                <Text size='m' weight='bold' color='prominent'>Only Ups/Downs Analysis</Text>
+                {showSignal && (
+                    <div style={{
+                        padding: '2px 10px', borderRadius: 4, background: `${signalBg}22`,
+                        border: `1px solid ${signalBg}66`, borderLeft: `3px solid ${signalBg}`,
+                    }}>
+                        <Text size='xs' weight='bold' style={{ color: signalColor }}>
+                            {consecutiveCount}x {streakLevel} {signalDirection}
+                        </Text>
+                    </div>
+                )}
+            </div>
+            <LiveStrip items={data.last10} />
+            <CompetitionBar leftLabel='Rise' rightLabel='Fall' leftPct={data.risePct} rightPct={data.fallPct} leftColor='#22c55e' rightColor='#f87171' />
+            <CountBoxes leftLabel='Rise' rightLabel='Fall' leftCount={data.riseCount} rightCount={data.fallCount} leftColor='#22c55e' rightColor='#f87171' />
+            <ProbComparison rows={[
+                { label: 'Rise', theoretical: '50.0%', observed: `${data.risePct.toFixed(1)}%`, observedColor: data.risePct >= 50 ? '#22c55e' : '#f87171' },
+                { label: 'Fall', theoretical: '50.0%', observed: `${data.fallPct.toFixed(1)}%`, observedColor: data.fallPct >= 50 ? '#22c55e' : '#f87171' },
+            ]} />
+        </div>
+    );
+};
+
 // ═══════════════════════════════════════════════════════════════════
 // TRADING PANEL — Always-visible config + Prediction + Start/Stop + Stats
 // ═══════════════════════════════════════════════════════════════════
@@ -953,7 +1139,27 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                         <NumberField label='Base Stake ($)' hint='Initial amount per trade' value={config.baseStake} onChange={v => updateConfig(contractType, { baseStake: v })} min={0.35} step={0.01} />
                         <NumberField label='Take Profit ($)' hint='Stop when session profit reaches this' value={config.takeProfit} onChange={v => updateConfig(contractType, { takeProfit: v })} min={0} step={0.5} />
                         <NumberField label='Stop Loss ($)' hint='Stop when session loss reaches this' value={config.stopLoss} onChange={v => updateConfig(contractType, { stopLoss: v })} min={0} step={0.5} />
-                        <NumberField label='Duration (ticks)' hint='Ticks per contract (1-10)' value={config.purchaseDuration} onChange={v => updateConfig(contractType, { purchaseDuration: Math.min(10, Math.max(1, Math.round(v))) })} min={1} max={10} step={1} />
+                        <NumberField
+                            label={contractType === 'rise_fall' ? 'Duration' : 'Duration (ticks)'}
+                            hint={contractType === 'rise_fall' ? `Duration per contract (1-${getDurationLimits(contractType, config.durationUnit).max})` : 'Ticks per contract (1-10)'}
+                            value={config.purchaseDuration}
+                            onChange={v => {
+                                const limits = getDurationLimits(contractType, config.durationUnit);
+                                updateConfig(contractType, { purchaseDuration: Math.min(limits.max, Math.max(limits.min, Math.round(v))) });
+                            }}
+                            min={getDurationLimits(contractType, config.durationUnit).min}
+                            max={getDurationLimits(contractType, config.durationUnit).max}
+                            step={1}
+                        />
+                        {contractType === 'rise_fall' && (
+                            <DropdownField
+                                label='Duration Unit'
+                                hint='Time unit for contract duration'
+                                value={config.durationUnit}
+                                options={DURATION_UNIT_OPTIONS.map(o => ({ value: o.value, label: o.label }))}
+                                onChange={v => updateConfig(contractType, { durationUnit: v as DurationUnit })}
+                            />
+                        )}
                         <DropdownField
                             label='Tick Speed'
                             hint='Execution speed between trades'
