@@ -42,6 +42,12 @@ import {
     getDurationLimits,
     computeExpiryEpoch,
     formatCountdown,
+    StakeMode,
+    EntryCondition,
+    STAKE_MODE_OPTIONS,
+    ENTRY_CONDITION_OPTIONS,
+    checkSecondLeastToLeastCondition,
+    getDigitMarkets,
 } from './digit-trading-engine';
 import { contract_stages } from '@/constants/contract-stage';
 import './digit-trading-lab.scss';
@@ -144,6 +150,17 @@ const DigitTradingLabInner = () => {
         over_under: false, even_odd: false, matches_differs: false, rise_fall: false, only_ups_downs: false,
     });
 
+    // ── Entry condition refs for matches/differs ──
+    // Tracks the previous digit count snapshot to detect changes
+    const conditionSnapshotRef = useRef<Record<DigitContractType, number[] | null>>({
+        over_under: null, even_odd: null, matches_differs: null, rise_fall: null, only_ups_downs: null,
+    });
+    // For auto-mode: stores the resolved { symbol, barrier } when condition triggers
+    const autoConditionResultRef = useRef<{ symbol: string; barrier: number } | null>(null);
+    // Ref to digits from context (for condition checking in fireTrade closure)
+    const digitsRef = useRef(quotes);
+    useEffect(() => { digitsRef.current = quotes; }, [quotes]);
+
     // ── Tick countdown re-render every second via common.server_time ──
     useEffect(() => {
         if (!common) return;
@@ -181,14 +198,53 @@ const DigitTradingLabInner = () => {
     }, []);
 
     // ── Fire a single trade (uses refs to avoid stale closures) ──
-    const fireTrade = useCallback(async (ct: DigitContractType) => {
+    const fireTrade = useCallback(async (ct: DigitContractType, overrideSymbol?: string, overrideBarrier?: number) => {
         const config = configsRef.current[ct];
         const session = sessionsRef.current[ct];
-        const currentBarrier = barrierRef.current;
+        let currentBarrier = barrierRef.current;
+        let tradeSymbol = currentSymbol;
         const isFast = config.tickSpeed === 'fast';
 
         // Guard: check runningLoopRef (immediate) — the authoritative stop signal
         if (!config.prediction || !runningLoopRef.current[ct] || !session.isRunning) return;
+
+        // ── Entry condition gate for matches/differs ──
+        if (ct === 'matches_differs' && config.entryCondition !== 'none') {
+            const useAuto = config.entryConditionMarket === '__auto__';
+
+            if (useAuto) {
+                // Auto mode: check if auto scanner found a trigger
+                const autoResult = autoConditionResultRef.current;
+                if (autoResult) {
+                    tradeSymbol = autoResult.symbol;
+                    currentBarrier = autoResult.barrier;
+                    autoConditionResultRef.current = null; // consume it
+                } else {
+                    // No trigger yet — reschedule check on next tick
+                    if (isFast) {
+                        setTimeout(() => { if (runningLoopRef.current[ct]) fireTrade(ct); }, 500);
+                    }
+                    return;
+                }
+            } else {
+                // Single market mode: check condition on current market's digits
+                const digits = digitsRef.current;
+                const dp = streamDecimalPlaces ?? 2;
+                const digitValues = digits.length ? digits : quotes.slice(-tickCount).map(q => Number(q.toFixed(dp).slice(-1)));
+                const checkResult = checkSecondLeastToLeastCondition(digitValues, tickCount, conditionSnapshotRef.current[ct]);
+                conditionSnapshotRef.current[ct] = checkResult.newSnapshot;
+
+                if (!checkResult.triggered) {
+                    // Condition not met — reschedule check
+                    if (isFast) {
+                        setTimeout(() => { if (runningLoopRef.current[ct]) fireTrade(ct); }, 500);
+                    }
+                    return;
+                }
+                // Condition triggered — use the detected barrier digit
+                currentBarrier = checkResult.barrier;
+            }
+        }
 
         // Guard: prevent concurrent purchase API calls
         // - Normal/medium: use isWaitingForSettlement (sequential: settle → purchase)
@@ -214,7 +270,7 @@ const DigitTradingLabInner = () => {
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
             if (!runningLoopRef.current[ct]) { purchaseInFlightRef.current[ct] = false; return; }
             result = await purchaseDigitContract({
-                symbol: currentSymbol,
+                symbol: tradeSymbol,
                 currency: currentCurrency,
                 stake: session.currentStake,
                 contractType: derivType,
@@ -593,8 +649,136 @@ const DigitTradingLabInner = () => {
                 observer.unregister('bot.contract', summary_card?.onBotContractEvent);
                 observer.unregister('bot.contract', transactions?.onBotContractEvent);
             } catch (e) { /* non-critical */ }
+            // Clean up auto-scanner subscriptions
+            autoScannerCleanupRef.current();
         };
     }, [run_panel, summary_card, transactions]);
+
+    // ── Auto-market condition scanner for matches/differs ──
+    // When entryConditionMarket === '__auto__', subscribes to ticks from all R_* markets
+    // in parallel and checks the condition on each. When triggered, sets autoConditionResultRef.
+    const autoScannerCleanupRef = useRef<() => void>(() => {});
+    const autoScannerSnapshotsRef = useRef<Record<string, number[]>>({});
+
+    useEffect(() => {
+        const mdConfig = configsRef.current.matches_differs;
+        if (mdConfig.entryCondition !== 'second_least_to_least' || mdConfig.entryConditionMarket !== '__auto__') {
+            autoScannerCleanupRef.current();
+            autoScannerSnapshotsRef.current = {};
+            return;
+        }
+        if (!runningLoopRef.current.matches_differs) {
+            autoScannerCleanupRef.current();
+            return;
+        }
+
+        let active = true;
+        const markets = getDigitMarkets();
+        if (!markets.length) { autoScannerCleanupRef.current = () => {}; return; }
+
+        // Subscribe to ticks for each market (staggered to avoid rate limits)
+        const subscriptions: Array<{ unsub: () => void; symbol: string; digits: number[] }> = [];
+
+        const subscribeMarket = async (market: { symbol: string; display_name: string }, index: number) => {
+            if (!active) return;
+            // Stagger subscriptions by 200ms each to avoid rate limits
+            await new Promise(r => setTimeout(r, index * 200));
+            if (!active) return;
+
+            try {
+                const { analysis_api } = await import('@/external/bot-skeleton');
+                await (analysis_api as any).init?.();
+                if (!analysis_api?.api || !active) return;
+
+                const subResp: any = await analysis_api.api.send({ ticks: market.symbol, subscribe: 1 });
+                if (!active) return;
+
+                const subId = subResp?.subscription?.id;
+                const localDigits: number[] = [];
+                const localSnapshot: number[] | null = null;
+
+                // Process initial tick
+                if (subResp?.tick?.quote !== undefined) {
+                    const q = Number(subResp.tick.quote);
+                    if (Number.isFinite(q)) {
+                        const str = q.toFixed(2);
+                        const d = parseInt(str.slice(-1));
+                        if (!isNaN(d)) localDigits.push(d);
+                    }
+                }
+
+                const msgSub = analysis_api.api.onMessage()?.subscribe(({ data }: { data: any }) => {
+                    if (!active || !runningLoopRef.current.matches_differs) return;
+                    if (data?.msg_type !== 'tick' || data?.tick?.symbol !== market.symbol) return;
+                    if (subId && data?.subscription?.id !== subId) return;
+
+                    const quote = data.tick?.quote;
+                    if (quote === undefined) return;
+                    const q = Number(quote);
+                    if (!Number.isFinite(q)) return;
+                    const str = q.toFixed(2);
+                    const d = parseInt(str.slice(-1));
+                    if (isNaN(d)) return;
+                    localDigits.push(d);
+                    if (localDigits.length > 20000) localDigits.shift();
+
+                    // Check condition on this market
+                    const windowSize = configsRef.current.matches_differs.purchaseDuration === 1
+                        ? tickCount : tickCount;
+                    const result = checkSecondLeastToLeastCondition(localDigits, windowSize, localSnapshot);
+                    // Update snapshot in closure (we can't use a ref easily here, so use the subscriptions array)
+                    const entry = subscriptions.find(s => s.symbol === market.symbol);
+                    if (entry) {
+                        const snap = autoScannerSnapshotsRef.current[market.symbol];
+                        autoScannerSnapshotsRef.current[market.symbol] = result.newSnapshot;
+                    }
+
+                    if (result.triggered && !autoConditionResultRef.current) {
+                        autoConditionResultRef.current = { symbol: market.symbol, barrier: result.barrier };
+                    }
+                });
+
+                subscriptions.push({ unsub: () => msgSub?.unsubscribe?.(), symbol: market.symbol, digits: localDigits });
+                autoScannerSnapshotsRef.current[market.symbol] = null;
+            } catch (e) {
+                // Failed to subscribe to this market — skip it
+            }
+        };
+
+        // Subscribe to all markets (staggered)
+        markets.forEach((m, i) => subscribeMarket(m, i));
+
+        autoScannerCleanupRef.current = () => {
+            active = false;
+            subscriptions.forEach(s => {
+                try { s.unsub(); } catch (e) { /* ignore */ }
+            });
+            subscriptions.length = 0;
+            autoScannerSnapshotsRef.current = {};
+        };
+
+        return () => { autoScannerCleanupRef.current(); };
+    }, [runningLoopRef.current.matches_differs, configsRef.current.matches_differs.entryCondition, configsRef.current.matches_differs.entryConditionMarket, tickCount]);
+
+    // ── Non-fast mode: poll for condition trigger in matches/differs ──
+    // In normal/medium mode, fireTrade only runs once per settlement cycle.
+    // We need a periodic check that re-triggers fireTrade when the condition becomes true.
+    useEffect(() => {
+        const mdConfig = configsRef.current.matches_differs;
+        if (mdConfig.entryCondition === 'none' || mdConfig.entryConditionMarket === '__auto__') return;
+        if (mdConfig.tickSpeed === 'fast') return; // fast mode handles its own rescheduling
+        if (!runningLoopRef.current.matches_differs) return;
+
+        const interval = setInterval(() => {
+            if (!runningLoopRef.current.matches_differs) return;
+            const session = sessionsRef.current.matches_differs;
+            if (session.isWaitingForSettlement || session.isRunning === false) return;
+            // Try to fire — the condition gate inside fireTrade will check and reschedule if not met
+            fireTrade('matches_differs');
+        }, 1000);
+
+        return () => clearInterval(interval);
+    }, [runningLoopRef.current.matches_differs, fireTrade]);
 
     // Reset session
     const resetSession = useCallback((ct: DigitContractType) => {
@@ -766,7 +950,7 @@ const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount,
     useOnClickOutside(ref, () => setOpen(false));
 
     const selected = CONTRACT_TYPES.find(t => t.value === contractType)?.label;
-    const showBarrier = contractType === 'over_under' || contractType === 'matches_differs';
+    const showBarrier = (contractType === 'over_under' || contractType === 'matches_differs') && !(contractType === 'matches_differs' && configs.matches_differs.entryCondition !== 'none');
 
     return (
         <div className='dtl__section'>
@@ -1379,7 +1563,18 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                 <div className='dtl__mm-body'>
                     {/* Base Stake + Take Profit + Stop Loss + Duration */}
                     <div className='dtl__mm-row'>
-                        <NumberField label='Base Stake ($)' hint='Initial amount per trade' value={config.baseStake} onChange={v => updateConfig(contractType, { baseStake: v })} min={0.35} step={0.01} />
+                        <DropdownField
+                            label='Stake Mode'
+                            hint='How to determine stake per trade'
+                            value={config.stakeMode}
+                            options={STAKE_MODE_OPTIONS.map(o => ({ value: o.value, label: o.label }))}
+                            onChange={v => updateConfig(contractType, { stakeMode: v as StakeMode })}
+                        />
+                        {config.stakeMode === 'fixed' ? (
+                            <NumberField label='Base Stake ($)' hint='Initial amount per trade' value={config.baseStake} onChange={v => updateConfig(contractType, { baseStake: v })} min={0.35} step={0.01} />
+                        ) : (
+                            <NumberField label='Balance %' hint='Percentage of balance to stake per trade' value={config.percentageStake} onChange={v => updateConfig(contractType, { percentageStake: v })} min={0.01} max={100} step={0.01} suffix='%' />
+                        )}
                         <NumberField label='Take Profit ($)' hint='Stop when session profit reaches this' value={config.takeProfit} onChange={v => updateConfig(contractType, { takeProfit: v })} min={0} step={0.5} />
                         <NumberField label='Stop Loss ($)' hint='Stop when session loss reaches this' value={config.stopLoss} onChange={v => updateConfig(contractType, { stopLoss: v })} min={0} step={0.5} />
                         <NumberField
@@ -1487,6 +1682,28 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                         : config.activationTrigger === 'win'
                                         ? 'Money management kicks in after this many consecutive wins'
                                         : 'Recovery activates on the first win after any loss streak. MM starts from base stake and levels up until PnL is positive.'}
+                                </Text>
+                            </div>
+                        </div>
+                    )}
+                    {/* Entry Condition — Matches/Differs only */}
+                    {contractType === 'matches_differs' && (
+                        <div className='dtl__mm-row dtl__mm-row--activation'>
+                            <div className='dtl__mm-field dtl__mm-field--full'>
+                                <Text size='s' color='less-prominent'>Entry Condition</Text>
+                                <div className='dtl__mm-activation'>
+                                    <DropdownField
+                                        label=''
+                                        value={config.entryCondition}
+                                        options={ENTRY_CONDITION_OPTIONS.map(o => ({ value: o.value, label: o.label }))}
+                                        onChange={v => updateConfig(contractType, { entryCondition: v as EntryCondition })}
+                                        noLabel
+                                    />
+                                </div>
+                                <Text size='xxs' color='less-prominent' className='dtl__mm-activation-hint'>
+                                    {config.entryCondition === 'none'
+                                        ? 'No condition — bot trades every cycle immediately'
+                                        : 'Waits for the 2nd least appearing digit to drop 2+ ticks below the least. Barrier is auto-detected.'}
                                 </Text>
                             </div>
                         </div>

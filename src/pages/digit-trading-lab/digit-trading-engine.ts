@@ -12,9 +12,14 @@ export type TickSpeed = 'normal' | 'medium' | 'fast';
 export type DurationUnit = 't' | 's' | 'm' | 'h' | 'd';
 export type ActivationTrigger = 'loss' | 'win' | 'recovery_win';
 export type PredictionSide = 'over' | 'under' | 'even' | 'odd' | 'matches' | 'differs' | 'rise' | 'fall' | 'only_ups' | 'only_downs';
+export type StakeMode = 'fixed' | 'percentage';
+export type EntryCondition = 'none' | 'second_least_to_least';
+export type EntryConditionMarket = string; // symbol like 'R_100' or '__auto__'
 
 export interface ContractTypeConfig {
     baseStake: number;
+    stakeMode: StakeMode;
+    percentageStake: number; // 0.01 – 100, only used when stakeMode === 'percentage'
     takeProfit: number;
     stopLoss: number;
     purchaseDuration: number;   // ticks (1-10, default 1)
@@ -25,6 +30,8 @@ export interface ContractTypeConfig {
     activationCount: number;
     tickSpeed: TickSpeed;
     prediction: PredictionSide | null;
+    entryCondition: EntryCondition; // matches/differs only
+    entryConditionMarket: EntryConditionMarket; // '__auto__' for all markets, or specific symbol
 }
 
 export interface SessionState {
@@ -47,6 +54,8 @@ export interface SessionState {
 // ───────────── Defaults ─────────────
 export const DEFAULT_CONFIG: ContractTypeConfig = {
     baseStake: 0.35,
+    stakeMode: 'fixed',
+    percentageStake: 10,
     takeProfit: 10,
     stopLoss: 10,
     purchaseDuration: 1,
@@ -57,6 +66,8 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     tickSpeed: 'normal',
     durationUnit: 't',
     prediction: null,
+    entryCondition: 'none',
+    entryConditionMarket: '__auto__',
 };
 
 export const DEFAULT_SESSION: SessionState = {
@@ -172,6 +183,16 @@ export const DURATION_UNIT_OPTIONS: { value: DurationUnit; label: string; min: n
     { value: 'd', label: 'Days', min: 1, max: 365 },
 ];
 
+export const STAKE_MODE_OPTIONS: { value: StakeMode; label: string; description: string }[] = [
+    { value: 'fixed', label: 'Base Stake', description: 'Use a fixed amount per trade' },
+    { value: 'percentage', label: '% of Balance', description: 'Use X% of account balance per trade' },
+];
+
+export const ENTRY_CONDITION_OPTIONS: { value: EntryCondition; label: string; description: string }[] = [
+    { value: 'none', label: 'None (Immediate)', description: 'Trade every cycle without conditions' },
+    { value: 'second_least_to_least', label: '2nd Least → Least Digit', description: 'Wait for 2nd least digit to drop 2+ ticks below the least digit' },
+];
+
 export function getDurationLimits(ct: DigitContractType, unit?: DurationUnit): { min: number; max: number } {
     if (ct === 'only_ups_downs') return { min: 2, max: 5 };
     if (ct === 'rise_fall' && unit) {
@@ -216,12 +237,17 @@ export function calculateNextStake(
     session: SessionState,
     currentBalance: number,
 ): number {
-    const { mmType, mmParam, activationTrigger, activationCount, baseStake } = config;
+    const { mmType, mmParam, activationTrigger, activationCount, baseStake, stakeMode, percentageStake } = config;
     const {
         consecutiveLosses, consecutiveWins,
         isRecoveryMode, recoveryWins, sessionPnl,
         lossStreakAccumulatedLoss, currentStake, lastProfit,
     } = session;
+
+    // Compute the effective base stake (before MM)
+    const effectiveBase = stakeMode === 'percentage'
+        ? Math.max(0.35, (currentBalance * Math.min(100, Math.max(0.01, percentageStake))) / 100)
+        : baseStake;
 
     // Check activation: only apply MM if activation condition is met
     const activationMet = checkActivation(
@@ -231,13 +257,13 @@ export function calculateNextStake(
     );
 
     if (!activationMet || mmType === 'none') {
-        return baseStake;
+        return effectiveBase;
     }
 
-    // In recovery mode, apply MM formula using baseStake as the starting point
+    // In recovery mode, apply MM formula using effectiveBase as the starting point
     // and scale up by recovery level (how many recovery trades have passed)
     if (isRecoveryMode && recoveryWins >= 1) {
-        return applyMmFromBase(mmType, mmParam, baseStake, currentBalance, lastProfit, lossStreakAccumulatedLoss, recoveryWins);
+        return applyMmFromBase(mmType, mmParam, effectiveBase, currentBalance, lastProfit, lossStreakAccumulatedLoss, recoveryWins);
     }
 
     return applyMmFormula(mmType, mmParam, currentStake, currentBalance, lastProfit, lossStreakAccumulatedLoss);
@@ -411,6 +437,84 @@ export function processTradeResult(
     newSession.currentStake = nextStake;
 
     return { session: newSession, shouldStop: false, stopReason: null, nextStake };
+}
+
+// ───────────── Entry Condition: Digit Distribution Analysis ─────────────
+
+/**
+ * Compute digit counts (0–9) from the last N digits.
+ * Returns array of 10 counts.
+ */
+export function computeDigitCounts(digits: number[], windowSize: number): number[] {
+    const counts = new Array(10).fill(0) as number[];
+    const relevant = digits.slice(-windowSize);
+    for (const d of relevant) {
+        if (d >= 0 && d <= 9) counts[d]++;
+    }
+    return counts;
+}
+
+/**
+ * Sort digits by count ascending, return [{digit, count}, ...] least-first.
+ */
+function rankDigitsByCount(counts: number[]): { digit: number; count: number }[] {
+    const ranked = counts.map((count, digit) => ({ digit, count }));
+    ranked.sort((a, b) => a.count - b.count || a.digit - b.digit);
+    return ranked;
+}
+
+/**
+ * Check "second least → least" condition.
+ *
+ * Logic: Track the digit distribution. Identify the least appearing digit (L)
+ * and the second least appearing digit (SL). The condition triggers when
+ * SL's count drops by 2 or more ticks compared to L's count, meaning SL
+ * has now become the new least (or tied for least) by a margin of 2+.
+ *
+ * Specifically: if SL_count - L_count <= -2 (SL is now 2+ below L),
+ * the condition is met. The triggering digit is SL (the digit that dropped).
+ *
+ * Returns the barrier digit (0-9) if condition is met, or null otherwise.
+ */
+export function checkSecondLeastToLeastCondition(digits: number[], windowSize: number, prevSnapshot: number[] | null): { triggered: boolean; barrier: number; newSnapshot: number[] } | null {
+    const counts = computeDigitCounts(digits, windowSize);
+    const ranked = rankDigitsByCount(counts);
+
+    if (ranked.length < 2) return { triggered: false, barrier: 0, newSnapshot: counts };
+
+    const least = ranked[0];
+    const secondLeast = ranked[1];
+
+    // Condition: second least digit's count is now at least 2 below the least digit's count
+    // This means the second least has "fallen" past the least by 2+ ticks
+    // (e.g., least was digit 3 with 90 counts, second least was digit 7 with 92 counts.
+    //  Now digit 7 dropped to 88 counts while digit 3 stayed at 90. Gap = 88 - 90 = -2. Triggered.)
+    const gap = secondLeast.count - least.count;
+
+    if (gap <= -2) {
+        return { triggered: true, barrier: secondLeast.digit, newSnapshot: counts };
+    }
+
+    return { triggered: false, barrier: 0, newSnapshot: counts };
+}
+
+/**
+ * Get all synthetic indices (R_10, R_25, R_50, R_75, R_100) from active_symbols
+ * that support digit contracts.
+ */
+export function getDigitMarkets(): { symbol: string; display_name: string }[] {
+    const symbols = (api_base?.active_symbols as Array<Record<string, unknown>>) || [];
+    return symbols
+        .filter((s: any) =>
+            s.symbol &&
+            typeof s.symbol === 'string' &&
+            s.symbol.startsWith('R_') &&
+            s.exchange_is_open !== 0
+        )
+        .map((s: any) => ({
+            symbol: s.symbol,
+            display_name: s.display_name || s.symbol,
+        }));
 }
 
 // ───────────── Core: Purchase a digit contract ─────────────
