@@ -204,15 +204,29 @@ const DigitTradingLabInner = () => {
         // Mark purchase in-flight
         purchaseInFlightRef.current[ct] = true;
 
-        const result = await purchaseDigitContract({
-            symbol: currentSymbol,
-            currency: currentCurrency,
-            stake: session.currentStake,
-            contractType: derivType,
-            barrier: needsBarrier ? currentBarrier : undefined,
-            duration: config.purchaseDuration,
-            durationUnit: configsRef.current[ct].durationUnit,
-        });
+        // Retry logic: transient network errors should not kill the bot
+        let result: Awaited<ReturnType<typeof purchaseDigitContract>> | null = null;
+        let lastError = '';
+        const maxRetries = 3;
+        for (let attempt = 1; attempt <= maxRetries; attempt++) {
+            if (!runningLoopRef.current[ct]) { purchaseInFlightRef.current[ct] = false; return; }
+            result = await purchaseDigitContract({
+                symbol: currentSymbol,
+                currency: currentCurrency,
+                stake: session.currentStake,
+                contractType: derivType,
+                barrier: needsBarrier ? currentBarrier : undefined,
+                duration: config.purchaseDuration,
+                durationUnit: configsRef.current[ct].durationUnit,
+            });
+            if (result && !result.error) break; // success
+            lastError = result?.error || 'Unknown error';
+            // Only retry on transient errors, not on definitive API rejections
+            const isTransient = lastError === 'Network error' || lastError.includes('timeout') || lastError.includes('Network');
+            if (!isTransient || attempt === maxRetries) break;
+            // Brief delay before retry
+            await new Promise(r => setTimeout(r, 1000 * attempt));
+        }
 
         // Clear purchase-in-flight immediately after API returns
         purchaseInFlightRef.current[ct] = false;

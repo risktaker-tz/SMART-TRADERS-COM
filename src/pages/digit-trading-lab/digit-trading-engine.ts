@@ -414,35 +414,65 @@ export function processTradeResult(
 }
 
 // ───────────── Core: Purchase a digit contract ─────────────
+// Uses the standard proposal → buy flow (same as normal bots) for reliability.
+// Direct parameter buying can fail for certain contract_type + duration combos.
 export async function purchaseDigitContract(params: {
     symbol: string;
     currency: string;
     stake: number;
     contractType: string;
     barrier?: number;
-    duration: number;         // ticks (1-10)
+    duration: number;
     durationUnit?: DurationUnit;
 }): Promise<{ contract_id: string; buy_price: number; payout: number; balance_after: number; buy_time?: number; transaction_ids?: { buy: number }; error?: string } | null> {
     if (!api_base?.api) return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'API not connected' };
 
-    const parameters: Record<string, unknown> = {
+    const durationUnit = params.durationUnit || 't';
+
+    // ── Step 1: Get a proposal (validates availability + gets price) ──
+    const proposalReq: Record<string, unknown> = {
+        proposal: 1,
         amount: params.stake,
         basis: 'stake',
         contract_type: params.contractType,
         currency: params.currency,
         duration: params.duration,
-        duration_unit: params.durationUnit || 't',
+        duration_unit: durationUnit,
         symbol: params.symbol,
     };
 
     if (NEEDS_BARRIER.has(params.contractType) && params.barrier !== undefined) {
-        parameters.barrier = String(params.barrier);
+        proposalReq.barrier = String(params.barrier);
     }
 
+    let proposalId: string | undefined;
+    let askPrice: number = params.stake;
+
+    try {
+        const proposalResp: any = await api_base.api.send(proposalReq);
+        if (proposalResp?.error) {
+            const errMsg = proposalResp.error.message || proposalResp.error.code || 'Proposal rejected';
+            return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: String(errMsg) };
+        }
+        if (proposalResp?.proposal) {
+            proposalId = proposalResp.proposal.id;
+            askPrice = parseFloat(proposalResp.proposal.ask_price) || params.stake;
+        } else {
+            return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'No proposal response' };
+        }
+    } catch (e: any) {
+        const details = e?.message || e?.code || e?.error?.message || JSON.stringify(e) || 'Network error';
+        return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: `Proposal failed: ${details}` };
+    }
+
+    if (!proposalId) {
+        return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'No proposal ID received' };
+    }
+
+    // ── Step 2: Buy using the proposal ID ──
     const buyRequest = {
-        buy: '1',
-        price: params.stake,
-        parameters,
+        buy: proposalId,
+        price: askPrice,
     };
 
     try {
@@ -463,7 +493,8 @@ export async function purchaseDigitContract(params: {
         }
         return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'No buy response' };
     } catch (e: any) {
-        return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: e?.message || 'Network error' };
+        const details = e?.message || e?.code || e?.error?.message || JSON.stringify(e) || 'Network error';
+        return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: `Buy failed: ${details}` };
     }
 }
 
