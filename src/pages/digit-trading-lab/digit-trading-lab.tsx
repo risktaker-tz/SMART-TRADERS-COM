@@ -34,6 +34,7 @@ import {
     TickSpeed,
     TICK_SPEED_OPTIONS,
     getTickDelay,
+    getSettlementPollInterval,
 } from './digit-trading-engine';
 import './digit-trading-lab.scss';
 
@@ -112,6 +113,11 @@ const DigitTradingLabInner = () => {
         over_under: false, even_odd: false, matches_differs: false,
     });
 
+    // Purchase-in-flight guard per contract type (prevents concurrent API calls in fast mode)
+    const purchaseInFlightRef = useRef<Record<DigitContractType, boolean>>({
+        over_under: false, even_odd: false, matches_differs: false,
+    });
+
     useEffect(() => { saveAnalysisPrefs({ contractType, tickCount, barrier }); }, [contractType, tickCount, barrier]);
 
     // ── Listen for drawer Stop button — allows user to stop lab bot from drawer ──
@@ -140,10 +146,25 @@ const DigitTradingLabInner = () => {
         const config = configsRef.current[ct];
         const session = sessionsRef.current[ct];
         const currentBarrier = barrierRef.current;
-        if (!config.prediction || !session.isRunning || session.isWaitingForSettlement) return;
+        const isFast = config.tickSpeed === 'fast';
+
+        // Guard: check runningLoopRef (immediate) — the authoritative stop signal
+        if (!config.prediction || !runningLoopRef.current[ct] || !session.isRunning) return;
+
+        // Guard: prevent concurrent purchase API calls
+        // - Normal/medium: use isWaitingForSettlement (sequential: settle → purchase)
+        // - Fast: use purchaseInFlightRef (overlapping: purchase again before previous settles)
+        if (isFast) {
+            if (purchaseInFlightRef.current[ct]) return;
+        } else {
+            if (session.isWaitingForSettlement) return;
+        }
 
         const derivType = getDerivContractType(config.prediction);
         const needsBarrier = ['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF'].includes(derivType);
+
+        // Mark purchase in-flight
+        purchaseInFlightRef.current[ct] = true;
 
         const result = await purchaseDigitContract({
             symbol: currentSymbol,
@@ -154,15 +175,28 @@ const DigitTradingLabInner = () => {
             duration: config.purchaseDuration,
         });
 
+        // Clear purchase-in-flight immediately after API returns
+        purchaseInFlightRef.current[ct] = false;
+
+        // Re-check running state after async purchase (may have been stopped)
+        if (!runningLoopRef.current[ct]) return;
+
         if (!result || result.error) {
             runningLoopRef.current[ct] = false;
+            // Update sessionsRef immediately so guards work
+            sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isRunning: false, isWaitingForSettlement: false } };
             try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); } catch (e) { /* non-critical */ }
             updateSession(ct, { isRunning: false, isWaitingForSettlement: false });
             emitError(`Digit Lab purchase failed: ${result?.error || 'Unknown error'}`);
             return;
         }
 
-        updateSession(ct, { isWaitingForSettlement: true });
+        // In normal/medium mode, mark waiting so we don't double-purchase
+        if (!isFast) {
+            updateSession(ct, { isWaitingForSettlement: true });
+            // Also update ref immediately
+            sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isWaitingForSettlement: true } };
+        }
 
         // Emit purchase event to journal
         emitToJournal(LogTypes.PURCHASE, { currency: currentCurrency });
@@ -170,7 +204,15 @@ const DigitTradingLabInner = () => {
         // Emit contract.status: purchase_sent
         emitContractStatus({ id: result.contract_id, data: 1 });
 
-        // Subscribe to settlement
+        // ── FAST TICK: schedule next trade immediately after purchase (overlapping contracts) ──
+        // This mirrors the XML bot's prepareFastTickNextPurchase() which fires before settlement
+        if (isFast && runningLoopRef.current[ct]) {
+            setTimeout(() => {
+                if (runningLoopRef.current[ct]) fireTrade(ct);
+            }, 50); // minimal delay to let purchase ACK process
+        }
+
+        // Subscribe to settlement (poll interval matches tick speed)
         const { unsubscribe } = subscribeToContractSettlement(
             result.contract_id,
             (profit: number, settledContract: Record<string, unknown> | null) => {
@@ -185,7 +227,6 @@ const DigitTradingLabInner = () => {
                 if (settledContract) {
                     emitContract({
                         ...settledContract,
-                        // summary_card.onBotContractEvent expects contract.id
                         id: (settledContract as any).contract_id,
                         accountID: client.loginid,
                         is_sold: true,
@@ -193,12 +234,11 @@ const DigitTradingLabInner = () => {
                         buy_price: result?.buy_price,
                         payout: result?.payout,
                         profit,
-                        // Ensure transaction_ids for dedup in TransactionsStore
                         transaction_ids: (settledContract as any).transaction_ids || (result?.transaction_ids ? { buy: result.transaction_ids.buy } : undefined),
                     });
                 }
 
-                // ── Feed into drawer: Journal via ui.log.success ──
+                // ── Feed into drawer: Journal ──
                 if (isWin) {
                     emitToJournal(LogTypes.PROFIT, { currency: currentCurrency, profit });
                 } else {
@@ -224,19 +264,20 @@ const DigitTradingLabInner = () => {
                     newSession.currentStake = latestConfig.baseStake;
                 }
 
-                // Update state AND ref immediately so fireTrade reads fresh data
-                // (critical for fast tick mode where setTimeout(fn, 0) fires before React re-renders)
+                // Update state AND ref immediately
+                newSession.isWaitingForSettlement = false;
                 sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
                 setSessions(prev => ({ ...prev, [ct]: newSession }));
 
-                // Auto-fire next trade after delay
-                if (!shouldStop && runningLoopRef.current[ct]) {
+                // Auto-fire next trade after delay (only for normal/medium — fast pre-schedules before settlement)
+                if (!shouldStop && runningLoopRef.current[ct] && !isFast) {
                     const tickDelay = getTickDelay(configsRef.current[ct].tickSpeed);
                     setTimeout(() => {
                         if (runningLoopRef.current[ct]) fireTrade(ct);
- }, tickDelay);
+                    }, tickDelay);
                 }
             },
+            getSettlementPollInterval(config.tickSpeed),
         );
 
         unsubRefs.current[ct] = unsubscribe;
@@ -248,6 +289,7 @@ const DigitTradingLabInner = () => {
         if (!config.prediction) return;
 
         runningLoopRef.current[ct] = true;
+        purchaseInFlightRef.current[ct] = false;
 
         const freshSession: SessionState = {
             ...DEFAULT_SESSION,
@@ -282,8 +324,12 @@ const DigitTradingLabInner = () => {
     // Stop trading
     const stopTrading = useCallback((ct: DigitContractType, fromDrawer = false) => {
         runningLoopRef.current[ct] = false;
+        purchaseInFlightRef.current[ct] = false;
         unsubRefs.current[ct]?.();
         unsubRefs.current[ct] = null;
+        // Update sessionsRef IMMEDIATELY so fireTrade guard catches it (don't wait for React render)
+        const stoppedSession = { ...sessionsRef.current[ct], isRunning: false, isWaitingForSettlement: false };
+        sessionsRef.current = { ...sessionsRef.current, [ct]: stoppedSession };
         updateSession(ct, { isRunning: false, isWaitingForSettlement: false });
 
         // ── Integrate with drawer: stop state ──
@@ -340,6 +386,7 @@ const DigitTradingLabInner = () => {
         return () => {
             (Object.keys(runningLoopRef.current) as DigitContractType[]).forEach(k => {
                 runningLoopRef.current[k] = false;
+                purchaseInFlightRef.current[k] = false;
             });
             Object.values(unsubRefs.current).forEach(unsub => unsub?.());
             try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); } catch (e) { /* non-critical */ }

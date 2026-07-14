@@ -147,6 +147,14 @@ export function getTickDelay(speed: TickSpeed): number {
     }
 }
 
+export function getSettlementPollInterval(speed: TickSpeed): number {
+    switch (speed) {
+        case 'fast': return 200;   // Fast polling for fast tick mode
+        case 'medium': return 500; // Medium polling
+        default: return 1500;
+    }
+}
+
 // ───────────── Core: Calculate next stake ─────────────
 export function calculateNextStake(
     config: ContractTypeConfig,
@@ -402,6 +410,7 @@ export async function purchaseDigitContract(params: {
 export function subscribeToContractSettlement(
     contractId: string,
     onSettled: (profit: number, contractData: Record<string, unknown> | null) => void,
+    pollInterval: number = 1500,
 ): { unsubscribe: () => void } {
     let active = true;
     let settled = false;
@@ -458,7 +467,7 @@ export function subscribeToContractSettlement(
 
     doSubscribe();
 
-    // Start polling every 1.5 seconds as fallback
+    // Start polling as fallback — interval varies by tick speed
     // This catches cases where the onMessage push is missed or late
     pollTimer = setInterval(async () => {
         if (!active || settled) return;
@@ -478,7 +487,7 @@ export function subscribeToContractSettlement(
         } catch (e) {
             // Polling error — continue trying
         }
-    }, 1500);
+    }, pollInterval);
 
     // Safety timeout: 60 seconds max wait (tick contracts should settle in seconds)
     const safetyTimer = setTimeout(() => {
