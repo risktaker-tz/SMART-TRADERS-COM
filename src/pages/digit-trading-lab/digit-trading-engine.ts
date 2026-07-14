@@ -33,6 +33,7 @@ export interface SessionState {
     consecutiveWins: number;
     isRecoveryMode: boolean;
     recoveryWins: number;
+    recoveryCompleted: boolean; // true once a full recovery cycle succeeded — prevents re-entry until a NEW loss streak
     lossStreakAccumulatedLoss: number;
     totalTrades: number;
     wins: number;
@@ -63,6 +64,7 @@ export const DEFAULT_SESSION: SessionState = {
     consecutiveWins: 0,
     isRecoveryMode: false,
     recoveryWins: 0,
+    recoveryCompleted: false,
     lossStreakAccumulatedLoss: 0,
     totalTrades: 0,
     wins: 0,
@@ -302,8 +304,10 @@ export function processTradeResult(
 
         // Enter recovery mode: after any loss streak, the FIRST win triggers recovery.
         // MM MUST be applied at least once regardless of whether PnL is already positive.
+        // BUT: do NOT re-enter if recovery already completed for this loss cycle.
         if (
             !newSession.isRecoveryMode &&
+            !newSession.recoveryCompleted &&
             config.activationTrigger === 'recovery_win' &&
             newSession.consecutiveLosses === 0 &&
             (newSession.losses > 0) // only if there was at least one loss previously in session
@@ -319,6 +323,7 @@ export function processTradeResult(
         if (newSession.isRecoveryMode && !justEnteredRecovery && newSession.sessionPnl > 0) {
             newSession.isRecoveryMode = false;
             newSession.recoveryWins = 0;
+            newSession.recoveryCompleted = true; // Mark cycle done — won't re-enter until a NEW loss streak
             newSession.lossStreakAccumulatedLoss = 0;
             newSession.consecutiveLosses = 0;
             newSession.consecutiveWins = 0;
@@ -328,6 +333,11 @@ export function processTradeResult(
         newSession.consecutiveLosses += 1;
         newSession.consecutiveWins = 0;
         newSession.lossStreakAccumulatedLoss = Math.round((newSession.lossStreakAccumulatedLoss + Math.abs(profit)) * 100) / 100;
+
+        // New loss after recovery completed → allow a fresh recovery cycle
+        if (newSession.recoveryCompleted) {
+            newSession.recoveryCompleted = false;
+        }
 
         if (newSession.isRecoveryMode) {
             // Loss during recovery: reset recovery win count but stay in recovery mode

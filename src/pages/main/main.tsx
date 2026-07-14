@@ -214,7 +214,7 @@ const AppWrapper = observer(() => {
                 return (
                     <>
                         <FlaskConical size={24} color='var(--text-general)' />
-                        <Localize i18n_default_text='Digit Trading Lab' />
+                        <Localize i18n_default_text='Trading Lab' />
                     </>
                 );
             default:
@@ -795,7 +795,7 @@ const AppWrapper = observer(() => {
                                             ) : null
                                         ) : active_tab === DBOT_TABS.DIGIT_TRADING_LAB ? (
                                             <Suspense
-                                                fallback={<ChunkLoader message={localize('Please wait, loading digit trading lab...')} />}
+                                                fallback={<ChunkLoader message={localize('Please wait, loading trading lab...')} />}
                                             >
                                                 <DigitTradingLab />
                                             </Suspense>
@@ -847,7 +847,7 @@ const AppWrapper = observer(() => {
                                         </Suspense>
                                     ) : tab_index === DBOT_TABS.DIGIT_TRADING_LAB ? (
                                         <Suspense
-                                            fallback={<ChunkLoader message={localize('Please wait, loading digit trading lab...')} />}
+                                            fallback={<ChunkLoader message={localize('Please wait, loading trading lab...')} />}
                                         >
                                             <DigitTradingLab />
                                         </Suspense>

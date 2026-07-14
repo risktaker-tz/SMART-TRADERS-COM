@@ -94,7 +94,7 @@ const MoreDropdown = ({ is_open, onClose, onTabClick, active_tab }: TMoreDropdow
         {
             index: DBOT_TABS.DIGIT_TRADING_LAB,
             id: 'id-digit-trading-lab',
-            label: <Localize i18n_default_text='Digit Trading Lab' />,
+            label: <Localize i18n_default_text='Trading Lab' />,
             icon: <FlaskConical size={24} color='var(--text-general)' />,
         },
     ].filter(tab => tab.isVisible !== false);

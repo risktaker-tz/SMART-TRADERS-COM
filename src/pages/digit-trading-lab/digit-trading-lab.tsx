@@ -427,7 +427,7 @@ const DigitTradingLabInner = () => {
             <div className='dtl'>
                 <div className='dtl__section'>
                     <div className='dtl__section-header'>
-                        <Text size='m' weight='bold' color='prominent'>Digit Trading Lab</Text>
+                        <Text size='m' weight='bold' color='prominent'>Trading Lab</Text>
                     </div>
                     <div className='dtl__loading'><Text size='xs' color='less-prominent'>Loading ticks...</Text></div>
                 </div>
@@ -538,7 +538,7 @@ const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount,
     return (
         <div className='dtl__section'>
             <div className='dtl__section-header'>
-                <Text size='m' weight='bold' color='prominent'>Digit Trading Lab</Text>
+                <Text size='m' weight='bold' color='prominent'>Trading Lab</Text>
             </div>
             <div className='dtl__config'>
                 <div className='dtl__config-field'>
