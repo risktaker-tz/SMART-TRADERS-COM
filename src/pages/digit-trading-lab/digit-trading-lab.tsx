@@ -656,7 +656,9 @@ const DigitTradingLabInner = () => {
 
     // ── Auto-market condition scanner for matches/differs ──
     // When entryConditionMarket === '__auto__', subscribes to ticks from all R_* markets
-    // in parallel and checks the condition on each. When triggered, sets autoConditionResultRef.
+    // in PARALLEL (each on the SAME api_base WebSocket — Deriv supports multiple tick subs
+    // on one connection). Checks condition on each. When triggered, sets autoConditionResultRef.
+    // Uses api_base (NOT analysis_api) to avoid conflicting with useDigitStream's connection.
     const autoScannerCleanupRef = useRef<() => void>(() => {});
     const autoScannerSnapshotsRef = useRef<Record<string, number[]>>({});
 
@@ -676,38 +678,71 @@ const DigitTradingLabInner = () => {
         const markets = getDigitMarkets();
         if (!markets.length) { autoScannerCleanupRef.current = () => {}; return; }
 
-        // Subscribe to ticks for each market (staggered to avoid rate limits)
-        const subscriptions: Array<{ unsub: () => void; symbol: string; digits: number[] }> = [];
+        // Each market gets its own: digit buffer, subscription ID, and onMessage unsub
+        const marketState: Array<{
+            symbol: string;
+            digits: number[];
+            subId: string | null;
+            unsub: () => void;
+        }> = [];
 
-        const subscribeMarket = async (market: { symbol: string; display_name: string }, index: number) => {
+        // Subscribe to a single market — all markets run in parallel via Promise.all
+        const subscribeMarket = async (market: { symbol: string; display_name: string }) => {
             if (!active) return;
-            // Stagger subscriptions by 200ms each to avoid rate limits
-            await new Promise(r => setTimeout(r, index * 200));
-            if (!active) return;
+            if (!api_base?.api) return;
+            // Skip current chart market — useDigitStream already monitors it via analysis_api,
+            // and subscribing again on api_base would cause AlreadySubscribed conflicts.
+            if (market.symbol === currentSymbol) return;
+
+            const localDigits: number[] = [];
 
             try {
-                const { analysis_api } = await import('@/external/bot-skeleton');
-                await (analysis_api as any).init?.();
-                if (!analysis_api?.api || !active) return;
-
-                const subResp: any = await analysis_api.api.send({ ticks: market.symbol, subscribe: 1 });
+                // Step 1: Fetch tick history for initial data (small count to avoid rate limits)
+                const histResp: any = await api_base.api.send({
+                    ticks_history: market.symbol,
+                    end: 'latest',
+                    style: 'ticks',
+                    count: 500,
+                    adjust_start_time: 1,
+                });
                 if (!active) return;
 
-                const subId = subResp?.subscription?.id;
-                const localDigits: number[] = [];
-                const localSnapshot: number[] | null = null;
+                if (histResp?.error) return; // skip this market
 
-                // Process initial tick
-                if (subResp?.tick?.quote !== undefined) {
-                    const q = Number(subResp.tick.quote);
+                const prices: (number | string)[] = histResp?.history?.prices ?? [];
+                prices.forEach(price => {
+                    const q = Number(price);
                     if (Number.isFinite(q)) {
                         const str = q.toFixed(2);
                         const d = parseInt(str.slice(-1));
                         if (!isNaN(d)) localDigits.push(d);
                     }
+                });
+
+                if (!active) return;
+
+                // Step 2: Subscribe to live ticks on the SAME api_base connection
+                const subResp: any = await api_base.api.send({ ticks: market.symbol, subscribe: 1 });
+                if (!active) return;
+
+                if (subResp?.error) return; // skip this market
+
+                const subId: string | null = subResp?.subscription?.id ?? null;
+
+                // Process initial tick from subscribe response
+                if (subResp?.tick?.quote !== undefined) {
+                    const q = Number(subResp.tick.quote);
+                    if (Number.isFinite(q)) {
+                        const str = q.toFixed(2);
+                        const d = parseInt(str.slice(-1));
+                        if (!isNaN(d) && (localDigits.length === 0 || q !== localDigits[localDigits.length - 1])) {
+                            localDigits.push(d);
+                        }
+                    }
                 }
 
-                const msgSub = analysis_api.api.onMessage()?.subscribe(({ data }: { data: any }) => {
+                // Step 3: Listen for live ticks via api_base's onMessage
+                const msgSub = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
                     if (!active || !runningLoopRef.current.matches_differs) return;
                     if (data?.msg_type !== 'tick' || data?.tick?.symbol !== market.symbol) return;
                     if (subId && data?.subscription?.id !== subId) return;
@@ -720,45 +755,50 @@ const DigitTradingLabInner = () => {
                     const d = parseInt(str.slice(-1));
                     if (isNaN(d)) return;
                     localDigits.push(d);
-                    if (localDigits.length > 20000) localDigits.shift();
+                    if (localDigits.length > 5000) localDigits.shift();
 
-                    // Check condition on this market
-                    const windowSize = configsRef.current.matches_differs.purchaseDuration === 1
-                        ? tickCount : tickCount;
-                    const result = checkSecondLeastToLeastCondition(localDigits, windowSize, localSnapshot);
-                    // Update snapshot in closure (we can't use a ref easily here, so use the subscriptions array)
-                    const entry = subscriptions.find(s => s.symbol === market.symbol);
-                    if (entry) {
-                        const snap = autoScannerSnapshotsRef.current[market.symbol];
-                        autoScannerSnapshotsRef.current[market.symbol] = result.newSnapshot;
-                    }
+                    // Check condition using the REF-based snapshot (not a const!)
+                    const windowSize = tickCount;
+                    const prevSnapshot = autoScannerSnapshotsRef.current[market.symbol] ?? null;
+                    const result = checkSecondLeastToLeastCondition(localDigits, windowSize, prevSnapshot);
+                    autoScannerSnapshotsRef.current[market.symbol] = result.newSnapshot;
 
                     if (result.triggered && !autoConditionResultRef.current) {
                         autoConditionResultRef.current = { symbol: market.symbol, barrier: result.barrier };
                     }
                 });
 
-                subscriptions.push({ unsub: () => msgSub?.unsubscribe?.(), symbol: market.symbol, digits: localDigits });
-                autoScannerSnapshotsRef.current[market.symbol] = null;
-            } catch (e) {
-                // Failed to subscribe to this market — skip it
+                marketState.push({
+                    symbol: market.symbol,
+                    digits: localDigits,
+                    subId,
+                    unsub: () => {
+                        msgSub?.unsubscribe?.();
+                        // Also tell the server to forget this subscription
+                        if (subId && api_base?.api) {
+                            try { api_base.api.send({ forget: subId }); } catch (_e) { /* best-effort */ }
+                        }
+                    },
+                });
+            } catch (_e) {
+                // Failed to subscribe to this market — skip it silently
             }
         };
 
-        // Subscribe to all markets (staggered)
-        markets.forEach((m, i) => subscribeMarket(m, i));
+        // Subscribe to ALL markets in parallel (no stagger — same WebSocket, no rate issue)
+        Promise.all(markets.map(m => subscribeMarket(m)));
 
         autoScannerCleanupRef.current = () => {
             active = false;
-            subscriptions.forEach(s => {
-                try { s.unsub(); } catch (e) { /* ignore */ }
+            marketState.forEach(s => {
+                try { s.unsub(); } catch (_e) { /* ignore */ }
             });
-            subscriptions.length = 0;
+            marketState.length = 0;
             autoScannerSnapshotsRef.current = {};
         };
 
         return () => { autoScannerCleanupRef.current(); };
-    }, [runningLoopRef.current.matches_differs, configsRef.current.matches_differs.entryCondition, configsRef.current.matches_differs.entryConditionMarket, tickCount]);
+    }, [tickCount]); // Re-run only when tickCount changes; internal guards check ref values
 
     // ── Non-fast mode: poll for condition trigger in matches/differs ──
     // In normal/medium mode, fireTrade only runs once per settlement cycle.
@@ -778,7 +818,7 @@ const DigitTradingLabInner = () => {
         }, 1000);
 
         return () => clearInterval(interval);
-    }, [runningLoopRef.current.matches_differs, fireTrade]);
+    }, [fireTrade]); // fireTrade changes when sessions/configs change, re-evaluating guards internally
 
     // Reset session
     const resetSession = useCallback((ct: DigitContractType) => {
