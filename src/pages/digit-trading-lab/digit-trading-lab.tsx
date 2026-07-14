@@ -65,8 +65,9 @@ const safeEmit = (event: string, data?: unknown) => {
     try { observer.emit(event, data); } catch (_e) { /* non-critical: never break trade flow */ }
 };
 
-const emitToJournal = (logType: LogTypes, extra?: { currency?: string; profit?: number }) => {
-    safeEmit('ui.log.success', { log_type: logType, extra });
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const emitToJournal = (logType: LogTypes, extra?: Record<string, any>) => {
+    safeEmit('ui.log.success', { log_type: logType, extra: extra || {} });
 };
 
 const emitError = (message: string) => {
@@ -482,7 +483,7 @@ const DigitTradingLabInner = () => {
             observer.unregister('bot.contract', transactions?.onBotContractEvent);
         } catch (e) { /* non-critical */ }
 
-        emitToJournal(LogTypes.SELL, { currency: currentCurrency });
+        emitToJournal(LogTypes.SELL, { sold_for: `${currentCurrency} — Lab stopped`, currency: currentCurrency });
     }, [updateSession, currentCurrency, summary_card, transactions]);
 
     // Keep stopTradingRef updated so the reaction always calls the latest version
