@@ -852,6 +852,7 @@ const DigitTradingLabInner = () => {
                     setTickCount={setTickCount}
                     barrier={barrier}
                     setBarrier={setBarrier}
+                    mdEntryCondition={configs.matches_differs.entryCondition}
                 />
 
                 {contractType === 'over_under' && (
@@ -977,9 +978,10 @@ type ConfigProps = {
     setTickCount: (n: number) => void;
     barrier: number;
     setBarrier: (n: number) => void;
+    mdEntryCondition?: string; // matches/differs entry condition — controls barrier visibility
 };
 
-const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount, barrier, setBarrier }: ConfigProps) => {
+const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount, barrier, setBarrier, mdEntryCondition }: ConfigProps) => {
     const [open, setOpen] = useState(false);
     const ref = useRef<HTMLDivElement>(null);
     const [localTick, setLocalTick] = useState(tickCount.toString());
@@ -990,7 +992,7 @@ const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount,
     useOnClickOutside(ref, () => setOpen(false));
 
     const selected = CONTRACT_TYPES.find(t => t.value === contractType)?.label;
-    const showBarrier = (contractType === 'over_under' || contractType === 'matches_differs') && !(contractType === 'matches_differs' && configs.matches_differs.entryCondition !== 'none');
+    const showBarrier = (contractType === 'over_under' || contractType === 'matches_differs') && !(contractType === 'matches_differs' && mdEntryCondition !== 'none');
 
     return (
         <div className='dtl__section'>
