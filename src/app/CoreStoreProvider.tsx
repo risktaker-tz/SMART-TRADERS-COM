@@ -156,20 +156,12 @@ const CoreStoreProvider: React.FC<{ children: React.ReactNode }> = observer(({ c
                 await oAuthLogout();
             }
 
-            if (msg_type === 'balance' && data && !error) {
-                const balance = data.balance;
-                (client as any).handleBalanceUpdate?.(balance);
-
-                if (balance && typeof balance.balance === 'number') {
-                    client.setBalance(balance.balance.toString());
-
-                    if (balance.currency) {
-                        client.setCurrency(balance.currency);
-                    }
-                }
-            }
+            // Balance updates are handled exclusively by bridgeAccountMessages()
+            // in api-base.ts — which emits 'balance' observer events consumed by
+            // ClientStore.handleBalanceUpdate. Removing duplicate processing here
+            // to prevent double MobX updates and race conditions during bot execution.
         },
-        [client, oAuthLogout]
+        [oAuthLogout]
     );
 
     useEffect(() => {

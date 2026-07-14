@@ -156,9 +156,12 @@ export default class QuickStrategyStore implements IQuickStrategyStore {
         if (!contracts_for) return;
         const { autoRun = false, closeForm = false, silent = false } = options || {};
 
-        const market = await contracts_for.getMarketBySymbol(data.symbol);
-        const submarket = await contracts_for.getSubmarketBySymbol(data.symbol);
-        const trade_type_cat = await contracts_for.getTradeTypeCategoryByTradeType(data.tradetype);
+        // Parallelize the 3 independent API lookups — was sequential (3 round-trips), now 1
+        const [market, submarket, trade_type_cat] = await Promise.all([
+            contracts_for.getMarketBySymbol(data.symbol),
+            contracts_for.getSubmarketBySymbol(data.symbol),
+            contracts_for.getTradeTypeCategoryByTradeType(data.tradetype),
+        ]);
         const selected_strategy = STRATEGIES()[this.selected_strategy];
         const strategy_xml = await import(/* webpackChunkName: `[request]` */ `../xml/${selected_strategy.name}.xml`);
         const strategy_dom = window.Blockly.utils.xml.textToDom(strategy_xml.default);

@@ -534,6 +534,15 @@ class APIBase {
             }
 
             if (data.msg_type === 'buy' && data.buy) {
+                // Instant balance update from buy response — no need to wait
+                // for the separate WS balance subscription message
+                if (data.buy.balance_after !== undefined) {
+                    globalObserver.emit('balance', {
+                        balance: data.buy.balance_after,
+                        currency: data.buy.currency,
+                        loginid: data.buy.loginid,
+                    });
+                }
                 globalObserver.emit('balance.refresh', {
                     source: 'purchase',
                     contract_id: data.buy.contract_id,
@@ -542,6 +551,14 @@ class APIBase {
             }
 
             if (data.msg_type === 'transaction' && data.transaction?.action === 'sell') {
+                // Instant balance update from sell/settlement response
+                if (data.transaction.balance_after !== undefined) {
+                    globalObserver.emit('balance', {
+                        balance: data.transaction.balance_after,
+                        currency: data.transaction.currency,
+                        loginid: data.transaction.loginid,
+                    });
+                }
                 globalObserver.emit('balance.refresh', {
                     source: 'transaction',
                     contract_id: data.transaction.contract_id,
@@ -557,6 +574,14 @@ class APIBase {
                     (contract?.is_expired && contract?.sell_price !== undefined);
 
                 if (is_sold) {
+                    // Instant balance update from contract settlement stream
+                    if (contract.balance_after !== undefined) {
+                        globalObserver.emit('balance', {
+                            balance: contract.balance_after,
+                            currency: contract.currency,
+                            loginid: contract.loginid,
+                        });
+                    }
                     globalObserver.emit('balance.refresh', {
                         source: 'proposal_open_contract',
                         contract_id: contract.contract_id,

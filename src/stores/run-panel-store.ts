@@ -182,7 +182,7 @@ export default class RunPanelStore {
         });
     };
 
-    onRunButtonClick = async () => {
+    onRunButtonClick = () => {
         let timer_counter = 1;
         if (window.sendRequestsStatistic) {
             performance.clearMeasures();
@@ -206,8 +206,8 @@ export default class RunPanelStore {
             return;
         }
 
-        // Ported from protrades: no runtime auth block; auth is done in api_base.init() when token exists
-        const should_continue = await this.root_store.analysis_trade.handleRunRequest();
+        // Synchronous validation — no longer blocks on strategy load (runs concurrently with bot init)
+        const should_continue = this.root_store.analysis_trade.handleRunRequest();
         if (!should_continue) {
             return;
         }
@@ -226,17 +226,8 @@ export default class RunPanelStore {
             return;
         }
 
-        // Sync chart_store.symbol to bot_builder_symbol before bot runs
-        // This ensures navbar and chart show bot's market before bot initializes
-        const { chart_store, dashboard } = this.root_store;
-        if (
-            chart_store &&
-            dashboard &&
-            dashboard.bot_builder_symbol &&
-            chart_store.symbol !== dashboard.bot_builder_symbol
-        ) {
-            chart_store.onSymbolChange(dashboard.bot_builder_symbol);
-        }
+        // Deferred chart sync — runs AFTER dbot.runBot() so it doesn't block first trade.
+        // The bot doesn't need the chart to be synced to start executing trades.
 
         ui?.setAccountSwitcherDisabledMessage(
             localize(
@@ -253,6 +244,17 @@ export default class RunPanelStore {
             this.setContractStage(contract_stages.STARTING);
             this.dbot.runBot();
         });
+
+        // Deferred chart sync — non-blocking, runs after bot has started initializing
+        const { chart_store, dashboard } = this.root_store;
+        if (
+            chart_store &&
+            dashboard &&
+            dashboard.bot_builder_symbol &&
+            chart_store.symbol !== dashboard.bot_builder_symbol
+        ) {
+            setTimeout(() => chart_store.onSymbolChange(dashboard.bot_builder_symbol), 0);
+        }
         const saveWorkspaceWhenIdle = () => this.dbot.saveRecentWorkspace();
         if ('requestIdleCallback' in window) {
             window.requestIdleCallback(saveWorkspaceWhenIdle, { timeout: 2000 });

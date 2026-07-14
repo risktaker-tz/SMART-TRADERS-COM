@@ -460,8 +460,13 @@ class AnalysisTradeStore {
         return { valid: true };
     }
 
-    handleRunRequest = async (): Promise<boolean> => {
-        const { dashboard, chart_store, quick_strategy } = this.root_store;
+    /**
+     * Synchronous validation only — returns immediately.
+     * Strategy loading is decoupled into prepareStrategyAsync() so it can run
+     * concurrently with dbot.runBot() instead of blocking it.
+     */
+    handleRunRequest = (): boolean => {
+        const { dashboard, chart_store } = this.root_store;
 
         if (dashboard.active_tab !== DBOT_TABS.ANALYSIS) {
             this.cancelPendingRun();
@@ -487,6 +492,22 @@ class AnalysisTradeStore {
             return false;
         }
 
+        // Fire-and-forget: load strategy in background while bot initializes
+        this.prepareStrategyAsync();
+        return true;
+    };
+
+    /**
+     * Loads the Martingale strategy workspace asynchronously.
+     * Runs concurrently with dbot.runBot() — the bot starts tick subscription
+     * and WebSocket init while the Blockly workspace is being rebuilt.
+     * If this fails after the bot has already started, the bot is stopped.
+     */
+    prepareStrategyAsync = () => {
+        const { chart_store, quick_strategy } = this.root_store;
+        const config = this.active_config;
+        if (!config) return;
+
         const {
             section,
             settings: { stake, target_profit, stop_loss, martingale },
@@ -502,7 +523,7 @@ class AnalysisTradeStore {
                 : this.getClampedDuration('updown', this.updown_settings.contract_type, this.updown_settings.duration);
 
         const form_data: TFormData = {
-            symbol,
+            symbol: chart_store.symbol,
             tradetype: contract.tradetype,
             type: contract.contract_type,
             stake: Number(stake),
@@ -516,39 +537,38 @@ class AnalysisTradeStore {
         if (contract.requiresBarrier && barrier !== undefined) {
             form_data.last_digit_prediction = Number(barrier);
         }
-        // For Rise/Fall trades, do NOT set any barrier or prediction
-        // This ensures no contamination and defaults to S0P (spot price)
 
-        try {
-            quick_strategy.setSelectedStrategy('MARTINGALE');
-            quick_strategy.setValue('symbol', symbol);
-            quick_strategy.setValue('tradetype', contract.tradetype);
-            quick_strategy.setValue('type', contract.contract_type);
-            quick_strategy.setValue('durationtype', 't');
-            quick_strategy.setValue('duration', duration);
-            quick_strategy.setValue('stake', Number(stake));
-            quick_strategy.setValue('profit', Number(target_profit));
-            quick_strategy.setValue('loss', Math.abs(Number(stop_loss)));
-            quick_strategy.setValue('size', Number(martingale));
-            if (contract.requiresBarrier && barrier !== undefined) {
-                quick_strategy.setValue('last_digit_prediction', Number(barrier));
-            }
-            await quick_strategy.loadStrategy(form_data, { autoRun: false, closeForm: false, silent: true });
-            this.pending_run_config = {
-                section,
-                target_profit: Number(target_profit),
-                stop_loss: Number(stop_loss),
-            };
-            this.session_profit = 0;
-            this.has_notified_stop = false;
-            this.has_notified_take = false;
-            return true;
-        } catch (e) {
+        quick_strategy.setSelectedStrategy('MARTINGALE');
+        quick_strategy.setValue('symbol', chart_store.symbol);
+        quick_strategy.setValue('tradetype', contract.tradetype);
+        quick_strategy.setValue('type', contract.contract_type);
+        quick_strategy.setValue('durationtype', 't');
+        quick_strategy.setValue('duration', duration);
+        quick_strategy.setValue('stake', Number(stake));
+        quick_strategy.setValue('profit', Number(target_profit));
+        quick_strategy.setValue('loss', Math.abs(Number(stop_loss)));
+        quick_strategy.setValue('size', Number(martingale));
+        if (contract.requiresBarrier && barrier !== undefined) {
+            quick_strategy.setValue('last_digit_prediction', Number(barrier));
+        }
+
+        this.pending_run_config = {
+            section,
+            target_profit: Number(target_profit),
+            stop_loss: Number(stop_loss),
+        };
+        this.session_profit = 0;
+        this.has_notified_stop = false;
+        this.has_notified_take = false;
+
+        // Run strategy load in background — do NOT block the caller
+        quick_strategy.loadStrategy(form_data, { autoRun: false, closeForm: false, silent: true }).catch((e) => {
             console.error('Failed to prepare analysis strategy', e);
             botNotification(localize('Failed to prepare the trade configuration. Please try again.'));
             this.cancelPendingRun();
-            return false;
-        }
+            // Stop the bot if it's already running and strategy prep failed
+            globalObserver.emit('bot.click_stop');
+        });
     };
 
     cancelPendingRun() {
