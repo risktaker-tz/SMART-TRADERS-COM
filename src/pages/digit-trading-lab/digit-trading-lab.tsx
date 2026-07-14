@@ -1061,12 +1061,20 @@ const RiseFallPanel = ({ quotes, tickCount }: { quotes: number[]; tickCount: num
     }, [quotes]);
 
     if (!data) return <div className='dtl__section'><div className='dtl__empty'><Text size='xs' color='less-prominent'>Waiting for data...</Text></div></div>;
-    const showCounter = consecutiveCount > 0 && currentType !== null;
+
+    const isExtreme = consecutiveCount >= 5;
+    const showCounter = consecutiveCount >= 2 && currentType !== null;
+    const rfLabel = currentType === 'rise' ? 'Rise' : 'Fall';
+
     return (
         <div className='dtl__section'>
             <div className='dtl__section-header'>
                 <Text size='m' weight='bold' color='prominent'>Rise/Fall Analysis</Text>
-                {showCounter && <ConsecutiveBadge count={consecutiveCount} type={currentType!} typeLabel={currentType === 'rise' ? 'Rise' : 'Fall'} />}
+                {showCounter && (
+                    <div className={classNames('dtl__streak-signal', `dtl__streak-signal--${currentType}`, { 'dtl__streak-signal--extreme': isExtreme })}>
+                        {consecutiveCount}x {rfLabel}
+                    </div>
+                )}
             </div>
             <LiveStrip items={data.last10} />
             <CompetitionBar leftLabel='Rise' rightLabel='Fall' leftPct={data.risePct} rightPct={data.fallPct} leftColor='#3b82f6' rightColor='#f87171' />
