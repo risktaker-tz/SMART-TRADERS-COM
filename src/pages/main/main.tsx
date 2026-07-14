@@ -228,6 +228,7 @@ const AppWrapper = observer(() => {
         if (tab_index === DBOT_TABS.COPY_TRADING) return 'id-copy-trading';
         if (tab_index === DBOT_TABS.COMPETITIONS) return 'id-competitions';
         if (tab_index === DBOT_TABS.PAYMENTS) return 'id-payments';
+        if (tab_index === DBOT_TABS.DIGIT_TRADING_LAB) return 'id-digit-trading-lab';
         return 'id-free-bots';
     };
 

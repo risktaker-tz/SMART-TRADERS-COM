@@ -9,6 +9,7 @@ import {
     LabelPairedCircleStarCaptionRegularIcon,
     LabelPairedCopySmRegularIcon,
 } from '@deriv/quill-icons/LabelPaired';
+import { FlaskConical } from 'lucide-react';
 import { Localize } from '@deriv-com/translations';
 import classNames from 'classnames';
 import './more-dropdown.scss';
@@ -89,6 +90,12 @@ const MoreDropdown = ({ is_open, onClose, onTabClick, active_tab }: TMoreDropdow
             label: <Localize i18n_default_text='Free Bots' />,
             icon: <LabelPairedCircleStarCaptionRegularIcon height='24px' width='24px' fill='var(--text-general)' />,
             isVisible: flags.free_bots_enabled,
+        },
+        {
+            index: DBOT_TABS.DIGIT_TRADING_LAB,
+            id: 'id-digit-trading-lab',
+            label: <Localize i18n_default_text='Digit Trading Lab' />,
+            icon: <FlaskConical size={24} color='var(--text-general)' />,
         },
     ].filter(tab => tab.isVisible !== false);
 
