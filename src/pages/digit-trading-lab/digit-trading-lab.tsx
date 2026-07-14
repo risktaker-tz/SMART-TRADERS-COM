@@ -160,6 +160,9 @@ const DigitTradingLabInner = () => {
     // Ref to digits from context (for condition checking in fireTrade closure)
     const digitsRef = useRef(quotes);
     useEffect(() => { digitsRef.current = quotes; }, [quotes]);
+    // For single-market condition mode: digit buffer for the selected market
+    const singleMarketDigitsRef = useRef<number[]>([]);
+    const singleMarketCleanupRef = useRef<() => void>(() => {});
 
     // ── Tick countdown re-render every second via common.server_time ──
     useEffect(() => {
@@ -227,10 +230,16 @@ const DigitTradingLabInner = () => {
                     return;
                 }
             } else {
-                // Single market mode: check condition on current market's digits
-                const digits = digitsRef.current;
-                const dp = streamDecimalPlaces ?? 2;
-                const digitValues = digits.length ? digits : quotes.slice(-tickCount).map(q => Number(q.toFixed(dp).slice(-1)));
+                // Single market mode: check condition on the selected market's digits
+                const smDigits = singleMarketDigitsRef.current;
+                const digitValues = smDigits.length ? smDigits : digitsRef.current;
+                if (!digitValues.length) {
+                    // Not enough data yet — reschedule
+                    if (isFast) {
+                        setTimeout(() => { if (runningLoopRef.current[ct]) fireTrade(ct); }, 500);
+                    }
+                    return;
+                }
                 const checkResult = checkSecondLeastToLeastCondition(digitValues, tickCount, conditionSnapshotRef.current[ct]);
                 conditionSnapshotRef.current[ct] = checkResult.newSnapshot;
 
@@ -241,8 +250,9 @@ const DigitTradingLabInner = () => {
                     }
                     return;
                 }
-                // Condition triggered — use the detected barrier digit
+                // Condition triggered — use the detected barrier digit and the selected market
                 currentBarrier = checkResult.barrier;
+                tradeSymbol = config.entryConditionMarket; // trade on the condition market, not chart market
             }
         }
 
@@ -649,10 +659,110 @@ const DigitTradingLabInner = () => {
                 observer.unregister('bot.contract', summary_card?.onBotContractEvent);
                 observer.unregister('bot.contract', transactions?.onBotContractEvent);
             } catch (e) { /* non-critical */ }
-            // Clean up auto-scanner subscriptions
+            // Clean up auto-scanner and single-market subscriptions
             autoScannerCleanupRef.current();
+            singleMarketCleanupRef.current();
         };
     }, [run_panel, summary_card, transactions]);
+
+    // ── Single-market condition monitor for matches/differs ──
+    // When entryCondition is active and entryConditionMarket is a specific symbol (not '__auto__'),
+    // subscribes to that market's ticks via api_base and buffers digits for condition checking.
+    useEffect(() => {
+        const mdConfig = configsRef.current.matches_differs;
+        // Only active when: condition enabled, specific market chosen, bot is running
+        if (mdConfig.entryCondition === 'none' || mdConfig.entryConditionMarket === '__auto__') {
+            singleMarketCleanupRef.current();
+            singleMarketDigitsRef.current = [];
+            return;
+        }
+        if (!runningLoopRef.current.matches_differs) {
+            singleMarketCleanupRef.current();
+            return;
+        }
+
+        const targetSymbol = mdConfig.entryConditionMarket;
+        if (!targetSymbol || !api_base?.api) return;
+
+        let active = true;
+        const localDigits: number[] = [];
+        let subId: string | null = null;
+        let msgUnsub: { unsubscribe?: () => void } | null = null;
+
+        const subscribe = async () => {
+            try {
+                // Fetch some history first for initial data
+                const histResp: any = await api_base.api.send({
+                    ticks_history: targetSymbol,
+                    end: 'latest',
+                    style: 'ticks',
+                    count: 500,
+                    adjust_start_time: 1,
+                });
+                if (!active) return;
+                if (!histResp?.error) {
+                    (histResp?.history?.prices ?? []).forEach((price: number | string) => {
+                        const q = Number(price);
+                        if (Number.isFinite(q)) {
+                            const d = parseInt(q.toFixed(2).slice(-1));
+                            if (!isNaN(d)) localDigits.push(d);
+                        }
+                    });
+                    singleMarketDigitsRef.current = localDigits;
+                }
+
+                if (!active) return;
+
+                // Subscribe to live ticks
+                const subResp: any = await api_base.api.send({ ticks: targetSymbol, subscribe: 1 });
+                if (!active || subResp?.error) return;
+
+                subId = subResp?.subscription?.id ?? null;
+
+                if (subResp?.tick?.quote !== undefined) {
+                    const q = Number(subResp.tick.quote);
+                    if (Number.isFinite(q)) {
+                        const d = parseInt(q.toFixed(2).slice(-1));
+                        if (!isNaN(d)) { localDigits.push(d); singleMarketDigitsRef.current = localDigits; }
+                    }
+                }
+
+                msgUnsub = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
+                    if (!active) return;
+                    if (data?.msg_type !== 'tick' || data?.tick?.symbol !== targetSymbol) return;
+                    if (subId && data?.subscription?.id !== subId) return;
+
+                    const quote = data.tick?.quote;
+                    if (quote === undefined) return;
+                    const q = Number(quote);
+                    if (!Number.isFinite(q)) return;
+                    const d = parseInt(q.toFixed(2).slice(-1));
+                    if (isNaN(d)) return;
+                    localDigits.push(d);
+                    if (localDigits.length > 5000) localDigits.shift();
+                    singleMarketDigitsRef.current = localDigits;
+                });
+            } catch (_e) {
+                // Failed — condition checks will use empty buffer
+            }
+        };
+
+        subscribe();
+
+        singleMarketCleanupRef.current = () => {
+            active = false;
+            msgUnsub?.unsubscribe?.();
+            msgUnsub = null;
+            if (subId && api_base?.api) {
+                try { api_base.api.send({ forget: subId }); } catch (_e) { /* best-effort */ }
+            }
+            subId = null;
+            localDigits.length = 0;
+            singleMarketDigitsRef.current = [];
+        };
+
+        return () => { singleMarketCleanupRef.current(); };
+    }, [runningLoopRef.current.matches_differs, configsRef.current.matches_differs.entryCondition, configsRef.current.matches_differs.entryConditionMarket, tickCount]);
 
     // ── Auto-market condition scanner for matches/differs ──
     // When entryConditionMarket === '__auto__', subscribes to ticks from all R_* markets
@@ -1731,7 +1841,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                     {/* Entry Condition — Matches/Differs only */}
                     {contractType === 'matches_differs' && (
                         <div className='dtl__mm-row dtl__mm-row--activation'>
-                            <div className='dtl__mm-field dtl__mm-field--full'>
+                            <div className='dtl__mm-field'>
                                 <Text size='s' color='less-prominent'>Entry Condition</Text>
                                 <div className='dtl__mm-activation'>
                                     <DropdownField
@@ -1742,12 +1852,32 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                         noLabel
                                     />
                                 </div>
-                                <Text size='xxs' color='less-prominent' className='dtl__mm-activation-hint'>
-                                    {config.entryCondition === 'none'
-                                        ? 'No condition — bot trades every cycle immediately'
-                                        : 'Waits for the 2nd least appearing digit to drop 2+ ticks below the least. Barrier is auto-detected.'}
-                                </Text>
                             </div>
+                            {config.entryCondition !== 'none' && (
+                                <div className='dtl__mm-field'>
+                                    <Text size='s' color='less-prominent'>Condition Market</Text>
+                                    <div className='dtl__mm-activation'>
+                                        <DropdownField
+                                            label=''
+                                            value={config.entryConditionMarket}
+                                            options={(() => {
+                                                const digitMarkets = getDigitMarkets();
+                                                return [
+                                                    { value: '__auto__', label: 'Auto Markets (scan all)' },
+                                                    ...digitMarkets.map(m => ({ value: m.symbol, label: m.display_name })),
+                                                ];
+                                            })()}
+                                            onChange={v => updateConfig(contractType, { entryConditionMarket: v })}
+                                            noLabel
+                                        />
+                                    </div>
+                                    <Text size='xxs' color='less-prominent' className='dtl__mm-activation-hint'>
+                                        {config.entryConditionMarket === '__auto__'
+                                            ? 'Scans all R_* markets in parallel — barrier is auto-detected from triggered market'
+                                            : `Waits for condition on selected market — barrier auto-detected`}
+                                    </Text>
+                                </div>
+                            )}
                         </div>
                     )}
                 </div>
