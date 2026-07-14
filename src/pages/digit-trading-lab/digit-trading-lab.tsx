@@ -224,7 +224,9 @@ const DigitTradingLabInner = () => {
                     newSession.currentStake = latestConfig.baseStake;
                 }
 
-                // Update state
+                // Update state AND ref immediately so fireTrade reads fresh data
+                // (critical for fast tick mode where setTimeout(fn, 0) fires before React re-renders)
+                sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
                 setSessions(prev => ({ ...prev, [ct]: newSession }));
 
                 // Auto-fire next trade after delay
