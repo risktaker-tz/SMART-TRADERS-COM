@@ -135,14 +135,14 @@ export function getMmDefaultParam(mmType: MmType): number {
 // ───────────── Tick Speed helpers ─────────────
 export const TICK_SPEED_OPTIONS: { value: TickSpeed; label: string; description: string }[] = [
     { value: 'normal', label: 'Normal', description: 'Standard speed — 1.2s between trades' },
-    { value: 'medium', label: 'Medium', description: 'Faster execution — 0.5s between trades' },
-    { value: 'fast', label: 'Fast', description: 'Maximum speed — next trade on every tick' },
+    { value: 'medium', label: 'Medium', description: 'Faster execution — 0.3s between trades' },
+    { value: 'fast', label: 'Fast', description: 'Maximum speed — purchases on every single tick' },
 ];
 
 export function getTickDelay(speed: TickSpeed): number {
     switch (speed) {
-        case 'fast': return 50;
-        case 'medium': return 500;
+        case 'fast': return 0;    // Fire immediately on every tick settlement
+        case 'medium': return 300; // Balanced speed between normal and fast
         default: return 1200;
     }
 }
