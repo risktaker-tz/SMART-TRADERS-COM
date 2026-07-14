@@ -3,6 +3,7 @@ import { reaction } from 'mobx';
 import classNames from 'classnames';
 import Text from '@/components/shared_ui/text';
 import Icon from '@/components/shared_ui/icon/icon';
+import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import MarketSelector from '@/components/shared_ui/market-selector';
 import { DigitAnalysisProvider, useDigitAnalysisContext } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
 import { useOnClickOutside } from '@/hooks/useOnClickOutside';
@@ -243,8 +244,49 @@ const DigitTradingLabInner = () => {
             activeContractRef.current[ct] = { expiryEpoch: expiry, isTicks };
         }
 
-        // Emit purchase event to journal
-        emitToJournal(LogTypes.PURCHASE, { currency: currentCurrency });
+        // ── Build human-readable longcode for journal + summary ──
+        const predictionLabel = config.prediction ? (config.prediction.charAt(0).toUpperCase() + config.prediction.slice(1).replace(/_/g, ' ')) : '';
+        const barrierText = needsBarrier ? ` over/under ${currentBarrier}` : '';
+        const durationText = isTicks ? `${config.purchaseDuration} tick${config.purchaseDuration > 1 ? 's' : ''}` : `${config.purchaseDuration} ${DURATION_UNIT_OPTIONS.find(o => o.value === durUnit)?.label || durUnit}${config.purchaseDuration > 1 ? 's' : ''}`;
+        const marketName = (api_base?.active_symbols as any[])?.find((s: any) => s.symbol === currentSymbol)?.display_name || currentSymbol;
+        const longcode = `${predictionLabel}${barrierText} on ${marketName} with ${durationText} duration`;
+        const buyTransactionId = result.transaction_ids?.buy;
+
+        // ── Emit purchase to journal with contract ID and market type (matches normal bot format) ──
+        emitToJournal(LogTypes.PURCHASE, { longcode, transaction_id: buyTransactionId });
+
+        // ── Emit live contract to Summary drawer for countdown progress slider ──
+        // Normal bots emit the full proposal_open_contract on every tick update.
+        // We emit an initial snapshot right after purchase so the Summary tab shows
+        // the progress slider / remaining-time countdown immediately.
+        const expiryEpoch = result.buy_time ? computeExpiryEpoch(result.buy_time, config.purchaseDuration, durUnit) : null;
+        emitContract({
+            contract_id: result.contract_id,
+            id: result.contract_id,
+            accountID: client.loginid,
+            contract_type: derivType,
+            longcode,
+            underlying_symbol: currentSymbol,
+            display_name: marketName,
+            shortcode: derivType,
+            purchase_time: result.buy_time,
+            date_expiry: expiryEpoch,
+            tick_count: isTicks ? config.purchaseDuration : undefined,
+            tick_passed: 0,
+            is_sold: 0,
+            is_expired: 0,
+            status: 'open',
+            buy_price: result.buy_price,
+            payout: result.payout,
+            bid_price: result.buy_price,
+            profit: 0,
+            currency: currentCurrency,
+            sell_price: 0,
+            transaction_ids: result.transaction_ids ? { buy: result.transaction_ids.buy } : undefined,
+            entry_spot: undefined,
+            exit_spot: undefined,
+            current_spot: undefined,
+        });
 
         // ── Journal countdown for Rise/Fall non-tick contracts ──
         if (ct === 'rise_fall' && !isTicks && result.buy_time) {
@@ -260,10 +302,9 @@ const DigitTradingLabInner = () => {
             })();
             if (totalSeconds > 0) {
                 const unitLabel = DURATION_UNIT_OPTIONS.find(o => o.value === durUnit)?.label || durUnit;
-                emitToJournal(LogTypes.PURCHASE, { currency: currentCurrency });
                 safeEmit('ui.log.success', {
                     log_type: LogTypes.PURCHASE,
-                    extra: { currency: currentCurrency },
+                    extra: { longcode, transaction_id: buyTransactionId },
                     message: `Contract active: ${config.purchaseDuration} ${unitLabel} (${formatCountdown(totalSeconds)} remaining)`,
                 });
                 // Update journal every 5 seconds with remaining time
@@ -276,7 +317,7 @@ const DigitTradingLabInner = () => {
                     }
                     safeEmit('ui.log.success', {
                         log_type: LogTypes.PURCHASE,
-                        extra: { currency: currentCurrency },
+                        extra: { longcode, transaction_id: buyTransactionId },
                         message: `Contract closing in ${formatCountdown(countdownSecs)}`,
                     });
                 }, 5000);
@@ -1011,6 +1052,11 @@ const RiseFallPanel = ({ quotes, tickCount }: { quotes: number[]; tickCount: num
         } else if (lastQuote < prevQuote) {
             if (currentTypeRef.current === 'fall') { setConsecutiveCount(prev => prev + 1); }
             else { currentTypeRef.current = 'fall'; setConsecutiveCount(1); setCurrentType('fall'); }
+        } else {
+            // Equal ticks (=) break the streak — reset to no streak
+            currentTypeRef.current = null;
+            setConsecutiveCount(0);
+            setCurrentType(null);
         }
     }, [quotes]);
 
