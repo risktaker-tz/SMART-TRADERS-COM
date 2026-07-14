@@ -68,6 +68,13 @@
             width: 100%;
         }
 
+        &__more-content {
+            height: 100%;
+            min-height: 0;
+            overflow: hidden;
+            width: 100%;
+        }
+
 
 
         &--active {
@@ -226,7 +233,7 @@
     &__run-strategy-wrapper {
         inset-inline-end: 1.6rem;
         top: 1.6rem;
-        z-index: 2;
+        z-index: 4000;
 
         @include desktop-screen {
             position: absolute;
@@ -446,7 +453,7 @@
     &__run-strategy-wrapper {
         inset-inline-end: 1.6rem;
         top: 1.6rem;
-        z-index: 2;
+        z-index: 4000;
 
         @include desktop-screen {
             position: absolute;

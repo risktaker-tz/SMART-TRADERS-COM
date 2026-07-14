@@ -1,0 +1,553 @@
+/**
+ * Digit Trading Engine — self-contained trading + money management logic.
+ * Zero dependency on Blockly bot engine or existing trade stores.
+ * Uses direct api_base.api.send() for purchases and api_base.api.onMessage() for settlements.
+ */
+import { api_base } from '@/external/bot-skeleton/services/api/api-base';
+
+// ───────────── Types ─────────────
+export type DigitContractType = 'over_under' | 'even_odd' | 'matches_differs';
+export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'compound_win' | 'compound_loss';
+export type TickSpeed = 'normal' | 'medium' | 'fast';
+export type ActivationTrigger = 'loss' | 'win' | 'recovery_win';
+export type PredictionSide = 'over' | 'under' | 'even' | 'odd' | 'matches' | 'differs';
+
+export interface ContractTypeConfig {
+    baseStake: number;
+    takeProfit: number;
+    stopLoss: number;
+    purchaseDuration: number;   // ticks (1-10, default 1)
+    mmType: MmType;
+    mmParam: number;
+    activationTrigger: ActivationTrigger | null;
+    activationCount: number;
+    tickSpeed: TickSpeed;
+    prediction: PredictionSide | null;
+}
+
+export interface SessionState {
+    isRunning: boolean;
+    currentStake: number;
+    sessionPnl: number;
+    consecutiveLosses: number;
+    consecutiveWins: number;
+    isRecoveryMode: boolean;
+    recoveryWins: number;
+    lossStreakAccumulatedLoss: number;
+    totalTrades: number;
+    wins: number;
+    losses: number;
+    lastProfit: number;
+    isWaitingForSettlement: boolean;
+}
+
+// ───────────── Defaults ─────────────
+export const DEFAULT_CONFIG: ContractTypeConfig = {
+    baseStake: 0.35,
+    takeProfit: 10,
+    stopLoss: 10,
+    purchaseDuration: 1,
+    mmType: 'none',
+    mmParam: 2,
+    activationTrigger: null,
+    activationCount: 1,
+    tickSpeed: 'normal',
+    prediction: null,
+};
+
+export const DEFAULT_SESSION: SessionState = {
+    isRunning: false,
+    currentStake: DEFAULT_CONFIG.baseStake,
+    sessionPnl: 0,
+    consecutiveLosses: 0,
+    consecutiveWins: 0,
+    isRecoveryMode: false,
+    recoveryWins: 0,
+    lossStreakAccumulatedLoss: 0,
+    totalTrades: 0,
+    wins: 0,
+    losses: 0,
+    lastProfit: 0,
+    isWaitingForSettlement: false,
+};
+
+// ───────────── Mapping: prediction → Deriv contract_type ─────────────
+const PREDICTION_TO_CONTRACT: Record<PredictionSide, string> = {
+    over: 'DIGITOVER',
+    under: 'DIGITUNDER',
+    even: 'DIGITEVEN',
+    odd: 'DIGITODD',
+    matches: 'DIGITMATCH',
+    differs: 'DIGITDIFF',
+};
+
+const NEEDS_BARRIER = new Set<string>(['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF']);
+
+// ───────────── MM Label helpers ─────────────
+export const MM_TYPE_OPTIONS: { value: MmType; label: string; description: string }[] = [
+    { value: 'none', label: 'None', description: 'No money management — always use base stake' },
+    { value: 'martingale', label: 'Martingale', description: 'Multiply last stake by X after each qualifying trade' },
+    { value: 'add', label: 'Add Fixed', description: 'Add X to last stake after each qualifying trade' },
+    { value: 'percentage', label: '% of Balance', description: 'Use X% of current account balance as next stake' },
+    { value: 'compound_win', label: 'Compound Win+Stake', description: 'Add last profit to current stake for next trade' },
+    { value: 'compound_loss', label: 'Compound Loss+Stake', description: 'Add total accumulated loss to current stake to recover' },
+];
+
+export const ACTIVATION_OPTIONS: { value: ActivationTrigger; label: string }[] = [
+    { value: 'loss', label: 'After Loss(es)' },
+    { value: 'win', label: 'After Win(s)' },
+    { value: 'recovery_win', label: 'After Recovery Win(s)' },
+];
+
+export function getMmParamLabel(mmType: MmType): string {
+    switch (mmType) {
+        case 'martingale': return 'Multiplier (X)';
+        case 'add': return 'Add Amount (X)';
+        case 'percentage': return '% of Balance (X)';
+        case 'compound_win': return 'Mode';
+        case 'compound_loss': return 'Mode';
+        default: return 'Value';
+    }
+}
+
+export function getMmParamHint(mmType: MmType): string {
+    switch (mmType) {
+        case 'martingale': return 'e.g. 2 means double the stake';
+        case 'add': return 'e.g. 0.35 adds $0.35 to stake';
+        case 'percentage': return 'e.g. 2 means 2% of balance';
+        default: return '';
+    }
+}
+
+export function getMmDescription(mmType: MmType): string {
+    return MM_TYPE_OPTIONS.find(o => o.value === mmType)?.description || '';
+}
+
+export function getMmDefaultParam(mmType: MmType): number {
+    switch (mmType) {
+        case 'martingale': return 2;
+        case 'add': return 1;
+        case 'percentage': return 10;
+        default: return 1;
+    }
+}
+
+// ───────────── Tick Speed helpers ─────────────
+export const TICK_SPEED_OPTIONS: { value: TickSpeed; label: string; description: string }[] = [
+    { value: 'normal', label: 'Normal', description: 'Standard speed — 1.2s between trades' },
+    { value: 'medium', label: 'Medium', description: 'Faster execution — 0.5s between trades' },
+    { value: 'fast', label: 'Fast', description: 'Maximum speed — next trade on every tick' },
+];
+
+export function getTickDelay(speed: TickSpeed): number {
+    switch (speed) {
+        case 'fast': return 50;
+        case 'medium': return 500;
+        default: return 1200;
+    }
+}
+
+// ───────────── Core: Calculate next stake ─────────────
+export function calculateNextStake(
+    config: ContractTypeConfig,
+    session: SessionState,
+    currentBalance: number,
+): number {
+    const { mmType, mmParam, activationTrigger, activationCount, baseStake } = config;
+    const {
+        consecutiveLosses, consecutiveWins,
+        isRecoveryMode, recoveryWins, sessionPnl,
+        lossStreakAccumulatedLoss, currentStake, lastProfit,
+    } = session;
+
+    // Recovery mode: if PnL turned positive, reset to base
+    if (isRecoveryMode && sessionPnl > 0) {
+        return baseStake;
+    }
+
+    // Check activation: only apply MM if activation condition is met
+    const activationMet = checkActivation(
+        activationTrigger, activationCount,
+        consecutiveLosses, consecutiveWins,
+        isRecoveryMode, recoveryWins,
+    );
+
+    if (!activationMet || mmType === 'none') {
+        return baseStake;
+    }
+
+    // In recovery mode, apply MM formula using baseStake as the starting point
+    // and scale up by recovery level (how many recovery trades have passed)
+    if (isRecoveryMode && recoveryWins >= 1) {
+        return applyMmFromBase(mmType, mmParam, baseStake, currentBalance, lastProfit, lossStreakAccumulatedLoss, recoveryWins);
+    }
+
+    return applyMmFormula(mmType, mmParam, currentStake, currentBalance, lastProfit, lossStreakAccumulatedLoss);
+}
+
+function checkActivation(
+    trigger: ActivationTrigger | null,
+    count: number,
+    consecutiveLosses: number,
+    consecutiveWins: number,
+    isRecoveryMode: boolean,
+    recoveryWins: number,
+): boolean {
+    if (!trigger) return false;
+
+    if (trigger === 'loss') return consecutiveLosses >= count;
+    if (trigger === 'win') return consecutiveWins >= count;
+    if (trigger === 'recovery_win') {
+        if (!isRecoveryMode) return false;
+        // Recovery MM always activates from the first recovery win
+        return recoveryWins >= 1;
+    }
+    return false;
+}
+
+/**
+ * Apply MM formula starting from baseStake, leveling up step-by-step
+ * for each recovery win that has occurred. This ensures no stake jumping —
+ * each step builds on the previous one from base.
+ */
+function applyMmFromBase(
+    mmType: MmType,
+    mmParam: number,
+    baseStake: number,
+    currentBalance: number,
+    lastProfit: number,
+    accumulatedLoss: number,
+    recoveryLevel: number,
+): number {
+    // recoveryLevel is the number of completed recovery wins.
+    // The NEXT stake is computed by applying MM (recoveryLevel) times from base.
+    // This gives a clean progression: base → base*M → base*M*M → ...
+    let stake = baseStake;
+    for (let i = 0; i < recoveryLevel; i++) {
+        switch (mmType) {
+            case 'martingale':
+                stake = stake * mmParam;
+                break;
+            case 'add':
+                stake = stake + mmParam;
+                break;
+            case 'percentage':
+                stake = (currentBalance * mmParam) / 100;
+                break;
+            case 'compound_win':
+                stake = Math.max(stake + lastProfit, 0.35);
+                break;
+            case 'compound_loss':
+                stake = Math.max(stake + accumulatedLoss, 0.35);
+                break;
+            default:
+                break;
+        }
+    }
+    return stake;
+}
+
+function applyMmFormula(
+    mmType: MmType,
+    mmParam: number,
+    currentStake: number,
+    currentBalance: number,
+    lastProfit: number,
+    accumulatedLoss: number,
+): number {
+    switch (mmType) {
+        case 'martingale':
+            return currentStake * mmParam;
+        case 'add':
+            return currentStake + mmParam;
+        case 'percentage':
+            return (currentBalance * mmParam) / 100;
+        case 'compound_win':
+            return Math.max(currentStake + lastProfit, 0.35);
+        case 'compound_loss':
+            return Math.max(currentStake + accumulatedLoss, 0.35);
+        default:
+            return currentStake;
+    }
+}
+
+// ───────────── Core: Process trade result → update session ─────────────
+export function processTradeResult(
+    profit: number,
+    config: ContractTypeConfig,
+    session: SessionState,
+): { session: SessionState; shouldStop: boolean; stopReason: string | null; nextStake: number } {
+    const newSession = { ...session };
+    const isWin = profit > 0;
+
+    newSession.totalTrades += 1;
+    newSession.sessionPnl = Math.round((newSession.sessionPnl + profit) * 100) / 100;
+    newSession.lastProfit = profit;
+    newSession.isWaitingForSettlement = false;
+
+    if (isWin) {
+        newSession.wins += 1;
+        newSession.consecutiveWins += 1;
+        newSession.consecutiveLosses = 0;
+
+        if (newSession.isRecoveryMode) {
+            newSession.recoveryWins += 1;
+        }
+
+        // Enter recovery mode: after any loss streak, the FIRST win triggers recovery.
+        // This happens regardless of whether total PnL is positive or negative.
+        // MM starts from base stake and levels up with each recovery win.
+        if (
+            !newSession.isRecoveryMode &&
+            config.activationTrigger === 'recovery_win' &&
+            newSession.consecutiveLosses === 0 &&
+            (newSession.losses > 0) // only if there was at least one loss previously in session
+        ) {
+            newSession.isRecoveryMode = true;
+            // The first qualifying win counts as recovery win #1
+            newSession.recoveryWins = newSession.consecutiveWins;
+        }
+
+        // Recovery complete: PnL turned positive → full reset to base
+        if (newSession.isRecoveryMode && newSession.sessionPnl > 0) {
+            newSession.isRecoveryMode = false;
+            newSession.recoveryWins = 0;
+            newSession.lossStreakAccumulatedLoss = 0;
+            newSession.consecutiveLosses = 0;
+            newSession.consecutiveWins = 0;
+        }
+    } else {
+        newSession.losses += 1;
+        newSession.consecutiveLosses += 1;
+        newSession.consecutiveWins = 0;
+        newSession.lossStreakAccumulatedLoss = Math.round((newSession.lossStreakAccumulatedLoss + Math.abs(profit)) * 100) / 100;
+
+        if (newSession.isRecoveryMode) {
+            // Loss during recovery: reset recovery win count but stay in recovery mode
+            // MM will restart from base stake on next activation
+            newSession.recoveryWins = 0;
+        }
+    }
+
+    // Check TP/SL
+    if (config.takeProfit > 0 && newSession.sessionPnl >= config.takeProfit) {
+        return { session: newSession, shouldStop: true, stopReason: 'Take Profit reached', nextStake: config.baseStake };
+    }
+    if (config.stopLoss > 0 && newSession.sessionPnl <= -config.stopLoss) {
+        return { session: newSession, shouldStop: true, stopReason: 'Stop Loss reached', nextStake: config.baseStake };
+    }
+
+    const nextStake = calculateNextStake(config, newSession, 0); // balance passed from caller
+    newSession.currentStake = nextStake;
+
+    return { session: newSession, shouldStop: false, stopReason: null, nextStake };
+}
+
+// ───────────── Core: Purchase a digit contract ─────────────
+export async function purchaseDigitContract(params: {
+    symbol: string;
+    currency: string;
+    stake: number;
+    contractType: string;
+    barrier?: number;
+    duration: number;         // ticks (1-10)
+}): Promise<{ contract_id: string; buy_price: number; payout: number; balance_after: number; buy_time?: number; transaction_ids?: { buy: number }; error?: string } | null> {
+    if (!api_base?.api) return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'API not connected' };
+
+    const parameters: Record<string, unknown> = {
+        amount: params.stake,
+        basis: 'stake',
+        contract_type: params.contractType,
+        currency: params.currency,
+        duration: params.duration,
+        duration_unit: 't',
+        symbol: params.symbol,
+    };
+
+    if (NEEDS_BARRIER.has(params.contractType) && params.barrier !== undefined) {
+        parameters.barrier = String(params.barrier);
+    }
+
+    const buyRequest = {
+        buy: '1',
+        price: params.stake,
+        parameters,
+    };
+
+    try {
+        const response: any = await api_base.api.send(buyRequest);
+        if (response?.error) {
+            const errMsg = response.error.message || response.error.code || 'Purchase failed';
+            return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: String(errMsg) };
+        }
+        if (response?.buy) {
+            return {
+                contract_id: response.buy.contract_id,
+                buy_price: parseFloat(response.buy.buy_price) || params.stake,
+                payout: parseFloat(response.buy.payout) || 0,
+                balance_after: parseFloat(response.buy.balance_after) || 0,
+                buy_time: response.buy.buy_time,
+                transaction_ids: response.buy.transaction_ids ? { buy: parseInt(response.buy.transaction_ids.buy) } : undefined,
+            };
+        }
+        return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'No buy response' };
+    } catch (e: any) {
+        return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: e?.message || 'Network error' };
+    }
+}
+
+// ───────────── Core: Subscribe to contract settlement ─────────────
+// Uses BOTH onMessage subscription AND polling fallback (same pattern as useAIBotTrading.ts)
+// onSettled now receives (profit, contractData) so the caller can emit bot.contract events.
+export function subscribeToContractSettlement(
+    contractId: string,
+    onSettled: (profit: number, contractData: Record<string, unknown> | null) => void,
+): { unsubscribe: () => void } {
+    let active = true;
+    let settled = false;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+    const resolve = (profit: number, contractData: Record<string, unknown> | null) => {
+        if (!active || settled) return;
+        settled = true;
+        cleanup();
+        onSettled(profit, contractData);
+    };
+
+    const cleanup = () => {
+        active = false;
+        if (pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+        }
+        msgSub?.unsubscribe?.();
+    };
+
+    // ── Method 1: onMessage subscription (real-time push) ──
+    // The onMessage callback wraps data in { data: ... } — access via msg.data
+    const msgSub = api_base?.api?.onMessage()?.subscribe((msg: any) => {
+        if (!active || settled) return;
+
+        // Handle both msg.data.proposal_open_contract and msg.proposal_open_contract
+        const data = msg?.data || msg;
+        const contract = data?.proposal_open_contract;
+        if (!contract) return;
+        if (contract.contract_id !== contractId) return;
+
+        // Contract is settled when sold or expired
+        if (contract.is_sold || contract.is_expired || contract.status === 'sold' || contract.status === 'lost' || contract.status === 'won') {
+            const profit = parseFloat(contract.profit) || 0;
+            resolve(profit, contract);
+        }
+    });
+
+    // ── Method 2: Subscribe + Polling fallback (same pattern as working useAIBotTrading.ts) ──
+    // Send subscription request
+    const doSubscribe = async () => {
+        if (!api_base?.api || !active) return;
+        try {
+            await api_base.api.send({
+                proposal_open_contract: 1,
+                contract_id: contractId,
+                subscribe: 1,
+            });
+        } catch (e) {
+            // Subscription request failed — polling will still work
+        }
+    };
+
+    doSubscribe();
+
+    // Start polling every 1.5 seconds as fallback
+    // This catches cases where the onMessage push is missed or late
+    pollTimer = setInterval(async () => {
+        if (!active || settled) return;
+        try {
+            const resp: any = await api_base?.api?.send({
+                proposal_open_contract: 1,
+                contract_id: contractId,
+            });
+            if (!resp?.proposal_open_contract) return;
+            const c = resp.proposal_open_contract;
+            if (c.contract_id !== contractId) return;
+
+            if (c.is_sold || c.is_expired || c.status === 'sold' || c.status === 'lost' || c.status === 'won') {
+                const profit = parseFloat(c.profit) || 0;
+                resolve(profit, c);
+            }
+        } catch (e) {
+            // Polling error — continue trying
+        }
+    }, 1500);
+
+    // Safety timeout: 60 seconds max wait (tick contracts should settle in seconds)
+    const safetyTimer = setTimeout(() => {
+        if (active && !settled) {
+            resolve(0, null); // Treat as no-profit settlement
+        }
+    }, 60000);
+
+    // Wrap unsubscribe to also clear safety timer
+    const originalCleanup = cleanup;
+    return {
+        unsubscribe: () => {
+            clearTimeout(safetyTimer);
+            originalCleanup();
+        },
+    };
+}
+
+// ───────────── Helpers ─────────────
+export function getDerivContractType(prediction: PredictionSide): string {
+    return PREDICTION_TO_CONTRACT[prediction];
+}
+
+// ───────────── LocalStorage helpers ─────────────
+const STORAGE_KEY = 'digit_trading_lab_config';
+
+interface StoredConfig {
+    [key: string]: ContractTypeConfig;
+}
+
+export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> {
+    try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return {
+            over_under: { ...DEFAULT_CONFIG },
+            even_odd: { ...DEFAULT_CONFIG },
+            matches_differs: { ...DEFAULT_CONFIG },
+        };
+        const parsed = JSON.parse(raw) as StoredConfig;
+        return {
+            over_under: { ...DEFAULT_CONFIG, ...parsed.over_under },
+            even_odd: { ...DEFAULT_CONFIG, ...parsed.even_odd },
+            matches_differs: { ...DEFAULT_CONFIG, ...parsed.matches_differs },
+        };
+    } catch {
+        return {
+            over_under: { ...DEFAULT_CONFIG },
+            even_odd: { ...DEFAULT_CONFIG },
+            matches_differs: { ...DEFAULT_CONFIG },
+        };
+    }
+}
+
+export function saveConfig(contractType: DigitContractType, config: ContractTypeConfig): void {
+    try {
+        const all = loadAllConfigs();
+        all[contractType] = config;
+        const existingRaw = localStorage.getItem(STORAGE_KEY);
+        let existing: Record<string, unknown> = {};
+        try { existing = JSON.parse(existingRaw || '{}'); } catch { /* empty */ }
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...existing, ...all }));
+    } catch { /* silent */ }
+}
+
+export function saveAnalysisPrefs(data: { contractType: DigitContractType; tickCount: number; barrier: number }): void {
+    try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        let existing: Record<string, unknown> = {};
+        try { existing = JSON.parse(raw || '{}'); } catch { /* empty */ }
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...existing, ...data }));
+    } catch { /* silent */ }
+}

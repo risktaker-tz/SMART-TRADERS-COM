@@ -1,0 +1,1071 @@
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import classNames from 'classnames';
+import Text from '@/components/shared_ui/text';
+import Icon from '@/components/shared_ui/icon/icon';
+import MarketSelector from '@/components/shared_ui/market-selector';
+import { DigitAnalysisProvider, useDigitAnalysisContext } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
+import { useOnClickOutside } from '@/hooks/useOnClickOutside';
+import { useStore } from '@/hooks/useStore';
+import { observer } from '@/external/bot-skeleton/utils';
+import { LogTypes } from '@/external/bot-skeleton/constants/messages';
+import {
+    DigitContractType,
+    ContractTypeConfig,
+    SessionState,
+    PredictionSide,
+    MmType,
+    ActivationTrigger,
+    DEFAULT_CONFIG,
+    DEFAULT_SESSION,
+    MM_TYPE_OPTIONS,
+    ACTIVATION_OPTIONS,
+    getMmParamLabel,
+    getMmParamHint,
+    getMmDescription,
+    getMmDefaultParam,
+    getDerivContractType,
+    purchaseDigitContract,
+    subscribeToContractSettlement,
+    processTradeResult,
+    calculateNextStake,
+    loadAllConfigs,
+    saveConfig,
+    saveAnalysisPrefs,
+    TickSpeed,
+    TICK_SPEED_OPTIONS,
+    getTickDelay,
+} from './digit-trading-engine';
+import './digit-trading-lab.scss';
+
+// --------------- Types ---------------
+const CONTRACT_TYPES: { value: DigitContractType; label: string }[] = [
+    { value: 'over_under', label: 'Over/Under' },
+    { value: 'even_odd', label: 'Even/Odd' },
+    { value: 'matches_differs', label: 'Matches/Differs' },
+];
+
+const ANALYSIS_STORAGE_KEY = 'digit_trading_lab_config';
+
+// --------------- Drawer integration helpers ---------------
+// These emit the same observer events that XML bots use, so the RunPanel drawer
+// (Summary, Transactions, Journal tabs) shows lab trades just like a real bot.
+// IMPORTANT: observer.emit() has NO internal try/catch — a throwing listener
+// would break the calling trade flow. All emits go through safeEmit.
+const safeEmit = (event: string, data?: unknown) => {
+    try { observer.emit(event, data); } catch (_e) { /* non-critical: never break trade flow */ }
+};
+
+const emitToJournal = (logType: LogTypes, extra?: { currency?: string; profit?: number }) => {
+    safeEmit('ui.log.success', { log_type: logType, extra });
+};
+
+const emitError = (message: string) => {
+    safeEmit('ui.log.error', message);
+};
+
+const emitContract = (contractData: Record<string, unknown>) => {
+    safeEmit('bot.contract', contractData);
+};
+
+const emitContractStatus = (data: number | Record<string, unknown>) => {
+    safeEmit('contract.status', data);
+};
+
+// --------------- Inner Component (inside Provider) ---------------
+const DigitTradingLabInner = () => {
+    const { quotes, decimalPlaces: streamDecimalPlaces, isLoading } = useDigitAnalysisContext();
+    const { client, chart_store, run_panel, summary_card, transactions } = useStore();
+
+    const [contractType, setContractType] = useState<DigitContractType>(() => {
+        try { const s = localStorage.getItem(ANALYSIS_STORAGE_KEY); return s ? JSON.parse(s).contractType ?? 'over_under' : 'over_under'; } catch { return 'over_under'; }
+    });
+    const [tickCount, setTickCount] = useState<number>(() => {
+        try { const s = localStorage.getItem(ANALYSIS_STORAGE_KEY); return s ? JSON.parse(s).tickCount ?? 1000 : 1000; } catch { return 1000; }
+    });
+    const [barrier, setBarrier] = useState<number>(() => {
+        try { const s = localStorage.getItem(ANALYSIS_STORAGE_KEY); return s ? JSON.parse(s).barrier ?? 5 : 5; } catch { return 5; }
+    });
+
+    // Per-contract-type configs and sessions
+    const [configs, setConfigs] = useState<Record<DigitContractType, ContractTypeConfig>>(loadAllConfigs);
+    const [sessions, setSessions] = useState<Record<DigitContractType, SessionState>>({
+        over_under: { ...DEFAULT_SESSION },
+        even_odd: { ...DEFAULT_SESSION },
+        matches_differs: { ...DEFAULT_SESSION },
+    });
+
+    // ── Refs to avoid stale closures ──
+    const configsRef = useRef(configs);
+    const sessionsRef = useRef(sessions);
+    const barrierRef = useRef(barrier);
+    useEffect(() => { configsRef.current = configs; }, [configs]);
+    useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
+    useEffect(() => { barrierRef.current = barrier; }, [barrier]);
+
+    // Unsubscribe refs per contract type
+    const unsubRefs = useRef<Record<DigitContractType, (() => void) | null>>({
+        over_under: null, even_odd: null, matches_differs: null,
+    });
+
+    // Running loop refs per contract type
+    const runningLoopRef = useRef<Record<DigitContractType, boolean>>({
+        over_under: false, even_odd: false, matches_differs: false,
+    });
+
+    useEffect(() => { saveAnalysisPrefs({ contractType, tickCount, barrier }); }, [contractType, tickCount, barrier]);
+
+    // ── Listen for drawer Stop button — allows user to stop lab bot from drawer ──
+    const stopTradingRef = useRef<(ct: DigitContractType) => void>(() => {});
+    // (stopTradingRef will be set after stopTrading is defined below)
+
+    const currentSymbol = chart_store?.symbol || 'R_100';
+    const currentCurrency = client.currency || 'USD';
+
+    // Config updater
+    const updateConfig = useCallback((ct: DigitContractType, patch: Partial<ContractTypeConfig>) => {
+        setConfigs(prev => {
+            const next = { ...prev, [ct]: { ...prev[ct], ...patch } };
+            saveConfig(ct, next[ct]);
+            return next;
+        });
+    }, []);
+
+    // Session updater
+    const updateSession = useCallback((ct: DigitContractType, patch: Partial<SessionState>) => {
+        setSessions(prev => ({ ...prev, [ct]: { ...prev[ct], ...patch } }));
+    }, []);
+
+    // ── Fire a single trade (uses refs to avoid stale closures) ──
+    const fireTrade = useCallback(async (ct: DigitContractType) => {
+        const config = configsRef.current[ct];
+        const session = sessionsRef.current[ct];
+        const currentBarrier = barrierRef.current;
+        if (!config.prediction || !session.isRunning || session.isWaitingForSettlement) return;
+
+        const derivType = getDerivContractType(config.prediction);
+        const needsBarrier = ['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF'].includes(derivType);
+
+        const result = await purchaseDigitContract({
+            symbol: currentSymbol,
+            currency: currentCurrency,
+            stake: session.currentStake,
+            contractType: derivType,
+            barrier: needsBarrier ? currentBarrier : undefined,
+            duration: config.purchaseDuration,
+        });
+
+        if (!result || result.error) {
+            runningLoopRef.current[ct] = false;
+            try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); } catch (e) { /* non-critical */ }
+            updateSession(ct, { isRunning: false, isWaitingForSettlement: false });
+            emitError(`Digit Lab purchase failed: ${result?.error || 'Unknown error'}`);
+            return;
+        }
+
+        updateSession(ct, { isWaitingForSettlement: true });
+
+        // Emit purchase event to journal
+        emitToJournal(LogTypes.PURCHASE, { currency: currentCurrency });
+
+        // Emit contract.status: purchase_sent
+        emitContractStatus({ id: result.contract_id, data: 1 });
+
+        // Subscribe to settlement
+        const { unsubscribe } = subscribeToContractSettlement(
+            result.contract_id,
+            (profit: number, settledContract: Record<string, unknown> | null) => {
+                // Read LATEST config/session from refs
+                const latestConfig = configsRef.current[ct];
+                const latestSession = sessionsRef.current[ct];
+                const isWin = profit > 0;
+
+                const { session: newSession, shouldStop, stopReason } = processTradeResult(profit, latestConfig, latestSession);
+
+                // ── Feed into drawer: Transactions + Summary via bot.contract ──
+                if (settledContract) {
+                    emitContract({
+                        ...settledContract,
+                        // summary_card.onBotContractEvent expects contract.id
+                        id: (settledContract as any).contract_id,
+                        accountID: client.loginid,
+                        is_sold: true,
+                        is_completed: true,
+                        buy_price: result?.buy_price,
+                        payout: result?.payout,
+                        profit,
+                        // Ensure transaction_ids for dedup in TransactionsStore
+                        transaction_ids: (settledContract as any).transaction_ids || (result?.transaction_ids ? { buy: result.transaction_ids.buy } : undefined),
+                    });
+                }
+
+                // ── Feed into drawer: Journal via ui.log.success ──
+                if (isWin) {
+                    emitToJournal(LogTypes.PROFIT, { currency: currentCurrency, profit });
+                } else {
+                    emitToJournal(LogTypes.LOST, { currency: currentCurrency, profit });
+                }
+
+                // ── Emit contract.sold status ──
+                emitContractStatus({ id: result.contract_id, data: 3 });
+
+                if (shouldStop) {
+                    runningLoopRef.current[ct] = false;
+                    newSession.isRunning = false;
+                    try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); } catch (e) { /* non-critical */ }
+                    emitError(`Digit Lab: ${stopReason || 'Trading stopped'} — Final PnL: ${newSession.sessionPnl >= 0 ? '+' : ''}${newSession.sessionPnl.toFixed(2)}`);
+                }
+
+                // Calculate next stake using latest balance
+                const bal = parseFloat(client.balance) || 0;
+                if (!shouldStop && runningLoopRef.current[ct]) {
+                    const actualNext = calculateNextStake(latestConfig, newSession, bal);
+                    newSession.currentStake = actualNext;
+                } else {
+                    newSession.currentStake = latestConfig.baseStake;
+                }
+
+                // Update state
+                setSessions(prev => ({ ...prev, [ct]: newSession }));
+
+                // Auto-fire next trade after delay
+                if (!shouldStop && runningLoopRef.current[ct]) {
+                    const tickDelay = getTickDelay(configsRef.current[ct].tickSpeed);
+                    setTimeout(() => {
+                        if (runningLoopRef.current[ct]) fireTrade(ct);
+ }, tickDelay);
+                }
+            },
+        );
+
+        unsubRefs.current[ct] = unsubscribe;
+    }, [currentSymbol, currentCurrency, client.balance, updateSession]);
+
+    // Start trading
+    const startTrading = useCallback((ct: DigitContractType) => {
+        const config = configsRef.current[ct];
+        if (!config.prediction) return;
+
+        runningLoopRef.current[ct] = true;
+
+        const freshSession: SessionState = {
+            ...DEFAULT_SESSION,
+            isRunning: true,
+            currentStake: config.baseStake,
+        };
+        // Update ref IMMEDIATELY so fireTrade (called via setTimeout) reads isRunning=true.
+        // Do NOT rely on the useEffect([sessions]) which runs after next render — too late.
+        sessionsRef.current = { ...sessionsRef.current, [ct]: freshSession };
+        setSessions(prev => ({ ...prev, [ct]: freshSession }));
+
+        // ── Integrate with drawer: set running state, open drawer ──
+        try {
+            run_panel?.setIsRunning(true);
+            run_panel?.setHasOpenContract(true);
+            run_panel?.toggleDrawer(true);
+        } catch (e) { /* non-critical */ }
+
+        // ── Register bot.contract listeners for Summary + Transactions ──
+        // These are normally registered by run_panel.registerBotListeners() in the XML bot flow.
+        // The lab bypasses that flow, so we register them here directly.
+        try {
+            observer.unregister('bot.contract', summary_card?.onBotContractEvent);
+            observer.register('bot.contract', summary_card?.onBotContractEvent);
+            observer.unregister('bot.contract', transactions?.onBotContractEvent);
+            observer.register('bot.contract', transactions?.onBotContractEvent);
+        } catch (e) { /* non-critical */ }
+
+        setTimeout(() => fireTrade(ct), 300);
+    }, [fireTrade, summary_card, transactions]);
+
+    // Stop trading
+    const stopTrading = useCallback((ct: DigitContractType) => {
+        runningLoopRef.current[ct] = false;
+        unsubRefs.current[ct]?.();
+        unsubRefs.current[ct] = null;
+        updateSession(ct, { isRunning: false, isWaitingForSettlement: false });
+
+        // ── Integrate with drawer: stop state ──
+        try {
+            run_panel?.setIsRunning(false);
+            run_panel?.setHasOpenContract(false);
+        } catch (e) { /* non-critical */ }
+
+        // ── Unregister bot.contract listeners ──
+        try {
+            observer.unregister('bot.contract', summary_card?.onBotContractEvent);
+            observer.unregister('bot.contract', transactions?.onBotContractEvent);
+        } catch (e) { /* non-critical */ }
+
+        emitToJournal(LogTypes.SELL, { currency: currentCurrency });
+    }, [updateSession, currentCurrency, summary_card, transactions]);
+
+    // Keep stopTradingRef updated so the observer listener always calls the latest version
+    stopTradingRef.current = stopTrading;
+
+    // ── Register listener for drawer Stop/Run button clicks ──
+    useEffect(() => {
+        // When user clicks Stop in the drawer, stop any running lab bot
+        const onDrawerStop = () => {
+            (Object.keys(runningLoopRef.current) as DigitContractType[]).forEach(ct => {
+                if (runningLoopRef.current[ct]) {
+                    stopTradingRef.current(ct);
+                }
+            });
+        };
+        observer.register('bot.click_stop', onDrawerStop);
+        return () => {
+            observer.unregister('bot.click_stop', onDrawerStop);
+        };
+    }, []);
+
+    // Cleanup on unmount — also reset drawer state
+    useEffect(() => {
+        return () => {
+            (Object.keys(runningLoopRef.current) as DigitContractType[]).forEach(k => {
+                runningLoopRef.current[k] = false;
+            });
+            Object.values(unsubRefs.current).forEach(unsub => unsub?.());
+            try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); } catch (e) { /* non-critical */ }
+            // Unregister bot.contract listeners on unmount
+            try {
+                observer.unregister('bot.contract', summary_card?.onBotContractEvent);
+                observer.unregister('bot.contract', transactions?.onBotContractEvent);
+            } catch (e) { /* non-critical */ }
+        };
+    }, [run_panel, summary_card, transactions]);
+
+    // Reset session
+    const resetSession = useCallback((ct: DigitContractType) => {
+        stopTrading(ct);
+        updateSession(ct, { ...DEFAULT_SESSION });
+    }, [stopTrading, updateSession]);
+
+    if (isLoading) {
+        return (
+            <div className='dtl'>
+                <div className='dtl__section'>
+                    <div className='dtl__section-header'>
+                        <Text size='m' weight='bold' color='prominent'>Digit Trading Lab</Text>
+                    </div>
+                    <div className='dtl__loading'><Text size='xs' color='less-prominent'>Loading ticks...</Text></div>
+                </div>
+            </div>
+        );
+    }
+
+    return (
+        <div className='dtl__scroll-wrap'>
+            <div className='dtl'>
+                <ConfigSection
+                    contractType={contractType}
+                    setContractType={setContractType}
+                    tickCount={tickCount}
+                    setTickCount={setTickCount}
+                    barrier={barrier}
+                    setBarrier={setBarrier}
+                />
+
+                {contractType === 'over_under' && (
+                    <>
+                        <OverUnderPanel quotes={quotes} decimalPlaces={streamDecimalPlaces} tickCount={tickCount} barrier={barrier} />
+                        <TradingPanel
+                            contractType='over_under'
+                            config={configs.over_under}
+                            session={sessions.over_under}
+                            updateConfig={updateConfig}
+                            startTrading={startTrading}
+                            stopTrading={stopTrading}
+                            resetSession={resetSession}
+                            predictionOptions={[
+                                { value: 'over' as PredictionSide, label: 'Over' },
+                                { value: 'under' as PredictionSide, label: 'Under' },
+                            ]}
+                            panelLabel='Over/Under'
+                            panelColor='#818cf8'
+                        />
+                    </>
+                )}
+                {contractType === 'even_odd' && (
+                    <>
+                        <EvenOddPanel quotes={quotes} decimalPlaces={streamDecimalPlaces} tickCount={tickCount} />
+                        <TradingPanel
+                            contractType='even_odd'
+                            config={configs.even_odd}
+                            session={sessions.even_odd}
+                            updateConfig={updateConfig}
+                            startTrading={startTrading}
+                            stopTrading={stopTrading}
+                            resetSession={resetSession}
+                            predictionOptions={[
+                                { value: 'even' as PredictionSide, label: 'Even' },
+                                { value: 'odd' as PredictionSide, label: 'Odd' },
+                            ]}
+                            panelLabel='Even/Odd'
+                            panelColor='#22c55e'
+                        />
+                    </>
+                )}
+                {contractType === 'matches_differs' && (
+                    <>
+                        <MatchesDiffersPanel quotes={quotes} decimalPlaces={streamDecimalPlaces} tickCount={tickCount} barrier={barrier} />
+                        <TradingPanel
+                            contractType='matches_differs'
+                            config={configs.matches_differs}
+                            session={sessions.matches_differs}
+                            updateConfig={updateConfig}
+                            startTrading={startTrading}
+                            stopTrading={stopTrading}
+                            resetSession={resetSession}
+                            predictionOptions={[
+                                { value: 'matches' as PredictionSide, label: 'Matches' },
+                                { value: 'differs' as PredictionSide, label: 'Differs' },
+                            ]}
+                            panelLabel='Matches/Differs'
+                            panelColor='#22c55e'
+                        />
+                    </>
+                )}
+            </div>
+        </div>
+    );
+};
+
+// --------------- Config Section (unchanged) ---------------
+type ConfigProps = {
+    contractType: DigitContractType;
+    setContractType: (t: DigitContractType) => void;
+    tickCount: number;
+    setTickCount: (n: number) => void;
+    barrier: number;
+    setBarrier: (n: number) => void;
+};
+
+const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount, barrier, setBarrier }: ConfigProps) => {
+    const [open, setOpen] = useState(false);
+    const ref = useRef<HTMLDivElement>(null);
+    const [localTick, setLocalTick] = useState(tickCount.toString());
+    const [localBarrier, setLocalBarrier] = useState(barrier.toString());
+
+    useEffect(() => { setLocalTick(tickCount.toString()); }, [tickCount]);
+    useEffect(() => { setLocalBarrier(barrier.toString()); }, [barrier]);
+    useOnClickOutside(ref, () => setOpen(false));
+
+    const selected = CONTRACT_TYPES.find(t => t.value === contractType)?.label;
+    const showBarrier = contractType === 'over_under' || contractType === 'matches_differs';
+
+    return (
+        <div className='dtl__section'>
+            <div className='dtl__section-header'>
+                <Text size='m' weight='bold' color='prominent'>Digit Trading Lab</Text>
+            </div>
+            <div className='dtl__config'>
+                <div className='dtl__config-field'>
+                    <Text size='xs' color='less-prominent'>Market</Text>
+                    <MarketSelector />
+                </div>
+                <div className='dtl__config-field'>
+                    <Text size='xs' color='less-prominent'>Contract Type</Text>
+                    <div className='dtl__dropdown' ref={ref}>
+                        <button className={classNames('dtl__dropdown-trigger', { 'dtl__dropdown-trigger--open': open })} onClick={() => setOpen(!open)}>
+                            <Text size='s' color='prominent'>{selected}</Text>
+                            <Icon icon='IcChevronDown' className={classNames('dtl__chevron', { 'dtl__chevron--open': open })} />
+                        </button>
+                        {open && (
+                            <div className='dtl__dropdown-menu'>
+                                {CONTRACT_TYPES.map(t => (
+                                    <button key={t.value} className={classNames('dtl__dropdown-item', { 'dtl__dropdown-item--active': contractType === t.value })} onClick={() => { setContractType(t.value); setOpen(false); }}>
+                                        <Text size='s' color='prominent'>{t.label}</Text>
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                </div>
+                <div className='dtl__config-field'>
+                    <Text size='xs' color='less-prominent'>Ticks to Analyse (1 – 20,000)</Text>
+                    <input
+                        type='number'
+                        className='dtl__input'
+                        value={localTick}
+                        min={1}
+                        max={20000}
+                        onChange={e => {
+                            const v = e.target.value;
+                            setLocalTick(v);
+                            if (v !== '') { const n = parseInt(v); if (!isNaN(n)) setTickCount(Math.min(20000, Math.max(1, n))); }
+                        }}
+                        onBlur={() => setLocalTick(tickCount.toString())}
+                    />
+                </div>
+                {showBarrier && (
+                    <div className='dtl__config-field'>
+                        <Text size='xs' color='less-prominent'>Barrier Digit (0 – 9)</Text>
+                        <input
+                            type='number'
+                            className='dtl__input'
+                            value={localBarrier}
+                            min={0}
+                            max={9}
+                            onChange={e => {
+                                const v = e.target.value;
+                                setLocalBarrier(v);
+                                if (v !== '') { const n = parseInt(v); if (!isNaN(n)) setBarrier(Math.min(9, Math.max(0, n))); }
+                            }}
+                            onBlur={() => setLocalBarrier(barrier.toString())}
+                        />
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+};
+
+// --------------- Shared: Consecutive Badge (unchanged) ---------------
+const ConsecutiveBadge = ({ count, type, typeLabel }: { count: number; type: string; typeLabel: string }) => (
+    <div className={classNames('dtl__counter', `dtl__counter--${type}`)}>
+        <Text size='xs' weight='bold' color='colored-background'>{count}x {typeLabel}</Text>
+    </div>
+);
+
+// --------------- Shared: Live Strip (unchanged) ---------------
+const LiveStrip = ({ items }: { items: { letter: string; type: string }[] }) => (
+    <div className='dtl__live-strip'>
+        {items.map((item, i) => (
+            <span key={i} className={classNames('dtl__live-char', `dtl__live-char--${item.type}`)}>{item.letter}</span>
+        ))}
+    </div>
+);
+
+// --------------- Shared: Competition Bar (unchanged) ---------------
+const CompetitionBar = ({ leftLabel, rightLabel, leftPct, rightPct, leftColor, rightColor }: {
+    leftLabel: string; rightLabel: string; leftPct: number; rightPct: number; leftColor: string; rightColor: string;
+}) => (
+    <div className='dtl__bar-section'>
+        <div className='dtl__bar-labels'>
+            <span className='dtl__bar-label' style={{ color: leftColor }}>{leftLabel}</span>
+            <span className='dtl__bar-label' style={{ color: rightColor }}>{rightLabel}</span>
+        </div>
+        <div className='dtl__bar-track'>
+            <div className='dtl__bar-fill' style={{ width: `${leftPct}%`, background: `linear-gradient(90deg, ${leftColor}, ${leftColor}dd)` }} />
+            <div className='dtl__bar-fill' style={{ width: `${rightPct}%`, background: `linear-gradient(90deg, ${rightColor}dd, ${rightColor})` }} />
+        </div>
+        <div className='dtl__bar-pcts'>
+            <span className='dtl__bar-pct' style={{ color: leftColor }}>{leftPct.toFixed(1)}%</span>
+            <span className='dtl__bar-pct' style={{ color: rightColor }}>{rightPct.toFixed(1)}%</span>
+        </div>
+    </div>
+);
+
+// --------------- Shared: Count Boxes (unchanged) ---------------
+const CountBoxes = ({ leftLabel, rightLabel, leftCount, rightCount, leftColor, rightColor }: {
+    leftLabel: string; rightLabel: string; leftCount: number; rightCount: number; leftColor: string; rightColor: string;
+}) => (
+    <div className='dtl__counts'>
+        <div className='dtl__count-box' style={{ borderColor: `${leftColor}4d` }}>
+            <span className='dtl__count-value'>{leftCount}</span>
+            <span className='dtl__count-label'>{leftLabel}</span>
+        </div>
+        <div className='dtl__count-box' style={{ borderColor: `${rightColor}4d` }}>
+            <span className='dtl__count-value'>{rightCount}</span>
+            <span className='dtl__count-label'>{rightLabel}</span>
+        </div>
+    </div>
+);
+
+// --------------- Shared: Probability Comparison (unchanged) ---------------
+const ProbComparison = ({ rows }: { rows: { label: string; theoretical: string; observed: string; observedColor: string }[] }) => (
+    <div className='dtl__prob-section'>
+        <div className='dtl__prob-header'>
+            <span className='dtl__prob-title'>Trading Probability</span>
+            <span className='dtl__prob-theory-label'>Theoretical</span>
+            <span className='dtl__prob-observed-label'>Observed</span>
+        </div>
+        {rows.map((r, i) => (
+            <div key={i} className='dtl__prob-row'>
+                <span className='dtl__prob-label'>{r.label}</span>
+                <span className='dtl__prob-theory'>{r.theoretical}</span>
+                <span className='dtl__prob-observed' style={{ color: r.observedColor }}>{r.observed}</span>
+            </div>
+        ))}
+    </div>
+);
+
+// --------------- Even/Odd Panel (unchanged) ---------------
+const EVEN_DIGITS = [0, 2, 4, 6, 8];
+
+const EvenOddPanel = ({ quotes, decimalPlaces, tickCount }: { quotes: number[]; decimalPlaces: number | null; tickCount: number }) => {
+    const [consecutiveCount, setConsecutiveCount] = useState(0);
+    const [currentType, setCurrentType] = useState<'even' | 'odd' | null>(null);
+    const lastProcessedRef = useRef<number | null>(null);
+    const currentTypeRef = useRef<'even' | 'odd' | null>(null);
+
+    const data = useMemo(() => {
+        const dp = decimalPlaces ?? 2;
+        const relevant = quotes.slice(-tickCount);
+        if (!relevant.length) return null;
+        const digits = relevant.map(q => Number(q.toFixed(dp).slice(-1)));
+        let evenCount = 0;
+        const strip: { letter: string; type: string }[] = [];
+        digits.forEach(d => {
+            if (EVEN_DIGITS.includes(d)) { evenCount++; strip.push({ letter: 'E', type: 'even' }); }
+            else { strip.push({ letter: 'O', type: 'odd' }); }
+        });
+        const oddCount = digits.length - evenCount;
+        const total = digits.length || 1;
+        return { evenCount, oddCount, evenPct: (evenCount / total) * 100, oddPct: (oddCount / total) * 100, last10: strip.slice(-10) };
+    }, [quotes, decimalPlaces, tickCount]);
+
+    useEffect(() => {
+        if (!quotes.length || decimalPlaces === null) { currentTypeRef.current = null; lastProcessedRef.current = null; setConsecutiveCount(0); setCurrentType(null); return; }
+        const lastQuote = quotes[quotes.length - 1];
+        if (!lastQuote || lastProcessedRef.current === lastQuote) return;
+        lastProcessedRef.current = lastQuote;
+        const lastDigit = Number(lastQuote.toFixed(decimalPlaces ?? 2).slice(-1));
+        const newType = EVEN_DIGITS.includes(lastDigit) ? 'even' : 'odd';
+        if (newType === currentTypeRef.current) { setConsecutiveCount(prev => prev + 1); }
+        else { currentTypeRef.current = newType; setCurrentType(newType); setConsecutiveCount(1); }
+    }, [quotes, decimalPlaces]);
+
+    if (!data) return <div className='dtl__section'><div className='dtl__empty'><Text size='xs' color='less-prominent'>Waiting for data...</Text></div></div>;
+    const showCounter = consecutiveCount > 0 && currentType !== null;
+    return (
+        <div className='dtl__section'>
+            <div className='dtl__section-header'>
+                <Text size='m' weight='bold' color='prominent'>Even/Odd Analysis</Text>
+                {showCounter && <ConsecutiveBadge count={consecutiveCount} type={currentType!} typeLabel={currentType === 'even' ? 'Even' : 'Odd'} />}
+            </div>
+            <LiveStrip items={data.last10} />
+            <CompetitionBar leftLabel='Even' rightLabel='Odd' leftPct={data.evenPct} rightPct={data.oddPct} leftColor='#22c55e' rightColor='#f87171' />
+            <CountBoxes leftLabel='Even' rightLabel='Odd' leftCount={data.evenCount} rightCount={data.oddCount} leftColor='#22c55e' rightColor='#f87171' />
+            <ProbComparison rows={[
+                { label: 'Even', theoretical: '50.0%', observed: `${data.evenPct.toFixed(1)}%`, observedColor: data.evenPct >= 50 ? '#22c55e' : '#f87171' },
+                { label: 'Odd', theoretical: '50.0%', observed: `${data.oddPct.toFixed(1)}%`, observedColor: data.oddPct >= 50 ? '#22c55e' : '#f87171' },
+            ]} />
+        </div>
+    );
+};
+
+// --------------- Over/Under Panel (unchanged) ---------------
+const OverUnderPanel = ({ quotes, decimalPlaces, tickCount, barrier }: { quotes: number[]; decimalPlaces: number | null; tickCount: number; barrier: number }) => {
+    const [consecutiveCount, setConsecutiveCount] = useState(0);
+    const [currentType, setCurrentType] = useState<'over' | 'under' | null>(null);
+    const lastProcessedRef = useRef<number | null>(null);
+    const currentTypeRef = useRef<'over' | 'under' | null>(null);
+
+    const data = useMemo(() => {
+        const dp = decimalPlaces ?? 2;
+        const relevant = quotes.slice(-tickCount);
+        if (!relevant.length) return null;
+        const digits = relevant.map(q => Number(q.toFixed(dp).slice(-1)));
+        let overCount = 0;
+        const strip: { letter: string; type: string }[] = [];
+        digits.forEach(d => {
+            if (d > barrier) { overCount++; strip.push({ letter: 'O', type: 'over' }); }
+            else if (d < barrier) { strip.push({ letter: 'U', type: 'under' }); }
+            else { strip.push({ letter: '=', type: 'neutral' }); }
+        });
+        const underCount = digits.length - overCount - digits.filter(d => d === barrier).length;
+        const total = overCount + underCount || 1;
+        const theoreticalOver = ((9 - barrier) / 10) * 100;
+        const theoreticalUnder = (barrier / 10) * 100;
+        return { overCount, underCount, overPct: (overCount / total) * 100, underPct: (underCount / total) * 100, last10: strip.slice(-10), theoreticalOver, theoreticalUnder };
+    }, [quotes, decimalPlaces, tickCount, barrier]);
+
+    useEffect(() => {
+        if (!quotes.length || decimalPlaces === null) { currentTypeRef.current = null; lastProcessedRef.current = null; setConsecutiveCount(0); setCurrentType(null); return; }
+        const lastQuote = quotes[quotes.length - 1];
+        if (!lastQuote || lastProcessedRef.current === lastQuote) return;
+        lastProcessedRef.current = lastQuote;
+        const lastDigit = Number(lastQuote.toFixed(decimalPlaces ?? 2).slice(-1));
+        let newType: 'over' | 'under' | null = null;
+        if (lastDigit > barrier) newType = 'over';
+        else if (lastDigit < barrier) newType = 'under';
+        if (newType && newType === currentTypeRef.current) { setConsecutiveCount(prev => prev + 1); }
+        else if (newType) { currentTypeRef.current = newType; setCurrentType(newType); setConsecutiveCount(1); }
+    }, [quotes, decimalPlaces, barrier]);
+
+    if (!data) return <div className='dtl__section'><div className='dtl__empty'><Text size='xs' color='less-prominent'>Waiting for data...</Text></div></div>;
+    const showCounter = consecutiveCount > 0 && currentType !== null;
+    return (
+        <div className='dtl__section'>
+            <div className='dtl__section-header'>
+                <Text size='m' weight='bold' color='prominent'>
+                    Over/Under Analysis <Text size='xs' color='less-prominent'>(Barrier: {barrier})</Text>
+                </Text>
+                {showCounter && <ConsecutiveBadge count={consecutiveCount} type={currentType!} typeLabel={currentType === 'over' ? 'Over' : 'Under'} />}
+            </div>
+            <LiveStrip items={data.last10} />
+            <CompetitionBar leftLabel='Over' rightLabel='Under' leftPct={data.overPct} rightPct={data.underPct} leftColor='#818cf8' rightColor='#f59e0b' />
+            <CountBoxes leftLabel='Over' rightLabel='Under' leftCount={data.overCount} rightCount={data.underCount} leftColor='#818cf8' rightColor='#f59e0b' />
+            <ProbComparison rows={[
+                { label: `Over ${barrier}`, theoretical: `${data.theoreticalOver.toFixed(1)}%`, observed: `${data.overPct.toFixed(1)}%`, observedColor: data.overPct >= data.theoreticalOver ? '#22c55e' : '#f87171' },
+                { label: `Under ${barrier}`, theoretical: `${data.theoreticalUnder.toFixed(1)}%`, observed: `${data.underPct.toFixed(1)}%`, observedColor: data.underPct >= data.theoreticalUnder ? '#22c55e' : '#f87171' },
+            ]} />
+        </div>
+    );
+};
+
+// --------------- Matches/Differs Panel (unchanged) ---------------
+const MatchesDiffersPanel = ({ quotes, decimalPlaces, tickCount, barrier }: { quotes: number[]; decimalPlaces: number | null; tickCount: number; barrier: number }) => {
+    const [consecutiveCount, setConsecutiveCount] = useState(0);
+    const [currentType, setCurrentType] = useState<'matches' | 'differs' | null>(null);
+    const lastProcessedRef = useRef<number | null>(null);
+    const currentTypeRef = useRef<'matches' | 'differs' | null>(null);
+
+    const data = useMemo(() => {
+        const dp = decimalPlaces ?? 2;
+        const relevant = quotes.slice(-tickCount);
+        if (!relevant.length) return null;
+        const digits = relevant.map(q => Number(q.toFixed(dp).slice(-1)));
+        let matchesCount = 0;
+        const strip: { letter: string; type: string }[] = [];
+        digits.forEach(d => {
+            if (d === barrier) { matchesCount++; strip.push({ letter: 'M', type: 'matches' }); }
+            else { strip.push({ letter: 'D', type: 'differs' }); }
+        });
+        const differsCount = digits.length - matchesCount;
+        const total = digits.length || 1;
+        return { matchesCount, differsCount, matchesPct: (matchesCount / total) * 100, differsPct: (differsCount / total) * 100, last10: strip.slice(-10), theoreticalMatches: 10, theoreticalDiffers: 90 };
+    }, [quotes, decimalPlaces, tickCount, barrier]);
+
+    useEffect(() => {
+        if (!quotes.length || decimalPlaces === null) { currentTypeRef.current = null; lastProcessedRef.current = null; setConsecutiveCount(0); setCurrentType(null); return; }
+        const lastQuote = quotes[quotes.length - 1];
+        if (!lastQuote || lastProcessedRef.current === lastQuote) return;
+        lastProcessedRef.current = lastQuote;
+        const lastDigit = Number(lastQuote.toFixed(decimalPlaces ?? 2).slice(-1));
+        const newType = lastDigit === barrier ? 'matches' : 'differs';
+        if (newType === currentTypeRef.current) { setConsecutiveCount(prev => prev + 1); }
+        else { currentTypeRef.current = newType; setCurrentType(newType); setConsecutiveCount(1); }
+    }, [quotes, decimalPlaces, barrier]);
+
+    if (!data) return <div className='dtl__section'><div className='dtl__empty'><Text size='xs' color='less-prominent'>Waiting for data...</Text></div></div>;
+    const showCounter = consecutiveCount > 0 && currentType !== null;
+    return (
+        <div className='dtl__section'>
+            <div className='dtl__section-header'>
+                <Text size='m' weight='bold' color='prominent'>
+                    Matches/Differs Analysis <Text size='xs' color='less-prominent'>(Digit: {barrier})</Text>
+                </Text>
+                {showCounter && <ConsecutiveBadge count={consecutiveCount} type={currentType!} typeLabel={currentType === 'matches' ? 'Matches' : 'Differs'} />}
+            </div>
+            <LiveStrip items={data.last10} />
+            <CompetitionBar leftLabel='Matches' rightLabel='Differs' leftPct={data.matchesPct} rightPct={data.differsPct} leftColor='#22c55e' rightColor='#f87171' />
+            <CountBoxes leftLabel='Matches' rightLabel='Differs' leftCount={data.matchesCount} rightCount={data.differsCount} leftColor='#22c55e' rightColor='#f87171' />
+            <ProbComparison rows={[
+                { label: `Matches ${barrier}`, theoretical: `${data.theoreticalMatches.toFixed(1)}%`, observed: `${data.matchesPct.toFixed(1)}%`, observedColor: data.matchesPct >= data.theoreticalMatches ? '#22c55e' : '#f87171' },
+                { label: `Differs ${barrier}`, theoretical: `${data.theoreticalDiffers.toFixed(1)}%`, observed: `${data.differsPct.toFixed(1)}%`, observedColor: data.differsPct >= data.theoreticalDiffers ? '#22c55e' : '#f87171' },
+            ]} />
+        </div>
+    );
+};
+
+// ═══════════════════════════════════════════════════════════════════
+// TRADING PANEL — Always-visible config + Prediction + Start/Stop + Stats
+// ═══════════════════════════════════════════════════════════════════
+
+interface TradingPanelProps {
+    contractType: DigitContractType;
+    config: ContractTypeConfig;
+    session: SessionState;
+    updateConfig: (ct: DigitContractType, patch: Partial<ContractTypeConfig>) => void;
+    startTrading: (ct: DigitContractType) => void;
+    stopTrading: (ct: DigitContractType) => void;
+    resetSession: (ct: DigitContractType) => void;
+    predictionOptions: { value: PredictionSide; label: string }[];
+    panelLabel: string;
+    panelColor: string;
+}
+
+const TradingPanel: React.FC<TradingPanelProps> = ({
+    contractType, config, session, updateConfig,
+    startTrading, stopTrading, resetSession,
+    predictionOptions, panelColor,
+}) => {
+    const pnlColor = session.sessionPnl > 0 ? '#22c55e' : session.sessionPnl < 0 ? '#f87171' : 'var(--text-prominent)';
+    const mmDesc = getMmDescription(config.mmType);
+
+    return (
+        <div className='dtl__section dtl__section--trading'>
+            {/* ── Row 1: Prediction Buttons + Start/Stop ── */}
+            <div className='dtl__trading-row'>
+                <div className='dtl__prediction-group'>
+                    {predictionOptions.map(opt => (
+                        <button
+                            key={opt.value}
+                            className={classNames('dtl__prediction-btn', { 'dtl__prediction-btn--active': config.prediction === opt.value })}
+                            style={config.prediction === opt.value ? { borderColor: panelColor, backgroundColor: `${panelColor}22`, color: panelColor } : undefined}
+                            onClick={() => updateConfig(contractType, { prediction: opt.value })}
+                            disabled={session.isRunning}
+                        >
+                            {opt.label}
+                        </button>
+                    ))}
+                </div>
+                <div className='dtl__action-group'>
+                    {!session.isRunning ? (
+                        <button className='dtl__start-btn' disabled={!config.prediction} onClick={() => startTrading(contractType)} title={!config.prediction ? 'Select a prediction first' : 'Start trading'}>
+                            Start
+                        </button>
+                    ) : (
+                        <button className='dtl__stop-btn' onClick={() => stopTrading(contractType)}>
+                            Stop
+                        </button>
+                    )}
+                    {session.totalTrades > 0 && !session.isRunning && (
+                        <button className='dtl__reset-btn' onClick={() => resetSession(contractType)}>Reset</button>
+                    )}
+                </div>
+            </div>
+
+            {/* ── Row 2: Session Stats Bar ── */}
+            {session.totalTrades > 0 && (
+                <div className='dtl__stats-bar'>
+                    <div className='dtl__stat'>
+                        <span className='dtl__stat-label'>PnL</span>
+                        <span className='dtl__stat-value' style={{ color: pnlColor }}>
+                            {session.sessionPnl >= 0 ? '+' : ''}{session.sessionPnl.toFixed(2)}
+                        </span>
+                    </div>
+                    <div className='dtl__stat'>
+                        <span className='dtl__stat-label'>Stake</span>
+                        <span className='dtl__stat-value'>{session.currentStake.toFixed(2)}</span>
+                    </div>
+                    <div className='dtl__stat'>
+                        <span className='dtl__stat-label'>W / L</span>
+                        <span className='dtl__stat-value'>
+                            <span style={{ color: '#22c55e' }}>{session.wins}</span>
+                            <span className='dtl__stat-sep'>/</span>
+                            <span style={{ color: '#f87171' }}>{session.losses}</span>
+                        </span>
+                    </div>
+                    <div className='dtl__stat'>
+                        <span className='dtl__stat-label'>Streak</span>
+                        <span className='dtl__stat-value'>
+                            {session.consecutiveLosses > 0 && <span style={{ color: '#f87171' }}>{session.consecutiveLosses}L</span>}
+                            {session.consecutiveWins > 0 && <span style={{ color: '#22c55e' }}>{session.consecutiveWins}W</span>}
+                            {session.consecutiveLosses === 0 && session.consecutiveWins === 0 && <span>-</span>}
+                        </span>
+                    </div>
+                    {session.isRecoveryMode && (
+                        <div className='dtl__stat dtl__stat--recovery'>
+                            <span className='dtl__stat-label'>Recovery</span>
+                            <span className='dtl__stat-value' style={{ color: '#f59e0b' }}>{session.recoveryWins}W</span>
+                        </div>
+                    )}
+                    {session.isWaitingForSettlement && (
+                        <div className='dtl__stat'>
+                            <span className='dtl__stat-value dtl__stat-pending'>Trading...</span>
+                        </div>
+                    )}
+                </div>
+            )}
+
+            {/* ── Row 3: Trading Config (ALWAYS VISIBLE) ── */}
+            <div className='dtl__mm'>
+                <div className='dtl__mm-header'>
+                    <Text size='xs' weight='bold' color='less-prominent'>TRADE SETTINGS</Text>
+                </div>
+                <div className='dtl__mm-body'>
+                    {/* Base Stake + Take Profit + Stop Loss + Duration */}
+                    <div className='dtl__mm-row'>
+                        <NumberField label='Base Stake ($)' hint='Initial amount per trade' value={config.baseStake} onChange={v => updateConfig(contractType, { baseStake: v })} min={0.35} step={0.01} disabled={session.isRunning} />
+                        <NumberField label='Take Profit ($)' hint='Stop when session profit reaches this' value={config.takeProfit} onChange={v => updateConfig(contractType, { takeProfit: v })} min={0} step={0.5} disabled={session.isRunning} />
+                        <NumberField label='Stop Loss ($)' hint='Stop when session loss reaches this' value={config.stopLoss} onChange={v => updateConfig(contractType, { stopLoss: v })} min={0} step={0.5} disabled={session.isRunning} />
+                        <NumberField label='Duration (ticks)' hint='Ticks per contract (1-10)' value={config.purchaseDuration} onChange={v => updateConfig(contractType, { purchaseDuration: Math.min(10, Math.max(1, Math.round(v))) })} min={1} max={10} step={1} disabled={session.isRunning} />
+                        <DropdownField
+                            label='Tick Speed'
+                            hint='Execution speed between trades'
+                            value={config.tickSpeed}
+                            options={TICK_SPEED_OPTIONS.map(o => ({ value: o.value, label: o.label }))}
+                            onChange={v => updateConfig(contractType, { tickSpeed: v as TickSpeed })}
+                            disabled={session.isRunning}
+                        />
+                    </div>
+
+                    {/* MM Strategy + Parameter */}
+                    <div className='dtl__mm-row'>
+                        <DropdownField
+                            label='Money Management'
+                            hint='How stake adjusts after trades'
+                            value={config.mmType}
+                            options={MM_TYPE_OPTIONS.map(o => ({ value: o.value, label: o.label }))}
+                            onChange={v => {
+                                const newMm = v as MmType;
+                                updateConfig(contractType, { mmType: newMm, mmParam: getMmDefaultParam(newMm) });
+                            }}
+                            disabled={session.isRunning}
+                        />
+                        {config.mmType !== 'none' && mmDesc && (
+                            <div className='dtl__mm-desc'>
+                                <Text size='xxs' color='less-prominent'>{mmDesc}</Text>
+                            </div>
+                        )}
+                        {!['none', 'compound_win', 'compound_loss'].includes(config.mmType) && (
+                            <NumberField
+                                label={getMmParamLabel(config.mmType)}
+                                hint={getMmParamHint(config.mmType)}
+                                value={config.mmParam}
+                                onChange={v => updateConfig(contractType, { mmParam: v })}
+                                min={config.mmType === 'percentage' ? 1 : config.mmType === 'martingale' ? 1.1 : 0.01}
+                                step={config.mmType === 'percentage' ? 1 : 0.1}
+                                disabled={session.isRunning}
+                            />
+                        )}
+                        {['compound_win', 'compound_loss'].includes(config.mmType) && (
+                            <div className='dtl__mm-field'>
+                                <Text size='xs' color='less-prominent'>Mode</Text>
+                                <div className='dtl__mm-mode-badge'>
+                                    <Text size='xs' color='prominent'>
+                                        {config.mmType === 'compound_win' ? 'Last Win + Current Stake' : 'Total Loss + Current Stake'}
+                                    </Text>
+                                </div>
+                                <Text size='xxs' color='less-prominent' className='dtl__mm-mode-hint'>
+                                    {config.mmType === 'compound_win'
+                                        ? 'Next stake = current stake + last profit. Recovers losses gradually.'
+                                        : 'Next stake = current stake + all accumulated losses. Aggressive recovery.'}
+                                </Text>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Activation levels (shown when MM is not None) */}
+                    {config.mmType !== 'none' && (
+                        <div className='dtl__mm-row dtl__mm-row--activation'>
+                            <div className='dtl__mm-field dtl__mm-field--full'>
+                                <Text size='s' color='less-prominent'>When to Start Money Management</Text>
+                                <div className='dtl__mm-activation'>
+                                    <DropdownField
+                                        label=''
+                                        value={config.activationTrigger || 'loss'}
+                                        options={ACTIVATION_OPTIONS}
+                                        onChange={v => updateConfig(contractType, { activationTrigger: v as ActivationTrigger })}
+                                        disabled={session.isRunning}
+                                        noLabel
+                                    />
+                                    {config.activationTrigger !== 'recovery_win' && (
+                                        <NumberField
+                                            label=''
+                                            hint='Count'
+                                            value={config.activationCount}
+                                            onChange={v => updateConfig(contractType, { activationCount: v })}
+                                            min={1} step={1}
+                                            disabled={session.isRunning}
+                                            noLabel
+                                            suffix={config.activationTrigger === 'loss' ? 'consecutive loss(es)' : 'consecutive win(s)'}
+                                        />
+                                    )}
+                                </div>
+                                <Text size='xxs' color='less-prominent' className='dtl__mm-activation-hint'>
+                                    {config.activationTrigger === 'loss'
+                                        ? 'Money management kicks in after this many consecutive losses'
+                                        : config.activationTrigger === 'win'
+                                        ? 'Money management kicks in after this many consecutive wins'
+                                        : 'Recovery activates on the first win after any loss streak. MM starts from base stake and levels up until PnL is positive.'}
+                                </Text>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            </div>
+        </div>
+    );
+};
+
+// ═══════════════════════════════════════════════════════════════════
+// Reusable Form Fields
+// ═══════════════════════════════════════════════════════════════════
+
+const NumberField: React.FC<{
+    label: string; value: number; onChange: (v: number) => void;
+    min: number; max?: number; step: number; disabled?: boolean; noLabel?: boolean;
+    suffix?: string; hint?: string;
+}> = ({ label, value, onChange, min, max, step, disabled, noLabel, suffix, hint }) => {
+    const [local, setLocal] = useState(value.toString());
+    useEffect(() => { setLocal(value.toString()); }, [value]);
+
+    return (
+        <div className={classNames('dtl__mm-field', { 'dtl__mm-field--nolabel': noLabel })}>
+            {!noLabel && (
+                <>
+                    <Text size='xs' color='less-prominent'>{label}</Text>
+                    {hint && <Text size='xxs' color='general' className='dtl__mm-hint'>{hint}</Text>}
+                </>
+            )}
+            <div className='dtl__mm-input-wrap'>
+                <input
+                    type='number'
+                    className='dtl__mm-input'
+                    value={local}
+                    min={min} max={max} step={step}
+                    disabled={disabled}
+                    onChange={e => {
+                        const v = e.target.value;
+                        setLocal(v);
+                        if (v !== '') {
+                            const n = parseFloat(v);
+                            if (!isNaN(n) && n >= min) {
+                                const clamped = max !== undefined ? Math.min(max, n) : n;
+                                onChange(clamped);
+                            }
+                        }
+                    }}
+                    onBlur={() => setLocal(value.toString())}
+                />
+                {suffix && <span className='dtl__mm-suffix'>{suffix}</span>}
+            </div>
+        </div>
+    );
+};
+
+const DropdownField: React.FC<{
+    label: string; value: string;
+    options: { value: string; label: string }[];
+    onChange: (v: string) => void;
+    disabled?: boolean; noLabel?: boolean; hint?: string;
+}> = ({ label, value, options, onChange, disabled, noLabel, hint }) => {
+    const [open, setOpen] = useState(false);
+    const ref = useRef<HTMLDivElement>(null);
+    useOnClickOutside(ref, () => setOpen(false));
+
+    const selectedLabel = options.find(o => o.value === value)?.label || value;
+
+    return (
+        <div className={classNames('dtl__mm-field', { 'dtl__mm-field--nolabel': noLabel })}>
+            {!noLabel && (
+                <>
+                    <Text size='xs' color='less-prominent'>{label}</Text>
+                    {hint && <Text size='xxs' color='general' className='dtl__mm-hint'>{hint}</Text>}
+                </>
+            )}
+            <div className='dtl__dropdown' ref={ref}>
+                <button
+                    className={classNames('dtl__dropdown-trigger', 'dtl__mm-dropdown-trigger', { 'dtl__dropdown-trigger--open': open })}
+                    onClick={() => !disabled && setOpen(!open)}
+                    disabled={disabled}
+                >
+                    <Text size='xs' color='prominent'>{selectedLabel}</Text>
+                    <Icon icon='IcChevronDown' className={classNames('dtl__chevron', { 'dtl__chevron--open': open })} />
+                </button>
+                {open && (
+                    <div className='dtl__dropdown-menu'>
+                        {options.map(o => (
+                            <button key={o.value} className={classNames('dtl__dropdown-item', { 'dtl__dropdown-item--active': value === o.value })} onClick={() => { onChange(o.value); setOpen(false); }}>
+                                <Text size='xs' color='prominent'>{o.label}</Text>
+                            </button>
+                        ))}
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+};
+
+// --------------- Main Export ---------------
+const DigitTradingLab = () => (
+    <DigitAnalysisProvider>
+        <DigitTradingLabInner />
+    </DigitAnalysisProvider>
+);
+
+export default DigitTradingLab;

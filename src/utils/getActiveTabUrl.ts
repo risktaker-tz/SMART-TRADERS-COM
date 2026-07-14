@@ -12,6 +12,7 @@ export const getActiveTabUrl = () => {
         'analysis',
         'free_bots',
         'copy_trading',
+        'digit_trading_lab',
     ] as const;
     const getTabName = (index: number) => TAB_NAMES[index] || 'home';
     const current_tab_name = getTabName(Number(current_tab_number));

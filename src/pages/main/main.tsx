@@ -40,7 +40,7 @@ import {
     LabelPairedCircleEllipsisCaptionRegularIcon,
     LabelPairedCopySmRegularIcon,
 } from '@deriv/quill-icons/LabelPaired';
-import { CreditCard, Trophy } from 'lucide-react';
+import { CreditCard, Trophy, FlaskConical } from 'lucide-react';
 import { LegacyHomeNewIcon } from '@deriv/quill-icons/Legacy';
 import { Localize, localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
@@ -62,6 +62,7 @@ const FreeBots = lazy(() => import('../free-bots'));
 const CopyTrading = lazy(() => import('../copy-trading'));
 const Competition = lazy(() => import('../competition'));
 const Payments = lazy(() => import('../payments/payments'));
+const DigitTradingLab = lazy(() => import('../digit-trading-lab'));
 
 const AppWrapper = observer(() => {
     const { connectionStatus } = useApiBase();
@@ -108,6 +109,7 @@ const AppWrapper = observer(() => {
         'copy_trading',
         'competitions',
         'payments',
+        'digit_trading_lab',
     ];
     const { isDesktop } = useDevice();
     const { flags, isLoaded: areFeatureFlagsLoaded } = usePublicFeatureFlags();
@@ -208,6 +210,13 @@ const AppWrapper = observer(() => {
                         <Localize i18n_default_text='Payments' />
                     </>
                 );
+            case DBOT_TABS.DIGIT_TRADING_LAB:
+                return (
+                    <>
+                        <FlaskConical size={24} color='var(--text-general)' />
+                        <Localize i18n_default_text='Digit Trading Lab' />
+                    </>
+                );
             default:
                 return null;
         }
@@ -227,19 +236,24 @@ const AppWrapper = observer(() => {
         if (tab_index === DBOT_TABS.FREE_BOTS && !flags.free_bots_enabled) return;
         if (tab_index === DBOT_TABS.PAYMENTS && !flags.payment_agents_enabled) return;
 
-        // Check if tab is already open
+        // On desktop: keep More tabs inside the dropdown only, no dynamic tab injection
+        if (isDesktop) {
+            setActiveTab(tab_index);
+            // Keep dropdown open so the sub-navbar stays visible with active state
+            setMoreDropdownVisible(true);
+            return;
+        }
+
+        // Mobile: use dynamic tab injection (original behavior)
         const tab_index_in_array = open_tabs_after_more.indexOf(tab_index);
         if (tab_index_in_array !== -1) {
-            // Tab is already open, just navigate to it
             setActiveTab(tab_index);
             setMoreDropdownVisible(false);
             return;
         }
 
-        // Tab is not open, add it to the array
         let new_open_tabs = [...open_tabs_after_more];
         if (new_open_tabs.length >= 2) {
-            // Remove oldest tab (first in array) - FIFO
             new_open_tabs = new_open_tabs.slice(1);
         }
         new_open_tabs.push(tab_index);
@@ -247,6 +261,13 @@ const AppWrapper = observer(() => {
         setActiveTab(tab_index);
         setMoreDropdownVisible(false);
     };
+
+    // On desktop: auto-close More dropdown when navigating away from a More sub-tab
+    React.useEffect(() => {
+        if (isDesktop && active_tab <= DBOT_TABS.MORE) {
+            setMoreDropdownVisible(false);
+        }
+    }, [active_tab, isDesktop]);
 
     React.useEffect(() => {
         if (areFeatureFlagsLoaded && !flags.payment_agents_enabled && active_tab === DBOT_TABS.PAYMENTS) {
@@ -586,12 +607,10 @@ const AppWrapper = observer(() => {
                             active_index={
                                 active_tab <= DBOT_TABS.MORE
                                     ? active_tab
-                                    : active_tab === DBOT_TABS.MORE
+                                    : isDesktop
                                     ? DBOT_TABS.MORE
                                     : open_tabs_after_more.indexOf(active_tab) !== -1
                                     ? DBOT_TABS.MORE + 1 + open_tabs_after_more.indexOf(active_tab)
-                                    : active_tab <= DBOT_TABS.MORE
-                                    ? active_tab
                                     : -1
                             }
                             className='main__tabs'
@@ -727,7 +746,62 @@ const AppWrapper = observer(() => {
                                 }
                                 id='id-more-dropdown'
                                 is_trigger={true}
-                            />
+                            >
+                                {/* Desktop: render More sub-tab content here so it lives inside dc-tabs__content */}
+                                {isDesktop && active_tab > DBOT_TABS.MORE && (
+                                    <div className='main__container__more-content'>
+                                        {active_tab === DBOT_TABS.TRADING_VIEW ? (
+                                            <Suspense
+                                                fallback={<ChunkLoader message={localize('Please wait, loading trading view...')} />}
+                                            >
+                                                <TradingView />
+                                            </Suspense>
+                                        ) : active_tab === DBOT_TABS.ANALYSIS ? (
+                                            <Suspense
+                                                fallback={<ChunkLoader message={localize('Please wait, loading analysis...')} />}
+                                            >
+                                                <Analysis />
+                                            </Suspense>
+                                        ) : active_tab === DBOT_TABS.COPY_TRADING ? (
+                                            <Suspense
+                                                fallback={<ChunkLoader message={localize('Please wait, loading copy trading...')} />}
+                                            >
+                                                <CopyTrading />
+                                            </Suspense>
+                                        ) : active_tab === DBOT_TABS.COMPETITIONS ? (
+                                            <Suspense
+                                                fallback={<ChunkLoader message={localize('Please wait, loading competition...')} />}
+                                            >
+                                                <Competition />
+                                            </Suspense>
+                                        ) : active_tab === DBOT_TABS.PAYMENTS ? (
+                                            flags.payment_agents_enabled ? (
+                                                <Suspense
+                                                    fallback={<ChunkLoader message={localize('Please wait, loading payments...')} />}
+                                                >
+                                                    <Payments />
+                                                </Suspense>
+                                            ) : null
+                                        ) : active_tab === DBOT_TABS.FREE_BOTS ? (
+                                            flags.free_bots_enabled ? (
+                                                <div className='free-bots-wrapper'>
+                                                    <Suspense
+                                                        fallback={<ChunkLoader message={localize('Please wait, loading free bots...')} />}
+                                                    >
+                                                        <FreeBots handleTabChange={handleTabChange} />
+                                                    </Suspense>
+                                                </div>
+                                            ) : null
+                                        ) : active_tab === DBOT_TABS.DIGIT_TRADING_LAB ? (
+                                            <Suspense
+                                                fallback={<ChunkLoader message={localize('Please wait, loading digit trading lab...')} />}
+                                            >
+                                                <DigitTradingLab />
+                                            </Suspense>
+                                        ) : null}
+                                    </div>
+                                )}
+                            </div>
                             {/* Dynamically render tabs from More navbar */}
                             {(open_tabs_after_more || [])
                                 .filter(tab_index => flags.free_bots_enabled || tab_index !== DBOT_TABS.FREE_BOTS)
@@ -770,6 +844,12 @@ const AppWrapper = observer(() => {
                                         >
                                             <Payments />
                                         </Suspense>
+                                    ) : tab_index === DBOT_TABS.DIGIT_TRADING_LAB ? (
+                                        <Suspense
+                                            fallback={<ChunkLoader message={localize('Please wait, loading digit trading lab...')} />}
+                                        >
+                                            <DigitTradingLab />
+                                        </Suspense>
                                     ) : (
                                         <div className='free-bots-wrapper'>
                                             <Suspense
@@ -790,7 +870,11 @@ const AppWrapper = observer(() => {
                     <div className='main__container__more-navbar-wrapper'>
                         <MoreDropdown
                             is_open={is_more_dropdown_visible}
-                            onClose={() => setMoreDropdownVisible(false)}
+                            onClose={() => {
+                                // On desktop with a More sub-tab active, keep the sub-navbar visible
+                                if (isDesktop && active_tab > DBOT_TABS.MORE) return;
+                                setMoreDropdownVisible(false);
+                            }}
                             onTabClick={handleMoreNavbarTabClick}
                             active_tab={active_tab}
                         />
