@@ -261,6 +261,7 @@ const DigitTradingLabInner = () => {
         // We emit an initial snapshot right after purchase so the Summary tab shows
         // the progress slider / remaining-time countdown immediately.
         const expiryEpoch = result.buy_time ? computeExpiryEpoch(result.buy_time, config.purchaseDuration, durUnit) : null;
+        const buyTxId = result.transaction_ids?.buy;
         emitContract({
             contract_id: result.contract_id,
             id: result.contract_id,
@@ -271,6 +272,7 @@ const DigitTradingLabInner = () => {
             display_name: marketName,
             shortcode: derivType,
             purchase_time: result.buy_time,
+            date_start: result.buy_time,
             date_expiry: expiryEpoch,
             tick_count: isTicks ? config.purchaseDuration : undefined,
             tick_passed: 0,
@@ -283,7 +285,7 @@ const DigitTradingLabInner = () => {
             profit: 0,
             currency: currentCurrency,
             sell_price: 0,
-            transaction_ids: result.transaction_ids ? { buy: result.transaction_ids.buy } : undefined,
+            transaction_ids: { buy: buyTxId ?? 0 },
             entry_spot: undefined,
             exit_spot: undefined,
             current_spot: undefined,
@@ -1069,7 +1071,7 @@ const RiseFallPanel = ({ quotes, tickCount }: { quotes: number[]; tickCount: num
     if (!data) return <div className='dtl__section'><div className='dtl__empty'><Text size='xs' color='less-prominent'>Waiting for data...</Text></div></div>;
 
     const isExtreme = consecutiveCount >= 5;
-    const showCounter = consecutiveCount >= 2 && currentType !== null;
+    const showCounter = consecutiveCount >= 1 && currentType !== null;
     const rfLabel = currentType === 'rise' ? 'Rise' : 'Fall';
 
     return (
