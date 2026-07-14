@@ -460,8 +460,18 @@ export async function purchaseDigitContract(params: {
         } else {
             return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'No proposal response' };
         }
-    } catch (e: any) {
-        const details = e?.message || e?.code || e?.error?.message || JSON.stringify(e) || 'Network error';
+    } catch (e: unknown) {
+        // Extract error message from various shapes: Error, DOM Event, API error object, etc.
+        let details = 'Network error';
+        if (e instanceof Error) {
+            details = e.message || details;
+        } else if (e && typeof e === 'object') {
+            const obj = e as Record<string, unknown>;
+            details = (obj.message as string) || (obj.code as string) || (typeof obj.error === 'object' ? ((obj.error as Record<string, unknown>)?.message as string) : undefined) || (obj.error as string) || details;
+        } else if (typeof e === 'string') {
+            details = e;
+        }
+        console.error('[DigitLab] Proposal error:', e);
         return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: `Proposal failed: ${details}` };
     }
 
@@ -492,8 +502,17 @@ export async function purchaseDigitContract(params: {
             };
         }
         return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'No buy response' };
-    } catch (e: any) {
-        const details = e?.message || e?.code || e?.error?.message || JSON.stringify(e) || 'Network error';
+    } catch (e: unknown) {
+        let details = 'Network error';
+        if (e instanceof Error) {
+            details = e.message || details;
+        } else if (e && typeof e === 'object') {
+            const obj = e as Record<string, unknown>;
+            details = (obj.message as string) || (obj.code as string) || (typeof obj.error === 'object' ? ((obj.error as Record<string, unknown>)?.message as string) : undefined) || (obj.error as string) || details;
+        } else if (typeof e === 'string') {
+            details = e;
+        }
+        console.error('[DigitLab] Buy error:', e);
         return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: `Buy failed: ${details}` };
     }
 }
@@ -505,6 +524,7 @@ export function subscribeToContractSettlement(
     contractId: string,
     onSettled: (profit: number, contractData: Record<string, unknown> | null) => void,
     pollInterval: number = 1500,
+    onLiveUpdate?: (contractData: Record<string, unknown>) => void,
 ): { unsubscribe: () => void } {
     let active = true;
     let settled = false;
@@ -536,6 +556,11 @@ export function subscribeToContractSettlement(
         const contract = data?.proposal_open_contract;
         if (!contract) return;
         if (contract.contract_id !== contractId) return;
+
+        // Forward live updates (tick progress, indicative price) to summary card
+        if (onLiveUpdate && !contract.is_sold && !contract.is_expired) {
+            onLiveUpdate(contract);
+        }
 
         // Contract is settled when sold or expired
         if (contract.is_sold || contract.is_expired || contract.status === 'sold' || contract.status === 'lost' || contract.status === 'won') {
@@ -573,6 +598,11 @@ export function subscribeToContractSettlement(
             if (!resp?.proposal_open_contract) return;
             const c = resp.proposal_open_contract;
             if (c.contract_id !== contractId) return;
+
+            // Forward live updates from polling too
+            if (onLiveUpdate && !c.is_sold && !c.is_expired) {
+                onLiveUpdate(c);
+            }
 
             if (c.is_sold || c.is_expired || c.status === 'sold' || c.status === 'lost' || c.status === 'won') {
                 const profit = parseFloat(c.profit) || 0;

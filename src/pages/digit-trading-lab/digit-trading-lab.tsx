@@ -43,6 +43,7 @@ import {
     computeExpiryEpoch,
     formatCountdown,
 } from './digit-trading-engine';
+import { contract_stages } from '@/constants/contract-stage';
 import './digit-trading-lab.scss';
 
 // --------------- Types ---------------
@@ -204,10 +205,12 @@ const DigitTradingLabInner = () => {
         // Mark purchase in-flight
         purchaseInFlightRef.current[ct] = true;
 
-        // Retry logic: transient network errors should not kill the bot
+        // Retry logic: retry ALL errors (network, API, socket) to match main bot's doUntilDone pattern.
+        // Definitive API rejections (e.g. "InvalidContractProposal") are handled by the API response,
+        // not by catch blocks. Anything reaching here as an error should be retried.
         let result: Awaited<ReturnType<typeof purchaseDigitContract>> | null = null;
         let lastError = '';
-        const maxRetries = 3;
+        const maxRetries = 5;
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
             if (!runningLoopRef.current[ct]) { purchaseInFlightRef.current[ct] = false; return; }
             result = await purchaseDigitContract({
@@ -221,11 +224,15 @@ const DigitTradingLabInner = () => {
             });
             if (result && !result.error) break; // success
             lastError = result?.error || 'Unknown error';
-            // Only retry on transient errors, not on definitive API rejections
-            const isTransient = lastError === 'Network error' || lastError.includes('timeout') || lastError.includes('Network');
-            if (!isTransient || attempt === maxRetries) break;
-            // Brief delay before retry
-            await new Promise(r => setTimeout(r, 1000 * attempt));
+            // Stop retrying on definitive API rejections (these won't change on retry)
+            const isDefinitive = lastError.includes('InputValidationFailed') ||
+                lastError.includes('InvalidContractProposal') ||
+                lastError.includes('Insufficient funds') ||
+                lastError.includes('MinMax') ||
+                lastError.includes('Authorization required');
+            if (isDefinitive || attempt === maxRetries) break;
+            // Exponential backoff: 1s, 2s, 4s, 8s
+            await new Promise(r => setTimeout(r, 1000 * Math.pow(2, attempt - 1)));
         }
 
         // Clear purchase-in-flight immediately after API returns
@@ -238,7 +245,7 @@ const DigitTradingLabInner = () => {
             runningLoopRef.current[ct] = false;
             // Update sessionsRef immediately so guards work
             sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isRunning: false, isWaitingForSettlement: false } };
-            try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); } catch (e) { /* non-critical */ }
+            try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch (e) { /* non-critical */ }
             updateSession(ct, { isRunning: false, isWaitingForSettlement: false });
             emitError(`Digit Lab purchase failed: ${result?.error || 'Unknown error'}`);
             return;
@@ -396,7 +403,7 @@ const DigitTradingLabInner = () => {
                 if (shouldStop) {
                     runningLoopRef.current[ct] = false;
                     newSession.isRunning = false;
-                    try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); } catch (e) { /* non-critical */ }
+                    try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch (e) { /* non-critical */ }
                     emitError(`Digit Lab: ${stopReason || 'Trading stopped'} — Final PnL: ${newSession.sessionPnl >= 0 ? '+' : ''}${newSession.sessionPnl.toFixed(2)}`);
                 }
 
@@ -425,6 +432,33 @@ const DigitTradingLabInner = () => {
                 }
             },
             configsRef.current[ct].durationUnit !== 't' ? 5000 : getSettlementPollInterval(config.tickSpeed),
+            // onLiveUpdate: forward real-time contract updates to summary card's ProgressSlider
+            (liveContract: Record<string, unknown>) => {
+                if (!runningLoopRef.current[ct]) return;
+                emitContract({
+                    ...liveContract,
+                    id: (liveContract as any).contract_id || result.contract_id,
+                    accountID: client.loginid,
+                    shortcode: derivType,
+                    contract_type: derivType,
+                    underlying_symbol: currentSymbol,
+                    display_name: marketName,
+                    currency: currentCurrency,
+                    is_sold: false,
+                    is_expired: false,
+                    status: 'open',
+                    buy_price: result?.buy_price,
+                    payout: result?.payout,
+                    profit: 0,
+                    // Preserve time-based fields for ProgressSlider (seconds/minutes/hours)
+                    purchase_time: liveContract.purchase_time || result.buy_time,
+                    date_start: liveContract.date_start || result.buy_time,
+                    date_expiry: liveContract.date_expiry || expiryEpoch,
+                    // Forward tick progress for tick-based contracts
+                    tick_count: liveContract.tick_count || (isTicks ? config.purchaseDuration : undefined),
+                    tick_passed: liveContract.tick_passed || 0,
+                });
+            },
         );
 
         unsubRefs.current[ct] = unsubscribe;
@@ -452,6 +486,7 @@ const DigitTradingLabInner = () => {
         try {
             run_panel?.setIsRunning(true);
             run_panel?.setHasOpenContract(true);
+            run_panel?.setContractStage(contract_stages.RUNNING);
             run_panel?.toggleDrawer(true);
         } catch (e) { /* non-critical */ }
 
@@ -485,6 +520,7 @@ const DigitTradingLabInner = () => {
         try {
             run_panel?.setIsRunning(false);
             run_panel?.setHasOpenContract(false);
+            run_panel?.setContractStage(contract_stages.NOT_RUNNING);
         } catch (e) { /* non-critical */ }
 
         // ── When stopped from drawer, emit bot.stop so the drawer transitions properly ──
@@ -552,8 +588,7 @@ const DigitTradingLabInner = () => {
                 purchaseInFlightRef.current[k] = false;
             });
             Object.values(unsubRefs.current).forEach(unsub => unsub?.());
-            try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); } catch (e) { /* non-critical */ }
-            // Unregister bot.contract listeners on unmount
+            try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch (e) { /* non-critical */ }
             try {
                 observer.unregister('bot.contract', summary_card?.onBotContractEvent);
                 observer.unregister('bot.contract', transactions?.onBotContractEvent);
