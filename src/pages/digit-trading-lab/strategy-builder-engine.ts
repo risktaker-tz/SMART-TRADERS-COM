@@ -1,6 +1,6 @@
 import { DurationUnit, PredictionSide } from './digit-trading-engine';
 
-export type StrategyConditionSource = 'digits_moves' | 'candles';
+export type StrategyConditionSource = 'digits' | 'moves' | 'candles';
 export type DigitMoveCondition =
     | 'even'
     | 'odd'
@@ -32,6 +32,9 @@ export interface StrategyRule {
 }
 
 export type StrategyDraft = Omit<StrategyRule, 'id' | 'enabled'>;
+export type StrategyRuleInput = Omit<Partial<StrategyRule>, 'source'> & {
+    source?: StrategyConditionSource | 'digits_moves';
+};
 
 export interface StrategyCandle {
     epoch: number;
@@ -51,17 +54,22 @@ export interface StrategySignalCandidate {
     signal: StrategySignal;
 }
 
-export const STRATEGY_CONDITION_OPTIONS: { value: DigitMoveCondition; label: string }[] = [
+export const DIGIT_CONDITION_OPTIONS: { value: DigitMoveCondition; label: string }[] = [
     { value: 'even', label: 'Even' },
     { value: 'odd', label: 'Odd' },
     { value: 'over', label: 'Over' },
     { value: 'under', label: 'Under' },
     { value: 'equal', label: 'Equal To' },
+];
+
+export const MOVE_CONDITION_OPTIONS: { value: DigitMoveCondition; label: string }[] = [
     { value: 'rise', label: 'Rise' },
     { value: 'fall', label: 'Fall' },
     { value: 'only_ups', label: 'Only Ups' },
     { value: 'only_downs', label: 'Only Downs' },
 ];
+
+export const STRATEGY_CONDITION_OPTIONS = [...DIGIT_CONDITION_OPTIONS, ...MOVE_CONDITION_OPTIONS];
 
 export const STRATEGY_ACTION_OPTIONS: { value: PredictionSide; label: string }[] = [
     { value: 'over', label: 'Over' },
@@ -77,7 +85,7 @@ export const STRATEGY_ACTION_OPTIONS: { value: PredictionSide; label: string }[]
 ];
 
 export const DEFAULT_STRATEGY_DRAFT: StrategyDraft = {
-    source: 'digits_moves',
+    source: 'digits',
     lookback: 2,
     condition: 'even',
     conditionValue: 5,
@@ -94,6 +102,7 @@ export const DEFAULT_STRATEGY_DRAFT: StrategyDraft = {
 const STRATEGY_STORAGE_KEY = 'digit_trading_lab_strategies';
 const DIGIT_VALUE_CONDITIONS = new Set<DigitMoveCondition>(['over', 'under', 'equal']);
 const DIGIT_CONDITIONS = new Set<DigitMoveCondition>(['even', 'odd', 'over', 'under', 'equal']);
+const MOVE_CONDITIONS = new Set<DigitMoveCondition>(['rise', 'fall', 'only_ups', 'only_downs']);
 const BARRIER_ACTIONS = new Set<PredictionSide>(['over', 'under', 'matches', 'differs']);
 
 const clampInteger = (value: unknown, min: number, max: number, fallback: number) => {
@@ -134,11 +143,19 @@ export function getStrategyDurationLimits(action: PredictionSide, unit: Duration
     return { min: 1, max: 10 };
 }
 
-export function normalizeStrategyRule(rule: Partial<StrategyRule>, fallbackId?: string): StrategyRule {
-    const source = rule.source === 'candles' ? 'candles' : 'digits_moves';
-    const condition = STRATEGY_CONDITION_OPTIONS.some(option => option.value === rule.condition)
+export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: string): StrategyRule {
+    const requestedCondition = STRATEGY_CONDITION_OPTIONS.some(option => option.value === rule.condition)
         ? rule.condition as DigitMoveCondition
         : DEFAULT_STRATEGY_DRAFT.condition;
+    const storedSource = String(rule.source || '');
+    const source: StrategyConditionSource = storedSource === 'candles'
+        ? 'candles'
+        : storedSource === 'moves' || (storedSource === 'digits_moves' && MOVE_CONDITIONS.has(requestedCondition))
+            ? 'moves'
+            : 'digits';
+    const condition = source === 'moves'
+        ? (MOVE_CONDITIONS.has(requestedCondition) ? requestedCondition : 'rise')
+        : (DIGIT_CONDITIONS.has(requestedCondition) ? requestedCondition : 'even');
     const action = STRATEGY_ACTION_OPTIONS.some(option => option.value === rule.action)
         ? rule.action as PredictionSide
         : DEFAULT_STRATEGY_DRAFT.action;
@@ -206,7 +223,7 @@ export function evaluateDigitMoveStrategy(
     const lookback = Math.max(1, strategy.lookback);
     const precision = Number.isInteger(decimalPlaces) && Number(decimalPlaces) >= 0 ? Number(decimalPlaces) : 2;
 
-    if (DIGIT_CONDITIONS.has(strategy.condition)) {
+    if (strategy.source === 'digits') {
         if (numericQuotes.length < lookback) return { matched: false, signalKey: '' };
         const window = numericQuotes.slice(-lookback);
         const digits = window.map(quote => getLastDigit(quote, precision));
@@ -226,7 +243,7 @@ export function evaluateDigitMoveStrategy(
         return { matched, signalKey: `digits:${strategy.id}:${values.join(',')}:${window.join(',')}` };
     }
 
-    if (numericQuotes.length < lookback + 1) return { matched: false, signalKey: '' };
+    if (strategy.source !== 'moves' || numericQuotes.length < lookback + 1) return { matched: false, signalKey: '' };
     const window = numericQuotes.slice(-(lookback + 1));
     const moves = window.slice(1).map((quote, index) => quote - window[index]);
     let matched = false;
@@ -291,7 +308,7 @@ export function describeStrategy(strategy: StrategyRule): string {
     const conditionValue = conditionRequiresValue(strategy.condition) ? ` ${strategy.conditionValue}` : '';
     const condition = strategy.source === 'candles'
         ? `last ${pluralize(strategy.candleCount, 'closed candle')} on ${strategy.candleTimeframe}${strategy.candleTimeframeUnit} are ${strategy.candleDirection}`
-        : `last ${strategy.lookback} ${DIGIT_CONDITIONS.has(strategy.condition) ? 'digits' : 'moves'} are ${title(strategy.condition)}${conditionValue}`;
+        : `last ${strategy.lookback} ${strategy.source} are ${title(strategy.condition)}${conditionValue}`;
     const barrier = actionRequiresBarrier(strategy.action) ? ` ${strategy.actionValue}` : '';
     const durationUnit = strategy.actionDurationUnit === 't'
         ? 'tick'
@@ -300,5 +317,5 @@ export function describeStrategy(strategy: StrategyRule): string {
             : strategy.actionDurationUnit === 'm'
                 ? 'minute'
                 : strategy.actionDurationUnit === 'h' ? 'hour' : 'day';
-    return `When ${condition}, trade ${title(strategy.action)}${barrier} for ${pluralize(strategy.actionDuration, durationUnit)}`;
+    return `IF ${condition}, THEN trade ${title(strategy.action)}${barrier} for ${pluralize(strategy.actionDuration, durationUnit)}`;
 }

@@ -37,8 +37,8 @@ describe('Trading Lab Strategy Builder digit and move conditions', () => {
     });
 
     it('distinguishes net rise/fall from strict only-ups/only-downs movement', () => {
-        const rise = strategy({ lookback: 2, condition: 'rise' });
-        const onlyUps = strategy({ lookback: 2, condition: 'only_ups' });
+        const rise = strategy({ source: 'moves', lookback: 2, condition: 'rise' });
+        const onlyUps = strategy({ source: 'moves', lookback: 2, condition: 'only_ups' });
 
         expect(evaluateDigitMoveStrategy(rise, [100, 103, 102], 2).matched).toBe(true);
         expect(evaluateDigitMoveStrategy(onlyUps, [100, 103, 102], 2).matched).toBe(false);
@@ -52,6 +52,19 @@ describe('Trading Lab Strategy Builder digit and move conditions', () => {
 
         expect(first.matched).toBe(true);
         expect(repeated.signalKey).toBe(first.signalKey);
+    });
+
+    it('migrates legacy combined digit/move rules without changing their meaning', () => {
+        const legacyDigits = normalizeStrategyRule({ ...DEFAULT_STRATEGY_DRAFT, source: 'digits_moves', condition: 'odd' });
+        const legacyMoves = normalizeStrategyRule({ ...DEFAULT_STRATEGY_DRAFT, source: 'digits_moves', condition: 'only_downs' });
+
+        expect(legacyDigits.source).toBe('digits');
+        expect(legacyMoves.source).toBe('moves');
+    });
+
+    it('uses a valid default condition whenever the condition source changes', () => {
+        expect(strategy({ source: 'digits', condition: 'rise' }).condition).toBe('even');
+        expect(strategy({ source: 'moves', condition: 'equal' }).condition).toBe('rise');
     });
 });
 
@@ -99,7 +112,7 @@ describe('Trading Lab Strategy Builder action normalization', () => {
     it('produces a readable saved-strategy description', () => {
         const rule = strategy({ condition: 'equal', conditionValue: 7, action: 'matches', actionValue: 7 });
 
-        expect(describeStrategy(rule)).toBe('When last 2 digits are Equal 7, trade Matches 7 for 1 tick');
+        expect(describeStrategy(rule)).toBe('IF last 2 digits are Equal 7, THEN trade Matches 7 for 1 tick');
     });
 });
 
