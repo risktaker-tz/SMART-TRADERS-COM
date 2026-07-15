@@ -10,9 +10,11 @@ import {
     discoverDigitMarkets,
     discoverStrategyMarkets,
     getLastDigitForSymbol,
+    getTickDelay,
     isPurchaseBlocked,
     processTradeResult,
     purchaseDigitContract,
+    purchaseDigitContractsBatch,
     shouldRetryPurchaseAttempt,
 } from '../digit-trading-engine';
 
@@ -86,6 +88,12 @@ describe('Trading Lab purchase serialization', () => {
         expect(isPurchaseBlocked(false, 'normal', true)).toBe(true);
         expect(isPurchaseBlocked(false, 'medium', true)).toBe(true);
         expect(isPurchaseBlocked(false, 'fast', true)).toBe(false);
+    });
+
+    it('keeps normal and medium delays distinct while fast mode is tick-driven', () => {
+        expect(getTickDelay('normal')).toBe(1200);
+        expect(getTickDelay('medium')).toBe(350);
+        expect(getTickDelay('fast')).toBe(0);
     });
 
     it('retries proposal failures but never retries an ambiguous submitted buy', () => {
@@ -248,6 +256,69 @@ describe('Trading Lab proposal payloads', () => {
         });
 
         expect(send.mock.calls[0][0].barrier).toBe('5');
+    });
+
+    it('validates every hedge proposal before sending the buy requests', async () => {
+        let proposalIndex = 0;
+        const send = jest.fn((request: Record<string, unknown>) => {
+            if (request.proposal) {
+                proposalIndex += 1;
+                return Promise.resolve({ proposal: { id: `proposal-${proposalIndex}`, ask_price: '0.35' } });
+            }
+            return Promise.resolve({ buy: { contract_id: `contract-${request.buy}`, buy_price: '0.35' } });
+        });
+        (api_base as unknown as { api: { send: jest.Mock } }).api = { send };
+
+        const results = await purchaseDigitContractsBatch([
+            { symbol: 'R_100', currency: 'USD', stake: 0.35, contractType: 'DIGITUNDER', barrier: 4, duration: 1 },
+            { symbol: 'R_100', currency: 'USD', stake: 0.35, contractType: 'DIGITOVER', barrier: 5, duration: 1 },
+        ]);
+
+        expect(send.mock.calls.slice(0, 2).every(([request]) => request.proposal === 1)).toBe(true);
+        expect(send.mock.calls.slice(2).every(([request]) => typeof request.buy === 'string')).toBe(true);
+        expect(results.every(result => !result.error)).toBe(true);
+    });
+
+    it('does not buy any hedge leg when one proposal is rejected', async () => {
+        const send = jest.fn((request: Record<string, unknown>) => request.contract_type === 'DIGITOVER'
+            ? Promise.resolve({ error: { message: 'Unavailable' } })
+            : Promise.resolve({ proposal: { id: 'proposal-under', ask_price: '0.35' } }));
+        (api_base as unknown as { api: { send: jest.Mock } }).api = { send };
+
+        const results = await purchaseDigitContractsBatch([
+            { symbol: 'R_100', currency: 'USD', stake: 0.35, contractType: 'DIGITUNDER', barrier: 4, duration: 1 },
+            { symbol: 'R_100', currency: 'USD', stake: 0.35, contractType: 'DIGITOVER', barrier: 5, duration: 1 },
+        ]);
+
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(results.every(result => result.error?.includes('Hedge proposal failed'))).toBe(true);
+    });
+
+    it('rejects a mixed-market or mixed-duration hedge before requesting proposals', async () => {
+        const send = jest.fn();
+        (api_base as unknown as { api: { send: jest.Mock } }).api = { send };
+
+        const results = await purchaseDigitContractsBatch([
+            { symbol: 'R_100', currency: 'USD', stake: 0.35, contractType: 'DIGITUNDER', barrier: 4, duration: 1 },
+            { symbol: 'R_50', currency: 'USD', stake: 0.35, contractType: 'DIGITOVER', barrier: 5, duration: 2 },
+        ]);
+
+        expect(send).not.toHaveBeenCalled();
+        expect(results.every(result => result.error?.includes('one market'))).toBe(true);
+    });
+
+    it('rejects a malformed buy response without a contract id', async () => {
+        const send = jest.fn((request: Record<string, unknown>) => request.proposal
+            ? Promise.resolve({ proposal: { id: String(request.contract_type), ask_price: '0.35' } })
+            : Promise.resolve({ buy: { buy_price: '0.35' } }));
+        (api_base as unknown as { api: { send: jest.Mock } }).api = { send };
+
+        const results = await purchaseDigitContractsBatch([
+            { symbol: 'R_100', currency: 'USD', stake: 0.35, contractType: 'DIGITUNDER', barrier: 4, duration: 1 },
+            { symbol: 'R_100', currency: 'USD', stake: 0.35, contractType: 'DIGITOVER', barrier: 5, duration: 1 },
+        ]);
+
+        expect(results.every(result => result.error?.includes('Hedge buy failed'))).toBe(true);
     });
 });
 

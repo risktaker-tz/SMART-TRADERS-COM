@@ -19,7 +19,6 @@ import {
     checkSecondLeastToLeastCondition,
     computeExpiryEpoch,
     ContractTypeConfig,
-    DEFAULT_CONFIG,
     DEFAULT_SESSION,
     DigitContractType,
     DigitDistributionSnapshot,
@@ -48,6 +47,7 @@ import {
     PredictionSide,
     processTradeResult,
     purchaseDigitContract,
+    purchaseDigitContractsBatch,
     saveAnalysisPrefs,
     saveConfig,
     SessionState,
@@ -81,8 +81,8 @@ import {
     evaluateCandleCondition,
     evaluateStrategyCondition,
     getCandleTimeframeSeconds,
-    getStrategyRequiredTickHistory,
     getStrategyDurationLimits,
+    getStrategyRequiredTickHistory,
     LANDING_RULE_OPTIONS,
     landingRequiresGroup,
     landingRequiresValue,
@@ -113,6 +113,17 @@ import {
     StrategySignal,
     StrategySignalCandidate,
 } from './strategy-builder-engine';
+import {
+    applyHedgeBatchResults,
+    applyIndependentStrategyResult,
+    createStrategyLegSessions,
+    getHedgeCompatibilityError,
+    getSelectedExecutionStrategies,
+    loadStrategyExecutionSettings,
+    saveStrategyExecutionSettings,
+    StrategyExecutionSettings,
+    StrategyPortfolioMode,
+} from './strategy-execution-engine';
 import './digit-trading-lab.scss';
 
 // --------------- Types ---------------
@@ -177,7 +188,7 @@ type StrategyJournalEntry = {
 // IMPORTANT: observer.emit() has NO internal try/catch — a throwing listener
 // would break the calling trade flow. All emits go through safeEmit.
 const safeEmit = (event: string, data?: unknown) => {
-    try { observer.emit(event, data); } catch (_e) { /* non-critical: never break trade flow */ }
+    try { observer.emit(event, data); } catch { /* non-critical: never break trade flow */ }
 };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -226,6 +237,7 @@ const DigitTradingLabInner = () => {
         try { const s = localStorage.getItem(ANALYSIS_STORAGE_KEY); return s ? JSON.parse(s).barrier ?? 5 : 5; } catch { return 5; }
     });
     const [strategies, setStrategies] = useState<StrategyRule[]>(loadStrategies);
+    const [strategyExecutionSettings, setStrategyExecutionSettings] = useState<StrategyExecutionSettings>(loadStrategyExecutionSettings);
     const [strategyScannerMarketCount, setStrategyScannerMarketCount] = useState(0);
     const [strategyScannerReady, setStrategyScannerReady] = useState(false);
     const [strategyJournal, setStrategyJournal] = useState<StrategyJournalEntry[]>([]);
@@ -247,6 +259,7 @@ const DigitTradingLabInner = () => {
     const sessionsRef = useRef(sessions);
     const barrierRef = useRef(barrier);
     const strategiesRef = useRef(strategies);
+    const strategyExecutionSettingsRef = useRef(strategyExecutionSettings);
     const quotesRef = useRef(quotes);
     const decimalPlacesRef = useRef(streamDecimalPlaces);
     const quoteRevisionRef = useRef(0);
@@ -266,12 +279,19 @@ const DigitTradingLabInner = () => {
         strategy_builder: false,
     });
     const continuousStrategyExecutionRef = useRef<ContinuousStrategyExecution | null>(null);
+    const strategyLegSessionsRef = useRef<Record<string, SessionState>>({});
+    const strategyOpenContractCountRef = useRef<Record<string, number>>({});
+    const strategyNextEligibleAtRef = useRef<Record<string, number>>({});
+    const strategySettlementUnsubsRef = useRef<Set<() => void>>(new Set());
+    const hedgeBatchInFlightRef = useRef(false);
+    const hedgeCyclePnlRef = useRef(0);
     const strategyResolutionInFlightRef = useRef(false);
     const strategyAutoScannerCleanupRef = useRef<() => void>(() => {});
     useEffect(() => { configsRef.current = configs; }, [configs]);
     useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
     useEffect(() => { barrierRef.current = barrier; }, [barrier]);
     useEffect(() => { strategiesRef.current = strategies; }, [strategies]);
+    useEffect(() => { strategyExecutionSettingsRef.current = strategyExecutionSettings; }, [strategyExecutionSettings]);
     useEffect(() => {
         quotesRef.current = quotes;
         quoteRevisionRef.current += 1;
@@ -316,6 +336,22 @@ const DigitTradingLabInner = () => {
         over_under: false, even_odd: false, matches_differs: false, rise_fall: false, only_ups_downs: false,
         strategy_builder: false,
     });
+
+    // Fast mode is driven by fresh websocket quotes. Each quote may open at
+    // most one new purchase cycle; proposal/buy serialization prevents a
+    // second render or scanner event from duplicating that purchase.
+    useEffect(() => {
+        CONTRACT_TYPES.forEach(({ value: ct }) => {
+            const config = configsRef.current[ct];
+            const session = sessionsRef.current[ct];
+            if (config.tickSpeed !== 'fast' || !runningLoopRef.current[ct] || !session.isRunning) return;
+            if (purchaseInFlightRef.current[ct]) return;
+            if (ct === 'strategy_builder' && hedgeBatchInFlightRef.current) return;
+            const isIndependentPortfolio = ct === 'strategy_builder' && strategyExecutionSettingsRef.current.mode === 'multiple';
+            if (!isIndependentPortfolio && config.mmType !== 'none' && session.isWaitingForSettlement) return;
+            scheduleTrade(ct, runGenerationRef.current[ct], 0);
+        });
+    }, [quotes, scheduleTrade]);
 
     // ── Entry condition refs for matches/differs ──
     // Tracks the previous digit count snapshot to detect changes
@@ -372,6 +408,15 @@ const DigitTradingLabInner = () => {
         strategyAutoScannerCleanupRef.current();
         setStrategies(current => {
             const next = updater(current).map(rule => normalizeStrategyRule(rule));
+            const validIds = new Set(next.map(strategy => strategy.id));
+            const currentSettings = strategyExecutionSettingsRef.current;
+            const nextSettings = {
+                ...currentSettings,
+                selectedStrategyIds: currentSettings.selectedStrategyIds.filter(id => validIds.has(id)),
+            };
+            strategyExecutionSettingsRef.current = nextSettings;
+            setStrategyExecutionSettings(nextSettings);
+            saveStrategyExecutionSettings(nextSettings);
             strategiesRef.current = next;
             strategyRuntimeRef.current = {};
             lastStrategySignalRef.current = {};
@@ -386,6 +431,16 @@ const DigitTradingLabInner = () => {
         });
     }, []);
 
+    const updateStrategyExecutionSettings = useCallback((patch: Partial<StrategyExecutionSettings>) => {
+        const next = { ...strategyExecutionSettingsRef.current, ...patch };
+        strategyExecutionSettingsRef.current = next;
+        setStrategyExecutionSettings(next);
+        saveStrategyExecutionSettings(next);
+        if (next.mode !== 'disabled' && configsRef.current.strategy_builder.executionMode !== 'conditions') {
+            updateConfig('strategy_builder', { executionMode: 'conditions' });
+        }
+    }, [updateConfig]);
+
     // Session updater
     const updateSession = useCallback((ct: DigitContractType, patch: Partial<SessionState>) => {
         setSessions(prev => ({ ...prev, [ct]: { ...prev[ct], ...patch } }));
@@ -394,7 +449,17 @@ const DigitTradingLabInner = () => {
     const resolveStrategySignal = useCallback(async (): Promise<StrategySignalCandidate | null> => {
         const queuedSignal = pendingStrategySignalsRef.current.shift();
         if (queuedSignal) return queuedSignal;
-        const enabledStrategies = strategiesRef.current.filter(strategy => strategy.enabled);
+        const settings = strategyExecutionSettingsRef.current;
+        const selectedStrategies = getSelectedExecutionStrategies(strategiesRef.current, settings);
+        const configuredStrategies = settings.mode === 'hedging' ? selectedStrategies.slice(0, 1) : selectedStrategies;
+        const strategyConfig = configsRef.current.strategy_builder;
+        const enabledStrategies = configuredStrategies.filter(strategy => {
+            if (settings.mode !== 'multiple') return true;
+            if (strategyLegSessionsRef.current[strategy.id]?.isRunning === false) return false;
+            if ((strategyNextEligibleAtRef.current[strategy.id] || 0) > Date.now()) return false;
+            const openContracts = strategyOpenContractCountRef.current[strategy.id] || 0;
+            return openContracts === 0 || (strategyConfig.tickSpeed === 'fast' && strategyConfig.mmType === 'none');
+        });
         if (!enabledStrategies.length) return null;
         const candidates: StrategySignalCandidate[] = [];
         const serverEpoch = common?.server_time?.unix() ?? Math.floor(Date.now() / 1000);
@@ -472,6 +537,231 @@ const DigitTradingLabInner = () => {
         return resolution.triggered;
     }, [common, currentSymbol]);
 
+    const executeHedgeTrade = useCallback(async (symbol: string, signalKey: string, generation: number) => {
+        const ct: DigitContractType = 'strategy_builder';
+        const config = configsRef.current[ct];
+        const selectedStrategies = getSelectedExecutionStrategies(strategiesRef.current, strategyExecutionSettingsRef.current);
+        const compatibilityError = getHedgeCompatibilityError(selectedStrategies);
+        if (compatibilityError) {
+            emitError(`Hedging not started: ${compatibilityError}`);
+            activeStrategyIdsRef.current.clear();
+            return;
+        }
+        if (hedgeBatchInFlightRef.current || purchaseInFlightRef.current[ct] || sessionsRef.current[ct].isWaitingForSettlement) return;
+
+        const executionKey = `hedge:${selectedStrategies.map(strategy => strategy.id).join(',')}:${signalKey}`;
+        if (executedStrategySignalsRef.current.has(executionKey)) return;
+        executedStrategySignalsRef.current.add(executionKey);
+        if (executedStrategySignalsRef.current.size > 500) {
+            const oldestKey = executedStrategySignalsRef.current.values().next().value;
+            if (oldestKey) executedStrategySignalsRef.current.delete(oldestKey);
+        }
+
+        hedgeBatchInFlightRef.current = true;
+        purchaseInFlightRef.current[ct] = true;
+        const liveBalance = parseFloat(client.balance) || 0;
+        if (!Object.keys(strategyLegSessionsRef.current).length) {
+            strategyLegSessionsRef.current = createStrategyLegSessions(selectedStrategies, config, liveBalance);
+        }
+        const params = selectedStrategies.map(strategy => {
+            const contractType = getDerivContractType(strategy.action);
+            const legSession = strategyLegSessionsRef.current[strategy.id] || DEFAULT_SESSION;
+            const stake = config.stakeMode === 'percentage' && config.mmType === 'none'
+                ? calculateNextStake(config, legSession, liveBalance)
+                : legSession.currentStake;
+            return {
+                symbol,
+                currency: currentCurrency,
+                stake,
+                contractType,
+                barrier: ['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF'].includes(contractType)
+                    ? strategy.actionValue
+                    : undefined,
+                duration: strategy.actionDuration,
+                durationUnit: strategy.actionDurationUnit,
+            };
+        });
+
+        const results = await purchaseDigitContractsBatch(params);
+        purchaseInFlightRef.current[ct] = false;
+        activeStrategyIdsRef.current.clear();
+        if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) {
+            hedgeBatchInFlightRef.current = false;
+            return;
+        }
+
+        const successfulLegs = results
+            .map((result, index) => ({ result, strategy: selectedStrategies[index], params: params[index] }))
+            .filter(leg => !leg.result.error && leg.result.contract_id);
+        if (!successfulLegs.length) {
+            hedgeBatchInFlightRef.current = false;
+            runningLoopRef.current[ct] = false;
+            const stopped = { ...sessionsRef.current[ct], isRunning: false, isWaitingForSettlement: false };
+            sessionsRef.current = { ...sessionsRef.current, [ct]: stopped };
+            updateSession(ct, stopped);
+            emitError(`Hedge purchase failed: ${results.find(result => result.error)?.error || 'No contracts were purchased.'}`);
+            try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); } catch { /* non-critical */ }
+            return;
+        }
+
+        if (successfulLegs.length !== selectedStrategies.length) {
+            runningLoopRef.current[ct] = false;
+            emitError('Hedging warning: only part of the selected hedge was purchased. New entries were stopped; review the open contracts in Transactions.');
+        }
+        const buyTimes = new Set(successfulLegs.map(leg => leg.result.buy_time).filter(Boolean));
+        if (buyTimes.size > 1) {
+            runningLoopRef.current[ct] = false;
+            emitError('Hedging timing warning: the provider acknowledged hedge legs at different entry times. New entries were stopped.');
+        }
+
+        const firstLeg = successfulLegs[0];
+        activeContractRef.current[ct] = {
+            expiryEpoch: firstLeg.result.buy_time
+                ? computeExpiryEpoch(firstLeg.result.buy_time, firstLeg.params.duration, firstLeg.params.durationUnit)
+                : null,
+            isTicks: firstLeg.params.durationUnit === 't',
+        };
+        const waitingSession = { ...sessionsRef.current[ct], isWaitingForSettlement: true };
+        sessionsRef.current = { ...sessionsRef.current, [ct]: waitingSession };
+        updateSession(ct, waitingSession);
+
+        const marketName = (api_base?.active_symbols as any[])?.find((market: any) => market.symbol === symbol)?.display_name || symbol;
+        successfulLegs.forEach(({ result, strategy, params: legParams }) => {
+            const predictionLabel = strategy.action.charAt(0).toUpperCase() + strategy.action.slice(1).replace(/_/g, ' ');
+            const barrierText = legParams.barrier === undefined ? '' : ` barrier ${legParams.barrier}`;
+            const longcode = `${predictionLabel}${barrierText} on ${marketName} - synchronized hedge`;
+            setStrategyJournal(current => [{
+                contractId: String(result.contract_id),
+                openedAt: new Date().toISOString(),
+                settledAt: null,
+                strategy: describeStrategy(strategy),
+                market: marketName,
+                stake: legParams.stake,
+                status: 'open',
+                profit: null,
+            }, ...current].slice(0, 200));
+            emitToJournal(LogTypes.PURCHASE, { longcode, transaction_id: result.transaction_ids?.buy });
+            emitContract({
+                contract_id: result.contract_id,
+                id: result.contract_id,
+                accountID: client.loginid,
+                contract_type: legParams.contractType,
+                shortcode: legParams.contractType,
+                longcode,
+                underlying_symbol: symbol,
+                display_name: marketName,
+                purchase_time: result.buy_time,
+                date_start: result.buy_time,
+                date_expiry: result.buy_time
+                    ? computeExpiryEpoch(result.buy_time, legParams.duration, legParams.durationUnit)
+                    : undefined,
+                tick_count: legParams.durationUnit === 't' ? legParams.duration : undefined,
+                is_sold: 0,
+                status: 'open',
+                buy_price: result.buy_price,
+                payout: result.payout,
+                profit: 0,
+                currency: currentCurrency,
+                transaction_ids: { buy: result.transaction_ids?.buy ?? 0 },
+            });
+            emitContractStatus({ id: result.contract_id, data: 1 });
+        });
+
+        const settledProfits: Record<string, number> = {};
+        const settledContracts: Record<string, Record<string, unknown> | null> = {};
+        const finishBatch = () => {
+            if (Object.keys(settledProfits).length !== successfulLegs.length) return;
+            hedgeBatchInFlightRef.current = false;
+            const balance = parseFloat(client.balance) || 0;
+            const hedgeUpdate = applyHedgeBatchResults(
+                settledProfits,
+                configsRef.current[ct],
+                strategyLegSessionsRef.current,
+                hedgeCyclePnlRef.current,
+                balance,
+            );
+            strategyLegSessionsRef.current = hedgeUpdate.legSessions;
+            hedgeCyclePnlRef.current = hedgeUpdate.cyclePnl;
+
+            const riskConfig: ContractTypeConfig = { ...configsRef.current[ct], mmType: 'none', activationTrigger: null };
+            let aggregate = sessionsRef.current[ct];
+            let stopReason: string | null = null;
+            Object.values(settledProfits).forEach(profit => {
+                if (stopReason) return;
+                const processed = processTradeResult(profit, riskConfig, aggregate);
+                aggregate = processed.session;
+                if (processed.shouldStop) stopReason = processed.stopReason;
+            });
+            aggregate.currentStake = Object.values(hedgeUpdate.legSessions).reduce((total, leg) => total + leg.currentStake, 0);
+            aggregate.isWaitingForSettlement = false;
+            aggregate.isRunning = runningLoopRef.current[ct] && !stopReason;
+            sessionsRef.current = { ...sessionsRef.current, [ct]: aggregate };
+            setSessions(previous => ({ ...previous, [ct]: aggregate }));
+            activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
+
+            const starts = new Set(Object.values(settledContracts)
+                .map(contract => contract?.entry_tick_time ?? contract?.date_start)
+                .filter(Boolean));
+            const expiries = new Set(Object.values(settledContracts)
+                .map(contract => contract?.exit_tick_time ?? contract?.date_expiry)
+                .filter(Boolean));
+            if (starts.size > 1 || expiries.size > 1) {
+                emitError('Hedging timing warning: settled legs did not report identical entry and exit timestamps. New entries were stopped.');
+                runningLoopRef.current[ct] = false;
+                aggregate.isRunning = false;
+            }
+            if (stopReason) {
+                runningLoopRef.current[ct] = false;
+                emitError(`Digit Lab: ${stopReason} - Final PnL: ${aggregate.sessionPnl >= 0 ? '+' : ''}${aggregate.sessionPnl.toFixed(2)}`);
+            }
+            if (!runningLoopRef.current[ct]) {
+                try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); } catch { /* non-critical */ }
+                return;
+            }
+            const speed = configsRef.current[ct].tickSpeed;
+            if (speed !== 'fast') scheduleTrade(ct, generation, getTickDelay(speed));
+        };
+
+        successfulLegs.forEach(({ result, strategy, params: legParams }) => {
+            let unsubscribe = () => undefined;
+            const subscription = subscribeToContractSettlement(
+                result.contract_id,
+                (profit, settledContract) => {
+                    strategySettlementUnsubsRef.current.delete(unsubscribe);
+                    settledProfits[strategy.id] = profit;
+                    settledContracts[strategy.id] = settledContract;
+                    const isWin = profit > 0;
+                    if (settledContract) {
+                        emitContract({
+                            ...settledContract,
+                            id: (settledContract as any).contract_id,
+                            accountID: client.loginid,
+                            contract_type: legParams.contractType,
+                            shortcode: legParams.contractType,
+                            underlying_symbol: symbol,
+                            display_name: marketName,
+                            currency: currentCurrency,
+                            is_sold: true,
+                            is_completed: true,
+                            buy_price: result.buy_price,
+                            payout: result.payout,
+                            profit,
+                        });
+                    }
+                    emitToJournal(isWin ? LogTypes.PROFIT : LogTypes.LOST, { currency: currentCurrency, profit });
+                    emitContractStatus({ id: result.contract_id, data: 3 });
+                    setStrategyJournal(current => current.map(entry => entry.contractId === String(result.contract_id)
+                        ? { ...entry, settledAt: new Date().toISOString(), status: isWin ? 'won' : 'lost', profit }
+                        : entry));
+                    finishBatch();
+                },
+                legParams.durationUnit !== 't' ? 5000 : getSettlementPollInterval(config.tickSpeed),
+            );
+            unsubscribe = subscription.unsubscribe;
+            strategySettlementUnsubsRef.current.add(unsubscribe);
+        });
+    }, [client.balance, client.loginid, currentCurrency, run_panel, scheduleTrade, updateSession]);
+
     // ── Fire a single trade (uses refs to avoid stale closures) ──
     const fireTrade = useCallback(async (ct: DigitContractType, generation = runGenerationRef.current[ct]) => {
         const config = configsRef.current[ct];
@@ -485,7 +775,8 @@ const DigitTradingLabInner = () => {
         let triggeredStrategySignalKey = '';
         const isFast = config.tickSpeed === 'fast';
         const isContinuous = config.executionMode === 'continuous';
-        const canOverlapContracts = isFast && config.mmType === 'none';
+        const isMultipleStrategies = ct === 'strategy_builder' && strategyExecutionSettingsRef.current.mode === 'multiple';
+        const canOverlapContracts = isMultipleStrategies || (isFast && config.mmType === 'none');
         let strategyResolutionReserved = false;
 
         const releaseStrategyReservation = () => {
@@ -515,7 +806,7 @@ const DigitTradingLabInner = () => {
             } else {
                 if (
                     strategyResolutionInFlightRef.current ||
-                    isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, session.isWaitingForSettlement) ||
+                    isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, isMultipleStrategies ? false : session.isWaitingForSettlement) ||
                     (!canOverlapContracts && session.isWaitingForSettlement)
                 ) return;
                 strategyResolutionInFlightRef.current = true;
@@ -530,7 +821,7 @@ const DigitTradingLabInner = () => {
                 }
                 if (!resolved) {
                     releaseStrategyReservation();
-                    scheduleTrade(ct, generation, 250);
+                    if (!isFast) scheduleTrade(ct, generation, 250);
                     return;
                 }
                 triggeredStrategy = resolved.strategy;
@@ -542,6 +833,17 @@ const DigitTradingLabInner = () => {
                 tradeDuration = triggeredStrategy.actionDuration;
                 tradeDurationUnit = triggeredStrategy.actionDurationUnit;
             }
+        }
+
+        if (
+            ct === 'strategy_builder' &&
+            strategyExecutionSettingsRef.current.mode === 'hedging' &&
+            triggeredStrategy
+        ) {
+            strategyResolutionInFlightRef.current = false;
+            strategyResolutionReserved = false;
+            await executeHedgeTrade(tradeSymbol, triggeredStrategySignalKey, generation);
+            return;
         }
 
         // ── Entry condition gate for matches/differs ──
@@ -561,9 +863,6 @@ const DigitTradingLabInner = () => {
                     autoConditionResultRef.current = null; // consume it
                 } else {
                     // No trigger yet — reschedule check on next tick
-                    if (isFast) {
-                        scheduleTrade(ct, generation, 500);
-                    }
                     return;
                 }
             } else {
@@ -571,9 +870,6 @@ const DigitTradingLabInner = () => {
                 const digitValues = singleMarketDigitsRef.current;
                 if (!digitValues.length) {
                     // Not enough data yet — reschedule
-                    if (isFast) {
-                        scheduleTrade(ct, generation, 500);
-                    }
                     return;
                 }
                 const checkResult = checkSecondLeastToLeastCondition(digitValues, tickCount, conditionSnapshotRef.current[ct]);
@@ -581,9 +877,6 @@ const DigitTradingLabInner = () => {
 
                 if (!checkResult.triggered) {
                     // Condition not met — reschedule check
-                    if (isFast) {
-                        scheduleTrade(ct, generation, 500);
-                    }
                     return;
                 }
                 // Condition triggered — use the detected barrier digit and the selected market
@@ -595,7 +888,7 @@ const DigitTradingLabInner = () => {
         // Serialize proposal/buy for every speed. Normal and medium also wait
         // for settlement; fast can schedule the next purchase after buy ACK.
         if (
-            isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, session.isWaitingForSettlement) ||
+            isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, isMultipleStrategies ? false : session.isWaitingForSettlement) ||
             (!canOverlapContracts && session.isWaitingForSettlement)
         ) {
             if (strategyResolutionReserved) releaseStrategyReservation();
@@ -611,15 +904,18 @@ const DigitTradingLabInner = () => {
             : '';
         if (!isContinuous && strategyExecutionKey && executedStrategySignalsRef.current.has(strategyExecutionKey)) {
             releaseStrategyReservation();
-            scheduleTrade(ct, generation, isFast ? 50 : 250);
+            if (!isFast) scheduleTrade(ct, generation, 250);
             return;
         }
         const derivType = getDerivContractType(prediction);
         const needsBarrier = ['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF'].includes(derivType);
         const liveBalance = parseFloat(client.balance) || 0;
+        const stakeSession = isMultipleStrategies && triggeredStrategy
+            ? strategyLegSessionsRef.current[triggeredStrategy.id] || DEFAULT_SESSION
+            : session;
         const stakeForTrade = config.stakeMode === 'percentage' && config.mmType === 'none'
-            ? calculateNextStake(config, session, liveBalance)
-            : session.currentStake;
+            ? calculateNextStake(config, stakeSession, liveBalance)
+            : stakeSession.currentStake;
 
         // Mark purchase in-flight
         purchaseInFlightRef.current[ct] = true;
@@ -685,7 +981,7 @@ const DigitTradingLabInner = () => {
             runningLoopRef.current[ct] = false;
             // Update sessionsRef immediately so guards work
             sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isRunning: false, isWaitingForSettlement: false } };
-            try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch (e) { /* non-critical */ }
+            try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
             updateSession(ct, { isRunning: false, isWaitingForSettlement: false });
             emitError(`Digit Lab purchase failed: ${result?.error || 'Unknown error'}`);
             return;
@@ -710,6 +1006,10 @@ const DigitTradingLabInner = () => {
             updateSession(ct, { isWaitingForSettlement: true });
             // Also update ref immediately
             sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isWaitingForSettlement: true } };
+        }
+        if (isMultipleStrategies && triggeredStrategy) {
+            strategyOpenContractCountRef.current[triggeredStrategy.id] =
+                (strategyOpenContractCountRef.current[triggeredStrategy.id] || 0) + 1;
         }
 
         // ── Track active contract expiry for countdown display ──
@@ -826,16 +1126,20 @@ const DigitTradingLabInner = () => {
         // Emit contract.status: purchase_sent
         emitContractStatus({ id: result.contract_id, data: 1 });
 
-        // ── FAST TICK: schedule next fixed-stake trade immediately after purchase ──
-        // This mirrors the XML bot's prepareFastTickNextPurchase() which fires before settlement
-        if (canOverlapContracts && runningLoopRef.current[ct]) {
-            scheduleTrade(ct, generation, 50);
+        // Multiple Strategies keeps evaluating the other selected strategies
+        // while this leg is open. The portfolio still respects the selected
+        // speed: Normal 1.2s, Medium 0.35s, Fast on the next websocket tick.
+        if (isMultipleStrategies && runningLoopRef.current[ct] && config.tickSpeed !== 'fast') {
+            scheduleTrade(ct, generation, getTickDelay(config.tickSpeed));
         }
 
-        // Subscribe to settlement (poll interval matches tick speed)
+        // Subscribe to settlement. Fast execution is advanced by websocket
+        // quotes, while settlement remains the source of precise MM state.
+        let settlementUnsubscribe = () => undefined;
         const { unsubscribe } = subscribeToContractSettlement(
             result.contract_id,
             (profit: number, settledContract: Record<string, unknown> | null) => {
+                if (isMultipleStrategies) strategySettlementUnsubsRef.current.delete(settlementUnsubscribe);
                 if (runGenerationRef.current[ct] !== generation) return;
                 // Read LATEST config/session from refs
                 const latestConfig = configsRef.current[ct];
@@ -885,10 +1189,59 @@ const DigitTradingLabInner = () => {
                 // ── Emit contract.sold status ──
                 emitContractStatus({ id: result.contract_id, data: 3 });
 
+                if (isMultipleStrategies && triggeredStrategy) {
+                    const strategyId = triggeredStrategy.id;
+                    strategyOpenContractCountRef.current[strategyId] = Math.max(
+                        0,
+                        (strategyOpenContractCountRef.current[strategyId] || 1) - 1,
+                    );
+                    const balance = parseFloat(client.balance) || 0;
+                    const previousLeg = strategyLegSessionsRef.current[strategyId] || DEFAULT_SESSION;
+                    strategyLegSessionsRef.current[strategyId] = applyIndependentStrategyResult(
+                        profit,
+                        latestConfig,
+                        previousLeg,
+                        balance,
+                    );
+
+                    const riskConfig: ContractTypeConfig = { ...latestConfig, mmType: 'none', activationTrigger: null };
+                    const riskResult = processTradeResult(profit, riskConfig, latestSession);
+                    const portfolioSession = riskResult.session;
+                    const selectedLegs = getSelectedExecutionStrategies(
+                        strategiesRef.current,
+                        strategyExecutionSettingsRef.current,
+                    );
+                    portfolioSession.currentStake = selectedLegs.reduce((total, strategy) =>
+                        total + (strategyLegSessionsRef.current[strategy.id]?.currentStake || latestConfig.baseStake), 0);
+                    const totalOpenContracts = Object.values(strategyOpenContractCountRef.current)
+                        .reduce((total, count) => total + count, 0);
+                    portfolioSession.isWaitingForSettlement = totalOpenContracts > 0;
+                    const allSelectedLegsStopped = selectedLegs.length > 0 && selectedLegs.every(strategy =>
+                        strategyLegSessionsRef.current[strategy.id]?.isRunning === false);
+                    if (riskResult.shouldStop || allSelectedLegsStopped) {
+                        runningLoopRef.current[ct] = false;
+                        portfolioSession.isRunning = false;
+                        try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
+                        emitError(`Digit Lab: ${riskResult.stopReason || 'All selected strategies reached their limits'} - Final PnL: ${portfolioSession.sessionPnl >= 0 ? '+' : ''}${portfolioSession.sessionPnl.toFixed(2)}`);
+                    }
+                    activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
+                    sessionsRef.current = { ...sessionsRef.current, [ct]: portfolioSession };
+                    setSessions(previous => ({ ...previous, [ct]: portfolioSession }));
+
+                    const latestSpeed = configsRef.current[ct].tickSpeed;
+                    strategyNextEligibleAtRef.current[strategyId] = latestSpeed === 'fast'
+                        ? 0
+                        : Date.now() + getTickDelay(latestSpeed);
+                    if (!riskResult.shouldStop && !allSelectedLegsStopped && runningLoopRef.current[ct] && latestSpeed !== 'fast') {
+                        scheduleTrade(ct, generation, getTickDelay(latestSpeed));
+                    }
+                    return;
+                }
+
                 if (shouldStop) {
                     runningLoopRef.current[ct] = false;
                     newSession.isRunning = false;
-                    try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch (e) { /* non-critical */ }
+                    try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
                     emitError(`Digit Lab: ${stopReason || 'Trading stopped'} — Final PnL: ${newSession.sessionPnl >= 0 ? '+' : ''}${newSession.sessionPnl.toFixed(2)}`);
                 }
 
@@ -909,8 +1262,9 @@ const DigitTradingLabInner = () => {
                 setSessions(prev => ({ ...prev, [ct]: newSession }));
 
                 // Auto-fire after settlement unless fixed-stake fast mode already pre-scheduled.
-                if (!shouldStop && runningLoopRef.current[ct] && !canOverlapContracts) {
-                    const tickDelay = getTickDelay(configsRef.current[ct].tickSpeed);
+                const latestSpeed = configsRef.current[ct].tickSpeed;
+                if (!shouldStop && runningLoopRef.current[ct] && !canOverlapContracts && latestSpeed !== 'fast') {
+                    const tickDelay = getTickDelay(latestSpeed);
                     scheduleTrade(ct, generation, tickDelay);
                 }
             },
@@ -943,9 +1297,11 @@ const DigitTradingLabInner = () => {
                 });
             },
         );
+        settlementUnsubscribe = unsubscribe;
 
-        unsubRefs.current[ct] = unsubscribe;
-    }, [currentSymbol, currentCurrency, client.balance, client.loginid, resolveStrategySignal, run_panel, scheduleTrade, tickCount, updateSession]);
+        if (isMultipleStrategies) strategySettlementUnsubsRef.current.add(unsubscribe);
+        else unsubRefs.current[ct] = unsubscribe;
+    }, [currentSymbol, currentCurrency, client.balance, client.loginid, executeHedgeTrade, resolveStrategySignal, run_panel, scheduleTrade, tickCount, updateSession]);
 
     fireTradeRef.current = fireTrade;
 
@@ -954,6 +1310,23 @@ const DigitTradingLabInner = () => {
         const config = configsRef.current[ct];
         if ((!config.prediction && ct !== 'strategy_builder') || runningLoopRef.current[ct]) return;
         if (ct === 'strategy_builder' && !strategiesRef.current.some(strategy => strategy.enabled)) return;
+        const selectedStrategies = ct === 'strategy_builder'
+            ? getSelectedExecutionStrategies(strategiesRef.current, strategyExecutionSettingsRef.current)
+            : [];
+        if (ct === 'strategy_builder') {
+            const mode = strategyExecutionSettingsRef.current.mode;
+            const setupError = mode === 'hedging'
+                ? getHedgeCompatibilityError(selectedStrategies)
+                : mode === 'multiple' && selectedStrategies.length === 0
+                    ? 'Select at least one enabled saved strategy for Multiple Strategies.'
+                    : selectedStrategies.length === 0
+                        ? 'Add and enable at least one strategy.'
+                        : null;
+            if (setupError) {
+                emitError(`Strategy Builder not started: ${setupError}`);
+                return;
+            }
+        }
 
         const generation = runGenerationRef.current[ct] + 1;
         runGenerationRef.current[ct] = generation;
@@ -971,13 +1344,25 @@ const DigitTradingLabInner = () => {
             activeStrategyIdsRef.current.clear();
             executedStrategySignalsRef.current.clear();
             strategyResolutionInFlightRef.current = false;
+            strategyOpenContractCountRef.current = {};
+            strategyNextEligibleAtRef.current = {};
+            hedgeBatchInFlightRef.current = false;
+            hedgeCyclePnlRef.current = 0;
         }
 
         const startingBalance = parseFloat(client.balance) || 0;
+        if (ct === 'strategy_builder' && strategyExecutionSettingsRef.current.mode !== 'disabled') {
+            strategyLegSessionsRef.current = createStrategyLegSessions(selectedStrategies, config, startingBalance);
+        } else if (ct === 'strategy_builder') {
+            strategyLegSessionsRef.current = {};
+        }
+        const groupedStake = ct === 'strategy_builder' && strategyExecutionSettingsRef.current.mode !== 'disabled'
+            ? Object.values(strategyLegSessionsRef.current).reduce((total, leg) => total + leg.currentStake, 0)
+            : calculateNextStake(config, DEFAULT_SESSION, startingBalance);
         const freshSession: SessionState = {
             ...DEFAULT_SESSION,
             isRunning: true,
-            currentStake: calculateNextStake(config, DEFAULT_SESSION, startingBalance),
+            currentStake: groupedStake,
         };
         // Update ref IMMEDIATELY so fireTrade (called via setTimeout) reads isRunning=true.
         // Do NOT rely on the useEffect([sessions]) which runs after next render — too late.
@@ -990,7 +1375,7 @@ const DigitTradingLabInner = () => {
             run_panel?.setHasOpenContract(true);
             run_panel?.setContractStage(contract_stages.RUNNING);
             run_panel?.toggleDrawer(true);
-        } catch (e) { /* non-critical */ }
+        } catch { /* non-critical */ }
 
         // ── Ensure bot.contract listeners are registered for Summary + Transactions ──
         // run_panel.registerBotListeners() already registers these, but the lab bypasses
@@ -1000,9 +1385,10 @@ const DigitTradingLabInner = () => {
             const txHandler = transactions?.onBotContractEvent;
             if (scHandler) { observer.unregister('bot.contract', scHandler); observer.register('bot.contract', scHandler); }
             if (txHandler) { observer.unregister('bot.contract', txHandler); observer.register('bot.contract', txHandler); }
-        } catch (e) { /* non-critical */ }
+        } catch { /* non-critical */ }
 
-        scheduleTrade(ct, generation, 300);
+        const initialDelay = config.tickSpeed === 'fast' ? 0 : config.tickSpeed === 'medium' ? 175 : 300;
+        scheduleTrade(ct, generation, initialDelay);
     }, [client.balance, run_panel, scheduleTrade, summary_card, transactions]);
 
     // Stop trading
@@ -1026,6 +1412,13 @@ const DigitTradingLabInner = () => {
             executedStrategySignalsRef.current.clear();
             strategyResolutionInFlightRef.current = false;
             strategyAutoScannerCleanupRef.current();
+            strategySettlementUnsubsRef.current.forEach(unsubscribe => unsubscribe());
+            strategySettlementUnsubsRef.current.clear();
+            strategyLegSessionsRef.current = {};
+            strategyOpenContractCountRef.current = {};
+            strategyNextEligibleAtRef.current = {};
+            hedgeBatchInFlightRef.current = false;
+            hedgeCyclePnlRef.current = 0;
         }
         unsubRefs.current[ct]?.();
         unsubRefs.current[ct] = null;
@@ -1041,19 +1434,19 @@ const DigitTradingLabInner = () => {
             run_panel?.setIsRunning(false);
             run_panel?.setHasOpenContract(false);
             run_panel?.setContractStage(contract_stages.NOT_RUNNING);
-        } catch (e) { /* non-critical */ }
+        } catch { /* non-critical */ }
 
         // ── When stopped from drawer, emit bot.stop so the drawer transitions properly ──
         if (fromDrawer) {
-            try { observer.emit('bot.stop'); } catch (_e) { /* non-critical */ }
-            try { observer.emit('bot.trade_again', false); } catch (_e) { /* non-critical */ }
+            try { observer.emit('bot.stop'); } catch { /* non-critical */ }
+            try { observer.emit('bot.trade_again', false); } catch { /* non-critical */ }
         }
 
         // ── Unregister bot.contract listeners ──
         try {
             observer.unregister('bot.contract', summary_card?.onBotContractEvent);
             observer.unregister('bot.contract', transactions?.onBotContractEvent);
-        } catch (e) { /* non-critical */ }
+        } catch { /* non-critical */ }
 
         emitToJournal(LogTypes.SELL, { sold_for: `${currentCurrency} — Lab stopped`, currency: currentCurrency });
     }, [updateSession, currentCurrency, summary_card, transactions]);
@@ -1112,11 +1505,13 @@ const DigitTradingLabInner = () => {
                 nextTradeTimerRef.current[k] = null;
             });
             Object.values(unsubRefs.current).forEach(unsub => unsub?.());
-            try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch (e) { /* non-critical */ }
+            strategySettlementUnsubsRef.current.forEach(unsubscribe => unsubscribe());
+            strategySettlementUnsubsRef.current.clear();
+            try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
             try {
                 observer.unregister('bot.contract', summary_card?.onBotContractEvent);
                 observer.unregister('bot.contract', transactions?.onBotContractEvent);
-            } catch (e) { /* non-critical */ }
+            } catch { /* non-critical */ }
             // Clean up auto-scanner and single-market subscriptions
             autoScannerCleanupRef.current();
             singleMarketCleanupRef.current();
@@ -1358,7 +1753,11 @@ const DigitTradingLabInner = () => {
         setStrategyScannerMarketCount(0);
         setStrategyScannerReady(false);
 
-        const enabledStrategies = strategies.filter(strategy => strategy.enabled);
+        const executionSettings = strategyExecutionSettingsRef.current;
+        const selectedStrategies = getSelectedExecutionStrategies(strategies, executionSettings);
+        const enabledStrategies = executionSettings.mode === 'hedging'
+            ? selectedStrategies.slice(0, 1)
+            : selectedStrategies;
         const strategyConfig = configsRef.current.strategy_builder;
         if (
             !strategyConfig.strategyAutoMarkets ||
@@ -1470,6 +1869,9 @@ const DigitTradingLabInner = () => {
                                     strategy,
                                     signalKey: signalResolution.triggered.signal.signalKey,
                                 });
+                                if (configsRef.current.strategy_builder.tickSpeed === 'fast') {
+                                    scheduleTrade('strategy_builder', runGenerationRef.current.strategy_builder, 0);
+                                }
                             }
                         }
                     } while (active && state.pendingEvaluation);
@@ -1481,6 +1883,10 @@ const DigitTradingLabInner = () => {
 
         const subscribeMarket = async (market: Awaited<ReturnType<typeof discoverStrategyMarkets>>[number]) => {
             if (!active || !api_base?.api) return;
+            if (
+                executionSettings.mode === 'hedging' &&
+                !selectedStrategies.every(strategy => market.contractTypes.includes(getDerivContractType(strategy.action)))
+            ) return;
             const marketStrategies = enabledStrategies.filter(strategy =>
                 market.contractTypes.includes(getDerivContractType(strategy.action))
             );
@@ -1567,7 +1973,7 @@ const DigitTradingLabInner = () => {
         };
 
         const startScanner = async () => {
-            const markets = await discoverStrategyMarkets(enabledStrategies.map(strategy => strategy.action));
+            const markets = await discoverStrategyMarkets(selectedStrategies.map(strategy => strategy.action));
             if (!active) return;
             const concurrency = 4;
             for (let index = 0; index < markets.length && active; index += concurrency) {
@@ -1603,6 +2009,8 @@ const DigitTradingLabInner = () => {
         configs.strategy_builder.strategyAutoMarkets,
         sessions.strategy_builder.isRunning,
         strategies,
+        strategyExecutionSettings,
+        scheduleTrade,
     ]);
 
     // ── Non-fast mode: poll for condition trigger in matches/differs ──
@@ -1647,6 +2055,14 @@ const DigitTradingLabInner = () => {
 
     // Server time epoch for countdown (updates every second via MobX reaction)
     const serverTimeEpoch = common?.server_time?.unix() ?? null;
+    const selectedExecutionStrategies = getSelectedExecutionStrategies(strategies, strategyExecutionSettings);
+    const strategyStartError = strategyExecutionSettings.mode === 'hedging'
+        ? getHedgeCompatibilityError(selectedExecutionStrategies)
+        : strategyExecutionSettings.mode === 'multiple' && selectedExecutionStrategies.length === 0
+            ? 'Select at least one enabled saved strategy for Multiple Strategies.'
+            : selectedExecutionStrategies.length === 0
+                ? 'Add and enable at least one strategy.'
+                : null;
 
     return (
         <div className='dtl__scroll-wrap'>
@@ -1778,6 +2194,8 @@ const DigitTradingLabInner = () => {
                             strategies={strategies}
                             session={sessions.strategy_builder}
                             journal={strategyJournal}
+                            executionSettings={strategyExecutionSettings}
+                            onExecutionSettingsChange={updateStrategyExecutionSettings}
                             onAdd={draft => updateStrategies(current => [...current, createStrategyRule(draft)])}
                             onUpdate={(id, draft) => updateStrategies(current => current.map(strategy => strategy.id === id
                                 ? normalizeStrategyRule({ ...draft, id, enabled: strategy.enabled })
@@ -1807,8 +2225,9 @@ const DigitTradingLabInner = () => {
                             panelColor='#14b8a6'
                             contractInfo={activeContractRef.current.strategy_builder}
                             serverTimeEpoch={serverTimeEpoch}
-                            canStart={strategies.some(strategy => strategy.enabled)}
-                            startHint='Add and enable at least one strategy'
+                            canStart={!strategyStartError}
+                            startHint={strategyStartError || undefined}
+                            lockExecutionMode={strategyExecutionSettings.mode !== 'disabled'}
                             hideDuration
                             toolbarContent={(
                                 <div className='dtl__strategy-toolbar'>
@@ -2251,8 +2670,7 @@ const OnlyUpsDownsPanel = ({ quotes, tickCount }: { quotes: number[]; tickCount:
     const lastProcessedRef = useRef<number | null>(null);
     const currentTypeRef = useRef<'rise' | 'fall' | null>(null);
 
-    const STREAK_LEVELS = ['Normal', 'Medium', 'Strong', 'Extreme'] as const;
-    type StreakLevel = typeof STREAK_LEVELS[number];
+    type StreakLevel = 'Normal' | 'Medium' | 'Strong' | 'Extreme';
 
     const getStreakLevel = (count: number): StreakLevel | null => {
         if (count >= 5) return 'Extreme';
@@ -2378,6 +2796,8 @@ interface StrategyBuilderEditorProps {
     strategies: StrategyRule[];
     session: SessionState;
     journal: StrategyJournalEntry[];
+    executionSettings: StrategyExecutionSettings;
+    onExecutionSettingsChange: (patch: Partial<StrategyExecutionSettings>) => void;
     onAdd: (draft: StrategyDraft) => void;
     onUpdate: (id: string, draft: StrategyDraft) => void;
     onToggle: (id: string) => void;
@@ -2706,6 +3126,8 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
     strategies,
     session,
     journal,
+    executionSettings,
+    onExecutionSettingsChange,
     onAdd,
     onUpdate,
     onToggle,
@@ -2715,7 +3137,6 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
 }) => {
     const [draft, setDraft] = useState<StrategyDraft>(createDefaultStrategyDraft);
     const [editingId, setEditingId] = useState<string | null>(null);
-    const [selectedStrategyIds, setSelectedStrategyIds] = useState<string[]>([]);
     const [recommendations, setRecommendations] = useState<TAdminGuide[]>([]);
     const [recommendationsLoaded, setRecommendationsLoaded] = useState(false);
     const [recommendationsLoading, setRecommendationsLoading] = useState(false);
@@ -2739,11 +3160,12 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
     ].includes(draft.confirmation.mode);
     const usesSecondBreakoutConfirmation = draft.confirmation.mode === 'breakout_reappearance_second_breakout';
     const usesConfirmationLanding = draft.confirmation.mode === 'sequence_breakout' || usesDigitBreakoutConfirmation;
+    const selectedStrategyIds = executionSettings.selectedStrategyIds;
     const allStrategiesSelected = strategies.length > 0 && selectedStrategyIds.length === strategies.length;
-
-    useEffect(() => {
-        setSelectedStrategyIds(current => current.filter(id => strategies.some(strategy => strategy.id === id)));
-    }, [strategies]);
+    const selectedEnabledStrategies = strategies.filter(strategy => strategy.enabled && selectedStrategyIds.includes(strategy.id));
+    const hedgeCompatibilityError = executionSettings.mode === 'hedging'
+        ? getHedgeCompatibilityError(selectedEnabledStrategies)
+        : null;
 
     const resetBuilder = () => {
         setDraft(createDefaultStrategyDraft());
@@ -2787,20 +3209,22 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
     };
 
     const toggleStrategySelection = (id: string) => {
-        setSelectedStrategyIds(current => current.includes(id)
-            ? current.filter(selectedId => selectedId !== id)
-            : [...current, id]);
+        onExecutionSettingsChange({
+            selectedStrategyIds: selectedStrategyIds.includes(id)
+                ? selectedStrategyIds.filter(selectedId => selectedId !== id)
+                : [...selectedStrategyIds, id],
+        });
     };
 
     const toggleAllStrategies = () => {
-        setSelectedStrategyIds(allStrategiesSelected ? [] : strategies.map(strategy => strategy.id));
+        onExecutionSettingsChange({ selectedStrategyIds: allStrategiesSelected ? [] : strategies.map(strategy => strategy.id) });
     };
 
     const deleteSelectedStrategies = () => {
         if (!selectedStrategyIds.length) return;
         onDeleteMany(selectedStrategyIds);
         if (editingId && selectedStrategyIds.includes(editingId)) resetBuilder();
-        setSelectedStrategyIds([]);
+        onExecutionSettingsChange({ selectedStrategyIds: [] });
     };
 
     const loadRecommendations = async () => {
@@ -3095,6 +3519,54 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                         <span className='dtl__strategy-count'>{strategies.length}</span>
                     </div>
                     {strategies.length > 0 && (
+                        <div className='dtl__strategy-portfolio-controls'>
+                            <label className='dtl__strategy-portfolio-toggle'>
+                                <input
+                                    type='checkbox'
+                                    checked={executionSettings.mode !== 'disabled'}
+                                    disabled={session.isRunning}
+                                    onChange={event => onExecutionSettingsChange({
+                                        mode: event.target.checked ? 'hedging' : 'disabled',
+                                    })}
+                                />
+                                <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                                <span>Grouped execution</span>
+                            </label>
+                            <div className='dtl__strategy-portfolio-mode'>
+                                <DropdownField
+                                    label='Grouped strategy execution'
+                                    value={executionSettings.mode === 'disabled' ? 'hedging' : executionSettings.mode}
+                                    options={[
+                                        { value: 'hedging', label: 'Hedging' },
+                                        { value: 'multiple', label: 'Multiple Strategies' },
+                                    ]}
+                                    onChange={value => onExecutionSettingsChange({ mode: value as StrategyPortfolioMode })}
+                                    disabled={executionSettings.mode === 'disabled' || session.isRunning}
+                                    noLabel
+                                />
+                            </div>
+                            <details className='dtl__strategy-portfolio-help'>
+                                <summary aria-label='Grouped execution guide' title='Grouped execution guide'>?</summary>
+                                <div>
+                                    {executionSettings.mode === 'multiple' ? (
+                                        <>
+                                            <strong>Multiple Strategies</strong>
+                                            <span>Selected strategies are evaluated independently. Each trade keeps its own result-driven money management.</span>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <strong>Hedging</strong>
+                                            <span>Select strategies with identical setup, confirmation, market and duration. Only the prediction or barrier should differ. Their contracts are proposed first, then purchased together.</span>
+                                        </>
+                                    )}
+                                </div>
+                            </details>
+                            {executionSettings.mode !== 'disabled' && (
+                                <span className='dtl__strategy-portfolio-selected'>{selectedStrategyIds.length} selected</span>
+                            )}
+                        </div>
+                    )}
+                    {strategies.length > 0 && (
                         <div className='dtl__strategy-selection-actions'>
                             <label className='dtl__strategy-select-all'>
                                 <input
@@ -3117,6 +3589,9 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                         </div>
                     )}
                 </div>
+                {hedgeCompatibilityError && (
+                    <div className='dtl__strategy-portfolio-warning' role='status'>{hedgeCompatibilityError}</div>
+                )}
                 {strategies.length === 0 ? (
                     <div className='dtl__strategy-empty'><Text size='xs' color='less-prominent'>No saved strategies</Text></div>
                 ) : strategies.map((strategy, index) => (
@@ -3198,6 +3673,7 @@ interface TradingPanelProps {
     startHint?: string;
     toolbarContent?: React.ReactNode;
     hideDuration?: boolean;
+    lockExecutionMode?: boolean;
 }
 
 const TradingPanel: React.FC<TradingPanelProps> = ({
@@ -3205,7 +3681,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     startTrading, stopTrading, resetSession,
     predictionOptions = [], panelColor, digitMarkets = [],
     contractInfo, serverTimeEpoch,
-    canStart, startHint, toolbarContent, hideDuration = false,
+    canStart, startHint, toolbarContent, hideDuration = false, lockExecutionMode = false,
 }) => {
     const pnlColor = session.sessionPnl > 0 ? '#22c55e' : session.sessionPnl < 0 ? '#f87171' : 'var(--text-prominent)';
     const mmDesc = getMmDescription(config.mmType);
@@ -3239,7 +3715,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 { value: 'continuous', label: 'Back to back after first signal' },
                             ]}
                             onChange={value => updateConfig(contractType, { executionMode: value as ExecutionMode })}
-                            disabled={session.isRunning}
+                            disabled={session.isRunning || lockExecutionMode}
                             noLabel
                         />
                     </div>

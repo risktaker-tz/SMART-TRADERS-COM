@@ -177,14 +177,14 @@ export function getMmDefaultParam(mmType: MmType): number {
 // ───────────── Tick Speed helpers ─────────────
 export const TICK_SPEED_OPTIONS: { value: TickSpeed; label: string; description: string }[] = [
     { value: 'normal', label: 'Normal', description: 'Standard speed — 1.2s between trades' },
-    { value: 'medium', label: 'Medium', description: 'Faster execution — 0.1s between trades' },
-    { value: 'fast', label: 'Fast', description: 'Maximum speed — purchases on every single tick' },
+    { value: 'medium', label: 'Medium', description: 'Faster execution — 0.35s after settlement' },
+    { value: 'fast', label: 'Fast Tick', description: 'Tick-driven execution from the websocket stream' },
 ];
 
 export function getTickDelay(speed: TickSpeed): number {
     switch (speed) {
-        case 'fast': return 0;    // Fire immediately on every tick settlement
-        case 'medium': return 100; // Much faster, close to fast
+        case 'fast': return 0;     // Fast mode is driven by websocket ticks.
+        case 'medium': return 350;
         default: return 1200;
     }
 }
@@ -715,7 +715,7 @@ export function getLastDigitForSymbol(quote: number | string, symbol: string): n
 // ───────────── Core: Purchase a digit contract ─────────────
 // Uses the standard proposal → buy flow (same as normal bots) for reliability.
 // Direct parameter buying can fail for certain contract_type + duration combos.
-export async function purchaseDigitContract(params: {
+export interface DigitContractPurchaseParams {
     symbol: string;
     currency: string;
     stake: number;
@@ -723,7 +723,21 @@ export async function purchaseDigitContract(params: {
     barrier?: number;
     duration: number;
     durationUnit?: DurationUnit;
-}): Promise<{ contract_id: string; buy_price: number; payout: number; balance_after: number; buy_time?: number; transaction_ids?: { buy: number }; error?: string } | null> {
+}
+
+export interface DigitContractPurchaseResult {
+    contract_id: string;
+    buy_price: number;
+    payout: number;
+    balance_after: number;
+    buy_time?: number;
+    transaction_ids?: { buy: number };
+    error?: string;
+}
+
+export async function purchaseDigitContract(
+    params: DigitContractPurchaseParams,
+): Promise<DigitContractPurchaseResult | null> {
     if (!api_base?.api) return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'API not connected' };
 
     const durationUnit = params.durationUnit || 't';
@@ -878,7 +892,7 @@ export function subscribeToContractSettlement(
                 contract_id: contractId,
                 subscribe: 1,
             });
-        } catch (e) {
+        } catch {
             // Subscription request failed — polling will still work
         }
     };
@@ -907,7 +921,7 @@ export function subscribeToContractSettlement(
                 const profit = parseFloat(c.profit) || 0;
                 resolve(profit, c);
             }
-        } catch (e) {
+        } catch {
             // Polling error — continue trying
         }
     }, pollInterval);
@@ -991,4 +1005,106 @@ export function saveAnalysisPrefs(data: { contractType: DigitContractType; tickC
         try { existing = JSON.parse(raw || '{}'); } catch { /* empty */ }
         localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...existing, ...data }));
     } catch { /* silent */ }
+}
+
+// Validate every hedge leg before sending all buy requests together. This
+// prevents a known-invalid leg from leaving the user with a partial hedge.
+export async function purchaseDigitContractsBatch(
+    params: DigitContractPurchaseParams[],
+): Promise<DigitContractPurchaseResult[]> {
+    if (!params.length) return [];
+    if (!api_base?.api) {
+        return params.map(() => ({ contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'API not connected' }));
+    }
+
+    const reference = params[0];
+    const hasMixedTiming = params.some(item =>
+        item.symbol !== reference.symbol ||
+        item.currency !== reference.currency ||
+        item.duration !== reference.duration ||
+        (item.durationUnit || 't') !== (reference.durationUnit || 't'));
+    if (hasMixedTiming) {
+        return params.map(() => ({
+            contract_id: '',
+            buy_price: 0,
+            payout: 0,
+            balance_after: 0,
+            error: 'Hedge batch requires one market, currency, duration, and duration unit.',
+        }));
+    }
+
+    const proposals = await Promise.all(params.map(async item => {
+        const request: Record<string, unknown> = {
+            proposal: 1,
+            amount: item.stake,
+            basis: 'stake',
+            contract_type: item.contractType,
+            currency: item.currency,
+            duration: item.duration,
+            duration_unit: item.durationUnit || 't',
+            symbol: item.symbol,
+        };
+        if (NEEDS_BARRIER.has(item.contractType) && item.barrier !== undefined) {
+            request.barrier = String(item.barrier);
+        }
+        try {
+            const response: any = await api_base.api.send(request);
+            if (response?.error || !response?.proposal?.id) {
+                return { error: String(response?.error?.message || response?.error?.code || 'No proposal response') };
+            }
+            return {
+                proposalId: String(response.proposal.id),
+                askPrice: parseFloat(response.proposal.ask_price) || item.stake,
+            };
+        } catch (error: unknown) {
+            return { error: error instanceof Error ? error.message : 'Proposal network error' };
+        }
+    }));
+
+    const invalidProposal = proposals.find(proposal => 'error' in proposal);
+    if (invalidProposal && 'error' in invalidProposal) {
+        return params.map(() => ({
+            contract_id: '',
+            buy_price: 0,
+            payout: 0,
+            balance_after: 0,
+            error: `Hedge proposal failed: ${invalidProposal.error}`,
+        }));
+    }
+
+    return Promise.all(proposals.map(async (proposal, index) => {
+        if (!('proposalId' in proposal)) {
+            return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Hedge proposal unavailable' };
+        }
+        try {
+            const response: any = await api_base.api.send({ buy: proposal.proposalId, price: proposal.askPrice });
+            if (response?.error || !response?.buy || !response.buy.contract_id) {
+                return {
+                    contract_id: '',
+                    buy_price: 0,
+                    payout: 0,
+                    balance_after: 0,
+                    error: `Hedge buy failed: ${String(response?.error?.message || response?.error?.code || 'No buy response')}`,
+                };
+            }
+            return {
+                contract_id: String(response.buy.contract_id),
+                buy_price: parseFloat(response.buy.buy_price) || params[index].stake,
+                payout: parseFloat(response.buy.payout) || 0,
+                balance_after: parseFloat(response.buy.balance_after) || 0,
+                buy_time: response.buy.buy_time,
+                transaction_ids: response.buy.transaction_ids
+                    ? { buy: parseInt(response.buy.transaction_ids.buy) }
+                    : undefined,
+            };
+        } catch (error: unknown) {
+            return {
+                contract_id: '',
+                buy_price: 0,
+                payout: 0,
+                balance_after: 0,
+                error: `Hedge buy failed: ${error instanceof Error ? error.message : 'Network error'}`,
+            };
+        }
+    }));
 }
