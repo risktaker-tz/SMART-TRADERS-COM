@@ -55,6 +55,7 @@ export interface SessionState {
     sessionPnl: number;
     consecutiveLosses: number;
     consecutiveWins: number;
+    consecutiveWinProfit: number;
     isRecoveryMode: boolean;
     recoveryWins: number;
     recoveryCompleted: boolean; // true once a full recovery cycle succeeded — prevents re-entry until a NEW loss streak
@@ -93,6 +94,7 @@ export const DEFAULT_SESSION: SessionState = {
     sessionPnl: 0,
     consecutiveLosses: 0,
     consecutiveWins: 0,
+    consecutiveWinProfit: 0,
     isRecoveryMode: false,
     recoveryWins: 0,
     recoveryCompleted: false,
@@ -123,11 +125,11 @@ const NEEDS_BARRIER = new Set<string>(['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 
 // ───────────── MM Label helpers ─────────────
 export const MM_TYPE_OPTIONS: { value: MmType; label: string; description: string }[] = [
     { value: 'none', label: 'None', description: 'No money management — always use base stake' },
-    { value: 'martingale', label: 'Martingale', description: 'Multiply last stake by X after each qualifying trade' },
-    { value: 'add', label: 'Add Fixed', description: 'Add X to last stake after each qualifying trade' },
+    { value: 'martingale', label: 'Martingale', description: 'Multiply the base stake by X at each activation level' },
+    { value: 'add', label: 'Add Fixed', description: 'Add X to the base stake at each activation level' },
     { value: 'percentage', label: '% of Balance', description: 'Use X% of current account balance as next stake' },
-    { value: 'compound_win', label: 'Compound Win+Stake', description: 'Add last profit to current stake for next trade' },
-    { value: 'compound_loss', label: 'Compound Loss+Stake', description: 'Add total accumulated loss to current stake to recover' },
+    { value: 'compound_win', label: 'Compound Win+Stake', description: 'Add qualifying accumulated wins to the base stake' },
+    { value: 'compound_loss', label: 'Compound Loss+Stake', description: 'Add the active loss streak to the base stake, then reset after a win' },
 ];
 
 export const ACTIVATION_OPTIONS: { value: ActivationTrigger; label: string }[] = [
@@ -256,9 +258,8 @@ export function calculateNextStake(
 ): number {
     const { mmType, mmParam, activationTrigger, activationCount, baseStake, stakeMode, percentageStake } = config;
     const {
-        consecutiveLosses, consecutiveWins,
-        isRecoveryMode, recoveryWins, sessionPnl,
-        lossStreakAccumulatedLoss, currentStake, lastProfit,
+        consecutiveLosses, consecutiveWins, consecutiveWinProfit,
+        isRecoveryMode, recoveryWins, lossStreakAccumulatedLoss,
     } = session;
 
     // Compute the effective base stake (before MM)
@@ -267,43 +268,55 @@ export function calculateNextStake(
         : baseStake;
 
     // Check activation: only apply MM if activation condition is met
-    const activationMet = checkActivation(
+    const activationLevel = getActivationLevel(
         activationTrigger, activationCount,
         consecutiveLosses, consecutiveWins,
         isRecoveryMode, recoveryWins,
     );
 
-    if (!activationMet || mmType === 'none') {
-        return effectiveBase;
-    }
+    if (activationLevel === 0 || mmType === 'none') return roundStake(effectiveBase);
 
     // In recovery mode, apply MM formula using effectiveBase as the starting point
     // and scale up by recovery level (how many recovery trades have passed)
-    if (isRecoveryMode && recoveryWins >= 1) {
-        return applyMmFromBase(mmType, mmParam, effectiveBase, currentBalance, lastProfit, lossStreakAccumulatedLoss, recoveryWins);
-    }
+    const nextStake = isRecoveryMode
+        ? applyMmFromBase(
+            mmType,
+            mmParam,
+            effectiveBase,
+            currentBalance,
+            consecutiveWinProfit,
+            lossStreakAccumulatedLoss,
+            activationLevel,
+        )
+        : applyMmFormula(
+            mmType,
+            mmParam,
+            effectiveBase,
+            currentBalance,
+            consecutiveWinProfit,
+            lossStreakAccumulatedLoss,
+            activationLevel,
+        );
 
-    return applyMmFormula(mmType, mmParam, currentStake, currentBalance, lastProfit, lossStreakAccumulatedLoss);
+    return roundStake(Math.max(0.35, nextStake));
 }
 
-function checkActivation(
+function getActivationLevel(
     trigger: ActivationTrigger | null,
     count: number,
     consecutiveLosses: number,
     consecutiveWins: number,
     isRecoveryMode: boolean,
     recoveryWins: number,
-): boolean {
-    if (!trigger) return false;
-
-    if (trigger === 'loss') return consecutiveLosses >= count;
-    if (trigger === 'win') return consecutiveWins >= count;
-    if (trigger === 'recovery_win') {
-        if (!isRecoveryMode) return false;
-        // Recovery MM always activates from the first recovery win
-        return recoveryWins >= 1;
-    }
-    return false;
+): number {
+    if (!trigger) return 0;
+    const threshold = Math.max(1, Math.floor(count || 1));
+    const qualifyingRuns = trigger === 'loss'
+        ? consecutiveLosses
+        : trigger === 'win'
+            ? consecutiveWins
+            : isRecoveryMode ? recoveryWins : 0;
+    return qualifyingRuns < threshold ? 0 : Math.floor(qualifyingRuns / threshold);
 }
 
 /**
@@ -323,29 +336,15 @@ function applyMmFromBase(
     // recoveryLevel is the number of completed recovery wins.
     // The NEXT stake is computed by applying MM (recoveryLevel) times from base.
     // This gives a clean progression: base → base*M → base*M*M → ...
-    let stake = baseStake;
-    for (let i = 0; i < recoveryLevel; i++) {
-        switch (mmType) {
-            case 'martingale':
-                stake = stake * mmParam;
-                break;
-            case 'add':
-                stake = stake + mmParam;
-                break;
-            case 'percentage':
-                stake = (currentBalance * mmParam) / 100;
-                break;
-            case 'compound_win':
-                stake = Math.max(stake + lastProfit, 0.35);
-                break;
-            case 'compound_loss':
-                stake = Math.max(stake + accumulatedLoss, 0.35);
-                break;
-            default:
-                break;
-        }
-    }
-    return stake;
+    return applyMmFormula(
+        mmType,
+        mmParam,
+        baseStake,
+        currentBalance,
+        lastProfit,
+        accumulatedLoss,
+        recoveryLevel,
+    );
 }
 
 function applyMmFormula(
@@ -355,14 +354,15 @@ function applyMmFormula(
     currentBalance: number,
     lastProfit: number,
     accumulatedLoss: number,
+    activationLevel: number,
 ): number {
     switch (mmType) {
         case 'martingale':
-            return currentStake * mmParam;
+            return currentStake * Math.pow(Math.max(1, mmParam), activationLevel);
         case 'add':
-            return currentStake + mmParam;
+            return currentStake + Math.max(0, mmParam) * activationLevel;
         case 'percentage':
-            return (currentBalance * mmParam) / 100;
+            return (currentBalance * Math.min(100, Math.max(0.01, mmParam))) / 100;
         case 'compound_win':
             return Math.max(currentStake + lastProfit, 0.35);
         case 'compound_loss':
@@ -389,6 +389,7 @@ export function processTradeResult(
     if (isWin) {
         newSession.wins += 1;
         newSession.consecutiveWins += 1;
+        newSession.consecutiveWinProfit = roundStake(newSession.consecutiveWinProfit + profit);
         newSession.consecutiveLosses = 0;
 
         // Track whether we just entered recovery this trade
@@ -416,18 +417,26 @@ export function processTradeResult(
         // Recovery complete: PnL turned positive → full reset to base.
         // BUT: skip this check on the activation trade itself — MM must apply at least once.
         // On subsequent recovery trades, if PnL is positive, recovery is done.
-        if (newSession.isRecoveryMode && !justEnteredRecovery && newSession.sessionPnl > 0) {
+        const recoveryActivationCount = Math.max(1, Math.floor(config.activationCount || 1));
+        const recoveryMmWasActive = session.isRecoveryMode && session.recoveryWins >= recoveryActivationCount;
+        if (newSession.isRecoveryMode && !justEnteredRecovery && recoveryMmWasActive && newSession.sessionPnl > 0) {
             newSession.isRecoveryMode = false;
             newSession.recoveryWins = 0;
             newSession.recoveryCompleted = true; // Mark cycle done — won't re-enter until a NEW loss streak
             newSession.lossStreakAccumulatedLoss = 0;
             newSession.consecutiveLosses = 0;
             newSession.consecutiveWins = 0;
+            newSession.consecutiveWinProfit = 0;
+        }
+
+        if (config.mmType === 'compound_loss' && config.activationTrigger !== 'recovery_win') {
+            newSession.lossStreakAccumulatedLoss = 0;
         }
     } else {
         newSession.losses += 1;
         newSession.consecutiveLosses += 1;
         newSession.consecutiveWins = 0;
+        newSession.consecutiveWinProfit = 0;
         newSession.lossStreakAccumulatedLoss = Math.round((newSession.lossStreakAccumulatedLoss + Math.abs(profit)) * 100) / 100;
 
         // New loss after recovery completed → allow a fresh recovery cycle
@@ -558,6 +567,13 @@ export function isPurchaseBlocked(isInFlight: boolean, speed: TickSpeed, isWaiti
     return isInFlight || (speed !== 'fast' && isWaitingForSettlement);
 }
 
+export function shouldRetryPurchaseAttempt(error: string): boolean {
+    return error.startsWith('Proposal failed:') ||
+        error.startsWith('Proposal rejected:') ||
+        error === 'No proposal response' ||
+        error === 'No proposal ID received';
+}
+
 /**
  * Return open synthetic-market candidates. Exact Matches/Differs support is
  * verified asynchronously by discoverDigitMarkets() using contracts_for.
@@ -661,6 +677,8 @@ export async function discoverDigitMarkets(): Promise<{ symbol: string; display_
     }
 }
 
+const roundStake = (stake: number): number => Math.round((stake + Number.EPSILON) * 100) / 100;
+
 export async function discoverStrategyMarkets(actions: PredictionSide[]): Promise<StrategyMarketSupport[]> {
     const requiredTypes = new Set(actions.map(getDerivContractType));
     if (!requiredTypes.size) return [];
@@ -730,7 +748,7 @@ export async function purchaseDigitContract(params: {
         const proposalResp: any = await api_base.api.send(proposalReq);
         if (proposalResp?.error) {
             const errMsg = proposalResp.error.message || proposalResp.error.code || 'Proposal rejected';
-            return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: String(errMsg) };
+            return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: `Proposal rejected: ${String(errMsg)}` };
         }
         if (proposalResp?.proposal) {
             proposalId = proposalResp.proposal.id;
@@ -767,7 +785,7 @@ export async function purchaseDigitContract(params: {
         const response: any = await api_base.api.send(buyRequest);
         if (response?.error) {
             const errMsg = response.error.message || response.error.code || 'Purchase failed';
-            return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: String(errMsg) };
+            return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: `Buy rejected: ${String(errMsg)}` };
         }
         if (response?.buy) {
             return {

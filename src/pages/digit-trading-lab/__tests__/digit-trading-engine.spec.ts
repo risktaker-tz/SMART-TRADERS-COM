@@ -13,6 +13,7 @@ import {
     isPurchaseBlocked,
     processTradeResult,
     purchaseDigitContract,
+    shouldRetryPurchaseAttempt,
 } from '../digit-trading-engine';
 
 const digitsFromCounts = (counts: number[]) => counts.flatMap((count, digit) => Array(count).fill(digit));
@@ -84,6 +85,88 @@ describe('Trading Lab purchase serialization', () => {
         expect(isPurchaseBlocked(false, 'normal', true)).toBe(true);
         expect(isPurchaseBlocked(false, 'medium', true)).toBe(true);
         expect(isPurchaseBlocked(false, 'fast', true)).toBe(false);
+    });
+
+    it('retries proposal failures but never retries an ambiguous submitted buy', () => {
+        expect(shouldRetryPurchaseAttempt('Proposal failed: socket closed')).toBe(true);
+        expect(shouldRetryPurchaseAttempt('Proposal rejected: rate limit')).toBe(true);
+        expect(shouldRetryPurchaseAttempt('Buy failed: socket closed')).toBe(false);
+        expect(shouldRetryPurchaseAttempt('Buy rejected: price moved')).toBe(false);
+    });
+});
+
+describe('Trading Lab money management', () => {
+    it('anchors martingale to base stake and advances only at configured activation levels', () => {
+        const config = {
+            ...DEFAULT_CONFIG,
+            mmType: 'martingale' as const,
+            mmParam: 2,
+            activationTrigger: 'loss' as const,
+            activationCount: 2,
+        };
+
+        expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveLosses: 1, currentStake: 9 }, 100)).toBe(0.35);
+        expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveLosses: 2, currentStake: 9 }, 100)).toBe(0.7);
+        expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveLosses: 3, currentStake: 9 }, 100)).toBe(0.7);
+        expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveLosses: 4, currentStake: 9 }, 100)).toBe(1.4);
+    });
+
+    it('uses the current available balance when percentage MM activates', () => {
+        const config = {
+            ...DEFAULT_CONFIG,
+            mmType: 'percentage' as const,
+            mmParam: 12.5,
+            activationTrigger: 'loss' as const,
+            activationCount: 1,
+        };
+
+        expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveLosses: 1 }, 80)).toBe(10);
+    });
+
+    it('compounds all qualifying win profit from the effective base stake', () => {
+        const config = {
+            ...DEFAULT_CONFIG,
+            mmType: 'compound_win' as const,
+            activationTrigger: 'win' as const,
+            activationCount: 2,
+        };
+        const session = {
+            ...DEFAULT_SESSION,
+            consecutiveWins: 2,
+            consecutiveWinProfit: 0.48,
+            currentStake: 8,
+        };
+
+        expect(calculateNextStake(config, session, 100)).toBe(0.83);
+    });
+
+    it('adds the loss streak once and resets compound loss after a win', () => {
+        const config = {
+            ...DEFAULT_CONFIG,
+            mmType: 'compound_loss' as const,
+            activationTrigger: 'loss' as const,
+            activationCount: 1,
+        };
+        const afterLoss = processTradeResult(-0.35, config, DEFAULT_SESSION).session;
+        expect(calculateNextStake(config, afterLoss, 100)).toBe(0.7);
+
+        const afterWin = processTradeResult(0.2, config, afterLoss).session;
+        expect(afterWin.lossStreakAccumulatedLoss).toBe(0);
+        expect(calculateNextStake(config, afterWin, 100)).toBe(0.35);
+    });
+
+    it('honours a configurable recovery-win activation count', () => {
+        const config = {
+            ...DEFAULT_CONFIG,
+            mmType: 'martingale' as const,
+            mmParam: 2,
+            activationTrigger: 'recovery_win' as const,
+            activationCount: 2,
+        };
+        const recovery = { ...DEFAULT_SESSION, isRecoveryMode: true, recoveryWins: 1 };
+
+        expect(calculateNextStake(config, recovery, 100)).toBe(0.35);
+        expect(calculateNextStake(config, { ...recovery, recoveryWins: 2 }, 100)).toBe(0.7);
     });
 });
 

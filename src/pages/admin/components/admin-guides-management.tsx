@@ -35,6 +35,7 @@ const AdminGuidesManagement = observer(() => {
 
     const sortedGuides = useMemo(() => guides.slice().sort((first, second) => second.id - first.id), [guides]);
     const isNotification = draft.post_type === 'notification';
+    const isStrategy = draft.post_type === 'strategy';
 
     const loadGuides = async () => {
         setIsLoading(true);
@@ -179,26 +180,31 @@ const AdminGuidesManagement = observer(() => {
                             onChange={event =>
                                 setDraft(previousDraft => ({
                                     ...previousDraft,
-                                    post_type: event.target.value === 'notification' ? 'notification' : 'guide',
+                                    post_type: event.target.value === 'notification'
+                                        ? 'notification'
+                                        : event.target.value === 'strategy' ? 'strategy' : 'guide',
                                 }))
                             }
                         >
                             <option value='guide'>{localize('Guide')}</option>
                             <option value='notification'>{localize('Notification')}</option>
+                            <option value='strategy'>{localize('Trading Lab Strategy')}</option>
                         </select>
                     </label>
                     <Input
                         type='text'
-                        label={localize(isNotification ? 'Notification Title' : 'Guide Title')}
+                        label={localize(isNotification ? 'Notification Title' : isStrategy ? 'Strategy Title' : 'Guide Title')}
                         value={draft.title}
                         onChange={event => setDraft(previousDraft => ({ ...previousDraft, title: event.target.value }))}
-                        placeholder={localize(isNotification ? 'Example: New bot update available' : 'Example: How to use the newest hedge bot')}
+                        placeholder={localize(isNotification
+                            ? 'Example: New Trading Lab update available'
+                            : isStrategy ? 'Example: Digit percentage reversal' : 'Example: How to use the newest hedge bot')}
                         className='admin-form__input'
                         required={!isNotification}
                     />
                     <label className='admin-form__field'>
                         <Text as='p' size='xs' weight='bold'>
-                            {localize(isNotification ? 'Notification Message' : 'Guide Content')}
+                            {localize(isNotification ? 'Notification Message' : isStrategy ? 'Recommended Strategy Note' : 'Guide Content')}
                         </Text>
                         <textarea
                             className='admin-form__textarea'
@@ -207,7 +213,9 @@ const AdminGuidesManagement = observer(() => {
                             placeholder={localize(
                                 isNotification
                                     ? 'Write a short update users can read from the bell.'
-                                    : 'Write the full guide that public users should see.'
+                                    : isStrategy
+                                        ? 'Write the readable Trading Lab setup users can choose to configure.'
+                                        : 'Write the full guide that public users should see.'
                             )}
                             rows={isNotification ? 4 : 8}
                         />
@@ -307,7 +315,9 @@ const AdminGuidesManagement = observer(() => {
                                     <div className='admin-guides__meta-row'>
                                         <Text as='p' size='xs' color='less-prominent'>
                                             {localize('{{ type }} No. {{ id }}', {
-                                                type: guide.post_type === 'notification' ? localize('Notification') : localize('Guide'),
+                                                type: guide.post_type === 'notification'
+                                                    ? localize('Notification')
+                                                    : guide.post_type === 'strategy' ? localize('Trading Lab Strategy') : localize('Guide'),
                                                 id: guide.id,
                                             })}
                                         </Text>

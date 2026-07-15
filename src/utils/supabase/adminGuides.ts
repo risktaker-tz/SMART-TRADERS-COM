@@ -6,7 +6,7 @@ export type TAdminGuide = {
     content: string;
     created_at: string;
     updated_at: string;
-    post_type: 'guide' | 'notification';
+    post_type: 'guide' | 'notification' | 'strategy';
     priority: 'normal' | 'important' | 'urgent';
     expires_at: string | null;
     is_published: boolean;
@@ -31,6 +31,11 @@ export const getActiveNotifications = (posts: TAdminGuide[]): TAdminGuide[] =>
         .filter(post => post.is_published !== false && post.post_type === 'notification' && !isAdminPostExpired(post))
         .sort((first, second) => second.id - first.id);
 
+export const getPublishedStrategyRecommendations = (posts: TAdminGuide[]): TAdminGuide[] =>
+    posts
+        .filter(post => post.is_published !== false && post.post_type === 'strategy' && !isAdminPostExpired(post))
+        .sort((first, second) => second.id - first.id);
+
 const parseGuides = (rawValue: string | null): TAdminGuide[] => {
     if (!rawValue) return [];
 
@@ -46,7 +51,9 @@ const parseGuides = (rawValue: string | null): TAdminGuide[] => {
                 content: guide.content,
                 created_at: guide.created_at || new Date().toISOString(),
                 updated_at: guide.updated_at || guide.created_at || new Date().toISOString(),
-                post_type: guide.post_type === 'notification' ? 'notification' : 'guide',
+                post_type: guide.post_type === 'notification'
+                    ? 'notification'
+                    : guide.post_type === 'strategy' ? 'strategy' : 'guide',
                 priority:
                     guide.priority === 'urgent' || guide.priority === 'important' || guide.priority === 'normal'
                         ? guide.priority

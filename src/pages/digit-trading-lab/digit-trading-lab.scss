@@ -894,11 +894,35 @@
         font-weight: 700;
         cursor: pointer;
 
-        input {
-            width: 1.5rem;
-            height: 1.5rem;
-            accent-color: #14b8a6;
-        }
+        input { position: absolute; opacity: 0; }
+    }
+
+    &__strategy-selection-check {
+        display: inline-flex;
+        width: 1.65rem;
+        height: 1.65rem;
+        align-items: center;
+        justify-content: center;
+        border: 1.5px solid var(--border-normal);
+        border-radius: 4px;
+        background: var(--general-main-1);
+        color: transparent;
+        font-size: 1.1rem;
+        font-weight: 900;
+        line-height: 1;
+    }
+
+    &__strategy-select-all input:checked + .dtl__strategy-selection-check,
+    &__strategy-select input:checked + .dtl__strategy-selection-check {
+        border-color: #14b8a6;
+        background: #14b8a6;
+        color: #fff;
+    }
+
+    &__strategy-select-all input:focus-visible + .dtl__strategy-selection-check,
+    &__strategy-select input:focus-visible + .dtl__strategy-selection-check {
+        outline: 2px solid #2563eb;
+        outline-offset: 2px;
     }
 
     &__strategy-delete-selected {
@@ -1076,6 +1100,41 @@
         &--confirmation-landing { margin-top: 0.8rem; }
     }
 
+    &__strategy-landing-toggle {
+        display: flex;
+        min-height: 4.4rem;
+        align-items: center;
+        gap: 0.7rem;
+        margin-top: 0.9rem;
+        padding: 0.7rem 0.85rem;
+        border: 1px solid rgba(20, 184, 166, 0.35);
+        border-radius: 6px;
+        background: rgba(20, 184, 166, 0.06);
+        color: var(--text-prominent);
+        cursor: pointer;
+
+        input { position: absolute; opacity: 0; pointer-events: none; }
+        input:checked + .dtl__strategy-auto-track { border-color: #14b8a6; background: #14b8a6; }
+        input:checked + .dtl__strategy-auto-track::after { transform: translateX(1.25rem); }
+        input:focus-visible + .dtl__strategy-auto-track { outline: 2px solid #2563eb; outline-offset: 2px; }
+    }
+
+    &__strategy-landing-label {
+        color: #0f9f91;
+        font-size: 0.9rem;
+        font-weight: 850;
+    }
+
+    &__strategy-landing-status {
+        margin-left: auto;
+        padding: 0.25rem 0.5rem;
+        border-radius: 4px;
+        background: var(--general-main-1);
+        color: var(--text-less-prominent);
+        font-size: 0.8rem;
+        font-weight: 800;
+    }
+
     &__strategy-add {
         min-height: 3.4rem;
         padding: 0.65rem 1.2rem;
@@ -1136,12 +1195,64 @@
         justify-content: center;
         cursor: pointer;
 
-        input {
-            width: 1.65rem;
-            height: 1.65rem;
-            accent-color: #14b8a6;
+        input { position: absolute; opacity: 0; cursor: pointer; }
+    }
+
+    &__strategy-resources {
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+        margin-top: 1rem;
+        padding-top: 1rem;
+        border-top: 1px solid var(--border-disabled);
+    }
+
+    &__strategy-report-button {
+        align-self: flex-start;
+        min-height: 3.4rem;
+        padding: 0.65rem 0.9rem;
+        border: 1px solid #14b8a6;
+        border-radius: 5px;
+        background: transparent;
+        color: #0f9f91;
+        font-size: 0.95rem;
+        font-weight: 800;
+        cursor: pointer;
+
+        &:hover { background: rgba(20, 184, 166, 0.08); }
+    }
+
+    &__strategy-recommendations {
+        border-top: 1px solid var(--border-disabled);
+
+        summary {
+            display: flex;
+            min-height: 4.2rem;
+            align-items: center;
+            gap: 0.65rem;
+            color: var(--text-prominent);
+            font-size: 1rem;
+            font-weight: 800;
             cursor: pointer;
+            list-style-position: inside;
         }
+    }
+
+    &__strategy-recommendations-body {
+        display: grid;
+        gap: 0.65rem;
+        padding: 0 0 0.8rem;
+    }
+
+    &__strategy-recommendation {
+        padding: 0.85rem;
+        border: 1px solid var(--border-normal);
+        border-left: 3px solid #14b8a6;
+        border-radius: 6px;
+        background: var(--general-main-2);
+
+        h3 { margin: 0 0 0.35rem; }
+        p { margin: 0; white-space: pre-wrap; }
     }
 
     &__strategy-index {

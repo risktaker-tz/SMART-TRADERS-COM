@@ -11,6 +11,7 @@ import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import { observer } from '@/external/bot-skeleton/utils';
 import { useOnClickOutside } from '@/hooks/useOnClickOutside';
 import { useStore } from '@/hooks/useStore';
+import { fetchAdminGuides, getPublishedStrategyRecommendations, TAdminGuide } from '@/utils/supabase/adminGuides';
 import {
     ACTIVATION_OPTIONS,
     ActivationTrigger,
@@ -49,6 +50,7 @@ import {
     saveAnalysisPrefs,
     saveConfig,
     SessionState,
+    shouldRetryPurchaseAttempt,
     STAKE_MODE_OPTIONS,
     StakeMode,
     subscribeToContractSettlement,
@@ -150,6 +152,17 @@ type StrategyAutoResult = {
     signalKey: string;
 };
 
+type StrategyJournalEntry = {
+    contractId: string;
+    openedAt: string;
+    settledAt: string | null;
+    strategy: string;
+    market: string;
+    stake: number;
+    status: 'open' | 'won' | 'lost';
+    profit: number | null;
+};
+
 // --------------- Drawer integration helpers ---------------
 // These emit the same observer events that XML bots use, so the RunPanel drawer
 // (Summary, Transactions, Journal tabs) shows lab trades just like a real bot.
@@ -207,6 +220,7 @@ const DigitTradingLabInner = () => {
     const [strategies, setStrategies] = useState<StrategyRule[]>(loadStrategies);
     const [strategyScannerMarketCount, setStrategyScannerMarketCount] = useState(0);
     const [strategyScannerReady, setStrategyScannerReady] = useState(false);
+    const [strategyJournal, setStrategyJournal] = useState<StrategyJournalEntry[]>([]);
 
     // Per-contract-type configs and sessions
     const [configs, setConfigs] = useState<Record<DigitContractType, ContractTypeConfig>>(loadAllConfigs);
@@ -585,13 +599,14 @@ const DigitTradingLabInner = () => {
             });
             if (result && !result.error) break; // success
             lastError = result?.error || 'Unknown error';
-            // Stop retrying on definitive API rejections (these won't change on retry)
+            // Only retry failures that happened before a buy request was submitted.
+            // Retrying an ambiguous buy response can create a duplicate contract.
             const isDefinitive = lastError.includes('InputValidationFailed') ||
                 lastError.includes('InvalidContractProposal') ||
                 lastError.includes('Insufficient funds') ||
                 lastError.includes('MinMax') ||
                 lastError.includes('Authorization required');
-            if (isDefinitive || attempt === maxRetries) break;
+            if (isDefinitive || !shouldRetryPurchaseAttempt(lastError) || attempt === maxRetries) break;
             // Exponential backoff: 1s, 2s, 4s, 8s
             await new Promise(r => setTimeout(r, 1000 * Math.pow(2, attempt - 1)));
         }
@@ -646,6 +661,20 @@ const DigitTradingLabInner = () => {
                 : '';
         const longcode = `${predictionLabel}${barrierText} on ${marketName} with ${durationText} duration${conditionText}`;
         const buyTransactionId = result.transaction_ids?.buy;
+
+        if (ct === 'strategy_builder' && triggeredStrategy) {
+            const journalEntry: StrategyJournalEntry = {
+                contractId: String(result.contract_id),
+                openedAt: new Date().toISOString(),
+                settledAt: null,
+                strategy: describeStrategy(triggeredStrategy),
+                market: marketName,
+                stake: stakeForTrade,
+                status: 'open',
+                profit: null,
+            };
+            setStrategyJournal(current => [journalEntry, ...current].slice(0, 200));
+        }
 
         // ── Emit purchase to journal with contract ID and market type (matches normal bot format) ──
         emitToJournal(LogTypes.PURCHASE, { longcode, transaction_id: buyTransactionId });
@@ -767,6 +796,17 @@ const DigitTradingLabInner = () => {
                     emitToJournal(LogTypes.PROFIT, { currency: currentCurrency, profit });
                 } else {
                     emitToJournal(LogTypes.LOST, { currency: currentCurrency, profit });
+                }
+
+                if (ct === 'strategy_builder' && triggeredStrategy) {
+                    setStrategyJournal(current => current.map(entry => entry.contractId === String(result.contract_id)
+                        ? {
+                            ...entry,
+                            settledAt: new Date().toISOString(),
+                            status: isWin ? 'won' : 'lost',
+                            profit,
+                        }
+                        : entry));
                 }
 
                 // ── Emit contract.sold status ──
@@ -1493,6 +1533,7 @@ const DigitTradingLabInner = () => {
     const resetSession = useCallback((ct: DigitContractType) => {
         stopTrading(ct);
         updateSession(ct, { ...DEFAULT_SESSION });
+        if (ct === 'strategy_builder') setStrategyJournal([]);
     }, [stopTrading, updateSession]);
 
     if (isLoading) {
@@ -1639,6 +1680,8 @@ const DigitTradingLabInner = () => {
                     <>
                         <StrategyBuilderEditor
                             strategies={strategies}
+                            session={sessions.strategy_builder}
+                            journal={strategyJournal}
                             onAdd={draft => updateStrategies(current => [...current, createStrategyRule(draft)])}
                             onUpdate={(id, draft) => updateStrategies(current => current.map(strategy => strategy.id === id
                                 ? normalizeStrategyRule({ ...draft, id, enabled: strategy.enabled })
@@ -2237,6 +2280,8 @@ const ContractCountdown: React.FC<{
 
 interface StrategyBuilderEditorProps {
     strategies: StrategyRule[];
+    session: SessionState;
+    journal: StrategyJournalEntry[];
     onAdd: (draft: StrategyDraft) => void;
     onUpdate: (id: string, draft: StrategyDraft) => void;
     onToggle: (id: string) => void;
@@ -2562,6 +2607,8 @@ const StrategyConditionEditor: React.FC<{
 
 const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
     strategies,
+    session,
+    journal,
     onAdd,
     onUpdate,
     onToggle,
@@ -2572,6 +2619,9 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
     const [draft, setDraft] = useState<StrategyDraft>(createDefaultStrategyDraft);
     const [editingId, setEditingId] = useState<string | null>(null);
     const [selectedStrategyIds, setSelectedStrategyIds] = useState<string[]>([]);
+    const [recommendations, setRecommendations] = useState<TAdminGuide[]>([]);
+    const [recommendationsLoaded, setRecommendationsLoaded] = useState(false);
+    const [recommendationsLoading, setRecommendationsLoading] = useState(false);
     const updateDraft = (patch: Partial<StrategyDraft>) => setDraft(current => ({ ...current, ...patch }));
     const actionLimits = getStrategyDurationLimits(draft.action, draft.actionDurationUnit);
     const usesMovementConfirmation = [
@@ -2654,6 +2704,55 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
         onDeleteMany(selectedStrategyIds);
         if (editingId && selectedStrategyIds.includes(editingId)) resetBuilder();
         setSelectedStrategyIds([]);
+    };
+
+    const loadRecommendations = async () => {
+        if (recommendationsLoaded || recommendationsLoading) return;
+        setRecommendationsLoading(true);
+        try {
+            setRecommendations(getPublishedStrategyRecommendations(await fetchAdminGuides()));
+            setRecommendationsLoaded(true);
+        } finally {
+            setRecommendationsLoading(false);
+        }
+    };
+
+    const downloadStrategyReport = () => {
+        const strategyLines = strategies.length
+            ? strategies.map((strategy, index) => `${index + 1}. [${strategy.enabled ? 'Enabled' : 'Disabled'}] ${describeStrategy(strategy)}`)
+            : ['No saved strategies.'];
+        const journalLines = journal.length
+            ? journal.map(entry => [
+                entry.openedAt,
+                entry.status.toUpperCase(),
+                entry.market,
+                `Stake ${entry.stake.toFixed(2)}`,
+                entry.profit === null ? 'PnL pending' : `PnL ${entry.profit >= 0 ? '+' : ''}${entry.profit.toFixed(2)}`,
+                entry.strategy,
+            ].join(' | '))
+            : ['No Strategy Builder trades recorded in this session.'];
+        const report = [
+            'SMART TRADERS - Trading Lab Strategy Report',
+            `Generated: ${new Date().toISOString()}`,
+            '',
+            'SESSION PERFORMANCE',
+            `Trades: ${session.totalTrades}`,
+            `Wins: ${session.wins}`,
+            `Losses: ${session.losses}`,
+            `PnL: ${session.sessionPnl >= 0 ? '+' : ''}${session.sessionPnl.toFixed(2)}`,
+            '',
+            'CONFIGURED STRATEGIES',
+            ...strategyLines,
+            '',
+            'PERFORMANCE JOURNAL',
+            ...journalLines,
+        ].join('\n');
+        const url = URL.createObjectURL(new Blob([report], { type: 'text/plain;charset=utf-8' }));
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = `trading-lab-report-${new Date().toISOString().slice(0, 10)}.txt`;
+        anchor.click();
+        URL.revokeObjectURL(url);
     };
 
     const tradeDurationOptions = DURATION_UNIT_OPTIONS.map(option => ({
@@ -2811,13 +2910,15 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                 </div>
                 {usesConfirmationLanding && (
                     <>
-                        <label className='dtl__strategy-check dtl__strategy-check--confirmation-landing'>
+                        <label className='dtl__strategy-landing-toggle'>
                             <input
                                 type='checkbox'
                                 checked={draft.confirmation.landingEnabled}
                                 onChange={event => updateDraft({ confirmation: { ...draft.confirmation, landingEnabled: event.target.checked } })}
                             />
-                            <span>Require breakout to land on a specific digit</span>
+                            <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                            <span className='dtl__strategy-landing-label'>BREAKOUT LANDING CONDITION</span>
+                            <span className='dtl__strategy-landing-status'>{draft.confirmation.landingEnabled ? 'Enabled' : 'Optional'}</span>
                         </label>
                         {draft.confirmation.landingEnabled && (
                             <LandingRuleEditor
@@ -2905,6 +3006,7 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                                     onChange={toggleAllStrategies}
                                     aria-label='Select all saved strategies'
                                 />
+                                <span className='dtl__strategy-selection-check' aria-hidden='true'>✓</span>
                                 <span>{allStrategiesSelected ? 'Clear all' : 'Select all'}</span>
                             </label>
                             <button
@@ -2932,6 +3034,7 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                                 onChange={() => toggleStrategySelection(strategy.id)}
                                 aria-label={`Select saved strategy ${index + 1}`}
                             />
+                            <span className='dtl__strategy-selection-check' aria-hidden='true'>✓</span>
                         </label>
                         <label className='dtl__strategy-toggle' title='Enable or disable strategy'>
                             <input type='checkbox' checked={strategy.enabled} onChange={() => onToggle(strategy.id)} />
@@ -2946,6 +3049,35 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                         </button>
                     </div>
                 ))}
+            </div>
+
+            <div className='dtl__strategy-resources'>
+                <button className='dtl__strategy-report-button' type='button' onClick={downloadStrategyReport}>
+                    Download Strategies & Performance
+                </button>
+                <details
+                    className='dtl__strategy-recommendations'
+                    onToggle={event => {
+                        if (event.currentTarget.open) void loadRecommendations();
+                    }}
+                >
+                    <summary>
+                        <span>Recommended Trading Lab Strategies</span>
+                        {recommendationsLoaded && <span className='dtl__strategy-count'>{recommendations.length}</span>}
+                    </summary>
+                    <div className='dtl__strategy-recommendations-body'>
+                        {recommendationsLoading ? (
+                            <Text size='xs' color='less-prominent'>Loading recommendations...</Text>
+                        ) : recommendations.length === 0 ? (
+                            <Text size='xs' color='less-prominent'>No recommendations are published right now.</Text>
+                        ) : recommendations.map(recommendation => (
+                            <article className='dtl__strategy-recommendation' key={recommendation.id}>
+                                <Text as='h3' size='s' weight='bold' color='prominent'>{recommendation.title}</Text>
+                                <Text as='p' size='xs' color='less-prominent'>{recommendation.content}</Text>
+                            </article>
+                        ))}
+                    </div>
+                </details>
             </div>
         </div>
     );
@@ -3121,7 +3253,12 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                             options={MM_TYPE_OPTIONS.map(o => ({ value: o.value, label: o.label }))}
                             onChange={v => {
                                 const newMm = v as MmType;
-                                updateConfig(contractType, { mmType: newMm, mmParam: getMmDefaultParam(newMm) });
+                                updateConfig(contractType, {
+                                    mmType: newMm,
+                                    mmParam: getMmDefaultParam(newMm),
+                                    activationTrigger: newMm === 'none' ? null : config.activationTrigger || 'loss',
+                                    activationCount: Math.max(1, Math.round(config.activationCount || 1)),
+                                });
                             }}
                         />
                         {config.mmType !== 'none' && mmDesc && (
@@ -3135,8 +3272,9 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 hint={getMmParamHint(config.mmType)}
                                 value={config.mmParam}
                                 onChange={v => updateConfig(contractType, { mmParam: v })}
-                                min={config.mmType === 'percentage' ? 1 : config.mmType === 'martingale' ? 1.1 : 0.01}
-                                step={config.mmType === 'percentage' ? 1 : 0.1}
+                                min={config.mmType === 'percentage' ? 0.01 : config.mmType === 'martingale' ? 1.1 : 0.01}
+                                max={config.mmType === 'percentage' ? 100 : undefined}
+                                step={config.mmType === 'percentage' ? 0.01 : 0.1}
                             />
                         )}
                         {['compound_win', 'compound_loss'].includes(config.mmType) && (
@@ -3144,13 +3282,13 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 <Text size='xs' color='less-prominent'>Mode</Text>
                                 <div className='dtl__mm-mode-badge'>
                                     <Text size='xs' color='prominent'>
-                                        {config.mmType === 'compound_win' ? 'Last Win + Current Stake' : 'Total Loss + Current Stake'}
+                                        {config.mmType === 'compound_win' ? 'Accumulated Wins + Base Stake' : 'Loss Streak + Base Stake'}
                                     </Text>
                                 </div>
                                 <Text size='xxs' color='less-prominent' className='dtl__mm-mode-hint'>
                                     {config.mmType === 'compound_win'
-                                        ? 'Next stake = current stake + last profit. Recovers losses gradually.'
-                                        : 'Next stake = current stake + all accumulated losses. Aggressive recovery.'}
+                                        ? 'Next stake = base stake + qualifying accumulated win profit.'
+                                        : 'Next stake = base stake + the active loss streak. Resets after a win.'}
                                 </Text>
                             </div>
                         )}
@@ -3169,24 +3307,26 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                         onChange={v => updateConfig(contractType, { activationTrigger: v as ActivationTrigger })}
                                         noLabel
                                     />
-                                    {config.activationTrigger !== 'recovery_win' && (
-                                        <NumberField
-                                            label=''
-                                            hint='Count'
-                                            value={config.activationCount}
-                                            onChange={v => updateConfig(contractType, { activationCount: v })}
-                                            min={1} step={1}
-                                            noLabel
-                                            suffix={config.activationTrigger === 'loss' ? 'consecutive loss(es)' : 'consecutive win(s)'}
-                                        />
-                                    )}
+                                    <NumberField
+                                        label=''
+                                        hint='Count'
+                                        value={config.activationCount}
+                                        onChange={v => updateConfig(contractType, { activationCount: Math.max(1, Math.round(v)) })}
+                                        min={1} step={1}
+                                        noLabel
+                                        suffix={config.activationTrigger === 'loss'
+                                            ? 'consecutive loss(es)'
+                                            : config.activationTrigger === 'win'
+                                                ? 'consecutive win(s)'
+                                                : 'recovery win(s)'}
+                                    />
                                 </div>
                                 <Text size='xxs' color='less-prominent' className='dtl__mm-activation-hint'>
                                     {config.activationTrigger === 'loss'
                                         ? 'Money management kicks in after this many consecutive losses'
                                         : config.activationTrigger === 'win'
                                         ? 'Money management kicks in after this many consecutive wins'
-                                        : 'Recovery activates on the first win after any loss streak. MM starts from base stake and levels up until PnL is positive.'}
+                                        : 'Money management starts after the configured recovery wins and continues until PnL is positive.'}
                                 </Text>
                             </div>
                         </div>
