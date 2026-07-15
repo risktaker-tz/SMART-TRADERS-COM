@@ -37,6 +37,7 @@ import {
     TICK_SPEED_OPTIONS,
     getTickDelay,
     getSettlementPollInterval,
+    isPurchaseBlocked,
     DurationUnit,
     DURATION_UNIT_OPTIONS,
     getDurationLimits,
@@ -149,7 +150,26 @@ const DigitTradingLabInner = () => {
         over_under: false, even_odd: false, matches_differs: false, rise_fall: false, only_ups_downs: false,
     });
 
-    // Purchase-in-flight guard per contract type (prevents concurrent API calls in fast mode)
+    const runGenerationRef = useRef<Record<DigitContractType, number>>({
+        over_under: 0, even_odd: 0, matches_differs: 0, rise_fall: 0, only_ups_downs: 0,
+    });
+
+    const nextTradeTimerRef = useRef<Record<DigitContractType, ReturnType<typeof setTimeout> | null>>({
+        over_under: null, even_odd: null, matches_differs: null, rise_fall: null, only_ups_downs: null,
+    });
+
+    const fireTradeRef = useRef<(ct: DigitContractType, generation: number) => void>(() => {});
+    const scheduleTrade = useCallback((ct: DigitContractType, generation: number, delay: number) => {
+        const currentTimer = nextTradeTimerRef.current[ct];
+        if (currentTimer) clearTimeout(currentTimer);
+        nextTradeTimerRef.current[ct] = setTimeout(() => {
+            nextTradeTimerRef.current[ct] = null;
+            if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) return;
+            fireTradeRef.current(ct, generation);
+        }, delay);
+    }, []);
+
+    // Purchase-in-flight guard per contract type (serializes proposal/buy at every speed)
     const purchaseInFlightRef = useRef<Record<DigitContractType, boolean>>({
         over_under: false, even_odd: false, matches_differs: false, rise_fall: false, only_ups_downs: false,
     });
@@ -210,7 +230,7 @@ const DigitTradingLabInner = () => {
     }, []);
 
     // ── Fire a single trade (uses refs to avoid stale closures) ──
-    const fireTrade = useCallback(async (ct: DigitContractType, overrideSymbol?: string, overrideBarrier?: number) => {
+    const fireTrade = useCallback(async (ct: DigitContractType, generation = runGenerationRef.current[ct]) => {
         const config = configsRef.current[ct];
         const session = sessionsRef.current[ct];
         let currentBarrier = barrierRef.current;
@@ -218,7 +238,12 @@ const DigitTradingLabInner = () => {
         const isFast = config.tickSpeed === 'fast';
 
         // Guard: check runningLoopRef (immediate) — the authoritative stop signal
-        if (!config.prediction || !runningLoopRef.current[ct] || !session.isRunning) return;
+        if (
+            runGenerationRef.current[ct] !== generation ||
+            !config.prediction ||
+            !runningLoopRef.current[ct] ||
+            !session.isRunning
+        ) return;
 
         // ── Entry condition gate for matches/differs ──
         if (ct === 'matches_differs' && config.entryCondition !== 'none') {
@@ -234,7 +259,7 @@ const DigitTradingLabInner = () => {
                 } else {
                     // No trigger yet — reschedule check on next tick
                     if (isFast) {
-                        setTimeout(() => { if (runningLoopRef.current[ct]) fireTrade(ct); }, 500);
+                        scheduleTrade(ct, generation, 500);
                     }
                     return;
                 }
@@ -244,7 +269,7 @@ const DigitTradingLabInner = () => {
                 if (!digitValues.length) {
                     // Not enough data yet — reschedule
                     if (isFast) {
-                        setTimeout(() => { if (runningLoopRef.current[ct]) fireTrade(ct); }, 500);
+                        scheduleTrade(ct, generation, 500);
                     }
                     return;
                 }
@@ -254,7 +279,7 @@ const DigitTradingLabInner = () => {
                 if (!checkResult.triggered) {
                     // Condition not met — reschedule check
                     if (isFast) {
-                        setTimeout(() => { if (runningLoopRef.current[ct]) fireTrade(ct); }, 500);
+                        scheduleTrade(ct, generation, 500);
                     }
                     return;
                 }
@@ -264,14 +289,9 @@ const DigitTradingLabInner = () => {
             }
         }
 
-        // Guard: prevent concurrent purchase API calls
-        // - Normal/medium: use isWaitingForSettlement (sequential: settle → purchase)
-        // - Fast: use purchaseInFlightRef (overlapping: purchase again before previous settles)
-        if (isFast) {
-            if (purchaseInFlightRef.current[ct]) return;
-        } else {
-            if (session.isWaitingForSettlement) return;
-        }
+        // Serialize proposal/buy for every speed. Normal and medium also wait
+        // for settlement; fast can schedule the next purchase after buy ACK.
+        if (isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, session.isWaitingForSettlement)) return;
 
         const derivType = getDerivContractType(config.prediction);
         const needsBarrier = ['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF'].includes(derivType);
@@ -290,7 +310,10 @@ const DigitTradingLabInner = () => {
         let lastError = '';
         const maxRetries = 5;
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
-            if (!runningLoopRef.current[ct]) { purchaseInFlightRef.current[ct] = false; return; }
+            if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) {
+                purchaseInFlightRef.current[ct] = false;
+                return;
+            }
             result = await purchaseDigitContract({
                 symbol: tradeSymbol,
                 currency: currentCurrency,
@@ -317,7 +340,11 @@ const DigitTradingLabInner = () => {
         purchaseInFlightRef.current[ct] = false;
 
         // Re-check running state after async purchase (may have been stopped)
-        if (!runningLoopRef.current[ct]) return;
+        if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) {
+            const currentGeneration = runGenerationRef.current[ct];
+            if (runningLoopRef.current[ct]) scheduleTrade(ct, currentGeneration, 0);
+            return;
+        }
 
         if (!result || result.error) {
             runningLoopRef.current[ct] = false;
@@ -346,10 +373,15 @@ const DigitTradingLabInner = () => {
 
         // ── Build human-readable longcode for journal + summary ──
         const predictionLabel = config.prediction ? (config.prediction.charAt(0).toUpperCase() + config.prediction.slice(1).replace(/_/g, ' ')) : '';
-        const barrierText = needsBarrier ? ` over/under ${currentBarrier}` : '';
+        const barrierText = ['DIGITMATCH', 'DIGITDIFF'].includes(derivType)
+            ? ` digit ${currentBarrier}`
+            : needsBarrier ? ` barrier ${currentBarrier}` : '';
         const durationText = isTicks ? `${config.purchaseDuration} tick${config.purchaseDuration > 1 ? 's' : ''}` : `${config.purchaseDuration} ${DURATION_UNIT_OPTIONS.find(o => o.value === durUnit)?.label || durUnit}${config.purchaseDuration > 1 ? 's' : ''}`;
         const marketName = (api_base?.active_symbols as any[])?.find((s: any) => s.symbol === tradeSymbol)?.display_name || tradeSymbol;
-        const longcode = `${predictionLabel}${barrierText} on ${marketName} with ${durationText} duration`;
+        const conditionText = ct === 'matches_differs' && config.entryCondition !== 'none'
+            ? config.entryConditionMarket === '__auto__' ? ' — Auto Scan trigger' : ' — Entry condition trigger'
+            : '';
+        const longcode = `${predictionLabel}${barrierText} on ${marketName} with ${durationText} duration${conditionText}`;
         const buyTransactionId = result.transaction_ids?.buy;
 
         // ── Emit purchase to journal with contract ID and market type (matches normal bot format) ──
@@ -432,15 +464,14 @@ const DigitTradingLabInner = () => {
         // ── FAST TICK: schedule next trade immediately after purchase (overlapping contracts) ──
         // This mirrors the XML bot's prepareFastTickNextPurchase() which fires before settlement
         if (isFast && runningLoopRef.current[ct]) {
-            setTimeout(() => {
-                if (runningLoopRef.current[ct]) fireTrade(ct);
-            }, 50); // minimal delay to let purchase ACK process
+            scheduleTrade(ct, generation, 50);
         }
 
         // Subscribe to settlement (poll interval matches tick speed)
         const { unsubscribe } = subscribeToContractSettlement(
             result.contract_id,
             (profit: number, settledContract: Record<string, unknown> | null) => {
+                if (runGenerationRef.current[ct] !== generation) return;
                 // Read LATEST config/session from refs
                 const latestConfig = configsRef.current[ct];
                 const latestSession = sessionsRef.current[ct];
@@ -504,15 +535,13 @@ const DigitTradingLabInner = () => {
                 // Auto-fire next trade after delay (only for normal/medium — fast pre-schedules before settlement)
                 if (!shouldStop && runningLoopRef.current[ct] && !isFast) {
                     const tickDelay = getTickDelay(configsRef.current[ct].tickSpeed);
-                    setTimeout(() => {
-                        if (runningLoopRef.current[ct]) fireTrade(ct);
-                    }, tickDelay);
+                    scheduleTrade(ct, generation, tickDelay);
                 }
             },
             configsRef.current[ct].durationUnit !== 't' ? 5000 : getSettlementPollInterval(config.tickSpeed),
             // onLiveUpdate: forward real-time contract updates to summary card's ProgressSlider
             (liveContract: Record<string, unknown>) => {
-                if (!runningLoopRef.current[ct]) return;
+                if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) return;
                 emitContract({
                     ...liveContract,
                     id: (liveContract as any).contract_id || result.contract_id,
@@ -540,15 +569,18 @@ const DigitTradingLabInner = () => {
         );
 
         unsubRefs.current[ct] = unsubscribe;
-    }, [currentSymbol, currentCurrency, client.balance, client.loginid, run_panel, tickCount, updateSession]);
+    }, [currentSymbol, currentCurrency, client.balance, client.loginid, run_panel, scheduleTrade, tickCount, updateSession]);
+
+    fireTradeRef.current = fireTrade;
 
     // Start trading
     const startTrading = useCallback((ct: DigitContractType) => {
         const config = configsRef.current[ct];
-        if (!config.prediction) return;
+        if (!config.prediction || runningLoopRef.current[ct]) return;
 
+        const generation = runGenerationRef.current[ct] + 1;
+        runGenerationRef.current[ct] = generation;
         runningLoopRef.current[ct] = true;
-        purchaseInFlightRef.current[ct] = false;
         conditionSnapshotRef.current[ct] = null;
         if (ct === 'matches_differs') autoConditionResultRef.current = null;
 
@@ -581,13 +613,16 @@ const DigitTradingLabInner = () => {
             if (txHandler) { observer.unregister('bot.contract', txHandler); observer.register('bot.contract', txHandler); }
         } catch (e) { /* non-critical */ }
 
-        setTimeout(() => fireTrade(ct), 300);
-    }, [client.balance, fireTrade, run_panel, summary_card, transactions]);
+        scheduleTrade(ct, generation, 300);
+    }, [client.balance, run_panel, scheduleTrade, summary_card, transactions]);
 
     // Stop trading
     const stopTrading = useCallback((ct: DigitContractType, fromDrawer = false) => {
+        runGenerationRef.current[ct] += 1;
         runningLoopRef.current[ct] = false;
-        purchaseInFlightRef.current[ct] = false;
+        const pendingTimer = nextTradeTimerRef.current[ct];
+        if (pendingTimer) clearTimeout(pendingTimer);
+        nextTradeTimerRef.current[ct] = null;
         conditionSnapshotRef.current[ct] = null;
         if (ct === 'matches_differs') autoConditionResultRef.current = null;
         unsubRefs.current[ct]?.();
@@ -667,8 +702,12 @@ const DigitTradingLabInner = () => {
     useEffect(() => {
         return () => {
             (Object.keys(runningLoopRef.current) as DigitContractType[]).forEach(k => {
+                runGenerationRef.current[k] += 1;
                 runningLoopRef.current[k] = false;
                 purchaseInFlightRef.current[k] = false;
+                const pendingTimer = nextTradeTimerRef.current[k];
+                if (pendingTimer) clearTimeout(pendingTimer);
+                nextTradeTimerRef.current[k] = null;
             });
             Object.values(unsubRefs.current).forEach(unsub => unsub?.());
             try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch (e) { /* non-critical */ }

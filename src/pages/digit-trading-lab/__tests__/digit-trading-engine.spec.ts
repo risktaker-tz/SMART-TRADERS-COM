@@ -10,6 +10,7 @@ import {
     DEFAULT_SESSION,
     discoverDigitMarkets,
     getLastDigitForSymbol,
+    isPurchaseBlocked,
 } from '../digit-trading-engine';
 
 const digitsFromCounts = (counts: number[]) => counts.flatMap((count, digit) => Array(count).fill(digit));
@@ -65,6 +66,18 @@ describe('Trading Lab percentage stake', () => {
     it('clamps the configured percentage to the accepted range', () => {
         expect(calculateNextStake({ ...percentageConfig, percentageStake: 200 }, DEFAULT_SESSION, 10)).toBe(10);
         expect(calculateNextStake({ ...percentageConfig, percentageStake: 0 }, DEFAULT_SESSION, 10000)).toBe(1);
+    });
+});
+
+describe('Trading Lab purchase serialization', () => {
+    it.each(['normal', 'medium', 'fast'] as const)('blocks a second in-flight purchase in %s mode', speed => {
+        expect(isPurchaseBlocked(true, speed, false)).toBe(true);
+    });
+
+    it('waits for settlement in normal and medium modes only', () => {
+        expect(isPurchaseBlocked(false, 'normal', true)).toBe(true);
+        expect(isPurchaseBlocked(false, 'medium', true)).toBe(true);
+        expect(isPurchaseBlocked(false, 'fast', true)).toBe(false);
     });
 });
 

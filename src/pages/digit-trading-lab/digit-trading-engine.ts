@@ -541,6 +541,10 @@ export function checkSecondLeastToLeastCondition(
     };
 }
 
+export function isPurchaseBlocked(isInFlight: boolean, speed: TickSpeed, isWaitingForSettlement: boolean): boolean {
+    return isInFlight || (speed !== 'fast' && isWaitingForSettlement);
+}
+
 /**
  * Return open synthetic-market candidates. Exact Matches/Differs support is
  * verified asynchronously by discoverDigitMarkets() using contracts_for.
