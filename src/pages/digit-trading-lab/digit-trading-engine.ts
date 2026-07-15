@@ -6,7 +6,7 @@
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 
 // ───────────── Types ─────────────
-export type DigitContractType = 'over_under' | 'even_odd' | 'matches_differs' | 'rise_fall' | 'only_ups_downs';
+export type DigitContractType = 'over_under' | 'even_odd' | 'matches_differs' | 'rise_fall' | 'only_ups_downs' | 'strategy_builder';
 export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'compound_win' | 'compound_loss';
 export type TickSpeed = 'normal' | 'medium' | 'fast';
 export type DurationUnit = 't' | 's' | 'm' | 'h' | 'd';
@@ -29,6 +29,7 @@ export interface ContractTypeConfig {
     percentageStake: number; // 0.01 – 100, only used when stakeMode === 'percentage'
     takeProfit: number;
     stopLoss: number;
+    tradeLimit: number; // 0 keeps the session unlimited
     purchaseDuration: number;   // ticks (1-10, default 1)
     durationUnit: DurationUnit;
     mmType: MmType;
@@ -65,6 +66,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     percentageStake: 10,
     takeProfit: 10,
     stopLoss: 10,
+    tradeLimit: 0,
     purchaseDuration: 1,
     mmType: 'none',
     mmParam: 2,
@@ -438,6 +440,9 @@ export function processTradeResult(
     }
     if (config.stopLoss > 0 && newSession.sessionPnl <= -config.stopLoss) {
         return { session: newSession, shouldStop: true, stopReason: 'Stop Loss reached', nextStake: config.baseStake };
+    }
+    if (config.tradeLimit > 0 && newSession.totalTrades >= config.tradeLimit) {
+        return { session: newSession, shouldStop: true, stopReason: 'Trade limit reached', nextStake: config.baseStake };
     }
 
     const nextStake = calculateNextStake(config, newSession, 0); // balance passed from caller
@@ -868,6 +873,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             matches_differs: { ...DEFAULT_CONFIG },
             rise_fall: { ...DEFAULT_CONFIG, purchaseDuration: 3 },
             only_ups_downs: { ...DEFAULT_CONFIG, purchaseDuration: 2 },
+            strategy_builder: { ...DEFAULT_CONFIG },
         };
         const parsed = JSON.parse(raw) as StoredConfig;
         return {
@@ -876,6 +882,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             matches_differs: { ...DEFAULT_CONFIG, ...parsed.matches_differs },
             rise_fall: { ...DEFAULT_CONFIG, purchaseDuration: 3, ...parsed.rise_fall },
             only_ups_downs: { ...DEFAULT_CONFIG, purchaseDuration: 2, ...parsed.only_ups_downs },
+            strategy_builder: { ...DEFAULT_CONFIG, ...parsed.strategy_builder },
         };
     } catch {
         return {
@@ -884,6 +891,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             matches_differs: { ...DEFAULT_CONFIG },
             rise_fall: { ...DEFAULT_CONFIG, purchaseDuration: 3 },
             only_ups_downs: { ...DEFAULT_CONFIG, purchaseDuration: 2 },
+            strategy_builder: { ...DEFAULT_CONFIG },
         };
     }
 }

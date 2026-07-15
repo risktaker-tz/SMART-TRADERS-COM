@@ -54,6 +54,32 @@ import {
     getLastDigitForSymbol,
 } from './digit-trading-engine';
 import { contract_stages } from '@/constants/contract-stage';
+import {
+    StrategyRule,
+    StrategyDraft,
+    StrategyCandle,
+    StrategySignal,
+    StrategySignalCandidate,
+    StrategyConditionSource,
+    DigitMoveCondition,
+    CandleDirection,
+    CandleTimeframeUnit,
+    DEFAULT_STRATEGY_DRAFT,
+    STRATEGY_CONDITION_OPTIONS,
+    STRATEGY_ACTION_OPTIONS,
+    actionRequiresBarrier,
+    conditionRequiresValue,
+    createStrategyRule,
+    describeStrategy,
+    evaluateCandleStrategy,
+    evaluateDigitMoveStrategy,
+    getCandleTimeframeSeconds,
+    getStrategyDurationLimits,
+    loadStrategies,
+    normalizeStrategyRule,
+    resolveFreshStrategySignals,
+    saveStrategies,
+} from './strategy-builder-engine';
 import './digit-trading-lab.scss';
 
 // --------------- Types ---------------
@@ -63,6 +89,7 @@ const CONTRACT_TYPES: { value: DigitContractType; label: string }[] = [
     { value: 'matches_differs', label: 'Matches/Differs' },
     { value: 'rise_fall', label: 'Rise/Fall' },
     { value: 'only_ups_downs', label: 'Only Ups/Downs' },
+    { value: 'strategy_builder', label: 'Strategy Builder' },
 ];
 
 const ANALYSIS_STORAGE_KEY = 'digit_trading_lab_config';
@@ -107,6 +134,7 @@ const DigitTradingLabInner = () => {
         matches_differs: { expiryEpoch: null, isTicks: true },
         rise_fall: { expiryEpoch: null, isTicks: true },
         only_ups_downs: { expiryEpoch: null, isTicks: true },
+        strategy_builder: { expiryEpoch: null, isTicks: true },
     });
     // Force re-render every second for countdown by ticking a dummy state off server_time
     const [, setCountdownTick] = useState(0);
@@ -120,6 +148,7 @@ const DigitTradingLabInner = () => {
     const [barrier, setBarrier] = useState<number>(() => {
         try { const s = localStorage.getItem(ANALYSIS_STORAGE_KEY); return s ? JSON.parse(s).barrier ?? 5 : 5; } catch { return 5; }
     });
+    const [strategies, setStrategies] = useState<StrategyRule[]>(loadStrategies);
 
     // Per-contract-type configs and sessions
     const [configs, setConfigs] = useState<Record<DigitContractType, ContractTypeConfig>>(loadAllConfigs);
@@ -130,32 +159,49 @@ const DigitTradingLabInner = () => {
         matches_differs: { ...DEFAULT_SESSION },
         rise_fall: { ...DEFAULT_SESSION },
         only_ups_downs: { ...DEFAULT_SESSION },
+        strategy_builder: { ...DEFAULT_SESSION },
     });
 
     // ── Refs to avoid stale closures ──
     const configsRef = useRef(configs);
     const sessionsRef = useRef(sessions);
     const barrierRef = useRef(barrier);
+    const strategiesRef = useRef(strategies);
+    const quotesRef = useRef(quotes);
+    const decimalPlacesRef = useRef(streamDecimalPlaces);
+    const quoteRevisionRef = useRef(0);
+    const lastStrategySignalRef = useRef<Record<string, string>>({});
+    const candleCacheRef = useRef<Record<string, { fetchedAt: number; requestedCount: number; candles: StrategyCandle[] }>>({});
     useEffect(() => { configsRef.current = configs; }, [configs]);
     useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
     useEffect(() => { barrierRef.current = barrier; }, [barrier]);
+    useEffect(() => { strategiesRef.current = strategies; }, [strategies]);
+    useEffect(() => {
+        quotesRef.current = quotes;
+        quoteRevisionRef.current += 1;
+    }, [quotes]);
+    useEffect(() => { decimalPlacesRef.current = streamDecimalPlaces; }, [streamDecimalPlaces]);
 
     // Unsubscribe refs per contract type
     const unsubRefs = useRef<Record<DigitContractType, (() => void) | null>>({
         over_under: null, even_odd: null, matches_differs: null, rise_fall: null, only_ups_downs: null,
+        strategy_builder: null,
     });
 
     // Running loop refs per contract type
     const runningLoopRef = useRef<Record<DigitContractType, boolean>>({
         over_under: false, even_odd: false, matches_differs: false, rise_fall: false, only_ups_downs: false,
+        strategy_builder: false,
     });
 
     const runGenerationRef = useRef<Record<DigitContractType, number>>({
         over_under: 0, even_odd: 0, matches_differs: 0, rise_fall: 0, only_ups_downs: 0,
+        strategy_builder: 0,
     });
 
     const nextTradeTimerRef = useRef<Record<DigitContractType, ReturnType<typeof setTimeout> | null>>({
         over_under: null, even_odd: null, matches_differs: null, rise_fall: null, only_ups_downs: null,
+        strategy_builder: null,
     });
 
     const fireTradeRef = useRef<(ct: DigitContractType, generation: number) => void>(() => {});
@@ -172,12 +218,14 @@ const DigitTradingLabInner = () => {
     // Purchase-in-flight guard per contract type (serializes proposal/buy at every speed)
     const purchaseInFlightRef = useRef<Record<DigitContractType, boolean>>({
         over_under: false, even_odd: false, matches_differs: false, rise_fall: false, only_ups_downs: false,
+        strategy_builder: false,
     });
 
     // ── Entry condition refs for matches/differs ──
     // Tracks the previous digit count snapshot to detect changes
     const conditionSnapshotRef = useRef<Record<DigitContractType, DigitDistributionSnapshot | null>>({
         over_under: null, even_odd: null, matches_differs: null, rise_fall: null, only_ups_downs: null,
+        strategy_builder: null,
     });
     // For auto-mode: stores the resolved { symbol, barrier } when condition triggers
     const autoConditionResultRef = useRef<{ symbol: string; barrier: number } | null>(null);
@@ -224,10 +272,79 @@ const DigitTradingLabInner = () => {
         });
     }, []);
 
+    const updateStrategies = useCallback((updater: (current: StrategyRule[]) => StrategyRule[]) => {
+        setStrategies(current => {
+            const next = updater(current).map(rule => normalizeStrategyRule(rule));
+            strategiesRef.current = next;
+            saveStrategies(next);
+            return next;
+        });
+    }, []);
+
     // Session updater
     const updateSession = useCallback((ct: DigitContractType, patch: Partial<SessionState>) => {
         setSessions(prev => ({ ...prev, [ct]: { ...prev[ct], ...patch } }));
     }, []);
+
+    const resolveStrategySignal = useCallback(async (): Promise<StrategySignalCandidate | null> => {
+        const enabledStrategies = strategiesRef.current.filter(strategy => strategy.enabled);
+        if (!enabledStrategies.length) return null;
+        const candidates: StrategySignalCandidate[] = [];
+
+        for (const strategy of enabledStrategies) {
+            let signal: StrategySignal;
+
+            if (strategy.source === 'digits_moves') {
+                const evaluated = evaluateDigitMoveStrategy(strategy, quotesRef.current, decimalPlacesRef.current);
+                signal = evaluated.signalKey
+                    ? { ...evaluated, signalKey: `${evaluated.signalKey}:revision:${quoteRevisionRef.current}` }
+                    : evaluated;
+            } else {
+                const granularity = getCandleTimeframeSeconds(strategy.candleTimeframe, strategy.candleTimeframeUnit);
+                const cacheKey = `${currentSymbol}:${granularity}`;
+                const nowMs = Date.now();
+                const requestedCount = Math.min(5000, Math.max(3, strategy.candleCount + 2));
+                let cached = candleCacheRef.current[cacheKey];
+
+                if (!cached || cached.requestedCount < requestedCount || nowMs - cached.fetchedAt >= 1000) {
+                    try {
+                        const response: any = await api_base?.api?.send({
+                            ticks_history: currentSymbol,
+                            end: 'latest',
+                            style: 'candles',
+                            count: requestedCount,
+                            granularity,
+                            adjust_start_time: 1,
+                        });
+                        if (response?.error || !Array.isArray(response?.candles)) continue;
+                        cached = {
+                            fetchedAt: nowMs,
+                            requestedCount,
+                            candles: response.candles.map((candle: any) => ({
+                                epoch: Number(candle.epoch),
+                                open: Number(candle.open),
+                                close: Number(candle.close),
+                                high: Number(candle.high),
+                                low: Number(candle.low),
+                            })),
+                        };
+                        candleCacheRef.current[cacheKey] = cached;
+                    } catch {
+                        continue;
+                    }
+                }
+
+                const serverEpoch = common?.server_time?.unix() ?? Math.floor(Date.now() / 1000);
+                signal = evaluateCandleStrategy(strategy, cached.candles, serverEpoch);
+            }
+
+            candidates.push({ strategy, signal });
+        }
+
+        const resolution = resolveFreshStrategySignals(candidates, lastStrategySignalRef.current);
+        lastStrategySignalRef.current = resolution.consumedSignals;
+        return resolution.triggered;
+    }, [common, currentSymbol]);
 
     // ── Fire a single trade (uses refs to avoid stale closures) ──
     const fireTrade = useCallback(async (ct: DigitContractType, generation = runGenerationRef.current[ct]) => {
@@ -235,15 +352,34 @@ const DigitTradingLabInner = () => {
         const session = sessionsRef.current[ct];
         let currentBarrier = barrierRef.current;
         let tradeSymbol = currentSymbol;
+        let prediction = config.prediction;
+        let tradeDuration = config.purchaseDuration;
+        let tradeDurationUnit = config.durationUnit;
+        let triggeredStrategy: StrategyRule | null = null;
         const isFast = config.tickSpeed === 'fast';
 
         // Guard: check runningLoopRef (immediate) — the authoritative stop signal
         if (
             runGenerationRef.current[ct] !== generation ||
-            !config.prediction ||
+            (!config.prediction && ct !== 'strategy_builder') ||
             !runningLoopRef.current[ct] ||
             !session.isRunning
         ) return;
+
+        if (ct === 'strategy_builder') {
+            if (isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, session.isWaitingForSettlement)) return;
+            const resolved = await resolveStrategySignal();
+            if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) return;
+            if (!resolved) {
+                scheduleTrade(ct, generation, 250);
+                return;
+            }
+            triggeredStrategy = resolved.strategy;
+            prediction = triggeredStrategy.action;
+            currentBarrier = triggeredStrategy.actionValue;
+            tradeDuration = triggeredStrategy.actionDuration;
+            tradeDurationUnit = triggeredStrategy.actionDurationUnit;
+        }
 
         // ── Entry condition gate for matches/differs ──
         if (ct === 'matches_differs' && config.entryCondition !== 'none') {
@@ -293,7 +429,8 @@ const DigitTradingLabInner = () => {
         // for settlement; fast can schedule the next purchase after buy ACK.
         if (isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, session.isWaitingForSettlement)) return;
 
-        const derivType = getDerivContractType(config.prediction);
+        if (!prediction) return;
+        const derivType = getDerivContractType(prediction);
         const needsBarrier = ['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF'].includes(derivType);
         const liveBalance = parseFloat(client.balance) || 0;
         const stakeForTrade = config.stakeMode === 'percentage' && config.mmType === 'none'
@@ -320,8 +457,8 @@ const DigitTradingLabInner = () => {
                 stake: stakeForTrade,
                 contractType: derivType,
                 barrier: needsBarrier ? currentBarrier : undefined,
-                duration: config.purchaseDuration,
-                durationUnit: configsRef.current[ct].durationUnit,
+                duration: tradeDuration,
+                durationUnit: tradeDurationUnit,
             });
             if (result && !result.error) break; // success
             lastError = result?.error || 'Unknown error';
@@ -364,23 +501,25 @@ const DigitTradingLabInner = () => {
         }
 
         // ── Track active contract expiry for countdown display ──
-        const durUnit = configsRef.current[ct].durationUnit;
+        const durUnit = tradeDurationUnit;
         const isTicks = durUnit === 't';
         if (result.buy_time) {
-            const expiry = computeExpiryEpoch(result.buy_time, config.purchaseDuration, durUnit);
+            const expiry = computeExpiryEpoch(result.buy_time, tradeDuration, durUnit);
             activeContractRef.current[ct] = { expiryEpoch: expiry, isTicks };
         }
 
         // ── Build human-readable longcode for journal + summary ──
-        const predictionLabel = config.prediction ? (config.prediction.charAt(0).toUpperCase() + config.prediction.slice(1).replace(/_/g, ' ')) : '';
+        const predictionLabel = prediction.charAt(0).toUpperCase() + prediction.slice(1).replace(/_/g, ' ');
         const barrierText = ['DIGITMATCH', 'DIGITDIFF'].includes(derivType)
             ? ` digit ${currentBarrier}`
             : needsBarrier ? ` barrier ${currentBarrier}` : '';
-        const durationText = isTicks ? `${config.purchaseDuration} tick${config.purchaseDuration > 1 ? 's' : ''}` : `${config.purchaseDuration} ${DURATION_UNIT_OPTIONS.find(o => o.value === durUnit)?.label || durUnit}${config.purchaseDuration > 1 ? 's' : ''}`;
+        const durationText = isTicks ? `${tradeDuration} tick${tradeDuration > 1 ? 's' : ''}` : `${tradeDuration} ${DURATION_UNIT_OPTIONS.find(o => o.value === durUnit)?.label || durUnit}${tradeDuration > 1 ? 's' : ''}`;
         const marketName = (api_base?.active_symbols as any[])?.find((s: any) => s.symbol === tradeSymbol)?.display_name || tradeSymbol;
-        const conditionText = ct === 'matches_differs' && config.entryCondition !== 'none'
-            ? config.entryConditionMarket === '__auto__' ? ' — Auto Scan trigger' : ' — Entry condition trigger'
-            : '';
+        const conditionText = triggeredStrategy
+            ? ` — Strategy trigger: ${describeStrategy(triggeredStrategy)}`
+            : ct === 'matches_differs' && config.entryCondition !== 'none'
+                ? config.entryConditionMarket === '__auto__' ? ' — Auto Scan trigger' : ' — Entry condition trigger'
+                : '';
         const longcode = `${predictionLabel}${barrierText} on ${marketName} with ${durationText} duration${conditionText}`;
         const buyTransactionId = result.transaction_ids?.buy;
 
@@ -391,7 +530,7 @@ const DigitTradingLabInner = () => {
         // Normal bots emit the full proposal_open_contract on every tick update.
         // We emit an initial snapshot right after purchase so the Summary tab shows
         // the progress slider / remaining-time countdown immediately.
-        const expiryEpoch = result.buy_time ? computeExpiryEpoch(result.buy_time, config.purchaseDuration, durUnit) : null;
+        const expiryEpoch = result.buy_time ? computeExpiryEpoch(result.buy_time, tradeDuration, durUnit) : null;
         const buyTxId = result.transaction_ids?.buy;
         emitContract({
             contract_id: result.contract_id,
@@ -405,7 +544,7 @@ const DigitTradingLabInner = () => {
             purchase_time: result.buy_time,
             date_start: result.buy_time,
             date_expiry: expiryEpoch,
-            tick_count: isTicks ? config.purchaseDuration : undefined,
+            tick_count: isTicks ? tradeDuration : undefined,
             tick_passed: 0,
             is_sold: 0,
             is_expired: 0,
@@ -423,9 +562,9 @@ const DigitTradingLabInner = () => {
         });
 
         // ── Journal countdown for Rise/Fall non-tick contracts ──
-        if (ct === 'rise_fall' && !isTicks && result.buy_time) {
+        if ((prediction === 'rise' || prediction === 'fall') && !isTicks && result.buy_time) {
             const totalSeconds = (() => {
-                const d = config.purchaseDuration;
+                const d = tradeDuration;
                 switch (durUnit) {
                     case 's': return d;
                     case 'm': return d * 60;
@@ -439,7 +578,7 @@ const DigitTradingLabInner = () => {
                 safeEmit('ui.log.success', {
                     log_type: LogTypes.PURCHASE,
                     extra: { longcode, transaction_id: buyTransactionId },
-                    message: `Contract active: ${config.purchaseDuration} ${unitLabel} (${formatCountdown(totalSeconds)} remaining)`,
+                    message: `Contract active: ${tradeDuration} ${unitLabel} (${formatCountdown(totalSeconds)} remaining)`,
                 });
                 // Update journal every 5 seconds with remaining time
                 let countdownSecs = totalSeconds;
@@ -538,7 +677,7 @@ const DigitTradingLabInner = () => {
                     scheduleTrade(ct, generation, tickDelay);
                 }
             },
-            configsRef.current[ct].durationUnit !== 't' ? 5000 : getSettlementPollInterval(config.tickSpeed),
+            tradeDurationUnit !== 't' ? 5000 : getSettlementPollInterval(config.tickSpeed),
             // onLiveUpdate: forward real-time contract updates to summary card's ProgressSlider
             (liveContract: Record<string, unknown>) => {
                 if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) return;
@@ -562,27 +701,32 @@ const DigitTradingLabInner = () => {
                     date_start: liveContract.date_start || result.buy_time,
                     date_expiry: liveContract.date_expiry || expiryEpoch,
                     // Forward tick progress for tick-based contracts
-                    tick_count: liveContract.tick_count || (isTicks ? config.purchaseDuration : undefined),
+                    tick_count: liveContract.tick_count || (isTicks ? tradeDuration : undefined),
                     tick_passed: liveContract.tick_passed || 0,
                 });
             },
         );
 
         unsubRefs.current[ct] = unsubscribe;
-    }, [currentSymbol, currentCurrency, client.balance, client.loginid, run_panel, scheduleTrade, tickCount, updateSession]);
+    }, [currentSymbol, currentCurrency, client.balance, client.loginid, resolveStrategySignal, run_panel, scheduleTrade, tickCount, updateSession]);
 
     fireTradeRef.current = fireTrade;
 
     // Start trading
     const startTrading = useCallback((ct: DigitContractType) => {
         const config = configsRef.current[ct];
-        if (!config.prediction || runningLoopRef.current[ct]) return;
+        if ((!config.prediction && ct !== 'strategy_builder') || runningLoopRef.current[ct]) return;
+        if (ct === 'strategy_builder' && !strategiesRef.current.some(strategy => strategy.enabled)) return;
 
         const generation = runGenerationRef.current[ct] + 1;
         runGenerationRef.current[ct] = generation;
         runningLoopRef.current[ct] = true;
         conditionSnapshotRef.current[ct] = null;
         if (ct === 'matches_differs') autoConditionResultRef.current = null;
+        if (ct === 'strategy_builder') {
+            lastStrategySignalRef.current = {};
+            candleCacheRef.current = {};
+        }
 
         const startingBalance = parseFloat(client.balance) || 0;
         const freshSession: SessionState = {
@@ -625,6 +769,10 @@ const DigitTradingLabInner = () => {
         nextTradeTimerRef.current[ct] = null;
         conditionSnapshotRef.current[ct] = null;
         if (ct === 'matches_differs') autoConditionResultRef.current = null;
+        if (ct === 'strategy_builder') {
+            lastStrategySignalRef.current = {};
+            candleCacheRef.current = {};
+        }
         unsubRefs.current[ct]?.();
         unsubRefs.current[ct] = null;
         // Clear countdown on stop
@@ -1111,6 +1259,43 @@ const DigitTradingLabInner = () => {
                         />
                     </>
                 )}
+                {contractType === 'strategy_builder' && (
+                    <>
+                        <StrategyBuilderEditor
+                            strategies={strategies}
+                            isRunning={sessions.strategy_builder.isRunning}
+                            onAdd={draft => updateStrategies(current => [...current, createStrategyRule(draft)])}
+                            onToggle={id => updateStrategies(current => current.map(strategy => strategy.id === id
+                                ? { ...strategy, enabled: !strategy.enabled }
+                                : strategy))}
+                            onDelete={id => updateStrategies(current => current.filter(strategy => strategy.id !== id))}
+                        />
+                        <TradingPanel
+                            contractType='strategy_builder'
+                            config={configs.strategy_builder}
+                            session={sessions.strategy_builder}
+                            updateConfig={updateConfig}
+                            startTrading={startTrading}
+                            stopTrading={stopTrading}
+                            resetSession={resetSession}
+                            panelLabel='Strategy Builder'
+                            panelColor='#14b8a6'
+                            contractInfo={activeContractRef.current.strategy_builder}
+                            serverTimeEpoch={serverTimeEpoch}
+                            canStart={strategies.some(strategy => strategy.enabled)}
+                            startHint='Add and enable at least one strategy'
+                            hideDuration
+                            toolbarContent={(
+                                <div className='dtl__strategy-status'>
+                                    <Text size='s' weight='bold' color='prominent'>Strategy Execution</Text>
+                                    <Text size='xs' color='less-prominent'>
+                                        {strategies.filter(strategy => strategy.enabled).length} enabled of {strategies.length}
+                                    </Text>
+                                </div>
+                            )}
+                        />
+                    </>
+                )}
             </div>
         </div>
     );
@@ -1168,22 +1353,24 @@ const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount,
                         )}
                     </div>
                 </div>
-                <div className='dtl__config-field'>
-                    <Text size='xs' color='less-prominent'>Ticks to Analyse (1 – 20,000)</Text>
-                    <input
-                        type='number'
-                        className='dtl__input'
-                        value={localTick}
-                        min={1}
-                        max={20000}
-                        onChange={e => {
-                            const v = e.target.value;
-                            setLocalTick(v);
-                            if (v !== '') { const n = parseInt(v); if (!isNaN(n)) setTickCount(Math.min(20000, Math.max(1, n))); }
-                        }}
-                        onBlur={() => setLocalTick(tickCount.toString())}
-                    />
-                </div>
+                {contractType !== 'strategy_builder' && (
+                    <div className='dtl__config-field'>
+                        <Text size='xs' color='less-prominent'>Ticks to Analyse (1 – 20,000)</Text>
+                        <input
+                            type='number'
+                            className='dtl__input'
+                            value={localTick}
+                            min={1}
+                            max={20000}
+                            onChange={e => {
+                                const v = e.target.value;
+                                setLocalTick(v);
+                                if (v !== '') { const n = parseInt(v); if (!isNaN(n)) setTickCount(Math.min(20000, Math.max(1, n))); }
+                            }}
+                            onBlur={() => setLocalTick(tickCount.toString())}
+                        />
+                    </div>
+                )}
                 {showBarrier && (
                     <div className='dtl__config-field'>
                         <Text size='xs' color='less-prominent'>Barrier Digit (0 – 9)</Text>
@@ -1646,6 +1833,183 @@ const ContractCountdown: React.FC<{
 // TRADING PANEL — Always-visible config + Prediction + Start/Stop + Stats
 // ═══════════════════════════════════════════════════════════════════
 
+interface StrategyBuilderEditorProps {
+    strategies: StrategyRule[];
+    isRunning: boolean;
+    onAdd: (draft: StrategyDraft) => void;
+    onToggle: (id: string) => void;
+    onDelete: (id: string) => void;
+}
+
+const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({ strategies, isRunning, onAdd, onToggle, onDelete }) => {
+    const [draft, setDraft] = useState<StrategyDraft>({ ...DEFAULT_STRATEGY_DRAFT });
+    const updateDraft = (patch: Partial<StrategyDraft>) => setDraft(current => ({ ...current, ...patch }));
+    const actionLimits = getStrategyDurationLimits(draft.action, draft.actionDurationUnit);
+
+    const changeAction = (value: string) => {
+        const action = value as PredictionSide;
+        const actionDurationUnit: DurationUnit = action === 'rise' || action === 'fall' ? draft.actionDurationUnit : 't';
+        const limits = getStrategyDurationLimits(action, actionDurationUnit);
+        updateDraft({
+            action,
+            actionDurationUnit,
+            actionDuration: Math.min(limits.max, Math.max(limits.min, draft.actionDuration)),
+        });
+    };
+
+    const addStrategy = () => {
+        if (isRunning) return;
+        const normalized = normalizeStrategyRule({ ...draft, id: 'draft', enabled: true });
+        const nextDraft: StrategyDraft = {
+            source: normalized.source,
+            lookback: normalized.lookback,
+            condition: normalized.condition,
+            conditionValue: normalized.conditionValue,
+            candleCount: normalized.candleCount,
+            candleTimeframe: normalized.candleTimeframe,
+            candleTimeframeUnit: normalized.candleTimeframeUnit,
+            candleDirection: normalized.candleDirection,
+            action: normalized.action,
+            actionValue: normalized.actionValue,
+            actionDuration: normalized.actionDuration,
+            actionDurationUnit: normalized.actionDurationUnit,
+        };
+        onAdd(nextDraft);
+        setDraft({ ...DEFAULT_STRATEGY_DRAFT });
+    };
+
+    return (
+        <div className='dtl__section dtl__section--strategy-builder'>
+            <div className='dtl__section-header'>
+                <Text size='m' weight='bold' color='prominent'>Strategy Builder</Text>
+                <span className='dtl__strategy-count'>{strategies.length}</span>
+            </div>
+
+            <div className='dtl__strategy-form'>
+                <div className='dtl__strategy-form-row'>
+                    <DropdownField
+                        label='Condition Source'
+                        value={draft.source}
+                        options={[
+                            { value: 'digits_moves', label: 'Digits or Moves' },
+                            { value: 'candles', label: 'Candles' },
+                        ]}
+                        onChange={value => updateDraft({ source: value as StrategyConditionSource })}
+                        disabled={isRunning}
+                    />
+
+                    {draft.source === 'digits_moves' ? (
+                        <>
+                            <NumberField label='Last X' hint='Number of digits or moves' value={draft.lookback} onChange={value => updateDraft({ lookback: Math.round(value) })} min={1} max={1000} step={1} disabled={isRunning} />
+                            <DropdownField
+                                label='Condition'
+                                value={draft.condition}
+                                options={STRATEGY_CONDITION_OPTIONS}
+                                onChange={value => updateDraft({ condition: value as DigitMoveCondition })}
+                                disabled={isRunning}
+                            />
+                            {conditionRequiresValue(draft.condition) && (
+                                <NumberField label='Value' hint='Required digit from 0 to 9' value={draft.conditionValue} onChange={value => updateDraft({ conditionValue: Math.round(value) })} min={0} max={9} step={1} disabled={isRunning} />
+                            )}
+                        </>
+                    ) : (
+                        <>
+                            <NumberField label='Candles' hint='Number of closed candles' value={draft.candleCount} onChange={value => updateDraft({ candleCount: Math.round(value) })} min={1} max={1000} step={1} disabled={isRunning} />
+                            <NumberField label='Timeframe' value={draft.candleTimeframe} onChange={value => updateDraft({ candleTimeframe: Math.round(value) })} min={1} max={9999} step={1} disabled={isRunning} />
+                            <DropdownField
+                                label='Timeframe Unit'
+                                value={draft.candleTimeframeUnit}
+                                options={[
+                                    { value: 's', label: 'Seconds' },
+                                    { value: 'm', label: 'Minutes' },
+                                    { value: 'h', label: 'Hours' },
+                                    { value: 'd', label: 'Days' },
+                                ]}
+                                onChange={value => updateDraft({ candleTimeframeUnit: value as CandleTimeframeUnit })}
+                                disabled={isRunning}
+                            />
+                            <DropdownField
+                                label='Direction'
+                                value={draft.candleDirection}
+                                options={[
+                                    { value: 'bullish', label: 'Bullish' },
+                                    { value: 'bearish', label: 'Bearish' },
+                                ]}
+                                onChange={value => updateDraft({ candleDirection: value as CandleDirection })}
+                                disabled={isRunning}
+                            />
+                        </>
+                    )}
+                </div>
+
+                <div className='dtl__strategy-then'>Then</div>
+
+                <div className='dtl__strategy-form-row'>
+                    <DropdownField
+                        label='Trade'
+                        value={draft.action}
+                        options={STRATEGY_ACTION_OPTIONS}
+                        onChange={changeAction}
+                        disabled={isRunning}
+                    />
+                    {actionRequiresBarrier(draft.action) && (
+                        <NumberField label={draft.action === 'matches' || draft.action === 'differs' ? 'Prediction Digit' : 'Barrier Digit'} value={draft.actionValue} onChange={value => updateDraft({ actionValue: Math.round(value) })} min={0} max={9} step={1} disabled={isRunning} />
+                    )}
+                    <NumberField
+                        label='Duration'
+                        value={draft.actionDuration}
+                        onChange={value => updateDraft({ actionDuration: Math.min(actionLimits.max, Math.max(actionLimits.min, Math.round(value))) })}
+                        min={actionLimits.min}
+                        max={actionLimits.max}
+                        step={1}
+                        disabled={isRunning}
+                    />
+                    {(draft.action === 'rise' || draft.action === 'fall') ? (
+                        <DropdownField
+                            label='Duration Unit'
+                            value={draft.actionDurationUnit}
+                            options={DURATION_UNIT_OPTIONS.map(option => ({ value: option.value, label: option.label }))}
+                            onChange={value => {
+                                const unit = value as DurationUnit;
+                                const limits = getStrategyDurationLimits(draft.action, unit);
+                                updateDraft({
+                                    actionDurationUnit: unit,
+                                    actionDuration: Math.min(limits.max, Math.max(limits.min, draft.actionDuration)),
+                                });
+                            }}
+                            disabled={isRunning}
+                        />
+                    ) : (
+                        <div className='dtl__strategy-fixed-unit'>
+                            <Text size='xs' color='less-prominent'>Duration Unit</Text>
+                            <span>Ticks</span>
+                        </div>
+                    )}
+                    <button className='dtl__strategy-add' onClick={addStrategy} disabled={isRunning}>Add Strategy</button>
+                </div>
+            </div>
+
+            <div className='dtl__strategy-list'>
+                {strategies.length === 0 ? (
+                    <div className='dtl__strategy-empty'><Text size='xs' color='less-prominent'>No saved strategies</Text></div>
+                ) : strategies.map((strategy, index) => (
+                    <div className={classNames('dtl__strategy-item', { 'dtl__strategy-item--disabled': !strategy.enabled })} key={strategy.id}>
+                        <label className='dtl__strategy-toggle' title={isRunning ? 'Stop trading before changing strategies' : 'Enable or disable strategy'}>
+                            <input type='checkbox' checked={strategy.enabled} onChange={() => onToggle(strategy.id)} disabled={isRunning} />
+                            <span aria-hidden='true' />
+                        </label>
+                        <span className='dtl__strategy-index'>{index + 1}</span>
+                        <Text size='xs' color='prominent' className='dtl__strategy-description'>{describeStrategy(strategy)}</Text>
+                        <button className='dtl__strategy-delete' onClick={() => onDelete(strategy.id)} disabled={isRunning} title='Delete strategy' aria-label='Delete strategy'>
+                            <Icon icon='IcTrash' aria-hidden='true' />
+                        </button>
+                    </div>
+                ))}
+            </div>
+        </div>
+    );
+};
+
 interface TradingPanelProps {
     contractType: DigitContractType;
     config: ContractTypeConfig;
@@ -1654,42 +2018,50 @@ interface TradingPanelProps {
     startTrading: (ct: DigitContractType) => void;
     stopTrading: (ct: DigitContractType) => void;
     resetSession: (ct: DigitContractType) => void;
-    predictionOptions: { value: PredictionSide; label: string }[];
+    predictionOptions?: { value: PredictionSide; label: string }[];
     panelLabel: string;
     panelColor: string;
     digitMarkets?: { symbol: string; display_name: string }[];
     contractInfo: { expiryEpoch: number | null; isTicks: boolean };
     serverTimeEpoch: number | null;
+    canStart?: boolean;
+    startHint?: string;
+    toolbarContent?: React.ReactNode;
+    hideDuration?: boolean;
 }
 
 const TradingPanel: React.FC<TradingPanelProps> = ({
     contractType, config, session, updateConfig,
     startTrading, stopTrading, resetSession,
-    predictionOptions, panelColor, digitMarkets = [],
+    predictionOptions = [], panelColor, digitMarkets = [],
     contractInfo, serverTimeEpoch,
+    canStart, startHint, toolbarContent, hideDuration = false,
 }) => {
     const pnlColor = session.sessionPnl > 0 ? '#22c55e' : session.sessionPnl < 0 ? '#f87171' : 'var(--text-prominent)';
     const mmDesc = getMmDescription(config.mmType);
+    const startEnabled = canStart ?? Boolean(config.prediction);
 
     return (
         <div className='dtl__section dtl__section--trading'>
             {/* ── Row 1: Prediction Buttons + Start/Stop ── */}
             <div className='dtl__trading-row'>
-                <div className='dtl__prediction-group'>
-                    {predictionOptions.map(opt => (
-                        <button
-                            key={opt.value}
-                            className={classNames('dtl__prediction-btn', { 'dtl__prediction-btn--active': config.prediction === opt.value })}
-                            style={config.prediction === opt.value ? { borderColor: panelColor, backgroundColor: `${panelColor}22`, color: panelColor } : undefined}
-                            onClick={() => updateConfig(contractType, { prediction: opt.value })}
-                        >
-                            {opt.label}
-                        </button>
-                    ))}
-                </div>
+                {toolbarContent || (
+                    <div className='dtl__prediction-group'>
+                        {predictionOptions.map(opt => (
+                            <button
+                                key={opt.value}
+                                className={classNames('dtl__prediction-btn', { 'dtl__prediction-btn--active': config.prediction === opt.value })}
+                                style={config.prediction === opt.value ? { borderColor: panelColor, backgroundColor: `${panelColor}22`, color: panelColor } : undefined}
+                                onClick={() => updateConfig(contractType, { prediction: opt.value })}
+                            >
+                                {opt.label}
+                            </button>
+                        ))}
+                    </div>
+                )}
                 <div className='dtl__action-group'>
                     {!session.isRunning ? (
-                        <button className='dtl__start-btn' disabled={!config.prediction} onClick={() => startTrading(contractType)} title={!config.prediction ? 'Select a prediction first' : 'Start trading'}>
+                        <button className='dtl__start-btn' disabled={!startEnabled} onClick={() => startTrading(contractType)} title={!startEnabled ? (startHint || 'Complete the required setup first') : 'Start trading'}>
                             Start
                         </button>
                     ) : (
@@ -1766,19 +2138,22 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                         )}
                         <NumberField label='Take Profit ($)' hint='Stop when session profit reaches this' value={config.takeProfit} onChange={v => updateConfig(contractType, { takeProfit: v })} min={0} step={0.5} />
                         <NumberField label='Stop Loss ($)' hint='Stop when session loss reaches this' value={config.stopLoss} onChange={v => updateConfig(contractType, { stopLoss: v })} min={0} step={0.5} />
-                        <NumberField
-                            label={contractType === 'rise_fall' ? 'Duration' : 'Duration (ticks)'}
-                            hint={contractType === 'rise_fall' ? `Duration per contract (1-${getDurationLimits(contractType, config.durationUnit).max})` : 'Ticks per contract (1-10)'}
-                            value={config.purchaseDuration}
-                            onChange={v => {
-                                const limits = getDurationLimits(contractType, config.durationUnit);
-                                updateConfig(contractType, { purchaseDuration: Math.min(limits.max, Math.max(limits.min, Math.round(v))) });
-                            }}
-                            min={getDurationLimits(contractType, config.durationUnit).min}
-                            max={getDurationLimits(contractType, config.durationUnit).max}
-                            step={1}
-                        />
-                        {contractType === 'rise_fall' && (
+                        <NumberField label='Trade Limit' hint='Maximum settled trades; 0 means unlimited' value={config.tradeLimit} onChange={v => updateConfig(contractType, { tradeLimit: Math.round(v) })} min={0} step={1} />
+                        {!hideDuration && (
+                            <NumberField
+                                label={contractType === 'rise_fall' ? 'Duration' : 'Duration (ticks)'}
+                                hint={contractType === 'rise_fall' ? `Duration per contract (1-${getDurationLimits(contractType, config.durationUnit).max})` : 'Ticks per contract (1-10)'}
+                                value={config.purchaseDuration}
+                                onChange={v => {
+                                    const limits = getDurationLimits(contractType, config.durationUnit);
+                                    updateConfig(contractType, { purchaseDuration: Math.min(limits.max, Math.max(limits.min, Math.round(v))) });
+                                }}
+                                min={getDurationLimits(contractType, config.durationUnit).min}
+                                max={getDurationLimits(contractType, config.durationUnit).max}
+                                step={1}
+                            />
+                        )}
+                        {!hideDuration && contractType === 'rise_fall' && (
                             <DropdownField
                                 label='Duration Unit'
                                 hint='Time unit for contract duration'

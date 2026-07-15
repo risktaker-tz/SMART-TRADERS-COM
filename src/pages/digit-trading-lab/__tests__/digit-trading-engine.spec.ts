@@ -1,7 +1,6 @@
 jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: {} }));
 
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
-
 import {
     calculateNextStake,
     checkSecondLeastToLeastCondition,
@@ -11,6 +10,8 @@ import {
     discoverDigitMarkets,
     getLastDigitForSymbol,
     isPurchaseBlocked,
+    processTradeResult,
+    purchaseDigitContract,
 } from '../digit-trading-engine';
 
 const digitsFromCounts = (counts: number[]) => counts.flatMap((count, digit) => Array(count).fill(digit));
@@ -78,6 +79,71 @@ describe('Trading Lab purchase serialization', () => {
         expect(isPurchaseBlocked(false, 'normal', true)).toBe(true);
         expect(isPurchaseBlocked(false, 'medium', true)).toBe(true);
         expect(isPurchaseBlocked(false, 'fast', true)).toBe(false);
+    });
+});
+
+describe('Trading Lab risk limits', () => {
+    it('stops after the configured number of settled trades', () => {
+        const result = processTradeResult(0.1, { ...DEFAULT_CONFIG, tradeLimit: 1 }, DEFAULT_SESSION);
+
+        expect(result.shouldStop).toBe(true);
+        expect(result.stopReason).toBe('Trade limit reached');
+        expect(result.session.totalTrades).toBe(1);
+    });
+
+    it('keeps the existing unlimited behavior when the trade limit is zero', () => {
+        const result = processTradeResult(0.1, { ...DEFAULT_CONFIG, tradeLimit: 0 }, DEFAULT_SESSION);
+
+        expect(result.shouldStop).toBe(false);
+    });
+});
+
+describe('Trading Lab proposal payloads', () => {
+    it('omits barrier for contracts that do not accept one', async () => {
+        const send = jest.fn()
+            .mockResolvedValueOnce({ proposal: { id: 'proposal-1', ask_price: '0.35' } })
+            .mockResolvedValueOnce({ buy: { contract_id: 'contract-1', buy_price: '0.35' } });
+        (api_base as unknown as { api: { send: jest.Mock } }).api = { send };
+
+        await purchaseDigitContract({
+            symbol: 'R_100',
+            currency: 'USD',
+            stake: 0.35,
+            contractType: 'DIGITEVEN',
+            barrier: 5,
+            duration: 1,
+            durationUnit: 't',
+        });
+
+        expect(send.mock.calls[0][0]).toEqual({
+            proposal: 1,
+            amount: 0.35,
+            basis: 'stake',
+            contract_type: 'DIGITEVEN',
+            currency: 'USD',
+            duration: 1,
+            duration_unit: 't',
+            symbol: 'R_100',
+        });
+    });
+
+    it('includes barrier only for contracts that require it', async () => {
+        const send = jest.fn()
+            .mockResolvedValueOnce({ proposal: { id: 'proposal-2', ask_price: '0.35' } })
+            .mockResolvedValueOnce({ buy: { contract_id: 'contract-2', buy_price: '0.35' } });
+        (api_base as unknown as { api: { send: jest.Mock } }).api = { send };
+
+        await purchaseDigitContract({
+            symbol: 'R_100',
+            currency: 'USD',
+            stake: 0.35,
+            contractType: 'DIGITOVER',
+            barrier: 5,
+            duration: 1,
+            durationUnit: 't',
+        });
+
+        expect(send.mock.calls[0][0].barrier).toBe('5');
     });
 });
 
