@@ -29,6 +29,7 @@ import {
     DurationUnit,
     ENTRY_CONDITION_OPTIONS,
     EntryCondition,
+    ExecutionMode,
     formatCountdown,
     getDerivContractType,
     getDigitMarkets,
@@ -137,6 +138,7 @@ type StrategyAutoMarketState = {
     quotes: Array<number | string>;
     decimalPlaces: number | null;
     revision: number;
+    lastTickEpoch: number | null;
     strategies: StrategyRule[];
     runtime: Record<string, StrategyRuntimeState>;
     candles: Record<string, StrategyAutoCandleCache>;
@@ -147,6 +149,12 @@ type StrategyAutoMarketState = {
 };
 
 type StrategyAutoResult = {
+    symbol: string;
+    strategy: StrategyRule;
+    signalKey: string;
+};
+
+type ContinuousStrategyExecution = {
     symbol: string;
     strategy: StrategyRule;
     signalKey: string;
@@ -248,6 +256,16 @@ const DigitTradingLabInner = () => {
     const candleCacheRef = useRef<Record<string, { fetchedAt: number; requestedCount: number; candles: StrategyCandle[] }>>({});
     const autoStrategyResultsRef = useRef<StrategyAutoResult[]>([]);
     const activeStrategyIdsRef = useRef<Set<string>>(new Set());
+    const executedStrategySignalsRef = useRef<Set<string>>(new Set());
+    const continuousExecutionReadyRef = useRef<Record<DigitContractType, boolean>>({
+        over_under: false,
+        even_odd: false,
+        matches_differs: false,
+        rise_fall: false,
+        only_ups_downs: false,
+        strategy_builder: false,
+    });
+    const continuousStrategyExecutionRef = useRef<ContinuousStrategyExecution | null>(null);
     const strategyResolutionInFlightRef = useRef(false);
     const strategyAutoScannerCleanupRef = useRef<() => void>(() => {});
     useEffect(() => { configsRef.current = configs; }, [configs]);
@@ -360,6 +378,9 @@ const DigitTradingLabInner = () => {
             pendingStrategySignalsRef.current = [];
             autoStrategyResultsRef.current = [];
             activeStrategyIdsRef.current.clear();
+            executedStrategySignalsRef.current.clear();
+            continuousExecutionReadyRef.current.strategy_builder = false;
+            continuousStrategyExecutionRef.current = null;
             saveStrategies(next);
             return next;
         });
@@ -461,7 +482,10 @@ const DigitTradingLabInner = () => {
         let tradeDuration = config.purchaseDuration;
         let tradeDurationUnit = config.durationUnit;
         let triggeredStrategy: StrategyRule | null = null;
+        let triggeredStrategySignalKey = '';
         const isFast = config.tickSpeed === 'fast';
+        const isContinuous = config.executionMode === 'continuous';
+        const canOverlapContracts = isFast && config.mmType === 'none';
         let strategyResolutionReserved = false;
 
         const releaseStrategyReservation = () => {
@@ -479,36 +503,53 @@ const DigitTradingLabInner = () => {
         ) return;
 
         if (ct === 'strategy_builder') {
-            if (
-                strategyResolutionInFlightRef.current ||
-                isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, session.isWaitingForSettlement)
-            ) return;
-            strategyResolutionInFlightRef.current = true;
-            strategyResolutionReserved = true;
-            const resolved = config.strategyAutoMarkets
-                ? autoStrategyResultsRef.current.shift() || null
-                : await resolveStrategySignal();
-            if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) {
-                if (resolved) activeStrategyIdsRef.current.delete(resolved.strategy.id);
-                releaseStrategyReservation();
-                return;
+            const continuousStrategy = isContinuous ? continuousStrategyExecutionRef.current : null;
+            if (continuousStrategy) {
+                triggeredStrategy = continuousStrategy.strategy;
+                triggeredStrategySignalKey = continuousStrategy.signalKey;
+                tradeSymbol = continuousStrategy.symbol;
+                prediction = triggeredStrategy.action;
+                currentBarrier = triggeredStrategy.actionValue;
+                tradeDuration = triggeredStrategy.actionDuration;
+                tradeDurationUnit = triggeredStrategy.actionDurationUnit;
+            } else {
+                if (
+                    strategyResolutionInFlightRef.current ||
+                    isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, session.isWaitingForSettlement) ||
+                    (!canOverlapContracts && session.isWaitingForSettlement)
+                ) return;
+                strategyResolutionInFlightRef.current = true;
+                strategyResolutionReserved = true;
+                const resolved = config.strategyAutoMarkets
+                    ? autoStrategyResultsRef.current.shift() || null
+                    : await resolveStrategySignal();
+                if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) {
+                    if (resolved) activeStrategyIdsRef.current.delete(resolved.strategy.id);
+                    releaseStrategyReservation();
+                    return;
+                }
+                if (!resolved) {
+                    releaseStrategyReservation();
+                    scheduleTrade(ct, generation, 250);
+                    return;
+                }
+                triggeredStrategy = resolved.strategy;
+                triggeredStrategySignalKey = 'signalKey' in resolved ? resolved.signalKey : resolved.signal.signalKey;
+                activeStrategyIdsRef.current.add(triggeredStrategy.id);
+                if ('symbol' in resolved) tradeSymbol = resolved.symbol;
+                prediction = triggeredStrategy.action;
+                currentBarrier = triggeredStrategy.actionValue;
+                tradeDuration = triggeredStrategy.actionDuration;
+                tradeDurationUnit = triggeredStrategy.actionDurationUnit;
             }
-            if (!resolved) {
-                releaseStrategyReservation();
-                scheduleTrade(ct, generation, 250);
-                return;
-            }
-            triggeredStrategy = resolved.strategy;
-            activeStrategyIdsRef.current.add(triggeredStrategy.id);
-            if ('symbol' in resolved) tradeSymbol = resolved.symbol;
-            prediction = triggeredStrategy.action;
-            currentBarrier = triggeredStrategy.actionValue;
-            tradeDuration = triggeredStrategy.actionDuration;
-            tradeDurationUnit = triggeredStrategy.actionDurationUnit;
         }
 
         // ── Entry condition gate for matches/differs ──
-        if (ct === 'matches_differs' && config.entryCondition !== 'none') {
+        if (
+            ct === 'matches_differs' &&
+            config.entryCondition !== 'none' &&
+            !(isContinuous && continuousExecutionReadyRef.current[ct])
+        ) {
             const useAuto = config.entryConditionMarket === '__auto__';
 
             if (useAuto) {
@@ -553,13 +594,24 @@ const DigitTradingLabInner = () => {
 
         // Serialize proposal/buy for every speed. Normal and medium also wait
         // for settlement; fast can schedule the next purchase after buy ACK.
-        if (isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, session.isWaitingForSettlement)) {
+        if (
+            isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, session.isWaitingForSettlement) ||
+            (!canOverlapContracts && session.isWaitingForSettlement)
+        ) {
             if (strategyResolutionReserved) releaseStrategyReservation();
             return;
         }
 
         if (!prediction) {
             if (strategyResolutionReserved) releaseStrategyReservation();
+            return;
+        }
+        const strategyExecutionKey = triggeredStrategy && triggeredStrategySignalKey
+            ? `${triggeredStrategy.id}:${triggeredStrategySignalKey}`
+            : '';
+        if (!isContinuous && strategyExecutionKey && executedStrategySignalsRef.current.has(strategyExecutionKey)) {
+            releaseStrategyReservation();
+            scheduleTrade(ct, generation, isFast ? 50 : 250);
             return;
         }
         const derivType = getDerivContractType(prediction);
@@ -571,6 +623,13 @@ const DigitTradingLabInner = () => {
 
         // Mark purchase in-flight
         purchaseInFlightRef.current[ct] = true;
+        if (!isContinuous && strategyExecutionKey) {
+            executedStrategySignalsRef.current.add(strategyExecutionKey);
+            if (executedStrategySignalsRef.current.size > 500) {
+                const oldestKey = executedStrategySignalsRef.current.values().next().value;
+                if (oldestKey) executedStrategySignalsRef.current.delete(oldestKey);
+            }
+        }
         if (strategyResolutionReserved) {
             strategyResolutionInFlightRef.current = false;
             strategyResolutionReserved = false;
@@ -632,8 +691,22 @@ const DigitTradingLabInner = () => {
             return;
         }
 
-        // In normal/medium mode, mark waiting so we don't double-purchase
-        if (!isFast) {
+        if (isContinuous) {
+            continuousExecutionReadyRef.current[ct] = true;
+            if (ct === 'strategy_builder' && triggeredStrategy && !continuousStrategyExecutionRef.current) {
+                continuousStrategyExecutionRef.current = {
+                    symbol: tradeSymbol,
+                    strategy: triggeredStrategy,
+                    signalKey: triggeredStrategySignalKey,
+                };
+                autoStrategyResultsRef.current = [];
+                strategyAutoScannerCleanupRef.current();
+            }
+        }
+
+        // Money management must wait for settlement so the next stake always
+        // reflects the latest result. Fast mode overlaps only at a fixed stake.
+        if (!canOverlapContracts) {
             updateSession(ct, { isWaitingForSettlement: true });
             // Also update ref immediately
             sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isWaitingForSettlement: true } };
@@ -753,9 +826,9 @@ const DigitTradingLabInner = () => {
         // Emit contract.status: purchase_sent
         emitContractStatus({ id: result.contract_id, data: 1 });
 
-        // ── FAST TICK: schedule next trade immediately after purchase (overlapping contracts) ──
+        // ── FAST TICK: schedule next fixed-stake trade immediately after purchase ──
         // This mirrors the XML bot's prepareFastTickNextPurchase() which fires before settlement
-        if (isFast && runningLoopRef.current[ct]) {
+        if (canOverlapContracts && runningLoopRef.current[ct]) {
             scheduleTrade(ct, generation, 50);
         }
 
@@ -835,8 +908,8 @@ const DigitTradingLabInner = () => {
                 sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
                 setSessions(prev => ({ ...prev, [ct]: newSession }));
 
-                // Auto-fire next trade after delay (only for normal/medium — fast pre-schedules before settlement)
-                if (!shouldStop && runningLoopRef.current[ct] && !isFast) {
+                // Auto-fire after settlement unless fixed-stake fast mode already pre-scheduled.
+                if (!shouldStop && runningLoopRef.current[ct] && !canOverlapContracts) {
                     const tickDelay = getTickDelay(configsRef.current[ct].tickSpeed);
                     scheduleTrade(ct, generation, tickDelay);
                 }
@@ -885,6 +958,8 @@ const DigitTradingLabInner = () => {
         const generation = runGenerationRef.current[ct] + 1;
         runGenerationRef.current[ct] = generation;
         runningLoopRef.current[ct] = true;
+        continuousExecutionReadyRef.current[ct] = false;
+        if (ct === 'strategy_builder') continuousStrategyExecutionRef.current = null;
         conditionSnapshotRef.current[ct] = null;
         if (ct === 'matches_differs') autoConditionResultRef.current = null;
         if (ct === 'strategy_builder') {
@@ -894,6 +969,7 @@ const DigitTradingLabInner = () => {
             candleCacheRef.current = {};
             autoStrategyResultsRef.current = [];
             activeStrategyIdsRef.current.clear();
+            executedStrategySignalsRef.current.clear();
             strategyResolutionInFlightRef.current = false;
         }
 
@@ -933,6 +1009,8 @@ const DigitTradingLabInner = () => {
     const stopTrading = useCallback((ct: DigitContractType, fromDrawer = false) => {
         runGenerationRef.current[ct] += 1;
         runningLoopRef.current[ct] = false;
+        continuousExecutionReadyRef.current[ct] = false;
+        if (ct === 'strategy_builder') continuousStrategyExecutionRef.current = null;
         const pendingTimer = nextTradeTimerRef.current[ct];
         if (pendingTimer) clearTimeout(pendingTimer);
         nextTradeTimerRef.current[ct] = null;
@@ -945,6 +1023,7 @@ const DigitTradingLabInner = () => {
             candleCacheRef.current = {};
             autoStrategyResultsRef.current = [];
             activeStrategyIdsRef.current.clear();
+            executedStrategySignalsRef.current.clear();
             strategyResolutionInFlightRef.current = false;
             strategyAutoScannerCleanupRef.current();
         }
@@ -1379,12 +1458,17 @@ const DigitTradingLabInner = () => {
                                 state.runtime[strategy.id],
                             );
                             state.runtime[strategy.id] = runtimeResult.state;
-                            if (runtimeResult.signal.matched && !activeStrategyIdsRef.current.has(strategy.id)) {
+                            const signalResolution = resolveFreshStrategySignals(
+                                [{ strategy, signal: runtimeResult.signal }],
+                                lastStrategySignalRef.current,
+                            );
+                            lastStrategySignalRef.current = signalResolution.consumedSignals;
+                            if (signalResolution.triggered && !activeStrategyIdsRef.current.has(strategy.id)) {
                                 activeStrategyIdsRef.current.add(strategy.id);
                                 autoStrategyResultsRef.current.push({
                                     symbol: state.symbol,
                                     strategy,
-                                    signalKey: runtimeResult.signal.signalKey,
+                                    signalKey: signalResolution.triggered.signal.signalKey,
                                 });
                             }
                         }
@@ -1418,11 +1502,16 @@ const DigitTradingLabInner = () => {
                 const parsedPrecision = Number(rawPrecision);
                 const quotes: Array<number | string> = (historyResponse?.history?.prices ?? [])
                     .slice(-requiredTickHistory);
+                const historyTimes: number[] = (historyResponse?.history?.times ?? [])
+                    .slice(-requiredTickHistory)
+                    .map((epoch: unknown) => Number(epoch));
+                const latestHistoryEpoch = historyTimes[historyTimes.length - 1];
                 const state: StrategyAutoMarketState = {
                     symbol: market.symbol,
                     quotes,
                     decimalPlaces: Number.isInteger(parsedPrecision) && parsedPrecision >= 0 ? parsedPrecision : 2,
                     revision: 1,
+                    lastTickEpoch: Number.isFinite(latestHistoryEpoch) ? latestHistoryEpoch : null,
                     strategies: marketStrategies,
                     runtime: {},
                     candles: {},
@@ -1444,11 +1533,15 @@ const DigitTradingLabInner = () => {
                 state.subscriptionId = subscriptionId;
 
                 if (subscriptionResponse?.tick?.quote !== undefined) {
-                    state.quotes.push(subscriptionResponse.tick.quote);
-                    if (state.quotes.length > requiredTickHistory) {
-                        state.quotes.splice(0, state.quotes.length - requiredTickHistory);
+                    const tickEpoch = Number(subscriptionResponse.tick.epoch);
+                    if (!Number.isFinite(tickEpoch) || tickEpoch !== state.lastTickEpoch) {
+                        state.quotes.push(subscriptionResponse.tick.quote);
+                        if (state.quotes.length > requiredTickHistory) {
+                            state.quotes.splice(0, state.quotes.length - requiredTickHistory);
+                        }
+                        if (Number.isFinite(tickEpoch)) state.lastTickEpoch = tickEpoch;
+                        state.revision += 1;
                     }
-                    state.revision += 1;
                 }
 
                 state.messageSubscription = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
@@ -1456,10 +1549,13 @@ const DigitTradingLabInner = () => {
                     if (data?.msg_type !== 'tick' || data?.tick?.symbol !== state.symbol) return;
                     if (state.subscriptionId && data?.subscription?.id !== state.subscriptionId) return;
                     if (data?.tick?.quote === undefined) return;
+                    const tickEpoch = Number(data.tick.epoch);
+                    if (Number.isFinite(tickEpoch) && tickEpoch === state.lastTickEpoch) return;
                     state.quotes.push(data.tick.quote);
                     if (state.quotes.length > requiredTickHistory) {
                         state.quotes.splice(0, state.quotes.length - requiredTickHistory);
                     }
+                    if (Number.isFinite(tickEpoch)) state.lastTickEpoch = tickEpoch;
                     state.revision += 1;
                     queueMarketEvaluation(state);
                 }) ?? null;
@@ -2599,6 +2695,7 @@ const StrategyConditionEditor: React.FC<{
             {removable && (
                 <button className='dtl__strategy-delete dtl__strategy-delete--condition' onClick={onDelete} title='Delete condition' aria-label='Delete condition'>
                     <Icon icon='IcTrash' aria-hidden='true' />
+                    <span>Remove</span>
                 </button>
             )}
         </div>
@@ -3133,6 +3230,19 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                     </div>
                 )}
                 <div className='dtl__action-group'>
+                    <div className='dtl__execution-mode'>
+                        <DropdownField
+                            label='Execution mode'
+                            value={config.executionMode}
+                            options={[
+                                { value: 'conditions', label: 'Check conditions each trade' },
+                                { value: 'continuous', label: 'Back to back after first signal' },
+                            ]}
+                            onChange={value => updateConfig(contractType, { executionMode: value as ExecutionMode })}
+                            disabled={session.isRunning}
+                            noLabel
+                        />
+                    </div>
                     {!session.isRunning ? (
                         <button className='dtl__start-btn' disabled={!startEnabled} onClick={() => startTrading(contractType)} title={!startEnabled ? (startHint || 'Complete the required setup first') : 'Start trading'}>
                             Start

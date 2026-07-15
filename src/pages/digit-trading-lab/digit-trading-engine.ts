@@ -9,6 +9,7 @@ import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 export type DigitContractType = 'over_under' | 'even_odd' | 'matches_differs' | 'rise_fall' | 'only_ups_downs' | 'strategy_builder';
 export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'compound_win' | 'compound_loss';
 export type TickSpeed = 'normal' | 'medium' | 'fast';
+export type ExecutionMode = 'conditions' | 'continuous';
 export type DurationUnit = 't' | 's' | 'm' | 'h' | 'd';
 export type ActivationTrigger = 'loss' | 'win' | 'recovery_win';
 export type PredictionSide = 'over' | 'under' | 'even' | 'odd' | 'matches' | 'differs' | 'rise' | 'fall' | 'only_ups' | 'only_downs';
@@ -37,6 +38,7 @@ export interface ContractTypeConfig {
     activationTrigger: ActivationTrigger | null;
     activationCount: number;
     tickSpeed: TickSpeed;
+    executionMode: ExecutionMode;
     prediction: PredictionSide | null;
     entryCondition: EntryCondition; // matches/differs only
     entryConditionMarket: EntryConditionMarket; // '__auto__' for all markets, or specific symbol
@@ -81,6 +83,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     activationTrigger: null,
     activationCount: 1,
     tickSpeed: 'normal',
+    executionMode: 'conditions',
     durationUnit: 't',
     prediction: null,
     entryCondition: 'none',
@@ -316,7 +319,7 @@ function getActivationLevel(
         : trigger === 'win'
             ? consecutiveWins
             : isRecoveryMode ? recoveryWins : 0;
-    return qualifyingRuns < threshold ? 0 : Math.floor(qualifyingRuns / threshold);
+    return qualifyingRuns < threshold ? 0 : qualifyingRuns - threshold + 1;
 }
 
 /**

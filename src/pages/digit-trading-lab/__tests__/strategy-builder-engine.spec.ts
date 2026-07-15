@@ -516,4 +516,15 @@ describe('Trading Lab Strategy Builder summaries and serialization', () => {
         ).triggered).toBeNull();
         expect(createDefaultRuntimeState().phase).toBe('setup');
     });
+
+    it('deduplicates the same strategy signal received from parallel market scanners', () => {
+        const rule = strategy({ id: 'parallel-scan' });
+        const signal = { matched: true, signalKey: 'strategy:parallel-scan:revision:2' };
+        const firstMarket = resolveFreshStrategySignals([{ strategy: rule, signal }], {});
+        const secondMarket = resolveFreshStrategySignals([{ strategy: rule, signal }], firstMarket.consumedSignals);
+
+        expect(firstMarket.triggered?.strategy.id).toBe('parallel-scan');
+        expect(secondMarket.triggered).toBeNull();
+        expect(secondMarket.pending).toEqual([]);
+    });
 });

@@ -75,6 +75,7 @@ describe('Trading Lab percentage stake', () => {
 describe('Trading Lab purchase serialization', () => {
     it('keeps Strategy Builder auto-market monitoring disabled by default', () => {
         expect(DEFAULT_CONFIG.strategyAutoMarkets).toBe(false);
+        expect(DEFAULT_CONFIG.executionMode).toBe('conditions');
     });
 
     it.each(['normal', 'medium', 'fast'] as const)('blocks a second in-flight purchase in %s mode', speed => {
@@ -96,7 +97,7 @@ describe('Trading Lab purchase serialization', () => {
 });
 
 describe('Trading Lab money management', () => {
-    it('anchors martingale to base stake and advances only at configured activation levels', () => {
+    it('anchors martingale to base stake and advances after every qualifying result once activated', () => {
         const config = {
             ...DEFAULT_CONFIG,
             mmType: 'martingale' as const,
@@ -107,8 +108,8 @@ describe('Trading Lab money management', () => {
 
         expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveLosses: 1, currentStake: 9 }, 100)).toBe(0.35);
         expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveLosses: 2, currentStake: 9 }, 100)).toBe(0.7);
-        expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveLosses: 3, currentStake: 9 }, 100)).toBe(0.7);
-        expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveLosses: 4, currentStake: 9 }, 100)).toBe(1.4);
+        expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveLosses: 3, currentStake: 9 }, 100)).toBe(1.4);
+        expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveLosses: 4, currentStake: 9 }, 100)).toBe(2.8);
     });
 
     it('uses the current available balance when percentage MM activates', () => {
@@ -121,6 +122,20 @@ describe('Trading Lab money management', () => {
         };
 
         expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveLosses: 1 }, 80)).toBe(10);
+    });
+
+    it('uses the same threshold progression for win-triggered martingale', () => {
+        const config = {
+            ...DEFAULT_CONFIG,
+            mmType: 'martingale' as const,
+            mmParam: 3,
+            activationTrigger: 'win' as const,
+            activationCount: 2,
+        };
+
+        expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveWins: 1 }, 100)).toBe(0.35);
+        expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveWins: 2 }, 100)).toBe(1.05);
+        expect(calculateNextStake(config, { ...DEFAULT_SESSION, consecutiveWins: 3 }, 100)).toBe(3.15);
     });
 
     it('compounds all qualifying win profit from the effective base stake', () => {
@@ -167,6 +182,7 @@ describe('Trading Lab money management', () => {
 
         expect(calculateNextStake(config, recovery, 100)).toBe(0.35);
         expect(calculateNextStake(config, { ...recovery, recoveryWins: 2 }, 100)).toBe(0.7);
+        expect(calculateNextStake(config, { ...recovery, recoveryWins: 3 }, 100)).toBe(1.4);
     });
 });
 

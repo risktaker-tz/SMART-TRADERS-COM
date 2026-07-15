@@ -297,6 +297,8 @@
     margin: 0 0.8rem;
     height: 4rem;
     position: relative;
+    // Keep the account menu above the fixed More sub-navigation (z-index: 100).
+    z-index: 200;
     user-select: none;
     -webkit-touch-callout: none;
     -webkit-tap-highlight-color: transparent;
@@ -313,7 +315,7 @@
     &__wrapper {
         border-radius: $BORDER_RADIUS;
         position: absolute;
-        z-index: 3;
+        z-index: 201;
         transition:
             transform 0.3s cubic-bezier(0.25, 0.1, 0.25, 1),
             opacity 0.25s linear;
