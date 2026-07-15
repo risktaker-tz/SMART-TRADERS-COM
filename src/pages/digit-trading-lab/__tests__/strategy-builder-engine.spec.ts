@@ -6,6 +6,7 @@ import {
     createDefaultCondition,
     createDefaultRuntimeState,
     createDefaultStrategyDraft,
+    DEFAULT_PERCENTAGE_LOOKBACK,
     describeStrategy,
     evaluateCandleCondition,
     evaluateLandingRule,
@@ -13,9 +14,14 @@ import {
     getCandleTimeframeSeconds,
     getClosedCandles,
     getRankedDigits,
+    getStrategyRequiredTickHistory,
+    loadStrategies,
+    MAX_PERCENTAGE_LOOKBACK,
+    MIN_PERCENTAGE_LOOKBACK,
     normalizeStrategyRule,
     parseDigitGroup,
     resolveFreshStrategySignals,
+    saveStrategies,
     StrategyRule,
 } from '../strategy-builder-engine';
 
@@ -27,6 +33,8 @@ const strategy = (patch: Partial<StrategyRule> = {}): StrategyRule => normalizeS
 });
 
 describe('Trading Lab Strategy Builder normalization', () => {
+    beforeEach(() => localStorage.clear());
+
     it('migrates legacy flat digit, movement, and candle rules', () => {
         const digit = normalizeStrategyRule({ source: 'digits_moves', condition: 'odd', lookback: 3 });
         const move = normalizeStrategyRule({ source: 'digits_moves', condition: 'only_downs', lookback: 4 });
@@ -43,6 +51,47 @@ describe('Trading Lab Strategy Builder normalization', () => {
 
         expect(digit).toMatchObject({ actionValue: 9, actionDuration: 10, actionDurationUnit: 't' });
         expect(onlyUps).toMatchObject({ actionDuration: 2, actionDurationUnit: 't' });
+    });
+
+    it('defaults digit percentage to 1000 ticks and accepts 10 through 20000', () => {
+        const percentage = createDefaultCondition('percentage');
+        const minimum = normalizeStrategyRule({
+            ...createDefaultStrategyDraft(),
+            conditions: [{ ...percentage, percentageLookback: 1 }],
+        });
+        const maximum = normalizeStrategyRule({
+            ...createDefaultStrategyDraft(),
+            conditions: [{ ...percentage, percentageLookback: 50000 }],
+        });
+
+        expect(percentage.percentageLookback).toBe(DEFAULT_PERCENTAGE_LOOKBACK);
+        expect(minimum.conditions[0].percentageLookback).toBe(MIN_PERCENTAGE_LOOKBACK);
+        expect(maximum.conditions[0].percentageLookback).toBe(MAX_PERCENTAGE_LOOKBACK);
+    });
+
+    it('sizes each auto-market history for the deepest enabled strategy requirement', () => {
+        const percentage = strategy({
+            conditions: [{ ...createDefaultCondition('percentage'), percentageLookback: 12000 }],
+        });
+        const moves = strategy({
+            conditions: [{ ...createDefaultCondition('moves'), lookback: 50 }],
+        });
+        const disabled = strategy({
+            enabled: false,
+            conditions: [{ ...createDefaultCondition('percentage'), percentageLookback: 20000 }],
+        });
+
+        expect(getStrategyRequiredTickHistory([percentage, moves, disabled])).toBe(12000);
+        expect(getStrategyRequiredTickHistory([moves])).toBe(51);
+    });
+
+    it('persists per-device deletion of saved strategies', () => {
+        const first = strategy({ id: 'first' });
+        const second = strategy({ id: 'second' });
+        saveStrategies([first, second]);
+        saveStrategies(loadStrategies().filter(item => item.id !== 'first'));
+
+        expect(loadStrategies().map(item => item.id)).toEqual(['second']);
     });
 });
 

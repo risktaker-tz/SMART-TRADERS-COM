@@ -8,6 +8,7 @@ import {
     DEFAULT_CONFIG,
     DEFAULT_SESSION,
     discoverDigitMarkets,
+    discoverStrategyMarkets,
     getLastDigitForSymbol,
     isPurchaseBlocked,
     processTradeResult,
@@ -71,6 +72,10 @@ describe('Trading Lab percentage stake', () => {
 });
 
 describe('Trading Lab purchase serialization', () => {
+    it('keeps Strategy Builder auto-market monitoring disabled by default', () => {
+        expect(DEFAULT_CONFIG.strategyAutoMarkets).toBe(false);
+    });
+
     it.each(['normal', 'medium', 'fast'] as const)('blocks a second in-flight purchase in %s mode', speed => {
         expect(isPurchaseBlocked(true, speed, false)).toBe(true);
     });
@@ -174,6 +179,13 @@ describe('Trading Lab supported-market discovery', () => {
 
         expect(markets.map(market => market.symbol)).toEqual(['R_100', '1HZ100V']);
         expect(mockedApiBase.api.send).toHaveBeenCalledTimes(3);
+    });
+
+    it('returns only markets supporting an enabled strategy action', async () => {
+        const markets = await discoverStrategyMarkets(['rise']);
+
+        expect(markets.map(market => market.symbol)).toEqual(['JD10']);
+        expect(markets[0].contractTypes).toContain('CALL');
     });
 
     it('uses each market pip precision when extracting its last digit', () => {

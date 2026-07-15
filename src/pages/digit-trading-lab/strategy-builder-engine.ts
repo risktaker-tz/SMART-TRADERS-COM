@@ -137,6 +137,10 @@ export interface StrategyRuntimeResult {
     signal: StrategySignal;
 }
 
+export const DEFAULT_PERCENTAGE_LOOKBACK = 1000;
+export const MIN_PERCENTAGE_LOOKBACK = 10;
+export const MAX_PERCENTAGE_LOOKBACK = 20000;
+
 export const DIGIT_CONDITION_OPTIONS: { value: DigitConditionOperator; label: string }[] = [
     { value: 'even', label: 'Even' },
     { value: 'odd', label: 'Odd' },
@@ -242,7 +246,7 @@ export const createDefaultLandingRule = (): LandingRule => ({
     groupPreset: 'low_0_4',
     customGroup: '1,3,5,7,9',
     rank: 'most_1',
-    percentageLookback: 100,
+    percentageLookback: DEFAULT_PERCENTAGE_LOOKBACK,
 });
 
 export const createDefaultCondition = (source: StrategyConditionSource = 'digits'): StrategyCondition => ({
@@ -258,7 +262,7 @@ export const createDefaultCondition = (source: StrategyConditionSource = 'digits
     candleTimeframe: 1,
     candleTimeframeUnit: 'm',
     candleDirection: 'bullish',
-    percentageLookback: 100,
+    percentageLookback: DEFAULT_PERCENTAGE_LOOKBACK,
     percentageRank: 'most_1',
     percentageTest: 'even',
     percentageScope: 'any',
@@ -348,7 +352,12 @@ const normalizeLanding = (landing?: Partial<LandingRule>): LandingRule => {
         groupPreset: optionIncludes(DIGIT_GROUP_OPTIONS, landing?.groupPreset) ? landing.groupPreset : fallback.groupPreset,
         customGroup: String(landing?.customGroup ?? fallback.customGroup),
         rank: optionIncludes(PERCENTAGE_RANK_OPTIONS, landing?.rank) ? landing.rank : fallback.rank,
-        percentageLookback: clampInteger(landing?.percentageLookback, 10, 5000, fallback.percentageLookback),
+        percentageLookback: clampInteger(
+            landing?.percentageLookback,
+            MIN_PERCENTAGE_LOOKBACK,
+            MAX_PERCENTAGE_LOOKBACK,
+            fallback.percentageLookback,
+        ),
     };
 };
 
@@ -371,7 +380,12 @@ export function normalizeStrategyCondition(input: Partial<StrategyCondition>, fa
             ? input.candleTimeframeUnit as CandleTimeframeUnit
             : fallback.candleTimeframeUnit,
         candleDirection: input.candleDirection === 'bearish' ? 'bearish' : 'bullish',
-        percentageLookback: clampInteger(input.percentageLookback, 10, 5000, fallback.percentageLookback),
+        percentageLookback: clampInteger(
+            input.percentageLookback,
+            MIN_PERCENTAGE_LOOKBACK,
+            MAX_PERCENTAGE_LOOKBACK,
+            fallback.percentageLookback,
+        ),
         percentageRank: optionIncludes(PERCENTAGE_RANK_OPTIONS, input.percentageRank) ? input.percentageRank : fallback.percentageRank,
         percentageTest: optionIncludes(RANKED_DIGIT_TEST_OPTIONS, input.percentageTest) ? input.percentageTest : fallback.percentageTest,
         percentageScope: input.percentageScope === 'all' ? 'all' : 'any',
@@ -467,6 +481,27 @@ export function saveStrategies(strategies: StrategyRule[]): void {
     } catch {
         // Persistence must never interrupt a running strategy.
     }
+}
+
+export function getStrategyRequiredTickHistory(strategies: StrategyRule[]): number {
+    let required = 2;
+
+    strategies.filter(strategy => strategy.enabled).forEach(strategy => {
+        strategy.conditions.forEach(condition => {
+            if (condition.source === 'percentage') required = Math.max(required, condition.percentageLookback);
+            if (condition.source === 'digits') required = Math.max(required, condition.lookback);
+            if (condition.source === 'moves') required = Math.max(required, condition.lookback + 1);
+        });
+
+        if (strategy.breakout.enabled && strategy.breakout.landing.type === 'ranked') {
+            required = Math.max(required, strategy.breakout.landing.percentageLookback);
+        }
+        if (strategy.confirmation.mode === 'sequence_breakout' && strategy.confirmation.landing.type === 'ranked') {
+            required = Math.max(required, strategy.confirmation.landing.percentageLookback);
+        }
+    });
+
+    return Math.min(MAX_PERCENTAGE_LOOKBACK, Math.max(2, required));
 }
 
 const getLastDigit = (quote: number, decimalPlaces: number) => {
@@ -776,7 +811,8 @@ export function describeCondition(condition: StrategyCondition): string {
                 ? ` ${optionLabel(DIGIT_GROUP_OPTIONS, condition.percentageGroupPreset)}`
                 : '';
         const scope = rankIsGroup(condition.percentageRank) ? `${title(condition.percentageScope)} of ` : '';
-        return `${scope}${rank} from last ${condition.percentageLookback} digits are ${test}${detail}`;
+        const verb = rankIsGroup(condition.percentageRank) ? 'are' : 'is';
+        return `in last ${condition.percentageLookback} ticks, ${scope}${rank} ${verb} ${test}${detail}`;
     }
     const operator = optionLabel(DIGIT_CONDITION_OPTIONS, condition.digitOperator);
     const detail = conditionRequiresValue(condition.digitOperator)

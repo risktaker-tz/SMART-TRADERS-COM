@@ -23,6 +23,7 @@ import {
     DigitContractType,
     DigitDistributionSnapshot,
     discoverDigitMarkets,
+    discoverStrategyMarkets,
     DURATION_UNIT_OPTIONS,
     DurationUnit,
     ENTRY_CONDITION_OPTIONS,
@@ -75,12 +76,15 @@ import {
     evaluateCandleCondition,
     evaluateStrategyCondition,
     getCandleTimeframeSeconds,
+    getStrategyRequiredTickHistory,
     getStrategyDurationLimits,
     LANDING_RULE_OPTIONS,
     landingRequiresGroup,
     landingRequiresValue,
     LandingRuleType,
     loadStrategies,
+    MAX_PERCENTAGE_LOOKBACK,
+    MIN_PERCENTAGE_LOOKBACK,
     MOVE_CONDITION_OPTIONS,
     MovementConditionOperator,
     normalizeStrategyCondition,
@@ -117,6 +121,26 @@ const CONTRACT_TYPES: { value: DigitContractType; label: string }[] = [
 ];
 
 const ANALYSIS_STORAGE_KEY = 'digit_trading_lab_config';
+
+type StrategyAutoCandleCache = {
+    candles: StrategyCandle[];
+    nextRefreshEpoch: number;
+    requestedCount: number;
+};
+
+type StrategyAutoMarketState = {
+    symbol: string;
+    quotes: Array<number | string>;
+    decimalPlaces: number | null;
+    revision: number;
+    strategies: StrategyRule[];
+    runtime: Record<string, StrategyRuntimeState>;
+    candles: Record<string, StrategyAutoCandleCache>;
+    evaluating: boolean;
+    pendingEvaluation: boolean;
+    subscriptionId: string | null;
+    messageSubscription: { unsubscribe?: () => void } | null;
+};
 
 // --------------- Drawer integration helpers ---------------
 // These emit the same observer events that XML bots use, so the RunPanel drawer
@@ -173,6 +197,8 @@ const DigitTradingLabInner = () => {
         try { const s = localStorage.getItem(ANALYSIS_STORAGE_KEY); return s ? JSON.parse(s).barrier ?? 5 : 5; } catch { return 5; }
     });
     const [strategies, setStrategies] = useState<StrategyRule[]>(loadStrategies);
+    const [strategyScannerMarketCount, setStrategyScannerMarketCount] = useState(0);
+    const [strategyScannerReady, setStrategyScannerReady] = useState(false);
 
     // Per-contract-type configs and sessions
     const [configs, setConfigs] = useState<Record<DigitContractType, ContractTypeConfig>>(loadAllConfigs);
@@ -197,6 +223,8 @@ const DigitTradingLabInner = () => {
     const lastStrategySignalRef = useRef<Record<string, string>>({});
     const strategyRuntimeRef = useRef<Record<string, StrategyRuntimeState>>({});
     const candleCacheRef = useRef<Record<string, { fetchedAt: number; requestedCount: number; candles: StrategyCandle[] }>>({});
+    const autoStrategyResultRef = useRef<{ symbol: string; strategy: StrategyRule } | null>(null);
+    const strategyAutoScannerCleanupRef = useRef<() => void>(() => {});
     useEffect(() => { configsRef.current = configs; }, [configs]);
     useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
     useEffect(() => { barrierRef.current = barrier; }, [barrier]);
@@ -298,11 +326,13 @@ const DigitTradingLabInner = () => {
     }, []);
 
     const updateStrategies = useCallback((updater: (current: StrategyRule[]) => StrategyRule[]) => {
+        strategyAutoScannerCleanupRef.current();
         setStrategies(current => {
             const next = updater(current).map(rule => normalizeStrategyRule(rule));
             strategiesRef.current = next;
             strategyRuntimeRef.current = {};
             lastStrategySignalRef.current = {};
+            autoStrategyResultRef.current = null;
             saveStrategies(next);
             return next;
         });
@@ -413,13 +443,17 @@ const DigitTradingLabInner = () => {
 
         if (ct === 'strategy_builder') {
             if (isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, session.isWaitingForSettlement)) return;
-            const resolved = await resolveStrategySignal();
+            const resolved = config.strategyAutoMarkets
+                ? autoStrategyResultRef.current
+                : await resolveStrategySignal();
             if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) return;
             if (!resolved) {
                 scheduleTrade(ct, generation, 250);
                 return;
             }
+            if (config.strategyAutoMarkets) autoStrategyResultRef.current = null;
             triggeredStrategy = resolved.strategy;
+            if ('symbol' in resolved) tradeSymbol = resolved.symbol;
             prediction = triggeredStrategy.action;
             currentBarrier = triggeredStrategy.actionValue;
             tradeDuration = triggeredStrategy.actionDuration;
@@ -772,6 +806,7 @@ const DigitTradingLabInner = () => {
             lastStrategySignalRef.current = {};
             strategyRuntimeRef.current = {};
             candleCacheRef.current = {};
+            autoStrategyResultRef.current = null;
         }
 
         const startingBalance = parseFloat(client.balance) || 0;
@@ -819,6 +854,8 @@ const DigitTradingLabInner = () => {
             lastStrategySignalRef.current = {};
             strategyRuntimeRef.current = {};
             candleCacheRef.current = {};
+            autoStrategyResultRef.current = null;
+            strategyAutoScannerCleanupRef.current();
         }
         unsubRefs.current[ct]?.();
         unsubRefs.current[ct] = null;
@@ -913,6 +950,7 @@ const DigitTradingLabInner = () => {
             // Clean up auto-scanner and single-market subscriptions
             autoScannerCleanupRef.current();
             singleMarketCleanupRef.current();
+            strategyAutoScannerCleanupRef.current();
         };
     }, [run_panel, summary_card, transactions]);
 
@@ -1140,6 +1178,238 @@ const DigitTradingLabInner = () => {
         return () => { autoScannerCleanupRef.current(); };
     }, [sessions.matches_differs.isRunning, configs.matches_differs.entryCondition, configs.matches_differs.entryConditionMarket, digitMarkets, tickCount]);
 
+    // Every auto-monitored market owns its history, candle cache, runtime state,
+    // and subscription. Unsupported market/action pairs never reach execution.
+    useEffect(() => {
+        strategyAutoScannerCleanupRef.current();
+        strategyAutoScannerCleanupRef.current = () => {};
+        autoStrategyResultRef.current = null;
+        setStrategyScannerMarketCount(0);
+        setStrategyScannerReady(false);
+
+        const enabledStrategies = strategies.filter(strategy => strategy.enabled);
+        const strategyConfig = configsRef.current.strategy_builder;
+        if (
+            !strategyConfig.strategyAutoMarkets ||
+            !sessions.strategy_builder.isRunning ||
+            !runningLoopRef.current.strategy_builder ||
+            !enabledStrategies.length ||
+            !api_base?.api
+        ) return;
+
+        let active = true;
+        const marketStates: StrategyAutoMarketState[] = [];
+        const requiredTickHistory = getStrategyRequiredTickHistory(enabledStrategies);
+
+        const refreshCandles = async (
+            state: StrategyAutoMarketState,
+            granularity: number,
+            requestedCount: number,
+            nowEpoch: number,
+        ) => {
+            const cacheKey = String(granularity);
+            const cached = state.candles[cacheKey];
+            if (cached && cached.requestedCount >= requestedCount && nowEpoch < cached.nextRefreshEpoch) return;
+
+            try {
+                const response: any = await api_base.api?.send({
+                    ticks_history: state.symbol,
+                    end: 'latest',
+                    style: 'candles',
+                    count: requestedCount,
+                    granularity,
+                    adjust_start_time: 1,
+                });
+                if (!active || response?.error || !Array.isArray(response?.candles)) return;
+                state.candles[cacheKey] = {
+                    requestedCount,
+                    nextRefreshEpoch: Math.floor(nowEpoch / granularity) * granularity + granularity,
+                    candles: response.candles.map((candle: any) => ({
+                        epoch: Number(candle.epoch),
+                        open: Number(candle.open),
+                        close: Number(candle.close),
+                        high: Number(candle.high),
+                        low: Number(candle.low),
+                    })),
+                };
+            } catch {
+                if (cached) cached.nextRefreshEpoch = nowEpoch + Math.min(granularity, 5);
+            }
+        };
+
+        const queueMarketEvaluation = (state: StrategyAutoMarketState) => {
+            if (!active) return;
+            if (state.evaluating) {
+                state.pendingEvaluation = true;
+                return;
+            }
+
+            state.evaluating = true;
+            void (async () => {
+                try {
+                    do {
+                        state.pendingEvaluation = false;
+                        const nowEpoch = Math.floor(Date.now() / 1000);
+                        const candleRequirements = new Map<number, number>();
+                        state.strategies.forEach(strategy => strategy.conditions.forEach(condition => {
+                            if (condition.source !== 'candles') return;
+                            const granularity = getCandleTimeframeSeconds(condition.candleTimeframe, condition.candleTimeframeUnit);
+                            candleRequirements.set(
+                                granularity,
+                                Math.max(candleRequirements.get(granularity) || 0, Math.min(5000, condition.candleCount + 2)),
+                            );
+                        }));
+
+                        for (const [granularity, requestedCount] of candleRequirements) {
+                            await refreshCandles(state, granularity, requestedCount, nowEpoch);
+                            if (!active) return;
+                        }
+
+                        const quoteSnapshot = [...state.quotes];
+                        const revision = state.revision;
+                        for (const strategy of state.strategies) {
+                            const conditionSignals: StrategySignal[] = strategy.conditions.map(condition => {
+                                if (condition.source !== 'candles') {
+                                    return evaluateStrategyCondition(condition, quoteSnapshot, state.decimalPlaces);
+                                }
+                                const granularity = getCandleTimeframeSeconds(condition.candleTimeframe, condition.candleTimeframeUnit);
+                                const candles = state.candles[String(granularity)]?.candles || [];
+                                return evaluateCandleCondition(condition, candles, nowEpoch);
+                            });
+                            const setupSignal = combineConditionSignals(strategy, conditionSignals);
+                            const runtimeResult = advanceStrategyRuntime(
+                                strategy,
+                                setupSignal,
+                                quoteSnapshot,
+                                state.decimalPlaces,
+                                revision,
+                                state.runtime[strategy.id],
+                            );
+                            state.runtime[strategy.id] = runtimeResult.state;
+                            if (runtimeResult.signal.matched && !autoStrategyResultRef.current) {
+                                autoStrategyResultRef.current = { symbol: state.symbol, strategy };
+                            }
+                        }
+                    } while (active && state.pendingEvaluation);
+                } finally {
+                    state.evaluating = false;
+                }
+            })();
+        };
+
+        const subscribeMarket = async (market: Awaited<ReturnType<typeof discoverStrategyMarkets>>[number]) => {
+            if (!active || !api_base?.api) return;
+            const marketStrategies = enabledStrategies.filter(strategy =>
+                market.contractTypes.includes(getDerivContractType(strategy.action))
+            );
+            if (!marketStrategies.length) return;
+
+            try {
+                const historyResponse: any = await api_base.api.send({
+                    ticks_history: market.symbol,
+                    end: 'latest',
+                    style: 'ticks',
+                    count: requiredTickHistory,
+                    adjust_start_time: 1,
+                });
+                if (!active || historyResponse?.error) return;
+
+                const rawPrecision = historyResponse?.pip_size
+                    ?? historyResponse?.history?.pip_size
+                    ?? (api_base?.pip_sizes as Record<string, number>)?.[market.symbol];
+                const parsedPrecision = Number(rawPrecision);
+                const quotes: Array<number | string> = (historyResponse?.history?.prices ?? [])
+                    .slice(-requiredTickHistory);
+                const state: StrategyAutoMarketState = {
+                    symbol: market.symbol,
+                    quotes,
+                    decimalPlaces: Number.isInteger(parsedPrecision) && parsedPrecision >= 0 ? parsedPrecision : 2,
+                    revision: 1,
+                    strategies: marketStrategies,
+                    runtime: {},
+                    candles: {},
+                    evaluating: false,
+                    pendingEvaluation: false,
+                    subscriptionId: null,
+                    messageSubscription: null,
+                };
+                marketStates.push(state);
+
+                const subscriptionResponse: any = await api_base.api.send({ ticks: market.symbol, subscribe: 1 });
+                const subscriptionId: string | null = subscriptionResponse?.subscription?.id ?? null;
+                if (!active || subscriptionResponse?.error) {
+                    if (subscriptionId) {
+                        try { api_base.api.send({ forget: subscriptionId }); } catch { /* best-effort */ }
+                    }
+                    return;
+                }
+                state.subscriptionId = subscriptionId;
+
+                if (subscriptionResponse?.tick?.quote !== undefined) {
+                    state.quotes.push(subscriptionResponse.tick.quote);
+                    if (state.quotes.length > requiredTickHistory) {
+                        state.quotes.splice(0, state.quotes.length - requiredTickHistory);
+                    }
+                    state.revision += 1;
+                }
+
+                state.messageSubscription = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
+                    if (!active || !runningLoopRef.current.strategy_builder) return;
+                    if (data?.msg_type !== 'tick' || data?.tick?.symbol !== state.symbol) return;
+                    if (state.subscriptionId && data?.subscription?.id !== state.subscriptionId) return;
+                    if (data?.tick?.quote === undefined) return;
+                    state.quotes.push(data.tick.quote);
+                    if (state.quotes.length > requiredTickHistory) {
+                        state.quotes.splice(0, state.quotes.length - requiredTickHistory);
+                    }
+                    state.revision += 1;
+                    queueMarketEvaluation(state);
+                }) ?? null;
+
+                queueMarketEvaluation(state);
+            } catch {
+                // One unavailable market must not stop the other independent scanners.
+            }
+        };
+
+        const startScanner = async () => {
+            const markets = await discoverStrategyMarkets(enabledStrategies.map(strategy => strategy.action));
+            if (!active) return;
+            const concurrency = 4;
+            for (let index = 0; index < markets.length && active; index += concurrency) {
+                await Promise.all(markets.slice(index, index + concurrency).map(subscribeMarket));
+                if (active) setStrategyScannerMarketCount(marketStates.filter(state => state.subscriptionId).length);
+            }
+            if (active) setStrategyScannerReady(true);
+        };
+
+        const cleanup = () => {
+            if (!active) return;
+            active = false;
+            autoStrategyResultRef.current = null;
+            marketStates.forEach(state => {
+                state.messageSubscription?.unsubscribe?.();
+                state.messageSubscription = null;
+                if (state.subscriptionId && api_base?.api) {
+                    try { api_base.api.send({ forget: state.subscriptionId }); } catch { /* best-effort */ }
+                }
+                state.subscriptionId = null;
+                state.quotes.length = 0;
+                state.runtime = {};
+                state.candles = {};
+            });
+            marketStates.length = 0;
+        };
+
+        strategyAutoScannerCleanupRef.current = cleanup;
+        void startScanner();
+        return cleanup;
+    }, [
+        configs.strategy_builder.strategyAutoMarkets,
+        sessions.strategy_builder.isRunning,
+        strategies,
+    ]);
+
     // ── Non-fast mode: poll for condition trigger in matches/differs ──
     // In normal/medium mode, fireTrade only runs once per settlement cycle.
     // We need a periodic check that re-triggers fireTrade when the condition becomes true.
@@ -1339,11 +1609,27 @@ const DigitTradingLabInner = () => {
                             startHint='Add and enable at least one strategy'
                             hideDuration
                             toolbarContent={(
-                                <div className='dtl__strategy-status'>
-                                    <Text size='s' weight='bold' color='prominent'>Strategy Execution</Text>
-                                    <Text size='xs' color='less-prominent'>
-                                        {strategies.filter(strategy => strategy.enabled).length} enabled of {strategies.length}
-                                    </Text>
+                                <div className='dtl__strategy-toolbar'>
+                                    <div className='dtl__strategy-status'>
+                                        <Text size='s' weight='bold' color='prominent'>Strategy Execution</Text>
+                                        <Text size='xs' color='less-prominent'>
+                                            {strategies.filter(strategy => strategy.enabled).length} enabled of {strategies.length}
+                                        </Text>
+                                    </div>
+                                    <label className='dtl__strategy-auto-toggle' title='Scan each supported market independently using the enabled strategies'>
+                                        <input
+                                            type='checkbox'
+                                            checked={configs.strategy_builder.strategyAutoMarkets}
+                                            onChange={event => updateConfig('strategy_builder', { strategyAutoMarkets: event.target.checked })}
+                                        />
+                                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                                        <span className='dtl__strategy-auto-label'>Auto Markets Monitor</span>
+                                        {sessions.strategy_builder.isRunning && configs.strategy_builder.strategyAutoMarkets && (
+                                            <span className='dtl__strategy-market-count'>
+                                                {strategyScannerReady ? `${strategyScannerMarketCount} markets` : 'Scanning'}
+                                            </span>
+                                        )}
+                                    </label>
                                 </div>
                             )}
                         />
@@ -1965,7 +2251,15 @@ const LandingRuleEditor: React.FC<{
             <>
                 <span className='dtl__strategy-word'>FROM LAST</span>
                 <div className='dtl__strategy-control dtl__strategy-control--sample'>
-                    <NumberField label='Landing percentage sample' value={landing.percentageLookback} onChange={value => onChange({ ...landing, percentageLookback: Math.round(value) })} min={10} max={5000} step={1} noLabel />
+                    <NumberField
+                        label='Landing percentage sample'
+                        value={landing.percentageLookback}
+                        onChange={value => onChange({ ...landing, percentageLookback: Math.round(value) })}
+                        min={MIN_PERCENTAGE_LOOKBACK}
+                        max={MAX_PERCENTAGE_LOOKBACK}
+                        step={1}
+                        noLabel
+                    />
                 </div>
                 <div className='dtl__strategy-control dtl__strategy-control--rank'>
                     <DropdownField
@@ -2005,7 +2299,7 @@ const StrategyConditionEditor: React.FC<{
         <div className='dtl__strategy-condition-row'>
             <div className='dtl__strategy-condition-marker'>{index === 0 ? 'IF' : logic === 'all' ? 'AND' : 'OR'}</div>
             <div className='dtl__strategy-composer'>
-                <span className='dtl__strategy-word'>LAST</span>
+                <span className='dtl__strategy-word'>{condition.source === 'percentage' ? 'IN LAST' : 'LAST'}</span>
                 <div className='dtl__strategy-control dtl__strategy-control--number'>
                     <NumberField
                         label='Analysis length'
@@ -2017,12 +2311,13 @@ const StrategyConditionEditor: React.FC<{
                             : condition.source === 'percentage'
                                 ? update({ percentageLookback: Math.round(value) })
                                 : update({ lookback: Math.round(value) })}
-                        min={condition.source === 'percentage' ? 10 : 1}
-                        max={condition.source === 'percentage' ? 5000 : 1000}
+                        min={condition.source === 'percentage' ? MIN_PERCENTAGE_LOOKBACK : 1}
+                        max={condition.source === 'percentage' ? MAX_PERCENTAGE_LOOKBACK : 1000}
                         step={1}
                         noLabel
                     />
                 </div>
+                {condition.source === 'percentage' && <span className='dtl__strategy-word'>TICKS</span>}
                 <div className='dtl__strategy-control dtl__strategy-control--source'>
                     <DropdownField
                         label='Analysis source'
@@ -2097,7 +2392,6 @@ const StrategyConditionEditor: React.FC<{
 
                 {condition.source === 'percentage' && (
                     <>
-                        <span className='dtl__strategy-word'>DIGITS</span>
                         {rankIsGroup(condition.percentageRank) && (
                             <div className='dtl__strategy-control dtl__strategy-control--scope'>
                                 <DropdownField
@@ -2112,7 +2406,7 @@ const StrategyConditionEditor: React.FC<{
                         <div className='dtl__strategy-control dtl__strategy-control--rank'>
                             <DropdownField label='Digit percentage rank' value={condition.percentageRank} options={PERCENTAGE_RANK_OPTIONS} onChange={value => update({ percentageRank: value as PercentageRank })} noLabel />
                         </div>
-                        <span className='dtl__strategy-word'>ARE</span>
+                        <span className='dtl__strategy-word'>{rankIsGroup(condition.percentageRank) ? 'ARE' : 'IS'}</span>
                         <div className='dtl__strategy-control dtl__strategy-control--condition'>
                             <DropdownField label='Ranked digit test' value={condition.percentageTest} options={RANKED_DIGIT_TEST_OPTIONS} onChange={value => update({ percentageTest: value as RankedDigitTest })} noLabel />
                         </div>

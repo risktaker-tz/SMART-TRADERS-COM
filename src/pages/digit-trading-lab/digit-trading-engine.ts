@@ -40,6 +40,13 @@ export interface ContractTypeConfig {
     prediction: PredictionSide | null;
     entryCondition: EntryCondition; // matches/differs only
     entryConditionMarket: EntryConditionMarket; // '__auto__' for all markets, or specific symbol
+    strategyAutoMarkets: boolean; // strategy builder only
+}
+
+export interface StrategyMarketSupport {
+    symbol: string;
+    display_name: string;
+    contractTypes: string[];
 }
 
 export interface SessionState {
@@ -77,6 +84,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     prediction: null,
     entryCondition: 'none',
     entryConditionMarket: '__auto__',
+    strategyAutoMarkets: false,
 };
 
 export const DEFAULT_SESSION: SessionState = {
@@ -576,10 +584,38 @@ export function getDigitMarkets(): { symbol: string; display_name: string }[] {
 let digitMarketsCacheKey = '';
 let digitMarketsCache: { symbol: string; display_name: string }[] = [];
 let digitMarketsPromise: Promise<{ symbol: string; display_name: string }[]> | null = null;
+const marketContractTypesCache = new Map<string, string[]>();
+const marketContractTypesPromises = new Map<string, Promise<string[]>>();
 
-export async function discoverDigitMarkets(): Promise<{ symbol: string; display_name: string }[]> {
+async function getMarketContractTypes(symbol: string): Promise<string[]> {
+    const cached = marketContractTypesCache.get(symbol);
+    if (cached) return cached;
+    const pending = marketContractTypesPromises.get(symbol);
+    if (pending) return pending;
+
+    const request = (async () => {
+        try {
+            const response: any = await api_base.api?.send({ contracts_for: symbol });
+            const contractTypes = Array.from(new Set<string>(
+                (response?.contracts_for?.available ?? [])
+                    .map((contract: any) => String(contract?.contract_type || ''))
+                    .filter(Boolean),
+            ));
+            marketContractTypesCache.set(symbol, contractTypes);
+            return contractTypes;
+        } catch {
+            return [];
+        } finally {
+            marketContractTypesPromises.delete(symbol);
+        }
+    })();
+
+    marketContractTypesPromises.set(symbol, request);
+    return request;
+}
+
+async function resolveMarketCandidates(): Promise<{ symbol: string; display_name: string }[]> {
     if (!api_base?.api) return getDigitMarkets();
-
     if (!api_base.active_symbols?.length && api_base.active_symbols_promise) {
         try { await api_base.active_symbols_promise; } catch { /* use any available symbols */ }
     }
@@ -591,6 +627,11 @@ export async function discoverDigitMarkets(): Promise<{ symbol: string; display_
             candidates = filterDigitMarketCandidates(response?.active_symbols ?? []);
         } catch { /* return an empty supported-market list */ }
     }
+    return candidates;
+}
+
+export async function discoverDigitMarkets(): Promise<{ symbol: string; display_name: string }[]> {
+    const candidates = await resolveMarketCandidates();
     const cacheKey = candidates.map(market => market.symbol).sort().join('|');
     if (cacheKey === digitMarketsCacheKey && digitMarketsCache.length) return digitMarketsCache;
     if (digitMarketsPromise && cacheKey === digitMarketsCacheKey) return digitMarketsPromise;
@@ -603,14 +644,8 @@ export async function discoverDigitMarkets(): Promise<{ symbol: string; display_
         for (let index = 0; index < candidates.length; index += concurrency) {
             const batch = candidates.slice(index, index + concurrency);
             const results = await Promise.all(batch.map(async market => {
-                try {
-                    const response: any = await api_base.api?.send({ contracts_for: market.symbol });
-                    const available = response?.contracts_for?.available ?? [];
-                    const types = new Set(available.map((contract: any) => contract.contract_type));
-                    return types.has('DIGITMATCH') && types.has('DIGITDIFF') ? market : null;
-                } catch {
-                    return null;
-                }
+                const types = new Set(await getMarketContractTypes(market.symbol));
+                return types.has('DIGITMATCH') && types.has('DIGITDIFF') ? market : null;
             }));
             supported.push(...results.filter((market): market is { symbol: string; display_name: string } => Boolean(market)));
         }
@@ -624,6 +659,27 @@ export async function discoverDigitMarkets(): Promise<{ symbol: string; display_
     } finally {
         digitMarketsPromise = null;
     }
+}
+
+export async function discoverStrategyMarkets(actions: PredictionSide[]): Promise<StrategyMarketSupport[]> {
+    const requiredTypes = new Set(actions.map(getDerivContractType));
+    if (!requiredTypes.size) return [];
+    const candidates = await resolveMarketCandidates();
+    const supported: StrategyMarketSupport[] = [];
+    const concurrency = 4;
+
+    for (let index = 0; index < candidates.length; index += concurrency) {
+        const batch = candidates.slice(index, index + concurrency);
+        const results = await Promise.all(batch.map(async market => {
+            const contractTypes = await getMarketContractTypes(market.symbol);
+            return contractTypes.some(contractType => requiredTypes.has(contractType))
+                ? { ...market, contractTypes }
+                : null;
+        }));
+        supported.push(...results.filter((market): market is StrategyMarketSupport => Boolean(market)));
+    }
+
+    return supported;
 }
 
 export function getLastDigitForSymbol(quote: number | string, symbol: string): number | null {
