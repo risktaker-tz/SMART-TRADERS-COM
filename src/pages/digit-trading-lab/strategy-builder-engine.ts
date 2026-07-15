@@ -1,30 +1,90 @@
 import { DurationUnit, PredictionSide } from './digit-trading-engine';
 
-export type StrategyConditionSource = 'digits' | 'moves' | 'candles';
-export type DigitMoveCondition =
+export type StrategyConditionSource = 'digits' | 'moves' | 'candles' | 'percentage';
+export type StrategyLogic = 'all' | 'any';
+export type DigitConditionOperator =
     | 'even'
     | 'odd'
     | 'over'
     | 'under'
     | 'equal'
-    | 'rise'
-    | 'fall'
-    | 'only_ups'
-    | 'only_downs';
+    | 'match'
+    | 'differs'
+    | 'above_barrier'
+    | 'below_barrier'
+    | 'within_group';
+export type MovementConditionOperator = 'rise' | 'fall' | 'only_ups' | 'only_downs';
 export type CandleDirection = 'bullish' | 'bearish';
 export type CandleTimeframeUnit = 's' | 'm' | 'h' | 'd';
+export type DigitGroupPreset = 'low_0_4' | 'mid_3_6' | 'high_5_9' | 'custom';
+export type PercentageRank =
+    | `most_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`
+    | `least_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`
+    | `top_${2 | 3 | 4 | 5}`
+    | `bottom_${2 | 3 | 4 | 5}`;
+export type RankedDigitTest = 'even' | 'odd' | 'above' | 'below' | 'exact' | 'within_group';
+export type RankedGroupScope = 'any' | 'all';
+export type LandingRuleType = 'any_odd' | 'any_even' | 'above' | 'below' | 'exact' | 'group' | 'ranked';
+export type ConfirmationMode =
+    | 'none'
+    | 'exact_same'
+    | 'at_least_same'
+    | 'exact_opposite'
+    | 'at_least_opposite'
+    | 'sequence_breakout';
+export type ReferenceDirection = 'rise' | 'fall';
+export type StrategyRuntimePhase = 'setup' | 'breakout' | 'confirmation' | 'confirmation_breakout';
 
-export interface StrategyRule {
+export interface StrategyCondition {
     id: string;
-    enabled: boolean;
     source: StrategyConditionSource;
     lookback: number;
-    condition: DigitMoveCondition;
-    conditionValue: number;
+    digitOperator: DigitConditionOperator;
+    digitValue: number;
+    groupPreset: DigitGroupPreset;
+    customGroup: string;
+    movementOperator: MovementConditionOperator;
     candleCount: number;
     candleTimeframe: number;
     candleTimeframeUnit: CandleTimeframeUnit;
     candleDirection: CandleDirection;
+    percentageLookback: number;
+    percentageRank: PercentageRank;
+    percentageTest: RankedDigitTest;
+    percentageScope: RankedGroupScope;
+    percentageValue: number;
+    percentageGroupPreset: DigitGroupPreset;
+    percentageCustomGroup: string;
+}
+
+export interface LandingRule {
+    type: LandingRuleType;
+    value: number;
+    groupPreset: DigitGroupPreset;
+    customGroup: string;
+    rank: PercentageRank;
+    percentageLookback: number;
+}
+
+export interface StrategyBreakout {
+    enabled: boolean;
+    landing: LandingRule;
+}
+
+export interface StrategyConfirmation {
+    mode: ConfirmationMode;
+    referenceDirection: ReferenceDirection;
+    count: number;
+    landing: LandingRule;
+}
+
+export interface StrategyRule {
+    id: string;
+    enabled: boolean;
+    logic: StrategyLogic;
+    conditions: StrategyCondition[];
+    breakout: StrategyBreakout;
+    confirmation: StrategyConfirmation;
     action: PredictionSide;
     actionValue: number;
     actionDuration: number;
@@ -32,9 +92,19 @@ export interface StrategyRule {
 }
 
 export type StrategyDraft = Omit<StrategyRule, 'id' | 'enabled'>;
-export type StrategyRuleInput = Omit<Partial<StrategyRule>, 'source'> & {
+
+interface LegacyStrategyFields {
     source?: StrategyConditionSource | 'digits_moves';
-};
+    lookback?: number;
+    condition?: string;
+    conditionValue?: number;
+    candleCount?: number;
+    candleTimeframe?: number;
+    candleTimeframeUnit?: CandleTimeframeUnit;
+    candleDirection?: CandleDirection;
+}
+
+export type StrategyRuleInput = Partial<StrategyRule> & LegacyStrategyFields;
 
 export interface StrategyCandle {
     epoch: number;
@@ -54,22 +124,86 @@ export interface StrategySignalCandidate {
     signal: StrategySignal;
 }
 
-export const DIGIT_CONDITION_OPTIONS: { value: DigitMoveCondition; label: string }[] = [
+export interface StrategyRuntimeState {
+    phase: StrategyRuntimePhase;
+    armedRevision: number;
+    lastRevision: number;
+    previousQuote: number | null;
+    sequenceCount: number;
+}
+
+export interface StrategyRuntimeResult {
+    state: StrategyRuntimeState;
+    signal: StrategySignal;
+}
+
+export const DIGIT_CONDITION_OPTIONS: { value: DigitConditionOperator; label: string }[] = [
     { value: 'even', label: 'Even' },
     { value: 'odd', label: 'Odd' },
     { value: 'over', label: 'Over' },
     { value: 'under', label: 'Under' },
     { value: 'equal', label: 'Equal To' },
+    { value: 'match', label: 'Match' },
+    { value: 'differs', label: 'Differs' },
+    { value: 'above_barrier', label: 'Above Barrier' },
+    { value: 'below_barrier', label: 'Below Barrier' },
+    { value: 'within_group', label: 'Within Group' },
 ];
 
-export const MOVE_CONDITION_OPTIONS: { value: DigitMoveCondition; label: string }[] = [
+export const MOVE_CONDITION_OPTIONS: { value: MovementConditionOperator; label: string }[] = [
     { value: 'rise', label: 'Rise' },
     { value: 'fall', label: 'Fall' },
     { value: 'only_ups', label: 'Only Ups' },
     { value: 'only_downs', label: 'Only Downs' },
 ];
 
-export const STRATEGY_CONDITION_OPTIONS = [...DIGIT_CONDITION_OPTIONS, ...MOVE_CONDITION_OPTIONS];
+export const DIGIT_GROUP_OPTIONS: { value: DigitGroupPreset; label: string }[] = [
+    { value: 'low_0_4', label: 'Low 0-4' },
+    { value: 'mid_3_6', label: 'Mid 3-6' },
+    { value: 'high_5_9', label: 'High 5-9' },
+    { value: 'custom', label: 'Custom Group' },
+];
+
+export const PERCENTAGE_RANK_OPTIONS: { value: PercentageRank; label: string }[] = [
+    ...Array.from({ length: 9 }, (_, index) => ({
+        value: `most_${index + 1}` as PercentageRank,
+        label: `${index + 1}${index === 0 ? 'st' : index === 1 ? 'nd' : index === 2 ? 'rd' : 'th'} Most Appearing`,
+    })),
+    ...Array.from({ length: 9 }, (_, index) => ({
+        value: `least_${index + 1}` as PercentageRank,
+        label: `${index + 1}${index === 0 ? 'st' : index === 1 ? 'nd' : index === 2 ? 'rd' : 'th'} Least Appearing`,
+    })),
+    ...([2, 3, 4, 5] as const).map(size => ({ value: `top_${size}` as PercentageRank, label: `Top ${size}` })),
+    ...([2, 3, 4, 5] as const).map(size => ({ value: `bottom_${size}` as PercentageRank, label: `Bottom ${size}` })),
+];
+
+export const RANKED_DIGIT_TEST_OPTIONS: { value: RankedDigitTest; label: string }[] = [
+    { value: 'even', label: 'Even' },
+    { value: 'odd', label: 'Odd' },
+    { value: 'above', label: 'Above' },
+    { value: 'below', label: 'Below' },
+    { value: 'exact', label: 'Exact Digit' },
+    { value: 'within_group', label: 'Within Group' },
+];
+
+export const LANDING_RULE_OPTIONS: { value: LandingRuleType; label: string }[] = [
+    { value: 'any_odd', label: 'Any Odd' },
+    { value: 'any_even', label: 'Any Even' },
+    { value: 'above', label: 'Above Barrier' },
+    { value: 'below', label: 'Below Barrier' },
+    { value: 'exact', label: 'Exact Digit' },
+    { value: 'group', label: 'Digit Group' },
+    { value: 'ranked', label: 'Ranked Digit' },
+];
+
+export const CONFIRMATION_MODE_OPTIONS: { value: ConfirmationMode; label: string }[] = [
+    { value: 'none', label: 'No Confirmation' },
+    { value: 'exact_same', label: 'Exact Same-Direction Ticks' },
+    { value: 'at_least_same', label: 'At Least Same-Direction Ticks' },
+    { value: 'exact_opposite', label: 'Exact Opposite-Direction Ticks' },
+    { value: 'at_least_opposite', label: 'At Least Opposite-Direction Ticks' },
+    { value: 'sequence_breakout', label: 'Breakout After Tick Sequence' },
+];
 
 export const STRATEGY_ACTION_OPTIONS: { value: PredictionSide; label: string }[] = [
     { value: 'over', label: 'Over' },
@@ -84,26 +218,12 @@ export const STRATEGY_ACTION_OPTIONS: { value: PredictionSide; label: string }[]
     { value: 'only_downs', label: 'Only Downs' },
 ];
 
-export const DEFAULT_STRATEGY_DRAFT: StrategyDraft = {
-    source: 'digits',
-    lookback: 2,
-    condition: 'even',
-    conditionValue: 5,
-    candleCount: 2,
-    candleTimeframe: 1,
-    candleTimeframeUnit: 'm',
-    candleDirection: 'bullish',
-    action: 'even',
-    actionValue: 5,
-    actionDuration: 1,
-    actionDurationUnit: 't',
-};
-
 const STRATEGY_STORAGE_KEY = 'digit_trading_lab_strategies';
-const DIGIT_VALUE_CONDITIONS = new Set<DigitMoveCondition>(['over', 'under', 'equal']);
-const DIGIT_CONDITIONS = new Set<DigitMoveCondition>(['even', 'odd', 'over', 'under', 'equal']);
-const MOVE_CONDITIONS = new Set<DigitMoveCondition>(['rise', 'fall', 'only_ups', 'only_downs']);
+const DIGIT_VALUE_OPERATORS = new Set<DigitConditionOperator>([
+    'over', 'under', 'equal', 'match', 'differs', 'above_barrier', 'below_barrier',
+]);
 const BARRIER_ACTIONS = new Set<PredictionSide>(['over', 'under', 'matches', 'differs']);
+const GROUP_RANKS = new Set<PercentageRank>(['top_2', 'top_3', 'top_4', 'top_5', 'bottom_2', 'bottom_3', 'bottom_4', 'bottom_5']);
 
 const clampInteger = (value: unknown, min: number, max: number, fallback: number) => {
     const parsed = Number(value);
@@ -111,12 +231,78 @@ const clampInteger = (value: unknown, min: number, max: number, fallback: number
     return Math.min(max, Math.max(min, Math.round(parsed)));
 };
 
-export function conditionRequiresValue(condition: DigitMoveCondition): boolean {
-    return DIGIT_VALUE_CONDITIONS.has(condition);
+const optionIncludes = <T extends string>(options: { value: T }[], value: unknown): value is T =>
+    options.some(option => option.value === value);
+
+const createId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+export const createDefaultLandingRule = (): LandingRule => ({
+    type: 'any_odd',
+    value: 5,
+    groupPreset: 'low_0_4',
+    customGroup: '1,3,5,7,9',
+    rank: 'most_1',
+    percentageLookback: 100,
+});
+
+export const createDefaultCondition = (source: StrategyConditionSource = 'digits'): StrategyCondition => ({
+    id: createId('condition'),
+    source,
+    lookback: 2,
+    digitOperator: 'even',
+    digitValue: 5,
+    groupPreset: 'low_0_4',
+    customGroup: '0,1,2,3,4',
+    movementOperator: 'rise',
+    candleCount: 2,
+    candleTimeframe: 1,
+    candleTimeframeUnit: 'm',
+    candleDirection: 'bullish',
+    percentageLookback: 100,
+    percentageRank: 'most_1',
+    percentageTest: 'even',
+    percentageScope: 'any',
+    percentageValue: 5,
+    percentageGroupPreset: 'low_0_4',
+    percentageCustomGroup: '0,1,2,3,4',
+});
+
+export const createDefaultStrategyDraft = (): StrategyDraft => ({
+    logic: 'all',
+    conditions: [createDefaultCondition()],
+    breakout: { enabled: false, landing: createDefaultLandingRule() },
+    confirmation: {
+        mode: 'none',
+        referenceDirection: 'rise',
+        count: 2,
+        landing: createDefaultLandingRule(),
+    },
+    action: 'even',
+    actionValue: 5,
+    actionDuration: 1,
+    actionDurationUnit: 't',
+});
+
+export const DEFAULT_STRATEGY_DRAFT: StrategyDraft = createDefaultStrategyDraft();
+
+export function conditionRequiresValue(condition: DigitConditionOperator): boolean {
+    return DIGIT_VALUE_OPERATORS.has(condition);
 }
 
 export function actionRequiresBarrier(action: PredictionSide): boolean {
     return BARRIER_ACTIONS.has(action);
+}
+
+export function rankIsGroup(rank: PercentageRank): boolean {
+    return GROUP_RANKS.has(rank);
+}
+
+export function landingRequiresValue(type: LandingRuleType): boolean {
+    return type === 'above' || type === 'below' || type === 'exact';
+}
+
+export function landingRequiresGroup(type: LandingRuleType): boolean {
+    return type === 'group';
 }
 
 export function getCandleTimeframeSeconds(value: number, unit: CandleTimeframeUnit): number {
@@ -143,52 +329,126 @@ export function getStrategyDurationLimits(action: PredictionSide, unit: Duration
     return { min: 1, max: 10 };
 }
 
-export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: string): StrategyRule {
-    const requestedCondition = STRATEGY_CONDITION_OPTIONS.some(option => option.value === rule.condition)
-        ? rule.condition as DigitMoveCondition
-        : DEFAULT_STRATEGY_DRAFT.condition;
-    const storedSource = String(rule.source || '');
+export function parseDigitGroup(preset: DigitGroupPreset, customGroup: string): number[] {
+    if (preset === 'low_0_4') return [0, 1, 2, 3, 4];
+    if (preset === 'mid_3_6') return [3, 4, 5, 6];
+    if (preset === 'high_5_9') return [5, 6, 7, 8, 9];
+    return Array.from(new Set(String(customGroup || '')
+        .split(/[\s,]+/)
+        .map(value => Number(value))
+        .filter(value => Number.isInteger(value) && value >= 0 && value <= 9)))
+        .sort((left, right) => left - right);
+}
+
+const normalizeLanding = (landing?: Partial<LandingRule>): LandingRule => {
+    const fallback = createDefaultLandingRule();
+    return {
+        type: optionIncludes(LANDING_RULE_OPTIONS, landing?.type) ? landing.type : fallback.type,
+        value: clampInteger(landing?.value, 0, 9, fallback.value),
+        groupPreset: optionIncludes(DIGIT_GROUP_OPTIONS, landing?.groupPreset) ? landing.groupPreset : fallback.groupPreset,
+        customGroup: String(landing?.customGroup ?? fallback.customGroup),
+        rank: optionIncludes(PERCENTAGE_RANK_OPTIONS, landing?.rank) ? landing.rank : fallback.rank,
+        percentageLookback: clampInteger(landing?.percentageLookback, 10, 5000, fallback.percentageLookback),
+    };
+};
+
+export function normalizeStrategyCondition(input: Partial<StrategyCondition>, fallbackId?: string): StrategyCondition {
+    const fallback = createDefaultCondition(optionIncludes([
+        { value: 'digits' }, { value: 'moves' }, { value: 'candles' }, { value: 'percentage' },
+    ], input.source) ? input.source : 'digits');
+    return {
+        id: String(input.id || fallbackId || fallback.id),
+        source: fallback.source,
+        lookback: clampInteger(input.lookback, 1, 1000, fallback.lookback),
+        digitOperator: optionIncludes(DIGIT_CONDITION_OPTIONS, input.digitOperator) ? input.digitOperator : fallback.digitOperator,
+        digitValue: clampInteger(input.digitValue, 0, 9, fallback.digitValue),
+        groupPreset: optionIncludes(DIGIT_GROUP_OPTIONS, input.groupPreset) ? input.groupPreset : fallback.groupPreset,
+        customGroup: String(input.customGroup ?? fallback.customGroup),
+        movementOperator: optionIncludes(MOVE_CONDITION_OPTIONS, input.movementOperator) ? input.movementOperator : fallback.movementOperator,
+        candleCount: clampInteger(input.candleCount, 1, 1000, fallback.candleCount),
+        candleTimeframe: clampInteger(input.candleTimeframe, 1, 9999, fallback.candleTimeframe),
+        candleTimeframeUnit: ['s', 'm', 'h', 'd'].includes(String(input.candleTimeframeUnit))
+            ? input.candleTimeframeUnit as CandleTimeframeUnit
+            : fallback.candleTimeframeUnit,
+        candleDirection: input.candleDirection === 'bearish' ? 'bearish' : 'bullish',
+        percentageLookback: clampInteger(input.percentageLookback, 10, 5000, fallback.percentageLookback),
+        percentageRank: optionIncludes(PERCENTAGE_RANK_OPTIONS, input.percentageRank) ? input.percentageRank : fallback.percentageRank,
+        percentageTest: optionIncludes(RANKED_DIGIT_TEST_OPTIONS, input.percentageTest) ? input.percentageTest : fallback.percentageTest,
+        percentageScope: input.percentageScope === 'all' ? 'all' : 'any',
+        percentageValue: clampInteger(input.percentageValue, 0, 9, fallback.percentageValue),
+        percentageGroupPreset: optionIncludes(DIGIT_GROUP_OPTIONS, input.percentageGroupPreset)
+            ? input.percentageGroupPreset
+            : fallback.percentageGroupPreset,
+        percentageCustomGroup: String(input.percentageCustomGroup ?? fallback.percentageCustomGroup),
+    };
+}
+
+const legacyCondition = (rule: StrategyRuleInput): StrategyCondition => {
+    const storedSource = String(rule.source || 'digits');
+    const storedCondition = String(rule.condition || 'even');
+    const movementOperators = new Set(['rise', 'fall', 'only_ups', 'only_downs']);
     const source: StrategyConditionSource = storedSource === 'candles'
         ? 'candles'
-        : storedSource === 'moves' || (storedSource === 'digits_moves' && MOVE_CONDITIONS.has(requestedCondition))
+        : storedSource === 'moves' || (storedSource === 'digits_moves' && movementOperators.has(storedCondition))
             ? 'moves'
-            : 'digits';
-    const condition = source === 'moves'
-        ? (MOVE_CONDITIONS.has(requestedCondition) ? requestedCondition : 'rise')
-        : (DIGIT_CONDITIONS.has(requestedCondition) ? requestedCondition : 'even');
-    const action = STRATEGY_ACTION_OPTIONS.some(option => option.value === rule.action)
-        ? rule.action as PredictionSide
-        : DEFAULT_STRATEGY_DRAFT.action;
-    const candleTimeframeUnit = ['s', 'm', 'h', 'd'].includes(String(rule.candleTimeframeUnit))
-        ? rule.candleTimeframeUnit as CandleTimeframeUnit
-        : DEFAULT_STRATEGY_DRAFT.candleTimeframeUnit;
+            : storedSource === 'percentage' ? 'percentage' : 'digits';
+    const condition = createDefaultCondition(source);
+    return normalizeStrategyCondition({
+        ...condition,
+        lookback: rule.lookback,
+        digitOperator: optionIncludes(DIGIT_CONDITION_OPTIONS, storedCondition) ? storedCondition : condition.digitOperator,
+        digitValue: rule.conditionValue,
+        movementOperator: optionIncludes(MOVE_CONDITION_OPTIONS, storedCondition) ? storedCondition : condition.movementOperator,
+        candleCount: rule.candleCount,
+        candleTimeframe: rule.candleTimeframe,
+        candleTimeframeUnit: rule.candleTimeframeUnit,
+        candleDirection: rule.candleDirection,
+    });
+};
+
+export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: string): StrategyRule {
+    const fallback = createDefaultStrategyDraft();
+    const action = optionIncludes(STRATEGY_ACTION_OPTIONS, rule.action) ? rule.action : fallback.action;
     const requestedUnit = ['t', 's', 'm', 'h', 'd'].includes(String(rule.actionDurationUnit))
         ? rule.actionDurationUnit as DurationUnit
-        : DEFAULT_STRATEGY_DRAFT.actionDurationUnit;
+        : fallback.actionDurationUnit;
     const actionDurationUnit = action === 'rise' || action === 'fall' ? requestedUnit : 't';
     const durationLimits = getStrategyDurationLimits(action, actionDurationUnit);
+    const conditions = Array.isArray(rule.conditions) && rule.conditions.length
+        ? rule.conditions.slice(0, 20).map((condition, index) => normalizeStrategyCondition(condition, `condition-${index}`))
+        : [legacyCondition(rule)];
+    const confirmationMode = optionIncludes(CONFIRMATION_MODE_OPTIONS, rule.confirmation?.mode)
+        ? rule.confirmation.mode
+        : fallback.confirmation.mode;
 
     return {
-        id: String(rule.id || fallbackId || `strategy-${Date.now()}`),
+        id: String(rule.id || fallbackId || createId('strategy')),
         enabled: rule.enabled !== false,
-        source,
-        lookback: clampInteger(rule.lookback, 1, 1000, DEFAULT_STRATEGY_DRAFT.lookback),
-        condition,
-        conditionValue: clampInteger(rule.conditionValue, 0, 9, DEFAULT_STRATEGY_DRAFT.conditionValue),
-        candleCount: clampInteger(rule.candleCount, 1, 1000, DEFAULT_STRATEGY_DRAFT.candleCount),
-        candleTimeframe: clampInteger(rule.candleTimeframe, 1, 9999, DEFAULT_STRATEGY_DRAFT.candleTimeframe),
-        candleTimeframeUnit,
-        candleDirection: rule.candleDirection === 'bearish' ? 'bearish' : 'bullish',
+        logic: rule.logic === 'any' ? 'any' : 'all',
+        conditions,
+        breakout: {
+            enabled: rule.breakout?.enabled === true,
+            landing: normalizeLanding(rule.breakout?.landing),
+        },
+        confirmation: {
+            mode: confirmationMode,
+            referenceDirection: rule.confirmation?.referenceDirection === 'fall' ? 'fall' : 'rise',
+            count: clampInteger(rule.confirmation?.count, 1, 100, fallback.confirmation.count),
+            landing: normalizeLanding(rule.confirmation?.landing),
+        },
         action,
-        actionValue: clampInteger(rule.actionValue, 0, 9, DEFAULT_STRATEGY_DRAFT.actionValue),
+        actionValue: clampInteger(rule.actionValue, 0, 9, fallback.actionValue),
         actionDuration: clampInteger(rule.actionDuration, durationLimits.min, durationLimits.max, durationLimits.min),
         actionDurationUnit,
     };
 }
 
 export function createStrategyRule(draft: StrategyDraft): StrategyRule {
-    const suffix = Math.random().toString(36).slice(2, 8);
-    return normalizeStrategyRule({ ...draft, id: `strategy-${Date.now()}-${suffix}`, enabled: true });
+    return normalizeStrategyRule({ ...draft, id: createId('strategy'), enabled: true });
+}
+
+export function duplicateStrategyRule(strategy: StrategyRule): StrategyRule {
+    return normalizeStrategyRule({ ...strategy, id: createId('strategy-copy'), enabled: strategy.enabled });
 }
 
 export function loadStrategies(): StrategyRule[] {
@@ -205,7 +465,7 @@ export function saveStrategies(strategies: StrategyRule[]): void {
     try {
         localStorage.setItem(STRATEGY_STORAGE_KEY, JSON.stringify(strategies.map(rule => normalizeStrategyRule(rule))));
     } catch {
-        // Strategy persistence is helpful but must never interrupt trading.
+        // Persistence must never interrupt a running strategy.
     }
 }
 
@@ -214,47 +474,108 @@ const getLastDigit = (quote: number, decimalPlaces: number) => {
     return Number.isInteger(digit) ? digit : null;
 };
 
-export function evaluateDigitMoveStrategy(
-    strategy: StrategyRule,
+const getNumericQuotes = (quotes: Array<number | string>) => quotes.map(Number).filter(Number.isFinite);
+
+export function getDigitsFromQuotes(
+    quotes: Array<number | string>,
+    decimalPlaces: number | null,
+    count?: number,
+): number[] {
+    const numericQuotes = getNumericQuotes(quotes);
+    const window = count ? numericQuotes.slice(-Math.max(1, count)) : numericQuotes;
+    const precision = Number.isInteger(decimalPlaces) && Number(decimalPlaces) >= 0 ? Number(decimalPlaces) : 2;
+    return window.map(quote => getLastDigit(quote, precision)).filter((digit): digit is number => digit !== null);
+}
+
+export function getRankedDigits(
+    quotes: Array<number | string>,
+    decimalPlaces: number | null,
+    lookback: number,
+    rank: PercentageRank,
+): number[] {
+    const sampleSize = Math.max(10, Math.round(lookback));
+    const digits = getDigitsFromQuotes(quotes, decimalPlaces, sampleSize);
+    if (digits.length < sampleSize) return [];
+    const counts = Array(10).fill(0) as number[];
+    digits.forEach(digit => { counts[digit] += 1; });
+    const most = Array.from({ length: 10 }, (_, digit) => digit)
+        .sort((left, right) => counts[right] - counts[left] || left - right);
+    const least = Array.from({ length: 10 }, (_, digit) => digit)
+        .sort((left, right) => counts[left] - counts[right] || left - right);
+    const [kind, rawPosition] = rank.split('_');
+    const position = Number(rawPosition);
+    if (kind === 'most') return position >= 1 && position <= 9 ? [most[position - 1]] : [];
+    if (kind === 'least') return position >= 1 && position <= 9 ? [least[position - 1]] : [];
+    if (kind === 'top') return most.slice(0, position);
+    return least.slice(0, position);
+}
+
+const testDigit = (digit: number, test: RankedDigitTest, value: number, group: number[]) => {
+    switch (test) {
+        case 'even': return digit % 2 === 0;
+        case 'odd': return digit % 2 !== 0;
+        case 'above': return digit > value;
+        case 'below': return digit < value;
+        case 'exact': return digit === value;
+        case 'within_group': return group.includes(digit);
+        default: return false;
+    }
+};
+
+export function evaluateStrategyCondition(
+    condition: StrategyCondition,
     quotes: Array<number | string>,
     decimalPlaces: number | null,
 ): StrategySignal {
-    const numericQuotes = quotes.map(Number).filter(Number.isFinite);
-    const lookback = Math.max(1, strategy.lookback);
-    const precision = Number.isInteger(decimalPlaces) && Number(decimalPlaces) >= 0 ? Number(decimalPlaces) : 2;
+    const numericQuotes = getNumericQuotes(quotes);
 
-    if (strategy.source === 'digits') {
-        if (numericQuotes.length < lookback) return { matched: false, signalKey: '' };
-        const window = numericQuotes.slice(-lookback);
-        const digits = window.map(quote => getLastDigit(quote, precision));
-        if (digits.some(digit => digit === null)) return { matched: false, signalKey: '' };
-        const values = digits as number[];
-        const target = strategy.conditionValue;
-        const matched = values.every(digit => {
-            switch (strategy.condition) {
+    if (condition.source === 'digits') {
+        const digits = getDigitsFromQuotes(numericQuotes, decimalPlaces, condition.lookback);
+        if (digits.length < condition.lookback) return { matched: false, signalKey: '' };
+        const group = parseDigitGroup(condition.groupPreset, condition.customGroup);
+        const matched = digits.every(digit => {
+            switch (condition.digitOperator) {
                 case 'even': return digit % 2 === 0;
                 case 'odd': return digit % 2 !== 0;
-                case 'over': return digit > target;
-                case 'under': return digit < target;
-                case 'equal': return digit === target;
+                case 'over':
+                case 'above_barrier': return digit > condition.digitValue;
+                case 'under':
+                case 'below_barrier': return digit < condition.digitValue;
+                case 'equal':
+                case 'match': return digit === condition.digitValue;
+                case 'differs': return digit !== condition.digitValue;
+                case 'within_group': return group.includes(digit);
                 default: return false;
             }
         });
-        return { matched, signalKey: `digits:${strategy.id}:${values.join(',')}:${window.join(',')}` };
+        return { matched, signalKey: `digits:${condition.id}:${digits.join(',')}` };
     }
 
-    if (strategy.source !== 'moves' || numericQuotes.length < lookback + 1) return { matched: false, signalKey: '' };
-    const window = numericQuotes.slice(-(lookback + 1));
-    const moves = window.slice(1).map((quote, index) => quote - window[index]);
-    let matched = false;
-    switch (strategy.condition) {
-        case 'rise': matched = window[window.length - 1] > window[0]; break;
-        case 'fall': matched = window[window.length - 1] < window[0]; break;
-        case 'only_ups': matched = moves.every(move => move > 0); break;
-        case 'only_downs': matched = moves.every(move => move < 0); break;
-        default: break;
+    if (condition.source === 'moves') {
+        if (numericQuotes.length < condition.lookback + 1) return { matched: false, signalKey: '' };
+        const window = numericQuotes.slice(-(condition.lookback + 1));
+        const moves = window.slice(1).map((quote, index) => quote - window[index]);
+        let matched = false;
+        switch (condition.movementOperator) {
+            case 'rise': matched = window[window.length - 1] > window[0]; break;
+            case 'fall': matched = window[window.length - 1] < window[0]; break;
+            case 'only_ups': matched = moves.every(move => move > 0); break;
+            case 'only_downs': matched = moves.every(move => move < 0); break;
+            default: break;
+        }
+        return { matched, signalKey: `moves:${condition.id}:${window.join(',')}` };
     }
-    return { matched, signalKey: `moves:${strategy.id}:${window.join(',')}` };
+
+    if (condition.source === 'percentage') {
+        const ranked = getRankedDigits(quotes, decimalPlaces, condition.percentageLookback, condition.percentageRank);
+        if (!ranked.length) return { matched: false, signalKey: '' };
+        const group = parseDigitGroup(condition.percentageGroupPreset, condition.percentageCustomGroup);
+        const results = ranked.map(digit => testDigit(digit, condition.percentageTest, condition.percentageValue, group));
+        const matched = condition.percentageScope === 'all' ? results.every(Boolean) : results.some(Boolean);
+        return { matched, signalKey: `percentage:${condition.id}:${condition.percentageRank}:${ranked.join(',')}` };
+    }
+
+    return { matched: false, signalKey: '' };
 }
 
 export function getClosedCandles(candles: StrategyCandle[], granularity: number, nowEpoch: number): StrategyCandle[] {
@@ -265,22 +586,157 @@ export function getClosedCandles(candles: StrategyCandle[], granularity: number,
         .sort((left, right) => left.epoch - right.epoch);
 }
 
-export function evaluateCandleStrategy(
-    strategy: StrategyRule,
+export function evaluateCandleCondition(
+    condition: StrategyCondition,
     candles: StrategyCandle[],
     nowEpoch: number,
 ): StrategySignal {
-    const granularity = getCandleTimeframeSeconds(strategy.candleTimeframe, strategy.candleTimeframeUnit);
+    const granularity = getCandleTimeframeSeconds(condition.candleTimeframe, condition.candleTimeframeUnit);
     const closed = getClosedCandles(candles, granularity, nowEpoch);
-    if (closed.length < strategy.candleCount) return { matched: false, signalKey: '' };
-    const window = closed.slice(-strategy.candleCount);
-    const matched = window.every(candle => strategy.candleDirection === 'bullish'
+    if (closed.length < condition.candleCount) return { matched: false, signalKey: '' };
+    const window = closed.slice(-condition.candleCount);
+    const matched = window.every(candle => condition.candleDirection === 'bullish'
         ? candle.close > candle.open
         : candle.close < candle.open);
     return {
         matched,
-        signalKey: `candles:${strategy.id}:${granularity}:${window.map(candle => candle.epoch).join(',')}`,
+        signalKey: `candles:${condition.id}:${granularity}:${window.map(candle => candle.epoch).join(',')}`,
     };
+}
+
+export function combineConditionSignals(
+    strategy: StrategyRule,
+    signals: StrategySignal[],
+): StrategySignal {
+    if (!strategy.conditions.length || signals.length !== strategy.conditions.length) return { matched: false, signalKey: '' };
+    const matched = strategy.logic === 'all' ? signals.every(signal => signal.matched) : signals.some(signal => signal.matched);
+    if (!matched) return { matched: false, signalKey: '' };
+    const keys = signals
+        .map((signal, index) => signal.matched ? `${strategy.conditions[index].id}:${signal.signalKey}` : '')
+        .filter(Boolean);
+    return { matched: true, signalKey: `setup:${strategy.id}:${strategy.logic}:${keys.join('|')}` };
+}
+
+export function evaluateLandingRule(
+    landing: LandingRule,
+    quotes: Array<number | string>,
+    decimalPlaces: number | null,
+): boolean {
+    const digits = getDigitsFromQuotes(quotes, decimalPlaces, 1);
+    const latestDigit = digits[digits.length - 1];
+    if (!Number.isInteger(latestDigit)) return false;
+    switch (landing.type) {
+        case 'any_odd': return latestDigit % 2 !== 0;
+        case 'any_even': return latestDigit % 2 === 0;
+        case 'above': return latestDigit > landing.value;
+        case 'below': return latestDigit < landing.value;
+        case 'exact': return latestDigit === landing.value;
+        case 'group': return parseDigitGroup(landing.groupPreset, landing.customGroup).includes(latestDigit);
+        case 'ranked': return getRankedDigits(
+            quotes,
+            decimalPlaces,
+            landing.percentageLookback,
+            landing.rank,
+        ).includes(latestDigit);
+        default: return false;
+    }
+}
+
+export const createDefaultRuntimeState = (): StrategyRuntimeState => ({
+    phase: 'setup',
+    armedRevision: -1,
+    lastRevision: -1,
+    previousQuote: null,
+    sequenceCount: 0,
+});
+
+const triggerResult = (strategy: StrategyRule, revision: number): StrategyRuntimeResult => ({
+    state: createDefaultRuntimeState(),
+    signal: { matched: true, signalKey: `strategy:${strategy.id}:revision:${revision}` },
+});
+
+const moveDirection = (previous: number, current: number): ReferenceDirection | null => {
+    if (current > previous) return 'rise';
+    if (current < previous) return 'fall';
+    return null;
+};
+
+export function advanceStrategyRuntime(
+    strategy: StrategyRule,
+    setupSignal: StrategySignal,
+    quotes: Array<number | string>,
+    decimalPlaces: number | null,
+    revision: number,
+    previousState?: StrategyRuntimeState,
+): StrategyRuntimeResult {
+    const state = previousState ? { ...previousState } : createDefaultRuntimeState();
+    const numericQuotes = getNumericQuotes(quotes);
+    const latestQuote = numericQuotes[numericQuotes.length - 1];
+    const hasConfirmation = strategy.confirmation.mode !== 'none';
+
+    if (state.phase === 'setup') {
+        if (!setupSignal.matched || !setupSignal.signalKey) {
+            return { state, signal: { matched: false, signalKey: '' } };
+        }
+        if (!strategy.breakout.enabled && !hasConfirmation) {
+            return triggerResult(strategy, revision);
+        }
+        return {
+            state: {
+                phase: strategy.breakout.enabled ? 'breakout' : 'confirmation',
+                armedRevision: revision,
+                lastRevision: revision,
+                previousQuote: Number.isFinite(latestQuote) ? latestQuote : null,
+                sequenceCount: 0,
+            },
+            signal: { matched: false, signalKey: '' },
+        };
+    }
+
+    if (revision <= state.lastRevision || !Number.isFinite(latestQuote)) {
+        return { state, signal: { matched: false, signalKey: '' } };
+    }
+
+    if (state.phase === 'breakout') {
+        state.lastRevision = revision;
+        state.previousQuote = latestQuote;
+        if (!evaluateLandingRule(strategy.breakout.landing, quotes, decimalPlaces)) {
+            return { state, signal: { matched: false, signalKey: '' } };
+        }
+        if (!hasConfirmation) return triggerResult(strategy, revision);
+        state.phase = 'confirmation';
+        state.armedRevision = revision;
+        state.sequenceCount = 0;
+        return { state, signal: { matched: false, signalKey: '' } };
+    }
+
+    if (state.phase === 'confirmation_breakout') {
+        state.lastRevision = revision;
+        state.previousQuote = latestQuote;
+        return evaluateLandingRule(strategy.confirmation.landing, quotes, decimalPlaces)
+            ? triggerResult(strategy, revision)
+            : { state, signal: { matched: false, signalKey: '' } };
+    }
+
+    const previousQuote = state.previousQuote;
+    state.lastRevision = revision;
+    state.previousQuote = latestQuote;
+    if (!Number.isFinite(previousQuote)) return { state, signal: { matched: false, signalKey: '' } };
+    const actualDirection = moveDirection(Number(previousQuote), latestQuote);
+    const isOpposite = strategy.confirmation.mode === 'exact_opposite' || strategy.confirmation.mode === 'at_least_opposite';
+    const targetDirection: ReferenceDirection = isOpposite
+        ? strategy.confirmation.referenceDirection === 'rise' ? 'fall' : 'rise'
+        : strategy.confirmation.referenceDirection;
+    state.sequenceCount = actualDirection === targetDirection ? state.sequenceCount + 1 : 0;
+    if (state.sequenceCount < strategy.confirmation.count) {
+        return { state, signal: { matched: false, signalKey: '' } };
+    }
+    if (strategy.confirmation.mode === 'sequence_breakout') {
+        state.phase = 'confirmation_breakout';
+        state.armedRevision = revision;
+        return { state, signal: { matched: false, signalKey: '' } };
+    }
+    return triggerResult(strategy, revision);
 }
 
 export function resolveFreshStrategySignals(
@@ -289,7 +745,6 @@ export function resolveFreshStrategySignals(
 ): { triggered: StrategySignalCandidate | null; consumedSignals: Record<string, string> } {
     const nextConsumed = { ...consumedSignals };
     let triggered: StrategySignalCandidate | null = null;
-
     for (const candidate of candidates) {
         const { strategy, signal } = candidate;
         if (!signal.matched || !signal.signalKey) continue;
@@ -297,18 +752,55 @@ export function resolveFreshStrategySignals(
         nextConsumed[strategy.id] = signal.signalKey;
         if (!triggered) triggered = candidate;
     }
-
     return { triggered, consumedSignals: nextConsumed };
 }
 
 const pluralize = (value: number, singular: string) => `${value} ${singular}${value === 1 ? '' : 's'}`;
 const title = (value: string) => value.split('_').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
+const optionLabel = <T extends string>(options: { value: T; label: string }[], value: T) =>
+    options.find(option => option.value === value)?.label || title(value);
+
+export function describeCondition(condition: StrategyCondition): string {
+    if (condition.source === 'moves') {
+        return `last ${condition.lookback} moves are ${optionLabel(MOVE_CONDITION_OPTIONS, condition.movementOperator)}`;
+    }
+    if (condition.source === 'candles') {
+        return `last ${pluralize(condition.candleCount, 'closed candle')} on ${condition.candleTimeframe}${condition.candleTimeframeUnit} are ${condition.candleDirection}`;
+    }
+    if (condition.source === 'percentage') {
+        const rank = optionLabel(PERCENTAGE_RANK_OPTIONS, condition.percentageRank);
+        const test = optionLabel(RANKED_DIGIT_TEST_OPTIONS, condition.percentageTest);
+        const detail = condition.percentageTest === 'above' || condition.percentageTest === 'below' || condition.percentageTest === 'exact'
+            ? ` ${condition.percentageValue}`
+            : condition.percentageTest === 'within_group'
+                ? ` ${optionLabel(DIGIT_GROUP_OPTIONS, condition.percentageGroupPreset)}`
+                : '';
+        const scope = rankIsGroup(condition.percentageRank) ? `${title(condition.percentageScope)} of ` : '';
+        return `${scope}${rank} from last ${condition.percentageLookback} digits are ${test}${detail}`;
+    }
+    const operator = optionLabel(DIGIT_CONDITION_OPTIONS, condition.digitOperator);
+    const detail = conditionRequiresValue(condition.digitOperator)
+        ? ` ${condition.digitValue}`
+        : condition.digitOperator === 'within_group'
+            ? ` ${optionLabel(DIGIT_GROUP_OPTIONS, condition.groupPreset)}`
+            : '';
+    return `last ${condition.lookback} digits are ${operator}${detail}`;
+}
+
+export function describeLandingRule(landing: LandingRule): string {
+    const label = optionLabel(LANDING_RULE_OPTIONS, landing.type);
+    if (landingRequiresValue(landing.type)) return `${label} ${landing.value}`;
+    if (landing.type === 'group') return `${label} ${optionLabel(DIGIT_GROUP_OPTIONS, landing.groupPreset)}`;
+    if (landing.type === 'ranked') return `${label} ${optionLabel(PERCENTAGE_RANK_OPTIONS, landing.rank)}`;
+    return label;
+}
 
 export function describeStrategy(strategy: StrategyRule): string {
-    const conditionValue = conditionRequiresValue(strategy.condition) ? ` ${strategy.conditionValue}` : '';
-    const condition = strategy.source === 'candles'
-        ? `last ${pluralize(strategy.candleCount, 'closed candle')} on ${strategy.candleTimeframe}${strategy.candleTimeframeUnit} are ${strategy.candleDirection}`
-        : `last ${strategy.lookback} ${strategy.source} are ${title(strategy.condition)}${conditionValue}`;
+    const joinedConditions = strategy.conditions.map(describeCondition).join(strategy.logic === 'all' ? ' AND ' : ' OR ');
+    const breakout = strategy.breakout.enabled ? `, wait for ${describeLandingRule(strategy.breakout.landing)}` : '';
+    const confirmation = strategy.confirmation.mode === 'none'
+        ? ''
+        : `, confirm ${optionLabel(CONFIRMATION_MODE_OPTIONS, strategy.confirmation.mode)} (${strategy.confirmation.count})`;
     const barrier = actionRequiresBarrier(strategy.action) ? ` ${strategy.actionValue}` : '';
     const durationUnit = strategy.actionDurationUnit === 't'
         ? 'tick'
@@ -317,5 +809,5 @@ export function describeStrategy(strategy: StrategyRule): string {
             : strategy.actionDurationUnit === 'm'
                 ? 'minute'
                 : strategy.actionDurationUnit === 'h' ? 'hour' : 'day';
-    return `IF ${condition}, THEN trade ${title(strategy.action)}${barrier} for ${pluralize(strategy.actionDuration, durationUnit)}`;
+    return `IF ${joinedConditions}${breakout}${confirmation}, THEN trade ${title(strategy.action)}${barrier} for ${pluralize(strategy.actionDuration, durationUnit)}`;
 }

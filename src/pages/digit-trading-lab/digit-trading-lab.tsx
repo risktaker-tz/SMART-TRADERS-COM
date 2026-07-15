@@ -1,85 +1,108 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { reaction } from 'mobx';
+import React, { useCallback,useEffect, useMemo, useRef, useState } from 'react';
 import classNames from 'classnames';
-import Text from '@/components/shared_ui/text';
-import Icon from '@/components/shared_ui/icon/icon';
-import { api_base } from '@/external/bot-skeleton/services/api/api-base';
-import MarketSelector from '@/components/shared_ui/market-selector';
+import { reaction } from 'mobx';
 import { DigitAnalysisProvider, useDigitAnalysisContext } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
+import Icon from '@/components/shared_ui/icon/icon';
+import MarketSelector from '@/components/shared_ui/market-selector';
+import Text from '@/components/shared_ui/text';
+import { contract_stages } from '@/constants/contract-stage';
+import { LogTypes } from '@/external/bot-skeleton/constants/messages';
+import { api_base } from '@/external/bot-skeleton/services/api/api-base';
+import { observer } from '@/external/bot-skeleton/utils';
 import { useOnClickOutside } from '@/hooks/useOnClickOutside';
 import { useStore } from '@/hooks/useStore';
-import { observer } from '@/external/bot-skeleton/utils';
-import { LogTypes } from '@/external/bot-skeleton/constants/messages';
 import {
-    DigitContractType,
-    ContractTypeConfig,
-    SessionState,
-    PredictionSide,
-    MmType,
+    ACTIVATION_OPTIONS,
     ActivationTrigger,
+    calculateNextStake,
+    checkSecondLeastToLeastCondition,
+    computeExpiryEpoch,
+    ContractTypeConfig,
     DEFAULT_CONFIG,
     DEFAULT_SESSION,
-    MM_TYPE_OPTIONS,
-    ACTIVATION_OPTIONS,
-    getMmParamLabel,
-    getMmParamHint,
-    getMmDescription,
-    getMmDefaultParam,
-    getDerivContractType,
-    purchaseDigitContract,
-    subscribeToContractSettlement,
-    processTradeResult,
-    calculateNextStake,
-    loadAllConfigs,
-    saveConfig,
-    saveAnalysisPrefs,
-    TickSpeed,
-    TICK_SPEED_OPTIONS,
-    getTickDelay,
-    getSettlementPollInterval,
-    isPurchaseBlocked,
-    DurationUnit,
-    DURATION_UNIT_OPTIONS,
-    getDurationLimits,
-    computeExpiryEpoch,
-    formatCountdown,
-    StakeMode,
-    EntryCondition,
+    DigitContractType,
     DigitDistributionSnapshot,
-    STAKE_MODE_OPTIONS,
-    ENTRY_CONDITION_OPTIONS,
-    checkSecondLeastToLeastCondition,
-    getDigitMarkets,
     discoverDigitMarkets,
+    DURATION_UNIT_OPTIONS,
+    DurationUnit,
+    ENTRY_CONDITION_OPTIONS,
+    EntryCondition,
+    formatCountdown,
+    getDerivContractType,
+    getDigitMarkets,
+    getDurationLimits,
     getLastDigitForSymbol,
+    getMmDefaultParam,
+    getMmDescription,
+    getMmParamHint,
+    getMmParamLabel,
+    getSettlementPollInterval,
+    getTickDelay,
+    isPurchaseBlocked,
+    loadAllConfigs,
+    MM_TYPE_OPTIONS,
+    MmType,
+    PredictionSide,
+    processTradeResult,
+    purchaseDigitContract,
+    saveAnalysisPrefs,
+    saveConfig,
+    SessionState,
+    STAKE_MODE_OPTIONS,
+    StakeMode,
+    subscribeToContractSettlement,
+    TICK_SPEED_OPTIONS,
+    TickSpeed,
 } from './digit-trading-engine';
-import { contract_stages } from '@/constants/contract-stage';
 import {
-    StrategyRule,
-    StrategyDraft,
-    StrategyCandle,
-    StrategySignal,
-    StrategySignalCandidate,
-    StrategyConditionSource,
-    DigitMoveCondition,
+    actionRequiresBarrier,
+    advanceStrategyRuntime,
     CandleDirection,
     CandleTimeframeUnit,
-    DEFAULT_STRATEGY_DRAFT,
-    DIGIT_CONDITION_OPTIONS,
-    MOVE_CONDITION_OPTIONS,
-    STRATEGY_ACTION_OPTIONS,
-    actionRequiresBarrier,
+    combineConditionSignals,
     conditionRequiresValue,
+    CONFIRMATION_MODE_OPTIONS,
+    ConfirmationMode,
+    createDefaultCondition,
+    createDefaultStrategyDraft,
     createStrategyRule,
     describeStrategy,
-    evaluateCandleStrategy,
-    evaluateDigitMoveStrategy,
+    DIGIT_CONDITION_OPTIONS,
+    DIGIT_GROUP_OPTIONS,
+    DigitConditionOperator,
+    DigitGroupPreset,
+    duplicateStrategyRule,
+    evaluateCandleCondition,
+    evaluateStrategyCondition,
     getCandleTimeframeSeconds,
     getStrategyDurationLimits,
+    LANDING_RULE_OPTIONS,
+    landingRequiresGroup,
+    landingRequiresValue,
+    LandingRuleType,
     loadStrategies,
+    MOVE_CONDITION_OPTIONS,
+    MovementConditionOperator,
+    normalizeStrategyCondition,
     normalizeStrategyRule,
+    PERCENTAGE_RANK_OPTIONS,
+    PercentageRank,
+    RANKED_DIGIT_TEST_OPTIONS,
+    RankedDigitTest,
+    RankedGroupScope,
+    rankIsGroup,
+    ReferenceDirection,
     resolveFreshStrategySignals,
     saveStrategies,
+    STRATEGY_ACTION_OPTIONS,
+    StrategyCandle,
+    StrategyCondition,
+    StrategyConditionSource,
+    StrategyDraft,
+    StrategyRule,
+    StrategyRuntimeState,
+    StrategySignal,
+    StrategySignalCandidate,
 } from './strategy-builder-engine';
 import './digit-trading-lab.scss';
 
@@ -172,6 +195,7 @@ const DigitTradingLabInner = () => {
     const decimalPlacesRef = useRef(streamDecimalPlaces);
     const quoteRevisionRef = useRef(0);
     const lastStrategySignalRef = useRef<Record<string, string>>({});
+    const strategyRuntimeRef = useRef<Record<string, StrategyRuntimeState>>({});
     const candleCacheRef = useRef<Record<string, { fetchedAt: number; requestedCount: number; candles: StrategyCandle[] }>>({});
     useEffect(() => { configsRef.current = configs; }, [configs]);
     useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
@@ -277,6 +301,8 @@ const DigitTradingLabInner = () => {
         setStrategies(current => {
             const next = updater(current).map(rule => normalizeStrategyRule(rule));
             strategiesRef.current = next;
+            strategyRuntimeRef.current = {};
+            lastStrategySignalRef.current = {};
             saveStrategies(next);
             return next;
         });
@@ -291,20 +317,25 @@ const DigitTradingLabInner = () => {
         const enabledStrategies = strategiesRef.current.filter(strategy => strategy.enabled);
         if (!enabledStrategies.length) return null;
         const candidates: StrategySignalCandidate[] = [];
+        const serverEpoch = common?.server_time?.unix() ?? Math.floor(Date.now() / 1000);
 
         for (const strategy of enabledStrategies) {
-            let signal: StrategySignal;
+            const conditionSignals: StrategySignal[] = [];
 
-            if (strategy.source !== 'candles') {
-                const evaluated = evaluateDigitMoveStrategy(strategy, quotesRef.current, decimalPlacesRef.current);
-                signal = evaluated.signalKey
-                    ? { ...evaluated, signalKey: `${evaluated.signalKey}:revision:${quoteRevisionRef.current}` }
-                    : evaluated;
-            } else {
-                const granularity = getCandleTimeframeSeconds(strategy.candleTimeframe, strategy.candleTimeframeUnit);
+            for (const condition of strategy.conditions) {
+                if (condition.source !== 'candles') {
+                    conditionSignals.push(evaluateStrategyCondition(
+                        condition,
+                        quotesRef.current,
+                        decimalPlacesRef.current,
+                    ));
+                    continue;
+                }
+
+                const granularity = getCandleTimeframeSeconds(condition.candleTimeframe, condition.candleTimeframeUnit);
                 const cacheKey = `${currentSymbol}:${granularity}`;
                 const nowMs = Date.now();
-                const requestedCount = Math.min(5000, Math.max(3, strategy.candleCount + 2));
+                const requestedCount = Math.min(5000, Math.max(3, condition.candleCount + 2));
                 let cached = candleCacheRef.current[cacheKey];
 
                 if (!cached || cached.requestedCount < requestedCount || nowMs - cached.fetchedAt >= 1000) {
@@ -317,7 +348,10 @@ const DigitTradingLabInner = () => {
                             granularity,
                             adjust_start_time: 1,
                         });
-                        if (response?.error || !Array.isArray(response?.candles)) continue;
+                        if (response?.error || !Array.isArray(response?.candles)) {
+                            conditionSignals.push({ matched: false, signalKey: '' });
+                            continue;
+                        }
                         cached = {
                             fetchedAt: nowMs,
                             requestedCount,
@@ -331,15 +365,25 @@ const DigitTradingLabInner = () => {
                         };
                         candleCacheRef.current[cacheKey] = cached;
                     } catch {
+                        conditionSignals.push({ matched: false, signalKey: '' });
                         continue;
                     }
                 }
 
-                const serverEpoch = common?.server_time?.unix() ?? Math.floor(Date.now() / 1000);
-                signal = evaluateCandleStrategy(strategy, cached.candles, serverEpoch);
+                conditionSignals.push(evaluateCandleCondition(condition, cached.candles, serverEpoch));
             }
 
-            candidates.push({ strategy, signal });
+            const setupSignal = combineConditionSignals(strategy, conditionSignals);
+            const runtimeResult = advanceStrategyRuntime(
+                strategy,
+                setupSignal,
+                quotesRef.current,
+                decimalPlacesRef.current,
+                quoteRevisionRef.current,
+                strategyRuntimeRef.current[strategy.id],
+            );
+            strategyRuntimeRef.current[strategy.id] = runtimeResult.state;
+            candidates.push({ strategy, signal: runtimeResult.signal });
         }
 
         const resolution = resolveFreshStrategySignals(candidates, lastStrategySignalRef.current);
@@ -726,6 +770,7 @@ const DigitTradingLabInner = () => {
         if (ct === 'matches_differs') autoConditionResultRef.current = null;
         if (ct === 'strategy_builder') {
             lastStrategySignalRef.current = {};
+            strategyRuntimeRef.current = {};
             candleCacheRef.current = {};
         }
 
@@ -772,6 +817,7 @@ const DigitTradingLabInner = () => {
         if (ct === 'matches_differs') autoConditionResultRef.current = null;
         if (ct === 'strategy_builder') {
             lastStrategySignalRef.current = {};
+            strategyRuntimeRef.current = {};
             candleCacheRef.current = {};
         }
         unsubRefs.current[ct]?.();
@@ -1264,7 +1310,6 @@ const DigitTradingLabInner = () => {
                     <>
                         <StrategyBuilderEditor
                             strategies={strategies}
-                            isRunning={sessions.strategy_builder.isRunning}
                             onAdd={draft => updateStrategies(current => [...current, createStrategyRule(draft)])}
                             onUpdate={(id, draft) => updateStrategies(current => current.map(strategy => strategy.id === id
                                 ? normalizeStrategyRule({ ...draft, id, enabled: strategy.enabled })
@@ -1272,6 +1317,10 @@ const DigitTradingLabInner = () => {
                             onToggle={id => updateStrategies(current => current.map(strategy => strategy.id === id
                                 ? { ...strategy, enabled: !strategy.enabled }
                                 : strategy))}
+                            onDuplicate={id => updateStrategies(current => {
+                                const source = current.find(strategy => strategy.id === id);
+                                return source ? [...current, duplicateStrategyRule(source)] : current;
+                            })}
                             onDelete={id => updateStrategies(current => current.filter(strategy => strategy.id !== id))}
                         />
                         <TradingPanel
@@ -1839,56 +1888,283 @@ const ContractCountdown: React.FC<{
 
 interface StrategyBuilderEditorProps {
     strategies: StrategyRule[];
-    isRunning: boolean;
     onAdd: (draft: StrategyDraft) => void;
     onUpdate: (id: string, draft: StrategyDraft) => void;
     onToggle: (id: string) => void;
+    onDuplicate: (id: string) => void;
     onDelete: (id: string) => void;
 }
 
 const toStrategyDraft = (strategy: StrategyRule): StrategyDraft => ({
-    source: strategy.source,
-    lookback: strategy.lookback,
-    condition: strategy.condition,
-    conditionValue: strategy.conditionValue,
-    candleCount: strategy.candleCount,
-    candleTimeframe: strategy.candleTimeframe,
-    candleTimeframeUnit: strategy.candleTimeframeUnit,
-    candleDirection: strategy.candleDirection,
+    logic: strategy.logic,
+    conditions: strategy.conditions.map(condition => ({ ...condition })),
+    breakout: { ...strategy.breakout, landing: { ...strategy.breakout.landing } },
+    confirmation: { ...strategy.confirmation, landing: { ...strategy.confirmation.landing } },
     action: strategy.action,
     actionValue: strategy.actionValue,
     actionDuration: strategy.actionDuration,
     actionDurationUnit: strategy.actionDurationUnit,
 });
 
+const InlineTextField: React.FC<{
+    label: string;
+    value: string;
+    onChange: (value: string) => void;
+    placeholder?: string;
+}> = ({ label, value, onChange, placeholder }) => (
+    <input
+        type='text'
+        className='dtl__strategy-text-input'
+        aria-label={label}
+        value={value}
+        placeholder={placeholder}
+        onChange={event => onChange(event.target.value)}
+    />
+);
+
+const LandingRuleEditor: React.FC<{
+    landing: StrategyRule['breakout']['landing'];
+    onChange: (landing: StrategyRule['breakout']['landing']) => void;
+    label?: string;
+}> = ({ landing, onChange, label = 'LANDS ON' }) => (
+    <div className='dtl__strategy-composer dtl__strategy-composer--nested'>
+        <span className='dtl__strategy-keyword'>{label}</span>
+        <div className='dtl__strategy-control dtl__strategy-control--condition'>
+            <DropdownField
+                label='Landing rule'
+                value={landing.type}
+                options={LANDING_RULE_OPTIONS}
+                onChange={value => onChange({ ...landing, type: value as LandingRuleType })}
+                noLabel
+            />
+        </div>
+        {landingRequiresValue(landing.type) && (
+            <div className='dtl__strategy-control dtl__strategy-control--number'>
+                <NumberField label='Landing digit' value={landing.value} onChange={value => onChange({ ...landing, value: Math.round(value) })} min={0} max={9} step={1} noLabel />
+            </div>
+        )}
+        {landingRequiresGroup(landing.type) && (
+            <>
+                <div className='dtl__strategy-control dtl__strategy-control--group'>
+                    <DropdownField
+                        label='Landing digit group'
+                        value={landing.groupPreset}
+                        options={DIGIT_GROUP_OPTIONS}
+                        onChange={value => onChange({ ...landing, groupPreset: value as DigitGroupPreset })}
+                        noLabel
+                    />
+                </div>
+                {landing.groupPreset === 'custom' && (
+                    <div className='dtl__strategy-control dtl__strategy-control--custom'>
+                        <InlineTextField label='Custom landing digits' value={landing.customGroup} onChange={value => onChange({ ...landing, customGroup: value })} placeholder='e.g. 1,3,7' />
+                    </div>
+                )}
+            </>
+        )}
+        {landing.type === 'ranked' && (
+            <>
+                <span className='dtl__strategy-word'>FROM LAST</span>
+                <div className='dtl__strategy-control dtl__strategy-control--sample'>
+                    <NumberField label='Landing percentage sample' value={landing.percentageLookback} onChange={value => onChange({ ...landing, percentageLookback: Math.round(value) })} min={10} max={5000} step={1} noLabel />
+                </div>
+                <div className='dtl__strategy-control dtl__strategy-control--rank'>
+                    <DropdownField
+                        label='Landing ranked digit'
+                        value={landing.rank}
+                        options={PERCENTAGE_RANK_OPTIONS}
+                        onChange={value => onChange({ ...landing, rank: value as PercentageRank })}
+                        noLabel
+                    />
+                </div>
+            </>
+        )}
+    </div>
+);
+
+const StrategyConditionEditor: React.FC<{
+    condition: StrategyCondition;
+    index: number;
+    logic: 'all' | 'any';
+    removable: boolean;
+    onChange: (condition: StrategyCondition) => void;
+    onDelete: () => void;
+}> = ({ condition, index, logic, removable, onChange, onDelete }) => {
+    const update = (patch: Partial<StrategyCondition>) => onChange(normalizeStrategyCondition({ ...condition, ...patch }));
+    const changeSource = (value: string) => onChange(normalizeStrategyCondition({
+        ...createDefaultCondition(value as StrategyConditionSource),
+        id: condition.id,
+    }));
+    const candleTimeframeOptions = [
+        { value: 's', label: condition.candleTimeframe === 1 ? 'Second' : 'Seconds' },
+        { value: 'm', label: condition.candleTimeframe === 1 ? 'Minute' : 'Minutes' },
+        { value: 'h', label: condition.candleTimeframe === 1 ? 'Hour' : 'Hours' },
+        { value: 'd', label: condition.candleTimeframe === 1 ? 'Day' : 'Days' },
+    ];
+
+    return (
+        <div className='dtl__strategy-condition-row'>
+            <div className='dtl__strategy-condition-marker'>{index === 0 ? 'IF' : logic === 'all' ? 'AND' : 'OR'}</div>
+            <div className='dtl__strategy-composer'>
+                <span className='dtl__strategy-word'>LAST</span>
+                <div className='dtl__strategy-control dtl__strategy-control--number'>
+                    <NumberField
+                        label='Analysis length'
+                        value={condition.source === 'candles'
+                            ? condition.candleCount
+                            : condition.source === 'percentage' ? condition.percentageLookback : condition.lookback}
+                        onChange={value => condition.source === 'candles'
+                            ? update({ candleCount: Math.round(value) })
+                            : condition.source === 'percentage'
+                                ? update({ percentageLookback: Math.round(value) })
+                                : update({ lookback: Math.round(value) })}
+                        min={condition.source === 'percentage' ? 10 : 1}
+                        max={condition.source === 'percentage' ? 5000 : 1000}
+                        step={1}
+                        noLabel
+                    />
+                </div>
+                <div className='dtl__strategy-control dtl__strategy-control--source'>
+                    <DropdownField
+                        label='Analysis source'
+                        value={condition.source}
+                        options={[
+                            { value: 'digits', label: 'Digits' },
+                            { value: 'moves', label: 'Movements' },
+                            { value: 'candles', label: 'Candles' },
+                            { value: 'percentage', label: 'Digit Percentage' },
+                        ]}
+                        onChange={changeSource}
+                        noLabel
+                    />
+                </div>
+
+                {condition.source === 'digits' && (
+                    <>
+                        <span className='dtl__strategy-word'>ARE</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--condition'>
+                            <DropdownField label='Digit condition' value={condition.digitOperator} options={DIGIT_CONDITION_OPTIONS} onChange={value => update({ digitOperator: value as DigitConditionOperator })} noLabel />
+                        </div>
+                        {conditionRequiresValue(condition.digitOperator) && (
+                            <div className='dtl__strategy-control dtl__strategy-control--number'>
+                                <NumberField label='Condition digit' value={condition.digitValue} onChange={value => update({ digitValue: Math.round(value) })} min={0} max={9} step={1} noLabel />
+                            </div>
+                        )}
+                        {condition.digitOperator === 'within_group' && (
+                            <>
+                                <div className='dtl__strategy-control dtl__strategy-control--group'>
+                                    <DropdownField label='Digit group' value={condition.groupPreset} options={DIGIT_GROUP_OPTIONS} onChange={value => update({ groupPreset: value as DigitGroupPreset })} noLabel />
+                                </div>
+                                {condition.groupPreset === 'custom' && (
+                                    <div className='dtl__strategy-control dtl__strategy-control--custom'>
+                                        <InlineTextField label='Custom digit group' value={condition.customGroup} onChange={value => update({ customGroup: value })} placeholder='e.g. 0,2,7,9' />
+                                    </div>
+                                )}
+                            </>
+                        )}
+                    </>
+                )}
+
+                {condition.source === 'moves' && (
+                    <>
+                        <span className='dtl__strategy-word'>ARE</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--condition'>
+                            <DropdownField label='Movement condition' value={condition.movementOperator} options={MOVE_CONDITION_OPTIONS} onChange={value => update({ movementOperator: value as MovementConditionOperator })} noLabel />
+                        </div>
+                    </>
+                )}
+
+                {condition.source === 'candles' && (
+                    <>
+                        <span className='dtl__strategy-word'>OF</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--number'>
+                            <NumberField label='Candle timeframe' value={condition.candleTimeframe} onChange={value => update({ candleTimeframe: Math.round(value) })} min={1} max={9999} step={1} noLabel />
+                        </div>
+                        <div className='dtl__strategy-control dtl__strategy-control--unit'>
+                            <DropdownField label='Candle timeframe unit' value={condition.candleTimeframeUnit} options={candleTimeframeOptions} onChange={value => update({ candleTimeframeUnit: value as CandleTimeframeUnit })} noLabel />
+                        </div>
+                        <span className='dtl__strategy-word'>ARE</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--condition'>
+                            <DropdownField
+                                label='Candle direction'
+                                value={condition.candleDirection}
+                                options={[{ value: 'bullish', label: 'Bullish' }, { value: 'bearish', label: 'Bearish' }]}
+                                onChange={value => update({ candleDirection: value as CandleDirection })}
+                                noLabel
+                            />
+                        </div>
+                    </>
+                )}
+
+                {condition.source === 'percentage' && (
+                    <>
+                        <span className='dtl__strategy-word'>DIGITS</span>
+                        {rankIsGroup(condition.percentageRank) && (
+                            <div className='dtl__strategy-control dtl__strategy-control--scope'>
+                                <DropdownField
+                                    label='Ranked group matching'
+                                    value={condition.percentageScope}
+                                    options={[{ value: 'any', label: 'Any Of' }, { value: 'all', label: 'All Of' }]}
+                                    onChange={value => update({ percentageScope: value as RankedGroupScope })}
+                                    noLabel
+                                />
+                            </div>
+                        )}
+                        <div className='dtl__strategy-control dtl__strategy-control--rank'>
+                            <DropdownField label='Digit percentage rank' value={condition.percentageRank} options={PERCENTAGE_RANK_OPTIONS} onChange={value => update({ percentageRank: value as PercentageRank })} noLabel />
+                        </div>
+                        <span className='dtl__strategy-word'>ARE</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--condition'>
+                            <DropdownField label='Ranked digit test' value={condition.percentageTest} options={RANKED_DIGIT_TEST_OPTIONS} onChange={value => update({ percentageTest: value as RankedDigitTest })} noLabel />
+                        </div>
+                        {(condition.percentageTest === 'above' || condition.percentageTest === 'below' || condition.percentageTest === 'exact') && (
+                            <div className='dtl__strategy-control dtl__strategy-control--number'>
+                                <NumberField label='Ranked digit value' value={condition.percentageValue} onChange={value => update({ percentageValue: Math.round(value) })} min={0} max={9} step={1} noLabel />
+                            </div>
+                        )}
+                        {condition.percentageTest === 'within_group' && (
+                            <>
+                                <div className='dtl__strategy-control dtl__strategy-control--group'>
+                                    <DropdownField label='Percentage digit group' value={condition.percentageGroupPreset} options={DIGIT_GROUP_OPTIONS} onChange={value => update({ percentageGroupPreset: value as DigitGroupPreset })} noLabel />
+                                </div>
+                                {condition.percentageGroupPreset === 'custom' && (
+                                    <div className='dtl__strategy-control dtl__strategy-control--custom'>
+                                        <InlineTextField label='Custom percentage digit group' value={condition.percentageCustomGroup} onChange={value => update({ percentageCustomGroup: value })} placeholder='e.g. 1,3,5' />
+                                    </div>
+                                )}
+                            </>
+                        )}
+                    </>
+                )}
+            </div>
+            {removable && (
+                <button className='dtl__strategy-delete dtl__strategy-delete--condition' onClick={onDelete} title='Delete condition' aria-label='Delete condition'>
+                    <Icon icon='IcTrash' aria-hidden='true' />
+                </button>
+            )}
+        </div>
+    );
+};
+
 const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
     strategies,
-    isRunning,
     onAdd,
     onUpdate,
     onToggle,
+    onDuplicate,
     onDelete,
 }) => {
-    const [draft, setDraft] = useState<StrategyDraft>({ ...DEFAULT_STRATEGY_DRAFT });
+    const [draft, setDraft] = useState<StrategyDraft>(createDefaultStrategyDraft);
     const [editingId, setEditingId] = useState<string | null>(null);
     const updateDraft = (patch: Partial<StrategyDraft>) => setDraft(current => ({ ...current, ...patch }));
     const actionLimits = getStrategyDurationLimits(draft.action, draft.actionDurationUnit);
 
     const resetBuilder = () => {
-        if (isRunning) return;
-        setDraft({ ...DEFAULT_STRATEGY_DRAFT });
+        setDraft(createDefaultStrategyDraft());
         setEditingId(null);
     };
 
-    const changeSource = (value: string) => {
-        const source = value as StrategyConditionSource;
-        if (source === 'moves') {
-            updateDraft({ source, condition: 'rise' });
-        } else if (source === 'digits') {
-            updateDraft({ source, condition: 'even' });
-        } else {
-            updateDraft({ source });
-        }
+    const updateCondition = (id: string, nextCondition: StrategyCondition) => {
+        updateDraft({ conditions: draft.conditions.map(condition => condition.id === id ? nextCondition : condition) });
     };
 
     const changeAction = (value: string) => {
@@ -1903,7 +2179,6 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
     };
 
     const saveStrategy = () => {
-        if (isRunning) return;
         const normalized = normalizeStrategyRule({ ...draft, id: 'draft', enabled: true });
         const nextDraft = toStrategyDraft(normalized);
         if (editingId) {
@@ -1915,24 +2190,15 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
     };
 
     const editStrategy = (strategy: StrategyRule) => {
-        if (isRunning) return;
         setDraft(toStrategyDraft(strategy));
         setEditingId(strategy.id);
     };
 
     const deleteStrategy = (id: string) => {
-        if (isRunning) return;
         onDelete(id);
         if (editingId === id) resetBuilder();
     };
 
-    const conditionOptions = draft.source === 'moves' ? MOVE_CONDITION_OPTIONS : DIGIT_CONDITION_OPTIONS;
-    const candleTimeframeOptions = [
-        { value: 's', label: draft.candleTimeframe === 1 ? 'Second' : 'Seconds' },
-        { value: 'm', label: draft.candleTimeframe === 1 ? 'Minute' : 'Minutes' },
-        { value: 'h', label: draft.candleTimeframe === 1 ? 'Hour' : 'Hours' },
-        { value: 'd', label: draft.candleTimeframe === 1 ? 'Day' : 'Days' },
-    ];
     const tradeDurationOptions = DURATION_UNIT_OPTIONS.map(option => ({
         value: option.value,
         label: draft.actionDuration === 1 ? option.label.replace(/s$/, '') : option.label,
@@ -1945,147 +2211,163 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                     <Text size='m' weight='bold' color='prominent'>Strategy Builder</Text>
                     {editingId && <span className='dtl__strategy-editing'>Editing strategy</span>}
                 </div>
-                <button className='dtl__strategy-reset' onClick={resetBuilder} disabled={isRunning}>Reset Builder</button>
+                <button className='dtl__strategy-reset' onClick={resetBuilder}>Reset Builder</button>
             </div>
 
-            <div className='dtl__strategy-composer'>
-                <span className='dtl__strategy-keyword'>IF LAST</span>
-                <div className='dtl__strategy-control dtl__strategy-control--number'>
-                    <NumberField
-                        label='Last X'
-                        value={draft.source === 'candles' ? draft.candleCount : draft.lookback}
-                        onChange={value => draft.source === 'candles'
-                            ? updateDraft({ candleCount: Math.round(value) })
-                            : updateDraft({ lookback: Math.round(value) })}
-                        min={1}
-                        max={1000}
-                        step={1}
-                        disabled={isRunning}
-                        noLabel
-                    />
-                </div>
-                <div className='dtl__strategy-control dtl__strategy-control--source'>
-                    <DropdownField
-                        label='Condition source'
-                        value={draft.source}
-                        options={[
-                            { value: 'digits', label: 'Digits' },
-                            { value: 'moves', label: 'Moves' },
-                            { value: 'candles', label: 'Candles' },
-                        ]}
-                        onChange={changeSource}
-                        disabled={isRunning}
-                        noLabel
-                    />
-                </div>
-
-                {draft.source === 'candles' && (
-                    <>
-                        <span className='dtl__strategy-word'>OF</span>
-                        <div className='dtl__strategy-control dtl__strategy-control--number'>
-                            <NumberField label='Candle timeframe' value={draft.candleTimeframe} onChange={value => updateDraft({ candleTimeframe: Math.round(value) })} min={1} max={9999} step={1} disabled={isRunning} noLabel />
-                        </div>
-                        <div className='dtl__strategy-control dtl__strategy-control--unit'>
+            <div className='dtl__strategy-conditions-header'>
+                <Text size='xs' weight='bold' color='less-prominent'>SETUP CONDITIONS</Text>
+                {draft.conditions.length > 1 && (
+                    <div className='dtl__strategy-logic'>
+                        <span>Require</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--logic'>
                             <DropdownField
-                                label='Candle timeframe unit'
-                                value={draft.candleTimeframeUnit}
-                                options={candleTimeframeOptions}
-                                onChange={value => updateDraft({ candleTimeframeUnit: value as CandleTimeframeUnit })}
-                                disabled={isRunning}
+                                label='Condition logic'
+                                value={draft.logic}
+                                options={[{ value: 'all', label: 'ALL' }, { value: 'any', label: 'ANY' }]}
+                                onChange={value => updateDraft({ logic: value as 'all' | 'any' })}
                                 noLabel
                             />
                         </div>
-                    </>
-                )}
-
-                <span className='dtl__strategy-word'>ARE</span>
-                <div className='dtl__strategy-control dtl__strategy-control--condition'>
-                    {draft.source === 'candles' ? (
-                        <DropdownField
-                            label='Candle condition'
-                            value={draft.candleDirection}
-                            options={[
-                                { value: 'bullish', label: 'Bullish' },
-                                { value: 'bearish', label: 'Bearish' },
-                            ]}
-                            onChange={value => updateDraft({ candleDirection: value as CandleDirection })}
-                            disabled={isRunning}
-                            noLabel
-                        />
-                    ) : (
-                        <DropdownField
-                            label={`${draft.source} condition`}
-                            value={draft.condition}
-                            options={conditionOptions}
-                            onChange={value => updateDraft({ condition: value as DigitMoveCondition })}
-                            disabled={isRunning}
-                            noLabel
-                        />
-                    )}
-                </div>
-                {draft.source === 'digits' && conditionRequiresValue(draft.condition) && (
-                    <div className='dtl__strategy-control dtl__strategy-control--number'>
-                        <NumberField label='Condition digit' value={draft.conditionValue} onChange={value => updateDraft({ conditionValue: Math.round(value) })} min={0} max={9} step={1} disabled={isRunning} noLabel />
                     </div>
                 )}
+            </div>
 
-                <span className='dtl__strategy-keyword dtl__strategy-keyword--then'>THEN TRADE</span>
-                <div className='dtl__strategy-control dtl__strategy-control--action'>
-                    <DropdownField
-                        label='Contract to trade'
-                        value={draft.action}
-                        options={STRATEGY_ACTION_OPTIONS}
-                        onChange={changeAction}
-                        disabled={isRunning}
-                        noLabel
+            <div className='dtl__strategy-conditions'>
+                {draft.conditions.map((condition, index) => (
+                    <StrategyConditionEditor
+                        key={condition.id}
+                        condition={condition}
+                        index={index}
+                        logic={draft.logic}
+                        removable={draft.conditions.length > 1}
+                        onChange={nextCondition => updateCondition(condition.id, nextCondition)}
+                        onDelete={() => updateDraft({ conditions: draft.conditions.filter(item => item.id !== condition.id) })}
                     />
-                </div>
-                {actionRequiresBarrier(draft.action) && (
-                    <div className='dtl__strategy-control dtl__strategy-control--number'>
-                        <NumberField label={draft.action === 'matches' || draft.action === 'differs' ? 'Prediction digit' : 'Barrier digit'} value={draft.actionValue} onChange={value => updateDraft({ actionValue: Math.round(value) })} min={0} max={9} step={1} disabled={isRunning} noLabel />
-                    </div>
+                ))}
+            </div>
+
+            <button
+                className='dtl__strategy-secondary-action'
+                onClick={() => updateDraft({ conditions: [...draft.conditions, createDefaultCondition()] })}
+                disabled={draft.conditions.length >= 20}
+            >
+                Add Condition
+            </button>
+
+            <div className='dtl__strategy-optional'>
+                <label className='dtl__strategy-check'>
+                    <input
+                        type='checkbox'
+                        checked={draft.breakout.enabled}
+                        onChange={event => updateDraft({ breakout: { ...draft.breakout, enabled: event.target.checked } })}
+                    />
+                    <span>Wait for breakout landing</span>
+                </label>
+                {draft.breakout.enabled && (
+                    <LandingRuleEditor
+                        landing={draft.breakout.landing}
+                        onChange={landing => updateDraft({ breakout: { ...draft.breakout, landing } })}
+                    />
                 )}
-                <span className='dtl__strategy-word'>FOR</span>
-                <div className='dtl__strategy-control dtl__strategy-control--number'>
-                    <NumberField
-                        label='Trade duration'
-                        value={draft.actionDuration}
-                        onChange={value => updateDraft({ actionDuration: Math.min(actionLimits.max, Math.max(actionLimits.min, Math.round(value))) })}
-                        min={actionLimits.min}
-                        max={actionLimits.max}
-                        step={1}
-                        disabled={isRunning}
-                        noLabel
-                    />
-                </div>
-                <div className='dtl__strategy-control dtl__strategy-control--unit'>
-                    {draft.action === 'rise' || draft.action === 'fall' ? (
+            </div>
+
+            <div className='dtl__strategy-optional'>
+                <div className='dtl__strategy-composer dtl__strategy-composer--nested'>
+                    <span className='dtl__strategy-keyword'>ENTRY CONFIRMATION</span>
+                    <div className='dtl__strategy-control dtl__strategy-control--confirmation'>
                         <DropdownField
-                            label='Trade duration unit'
-                            value={draft.actionDurationUnit}
-                            options={tradeDurationOptions}
-                            onChange={value => {
-                                const unit = value as DurationUnit;
-                                const limits = getStrategyDurationLimits(draft.action, unit);
-                                updateDraft({
-                                    actionDurationUnit: unit,
-                                    actionDuration: Math.min(limits.max, Math.max(limits.min, draft.actionDuration)),
-                                });
-                            }}
-                            disabled={isRunning}
+                            label='Entry confirmation'
+                            value={draft.confirmation.mode}
+                            options={CONFIRMATION_MODE_OPTIONS}
+                            onChange={value => updateDraft({ confirmation: { ...draft.confirmation, mode: value as ConfirmationMode } })}
                             noLabel
                         />
-                    ) : (
-                        <span className='dtl__strategy-unit-value'>{draft.actionDuration === 1 ? 'Tick' : 'Ticks'}</span>
+                    </div>
+                    {draft.confirmation.mode !== 'none' && (
+                        <>
+                            <div className='dtl__strategy-control dtl__strategy-control--number'>
+                                <NumberField label='Confirmation ticks' value={draft.confirmation.count} onChange={value => updateDraft({ confirmation: { ...draft.confirmation, count: Math.round(value) } })} min={1} max={100} step={1} noLabel />
+                            </div>
+                            <span className='dtl__strategy-word'>TICKS RELATIVE TO</span>
+                            <div className='dtl__strategy-control dtl__strategy-control--direction'>
+                                <DropdownField
+                                    label='Reference direction'
+                                    value={draft.confirmation.referenceDirection}
+                                    options={[{ value: 'rise', label: 'Rise' }, { value: 'fall', label: 'Fall' }]}
+                                    onChange={value => updateDraft({ confirmation: { ...draft.confirmation, referenceDirection: value as ReferenceDirection } })}
+                                    noLabel
+                                />
+                            </div>
+                        </>
                     )}
+                </div>
+                {draft.confirmation.mode === 'sequence_breakout' && (
+                    <LandingRuleEditor
+                        label='THEN LAND ON'
+                        landing={draft.confirmation.landing}
+                        onChange={landing => updateDraft({ confirmation: { ...draft.confirmation, landing } })}
+                    />
+                )}
+            </div>
+
+            <div className='dtl__strategy-trade-block'>
+                <Text size='xs' weight='bold' color='less-prominent'>TRADE ACTION</Text>
+                <div className='dtl__strategy-composer dtl__strategy-composer--trade'>
+                    <span className='dtl__strategy-keyword'>THEN TRADE</span>
+                    <div className='dtl__strategy-control dtl__strategy-control--action'>
+                        <DropdownField
+                            label='Contract to trade'
+                            value={draft.action}
+                            options={STRATEGY_ACTION_OPTIONS}
+                            onChange={changeAction}
+                            noLabel
+                        />
+                    </div>
+                    {actionRequiresBarrier(draft.action) && (
+                        <div className='dtl__strategy-control dtl__strategy-control--number'>
+                            <NumberField label={draft.action === 'matches' || draft.action === 'differs' ? 'Prediction digit' : 'Barrier digit'} value={draft.actionValue} onChange={value => updateDraft({ actionValue: Math.round(value) })} min={0} max={9} step={1} noLabel />
+                        </div>
+                    )}
+                    <span className='dtl__strategy-word'>FOR</span>
+                    <div className='dtl__strategy-control dtl__strategy-control--number'>
+                        <NumberField
+                            label='Trade duration'
+                            value={draft.actionDuration}
+                            onChange={value => updateDraft({ actionDuration: Math.min(actionLimits.max, Math.max(actionLimits.min, Math.round(value))) })}
+                            min={actionLimits.min}
+                            max={actionLimits.max}
+                            step={1}
+                            noLabel
+                        />
+                    </div>
+                    <div className='dtl__strategy-control dtl__strategy-control--unit'>
+                        {draft.action === 'rise' || draft.action === 'fall' ? (
+                            <DropdownField
+                                label='Trade duration unit'
+                                value={draft.actionDurationUnit}
+                                options={tradeDurationOptions}
+                                onChange={value => {
+                                    const unit = value as DurationUnit;
+                                    const limits = getStrategyDurationLimits(draft.action, unit);
+                                    updateDraft({
+                                        actionDurationUnit: unit,
+                                        actionDuration: Math.min(limits.max, Math.max(limits.min, draft.actionDuration)),
+                                    });
+                                }}
+                                noLabel
+                            />
+                        ) : (
+                            <span className='dtl__strategy-unit-value'>{draft.actionDuration === 1 ? 'Tick' : 'Ticks'}</span>
+                        )}
+                    </div>
                 </div>
             </div>
 
             <div className='dtl__strategy-actions'>
-                <button className='dtl__strategy-add' onClick={saveStrategy} disabled={isRunning}>
-                    {editingId ? 'Update Strategy' : 'Save Strategy'}
+                <button className='dtl__strategy-add' onClick={saveStrategy}>
+                    {editingId ? 'Update Strategy' : 'Add Strategy'}
                 </button>
-                {editingId && <button className='dtl__strategy-cancel' onClick={resetBuilder} disabled={isRunning}>Cancel</button>}
+                {editingId && <button className='dtl__strategy-cancel' onClick={resetBuilder}>Cancel</button>}
             </div>
 
             <div className='dtl__strategy-list'>
@@ -2097,14 +2379,15 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                     <div className='dtl__strategy-empty'><Text size='xs' color='less-prominent'>No saved strategies</Text></div>
                 ) : strategies.map((strategy, index) => (
                     <div className={classNames('dtl__strategy-item', { 'dtl__strategy-item--disabled': !strategy.enabled })} key={strategy.id}>
-                        <label className='dtl__strategy-toggle' title={isRunning ? 'Stop trading before changing strategies' : 'Enable or disable strategy'}>
-                            <input type='checkbox' checked={strategy.enabled} onChange={() => onToggle(strategy.id)} disabled={isRunning} />
+                        <label className='dtl__strategy-toggle' title='Enable or disable strategy'>
+                            <input type='checkbox' checked={strategy.enabled} onChange={() => onToggle(strategy.id)} />
                             <span aria-hidden='true' />
                         </label>
                         <span className='dtl__strategy-index'>{index + 1}</span>
                         <Text size='xs' color='prominent' className='dtl__strategy-description'>{describeStrategy(strategy)}</Text>
-                        <button className='dtl__strategy-edit' onClick={() => editStrategy(strategy)} disabled={isRunning} title='Edit strategy'>Edit</button>
-                        <button className='dtl__strategy-delete' onClick={() => deleteStrategy(strategy.id)} disabled={isRunning} title='Delete strategy' aria-label='Delete strategy'>
+                        <button className='dtl__strategy-edit' onClick={() => editStrategy(strategy)} title='Edit strategy'>Edit</button>
+                        <button className='dtl__strategy-edit dtl__strategy-duplicate' onClick={() => onDuplicate(strategy.id)} title='Duplicate strategy'>Duplicate</button>
+                        <button className='dtl__strategy-delete' onClick={() => deleteStrategy(strategy.id)} title='Delete strategy' aria-label='Delete strategy'>
                             <Icon icon='IcTrash' aria-hidden='true' />
                         </button>
                     </div>
