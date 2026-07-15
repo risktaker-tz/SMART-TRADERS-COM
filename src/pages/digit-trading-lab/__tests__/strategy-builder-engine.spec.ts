@@ -69,6 +69,25 @@ describe('Trading Lab Strategy Builder normalization', () => {
         expect(maximum.conditions[0].percentageLookback).toBe(MAX_PERCENTAGE_LOOKBACK);
     });
 
+    it('keeps breakout landing optional for new strategies and preserves legacy saved filters', () => {
+        const fresh = createDefaultStrategyDraft();
+        const legacy = normalizeStrategyRule({
+            ...fresh,
+            confirmation: {
+                mode: 'digit_sequence_breakout',
+                referenceDirection: 'rise',
+                count: 2,
+                timeoutTicks: 10,
+                reappearanceTimeoutTicks: 10,
+                secondBreakoutTimeoutTicks: 10,
+                landing: fresh.confirmation.landing,
+            } as StrategyRule['confirmation'],
+        });
+
+        expect(fresh.confirmation.landingEnabled).toBe(false);
+        expect(legacy.confirmation.landingEnabled).toBe(true);
+    });
+
     it('sizes each auto-market history for the deepest enabled strategy requirement', () => {
         const percentage = strategy({
             conditions: [{ ...createDefaultCondition('percentage'), percentageLookback: 12000 }],
@@ -371,6 +390,73 @@ describe('Trading Lab Strategy Builder breakout and confirmation runtime', () =>
         expect(secondBreakout.signal.matched).toBe(true);
     });
 
+    it('executes a digit-sequence breakout without forcing a landing filter', () => {
+        const rule = strategy({
+            conditions: [{ ...createDefaultCondition('digits'), lookback: 2, digitOperator: 'less_or_equal', digitValue: 3 }],
+            confirmation: {
+                ...createDefaultStrategyDraft().confirmation,
+                mode: 'digit_sequence_breakout',
+                timeoutTicks: 4,
+                landingEnabled: false,
+                landing: { ...createDefaultStrategyDraft().confirmation.landing, type: 'any_odd' },
+            },
+        });
+        const armed = advanceStrategyRuntime(rule, setupSignal, [100.02, 100.03], 2, 1);
+        const breakout = advanceStrategyRuntime(rule, { matched: false, signalKey: '' }, [100.02, 100.03, 100.04], 2, 2, armed.state);
+
+        expect(breakout.signal.matched).toBe(true);
+    });
+
+    it('applies breakout landing only when its optional filter is enabled', () => {
+        const rule = strategy({
+            conditions: [{ ...createDefaultCondition('digits'), lookback: 2, digitOperator: 'less_or_equal', digitValue: 3 }],
+            confirmation: {
+                ...createDefaultStrategyDraft().confirmation,
+                mode: 'digit_sequence_breakout',
+                timeoutTicks: 4,
+                landingEnabled: true,
+                landing: { ...createDefaultStrategyDraft().confirmation.landing, type: 'any_odd' },
+            },
+        });
+        const armed = advanceStrategyRuntime(rule, setupSignal, [100.02, 100.03], 2, 1);
+        const evenBreakout = advanceStrategyRuntime(rule, { matched: false, signalKey: '' }, [100.02, 100.03, 100.04], 2, 2, armed.state);
+        const oddBreakout = advanceStrategyRuntime(rule, { matched: false, signalKey: '' }, [100.02, 100.03, 100.04, 100.05], 2, 3, evenBreakout.state);
+
+        expect(evenBreakout.signal.matched).toBe(false);
+        expect(oddBreakout.signal.matched).toBe(true);
+    });
+
+    it('treats any one tick back inside the original setup as reappearance', () => {
+        const rule = strategy({
+            conditions: [{ ...createDefaultCondition('digits'), lookback: 2, digitOperator: 'less_or_equal', digitValue: 3 }],
+            confirmation: {
+                ...createDefaultStrategyDraft().confirmation,
+                mode: 'breakout_reappearance_second_breakout',
+                landingEnabled: false,
+            },
+        });
+        const armed = advanceStrategyRuntime(rule, setupSignal, [100.02, 100.03], 2, 1);
+        const firstBreakout = advanceStrategyRuntime(rule, { matched: false, signalKey: '' }, [100.02, 100.03, 100.04], 2, 2, armed.state);
+        const reappearedOnNewInsideDigit = advanceStrategyRuntime(rule, { matched: false, signalKey: '' }, [100.02, 100.03, 100.04, 100.01], 2, 3, firstBreakout.state);
+        const stillInside = advanceStrategyRuntime(rule, { matched: false, signalKey: '' }, [100.02, 100.03, 100.04, 100.01, 100.02], 2, 4, reappearedOnNewInsideDigit.state);
+        const secondBreakout = advanceStrategyRuntime(rule, { matched: false, signalKey: '' }, [100.02, 100.03, 100.04, 100.01, 100.02, 100.06], 2, 5, stillInside.state);
+
+        expect(reappearedOnNewInsideDigit.state.phase).toBe('confirmation_second_breakout');
+        expect(stillInside.signal.matched).toBe(false);
+        expect(secondBreakout.signal.matched).toBe(true);
+    });
+
+    it('requires a new revision before setup can restart after execution', () => {
+        const rule = strategy();
+        const executed = advanceStrategyRuntime(rule, setupSignal, [100.02], 2, 7);
+        const sameRevision = advanceStrategyRuntime(rule, setupSignal, [100.02], 2, 7, executed.state);
+        const nextRevision = advanceStrategyRuntime(rule, setupSignal, [100.02, 100.04], 2, 8, sameRevision.state);
+
+        expect(executed.signal.matched).toBe(true);
+        expect(sameRevision.signal.matched).toBe(false);
+        expect(nextRevision.signal.matched).toBe(true);
+    });
+
     it('invalidates digit confirmations when their tick limit expires', () => {
         const rule = strategy({
             confirmation: {
@@ -416,19 +502,18 @@ describe('Trading Lab Strategy Builder summaries and serialization', () => {
         expect(describeStrategy(rule)).toContain('THEN trade Matches 7 for 1 tick');
     });
 
-    it('consumes simultaneous matches but executes only the first enabled rule', () => {
+    it('queues simultaneous matches so each enabled strategy can execute once', () => {
         const first = strategy({ id: 'first' });
         const second = strategy({ id: 'second' });
         const signal = { matched: true, signalKey: 'revision-1' };
         const initial = resolveFreshStrategySignals([{ strategy: first, signal }, { strategy: second, signal }], {});
-        const repeated = resolveFreshStrategySignals(
+        expect(initial.triggered?.strategy.id).toBe('first');
+        expect(initial.pending.map(candidate => candidate.strategy.id)).toEqual(['second']);
+        expect(initial.consumedSignals).toEqual({ first: 'revision-1', second: 'revision-1' });
+        expect(resolveFreshStrategySignals(
             [{ strategy: first, signal }, { strategy: second, signal }],
             initial.consumedSignals,
-        );
-
-        expect(initial.triggered?.strategy.id).toBe('first');
-        expect(initial.consumedSignals).toEqual({ first: 'revision-1', second: 'revision-1' });
-        expect(repeated.triggered).toBeNull();
+        ).triggered).toBeNull();
         expect(createDefaultRuntimeState().phase).toBe('setup');
     });
 });

@@ -144,6 +144,12 @@ type StrategyAutoMarketState = {
     messageSubscription: { unsubscribe?: () => void } | null;
 };
 
+type StrategyAutoResult = {
+    symbol: string;
+    strategy: StrategyRule;
+    signalKey: string;
+};
+
 // --------------- Drawer integration helpers ---------------
 // These emit the same observer events that XML bots use, so the RunPanel drawer
 // (Summary, Transactions, Journal tabs) shows lab trades just like a real bot.
@@ -223,9 +229,12 @@ const DigitTradingLabInner = () => {
     const decimalPlacesRef = useRef(streamDecimalPlaces);
     const quoteRevisionRef = useRef(0);
     const lastStrategySignalRef = useRef<Record<string, string>>({});
+    const pendingStrategySignalsRef = useRef<StrategySignalCandidate[]>([]);
     const strategyRuntimeRef = useRef<Record<string, StrategyRuntimeState>>({});
     const candleCacheRef = useRef<Record<string, { fetchedAt: number; requestedCount: number; candles: StrategyCandle[] }>>({});
-    const autoStrategyResultRef = useRef<{ symbol: string; strategy: StrategyRule } | null>(null);
+    const autoStrategyResultsRef = useRef<StrategyAutoResult[]>([]);
+    const activeStrategyIdsRef = useRef<Set<string>>(new Set());
+    const strategyResolutionInFlightRef = useRef(false);
     const strategyAutoScannerCleanupRef = useRef<() => void>(() => {});
     useEffect(() => { configsRef.current = configs; }, [configs]);
     useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
@@ -334,7 +343,9 @@ const DigitTradingLabInner = () => {
             strategiesRef.current = next;
             strategyRuntimeRef.current = {};
             lastStrategySignalRef.current = {};
-            autoStrategyResultRef.current = null;
+            pendingStrategySignalsRef.current = [];
+            autoStrategyResultsRef.current = [];
+            activeStrategyIdsRef.current.clear();
             saveStrategies(next);
             return next;
         });
@@ -346,6 +357,8 @@ const DigitTradingLabInner = () => {
     }, []);
 
     const resolveStrategySignal = useCallback(async (): Promise<StrategySignalCandidate | null> => {
+        const queuedSignal = pendingStrategySignalsRef.current.shift();
+        if (queuedSignal) return queuedSignal;
         const enabledStrategies = strategiesRef.current.filter(strategy => strategy.enabled);
         if (!enabledStrategies.length) return null;
         const candidates: StrategySignalCandidate[] = [];
@@ -420,6 +433,7 @@ const DigitTradingLabInner = () => {
 
         const resolution = resolveFreshStrategySignals(candidates, lastStrategySignalRef.current);
         lastStrategySignalRef.current = resolution.consumedSignals;
+        pendingStrategySignalsRef.current.push(...resolution.pending);
         return resolution.triggered;
     }, [common, currentSymbol]);
 
@@ -434,6 +448,13 @@ const DigitTradingLabInner = () => {
         let tradeDurationUnit = config.durationUnit;
         let triggeredStrategy: StrategyRule | null = null;
         const isFast = config.tickSpeed === 'fast';
+        let strategyResolutionReserved = false;
+
+        const releaseStrategyReservation = () => {
+            strategyResolutionInFlightRef.current = false;
+            strategyResolutionReserved = false;
+            if (triggeredStrategy) activeStrategyIdsRef.current.delete(triggeredStrategy.id);
+        };
 
         // Guard: check runningLoopRef (immediate) — the authoritative stop signal
         if (
@@ -444,17 +465,27 @@ const DigitTradingLabInner = () => {
         ) return;
 
         if (ct === 'strategy_builder') {
-            if (isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, session.isWaitingForSettlement)) return;
+            if (
+                strategyResolutionInFlightRef.current ||
+                isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, session.isWaitingForSettlement)
+            ) return;
+            strategyResolutionInFlightRef.current = true;
+            strategyResolutionReserved = true;
             const resolved = config.strategyAutoMarkets
-                ? autoStrategyResultRef.current
+                ? autoStrategyResultsRef.current.shift() || null
                 : await resolveStrategySignal();
-            if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) return;
+            if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) {
+                if (resolved) activeStrategyIdsRef.current.delete(resolved.strategy.id);
+                releaseStrategyReservation();
+                return;
+            }
             if (!resolved) {
+                releaseStrategyReservation();
                 scheduleTrade(ct, generation, 250);
                 return;
             }
-            if (config.strategyAutoMarkets) autoStrategyResultRef.current = null;
             triggeredStrategy = resolved.strategy;
+            activeStrategyIdsRef.current.add(triggeredStrategy.id);
             if ('symbol' in resolved) tradeSymbol = resolved.symbol;
             prediction = triggeredStrategy.action;
             currentBarrier = triggeredStrategy.actionValue;
@@ -508,9 +539,15 @@ const DigitTradingLabInner = () => {
 
         // Serialize proposal/buy for every speed. Normal and medium also wait
         // for settlement; fast can schedule the next purchase after buy ACK.
-        if (isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, session.isWaitingForSettlement)) return;
+        if (isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, session.isWaitingForSettlement)) {
+            if (strategyResolutionReserved) releaseStrategyReservation();
+            return;
+        }
 
-        if (!prediction) return;
+        if (!prediction) {
+            if (strategyResolutionReserved) releaseStrategyReservation();
+            return;
+        }
         const derivType = getDerivContractType(prediction);
         const needsBarrier = ['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF'].includes(derivType);
         const liveBalance = parseFloat(client.balance) || 0;
@@ -520,6 +557,10 @@ const DigitTradingLabInner = () => {
 
         // Mark purchase in-flight
         purchaseInFlightRef.current[ct] = true;
+        if (strategyResolutionReserved) {
+            strategyResolutionInFlightRef.current = false;
+            strategyResolutionReserved = false;
+        }
 
         // Retry logic: retry ALL errors (network, API, socket) to match main bot's doUntilDone pattern.
         // Definitive API rejections (e.g. "InvalidContractProposal") are handled by the API response,
@@ -530,6 +571,7 @@ const DigitTradingLabInner = () => {
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
             if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) {
                 purchaseInFlightRef.current[ct] = false;
+                if (triggeredStrategy) activeStrategyIdsRef.current.delete(triggeredStrategy.id);
                 return;
             }
             result = await purchaseDigitContract({
@@ -556,6 +598,7 @@ const DigitTradingLabInner = () => {
 
         // Clear purchase-in-flight immediately after API returns
         purchaseInFlightRef.current[ct] = false;
+        if (triggeredStrategy) activeStrategyIdsRef.current.delete(triggeredStrategy.id);
 
         // Re-check running state after async purchase (may have been stopped)
         if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) {
@@ -806,9 +849,12 @@ const DigitTradingLabInner = () => {
         if (ct === 'matches_differs') autoConditionResultRef.current = null;
         if (ct === 'strategy_builder') {
             lastStrategySignalRef.current = {};
+            pendingStrategySignalsRef.current = [];
             strategyRuntimeRef.current = {};
             candleCacheRef.current = {};
-            autoStrategyResultRef.current = null;
+            autoStrategyResultsRef.current = [];
+            activeStrategyIdsRef.current.clear();
+            strategyResolutionInFlightRef.current = false;
         }
 
         const startingBalance = parseFloat(client.balance) || 0;
@@ -854,9 +900,12 @@ const DigitTradingLabInner = () => {
         if (ct === 'matches_differs') autoConditionResultRef.current = null;
         if (ct === 'strategy_builder') {
             lastStrategySignalRef.current = {};
+            pendingStrategySignalsRef.current = [];
             strategyRuntimeRef.current = {};
             candleCacheRef.current = {};
-            autoStrategyResultRef.current = null;
+            autoStrategyResultsRef.current = [];
+            activeStrategyIdsRef.current.clear();
+            strategyResolutionInFlightRef.current = false;
             strategyAutoScannerCleanupRef.current();
         }
         unsubRefs.current[ct]?.();
@@ -1185,7 +1234,8 @@ const DigitTradingLabInner = () => {
     useEffect(() => {
         strategyAutoScannerCleanupRef.current();
         strategyAutoScannerCleanupRef.current = () => {};
-        autoStrategyResultRef.current = null;
+        autoStrategyResultsRef.current.forEach(result => activeStrategyIdsRef.current.delete(result.strategy.id));
+        autoStrategyResultsRef.current = [];
         setStrategyScannerMarketCount(0);
         setStrategyScannerReady(false);
 
@@ -1270,6 +1320,7 @@ const DigitTradingLabInner = () => {
                         const quoteSnapshot = [...state.quotes];
                         const revision = state.revision;
                         for (const strategy of state.strategies) {
+                            if (activeStrategyIdsRef.current.has(strategy.id)) continue;
                             const conditionSignals: StrategySignal[] = strategy.conditions.map(condition => {
                                 if (condition.source !== 'candles') {
                                     return evaluateStrategyCondition(condition, quoteSnapshot, state.decimalPlaces);
@@ -1288,8 +1339,13 @@ const DigitTradingLabInner = () => {
                                 state.runtime[strategy.id],
                             );
                             state.runtime[strategy.id] = runtimeResult.state;
-                            if (runtimeResult.signal.matched && !autoStrategyResultRef.current) {
-                                autoStrategyResultRef.current = { symbol: state.symbol, strategy };
+                            if (runtimeResult.signal.matched && !activeStrategyIdsRef.current.has(strategy.id)) {
+                                activeStrategyIdsRef.current.add(strategy.id);
+                                autoStrategyResultsRef.current.push({
+                                    symbol: state.symbol,
+                                    strategy,
+                                    signalKey: runtimeResult.signal.signalKey,
+                                });
                             }
                         }
                     } while (active && state.pendingEvaluation);
@@ -1388,7 +1444,8 @@ const DigitTradingLabInner = () => {
         const cleanup = () => {
             if (!active) return;
             active = false;
-            autoStrategyResultRef.current = null;
+            autoStrategyResultsRef.current.forEach(result => activeStrategyIdsRef.current.delete(result.strategy.id));
+            autoStrategyResultsRef.current = [];
             marketStates.forEach(state => {
                 state.messageSubscription?.unsubscribe?.();
                 state.messageSubscription = null;
@@ -1594,6 +1651,10 @@ const DigitTradingLabInner = () => {
                                 return source ? [...current, duplicateStrategyRule(source)] : current;
                             })}
                             onDelete={id => updateStrategies(current => current.filter(strategy => strategy.id !== id))}
+                            onDeleteMany={ids => updateStrategies(current => {
+                                const selectedIds = new Set(ids);
+                                return current.filter(strategy => !selectedIds.has(strategy.id));
+                            })}
                         />
                         <TradingPanel
                             contractType='strategy_builder'
@@ -2181,6 +2242,7 @@ interface StrategyBuilderEditorProps {
     onToggle: (id: string) => void;
     onDuplicate: (id: string) => void;
     onDelete: (id: string) => void;
+    onDeleteMany: (ids: string[]) => void;
 }
 
 const toStrategyDraft = (strategy: StrategyRule): StrategyDraft => ({
@@ -2505,9 +2567,11 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
     onToggle,
     onDuplicate,
     onDelete,
+    onDeleteMany,
 }) => {
     const [draft, setDraft] = useState<StrategyDraft>(createDefaultStrategyDraft);
     const [editingId, setEditingId] = useState<string | null>(null);
+    const [selectedStrategyIds, setSelectedStrategyIds] = useState<string[]>([]);
     const updateDraft = (patch: Partial<StrategyDraft>) => setDraft(current => ({ ...current, ...patch }));
     const actionLimits = getStrategyDurationLimits(draft.action, draft.actionDurationUnit);
     const usesMovementConfirmation = [
@@ -2528,6 +2592,11 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
     ].includes(draft.confirmation.mode);
     const usesSecondBreakoutConfirmation = draft.confirmation.mode === 'breakout_reappearance_second_breakout';
     const usesConfirmationLanding = draft.confirmation.mode === 'sequence_breakout' || usesDigitBreakoutConfirmation;
+    const allStrategiesSelected = strategies.length > 0 && selectedStrategyIds.length === strategies.length;
+
+    useEffect(() => {
+        setSelectedStrategyIds(current => current.filter(id => strategies.some(strategy => strategy.id === id)));
+    }, [strategies]);
 
     const resetBuilder = () => {
         setDraft(createDefaultStrategyDraft());
@@ -2568,6 +2637,23 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
     const deleteStrategy = (id: string) => {
         onDelete(id);
         if (editingId === id) resetBuilder();
+    };
+
+    const toggleStrategySelection = (id: string) => {
+        setSelectedStrategyIds(current => current.includes(id)
+            ? current.filter(selectedId => selectedId !== id)
+            : [...current, id]);
+    };
+
+    const toggleAllStrategies = () => {
+        setSelectedStrategyIds(allStrategiesSelected ? [] : strategies.map(strategy => strategy.id));
+    };
+
+    const deleteSelectedStrategies = () => {
+        if (!selectedStrategyIds.length) return;
+        onDeleteMany(selectedStrategyIds);
+        if (editingId && selectedStrategyIds.includes(editingId)) resetBuilder();
+        setSelectedStrategyIds([]);
     };
 
     const tradeDurationOptions = DURATION_UNIT_OPTIONS.map(option => ({
@@ -2724,11 +2810,23 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                     )}
                 </div>
                 {usesConfirmationLanding && (
-                    <LandingRuleEditor
-                        label={usesDigitBreakoutConfirmation ? 'BREAKOUT LANDS ON' : 'THEN LAND ON'}
-                        landing={draft.confirmation.landing}
-                        onChange={landing => updateDraft({ confirmation: { ...draft.confirmation, landing } })}
-                    />
+                    <>
+                        <label className='dtl__strategy-check dtl__strategy-check--confirmation-landing'>
+                            <input
+                                type='checkbox'
+                                checked={draft.confirmation.landingEnabled}
+                                onChange={event => updateDraft({ confirmation: { ...draft.confirmation, landingEnabled: event.target.checked } })}
+                            />
+                            <span>Require breakout to land on a specific digit</span>
+                        </label>
+                        {draft.confirmation.landingEnabled && (
+                            <LandingRuleEditor
+                                label='BREAKOUT LANDS ON'
+                                landing={draft.confirmation.landing}
+                                onChange={landing => updateDraft({ confirmation: { ...draft.confirmation, landing } })}
+                            />
+                        )}
+                    </>
                 )}
             </div>
 
@@ -2794,13 +2892,47 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
 
             <div className='dtl__strategy-list'>
                 <div className='dtl__strategy-list-header'>
-                    <Text size='xs' weight='bold' color='less-prominent'>SAVED STRATEGIES</Text>
-                    <span className='dtl__strategy-count'>{strategies.length}</span>
+                    <div className='dtl__strategy-list-title'>
+                        <Text size='xs' weight='bold' color='less-prominent'>SAVED STRATEGIES</Text>
+                        <span className='dtl__strategy-count'>{strategies.length}</span>
+                    </div>
+                    {strategies.length > 0 && (
+                        <div className='dtl__strategy-selection-actions'>
+                            <label className='dtl__strategy-select-all'>
+                                <input
+                                    type='checkbox'
+                                    checked={allStrategiesSelected}
+                                    onChange={toggleAllStrategies}
+                                    aria-label='Select all saved strategies'
+                                />
+                                <span>{allStrategiesSelected ? 'Clear all' : 'Select all'}</span>
+                            </label>
+                            <button
+                                className='dtl__strategy-delete-selected'
+                                disabled={!selectedStrategyIds.length}
+                                onClick={deleteSelectedStrategies}
+                            >
+                                <Icon icon='IcTrash' aria-hidden='true' />
+                                <span>Delete selected{selectedStrategyIds.length ? ` (${selectedStrategyIds.length})` : ''}</span>
+                            </button>
+                        </div>
+                    )}
                 </div>
                 {strategies.length === 0 ? (
                     <div className='dtl__strategy-empty'><Text size='xs' color='less-prominent'>No saved strategies</Text></div>
                 ) : strategies.map((strategy, index) => (
-                    <div className={classNames('dtl__strategy-item', { 'dtl__strategy-item--disabled': !strategy.enabled })} key={strategy.id}>
+                    <div className={classNames('dtl__strategy-item', {
+                        'dtl__strategy-item--disabled': !strategy.enabled,
+                        'dtl__strategy-item--selected': selectedStrategyIds.includes(strategy.id),
+                    })} key={strategy.id}>
+                        <label className='dtl__strategy-select' title='Select strategy'>
+                            <input
+                                type='checkbox'
+                                checked={selectedStrategyIds.includes(strategy.id)}
+                                onChange={() => toggleStrategySelection(strategy.id)}
+                                aria-label={`Select saved strategy ${index + 1}`}
+                            />
+                        </label>
                         <label className='dtl__strategy-toggle' title='Enable or disable strategy'>
                             <input type='checkbox' checked={strategy.enabled} onChange={() => onToggle(strategy.id)} />
                             <span aria-hidden='true' />

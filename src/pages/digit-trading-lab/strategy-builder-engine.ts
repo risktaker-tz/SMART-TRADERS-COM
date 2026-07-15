@@ -97,6 +97,7 @@ export interface StrategyConfirmation {
     timeoutTicks: number;
     reappearanceTimeoutTicks: number;
     secondBreakoutTimeoutTicks: number;
+    landingEnabled: boolean;
     landing: LandingRule;
 }
 
@@ -318,6 +319,7 @@ export const createDefaultStrategyDraft = (): StrategyDraft => ({
         timeoutTicks: 10,
         reappearanceTimeoutTicks: 10,
         secondBreakoutTimeoutTicks: 10,
+        landingEnabled: false,
         landing: createDefaultLandingRule(),
     },
     action: 'even',
@@ -486,6 +488,10 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
     const confirmationMode = optionIncludes(CONFIRMATION_MODE_OPTIONS, rule.confirmation?.mode)
         ? rule.confirmation.mode
         : fallback.confirmation.mode;
+    const storedConfirmation = rule.confirmation as Partial<StrategyConfirmation> | undefined;
+    const landingEnabled = typeof storedConfirmation?.landingEnabled === 'boolean'
+        ? storedConfirmation.landingEnabled
+        : confirmationMode !== 'none' && Boolean(storedConfirmation?.landing);
 
     return {
         id: String(rule.id || fallbackId || createId('strategy')),
@@ -513,6 +519,7 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
                 1000,
                 fallback.confirmation.secondBreakoutTimeoutTicks,
             ),
+            landingEnabled,
             landing: normalizeLanding(rule.confirmation?.landing),
         },
         action,
@@ -566,7 +573,11 @@ export function getStrategyRequiredTickHistory(strategies: StrategyRule[]): numb
         if (strategy.breakout.enabled && strategy.breakout.landing.type === 'ranked') {
             required = Math.max(required, strategy.breakout.landing.percentageLookback);
         }
-        if (strategy.confirmation.mode !== 'none' && strategy.confirmation.landing.type === 'ranked') {
+        if (
+            strategy.confirmation.mode !== 'none' &&
+            strategy.confirmation.landingEnabled &&
+            strategy.confirmation.landing.type === 'ranked'
+        ) {
             required = Math.max(required, strategy.confirmation.landing.percentageLookback);
         }
     });
@@ -846,8 +857,13 @@ export const createDefaultRuntimeState = (): StrategyRuntimeState => ({
     capturedDigits: [],
 });
 
+const resetRuntimeAtRevision = (revision: number): StrategyRuntimeState => ({
+    ...createDefaultRuntimeState(),
+    lastRevision: revision,
+});
+
 const triggerResult = (strategy: StrategyRule, revision: number): StrategyRuntimeResult => ({
-    state: createDefaultRuntimeState(),
+    state: resetRuntimeAtRevision(revision),
     signal: { matched: true, signalKey: `strategy:${strategy.id}:revision:${revision}` },
 });
 
@@ -884,15 +900,32 @@ const resetExpiredConfirmation = (
     return DIGIT_CONFIRMATION_MODES.has(confirmation.mode) && revision - state.armedRevision > timeout;
 };
 
-const getSetupDigitsToCapture = (
+export const isLatestDigitInsideSetup = (
+    strategy: StrategyRule,
+    quotes: Array<number | string>,
+    decimalPlaces: number | null,
+) : boolean | null => {
+    const digitConditions = strategy.conditions.filter(condition => condition.source === 'digits');
+    if (!digitConditions.length) return null;
+    const matches = digitConditions.map(condition => evaluateStrategyCondition(
+        { ...condition, lookback: 1, countMode: 'exact' },
+        quotes,
+        decimalPlaces,
+    ).matched);
+    return strategy.logic === 'all' ? matches.every(Boolean) : matches.some(Boolean);
+};
+
+const confirmationBreakoutMatches = (
     strategy: StrategyRule,
     quotes: Array<number | string>,
     decimalPlaces: number | null,
 ) => {
-    const setupLookback = strategy.conditions
-        .filter(condition => condition.source === 'digits')
-        .reduce((deepest, condition) => Math.max(deepest, condition.lookback), strategy.confirmation.count);
-    return Array.from(new Set(getDigitsFromQuotes(quotes, decimalPlaces, setupLookback)));
+    const { confirmation } = strategy;
+    const landingMatches = !confirmation.landingEnabled || evaluateLandingRule(confirmation.landing, quotes, decimalPlaces);
+    if (confirmation.mode === 'sequence_breakout') return landingMatches;
+    const insideSetup = isLatestDigitInsideSetup(strategy, quotes, decimalPlaces);
+    if (insideSetup === null) return confirmation.landingEnabled && landingMatches;
+    return !insideSetup && landingMatches;
 };
 
 export function advanceStrategyRuntime(
@@ -909,6 +942,9 @@ export function advanceStrategyRuntime(
     const hasConfirmation = strategy.confirmation.mode !== 'none';
 
     if (state.phase === 'setup') {
+        if (revision <= state.lastRevision) {
+            return { state, signal: { matched: false, signalKey: '' } };
+        }
         if (!setupSignal.matched || !setupSignal.signalKey) {
             return { state, signal: { matched: false, signalKey: '' } };
         }
@@ -923,9 +959,7 @@ export function advanceStrategyRuntime(
                 lastRevision: revision,
                 previousQuote: Number.isFinite(latestQuote) ? latestQuote : null,
                 sequenceCount: 0,
-                capturedDigits: REAPPEARANCE_MODES.has(strategy.confirmation.mode)
-                    ? getSetupDigitsToCapture(strategy, quotes, decimalPlaces)
-                    : [],
+                capturedDigits: [],
             },
             signal: { matched: false, signalKey: '' },
         };
@@ -952,9 +986,9 @@ export function advanceStrategyRuntime(
         state.lastRevision = revision;
         state.previousQuote = latestQuote;
         if (resetExpiredConfirmation(state, strategy.confirmation, revision)) {
-            return { state: createDefaultRuntimeState(), signal: { matched: false, signalKey: '' } };
+            return { state: resetRuntimeAtRevision(revision), signal: { matched: false, signalKey: '' } };
         }
-        if (!evaluateLandingRule(strategy.confirmation.landing, quotes, decimalPlaces)) {
+        if (!confirmationBreakoutMatches(strategy, quotes, decimalPlaces)) {
             return { state, signal: { matched: false, signalKey: '' } };
         }
         if (!REAPPEARANCE_MODES.has(strategy.confirmation.mode)) return triggerResult(strategy, revision);
@@ -967,10 +1001,9 @@ export function advanceStrategyRuntime(
         state.lastRevision = revision;
         state.previousQuote = latestQuote;
         if (resetExpiredConfirmation(state, strategy.confirmation, revision)) {
-            return { state: createDefaultRuntimeState(), signal: { matched: false, signalKey: '' } };
+            return { state: resetRuntimeAtRevision(revision), signal: { matched: false, signalKey: '' } };
         }
-        const latestDigit = getDigitsFromQuotes(quotes, decimalPlaces, 1).at(-1);
-        if (!Number.isInteger(latestDigit) || !state.capturedDigits.includes(Number(latestDigit))) {
+        if (isLatestDigitInsideSetup(strategy, quotes, decimalPlaces) !== true) {
             return { state, signal: { matched: false, signalKey: '' } };
         }
         if (strategy.confirmation.mode === 'breakout_reappearance') return triggerResult(strategy, revision);
@@ -983,9 +1016,9 @@ export function advanceStrategyRuntime(
         state.lastRevision = revision;
         state.previousQuote = latestQuote;
         if (resetExpiredConfirmation(state, strategy.confirmation, revision)) {
-            return { state: createDefaultRuntimeState(), signal: { matched: false, signalKey: '' } };
+            return { state: resetRuntimeAtRevision(revision), signal: { matched: false, signalKey: '' } };
         }
-        return evaluateLandingRule(strategy.confirmation.landing, quotes, decimalPlaces)
+        return confirmationBreakoutMatches(strategy, quotes, decimalPlaces)
             ? triggerResult(strategy, revision)
             : { state, signal: { matched: false, signalKey: '' } };
     }
@@ -1014,17 +1047,26 @@ export function advanceStrategyRuntime(
 export function resolveFreshStrategySignals(
     candidates: StrategySignalCandidate[],
     consumedSignals: Record<string, string>,
-): { triggered: StrategySignalCandidate | null; consumedSignals: Record<string, string> } {
+): {
+    triggered: StrategySignalCandidate | null;
+    pending: StrategySignalCandidate[];
+    consumedSignals: Record<string, string>;
+} {
     const nextConsumed = { ...consumedSignals };
     let triggered: StrategySignalCandidate | null = null;
+    const pending: StrategySignalCandidate[] = [];
     for (const candidate of candidates) {
         const { strategy, signal } = candidate;
         if (!signal.matched || !signal.signalKey) continue;
         if (nextConsumed[strategy.id] === signal.signalKey) continue;
         nextConsumed[strategy.id] = signal.signalKey;
-        if (!triggered) triggered = candidate;
+        if (!triggered) {
+            triggered = candidate;
+        } else {
+            pending.push(candidate);
+        }
     }
-    return { triggered, consumedSignals: nextConsumed };
+    return { triggered, pending, consumedSignals: nextConsumed };
 }
 
 const pluralize = (value: number, singular: string) => `${value} ${singular}${value === 1 ? '' : 's'}`;
@@ -1084,11 +1126,14 @@ export function describeStrategy(strategy: StrategyRule): string {
         : strategy.confirmation.mode === 'breakout_reappearance'
             ? `breakout within ${pluralize(strategy.confirmation.timeoutTicks, 'tick')} and reappearance within ${pluralize(strategy.confirmation.reappearanceTimeoutTicks, 'tick')}`
             : `breakout within ${pluralize(strategy.confirmation.timeoutTicks, 'tick')}, reappearance within ${pluralize(strategy.confirmation.reappearanceTimeoutTicks, 'tick')}, and second breakout within ${pluralize(strategy.confirmation.secondBreakoutTimeoutTicks, 'tick')}`;
+    const confirmationLanding = strategy.confirmation.landingEnabled
+        ? `, landing on ${describeLandingRule(strategy.confirmation.landing)}`
+        : '';
     const confirmation = strategy.confirmation.mode === 'none'
         ? ''
         : DIGIT_CONFIRMATION_MODES.has(strategy.confirmation.mode)
-            ? `, confirm ${optionLabel(CONFIRMATION_MODE_OPTIONS, strategy.confirmation.mode)} (${digitConfirmationTiming})`
-            : `, confirm ${optionLabel(CONFIRMATION_MODE_OPTIONS, strategy.confirmation.mode)} (${strategy.confirmation.count})`;
+            ? `, confirm ${optionLabel(CONFIRMATION_MODE_OPTIONS, strategy.confirmation.mode)} (${digitConfirmationTiming}${confirmationLanding})`
+            : `, confirm ${optionLabel(CONFIRMATION_MODE_OPTIONS, strategy.confirmation.mode)} (${strategy.confirmation.count}${confirmationLanding})`;
     const barrier = actionRequiresBarrier(strategy.action) ? ` ${strategy.actionValue}` : '';
     const durationUnit = strategy.actionDurationUnit === 't'
         ? 'tick'
