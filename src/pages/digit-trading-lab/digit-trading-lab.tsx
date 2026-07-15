@@ -44,10 +44,13 @@ import {
     formatCountdown,
     StakeMode,
     EntryCondition,
+    DigitDistributionSnapshot,
     STAKE_MODE_OPTIONS,
     ENTRY_CONDITION_OPTIONS,
     checkSecondLeastToLeastCondition,
     getDigitMarkets,
+    discoverDigitMarkets,
+    getLastDigitForSymbol,
 } from './digit-trading-engine';
 import { contract_stages } from '@/constants/contract-stage';
 import './digit-trading-lab.scss';
@@ -119,6 +122,7 @@ const DigitTradingLabInner = () => {
 
     // Per-contract-type configs and sessions
     const [configs, setConfigs] = useState<Record<DigitContractType, ContractTypeConfig>>(loadAllConfigs);
+    const [digitMarkets, setDigitMarkets] = useState(getDigitMarkets);
     const [sessions, setSessions] = useState<Record<DigitContractType, SessionState>>({
         over_under: { ...DEFAULT_SESSION },
         even_odd: { ...DEFAULT_SESSION },
@@ -152,17 +156,22 @@ const DigitTradingLabInner = () => {
 
     // ── Entry condition refs for matches/differs ──
     // Tracks the previous digit count snapshot to detect changes
-    const conditionSnapshotRef = useRef<Record<DigitContractType, number[] | null>>({
+    const conditionSnapshotRef = useRef<Record<DigitContractType, DigitDistributionSnapshot | null>>({
         over_under: null, even_odd: null, matches_differs: null, rise_fall: null, only_ups_downs: null,
     });
     // For auto-mode: stores the resolved { symbol, barrier } when condition triggers
     const autoConditionResultRef = useRef<{ symbol: string; barrier: number } | null>(null);
-    // Ref to digits from context (for condition checking in fireTrade closure)
-    const digitsRef = useRef(quotes);
-    useEffect(() => { digitsRef.current = quotes; }, [quotes]);
     // For single-market condition mode: digit buffer for the selected market
     const singleMarketDigitsRef = useRef<number[]>([]);
     const singleMarketCleanupRef = useRef<() => void>(() => {});
+
+    useEffect(() => {
+        let active = true;
+        discoverDigitMarkets().then(markets => {
+            if (active && markets.length) setDigitMarkets(markets);
+        });
+        return () => { active = false; };
+    }, []);
 
     // ── Tick countdown re-render every second via common.server_time ──
     useEffect(() => {
@@ -231,8 +240,7 @@ const DigitTradingLabInner = () => {
                 }
             } else {
                 // Single market mode: check condition on the selected market's digits
-                const smDigits = singleMarketDigitsRef.current;
-                const digitValues = smDigits.length ? smDigits : digitsRef.current;
+                const digitValues = singleMarketDigitsRef.current;
                 if (!digitValues.length) {
                     // Not enough data yet — reschedule
                     if (isFast) {
@@ -267,6 +275,10 @@ const DigitTradingLabInner = () => {
 
         const derivType = getDerivContractType(config.prediction);
         const needsBarrier = ['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF'].includes(derivType);
+        const liveBalance = parseFloat(client.balance) || 0;
+        const stakeForTrade = config.stakeMode === 'percentage' && config.mmType === 'none'
+            ? calculateNextStake(config, session, liveBalance)
+            : session.currentStake;
 
         // Mark purchase in-flight
         purchaseInFlightRef.current[ct] = true;
@@ -282,7 +294,7 @@ const DigitTradingLabInner = () => {
             result = await purchaseDigitContract({
                 symbol: tradeSymbol,
                 currency: currentCurrency,
-                stake: session.currentStake,
+                stake: stakeForTrade,
                 contractType: derivType,
                 barrier: needsBarrier ? currentBarrier : undefined,
                 duration: config.purchaseDuration,
@@ -336,7 +348,7 @@ const DigitTradingLabInner = () => {
         const predictionLabel = config.prediction ? (config.prediction.charAt(0).toUpperCase() + config.prediction.slice(1).replace(/_/g, ' ')) : '';
         const barrierText = needsBarrier ? ` over/under ${currentBarrier}` : '';
         const durationText = isTicks ? `${config.purchaseDuration} tick${config.purchaseDuration > 1 ? 's' : ''}` : `${config.purchaseDuration} ${DURATION_UNIT_OPTIONS.find(o => o.value === durUnit)?.label || durUnit}${config.purchaseDuration > 1 ? 's' : ''}`;
-        const marketName = (api_base?.active_symbols as any[])?.find((s: any) => s.symbol === currentSymbol)?.display_name || currentSymbol;
+        const marketName = (api_base?.active_symbols as any[])?.find((s: any) => s.symbol === tradeSymbol)?.display_name || tradeSymbol;
         const longcode = `${predictionLabel}${barrierText} on ${marketName} with ${durationText} duration`;
         const buyTransactionId = result.transaction_ids?.buy;
 
@@ -355,7 +367,7 @@ const DigitTradingLabInner = () => {
             accountID: client.loginid,
             contract_type: derivType,
             longcode,
-            underlying_symbol: currentSymbol,
+            underlying_symbol: tradeSymbol,
             display_name: marketName,
             shortcode: derivType,
             purchase_time: result.buy_time,
@@ -444,7 +456,7 @@ const DigitTradingLabInner = () => {
                         accountID: client.loginid,
                         shortcode: derivType,
                         contract_type: derivType,
-                        underlying_symbol: currentSymbol,
+                        underlying_symbol: tradeSymbol,
                         display_name: marketName,
                         currency: currentCurrency,
                         is_sold: true,
@@ -507,7 +519,7 @@ const DigitTradingLabInner = () => {
                     accountID: client.loginid,
                     shortcode: derivType,
                     contract_type: derivType,
-                    underlying_symbol: currentSymbol,
+                    underlying_symbol: tradeSymbol,
                     display_name: marketName,
                     currency: currentCurrency,
                     is_sold: false,
@@ -528,7 +540,7 @@ const DigitTradingLabInner = () => {
         );
 
         unsubRefs.current[ct] = unsubscribe;
-    }, [currentSymbol, currentCurrency, client.balance, updateSession]);
+    }, [currentSymbol, currentCurrency, client.balance, client.loginid, run_panel, tickCount, updateSession]);
 
     // Start trading
     const startTrading = useCallback((ct: DigitContractType) => {
@@ -537,11 +549,14 @@ const DigitTradingLabInner = () => {
 
         runningLoopRef.current[ct] = true;
         purchaseInFlightRef.current[ct] = false;
+        conditionSnapshotRef.current[ct] = null;
+        if (ct === 'matches_differs') autoConditionResultRef.current = null;
 
+        const startingBalance = parseFloat(client.balance) || 0;
         const freshSession: SessionState = {
             ...DEFAULT_SESSION,
             isRunning: true,
-            currentStake: config.baseStake,
+            currentStake: calculateNextStake(config, DEFAULT_SESSION, startingBalance),
         };
         // Update ref IMMEDIATELY so fireTrade (called via setTimeout) reads isRunning=true.
         // Do NOT rely on the useEffect([sessions]) which runs after next render — too late.
@@ -567,12 +582,14 @@ const DigitTradingLabInner = () => {
         } catch (e) { /* non-critical */ }
 
         setTimeout(() => fireTrade(ct), 300);
-    }, [fireTrade, summary_card, transactions]);
+    }, [client.balance, fireTrade, run_panel, summary_card, transactions]);
 
     // Stop trading
     const stopTrading = useCallback((ct: DigitContractType, fromDrawer = false) => {
         runningLoopRef.current[ct] = false;
         purchaseInFlightRef.current[ct] = false;
+        conditionSnapshotRef.current[ct] = null;
+        if (ct === 'matches_differs') autoConditionResultRef.current = null;
         unsubRefs.current[ct]?.();
         unsubRefs.current[ct] = null;
         // Clear countdown on stop
@@ -670,6 +687,7 @@ const DigitTradingLabInner = () => {
     // subscribes to that market's ticks via api_base and buffers digits for condition checking.
     useEffect(() => {
         const mdConfig = configsRef.current.matches_differs;
+        conditionSnapshotRef.current.matches_differs = null;
         // Only active when: condition enabled, specific market chosen, bot is running
         if (mdConfig.entryCondition === 'none' || mdConfig.entryConditionMarket === '__auto__') {
             singleMarketCleanupRef.current();
@@ -702,11 +720,8 @@ const DigitTradingLabInner = () => {
                 if (!active) return;
                 if (!histResp?.error) {
                     (histResp?.history?.prices ?? []).forEach((price: number | string) => {
-                        const q = Number(price);
-                        if (Number.isFinite(q)) {
-                            const d = parseInt(q.toFixed(2).slice(-1));
-                            if (!isNaN(d)) localDigits.push(d);
-                        }
+                        const digit = getLastDigitForSymbol(price, targetSymbol);
+                        if (digit !== null) localDigits.push(digit);
                     });
                     singleMarketDigitsRef.current = localDigits;
                 }
@@ -720,11 +735,8 @@ const DigitTradingLabInner = () => {
                 subId = subResp?.subscription?.id ?? null;
 
                 if (subResp?.tick?.quote !== undefined) {
-                    const q = Number(subResp.tick.quote);
-                    if (Number.isFinite(q)) {
-                        const d = parseInt(q.toFixed(2).slice(-1));
-                        if (!isNaN(d)) { localDigits.push(d); singleMarketDigitsRef.current = localDigits; }
-                    }
+                    const digit = getLastDigitForSymbol(subResp.tick.quote, targetSymbol);
+                    if (digit !== null) { localDigits.push(digit); singleMarketDigitsRef.current = localDigits; }
                 }
 
                 msgUnsub = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
@@ -734,15 +746,13 @@ const DigitTradingLabInner = () => {
 
                     const quote = data.tick?.quote;
                     if (quote === undefined) return;
-                    const q = Number(quote);
-                    if (!Number.isFinite(q)) return;
-                    const d = parseInt(q.toFixed(2).slice(-1));
-                    if (isNaN(d)) return;
-                    localDigits.push(d);
+                    const digit = getLastDigitForSymbol(quote, targetSymbol);
+                    if (digit === null) return;
+                    localDigits.push(digit);
                     if (localDigits.length > 5000) localDigits.shift();
                     singleMarketDigitsRef.current = localDigits;
                 });
-            } catch (_e) {
+            } catch {
                 // Failed — condition checks will use empty buffer
             }
         };
@@ -754,7 +764,7 @@ const DigitTradingLabInner = () => {
             msgUnsub?.unsubscribe?.();
             msgUnsub = null;
             if (subId && api_base?.api) {
-                try { api_base.api.send({ forget: subId }); } catch (_e) { /* best-effort */ }
+                try { api_base.api.send({ forget: subId }); } catch { /* best-effort */ }
             }
             subId = null;
             localDigits.length = 0;
@@ -762,7 +772,7 @@ const DigitTradingLabInner = () => {
         };
 
         return () => { singleMarketCleanupRef.current(); };
-    }, [runningLoopRef.current.matches_differs, configsRef.current.matches_differs.entryCondition, configsRef.current.matches_differs.entryConditionMarket, tickCount]);
+    }, [sessions.matches_differs.isRunning, configs.matches_differs.entryCondition, configs.matches_differs.entryConditionMarket, tickCount]);
 
     // ── Auto-market condition scanner for matches/differs ──
     // When entryConditionMarket === '__auto__', subscribes to ticks from all R_* markets
@@ -770,7 +780,7 @@ const DigitTradingLabInner = () => {
     // on one connection). Checks condition on each. When triggered, sets autoConditionResultRef.
     // Uses api_base (NOT analysis_api) to avoid conflicting with useDigitStream's connection.
     const autoScannerCleanupRef = useRef<() => void>(() => {});
-    const autoScannerSnapshotsRef = useRef<Record<string, number[]>>({});
+    const autoScannerSnapshotsRef = useRef<Record<string, DigitDistributionSnapshot>>({});
 
     useEffect(() => {
         const mdConfig = configsRef.current.matches_differs;
@@ -785,7 +795,7 @@ const DigitTradingLabInner = () => {
         }
 
         let active = true;
-        const markets = getDigitMarkets();
+        const markets = digitMarkets;
         if (!markets.length) { autoScannerCleanupRef.current = () => {}; return; }
 
         // Each market gets its own: digit buffer, subscription ID, and onMessage unsub
@@ -800,10 +810,6 @@ const DigitTradingLabInner = () => {
         const subscribeMarket = async (market: { symbol: string; display_name: string }) => {
             if (!active) return;
             if (!api_base?.api) return;
-            // Skip current chart market — useDigitStream already monitors it via analysis_api,
-            // and subscribing again on api_base would cause AlreadySubscribed conflicts.
-            if (market.symbol === currentSymbol) return;
-
             const localDigits: number[] = [];
 
             try {
@@ -821,13 +827,12 @@ const DigitTradingLabInner = () => {
 
                 const prices: (number | string)[] = histResp?.history?.prices ?? [];
                 prices.forEach(price => {
-                    const q = Number(price);
-                    if (Number.isFinite(q)) {
-                        const str = q.toFixed(2);
-                        const d = parseInt(str.slice(-1));
-                        if (!isNaN(d)) localDigits.push(d);
-                    }
+                    const digit = getLastDigitForSymbol(price, market.symbol);
+                    if (digit !== null) localDigits.push(digit);
                 });
+
+                const initialResult = checkSecondLeastToLeastCondition(localDigits, tickCount, null);
+                autoScannerSnapshotsRef.current[market.symbol] = initialResult.newSnapshot;
 
                 if (!active) return;
 
@@ -841,14 +846,8 @@ const DigitTradingLabInner = () => {
 
                 // Process initial tick from subscribe response
                 if (subResp?.tick?.quote !== undefined) {
-                    const q = Number(subResp.tick.quote);
-                    if (Number.isFinite(q)) {
-                        const str = q.toFixed(2);
-                        const d = parseInt(str.slice(-1));
-                        if (!isNaN(d) && (localDigits.length === 0 || q !== localDigits[localDigits.length - 1])) {
-                            localDigits.push(d);
-                        }
-                    }
+                    const digit = getLastDigitForSymbol(subResp.tick.quote, market.symbol);
+                    if (digit !== null) localDigits.push(digit);
                 }
 
                 // Step 3: Listen for live ticks via api_base's onMessage
@@ -859,12 +858,9 @@ const DigitTradingLabInner = () => {
 
                     const quote = data.tick?.quote;
                     if (quote === undefined) return;
-                    const q = Number(quote);
-                    if (!Number.isFinite(q)) return;
-                    const str = q.toFixed(2);
-                    const d = parseInt(str.slice(-1));
-                    if (isNaN(d)) return;
-                    localDigits.push(d);
+                    const digit = getLastDigitForSymbol(quote, market.symbol);
+                    if (digit === null) return;
+                    localDigits.push(digit);
                     if (localDigits.length > 5000) localDigits.shift();
 
                     // Check condition using the REF-based snapshot (not a const!)
@@ -886,11 +882,11 @@ const DigitTradingLabInner = () => {
                         msgSub?.unsubscribe?.();
                         // Also tell the server to forget this subscription
                         if (subId && api_base?.api) {
-                            try { api_base.api.send({ forget: subId }); } catch (_e) { /* best-effort */ }
+                            try { api_base.api.send({ forget: subId }); } catch { /* best-effort */ }
                         }
                     },
                 });
-            } catch (_e) {
+            } catch {
                 // Failed to subscribe to this market — skip it silently
             }
         };
@@ -901,21 +897,21 @@ const DigitTradingLabInner = () => {
         autoScannerCleanupRef.current = () => {
             active = false;
             marketState.forEach(s => {
-                try { s.unsub(); } catch (_e) { /* ignore */ }
+                try { s.unsub(); } catch { /* ignore */ }
             });
             marketState.length = 0;
             autoScannerSnapshotsRef.current = {};
         };
 
         return () => { autoScannerCleanupRef.current(); };
-    }, [tickCount]); // Re-run only when tickCount changes; internal guards check ref values
+    }, [sessions.matches_differs.isRunning, configs.matches_differs.entryCondition, configs.matches_differs.entryConditionMarket, digitMarkets, tickCount]);
 
     // ── Non-fast mode: poll for condition trigger in matches/differs ──
     // In normal/medium mode, fireTrade only runs once per settlement cycle.
     // We need a periodic check that re-triggers fireTrade when the condition becomes true.
     useEffect(() => {
         const mdConfig = configsRef.current.matches_differs;
-        if (mdConfig.entryCondition === 'none' || mdConfig.entryConditionMarket === '__auto__') return;
+        if (mdConfig.entryCondition === 'none') return;
         if (mdConfig.tickSpeed === 'fast') return; // fast mode handles its own rescheduling
         if (!runningLoopRef.current.matches_differs) return;
 
@@ -928,7 +924,7 @@ const DigitTradingLabInner = () => {
         }, 1000);
 
         return () => clearInterval(interval);
-    }, [fireTrade]); // fireTrade changes when sessions/configs change, re-evaluating guards internally
+    }, [fireTrade, sessions.matches_differs.isRunning, configs.matches_differs.entryCondition, configs.matches_differs.entryConditionMarket, configs.matches_differs.tickSpeed]);
 
     // Reset session
     const resetSession = useCallback((ct: DigitContractType) => {
@@ -1026,6 +1022,7 @@ const DigitTradingLabInner = () => {
                             ]}
                             panelLabel='Matches/Differs'
                             panelColor='#22c55e'
+                            digitMarkets={digitMarkets}
                             contractInfo={activeContractRef.current.matches_differs}
                             serverTimeEpoch={serverTimeEpoch}
                         />
@@ -1621,6 +1618,7 @@ interface TradingPanelProps {
     predictionOptions: { value: PredictionSide; label: string }[];
     panelLabel: string;
     panelColor: string;
+    digitMarkets?: { symbol: string; display_name: string }[];
     contractInfo: { expiryEpoch: number | null; isTicks: boolean };
     serverTimeEpoch: number | null;
 }
@@ -1628,7 +1626,7 @@ interface TradingPanelProps {
 const TradingPanel: React.FC<TradingPanelProps> = ({
     contractType, config, session, updateConfig,
     startTrading, stopTrading, resetSession,
-    predictionOptions, panelColor,
+    predictionOptions, panelColor, digitMarkets = [],
     contractInfo, serverTimeEpoch,
 }) => {
     const pnlColor = session.sessionPnl > 0 ? '#22c55e' : session.sessionPnl < 0 ? '#f87171' : 'var(--text-prominent)';
@@ -1860,20 +1858,17 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                         <DropdownField
                                             label=''
                                             value={config.entryConditionMarket}
-                                            options={(() => {
-                                                const digitMarkets = getDigitMarkets();
-                                                return [
-                                                    { value: '__auto__', label: 'Auto Markets (scan all)' },
-                                                    ...digitMarkets.map(m => ({ value: m.symbol, label: m.display_name })),
-                                                ];
-                                            })()}
+                                            options={[
+                                                { value: '__auto__', label: 'Auto Markets (scan all supported)' },
+                                                ...digitMarkets.map(m => ({ value: m.symbol, label: m.display_name })),
+                                            ]}
                                             onChange={v => updateConfig(contractType, { entryConditionMarket: v })}
                                             noLabel
                                         />
                                     </div>
                                     <Text size='xxs' color='less-prominent' className='dtl__mm-activation-hint'>
                                         {config.entryConditionMarket === '__auto__'
-                                            ? 'Scans all R_* markets in parallel — barrier is auto-detected from triggered market'
+                                            ? 'Scans every supported market in parallel; the triggering digit becomes the barrier'
                                             : `Waits for condition on selected market — barrier auto-detected`}
                                     </Text>
                                 </div>

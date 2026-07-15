@@ -16,6 +16,13 @@ export type StakeMode = 'fixed' | 'percentage';
 export type EntryCondition = 'none' | 'second_least_to_least';
 export type EntryConditionMarket = string; // symbol like 'R_100' or '__auto__'
 
+export interface DigitDistributionSnapshot {
+    counts: number[];
+    sampleSize: number;
+    trackedDigit: number;
+    trackedPercentage: number;
+}
+
 export interface ContractTypeConfig {
     baseStake: number;
     stakeMode: StakeMode;
@@ -190,7 +197,7 @@ export const STAKE_MODE_OPTIONS: { value: StakeMode; label: string; description:
 
 export const ENTRY_CONDITION_OPTIONS: { value: EntryCondition; label: string; description: string }[] = [
     { value: 'none', label: 'None (Immediate)', description: 'Trade every cycle without conditions' },
-    { value: 'second_least_to_least', label: '2nd Least → Least Digit', description: 'Wait for 2nd least digit to drop 2+ ticks below the least digit' },
+    { value: 'second_least_to_least', label: '2nd Least → Least Digit', description: 'Wait for the second-least digit to become least after a 2-point distribution drop' },
 ];
 
 export function getDurationLimits(ct: DigitContractType, unit?: DurationUnit): { min: number; max: number } {
@@ -466,55 +473,157 @@ function rankDigitsByCount(counts: number[]): { digit: number; count: number }[]
 /**
  * Check "second least → least" condition.
  *
- * Logic: Track the digit distribution. Identify the least appearing digit (L)
- * and the second least appearing digit (SL). The condition triggers when
- * SL's count drops by 2 or more ticks compared to L's count, meaning SL
- * has now become the new least (or tied for least) by a margin of 2+.
+ * Tracks the previous second-least digit and its baseline percentage. The
+ * condition fires once that same digit becomes least and its share of the
+ * rolling distribution has fallen by at least two percentage points.
  *
- * Specifically: if SL_count - L_count <= -2 (SL is now 2+ below L),
- * the condition is met. The triggering digit is SL (the digit that dropped).
- *
- * Returns the barrier digit (0-9) if condition is met, or null otherwise.
+ * Returns the trigger state, barrier digit, and next tracking snapshot.
  */
-export function checkSecondLeastToLeastCondition(digits: number[], windowSize: number, prevSnapshot: number[] | null): { triggered: boolean; barrier: number; newSnapshot: number[] } | null {
+export function checkSecondLeastToLeastCondition(
+    digits: number[],
+    windowSize: number,
+    prevSnapshot: DigitDistributionSnapshot | null,
+): { triggered: boolean; barrier: number; newSnapshot: DigitDistributionSnapshot } {
     const counts = computeDigitCounts(digits, windowSize);
     const ranked = rankDigitsByCount(counts);
+    const sampleSize = Math.min(Math.max(0, windowSize), digits.length);
 
-    if (ranked.length < 2) return { triggered: false, barrier: 0, newSnapshot: counts };
+    const makeSnapshot = (trackedDigit: number, trackedPercentage: number): DigitDistributionSnapshot => ({
+        counts,
+        sampleSize,
+        trackedDigit,
+        trackedPercentage,
+    });
 
-    const least = ranked[0];
-    const secondLeast = ranked[1];
-
-    // Condition: second least digit's count is now at least 2 below the least digit's count
-    // This means the second least has "fallen" past the least by 2+ ticks
-    // (e.g., least was digit 3 with 90 counts, second least was digit 7 with 92 counts.
-    //  Now digit 7 dropped to 88 counts while digit 3 stayed at 90. Gap = 88 - 90 = -2. Triggered.)
-    const gap = secondLeast.count - least.count;
-
-    if (gap <= -2) {
-        return { triggered: true, barrier: secondLeast.digit, newSnapshot: counts };
+    if (ranked.length < 2 || sampleSize === 0) {
+        return { triggered: false, barrier: 0, newSnapshot: makeSnapshot(0, 0) };
     }
 
-    return { triggered: false, barrier: 0, newSnapshot: counts };
+    const secondLeast = ranked[1];
+    const secondLeastPercentage = (secondLeast.count / sampleSize) * 100;
+
+    if (!prevSnapshot || prevSnapshot.sampleSize === 0) {
+        return {
+            triggered: false,
+            barrier: 0,
+            newSnapshot: makeSnapshot(secondLeast.digit, secondLeastPercentage),
+        };
+    }
+
+    const trackedDigit = prevSnapshot.trackedDigit;
+    const trackedCount = counts[trackedDigit] ?? 0;
+    const trackedPercentage = (trackedCount / sampleSize) * 100;
+    const minimumCount = ranked[0].count;
+    const isNowLeast = trackedCount === minimumCount;
+    const percentageDrop = prevSnapshot.trackedPercentage - trackedPercentage;
+
+    if (isNowLeast && percentageDrop >= 2) {
+        return {
+            triggered: true,
+            barrier: trackedDigit,
+            newSnapshot: makeSnapshot(secondLeast.digit, secondLeastPercentage),
+        };
+    }
+
+    const trackedRank = ranked.findIndex(item => item.digit === trackedDigit);
+    if (trackedRank > 1) {
+        return {
+            triggered: false,
+            barrier: 0,
+            newSnapshot: makeSnapshot(secondLeast.digit, secondLeastPercentage),
+        };
+    }
+
+    return {
+        triggered: false,
+        barrier: 0,
+        newSnapshot: makeSnapshot(trackedDigit, prevSnapshot.trackedPercentage),
+    };
 }
 
 /**
- * Get all synthetic indices (R_10, R_25, R_50, R_75, R_100) from active_symbols
- * that support digit contracts.
+ * Return open synthetic-market candidates. Exact Matches/Differs support is
+ * verified asynchronously by discoverDigitMarkets() using contracts_for.
  */
-export function getDigitMarkets(): { symbol: string; display_name: string }[] {
-    const symbols = (api_base?.active_symbols as Array<Record<string, unknown>>) || [];
+function filterDigitMarketCandidates(symbols: Array<Record<string, unknown>>): { symbol: string; display_name: string }[] {
     return symbols
         .filter((s: any) =>
             s.symbol &&
             typeof s.symbol === 'string' &&
-            s.symbol.startsWith('R_') &&
+            (s.market === 'synthetic_index' || s.market_display_name === 'Derived') &&
             s.exchange_is_open !== 0
         )
         .map((s: any) => ({
             symbol: s.symbol,
             display_name: s.display_name || s.symbol,
         }));
+}
+
+export function getDigitMarkets(): { symbol: string; display_name: string }[] {
+    const symbols = (api_base?.active_symbols as Array<Record<string, unknown>>) || [];
+    return filterDigitMarketCandidates(symbols);
+}
+
+let digitMarketsCacheKey = '';
+let digitMarketsCache: { symbol: string; display_name: string }[] = [];
+let digitMarketsPromise: Promise<{ symbol: string; display_name: string }[]> | null = null;
+
+export async function discoverDigitMarkets(): Promise<{ symbol: string; display_name: string }[]> {
+    if (!api_base?.api) return getDigitMarkets();
+
+    if (!api_base.active_symbols?.length && api_base.active_symbols_promise) {
+        try { await api_base.active_symbols_promise; } catch { /* use any available symbols */ }
+    }
+
+    let candidates = getDigitMarkets();
+    if (!candidates.length) {
+        try {
+            const response: any = await api_base.api.send({ active_symbols: 'brief' });
+            candidates = filterDigitMarketCandidates(response?.active_symbols ?? []);
+        } catch { /* return an empty supported-market list */ }
+    }
+    const cacheKey = candidates.map(market => market.symbol).sort().join('|');
+    if (cacheKey === digitMarketsCacheKey && digitMarketsCache.length) return digitMarketsCache;
+    if (digitMarketsPromise && cacheKey === digitMarketsCacheKey) return digitMarketsPromise;
+
+    digitMarketsCacheKey = cacheKey;
+    digitMarketsPromise = (async () => {
+        const supported: { symbol: string; display_name: string }[] = [];
+        const concurrency = 6;
+
+        for (let index = 0; index < candidates.length; index += concurrency) {
+            const batch = candidates.slice(index, index + concurrency);
+            const results = await Promise.all(batch.map(async market => {
+                try {
+                    const response: any = await api_base.api?.send({ contracts_for: market.symbol });
+                    const available = response?.contracts_for?.available ?? [];
+                    const types = new Set(available.map((contract: any) => contract.contract_type));
+                    return types.has('DIGITMATCH') && types.has('DIGITDIFF') ? market : null;
+                } catch {
+                    return null;
+                }
+            }));
+            supported.push(...results.filter((market): market is { symbol: string; display_name: string } => Boolean(market)));
+        }
+
+        digitMarketsCache = supported;
+        return supported;
+    })();
+
+    try {
+        return await digitMarketsPromise;
+    } finally {
+        digitMarketsPromise = null;
+    }
+}
+
+export function getLastDigitForSymbol(quote: number | string, symbol: string): number | null {
+    const numericQuote = Number(quote);
+    if (!Number.isFinite(numericQuote)) return null;
+    const decimalPlaces = Number((api_base?.pip_sizes as Record<string, number>)?.[symbol]);
+    const precision = Number.isInteger(decimalPlaces) && decimalPlaces >= 0 ? decimalPlaces : 2;
+    const digit = Number(numericQuote.toFixed(precision).slice(-1));
+    return Number.isInteger(digit) ? digit : null;
 }
 
 // ───────────── Core: Purchase a digit contract ─────────────
