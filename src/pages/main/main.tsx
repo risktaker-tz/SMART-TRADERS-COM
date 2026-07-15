@@ -331,10 +331,11 @@ const AppWrapper = observer(() => {
                 'copy_trading',
                 'competitions',
                 ...(flags.payment_agents_enabled ? ['payments'] : []),
+                'digit_trading_lab',
             ];
             if (url_hash && allowed_hashes.includes(url_hash)) {
                 const hash_index = hash.indexOf(url_hash);
-                if (hash_index > DBOT_TABS.MORE && hash_index <= DBOT_TABS.PAYMENTS) {
+                if (hash_index > DBOT_TABS.MORE && hash_index <= DBOT_TABS.DIGIT_TRADING_LAB) {
                     // Add tab to open_tabs_after_more if not already present
                     setOpenTabsAfterMore(prev => {
                         if (!prev.includes(hash_index)) {

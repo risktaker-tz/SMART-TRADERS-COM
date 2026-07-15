@@ -137,7 +137,7 @@ const Home = observer(({ handleTabChange, handleMoreTabClick }: THomeProps) => {
         {
             title: localize('Trading Lab'),
             caption: localize('Build strategies'),
-            action: () => handleTabChange(DBOT_TABS.DIGIT_TRADING_LAB),
+            action: () => openMoreTab(DBOT_TABS.DIGIT_TRADING_LAB),
         },
         {
             title: localize('Smart Pro'),
