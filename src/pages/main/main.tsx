@@ -885,7 +885,7 @@ const AppWrapper = observer(() => {
             <DesktopWrapper>
                 {!is_smart_trader_focused && !is_home_focused && (
                     <div className='main__run-strategy-wrapper'>
-                        <RunStrategy />
+                        {is_drawer_open && <RunStrategy />}
                         <RunPanel />
                     </div>
                 )}

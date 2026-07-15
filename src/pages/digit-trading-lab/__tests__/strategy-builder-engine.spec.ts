@@ -93,6 +93,21 @@ describe('Trading Lab Strategy Builder normalization', () => {
 
         expect(loadStrategies().map(item => item.id)).toEqual(['second']);
     });
+
+    it('keeps saved strategies across reload-style reads and preserves edits and copies', () => {
+        const original = strategy({ id: 'saved-original', action: 'even' });
+        saveStrategies([original]);
+        const reloaded = loadStrategies();
+        const edited = normalizeStrategyRule({ ...reloaded[0], action: 'odd' });
+        const copy = normalizeStrategyRule({ ...edited, id: 'saved-copy' });
+        saveStrategies([edited, copy]);
+
+        expect(loadStrategies()).toHaveLength(2);
+        expect(loadStrategies().map(item => [item.id, item.action])).toEqual([
+            ['saved-original', 'odd'],
+            ['saved-copy', 'odd'],
+        ]);
+    });
 });
 
 describe('Trading Lab Strategy Builder digit and movement conditions', () => {
@@ -118,6 +133,26 @@ describe('Trading Lab Strategy Builder digit and movement conditions', () => {
         expect(parseDigitGroup('custom', '9, 3, 3, x, 12, 1')).toEqual([1, 3, 9]);
     });
 
+    it('supports inclusive and ranked digit comparisons with exact or-more windows', () => {
+        const base = { ...createDefaultCondition('digits'), lookback: 2 };
+        const lessOrEqual = { ...base, digitOperator: 'less_or_equal' as const, digitValue: 3 };
+        const greaterOrEqual = { ...base, digitOperator: 'greater_or_equal' as const, digitValue: 2 };
+        const rankedTarget = {
+            ...lessOrEqual,
+            digitTargetMode: 'ranked' as const,
+            digitTargetRank: 'most_1' as const,
+            digitTargetLookback: 10,
+        };
+        const orMore = { ...lessOrEqual, countMode: 'at_least' as const };
+        const quotes = [100.03, 100.03, 100.03, 100.04, 100.05, 100.06, 100.07, 100.08, 100.02, 100.03];
+
+        expect(evaluateStrategyCondition(lessOrEqual, quotes, 2).matched).toBe(true);
+        expect(evaluateStrategyCondition(greaterOrEqual, quotes, 2).matched).toBe(true);
+        expect(evaluateStrategyCondition(rankedTarget, quotes, 2).matched).toBe(true);
+        expect(evaluateStrategyCondition(orMore, [...quotes, 100.01], 2).matched).toBe(true);
+        expect(evaluateStrategyCondition(orMore, [...quotes, 100.04], 2).matched).toBe(false);
+    });
+
     it('distinguishes net rise/fall from strict only-ups/only-downs', () => {
         const rise = { ...createDefaultCondition('moves'), lookback: 2, movementOperator: 'rise' as const };
         const onlyUps = { ...rise, movementOperator: 'only_ups' as const };
@@ -125,6 +160,18 @@ describe('Trading Lab Strategy Builder digit and movement conditions', () => {
         expect(evaluateStrategyCondition(rise, [100, 103, 102], 2).matched).toBe(true);
         expect(evaluateStrategyCondition(onlyUps, [100, 103, 102], 2).matched).toBe(false);
         expect(evaluateStrategyCondition(onlyUps, [100, 101, 102], 2).matched).toBe(true);
+    });
+
+    it('treats or-more movement windows as contiguous directional runs', () => {
+        const rising = {
+            ...createDefaultCondition('moves'),
+            lookback: 2,
+            countMode: 'at_least' as const,
+            movementOperator: 'rise' as const,
+        };
+
+        expect(evaluateStrategyCondition(rising, [100, 99, 100, 101, 102], 2).matched).toBe(true);
+        expect(evaluateStrategyCondition(rising, [100, 101, 100, 101], 2).matched).toBe(false);
     });
 });
 
@@ -159,6 +206,26 @@ describe('Trading Lab Strategy Builder percentage rankings', () => {
         expect(evaluateStrategyCondition(allOdd, quotes, 2).matched).toBe(false);
         expect(evaluateStrategyCondition(inGroup, quotes, 2).matched).toBe(true);
     });
+
+    it('supports exact even and odd percentage targets from a digit or another rank', () => {
+        const base = {
+            ...createDefaultCondition('percentage'),
+            percentageLookback: 10,
+            percentageRank: 'most_1' as const,
+            percentageScope: 'any' as const,
+        };
+        const exactOdd = { ...base, percentageTest: 'exact_odd' as const, percentageValue: 1 };
+        const wrongParity = { ...exactOdd, percentageTest: 'exact_even' as const };
+        const rankedTarget = {
+            ...exactOdd,
+            percentageTargetMode: 'ranked' as const,
+            percentageTargetRank: 'most_1' as const,
+        };
+
+        expect(evaluateStrategyCondition(exactOdd, quotes, 2).matched).toBe(true);
+        expect(evaluateStrategyCondition(wrongParity, quotes, 2).matched).toBe(false);
+        expect(evaluateStrategyCondition(rankedTarget, quotes, 2).matched).toBe(true);
+    });
 });
 
 describe('Trading Lab Strategy Builder candle and logic conditions', () => {
@@ -184,6 +251,24 @@ describe('Trading Lab Strategy Builder candle and logic conditions', () => {
         expect(getCandleTimeframeSeconds(2, 'm')).toBe(120);
         expect(getCandleTimeframeSeconds(3, 'h')).toBe(10800);
         expect(getCandleTimeframeSeconds(2, 'd')).toBe(172800);
+    });
+
+    it('treats or-more candle windows as contiguous closed-candle runs', () => {
+        const condition = {
+            ...createDefaultCondition('candles'),
+            candleCount: 2,
+            countMode: 'at_least' as const,
+            candleDirection: 'bullish' as const,
+        };
+        const extended = [
+            { epoch: 0, open: 100, close: 99 },
+            { epoch: 60, open: 99, close: 100 },
+            { epoch: 120, open: 100, close: 101 },
+            { epoch: 180, open: 101, close: 102 },
+        ];
+
+        expect(evaluateCandleCondition(condition, extended, 241).matched).toBe(true);
+        expect(evaluateCandleCondition(condition, [...extended, { epoch: 240, open: 102, close: 101 }], 301).matched).toBe(false);
     });
 
     it('combines setup conditions using simple ALL or ANY logic', () => {
@@ -225,7 +310,7 @@ describe('Trading Lab Strategy Builder breakout and confirmation runtime', () =>
 
     it('waits for an exact same-direction confirmation sequence', () => {
         const rule = strategy({
-            confirmation: { mode: 'exact_same', referenceDirection: 'rise', count: 2, landing: createDefaultStrategyDraft().confirmation.landing },
+            confirmation: { ...createDefaultStrategyDraft().confirmation, mode: 'exact_same', referenceDirection: 'rise', count: 2 },
         });
         const armed = advanceStrategyRuntime(rule, setupSignal, [100], 2, 1);
         const first = advanceStrategyRuntime(rule, setupSignal, [100, 101], 2, 2, armed.state);
@@ -238,7 +323,7 @@ describe('Trading Lab Strategy Builder breakout and confirmation runtime', () =>
 
     it('supports opposite-direction sequences and breakout after a sequence', () => {
         const opposite = strategy({
-            confirmation: { mode: 'at_least_opposite', referenceDirection: 'rise', count: 2, landing: createDefaultStrategyDraft().confirmation.landing },
+            confirmation: { ...createDefaultStrategyDraft().confirmation, mode: 'at_least_opposite', referenceDirection: 'rise', count: 2 },
         });
         const oppositeArmed = advanceStrategyRuntime(opposite, setupSignal, [100], 2, 1);
         const oppositeOne = advanceStrategyRuntime(opposite, setupSignal, [100, 99], 2, 2, oppositeArmed.state);
@@ -246,6 +331,7 @@ describe('Trading Lab Strategy Builder breakout and confirmation runtime', () =>
 
         const sequence = strategy({
             confirmation: {
+                ...createDefaultStrategyDraft().confirmation,
                 mode: 'sequence_breakout',
                 referenceDirection: 'rise',
                 count: 2,
@@ -260,6 +346,45 @@ describe('Trading Lab Strategy Builder breakout and confirmation runtime', () =>
         expect(oppositeTwo.signal.matched).toBe(true);
         expect(sequenceTwo.state.phase).toBe('confirmation_breakout');
         expect(breakout.signal.matched).toBe(true);
+    });
+
+    it('supports timed digit breakout, reappearance, and second-breakout confirmations', () => {
+        const landing = { type: 'above' as const, value: 3, groupPreset: 'low_0_4' as const, customGroup: '', rank: 'most_1' as const, percentageLookback: 10 };
+        const confirmation = {
+            ...createDefaultStrategyDraft().confirmation,
+            mode: 'breakout_reappearance_second_breakout' as const,
+            timeoutTicks: 3,
+            landing,
+        };
+        const rule = strategy({
+            conditions: [{ ...createDefaultCondition('digits'), lookback: 2, digitOperator: 'less_or_equal', digitValue: 3 }],
+            confirmation,
+        });
+        const armed = advanceStrategyRuntime(rule, setupSignal, [100.02, 100.03], 2, 1);
+        const firstBreakout = advanceStrategyRuntime(rule, { matched: false, signalKey: '' }, [100.02, 100.03, 100.04], 2, 2, armed.state);
+        const reappeared = advanceStrategyRuntime(rule, { matched: false, signalKey: '' }, [100.02, 100.03, 100.04, 100.02], 2, 3, firstBreakout.state);
+        const secondBreakout = advanceStrategyRuntime(rule, { matched: false, signalKey: '' }, [100.02, 100.03, 100.04, 100.02, 100.05], 2, 4, reappeared.state);
+
+        expect(armed.state.phase).toBe('confirmation_breakout');
+        expect(firstBreakout.state.phase).toBe('confirmation_reappearance');
+        expect(reappeared.state.phase).toBe('confirmation_second_breakout');
+        expect(secondBreakout.signal.matched).toBe(true);
+    });
+
+    it('invalidates digit confirmations when their tick limit expires', () => {
+        const rule = strategy({
+            confirmation: {
+                ...createDefaultStrategyDraft().confirmation,
+                mode: 'digit_sequence_breakout',
+                timeoutTicks: 2,
+                landing: { ...createDefaultStrategyDraft().confirmation.landing, type: 'above', value: 3 },
+            },
+        });
+        const armed = advanceStrategyRuntime(rule, setupSignal, [100.02, 100.03], 2, 1);
+        const expired = advanceStrategyRuntime(rule, { matched: false, signalKey: '' }, [100.02, 100.03, 100.04], 2, 4, armed.state);
+
+        expect(expired.signal.matched).toBe(false);
+        expect(expired.state.phase).toBe('setup');
     });
 
     it('evaluates landing groups and ranked digits', () => {

@@ -61,6 +61,8 @@ import {
     CandleDirection,
     CandleTimeframeUnit,
     combineConditionSignals,
+    ComparisonTargetMode,
+    ConditionCountMode,
     conditionRequiresValue,
     CONFIRMATION_MODE_OPTIONS,
     ConfirmationMode,
@@ -2318,6 +2320,17 @@ const StrategyConditionEditor: React.FC<{
                     />
                 </div>
                 {condition.source === 'percentage' && <span className='dtl__strategy-word'>TICKS</span>}
+                {condition.source !== 'percentage' && (
+                    <div className='dtl__strategy-control dtl__strategy-control--quantifier'>
+                        <DropdownField
+                            label='Quantity rule'
+                            value={condition.countMode}
+                            options={[{ value: 'exact', label: 'Exact' }, { value: 'at_least', label: 'or More' }]}
+                            onChange={value => update({ countMode: value as ConditionCountMode })}
+                            noLabel
+                        />
+                    </div>
+                )}
                 <div className='dtl__strategy-control dtl__strategy-control--source'>
                     <DropdownField
                         label='Analysis source'
@@ -2340,9 +2353,33 @@ const StrategyConditionEditor: React.FC<{
                             <DropdownField label='Digit condition' value={condition.digitOperator} options={DIGIT_CONDITION_OPTIONS} onChange={value => update({ digitOperator: value as DigitConditionOperator })} noLabel />
                         </div>
                         {conditionRequiresValue(condition.digitOperator) && (
-                            <div className='dtl__strategy-control dtl__strategy-control--number'>
-                                <NumberField label='Condition digit' value={condition.digitValue} onChange={value => update({ digitValue: Math.round(value) })} min={0} max={9} step={1} noLabel />
-                            </div>
+                            <>
+                                <div className='dtl__strategy-control dtl__strategy-control--target-mode'>
+                                    <DropdownField
+                                        label='Comparison target'
+                                        value={condition.digitTargetMode}
+                                        options={[{ value: 'fixed', label: 'Digit' }, { value: 'ranked', label: 'Ranked Digit' }]}
+                                        onChange={value => update({ digitTargetMode: value as ComparisonTargetMode })}
+                                        noLabel
+                                    />
+                                </div>
+                                {condition.digitTargetMode === 'fixed' ? (
+                                    <div className='dtl__strategy-control dtl__strategy-control--number'>
+                                        <NumberField label='Condition digit' value={condition.digitValue} onChange={value => update({ digitValue: Math.round(value) })} min={0} max={9} step={1} noLabel />
+                                    </div>
+                                ) : (
+                                    <>
+                                        <span className='dtl__strategy-word'>FROM LAST</span>
+                                        <div className='dtl__strategy-control dtl__strategy-control--sample'>
+                                            <NumberField label='Rank sample' value={condition.digitTargetLookback} onChange={value => update({ digitTargetLookback: Math.round(value) })} min={MIN_PERCENTAGE_LOOKBACK} max={MAX_PERCENTAGE_LOOKBACK} step={1} noLabel />
+                                        </div>
+                                        <span className='dtl__strategy-word'>TICKS</span>
+                                        <div className='dtl__strategy-control dtl__strategy-control--rank'>
+                                            <DropdownField label='Ranked comparison digit' value={condition.digitTargetRank} options={PERCENTAGE_RANK_OPTIONS} onChange={value => update({ digitTargetRank: value as PercentageRank })} noLabel />
+                                        </div>
+                                    </>
+                                )}
+                            </>
                         )}
                         {condition.digitOperator === 'within_group' && (
                             <>
@@ -2410,10 +2447,32 @@ const StrategyConditionEditor: React.FC<{
                         <div className='dtl__strategy-control dtl__strategy-control--condition'>
                             <DropdownField label='Ranked digit test' value={condition.percentageTest} options={RANKED_DIGIT_TEST_OPTIONS} onChange={value => update({ percentageTest: value as RankedDigitTest })} noLabel />
                         </div>
-                        {(condition.percentageTest === 'above' || condition.percentageTest === 'below' || condition.percentageTest === 'exact') && (
+                        {(condition.percentageTest === 'above' || condition.percentageTest === 'below') && (
                             <div className='dtl__strategy-control dtl__strategy-control--number'>
                                 <NumberField label='Ranked digit value' value={condition.percentageValue} onChange={value => update({ percentageValue: Math.round(value) })} min={0} max={9} step={1} noLabel />
                             </div>
+                        )}
+                        {(condition.percentageTest === 'exact' || condition.percentageTest === 'exact_even' || condition.percentageTest === 'exact_odd') && (
+                            <>
+                                <div className='dtl__strategy-control dtl__strategy-control--target-mode'>
+                                    <DropdownField
+                                        label='Exact target source'
+                                        value={condition.percentageTargetMode}
+                                        options={[{ value: 'fixed', label: 'Digit' }, { value: 'ranked', label: 'Ranked Digit' }]}
+                                        onChange={value => update({ percentageTargetMode: value as ComparisonTargetMode })}
+                                        noLabel
+                                    />
+                                </div>
+                                {condition.percentageTargetMode === 'fixed' ? (
+                                    <div className='dtl__strategy-control dtl__strategy-control--number'>
+                                        <NumberField label='Exact ranked digit target' value={condition.percentageValue} onChange={value => update({ percentageValue: Math.round(value) })} min={0} max={9} step={1} noLabel />
+                                    </div>
+                                ) : (
+                                    <div className='dtl__strategy-control dtl__strategy-control--rank'>
+                                        <DropdownField label='Exact ranked target' value={condition.percentageTargetRank} options={PERCENTAGE_RANK_OPTIONS} onChange={value => update({ percentageTargetRank: value as PercentageRank })} noLabel />
+                                    </div>
+                                )}
+                            </>
                         )}
                         {condition.percentageTest === 'within_group' && (
                             <>
@@ -2451,6 +2510,24 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
     const [editingId, setEditingId] = useState<string | null>(null);
     const updateDraft = (patch: Partial<StrategyDraft>) => setDraft(current => ({ ...current, ...patch }));
     const actionLimits = getStrategyDurationLimits(draft.action, draft.actionDurationUnit);
+    const usesMovementConfirmation = [
+        'exact_same',
+        'at_least_same',
+        'exact_opposite',
+        'at_least_opposite',
+        'sequence_breakout',
+    ].includes(draft.confirmation.mode);
+    const usesDigitBreakoutConfirmation = [
+        'digit_sequence_breakout',
+        'breakout_reappearance',
+        'breakout_reappearance_second_breakout',
+    ].includes(draft.confirmation.mode);
+    const usesReappearanceConfirmation = [
+        'breakout_reappearance',
+        'breakout_reappearance_second_breakout',
+    ].includes(draft.confirmation.mode);
+    const usesSecondBreakoutConfirmation = draft.confirmation.mode === 'breakout_reappearance_second_breakout';
+    const usesConfirmationLanding = draft.confirmation.mode === 'sequence_breakout' || usesDigitBreakoutConfirmation;
 
     const resetBuilder = () => {
         setDraft(createDefaultStrategyDraft());
@@ -2577,7 +2654,7 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                             noLabel
                         />
                     </div>
-                    {draft.confirmation.mode !== 'none' && (
+                    {usesMovementConfirmation && (
                         <>
                             <div className='dtl__strategy-control dtl__strategy-control--number'>
                                 <NumberField label='Confirmation ticks' value={draft.confirmation.count} onChange={value => updateDraft({ confirmation: { ...draft.confirmation, count: Math.round(value) } })} min={1} max={100} step={1} noLabel />
@@ -2594,10 +2671,61 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                             </div>
                         </>
                     )}
+                    {usesDigitBreakoutConfirmation && (
+                        <>
+                            <span className='dtl__strategy-word'>BREAKOUT WITHIN</span>
+                            <div className='dtl__strategy-control dtl__strategy-control--number'>
+                                <NumberField
+                                    label='Confirmation time limit'
+                                    value={draft.confirmation.timeoutTicks}
+                                    onChange={value => updateDraft({ confirmation: { ...draft.confirmation, timeoutTicks: Math.round(value) } })}
+                                    min={1}
+                                    max={1000}
+                                    step={1}
+                                    noLabel
+                                />
+                            </div>
+                            <span className='dtl__strategy-word'>TICKS</span>
+                        </>
+                    )}
+                    {usesReappearanceConfirmation && (
+                        <>
+                            <span className='dtl__strategy-word'>REAPPEAR WITHIN</span>
+                            <div className='dtl__strategy-control dtl__strategy-control--number'>
+                                <NumberField
+                                    label='Reappearance time limit'
+                                    value={draft.confirmation.reappearanceTimeoutTicks}
+                                    onChange={value => updateDraft({ confirmation: { ...draft.confirmation, reappearanceTimeoutTicks: Math.round(value) } })}
+                                    min={1}
+                                    max={1000}
+                                    step={1}
+                                    noLabel
+                                />
+                            </div>
+                            <span className='dtl__strategy-word'>TICKS</span>
+                        </>
+                    )}
+                    {usesSecondBreakoutConfirmation && (
+                        <>
+                            <span className='dtl__strategy-word'>SECOND BREAKOUT WITHIN</span>
+                            <div className='dtl__strategy-control dtl__strategy-control--number'>
+                                <NumberField
+                                    label='Second breakout time limit'
+                                    value={draft.confirmation.secondBreakoutTimeoutTicks}
+                                    onChange={value => updateDraft({ confirmation: { ...draft.confirmation, secondBreakoutTimeoutTicks: Math.round(value) } })}
+                                    min={1}
+                                    max={1000}
+                                    step={1}
+                                    noLabel
+                                />
+                            </div>
+                            <span className='dtl__strategy-word'>TICKS</span>
+                        </>
+                    )}
                 </div>
-                {draft.confirmation.mode === 'sequence_breakout' && (
+                {usesConfirmationLanding && (
                     <LandingRuleEditor
-                        label='THEN LAND ON'
+                        label={usesDigitBreakoutConfirmation ? 'BREAKOUT LANDS ON' : 'THEN LAND ON'}
                         landing={draft.confirmation.landing}
                         onChange={landing => updateDraft({ confirmation: { ...draft.confirmation, landing } })}
                     />

@@ -2,6 +2,8 @@ import { DurationUnit, PredictionSide } from './digit-trading-engine';
 
 export type StrategyConditionSource = 'digits' | 'moves' | 'candles' | 'percentage';
 export type StrategyLogic = 'all' | 'any';
+export type ConditionCountMode = 'exact' | 'at_least';
+export type ComparisonTargetMode = 'fixed' | 'ranked';
 export type DigitConditionOperator =
     | 'even'
     | 'odd'
@@ -12,6 +14,8 @@ export type DigitConditionOperator =
     | 'differs'
     | 'above_barrier'
     | 'below_barrier'
+    | 'less_or_equal'
+    | 'greater_or_equal'
     | 'within_group';
 export type MovementConditionOperator = 'rise' | 'fall' | 'only_ups' | 'only_downs';
 export type CandleDirection = 'bullish' | 'bearish';
@@ -22,7 +26,7 @@ export type PercentageRank =
     | `least_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`
     | `top_${2 | 3 | 4 | 5}`
     | `bottom_${2 | 3 | 4 | 5}`;
-export type RankedDigitTest = 'even' | 'odd' | 'above' | 'below' | 'exact' | 'within_group';
+export type RankedDigitTest = 'even' | 'odd' | 'above' | 'below' | 'exact' | 'exact_even' | 'exact_odd' | 'within_group';
 export type RankedGroupScope = 'any' | 'all';
 export type LandingRuleType = 'any_odd' | 'any_even' | 'above' | 'below' | 'exact' | 'group' | 'ranked';
 export type ConfirmationMode =
@@ -31,16 +35,29 @@ export type ConfirmationMode =
     | 'at_least_same'
     | 'exact_opposite'
     | 'at_least_opposite'
-    | 'sequence_breakout';
+    | 'sequence_breakout'
+    | 'digit_sequence_breakout'
+    | 'breakout_reappearance'
+    | 'breakout_reappearance_second_breakout';
 export type ReferenceDirection = 'rise' | 'fall';
-export type StrategyRuntimePhase = 'setup' | 'breakout' | 'confirmation' | 'confirmation_breakout';
+export type StrategyRuntimePhase =
+    | 'setup'
+    | 'breakout'
+    | 'confirmation'
+    | 'confirmation_breakout'
+    | 'confirmation_reappearance'
+    | 'confirmation_second_breakout';
 
 export interface StrategyCondition {
     id: string;
     source: StrategyConditionSource;
     lookback: number;
+    countMode: ConditionCountMode;
     digitOperator: DigitConditionOperator;
     digitValue: number;
+    digitTargetMode: ComparisonTargetMode;
+    digitTargetRank: PercentageRank;
+    digitTargetLookback: number;
     groupPreset: DigitGroupPreset;
     customGroup: string;
     movementOperator: MovementConditionOperator;
@@ -53,6 +70,8 @@ export interface StrategyCondition {
     percentageTest: RankedDigitTest;
     percentageScope: RankedGroupScope;
     percentageValue: number;
+    percentageTargetMode: ComparisonTargetMode;
+    percentageTargetRank: PercentageRank;
     percentageGroupPreset: DigitGroupPreset;
     percentageCustomGroup: string;
 }
@@ -75,6 +94,9 @@ export interface StrategyConfirmation {
     mode: ConfirmationMode;
     referenceDirection: ReferenceDirection;
     count: number;
+    timeoutTicks: number;
+    reappearanceTimeoutTicks: number;
+    secondBreakoutTimeoutTicks: number;
     landing: LandingRule;
 }
 
@@ -130,6 +152,7 @@ export interface StrategyRuntimeState {
     lastRevision: number;
     previousQuote: number | null;
     sequenceCount: number;
+    capturedDigits: number[];
 }
 
 export interface StrategyRuntimeResult {
@@ -151,6 +174,8 @@ export const DIGIT_CONDITION_OPTIONS: { value: DigitConditionOperator; label: st
     { value: 'differs', label: 'Differs' },
     { value: 'above_barrier', label: 'Above Barrier' },
     { value: 'below_barrier', label: 'Below Barrier' },
+    { value: 'less_or_equal', label: 'Less Than or Equal To X' },
+    { value: 'greater_or_equal', label: 'Greater Than or Equal To X' },
     { value: 'within_group', label: 'Within Group' },
 ];
 
@@ -187,6 +212,8 @@ export const RANKED_DIGIT_TEST_OPTIONS: { value: RankedDigitTest; label: string 
     { value: 'above', label: 'Above' },
     { value: 'below', label: 'Below' },
     { value: 'exact', label: 'Exact Digit' },
+    { value: 'exact_even', label: 'Exact (X) Even' },
+    { value: 'exact_odd', label: 'Exact (X) Odd' },
     { value: 'within_group', label: 'Within Group' },
 ];
 
@@ -206,7 +233,10 @@ export const CONFIRMATION_MODE_OPTIONS: { value: ConfirmationMode; label: string
     { value: 'at_least_same', label: 'At Least Same-Direction Ticks' },
     { value: 'exact_opposite', label: 'Exact Opposite-Direction Ticks' },
     { value: 'at_least_opposite', label: 'At Least Opposite-Direction Ticks' },
-    { value: 'sequence_breakout', label: 'Breakout After Tick Sequence' },
+    { value: 'sequence_breakout', label: 'Breakout After Movement Sequence' },
+    { value: 'digit_sequence_breakout', label: 'Breakout After Digit Sequence' },
+    { value: 'breakout_reappearance', label: 'Breakout and Digit Reappearance' },
+    { value: 'breakout_reappearance_second_breakout', label: 'Breakout, Reappearance and Second Breakout' },
 ];
 
 export const STRATEGY_ACTION_OPTIONS: { value: PredictionSide; label: string }[] = [
@@ -224,7 +254,7 @@ export const STRATEGY_ACTION_OPTIONS: { value: PredictionSide; label: string }[]
 
 const STRATEGY_STORAGE_KEY = 'digit_trading_lab_strategies';
 const DIGIT_VALUE_OPERATORS = new Set<DigitConditionOperator>([
-    'over', 'under', 'equal', 'match', 'differs', 'above_barrier', 'below_barrier',
+    'over', 'under', 'equal', 'match', 'differs', 'above_barrier', 'below_barrier', 'less_or_equal', 'greater_or_equal',
 ]);
 const BARRIER_ACTIONS = new Set<PredictionSide>(['over', 'under', 'matches', 'differs']);
 const GROUP_RANKS = new Set<PercentageRank>(['top_2', 'top_3', 'top_4', 'top_5', 'bottom_2', 'bottom_3', 'bottom_4', 'bottom_5']);
@@ -253,8 +283,12 @@ export const createDefaultCondition = (source: StrategyConditionSource = 'digits
     id: createId('condition'),
     source,
     lookback: 2,
+    countMode: 'exact',
     digitOperator: 'even',
     digitValue: 5,
+    digitTargetMode: 'fixed',
+    digitTargetRank: 'most_1',
+    digitTargetLookback: DEFAULT_PERCENTAGE_LOOKBACK,
     groupPreset: 'low_0_4',
     customGroup: '0,1,2,3,4',
     movementOperator: 'rise',
@@ -267,6 +301,8 @@ export const createDefaultCondition = (source: StrategyConditionSource = 'digits
     percentageTest: 'even',
     percentageScope: 'any',
     percentageValue: 5,
+    percentageTargetMode: 'fixed',
+    percentageTargetRank: 'most_1',
     percentageGroupPreset: 'low_0_4',
     percentageCustomGroup: '0,1,2,3,4',
 });
@@ -279,6 +315,9 @@ export const createDefaultStrategyDraft = (): StrategyDraft => ({
         mode: 'none',
         referenceDirection: 'rise',
         count: 2,
+        timeoutTicks: 10,
+        reappearanceTimeoutTicks: 10,
+        secondBreakoutTimeoutTicks: 10,
         landing: createDefaultLandingRule(),
     },
     action: 'even',
@@ -369,8 +408,17 @@ export function normalizeStrategyCondition(input: Partial<StrategyCondition>, fa
         id: String(input.id || fallbackId || fallback.id),
         source: fallback.source,
         lookback: clampInteger(input.lookback, 1, 1000, fallback.lookback),
+        countMode: input.countMode === 'at_least' ? 'at_least' : 'exact',
         digitOperator: optionIncludes(DIGIT_CONDITION_OPTIONS, input.digitOperator) ? input.digitOperator : fallback.digitOperator,
         digitValue: clampInteger(input.digitValue, 0, 9, fallback.digitValue),
+        digitTargetMode: input.digitTargetMode === 'ranked' ? 'ranked' : 'fixed',
+        digitTargetRank: optionIncludes(PERCENTAGE_RANK_OPTIONS, input.digitTargetRank) ? input.digitTargetRank : fallback.digitTargetRank,
+        digitTargetLookback: clampInteger(
+            input.digitTargetLookback,
+            MIN_PERCENTAGE_LOOKBACK,
+            MAX_PERCENTAGE_LOOKBACK,
+            fallback.digitTargetLookback,
+        ),
         groupPreset: optionIncludes(DIGIT_GROUP_OPTIONS, input.groupPreset) ? input.groupPreset : fallback.groupPreset,
         customGroup: String(input.customGroup ?? fallback.customGroup),
         movementOperator: optionIncludes(MOVE_CONDITION_OPTIONS, input.movementOperator) ? input.movementOperator : fallback.movementOperator,
@@ -390,6 +438,10 @@ export function normalizeStrategyCondition(input: Partial<StrategyCondition>, fa
         percentageTest: optionIncludes(RANKED_DIGIT_TEST_OPTIONS, input.percentageTest) ? input.percentageTest : fallback.percentageTest,
         percentageScope: input.percentageScope === 'all' ? 'all' : 'any',
         percentageValue: clampInteger(input.percentageValue, 0, 9, fallback.percentageValue),
+        percentageTargetMode: input.percentageTargetMode === 'ranked' ? 'ranked' : 'fixed',
+        percentageTargetRank: optionIncludes(PERCENTAGE_RANK_OPTIONS, input.percentageTargetRank)
+            ? input.percentageTargetRank
+            : fallback.percentageTargetRank,
         percentageGroupPreset: optionIncludes(DIGIT_GROUP_OPTIONS, input.percentageGroupPreset)
             ? input.percentageGroupPreset
             : fallback.percentageGroupPreset,
@@ -448,6 +500,19 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
             mode: confirmationMode,
             referenceDirection: rule.confirmation?.referenceDirection === 'fall' ? 'fall' : 'rise',
             count: clampInteger(rule.confirmation?.count, 1, 100, fallback.confirmation.count),
+            timeoutTicks: clampInteger(rule.confirmation?.timeoutTicks, 1, 1000, fallback.confirmation.timeoutTicks),
+            reappearanceTimeoutTicks: clampInteger(
+                rule.confirmation?.reappearanceTimeoutTicks,
+                1,
+                1000,
+                fallback.confirmation.reappearanceTimeoutTicks,
+            ),
+            secondBreakoutTimeoutTicks: clampInteger(
+                rule.confirmation?.secondBreakoutTimeoutTicks,
+                1,
+                1000,
+                fallback.confirmation.secondBreakoutTimeoutTicks,
+            ),
             landing: normalizeLanding(rule.confirmation?.landing),
         },
         action,
@@ -489,14 +554,19 @@ export function getStrategyRequiredTickHistory(strategies: StrategyRule[]): numb
     strategies.filter(strategy => strategy.enabled).forEach(strategy => {
         strategy.conditions.forEach(condition => {
             if (condition.source === 'percentage') required = Math.max(required, condition.percentageLookback);
-            if (condition.source === 'digits') required = Math.max(required, condition.lookback);
+            if (condition.source === 'digits') {
+                required = Math.max(required, condition.lookback);
+                if (condition.digitTargetMode === 'ranked' && conditionRequiresValue(condition.digitOperator)) {
+                    required = Math.max(required, condition.digitTargetLookback);
+                }
+            }
             if (condition.source === 'moves') required = Math.max(required, condition.lookback + 1);
         });
 
         if (strategy.breakout.enabled && strategy.breakout.landing.type === 'ranked') {
             required = Math.max(required, strategy.breakout.landing.percentageLookback);
         }
-        if (strategy.confirmation.mode === 'sequence_breakout' && strategy.confirmation.landing.type === 'ranked') {
+        if (strategy.confirmation.mode !== 'none' && strategy.confirmation.landing.type === 'ranked') {
             required = Math.max(required, strategy.confirmation.landing.percentageLookback);
         }
     });
@@ -545,13 +615,55 @@ export function getRankedDigits(
     return least.slice(0, position);
 }
 
-const testDigit = (digit: number, test: RankedDigitTest, value: number, group: number[]) => {
+const resolveConditionTargets = (
+    mode: ComparisonTargetMode,
+    fixedValue: number,
+    rank: PercentageRank,
+    lookback: number,
+    quotes: Array<number | string>,
+    decimalPlaces: number | null,
+) => mode === 'ranked' ? getRankedDigits(quotes, decimalPlaces, lookback, rank) : [fixedValue];
+
+const testDigit = (
+    digit: number,
+    test: RankedDigitTest,
+    value: number,
+    group: number[],
+    targets: number[] = [value],
+) => {
     switch (test) {
         case 'even': return digit % 2 === 0;
         case 'odd': return digit % 2 !== 0;
         case 'above': return digit > value;
         case 'below': return digit < value;
-        case 'exact': return digit === value;
+        case 'exact': return targets.includes(digit);
+        case 'exact_even': return digit % 2 === 0 && targets.includes(digit);
+        case 'exact_odd': return digit % 2 !== 0 && targets.includes(digit);
+        case 'within_group': return group.includes(digit);
+        default: return false;
+    }
+};
+
+const digitMatchesCondition = (
+    digit: number,
+    condition: StrategyCondition,
+    targets: number[],
+    group: number[],
+) => {
+    const lowerTarget = targets.length ? Math.min(...targets) : condition.digitValue;
+    const upperTarget = targets.length ? Math.max(...targets) : condition.digitValue;
+    switch (condition.digitOperator) {
+        case 'even': return digit % 2 === 0;
+        case 'odd': return digit % 2 !== 0;
+        case 'over':
+        case 'above_barrier': return digit > lowerTarget;
+        case 'under':
+        case 'below_barrier': return digit < upperTarget;
+        case 'less_or_equal': return digit <= upperTarget;
+        case 'greater_or_equal': return digit >= lowerTarget;
+        case 'equal':
+        case 'match': return targets.includes(digit);
+        case 'differs': return !targets.includes(digit);
         case 'within_group': return group.includes(digit);
         default: return false;
     }
@@ -568,28 +680,54 @@ export function evaluateStrategyCondition(
         const digits = getDigitsFromQuotes(numericQuotes, decimalPlaces, condition.lookback);
         if (digits.length < condition.lookback) return { matched: false, signalKey: '' };
         const group = parseDigitGroup(condition.groupPreset, condition.customGroup);
-        const matched = digits.every(digit => {
-            switch (condition.digitOperator) {
-                case 'even': return digit % 2 === 0;
-                case 'odd': return digit % 2 !== 0;
-                case 'over':
-                case 'above_barrier': return digit > condition.digitValue;
-                case 'under':
-                case 'below_barrier': return digit < condition.digitValue;
-                case 'equal':
-                case 'match': return digit === condition.digitValue;
-                case 'differs': return digit !== condition.digitValue;
-                case 'within_group': return group.includes(digit);
-                default: return false;
+        const targets = resolveConditionTargets(
+            condition.digitTargetMode,
+            condition.digitValue,
+            condition.digitTargetRank,
+            condition.digitTargetLookback,
+            quotes,
+            decimalPlaces,
+        );
+        if (conditionRequiresValue(condition.digitOperator) && !targets.length) {
+            return { matched: false, signalKey: '' };
+        }
+        const evaluatedDigits = condition.countMode === 'at_least'
+            ? getDigitsFromQuotes(numericQuotes, decimalPlaces)
+            : digits;
+        const matchingSuffix = condition.countMode === 'at_least' ? [] as number[] : digits;
+        if (condition.countMode === 'at_least') {
+            for (let index = evaluatedDigits.length - 1; index >= 0; index -= 1) {
+                if (!digitMatchesCondition(evaluatedDigits[index], condition, targets, group)) break;
+                matchingSuffix.unshift(evaluatedDigits[index]);
             }
-        });
-        return { matched, signalKey: `digits:${condition.id}:${digits.join(',')}` };
+        }
+        const matched = condition.countMode === 'at_least'
+            ? matchingSuffix.length >= condition.lookback
+            : digits.every(digit => digitMatchesCondition(digit, condition, targets, group));
+        return {
+            matched,
+            signalKey: `digits:${condition.id}:${condition.countMode}:${matchingSuffix.length}:${matchingSuffix.slice(-condition.lookback).join(',')}:target:${targets.join(',')}`,
+        };
     }
 
     if (condition.source === 'moves') {
         if (numericQuotes.length < condition.lookback + 1) return { matched: false, signalKey: '' };
-        const window = numericQuotes.slice(-(condition.lookback + 1));
+        const window = condition.countMode === 'at_least'
+            ? numericQuotes
+            : numericQuotes.slice(-(condition.lookback + 1));
         const moves = window.slice(1).map((quote, index) => quote - window[index]);
+        if (condition.countMode === 'at_least') {
+            const targetIsRise = condition.movementOperator === 'rise' || condition.movementOperator === 'only_ups';
+            let matchingCount = 0;
+            for (let index = moves.length - 1; index >= 0; index -= 1) {
+                if (targetIsRise ? moves[index] <= 0 : moves[index] >= 0) break;
+                matchingCount += 1;
+            }
+            return {
+                matched: matchingCount >= condition.lookback,
+                signalKey: `moves:${condition.id}:at_least:${matchingCount}:${window.slice(-(matchingCount + 1)).join(',')}`,
+            };
+        }
         let matched = false;
         switch (condition.movementOperator) {
             case 'rise': matched = window[window.length - 1] > window[0]; break;
@@ -605,9 +743,23 @@ export function evaluateStrategyCondition(
         const ranked = getRankedDigits(quotes, decimalPlaces, condition.percentageLookback, condition.percentageRank);
         if (!ranked.length) return { matched: false, signalKey: '' };
         const group = parseDigitGroup(condition.percentageGroupPreset, condition.percentageCustomGroup);
-        const results = ranked.map(digit => testDigit(digit, condition.percentageTest, condition.percentageValue, group));
+        const targets = resolveConditionTargets(
+            condition.percentageTargetMode,
+            condition.percentageValue,
+            condition.percentageTargetRank,
+            condition.percentageLookback,
+            quotes,
+            decimalPlaces,
+        );
+        if ((condition.percentageTest === 'exact' || condition.percentageTest === 'exact_even' || condition.percentageTest === 'exact_odd') && !targets.length) {
+            return { matched: false, signalKey: '' };
+        }
+        const results = ranked.map(digit => testDigit(digit, condition.percentageTest, condition.percentageValue, group, targets));
         const matched = condition.percentageScope === 'all' ? results.every(Boolean) : results.some(Boolean);
-        return { matched, signalKey: `percentage:${condition.id}:${condition.percentageRank}:${ranked.join(',')}` };
+        return {
+            matched,
+            signalKey: `percentage:${condition.id}:${condition.percentageRank}:${ranked.join(',')}:target:${targets.join(',')}`,
+        };
     }
 
     return { matched: false, signalKey: '' };
@@ -629,10 +781,18 @@ export function evaluateCandleCondition(
     const granularity = getCandleTimeframeSeconds(condition.candleTimeframe, condition.candleTimeframeUnit);
     const closed = getClosedCandles(candles, granularity, nowEpoch);
     if (closed.length < condition.candleCount) return { matched: false, signalKey: '' };
-    const window = closed.slice(-condition.candleCount);
-    const matched = window.every(candle => condition.candleDirection === 'bullish'
+    const candleMatches = (candle: StrategyCandle) => condition.candleDirection === 'bullish'
         ? candle.close > candle.open
-        : candle.close < candle.open);
+        : candle.close < candle.open;
+    let window = closed.slice(-condition.candleCount);
+    if (condition.countMode === 'at_least') {
+        window = [];
+        for (let index = closed.length - 1; index >= 0; index -= 1) {
+            if (!candleMatches(closed[index])) break;
+            window.unshift(closed[index]);
+        }
+    }
+    const matched = window.length >= condition.candleCount && window.every(candleMatches);
     return {
         matched,
         signalKey: `candles:${condition.id}:${granularity}:${window.map(candle => candle.epoch).join(',')}`,
@@ -683,6 +843,7 @@ export const createDefaultRuntimeState = (): StrategyRuntimeState => ({
     lastRevision: -1,
     previousQuote: null,
     sequenceCount: 0,
+    capturedDigits: [],
 });
 
 const triggerResult = (strategy: StrategyRule, revision: number): StrategyRuntimeResult => ({
@@ -694,6 +855,44 @@ const moveDirection = (previous: number, current: number): ReferenceDirection | 
     if (current > previous) return 'rise';
     if (current < previous) return 'fall';
     return null;
+};
+
+const DIGIT_CONFIRMATION_MODES = new Set<ConfirmationMode>([
+    'digit_sequence_breakout',
+    'breakout_reappearance',
+    'breakout_reappearance_second_breakout',
+]);
+
+const REAPPEARANCE_MODES = new Set<ConfirmationMode>([
+    'breakout_reappearance',
+    'breakout_reappearance_second_breakout',
+]);
+
+const getConfirmationStartPhase = (mode: ConfirmationMode): StrategyRuntimePhase =>
+    DIGIT_CONFIRMATION_MODES.has(mode) ? 'confirmation_breakout' : 'confirmation';
+
+const resetExpiredConfirmation = (
+    state: StrategyRuntimeState,
+    confirmation: StrategyConfirmation,
+    revision: number,
+) => {
+    const timeout = state.phase === 'confirmation_reappearance'
+        ? confirmation.reappearanceTimeoutTicks
+        : state.phase === 'confirmation_second_breakout'
+            ? confirmation.secondBreakoutTimeoutTicks
+            : confirmation.timeoutTicks;
+    return DIGIT_CONFIRMATION_MODES.has(confirmation.mode) && revision - state.armedRevision > timeout;
+};
+
+const getSetupDigitsToCapture = (
+    strategy: StrategyRule,
+    quotes: Array<number | string>,
+    decimalPlaces: number | null,
+) => {
+    const setupLookback = strategy.conditions
+        .filter(condition => condition.source === 'digits')
+        .reduce((deepest, condition) => Math.max(deepest, condition.lookback), strategy.confirmation.count);
+    return Array.from(new Set(getDigitsFromQuotes(quotes, decimalPlaces, setupLookback)));
 };
 
 export function advanceStrategyRuntime(
@@ -716,13 +915,17 @@ export function advanceStrategyRuntime(
         if (!strategy.breakout.enabled && !hasConfirmation) {
             return triggerResult(strategy, revision);
         }
+        const confirmationPhase = getConfirmationStartPhase(strategy.confirmation.mode);
         return {
             state: {
-                phase: strategy.breakout.enabled ? 'breakout' : 'confirmation',
+                phase: strategy.breakout.enabled ? 'breakout' : confirmationPhase,
                 armedRevision: revision,
                 lastRevision: revision,
                 previousQuote: Number.isFinite(latestQuote) ? latestQuote : null,
                 sequenceCount: 0,
+                capturedDigits: REAPPEARANCE_MODES.has(strategy.confirmation.mode)
+                    ? getSetupDigitsToCapture(strategy, quotes, decimalPlaces)
+                    : [],
             },
             signal: { matched: false, signalKey: '' },
         };
@@ -739,7 +942,7 @@ export function advanceStrategyRuntime(
             return { state, signal: { matched: false, signalKey: '' } };
         }
         if (!hasConfirmation) return triggerResult(strategy, revision);
-        state.phase = 'confirmation';
+        state.phase = getConfirmationStartPhase(strategy.confirmation.mode);
         state.armedRevision = revision;
         state.sequenceCount = 0;
         return { state, signal: { matched: false, signalKey: '' } };
@@ -748,6 +951,40 @@ export function advanceStrategyRuntime(
     if (state.phase === 'confirmation_breakout') {
         state.lastRevision = revision;
         state.previousQuote = latestQuote;
+        if (resetExpiredConfirmation(state, strategy.confirmation, revision)) {
+            return { state: createDefaultRuntimeState(), signal: { matched: false, signalKey: '' } };
+        }
+        if (!evaluateLandingRule(strategy.confirmation.landing, quotes, decimalPlaces)) {
+            return { state, signal: { matched: false, signalKey: '' } };
+        }
+        if (!REAPPEARANCE_MODES.has(strategy.confirmation.mode)) return triggerResult(strategy, revision);
+        state.phase = 'confirmation_reappearance';
+        state.armedRevision = revision;
+        return { state, signal: { matched: false, signalKey: '' } };
+    }
+
+    if (state.phase === 'confirmation_reappearance') {
+        state.lastRevision = revision;
+        state.previousQuote = latestQuote;
+        if (resetExpiredConfirmation(state, strategy.confirmation, revision)) {
+            return { state: createDefaultRuntimeState(), signal: { matched: false, signalKey: '' } };
+        }
+        const latestDigit = getDigitsFromQuotes(quotes, decimalPlaces, 1).at(-1);
+        if (!Number.isInteger(latestDigit) || !state.capturedDigits.includes(Number(latestDigit))) {
+            return { state, signal: { matched: false, signalKey: '' } };
+        }
+        if (strategy.confirmation.mode === 'breakout_reappearance') return triggerResult(strategy, revision);
+        state.phase = 'confirmation_second_breakout';
+        state.armedRevision = revision;
+        return { state, signal: { matched: false, signalKey: '' } };
+    }
+
+    if (state.phase === 'confirmation_second_breakout') {
+        state.lastRevision = revision;
+        state.previousQuote = latestQuote;
+        if (resetExpiredConfirmation(state, strategy.confirmation, revision)) {
+            return { state: createDefaultRuntimeState(), signal: { matched: false, signalKey: '' } };
+        }
         return evaluateLandingRule(strategy.confirmation.landing, quotes, decimalPlaces)
             ? triggerResult(strategy, revision)
             : { state, signal: { matched: false, signalKey: '' } };
@@ -797,16 +1034,21 @@ const optionLabel = <T extends string>(options: { value: T; label: string }[], v
 
 export function describeCondition(condition: StrategyCondition): string {
     if (condition.source === 'moves') {
-        return `last ${condition.lookback} moves are ${optionLabel(MOVE_CONDITION_OPTIONS, condition.movementOperator)}`;
+        return `last ${condition.lookback}${condition.countMode === 'at_least' ? ' or more' : ''} moves are ${optionLabel(MOVE_CONDITION_OPTIONS, condition.movementOperator)}`;
     }
     if (condition.source === 'candles') {
-        return `last ${pluralize(condition.candleCount, 'closed candle')} on ${condition.candleTimeframe}${condition.candleTimeframeUnit} are ${condition.candleDirection}`;
+        return `last ${condition.candleCount}${condition.countMode === 'at_least' ? ' or more' : ''} closed candle${condition.candleCount === 1 ? '' : 's'} on ${condition.candleTimeframe}${condition.candleTimeframeUnit} are ${condition.candleDirection}`;
     }
     if (condition.source === 'percentage') {
         const rank = optionLabel(PERCENTAGE_RANK_OPTIONS, condition.percentageRank);
         const test = optionLabel(RANKED_DIGIT_TEST_OPTIONS, condition.percentageTest);
-        const detail = condition.percentageTest === 'above' || condition.percentageTest === 'below' || condition.percentageTest === 'exact'
+        const target = condition.percentageTargetMode === 'ranked'
+            ? optionLabel(PERCENTAGE_RANK_OPTIONS, condition.percentageTargetRank)
+            : String(condition.percentageValue);
+        const detail = condition.percentageTest === 'above' || condition.percentageTest === 'below'
             ? ` ${condition.percentageValue}`
+            : condition.percentageTest === 'exact' || condition.percentageTest === 'exact_even' || condition.percentageTest === 'exact_odd'
+                ? ` ${target}`
             : condition.percentageTest === 'within_group'
                 ? ` ${optionLabel(DIGIT_GROUP_OPTIONS, condition.percentageGroupPreset)}`
                 : '';
@@ -815,12 +1057,15 @@ export function describeCondition(condition: StrategyCondition): string {
         return `in last ${condition.percentageLookback} ticks, ${scope}${rank} ${verb} ${test}${detail}`;
     }
     const operator = optionLabel(DIGIT_CONDITION_OPTIONS, condition.digitOperator);
+    const target = condition.digitTargetMode === 'ranked'
+        ? optionLabel(PERCENTAGE_RANK_OPTIONS, condition.digitTargetRank)
+        : String(condition.digitValue);
     const detail = conditionRequiresValue(condition.digitOperator)
-        ? ` ${condition.digitValue}`
+        ? ` ${target}`
         : condition.digitOperator === 'within_group'
             ? ` ${optionLabel(DIGIT_GROUP_OPTIONS, condition.groupPreset)}`
             : '';
-    return `last ${condition.lookback} digits are ${operator}${detail}`;
+    return `last ${condition.lookback}${condition.countMode === 'at_least' ? ' or more' : ''} digits are ${operator}${detail}`;
 }
 
 export function describeLandingRule(landing: LandingRule): string {
@@ -834,9 +1079,16 @@ export function describeLandingRule(landing: LandingRule): string {
 export function describeStrategy(strategy: StrategyRule): string {
     const joinedConditions = strategy.conditions.map(describeCondition).join(strategy.logic === 'all' ? ' AND ' : ' OR ');
     const breakout = strategy.breakout.enabled ? `, wait for ${describeLandingRule(strategy.breakout.landing)}` : '';
+    const digitConfirmationTiming = strategy.confirmation.mode === 'digit_sequence_breakout'
+        ? `breakout within ${pluralize(strategy.confirmation.timeoutTicks, 'tick')}`
+        : strategy.confirmation.mode === 'breakout_reappearance'
+            ? `breakout within ${pluralize(strategy.confirmation.timeoutTicks, 'tick')} and reappearance within ${pluralize(strategy.confirmation.reappearanceTimeoutTicks, 'tick')}`
+            : `breakout within ${pluralize(strategy.confirmation.timeoutTicks, 'tick')}, reappearance within ${pluralize(strategy.confirmation.reappearanceTimeoutTicks, 'tick')}, and second breakout within ${pluralize(strategy.confirmation.secondBreakoutTimeoutTicks, 'tick')}`;
     const confirmation = strategy.confirmation.mode === 'none'
         ? ''
-        : `, confirm ${optionLabel(CONFIRMATION_MODE_OPTIONS, strategy.confirmation.mode)} (${strategy.confirmation.count})`;
+        : DIGIT_CONFIRMATION_MODES.has(strategy.confirmation.mode)
+            ? `, confirm ${optionLabel(CONFIRMATION_MODE_OPTIONS, strategy.confirmation.mode)} (${digitConfirmationTiming})`
+            : `, confirm ${optionLabel(CONFIRMATION_MODE_OPTIONS, strategy.confirmation.mode)} (${strategy.confirmation.count})`;
     const barrier = actionRequiresBarrier(strategy.action) ? ` ${strategy.actionValue}` : '';
     const durationUnit = strategy.actionDurationUnit === 't'
         ? 'tick'

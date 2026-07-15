@@ -936,8 +936,10 @@
         }
 
         &--number { width: 7rem; }
+        &--quantifier { width: 8rem; }
         &--source { width: 10.5rem; }
         &--condition { width: 11.5rem; }
+        &--target-mode { width: 10rem; }
         &--action { width: 11rem; }
         &--unit { width: 10rem; }
         &--group { width: 10.5rem; }
@@ -1457,8 +1459,10 @@
 
         &__strategy-control {
             &--number { width: 6rem; }
+            &--quantifier { width: 7rem; }
             &--source { width: 9rem; }
             &--condition { width: 10rem; }
+            &--target-mode { width: 9rem; }
             &--action { width: 9.5rem; }
             &--unit { width: 9rem; }
             &--group { width: 9.5rem; }
