@@ -1,6 +1,5 @@
-import { supabase } from './client';
 import { DEFAULT_APP_SETTINGS, getAppSettingsByKeys } from './appSettings';
-import { requireAdminSessionToken } from './adminSession';
+import { adminRpc } from './adminApi';
 
 export type TCompetitionUnit = 'hourly' | 'daily' | 'weekly' | 'monthly';
 export type TCompetitionStatus = 'disabled' | 'scheduled' | 'active' | 'closed' | 'cancelled';
@@ -227,16 +226,7 @@ export const fetchPublicCompetitionLeaderboard = async (
     try {
         const snapshot = await fetchPublicCompetitionSnapshot();
         if (snapshot?.summary?.id === competitionId) return snapshot.leaderboard;
-
-        const { data, error } = await supabase
-            .from('competition_public_leaderboard')
-            .select('rank_position,display_name,country_code,country_name,growth_percent')
-            .eq('competition_id', competitionId)
-            .order('rank_position', { ascending: true })
-            .limit(25);
-
-        if (error) return [];
-        return (data || []) as TCompetitionLeaderboardRow[];
+        return [];
     } catch {
         return [];
     }
@@ -253,9 +243,7 @@ export const fetchPublicCompetitionHistory = async (): Promise<TCompetitionHisto
 
 export const fetchAdminCompetitionConfig = async (): Promise<TCompetitionAdminConfig> => {
     try {
-        const { data, error } = await supabase.rpc('admin_get_competition_config', {
-            p_session_token: requireAdminSessionToken(),
-        });
+        const { data, error } = await adminRpc<TCompetitionAdminConfig>('admin_get_competition_config');
 
         if (!error && data) {
             return {
@@ -281,8 +269,7 @@ export const fetchAdminCompetitionConfig = async (): Promise<TCompetitionAdminCo
 
 export const saveCompetitionAdminConfig = async (config: TCompetitionAdminConfig): Promise<boolean> => {
     try {
-        const { data, error } = await supabase.rpc('admin_save_competition_config', {
-            p_session_token: requireAdminSessionToken(),
+        const { data, error } = await adminRpc<boolean>('admin_save_competition_config', {
             p_config: config,
         });
 
@@ -298,16 +285,18 @@ export const saveCompetitionAdminConfig = async (config: TCompetitionAdminConfig
     }
 };
 
-export const registerCompetitionParticipant = async (payload: TCompetitionRegistrationPayload) => {
+export const registerCompetitionParticipant = async (payload: TCompetitionRegistrationPayload, token: string) => {
     try {
-        const { data, error } = await supabase.rpc('register_competition_participant', {
-            p_payload: payload,
+        const response = await fetch('/api/competition-register', {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(payload),
         });
-
-        if (error) {
-            return { success: false, message: error.message };
-        }
-
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) return { success: false, message: data.error || 'Competition signup failed.' };
         return data as {
             success: boolean;
             message?: string;
@@ -325,15 +314,18 @@ export const registerCompetitionParticipant = async (payload: TCompetitionRegist
 
 export const fetchCompetitionParticipantStatus = async (
     competitionId: string,
-    loginid: string
+    token: string
 ): Promise<TCompetitionParticipantSnapshot | null> => {
-    if (!competitionId || !loginid) return null;
+    if (!competitionId || !token) return null;
 
     try {
         const response = await fetch('/api/competition-participant-status', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ competition_id: competitionId, loginid }),
+            headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ competition_id: competitionId }),
         });
         const payload = await response.json().catch(() => ({}));
         if (!response.ok) return null;
@@ -347,8 +339,11 @@ export const syncCompetitionAccount = async (token: string, loginid: string) => 
     try {
         const response = await fetch('/api/competition-sync', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ token, loginid }),
+            headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ loginid }),
         });
         const payload = await response.json().catch(() => ({}));
         return {
@@ -371,8 +366,7 @@ export const fetchAdminCompetitionParticipants = async (
     competitionId?: string
 ): Promise<TAdminCompetitionParticipant[]> => {
     try {
-        const { data, error } = await supabase.rpc('admin_list_competition_participants', {
-            p_session_token: requireAdminSessionToken(),
+        const { data, error } = await adminRpc<TAdminCompetitionParticipant[]>('admin_list_competition_participants', {
             p_competition_id: competitionId || null,
         });
 
@@ -394,8 +388,7 @@ export const setCompetitionParticipantStatus = async (
     reason?: string
 ): Promise<boolean> => {
     try {
-        const { data, error } = await supabase.rpc('admin_set_competition_participant_status', {
-            p_session_token: requireAdminSessionToken(),
+        const { data, error } = await adminRpc<boolean>('admin_set_competition_participant_status', {
             p_participant_id: participantId,
             p_status: status,
             p_reason: reason || null,
@@ -415,8 +408,7 @@ export const setCompetitionParticipantStatus = async (
 
 export const finalizeCompetitionWinners = async (competitionId?: string) => {
     try {
-        const { data, error } = await supabase.rpc('admin_finalize_competition_winners', {
-            p_session_token: requireAdminSessionToken(),
+        const { data, error } = await adminRpc<unknown[]>('admin_finalize_competition_winners', {
             p_competition_id: competitionId || null,
         });
 
@@ -436,8 +428,7 @@ export const exportCompetitionWinners = async (
     competitionId?: string
 ): Promise<TCompetitionWinnerExportRow[]> => {
     try {
-        const { data, error } = await supabase.rpc('admin_export_competition_winners', {
-            p_session_token: requireAdminSessionToken(),
+        const { data, error } = await adminRpc<TCompetitionWinnerExportRow[]>('admin_export_competition_winners', {
             p_competition_id: competitionId || null,
         });
 
@@ -457,8 +448,7 @@ export const clearCompetitionRecords = async (competitionId?: string): Promise<b
     if (!competitionId) return false;
 
     try {
-        const { data, error } = await supabase.rpc('admin_clear_competition_records', {
-            p_session_token: requireAdminSessionToken(),
+        const { data, error } = await adminRpc<boolean>('admin_clear_competition_records', {
             p_competition_id: competitionId,
         });
 

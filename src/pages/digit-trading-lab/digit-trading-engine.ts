@@ -176,9 +176,9 @@ export function getMmDefaultParam(mmType: MmType): number {
 
 // ───────────── Tick Speed helpers ─────────────
 export const TICK_SPEED_OPTIONS: { value: TickSpeed; label: string; description: string }[] = [
-    { value: 'normal', label: 'Normal', description: 'Standard speed — 1.2s between trades' },
-    { value: 'medium', label: 'Medium', description: 'Faster execution — 0.35s after settlement' },
-    { value: 'fast', label: 'Fast Tick', description: 'Tick-driven execution from the websocket stream' },
+    { value: 'normal', label: 'Normal', description: 'Standard result-serial execution with a 1.2 second pause' },
+    { value: 'medium', label: 'Medium', description: 'Controlled execution every 0.35 seconds while results settle in the background' },
+    { value: 'fast', label: 'Fast Tick', description: 'One eligible execution on every fresh websocket tick' },
 ];
 
 export function getTickDelay(speed: TickSpeed): number {
@@ -302,6 +302,15 @@ export function calculateNextStake(
         );
 
     return roundStake(Math.max(0.35, nextStake));
+}
+
+/**
+ * Only result-independent fixed-stake trades may safely overlap settlement.
+ * Normal mode is result-serial. Medium and Fast keep their selected pace while
+ * settled results update the shared money-management state in the background.
+ */
+export function canOpenBeforeSettlement(speed: TickSpeed, _mmType: MmType): boolean {
+    return speed !== 'normal';
 }
 
 function getActivationLevel(

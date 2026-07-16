@@ -1,5 +1,5 @@
 import { supabase } from './client';
-import { requireAdminSessionToken } from './adminSession';
+import { adminRpc } from './adminApi';
 
 export type TAppSetting = {
     key: string;
@@ -81,10 +81,7 @@ export const getAppSettingsByKeys = async (keys: readonly string[]): Promise<Rec
  */
 export const getAllAppSettings = async (): Promise<TAppSetting[]> => {
     try {
-        const { data, error } = await supabase
-            .from('app_settings')
-            .select('*')
-            .order('key');
+        const { data, error } = await adminRpc<TAppSetting[]>('admin_get_app_settings');
 
         if (error) {
             console.error('Error fetching all app settings:', error);
@@ -114,8 +111,7 @@ export const upsertAppSetting = async (
     description?: string
 ): Promise<boolean> => {
     try {
-        const { data, error } = await supabase.rpc('admin_upsert_app_setting', {
-            p_session_token: requireAdminSessionToken(),
+        const { data, error } = await adminRpc<boolean>('admin_upsert_app_setting', {
             p_key: key,
             p_value: value,
             p_description: description || null,

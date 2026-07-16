@@ -1,6 +1,7 @@
 const { createClient } = require('@supabase/supabase-js');
+const { consumeRateLimit, sendJson } = require('./_security');
 
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://dlqubqbeemtjrqdbrvag.supabase.co';
+const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY;
 
 const DEFAULT_SUMMARY = {
@@ -10,14 +11,6 @@ const DEFAULT_SUMMARY = {
     description: 'Competitions are currently closed.',
     prizes: [],
     terms_version: 'v1',
-};
-
-const sendJson = (response, statusCode, payload) => {
-    response.statusCode = statusCode;
-    response.setHeader('Content-Type', 'application/json; charset=utf-8');
-    response.setHeader('Cache-Control', 'no-store');
-    response.setHeader('X-Content-Type-Options', 'nosniff');
-    response.end(JSON.stringify(payload));
 };
 
 const parseSummary = rawValue => {
@@ -77,10 +70,10 @@ const buildLeaderboardRows = (participants = [], prizePositions = 3) => {
                 country_name: participant.country_name,
                 status: participant.status,
                 status_label: statusLabel(participant.status),
-                disqualification_reason: participant.disqualification_reason,
+                disqualification_reason: participant.status === 'disqualified'
+                    ? participant.disqualification_reason
+                    : null,
                 growth_percent: Number(participant.growth_percent || 0),
-                starting_balance: participant.starting_balance,
-                current_balance: participant.current_balance,
                 account_currency: participant.account_currency,
                 is_prize_position: Boolean(rank && rank <= prizePositions),
                 joined_at: participant.joined_at,
@@ -93,6 +86,12 @@ module.exports = async (request, response) => {
     if (request.method !== 'GET') {
         response.setHeader('Allow', 'GET');
         sendJson(response, 405, { error: 'Method not allowed' });
+        return;
+    }
+    const rate = consumeRateLimit(request, 'competition-public', 120, 60 * 1000);
+    if (!rate.allowed) {
+        response.setHeader('Retry-After', String(rate.retryAfterSeconds));
+        sendJson(response, 429, { summary: DEFAULT_SUMMARY, leaderboard: [], history: [] });
         return;
     }
 
@@ -134,7 +133,7 @@ module.exports = async (request, response) => {
             const { data: participants, error: participantsError } = await supabase
                 .from('competition_participants')
                 .select(
-                    'id,display_name,country_code,country_name,status,disqualification_reason,growth_percent,starting_balance,current_balance,account_currency,joined_at,starting_balance_locked_at'
+                    'id,display_name,country_code,country_name,status,disqualification_reason,growth_percent,starting_balance,account_currency,joined_at,starting_balance_locked_at'
                 )
                 .eq('competition_id', summary.id)
                 .order('growth_percent', { ascending: false })
@@ -165,7 +164,7 @@ module.exports = async (request, response) => {
             const { data: rows } = await supabase
                 .from('competition_participants')
                 .select(
-                    'id,display_name,country_code,country_name,status,disqualification_reason,growth_percent,starting_balance,current_balance,account_currency,joined_at,starting_balance_locked_at'
+                    'id,display_name,country_code,country_name,status,disqualification_reason,growth_percent,starting_balance,account_currency,joined_at,starting_balance_locked_at'
                 )
                 .eq('competition_id', competition.id)
                 .order('growth_percent', { ascending: false })
@@ -178,11 +177,11 @@ module.exports = async (request, response) => {
         }
 
         sendJson(response, 200, { summary, leaderboard, history });
-    } catch (error) {
+    } catch {
         sendJson(response, 500, {
             summary: DEFAULT_SUMMARY,
             leaderboard: [],
-            error: error instanceof Error ? error.message : 'Competition public service failed.',
+            error: 'Competition public service failed.',
         });
     }
 };

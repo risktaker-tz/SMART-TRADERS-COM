@@ -877,6 +877,28 @@
         }
     }
 
+    &__strategy-advanced-settings {
+        flex: 1 1 100%;
+        min-width: 0;
+        border-top: 1px solid var(--border-disabled);
+        padding-top: 0.65rem;
+
+        summary {
+            width: fit-content;
+            color: #0f9f91;
+            font-size: 0.9rem;
+            font-weight: 800;
+            cursor: pointer;
+        }
+    }
+
+    &__strategy-settings-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+        gap: 0.75rem;
+        margin-top: 0.75rem;
+    }
+
     &__strategy-conditions-header,
     &__strategy-list-header {
         display: flex;
@@ -1196,6 +1218,7 @@
         }
 
         &--confirmation-landing { margin-top: 0.8rem; }
+        &--inline { min-height: 3rem; padding: 0 0.35rem; }
     }
 
     &__strategy-landing-toggle {

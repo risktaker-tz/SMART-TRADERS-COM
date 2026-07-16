@@ -1,5 +1,5 @@
 import { supabase } from './client';
-import { requireAdminSessionToken } from './adminSession';
+import { adminRpc } from './adminApi';
 import { DEFAULT_APP_SETTINGS, getAppSetting, upsertAppSetting } from './appSettings';
 
 export type TPlatform = 
@@ -151,8 +151,7 @@ export const addCommunityLink = async (
     linkData: TCommunityLinkInput
 ): Promise<TCommunityLink | null> => {
     try {
-        const { data, error } = await supabase.rpc('admin_add_community_link', {
-            p_session_token: requireAdminSessionToken(),
+        const { data, error } = await adminRpc<TCommunityLink>('admin_add_community_link', {
             p_link: {
                 platform: linkData.platform,
                 url: linkData.url,
@@ -181,8 +180,7 @@ export const updateCommunityLink = async (
     updates: Partial<TCommunityLinkInput>
 ): Promise<boolean> => {
     try {
-        const { data, error } = await supabase.rpc('admin_update_community_link', {
-            p_session_token: requireAdminSessionToken(),
+        const { data, error } = await adminRpc<boolean>('admin_update_community_link', {
             p_id: id,
             p_updates: updates,
         });
@@ -209,8 +207,7 @@ export const updateCommunityLink = async (
  */
 export const deleteCommunityLink = async (id: string): Promise<boolean> => {
     try {
-        const { data, error } = await supabase.rpc('admin_delete_community_link', {
-            p_session_token: requireAdminSessionToken(),
+        const { data, error } = await adminRpc<boolean>('admin_delete_community_link', {
             p_id: id,
         });
 
@@ -234,8 +231,7 @@ export const toggleCommunityLinkActive = async (
     isActive: boolean
 ): Promise<boolean> => {
     try {
-        const { data, error } = await supabase.rpc('admin_update_community_link', {
-            p_session_token: requireAdminSessionToken(),
+        const { data, error } = await adminRpc<boolean>('admin_update_community_link', {
             p_id: id,
             p_updates: { is_active: isActive },
         });
@@ -288,8 +284,7 @@ export const reorderCommunityLinks = async (
     orderedIds: string[]
 ): Promise<boolean> => {
     try {
-        const { data, error } = await supabase.rpc('admin_reorder_community_links', {
-            p_session_token: requireAdminSessionToken(),
+        const { data, error } = await adminRpc<boolean>('admin_reorder_community_links', {
             p_ordered_ids: orderedIds,
         });
 

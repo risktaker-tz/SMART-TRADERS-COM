@@ -783,10 +783,62 @@ export const modifyContextMenu = (menu, add_new_items = []) => {
 export const evaluateExpression = value => {
     if (!value) return 'invalid_input';
     try {
-        // eslint-disable-next-line no-new-func
-        const result = new Function(`return ${value.trim()}`)();
-        return isNaN(result) ? 'invalid_input' : result;
-    } catch (e) {
+        const source = String(value).replace(/\s+/g, '');
+        if (!source || !/^[0-9.+\-*/%()]+$/.test(source)) return 'invalid_input';
+        let cursor = 0;
+
+        const parseNumber = () => {
+            const start = cursor;
+            while (cursor < source.length && /[0-9.]/.test(source[cursor])) cursor += 1;
+            const token = source.slice(start, cursor);
+            if (!token || (token.match(/\./g) || []).length > 1) throw new Error('Invalid number');
+            const number = Number(token);
+            if (!Number.isFinite(number)) throw new Error('Invalid number');
+            return number;
+        };
+        const parseFactor = () => {
+            if (source[cursor] === '+') {
+                cursor += 1;
+                return parseFactor();
+            }
+            if (source[cursor] === '-') {
+                cursor += 1;
+                return -parseFactor();
+            }
+            if (source[cursor] === '(') {
+                cursor += 1;
+                const result = parseExpression();
+                if (source[cursor] !== ')') throw new Error('Missing parenthesis');
+                cursor += 1;
+                return result;
+            }
+            return parseNumber();
+        };
+        const parseTerm = () => {
+            let result = parseFactor();
+            while (['*', '/', '%'].includes(source[cursor])) {
+                const operator = source[cursor++];
+                const operand = parseFactor();
+                if ((operator === '/' || operator === '%') && operand === 0) throw new Error('Division by zero');
+                if (operator === '*') result *= operand;
+                if (operator === '/') result /= operand;
+                if (operator === '%') result %= operand;
+            }
+            return result;
+        };
+        const parseExpression = () => {
+            let result = parseTerm();
+            while (['+', '-'].includes(source[cursor])) {
+                const operator = source[cursor++];
+                const operand = parseTerm();
+                result = operator === '+' ? result + operand : result - operand;
+            }
+            return result;
+        };
+
+        const result = parseExpression();
+        return cursor === source.length && Number.isFinite(result) ? result : 'invalid_input';
+    } catch {
         return 'invalid_input';
     }
 };

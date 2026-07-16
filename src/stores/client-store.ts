@@ -410,16 +410,7 @@ export default class ClientStore {
     getToken = (loginid?: string) => {
         const accountList = JSON.parse(localStorage.getItem('accountsList') ?? '{}');
         const targetLoginid = loginid || this.loginid;
-        
-        // Debug logging to help identify the issue
-        console.log('getToken debug:', {
-            targetLoginid,
-            currentLoginid: this.loginid,
-            accountListKeys: Object.keys(accountList),
-            accountList,
-            token: accountList[targetLoginid]
-        });
-        
+
         return accountList[targetLoginid] ?? '';
     };
 
@@ -771,10 +762,6 @@ export default class ClientStore {
      * This is the ONLY way to set up accounts on initial login
      */
     initializeAccountsFromAuth = (authDataArray: TAuthData[], tokenMap: Record<string, string>) => {
-        console.log('initializeAccountsFromAuth - Starting account initialization');
-        console.log('  Received', authDataArray.length, 'authorized accounts');
-        console.log('  Token map contains', Object.keys(tokenMap).length, 'tokens');
-
         if (!authDataArray || authDataArray.length === 0) {
             console.error('No accounts provided to initialize');
             return null;
@@ -842,10 +829,6 @@ export default class ClientStore {
         setAuthData(activeAccount);
         setIsAuthorized(true);
 
-        console.log('Account initialization complete');
-        console.log('  Active account:', activeAccount.loginid);
-        console.log('  Total accounts:', accountList.length);
-
         return {
             activeAccount: activeAccount.loginid,
             totalAccounts: accountList.length,
@@ -856,13 +839,10 @@ export default class ClientStore {
      * Returns status indicating if restoration was successful
      */
     restoreAccountsFromStorage = (): { success: boolean; needsReauth: boolean } => {
-        console.log('?? restoreAccountsFromStorage - Attempting to restore from storage');
-
         try {
             // Get active loginid
             const activeLoginid = localStorage.getItem('active_loginid');
             if (!activeLoginid) {
-                console.log('  ?? No active_loginid found - user not logged in');
                 return { success: false, needsReauth: false };
             }
 
@@ -921,14 +901,10 @@ export default class ClientStore {
                 this.accounts[account.loginid] = account;
             });
 
-            console.log('? Successfully restored accounts from storage');
-            console.log('  Active account:', activeLoginid);
-            console.log('  Total accounts:', accountList.length);
-
             // Validate token consistency
             const isValid = this.validateActiveTokenSync();
             if (!isValid) {
-                console.log('  ?? Token inconsistencies were fixed during restoration');
+                // Token synchronization repairs legacy account state in place.
             }
 
             return { success: true, needsReauth: false };
@@ -1029,8 +1005,6 @@ export default class ClientStore {
             setIsAuthorized(false);
             setAccountList([]);
             setAuthData(null);
-
-            console.log('? Storage cleared - redirecting to login');
 
             // Emit event to trigger logout flow
             const { observer } = require('@/external/bot-skeleton/utils/observer');

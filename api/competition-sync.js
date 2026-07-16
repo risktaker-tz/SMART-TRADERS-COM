@@ -1,40 +1,15 @@
 const { createClient } = require('@supabase/supabase-js');
+const {
+    consumeRateLimit,
+    getBearerToken,
+    prepareCors,
+    readJsonBody,
+    sendJson,
+} = require('./_security');
 
 const DERIV_WS_URL = `wss://ws.derivws.com/websockets/v3?app_id=${process.env.APP_ID || '33Iv4avyjrjcCHpv0zWZi'}`;
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://dlqubqbeemtjrqdbrvag.supabase.co';
+const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY;
-const MAX_BODY_BYTES = 24 * 1024;
-const TOKEN_PATTERN = /^[A-Za-z0-9._~-]{10,4096}$/;
-
-const sendJson = (response, statusCode, payload) => {
-    response.statusCode = statusCode;
-    response.setHeader('Content-Type', 'application/json; charset=utf-8');
-    response.setHeader('Cache-Control', 'no-store');
-    response.setHeader('X-Content-Type-Options', 'nosniff');
-    response.end(JSON.stringify(payload));
-};
-
-const isOriginAllowed = (requestOrigin, requestHost) => {
-    if (!requestOrigin) return true;
-    try {
-        const originUrl = new URL(requestOrigin);
-        if (!['https:', 'http:'].includes(originUrl.protocol)) return false;
-        if (requestHost && originUrl.hostname === requestHost.split(':')[0]) return true;
-        if (originUrl.hostname.endsWith('.vercel.app')) return true;
-        return originUrl.hostname === 'localhost' || originUrl.hostname === '127.0.0.1';
-    } catch {
-        return false;
-    }
-};
-
-const readBody = async request => {
-    let body = '';
-    for await (const chunk of request) {
-        if (body.length + chunk.length > MAX_BODY_BYTES) throw new Error('Request body too large');
-        body += chunk;
-    }
-    return JSON.parse(body || '{}');
-};
 
 const openDerivSocket = () =>
     new Promise((resolve, reject) => {
@@ -234,22 +209,8 @@ const syncStatement = async ({ supabase, token, loginid }) => {
 };
 
 module.exports = async (request, response) => {
-    const requestOrigin = request.headers.origin;
-    const requestHost = request.headers.host;
-    const originAllowed = isOriginAllowed(requestOrigin, requestHost);
-
-    if (requestOrigin && originAllowed) {
-        response.setHeader('Access-Control-Allow-Origin', requestOrigin);
-        response.setHeader('Vary', 'Origin');
-    }
-
-    if (request.method === 'OPTIONS') {
-        response.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-        response.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-        response.statusCode = originAllowed ? 204 : 403;
-        response.end();
-        return;
-    }
+    const cors = prepareCors(request, response);
+    if (cors.handled) return;
 
     if (request.method !== 'POST') {
         response.setHeader('Allow', 'POST');
@@ -257,7 +218,7 @@ module.exports = async (request, response) => {
         return;
     }
 
-    if (requestOrigin && !originAllowed) {
+    if (request.headers.origin && !cors.allowed) {
         sendJson(response, 403, { error: 'Unsupported request origin' });
         return;
     }
@@ -268,11 +229,17 @@ module.exports = async (request, response) => {
     }
 
     try {
-        const body = await readBody(request);
-        const token = String(body.token || '').trim();
+        const rate = consumeRateLimit(request, 'competition-sync', 20, 60 * 1000);
+        if (!rate.allowed) {
+            response.setHeader('Retry-After', String(rate.retryAfterSeconds));
+            sendJson(response, 429, { error: 'Too many sync requests. Please wait and try again.' });
+            return;
+        }
+        const body = await readJsonBody(request, 24 * 1024);
+        const token = getBearerToken(request);
         const loginid = String(body.loginid || '').trim().toUpperCase();
 
-        if (!TOKEN_PATTERN.test(token) || !loginid) {
+        if (!token || !loginid) {
             sendJson(response, 400, { error: 'Missing or invalid sync credentials.' });
             return;
         }
@@ -282,7 +249,7 @@ module.exports = async (request, response) => {
         });
         const result = await syncStatement({ supabase, token, loginid });
         sendJson(response, result.statusCode, result.success ? result : { error: result.message });
-    } catch (error) {
-        sendJson(response, 500, { error: error instanceof Error ? error.message : 'Competition sync failed.' });
+    } catch {
+        sendJson(response, 500, { error: 'Competition sync failed.' });
     }
 };

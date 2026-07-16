@@ -1,4 +1,5 @@
 const TOKEN_ENDPOINT = 'https://auth.deriv.com/oauth2/token';
+const { consumeRateLimit } = require('./_security');
 const ALLOWED_CLIENT_IDS = new Set(['33Iv4avyjrjcCHpv0zWZi', process.env.APP_ID].filter(Boolean));
 const MAX_BODY_BYTES = 16 * 1024;
 const OAUTH_CODE_PATTERN = /^[A-Za-z0-9._~-]{10,2048}$/;
@@ -63,6 +64,13 @@ module.exports = async (request, response) => {
 
     if (requestOrigin && !originAllowed) {
         sendJson(response, 403, { error: 'Unsupported request origin' });
+        return;
+    }
+
+    const rate = consumeRateLimit(request, 'deriv-token', 12, 5 * 60 * 1000);
+    if (!rate.allowed) {
+        response.setHeader('Retry-After', String(rate.retryAfterSeconds));
+        sendJson(response, 429, { error: 'Too many token exchange attempts. Please wait and try again.' });
         return;
     }
 

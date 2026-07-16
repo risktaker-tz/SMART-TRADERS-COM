@@ -1,5 +1,5 @@
-import { supabase } from './client';
-import { getAdminUsername, requireAdminSessionToken } from './adminSession';
+import { getAdminUsername } from './adminSession';
+import { adminRpc } from './adminApi';
 
 export type TAdminCredentialUpdate = {
     success: boolean;
@@ -17,8 +17,7 @@ export const updateAdminPassword = async (
     newPassword: string
 ): Promise<TAdminCredentialUpdate> => {
     try {
-        const { data, error } = await supabase.rpc('fn_update_admin_password', {
-            p_session_token: requireAdminSessionToken(),
+        const { data, error } = await adminRpc<TAdminCredentialUpdate>('fn_update_admin_password', {
             p_username: username,
             p_old_password: oldPassword,
             p_new_password: newPassword,
@@ -47,8 +46,7 @@ export const updateAdminUsername = async (
     password: string
 ): Promise<TAdminCredentialUpdate> => {
     try {
-        const { data, error } = await supabase.rpc('fn_update_admin_username', {
-            p_session_token: requireAdminSessionToken(),
+        const { data, error } = await adminRpc<TAdminCredentialUpdate>('fn_update_admin_username', {
             p_current_username: currentUsername,
             p_new_username: newUsername,
             p_password: password,

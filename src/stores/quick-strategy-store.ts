@@ -170,13 +170,11 @@ export default class QuickStrategyStore implements IQuickStrategyStore {
         const modifyValueInputs = (key: string, value: number) => {
             const el_value_inputs = strategy_dom?.querySelectorAll(`value[strategy_value="${key}"]`);
             el_value_inputs?.forEach((el_value_input: HTMLElement) => {
-                if (key.includes('boolean'))
-                    if (value)
-                        el_value_input.innerHTML = `<block type="logic_boolean"><field name="BOOL">TRUE</field></block>`;
-                    else
-                        el_value_input.innerHTML = `<block type="logic_boolean"><field name="BOOL">FALSE</field></block>`;
-                else
-                    el_value_input.innerHTML = `<shadow type="math_number"><field name="NUM">${value}</field></shadow>`;
+                const snippet = key.includes('boolean')
+                    ? `<block type="logic_boolean"><field name="BOOL">${value ? 'TRUE' : 'FALSE'}</field></block>`
+                    : `<shadow type="math_number"><field name="NUM">${Number(value)}</field></shadow>`;
+                const parsedNode = new DOMParser().parseFromString(snippet, 'text/xml').documentElement;
+                el_value_input.replaceChildren(el_value_input.ownerDocument.importNode(parsedNode, true));
             });
         };
 
@@ -184,7 +182,7 @@ export default class QuickStrategyStore implements IQuickStrategyStore {
             const name_list = `${name.toUpperCase()}_LIST`;
             const el_blocks = strategy_dom?.querySelectorAll(`field[name="${name_list}"]`);
             el_blocks?.forEach((el_block: HTMLElement) => {
-                el_block.innerHTML = value;
+                el_block.textContent = value;
             });
         };
         const { unit, action, type, growth_rate, ...rest_data } = data;

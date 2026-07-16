@@ -1,4 +1,4 @@
-import React, { useCallback,useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import classNames from 'classnames';
 import { reaction } from 'mobx';
 import { DigitAnalysisProvider, useDigitAnalysisContext } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
@@ -15,6 +15,7 @@ import { fetchAdminGuides, getPublishedStrategyRecommendations, TAdminGuide } fr
 import {
     ACTIVATION_OPTIONS,
     ActivationTrigger,
+    canOpenBeforeSettlement,
     calculateNextStake,
     checkSecondLeastToLeastCondition,
     computeExpiryEpoch,
@@ -60,7 +61,9 @@ import {
 } from './digit-trading-engine';
 import {
     actionRequiresBarrier,
+    APPLIED_PRICE_OPTIONS,
     advanceStrategyRuntime,
+    CANDLE_PATTERN_OPTIONS,
     CandleDirection,
     CandleTimeframeUnit,
     combineConditionSignals,
@@ -83,12 +86,14 @@ import {
     getCandleTimeframeSeconds,
     getStrategyDurationLimits,
     getStrategyRequiredTickHistory,
+    INDICATOR_OPERAND_OPTIONS,
     LANDING_RULE_OPTIONS,
     landingRequiresGroup,
     landingRequiresValue,
     LandingRuleType,
     loadStrategies,
     MAX_PERCENTAGE_LOOKBACK,
+    MARKET_STRUCTURE_OPTIONS,
     MIN_PERCENTAGE_LOOKBACK,
     MOVE_CONDITION_OPTIONS,
     MovementConditionOperator,
@@ -113,6 +118,20 @@ import {
     StrategySignal,
     StrategySignalCandidate,
 } from './strategy-builder-engine';
+import {
+    AppliedPrice,
+    CandlePattern,
+    evaluateCandlePattern,
+    evaluateIndicatorCondition,
+    evaluateLiveCandleSegment,
+    evaluateMarketStructureCondition,
+    IndicatorComparison,
+    IndicatorOperand,
+    LiveCandleDirection,
+    LiveCandleSegment,
+    MarketStructureState,
+    MovingAverageMethod,
+} from './strategy-market-analysis';
 import {
     applyHedgeBatchResults,
     applyIndependentStrategyResult,
@@ -142,6 +161,95 @@ type StrategyAutoCandleCache = {
     candles: StrategyCandle[];
     nextRefreshEpoch: number;
     requestedCount: number;
+};
+
+const CANDLE_ANALYSIS_SOURCES = new Set<StrategyConditionSource>([
+    'candles',
+    'live_candle',
+    'indicator',
+    'market_structure',
+]);
+
+const getConditionGranularity = (condition: StrategyCondition) => condition.source === 'candles'
+    ? getCandleTimeframeSeconds(condition.candleTimeframe, condition.candleTimeframeUnit)
+    : getCandleTimeframeSeconds(condition.analysisTimeframe, condition.analysisTimeframeUnit);
+
+const getConditionCandleCount = (condition: StrategyCondition) => {
+    if (condition.source === 'candles') return Math.min(5000, Math.max(3, condition.candleCount + 2));
+    if (condition.source === 'live_candle') return 3;
+    if (condition.source === 'indicator') {
+        return Math.min(5000, Math.max(
+            condition.bollingerPeriod + condition.bollingerShift,
+            condition.movingAveragePeriod + condition.movingAverageShift,
+        ) + 3);
+    }
+    if (condition.source === 'market_structure') return Math.min(5000, Math.max(20, condition.marketStructureLookback) + 2);
+    return 0;
+};
+
+const evaluateCandleBackedCondition = (
+    condition: StrategyCondition,
+    candles: StrategyCandle[],
+    quotes: Array<number | string>,
+    serverEpoch: number,
+): StrategySignal => {
+    const granularity = getConditionGranularity(condition);
+    if (condition.source === 'candles') return evaluateCandleCondition(condition, candles, serverEpoch);
+    const currentQuote = Number(quotes[quotes.length - 1]);
+    const candleStart = Math.floor(serverEpoch / granularity) * granularity;
+    const liveCandles = candles.map(candle => candle.epoch === candleStart && Number.isFinite(currentQuote)
+        ? {
+            ...candle,
+            close: currentQuote,
+            high: Math.max(Number(candle.high ?? candle.open), currentQuote),
+            low: Math.min(Number(candle.low ?? candle.open), currentQuote),
+        }
+        : candle);
+    if (condition.source === 'live_candle') {
+        const signal = evaluateLiveCandleSegment(
+            liveCandles,
+            currentQuote,
+            granularity,
+            serverEpoch,
+            condition.liveCandleSegment,
+            condition.liveCandleSeconds,
+            condition.liveCandleDirection,
+            condition.liveCandleNeutralBodyPercent,
+        );
+        return signal.matched && !condition.liveCandleOncePerCandle
+            ? { ...signal, signalKey: `${signal.signalKey}:${serverEpoch}:${currentQuote}` }
+            : signal;
+    }
+    if (condition.source === 'indicator') {
+        return evaluateIndicatorCondition(liveCandles, granularity, serverEpoch, {
+            left: condition.indicatorLeft,
+            comparison: condition.indicatorComparison,
+            right: condition.indicatorRight,
+            priceApplied: condition.indicatorPriceApplied,
+            bollinger: {
+                period: condition.bollingerPeriod,
+                deviation: condition.bollingerDeviation,
+                shift: condition.bollingerShift,
+                appliedPrice: condition.bollingerAppliedPrice,
+            },
+            movingAverage: {
+                period: condition.movingAveragePeriod,
+                shift: condition.movingAverageShift,
+                method: condition.movingAverageMethod,
+                appliedPrice: condition.movingAverageAppliedPrice,
+            },
+        });
+    }
+    return evaluateMarketStructureCondition(liveCandles, granularity, serverEpoch, currentQuote, {
+        state: condition.marketStructureState,
+        lookback: condition.marketStructureLookback,
+        swingRadius: condition.marketStructureSwingRadius,
+        minimumTouches: condition.marketStructureMinimumTouches,
+        zoneAtrMultiplier: condition.marketStructureZoneAtrMultiplier,
+        minimumStrength: condition.marketStructureMinimumStrength,
+        maximumRetests: condition.marketStructureMaximumRetests,
+        impulseAtrMultiplier: condition.marketStructureImpulseAtrMultiplier,
+    });
 };
 
 type StrategyAutoMarketState = {
@@ -263,6 +371,14 @@ const DigitTradingLabInner = () => {
     const quotesRef = useRef(quotes);
     const decimalPlacesRef = useRef(streamDecimalPlaces);
     const quoteRevisionRef = useRef(0);
+    const fastTradeRevisionRef = useRef<Record<DigitContractType, number>>({
+        over_under: -1,
+        even_odd: -1,
+        matches_differs: -1,
+        rise_fall: -1,
+        only_ups_downs: -1,
+        strategy_builder: -1,
+    });
     const lastStrategySignalRef = useRef<Record<string, string>>({});
     const pendingStrategySignalsRef = useRef<StrategySignalCandidate[]>([]);
     const strategyRuntimeRef = useRef<Record<string, StrategyRuntimeState>>({});
@@ -281,6 +397,14 @@ const DigitTradingLabInner = () => {
     const continuousStrategyExecutionRef = useRef<ContinuousStrategyExecution | null>(null);
     const strategyLegSessionsRef = useRef<Record<string, SessionState>>({});
     const strategyOpenContractCountRef = useRef<Record<string, number>>({});
+    const openContractCountRef = useRef<Record<DigitContractType, number>>({
+        over_under: 0,
+        even_odd: 0,
+        matches_differs: 0,
+        rise_fall: 0,
+        only_ups_downs: 0,
+        strategy_builder: 0,
+    });
     const strategyNextEligibleAtRef = useRef<Record<string, number>>({});
     const strategySettlementUnsubsRef = useRef<Set<() => void>>(new Set());
     const hedgeBatchInFlightRef = useRef(false);
@@ -348,7 +472,8 @@ const DigitTradingLabInner = () => {
             if (purchaseInFlightRef.current[ct]) return;
             if (ct === 'strategy_builder' && hedgeBatchInFlightRef.current) return;
             const isIndependentPortfolio = ct === 'strategy_builder' && strategyExecutionSettingsRef.current.mode === 'multiple';
-            if (!isIndependentPortfolio && config.mmType !== 'none' && session.isWaitingForSettlement) return;
+            if (!isIndependentPortfolio && !canOpenBeforeSettlement(config.tickSpeed, config.mmType) && session.isWaitingForSettlement) return;
+            if (config.tradeLimit > 0 && session.totalTrades + openContractCountRef.current[ct] >= config.tradeLimit) return;
             scheduleTrade(ct, runGenerationRef.current[ct], 0);
         });
     }, [quotes, scheduleTrade]);
@@ -451,7 +576,9 @@ const DigitTradingLabInner = () => {
         if (queuedSignal) return queuedSignal;
         const settings = strategyExecutionSettingsRef.current;
         const selectedStrategies = getSelectedExecutionStrategies(strategiesRef.current, settings);
-        const configuredStrategies = settings.mode === 'hedging' ? selectedStrategies.slice(0, 1) : selectedStrategies;
+        const configuredStrategies = settings.mode === 'multiple'
+            ? selectedStrategies
+            : selectedStrategies.slice(0, 1);
         const strategyConfig = configsRef.current.strategy_builder;
         const enabledStrategies = configuredStrategies.filter(strategy => {
             if (settings.mode !== 'multiple') return true;
@@ -463,12 +590,45 @@ const DigitTradingLabInner = () => {
         if (!enabledStrategies.length) return null;
         const candidates: StrategySignalCandidate[] = [];
         const serverEpoch = common?.server_time?.unix() ?? Math.floor(Date.now() / 1000);
+        const getCandles = async (granularity: number, requestedCount: number): Promise<StrategyCandle[]> => {
+            const cacheKey = `${currentSymbol}:${granularity}`;
+            const nowMs = Date.now();
+            let cached = candleCacheRef.current[cacheKey];
+            if (!cached || cached.requestedCount < requestedCount || nowMs - cached.fetchedAt >= 1000) {
+                try {
+                    const response: any = await api_base?.api?.send({
+                        ticks_history: currentSymbol,
+                        end: 'latest',
+                        style: 'candles',
+                        count: requestedCount,
+                        granularity,
+                        adjust_start_time: 1,
+                    });
+                    if (response?.error || !Array.isArray(response?.candles)) return [];
+                    cached = {
+                        fetchedAt: nowMs,
+                        requestedCount,
+                        candles: response.candles.map((candle: any) => ({
+                            epoch: Number(candle.epoch),
+                            open: Number(candle.open),
+                            close: Number(candle.close),
+                            high: Number(candle.high),
+                            low: Number(candle.low),
+                        })),
+                    };
+                    candleCacheRef.current[cacheKey] = cached;
+                } catch {
+                    return [];
+                }
+            }
+            return cached.candles;
+        };
 
         for (const strategy of enabledStrategies) {
             const conditionSignals: StrategySignal[] = [];
 
             for (const condition of strategy.conditions) {
-                if (condition.source !== 'candles') {
+                if (!CANDLE_ANALYSIS_SOURCES.has(condition.source)) {
                     conditionSignals.push(evaluateStrategyCondition(
                         condition,
                         quotesRef.current,
@@ -476,49 +636,26 @@ const DigitTradingLabInner = () => {
                     ));
                     continue;
                 }
-
-                const granularity = getCandleTimeframeSeconds(condition.candleTimeframe, condition.candleTimeframeUnit);
-                const cacheKey = `${currentSymbol}:${granularity}`;
-                const nowMs = Date.now();
-                const requestedCount = Math.min(5000, Math.max(3, condition.candleCount + 2));
-                let cached = candleCacheRef.current[cacheKey];
-
-                if (!cached || cached.requestedCount < requestedCount || nowMs - cached.fetchedAt >= 1000) {
-                    try {
-                        const response: any = await api_base?.api?.send({
-                            ticks_history: currentSymbol,
-                            end: 'latest',
-                            style: 'candles',
-                            count: requestedCount,
-                            granularity,
-                            adjust_start_time: 1,
-                        });
-                        if (response?.error || !Array.isArray(response?.candles)) {
-                            conditionSignals.push({ matched: false, signalKey: '' });
-                            continue;
-                        }
-                        cached = {
-                            fetchedAt: nowMs,
-                            requestedCount,
-                            candles: response.candles.map((candle: any) => ({
-                                epoch: Number(candle.epoch),
-                                open: Number(candle.open),
-                                close: Number(candle.close),
-                                high: Number(candle.high),
-                                low: Number(candle.low),
-                            })),
-                        };
-                        candleCacheRef.current[cacheKey] = cached;
-                    } catch {
-                        conditionSignals.push({ matched: false, signalKey: '' });
-                        continue;
-                    }
-                }
-
-                conditionSignals.push(evaluateCandleCondition(condition, cached.candles, serverEpoch));
+                const granularity = getConditionGranularity(condition);
+                const candles = await getCandles(granularity, getConditionCandleCount(condition));
+                conditionSignals.push(evaluateCandleBackedCondition(condition, candles, quotesRef.current, serverEpoch));
             }
 
             const setupSignal = combineConditionSignals(strategy, conditionSignals);
+            let externalConfirmation: StrategySignal | undefined;
+            if (strategy.confirmation.mode === 'candle_pattern') {
+                const granularity = getCandleTimeframeSeconds(
+                    strategy.confirmation.candleTimeframe,
+                    strategy.confirmation.candleTimeframeUnit,
+                );
+                const candles = await getCandles(granularity, 6);
+                externalConfirmation = evaluateCandlePattern(candles, granularity, serverEpoch, {
+                    pattern: strategy.confirmation.candlePattern,
+                    minimumBodyPercent: strategy.confirmation.minimumBodyPercent,
+                    wickToBodyRatio: strategy.confirmation.wickToBodyRatio,
+                    maximumNeutralBodyPercent: strategy.confirmation.maximumNeutralBodyPercent,
+                });
+            }
             const runtimeResult = advanceStrategyRuntime(
                 strategy,
                 setupSignal,
@@ -526,6 +663,7 @@ const DigitTradingLabInner = () => {
                 decimalPlacesRef.current,
                 quoteRevisionRef.current,
                 strategyRuntimeRef.current[strategy.id],
+                externalConfirmation,
             );
             strategyRuntimeRef.current[strategy.id] = runtimeResult.state;
             candidates.push({ strategy, signal: runtimeResult.signal });
@@ -615,6 +753,7 @@ const DigitTradingLabInner = () => {
         }
 
         const firstLeg = successfulLegs[0];
+        try { run_panel?.setHasOpenContract(true); } catch { /* non-critical */ }
         activeContractRef.current[ct] = {
             expiryEpoch: firstLeg.result.buy_time
                 ? computeExpiryEpoch(firstLeg.result.buy_time, firstLeg.params.duration, firstLeg.params.durationUnit)
@@ -776,7 +915,7 @@ const DigitTradingLabInner = () => {
         const isFast = config.tickSpeed === 'fast';
         const isContinuous = config.executionMode === 'continuous';
         const isMultipleStrategies = ct === 'strategy_builder' && strategyExecutionSettingsRef.current.mode === 'multiple';
-        const canOverlapContracts = isMultipleStrategies || (isFast && config.mmType === 'none');
+        const canOverlapContracts = isMultipleStrategies || canOpenBeforeSettlement(config.tickSpeed, config.mmType);
         let strategyResolutionReserved = false;
 
         const releaseStrategyReservation = () => {
@@ -793,6 +932,12 @@ const DigitTradingLabInner = () => {
             !session.isRunning
         ) return;
 
+        if (isFast && canOverlapContracts) {
+            const revision = quoteRevisionRef.current;
+            if (fastTradeRevisionRef.current[ct] >= revision) return;
+            fastTradeRevisionRef.current[ct] = revision;
+        }
+
         if (ct === 'strategy_builder') {
             const continuousStrategy = isContinuous ? continuousStrategyExecutionRef.current : null;
             if (continuousStrategy) {
@@ -806,7 +951,7 @@ const DigitTradingLabInner = () => {
             } else {
                 if (
                     strategyResolutionInFlightRef.current ||
-                    isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, isMultipleStrategies ? false : session.isWaitingForSettlement) ||
+                    (!canOverlapContracts && isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, isMultipleStrategies ? false : session.isWaitingForSettlement)) ||
                     (!canOverlapContracts && session.isWaitingForSettlement)
                 ) return;
                 strategyResolutionInFlightRef.current = true;
@@ -885,10 +1030,10 @@ const DigitTradingLabInner = () => {
             }
         }
 
-        // Serialize proposal/buy for every speed. Normal and medium also wait
-        // for settlement; fast can schedule the next purchase after buy ACK.
+        // Normal execution is result-serial. Medium and Fast keep their own
+        // pacing while settlement updates the stake state in the background.
         if (
-            isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, isMultipleStrategies ? false : session.isWaitingForSettlement) ||
+            (!canOverlapContracts && isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, isMultipleStrategies ? false : session.isWaitingForSettlement)) ||
             (!canOverlapContracts && session.isWaitingForSettlement)
         ) {
             if (strategyResolutionReserved) releaseStrategyReservation();
@@ -917,8 +1062,13 @@ const DigitTradingLabInner = () => {
             ? calculateNextStake(config, stakeSession, liveBalance)
             : stakeSession.currentStake;
 
+        if (config.tradeLimit > 0 && session.totalTrades + openContractCountRef.current[ct] >= config.tradeLimit) {
+            if (strategyResolutionReserved) releaseStrategyReservation();
+            return;
+        }
+
         // Mark purchase in-flight
-        purchaseInFlightRef.current[ct] = true;
+        if (!canOverlapContracts) purchaseInFlightRef.current[ct] = true;
         if (!isContinuous && strategyExecutionKey) {
             executedStrategySignalsRef.current.add(strategyExecutionKey);
             if (executedStrategySignalsRef.current.size > 500) {
@@ -939,7 +1089,7 @@ const DigitTradingLabInner = () => {
         const maxRetries = 5;
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
             if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) {
-                purchaseInFlightRef.current[ct] = false;
+                if (!canOverlapContracts) purchaseInFlightRef.current[ct] = false;
                 if (triggeredStrategy) activeStrategyIdsRef.current.delete(triggeredStrategy.id);
                 return;
             }
@@ -967,7 +1117,7 @@ const DigitTradingLabInner = () => {
         }
 
         // Clear purchase-in-flight immediately after API returns
-        purchaseInFlightRef.current[ct] = false;
+        if (!canOverlapContracts) purchaseInFlightRef.current[ct] = false;
         if (triggeredStrategy) activeStrategyIdsRef.current.delete(triggeredStrategy.id);
 
         // Re-check running state after async purchase (may have been stopped)
@@ -986,6 +1136,9 @@ const DigitTradingLabInner = () => {
             emitError(`Digit Lab purchase failed: ${result?.error || 'Unknown error'}`);
             return;
         }
+
+        try { run_panel?.setHasOpenContract(true); } catch { /* non-critical */ }
+        openContractCountRef.current[ct] += 1;
 
         if (isContinuous) {
             continuousExecutionReadyRef.current[ct] = true;
@@ -1126,10 +1279,14 @@ const DigitTradingLabInner = () => {
         // Emit contract.status: purchase_sent
         emitContractStatus({ id: result.contract_id, data: 1 });
 
-        // Multiple Strategies keeps evaluating the other selected strategies
-        // while this leg is open. The portfolio still respects the selected
-        // speed: Normal 1.2s, Medium 0.35s, Fast on the next websocket tick.
-        if (isMultipleStrategies && runningLoopRef.current[ct] && config.tickSpeed !== 'fast') {
+        // Medium mode advances on a controlled timer after buy ACK.
+        // Multiple Strategies uses the same timer to evaluate another selected
+        // strategy while independent open legs settle. Fast is quote-driven.
+        if (
+            runningLoopRef.current[ct] &&
+            config.tickSpeed === 'medium' &&
+            (canOverlapContracts || isMultipleStrategies)
+        ) {
             scheduleTrade(ct, generation, getTickDelay(config.tickSpeed));
         }
 
@@ -1141,6 +1298,7 @@ const DigitTradingLabInner = () => {
             (profit: number, settledContract: Record<string, unknown> | null) => {
                 if (isMultipleStrategies) strategySettlementUnsubsRef.current.delete(settlementUnsubscribe);
                 if (runGenerationRef.current[ct] !== generation) return;
+                openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
                 // Read LATEST config/session from refs
                 const latestConfig = configsRef.current[ct];
                 const latestSession = sessionsRef.current[ct];
@@ -1330,7 +1488,9 @@ const DigitTradingLabInner = () => {
 
         const generation = runGenerationRef.current[ct] + 1;
         runGenerationRef.current[ct] = generation;
+        fastTradeRevisionRef.current[ct] = quoteRevisionRef.current;
         runningLoopRef.current[ct] = true;
+        openContractCountRef.current[ct] = 0;
         continuousExecutionReadyRef.current[ct] = false;
         if (ct === 'strategy_builder') continuousStrategyExecutionRef.current = null;
         conditionSnapshotRef.current[ct] = null;
@@ -1372,7 +1532,7 @@ const DigitTradingLabInner = () => {
         // ── Integrate with drawer: set running state, open drawer ──
         try {
             run_panel?.setIsRunning(true);
-            run_panel?.setHasOpenContract(true);
+            run_panel?.setHasOpenContract(false);
             run_panel?.setContractStage(contract_stages.RUNNING);
             run_panel?.toggleDrawer(true);
         } catch { /* non-critical */ }
@@ -1387,14 +1547,17 @@ const DigitTradingLabInner = () => {
             if (txHandler) { observer.unregister('bot.contract', txHandler); observer.register('bot.contract', txHandler); }
         } catch { /* non-critical */ }
 
-        const initialDelay = config.tickSpeed === 'fast' ? 0 : config.tickSpeed === 'medium' ? 175 : 300;
-        scheduleTrade(ct, generation, initialDelay);
+        if (config.tickSpeed !== 'fast') {
+            const initialDelay = config.tickSpeed === 'medium' ? 175 : 300;
+            scheduleTrade(ct, generation, initialDelay);
+        }
     }, [client.balance, run_panel, scheduleTrade, summary_card, transactions]);
 
     // Stop trading
     const stopTrading = useCallback((ct: DigitContractType, fromDrawer = false) => {
         runGenerationRef.current[ct] += 1;
         runningLoopRef.current[ct] = false;
+        openContractCountRef.current[ct] = 0;
         continuousExecutionReadyRef.current[ct] = false;
         if (ct === 'strategy_builder') continuousStrategyExecutionRef.current = null;
         const pendingTimer = nextTradeTimerRef.current[ct];
@@ -1755,9 +1918,9 @@ const DigitTradingLabInner = () => {
 
         const executionSettings = strategyExecutionSettingsRef.current;
         const selectedStrategies = getSelectedExecutionStrategies(strategies, executionSettings);
-        const enabledStrategies = executionSettings.mode === 'hedging'
-            ? selectedStrategies.slice(0, 1)
-            : selectedStrategies;
+        const enabledStrategies = executionSettings.mode === 'multiple'
+            ? selectedStrategies
+            : selectedStrategies.slice(0, 1);
         const strategyConfig = configsRef.current.strategy_builder;
         if (
             !strategyConfig.strategyAutoMarkets ||
@@ -1819,16 +1982,24 @@ const DigitTradingLabInner = () => {
                 try {
                     do {
                         state.pendingEvaluation = false;
-                        const nowEpoch = Math.floor(Date.now() / 1000);
+                        const nowEpoch = common?.server_time?.unix() ?? Math.floor(Date.now() / 1000);
                         const candleRequirements = new Map<number, number>();
                         state.strategies.forEach(strategy => strategy.conditions.forEach(condition => {
-                            if (condition.source !== 'candles') return;
-                            const granularity = getCandleTimeframeSeconds(condition.candleTimeframe, condition.candleTimeframeUnit);
+                            if (!CANDLE_ANALYSIS_SOURCES.has(condition.source)) return;
+                            const granularity = getConditionGranularity(condition);
                             candleRequirements.set(
                                 granularity,
-                                Math.max(candleRequirements.get(granularity) || 0, Math.min(5000, condition.candleCount + 2)),
+                                Math.max(candleRequirements.get(granularity) || 0, getConditionCandleCount(condition)),
                             );
                         }));
+                        state.strategies.forEach(strategy => {
+                            if (strategy.confirmation.mode !== 'candle_pattern') return;
+                            const granularity = getCandleTimeframeSeconds(
+                                strategy.confirmation.candleTimeframe,
+                                strategy.confirmation.candleTimeframeUnit,
+                            );
+                            candleRequirements.set(granularity, Math.max(candleRequirements.get(granularity) || 0, 6));
+                        });
 
                         for (const [granularity, requestedCount] of candleRequirements) {
                             await refreshCandles(state, granularity, requestedCount, nowEpoch);
@@ -1840,14 +2011,32 @@ const DigitTradingLabInner = () => {
                         for (const strategy of state.strategies) {
                             if (activeStrategyIdsRef.current.has(strategy.id)) continue;
                             const conditionSignals: StrategySignal[] = strategy.conditions.map(condition => {
-                                if (condition.source !== 'candles') {
+                                if (!CANDLE_ANALYSIS_SOURCES.has(condition.source)) {
                                     return evaluateStrategyCondition(condition, quoteSnapshot, state.decimalPlaces);
                                 }
-                                const granularity = getCandleTimeframeSeconds(condition.candleTimeframe, condition.candleTimeframeUnit);
+                                const granularity = getConditionGranularity(condition);
                                 const candles = state.candles[String(granularity)]?.candles || [];
-                                return evaluateCandleCondition(condition, candles, nowEpoch);
+                                return evaluateCandleBackedCondition(condition, candles, quoteSnapshot, nowEpoch);
                             });
                             const setupSignal = combineConditionSignals(strategy, conditionSignals);
+                            let externalConfirmation: StrategySignal | undefined;
+                            if (strategy.confirmation.mode === 'candle_pattern') {
+                                const granularity = getCandleTimeframeSeconds(
+                                    strategy.confirmation.candleTimeframe,
+                                    strategy.confirmation.candleTimeframeUnit,
+                                );
+                                externalConfirmation = evaluateCandlePattern(
+                                    state.candles[String(granularity)]?.candles || [],
+                                    granularity,
+                                    nowEpoch,
+                                    {
+                                        pattern: strategy.confirmation.candlePattern,
+                                        minimumBodyPercent: strategy.confirmation.minimumBodyPercent,
+                                        wickToBodyRatio: strategy.confirmation.wickToBodyRatio,
+                                        maximumNeutralBodyPercent: strategy.confirmation.maximumNeutralBodyPercent,
+                                    },
+                                );
+                            }
                             const runtimeResult = advanceStrategyRuntime(
                                 strategy,
                                 setupSignal,
@@ -1855,6 +2044,7 @@ const DigitTradingLabInner = () => {
                                 state.decimalPlaces,
                                 revision,
                                 state.runtime[strategy.id],
+                                externalConfirmation,
                             );
                             state.runtime[strategy.id] = runtimeResult.state;
                             const signalResolution = resolveFreshStrategySignals(
@@ -2919,31 +3109,44 @@ const StrategyConditionEditor: React.FC<{
         { value: 'h', label: condition.candleTimeframe === 1 ? 'Hour' : 'Hours' },
         { value: 'd', label: condition.candleTimeframe === 1 ? 'Day' : 'Days' },
     ];
+    const analysisTimeframeOptions = [
+        { value: 's', label: condition.analysisTimeframe === 1 ? 'Second' : 'Seconds' },
+        { value: 'm', label: condition.analysisTimeframe === 1 ? 'Minute' : 'Minutes' },
+        { value: 'h', label: condition.analysisTimeframe === 1 ? 'Hour' : 'Hours' },
+        { value: 'd', label: condition.analysisTimeframe === 1 ? 'Day' : 'Days' },
+    ];
+    const isWindowedSource = ['digits', 'moves', 'candles', 'percentage'].includes(condition.source);
+    const usesBollinger = condition.source === 'indicator' && [condition.indicatorLeft, condition.indicatorRight]
+        .some(value => value.startsWith('bollinger_'));
+    const usesMovingAverage = condition.source === 'indicator' && [condition.indicatorLeft, condition.indicatorRight]
+        .includes('moving_average');
 
     return (
         <div className='dtl__strategy-condition-row'>
             <div className='dtl__strategy-condition-marker'>{index === 0 ? 'IF' : logic === 'all' ? 'AND' : 'OR'}</div>
             <div className='dtl__strategy-composer'>
-                <span className='dtl__strategy-word'>{condition.source === 'percentage' ? 'IN LAST' : 'LAST'}</span>
-                <div className='dtl__strategy-control dtl__strategy-control--number'>
-                    <NumberField
-                        label='Analysis length'
-                        value={condition.source === 'candles'
-                            ? condition.candleCount
-                            : condition.source === 'percentage' ? condition.percentageLookback : condition.lookback}
-                        onChange={value => condition.source === 'candles'
-                            ? update({ candleCount: Math.round(value) })
-                            : condition.source === 'percentage'
-                                ? update({ percentageLookback: Math.round(value) })
-                                : update({ lookback: Math.round(value) })}
-                        min={condition.source === 'percentage' ? MIN_PERCENTAGE_LOOKBACK : 1}
-                        max={condition.source === 'percentage' ? MAX_PERCENTAGE_LOOKBACK : 1000}
-                        step={1}
-                        noLabel
-                    />
-                </div>
+                {isWindowedSource && <span className='dtl__strategy-word'>{condition.source === 'percentage' ? 'IN LAST' : 'LAST'}</span>}
+                {isWindowedSource && (
+                    <div className='dtl__strategy-control dtl__strategy-control--number'>
+                        <NumberField
+                            label='Analysis length'
+                            value={condition.source === 'candles'
+                                ? condition.candleCount
+                                : condition.source === 'percentage' ? condition.percentageLookback : condition.lookback}
+                            onChange={value => condition.source === 'candles'
+                                ? update({ candleCount: Math.round(value) })
+                                : condition.source === 'percentage'
+                                    ? update({ percentageLookback: Math.round(value) })
+                                    : update({ lookback: Math.round(value) })}
+                            min={condition.source === 'percentage' ? MIN_PERCENTAGE_LOOKBACK : 1}
+                            max={condition.source === 'percentage' ? MAX_PERCENTAGE_LOOKBACK : 1000}
+                            step={1}
+                            noLabel
+                        />
+                    </div>
+                )}
                 {condition.source === 'percentage' && <span className='dtl__strategy-word'>TICKS</span>}
-                {condition.source !== 'percentage' && (
+                {isWindowedSource && condition.source !== 'percentage' && (
                     <div className='dtl__strategy-control dtl__strategy-control--quantifier'>
                         <DropdownField
                             label='Quantity rule'
@@ -2963,6 +3166,9 @@ const StrategyConditionEditor: React.FC<{
                             { value: 'moves', label: 'Movements' },
                             { value: 'candles', label: 'Candles' },
                             { value: 'percentage', label: 'Digit Percentage' },
+                            { value: 'live_candle', label: 'Live Candle Segment' },
+                            { value: 'indicator', label: 'Indicators' },
+                            { value: 'market_structure', label: 'Market Structure' },
                         ]}
                         onChange={changeSource}
                         noLabel
@@ -3111,6 +3317,142 @@ const StrategyConditionEditor: React.FC<{
                         )}
                     </>
                 )}
+
+                {condition.source === 'live_candle' && (
+                    <>
+                        <span className='dtl__strategy-word'>IN THE</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--condition'>
+                            <DropdownField
+                                label='Live candle segment'
+                                value={condition.liveCandleSegment}
+                                options={[{ value: 'beginning', label: 'Beginning' }, { value: 'ending', label: 'Ending' }]}
+                                onChange={value => update({ liveCandleSegment: value as LiveCandleSegment })}
+                                noLabel
+                            />
+                        </div>
+                        <div className='dtl__strategy-control dtl__strategy-control--number'>
+                            <NumberField label='Segment seconds' value={condition.liveCandleSeconds} onChange={value => update({ liveCandleSeconds: Math.round(value) })} min={1} max={86400} step={1} noLabel />
+                        </div>
+                        <span className='dtl__strategy-word'>SECONDS OF LIVE</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--number'>
+                            <NumberField label='Live candle timeframe' value={condition.analysisTimeframe} onChange={value => update({ analysisTimeframe: Math.round(value) })} min={1} max={9999} step={1} noLabel />
+                        </div>
+                        <div className='dtl__strategy-control dtl__strategy-control--unit'>
+                            <DropdownField label='Live candle timeframe unit' value={condition.analysisTimeframeUnit} options={analysisTimeframeOptions} onChange={value => update({ analysisTimeframeUnit: value as CandleTimeframeUnit })} noLabel />
+                        </div>
+                        <span className='dtl__strategy-word'>CANDLE IS</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--condition'>
+                            <DropdownField
+                                label='Live candle direction'
+                                value={condition.liveCandleDirection}
+                                options={[
+                                    { value: 'any', label: 'Any Direction' },
+                                    { value: 'bullish', label: 'Bullish' },
+                                    { value: 'bearish', label: 'Bearish' },
+                                    { value: 'neutral', label: 'Neutral' },
+                                ]}
+                                onChange={value => update({ liveCandleDirection: value as LiveCandleDirection })}
+                                noLabel
+                            />
+                        </div>
+                        {condition.liveCandleDirection === 'neutral' && (
+                            <div className='dtl__strategy-control dtl__strategy-control--number'>
+                                <NumberField label='Neutral body maximum percent' value={condition.liveCandleNeutralBodyPercent} onChange={value => update({ liveCandleNeutralBodyPercent: value })} min={0} max={100} step={0.1} noLabel />
+                            </div>
+                        )}
+                        <label className='dtl__strategy-check dtl__strategy-check--inline'>
+                            <input type='checkbox' checked={condition.liveCandleOncePerCandle} onChange={event => update({ liveCandleOncePerCandle: event.target.checked })} />
+                            <span>Trigger once per candle</span>
+                        </label>
+                    </>
+                )}
+
+                {condition.source === 'indicator' && (
+                    <>
+                        <div className='dtl__strategy-control dtl__strategy-control--condition'>
+                            <DropdownField label='Left indicator' value={condition.indicatorLeft} options={INDICATOR_OPERAND_OPTIONS} onChange={value => update({ indicatorLeft: value as IndicatorOperand })} noLabel />
+                        </div>
+                        <span className='dtl__strategy-word'>IS</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--condition'>
+                            <DropdownField label='Indicator comparison' value={condition.indicatorComparison} options={[{ value: 'above', label: 'Above' }, { value: 'below', label: 'Below' }]} onChange={value => update({ indicatorComparison: value as IndicatorComparison })} noLabel />
+                        </div>
+                        <div className='dtl__strategy-control dtl__strategy-control--condition'>
+                            <DropdownField label='Right indicator' value={condition.indicatorRight} options={INDICATOR_OPERAND_OPTIONS} onChange={value => update({ indicatorRight: value as IndicatorOperand })} noLabel />
+                        </div>
+                        <span className='dtl__strategy-word'>ON</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--number'>
+                            <NumberField label='Indicator timeframe' value={condition.analysisTimeframe} onChange={value => update({ analysisTimeframe: Math.round(value) })} min={1} max={9999} step={1} noLabel />
+                        </div>
+                        <div className='dtl__strategy-control dtl__strategy-control--unit'>
+                            <DropdownField label='Indicator timeframe unit' value={condition.analysisTimeframeUnit} options={analysisTimeframeOptions} onChange={value => update({ analysisTimeframeUnit: value as CandleTimeframeUnit })} noLabel />
+                        </div>
+                        {(condition.indicatorLeft === 'price' || condition.indicatorRight === 'price') && (
+                            <div className='dtl__strategy-control dtl__strategy-control--condition'>
+                                <DropdownField label='Price source' value={condition.indicatorPriceApplied} options={APPLIED_PRICE_OPTIONS} onChange={value => update({ indicatorPriceApplied: value as AppliedPrice })} noLabel />
+                            </div>
+                        )}
+                        {usesBollinger && (
+                            <details className='dtl__strategy-advanced-settings'>
+                                <summary>Bollinger settings</summary>
+                                <div className='dtl__strategy-settings-grid'>
+                                    <NumberField label='Period' value={condition.bollingerPeriod} onChange={value => update({ bollingerPeriod: Math.round(value) })} min={2} max={5000} step={1} />
+                                    <NumberField label='Deviation' value={condition.bollingerDeviation} onChange={value => update({ bollingerDeviation: value })} min={0.001} max={100} step={0.001} />
+                                    <NumberField label='Shift' value={condition.bollingerShift} onChange={value => update({ bollingerShift: Math.round(value) })} min={0} max={5000} step={1} />
+                                    <DropdownField label='Applied price' value={condition.bollingerAppliedPrice} options={APPLIED_PRICE_OPTIONS} onChange={value => update({ bollingerAppliedPrice: value as AppliedPrice })} />
+                                </div>
+                            </details>
+                        )}
+                        {usesMovingAverage && (
+                            <details className='dtl__strategy-advanced-settings'>
+                                <summary>Moving average settings</summary>
+                                <div className='dtl__strategy-settings-grid'>
+                                    <NumberField label='Period' value={condition.movingAveragePeriod} onChange={value => update({ movingAveragePeriod: Math.round(value) })} min={2} max={5000} step={1} />
+                                    <NumberField label='Shift' value={condition.movingAverageShift} onChange={value => update({ movingAverageShift: Math.round(value) })} min={0} max={5000} step={1} />
+                                    <DropdownField
+                                        label='Method'
+                                        value={condition.movingAverageMethod}
+                                        options={[
+                                            { value: 'simple', label: 'Simple' },
+                                            { value: 'exponential', label: 'Exponential' },
+                                            { value: 'smoothed', label: 'Smoothed' },
+                                            { value: 'linear_weighted', label: 'Linear Weighted' },
+                                        ]}
+                                        onChange={value => update({ movingAverageMethod: value as MovingAverageMethod })}
+                                    />
+                                    <DropdownField label='Applied price' value={condition.movingAverageAppliedPrice} options={APPLIED_PRICE_OPTIONS} onChange={value => update({ movingAverageAppliedPrice: value as AppliedPrice })} />
+                                </div>
+                            </details>
+                        )}
+                    </>
+                )}
+
+                {condition.source === 'market_structure' && (
+                    <>
+                        <span className='dtl__strategy-word'>WHEN</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--condition'>
+                            <DropdownField label='Market structure state' value={condition.marketStructureState} options={MARKET_STRUCTURE_OPTIONS} onChange={value => update({ marketStructureState: value as MarketStructureState })} noLabel />
+                        </div>
+                        <span className='dtl__strategy-word'>ON</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--number'>
+                            <NumberField label='Structure timeframe' value={condition.analysisTimeframe} onChange={value => update({ analysisTimeframe: Math.round(value) })} min={1} max={9999} step={1} noLabel />
+                        </div>
+                        <div className='dtl__strategy-control dtl__strategy-control--unit'>
+                            <DropdownField label='Structure timeframe unit' value={condition.analysisTimeframeUnit} options={analysisTimeframeOptions} onChange={value => update({ analysisTimeframeUnit: value as CandleTimeframeUnit })} noLabel />
+                        </div>
+                        <details className='dtl__strategy-advanced-settings'>
+                            <summary>Zone detection settings</summary>
+                            <div className='dtl__strategy-settings-grid'>
+                                <NumberField label='Closed candles' value={condition.marketStructureLookback} onChange={value => update({ marketStructureLookback: Math.round(value) })} min={20} max={5000} step={1} />
+                                <NumberField label='Swing radius' value={condition.marketStructureSwingRadius} onChange={value => update({ marketStructureSwingRadius: Math.round(value) })} min={1} max={20} step={1} />
+                                <NumberField label='Minimum touches' value={condition.marketStructureMinimumTouches} onChange={value => update({ marketStructureMinimumTouches: Math.round(value) })} min={1} max={20} step={1} />
+                                <NumberField label='Zone width (ATR)' value={condition.marketStructureZoneAtrMultiplier} onChange={value => update({ marketStructureZoneAtrMultiplier: value })} min={0.05} max={10} step={0.05} />
+                                <NumberField label='Minimum strength' value={condition.marketStructureMinimumStrength} onChange={value => update({ marketStructureMinimumStrength: value })} min={0} max={1} step={0.05} />
+                                <NumberField label='Maximum retests' value={condition.marketStructureMaximumRetests} onChange={value => update({ marketStructureMaximumRetests: Math.round(value) })} min={0} max={100} step={1} />
+                                <NumberField label='Impulse strength (ATR)' value={condition.marketStructureImpulseAtrMultiplier} onChange={value => update({ marketStructureImpulseAtrMultiplier: value })} min={0.1} max={20} step={0.1} />
+                            </div>
+                        </details>
+                    </>
+                )}
             </div>
             {removable && (
                 <button className='dtl__strategy-delete dtl__strategy-delete--condition' onClick={onDelete} title='Delete condition' aria-label='Delete condition'>
@@ -3160,6 +3502,7 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
     ].includes(draft.confirmation.mode);
     const usesSecondBreakoutConfirmation = draft.confirmation.mode === 'breakout_reappearance_second_breakout';
     const usesConfirmationLanding = draft.confirmation.mode === 'sequence_breakout' || usesDigitBreakoutConfirmation;
+    const usesCandlePatternConfirmation = draft.confirmation.mode === 'candle_pattern';
     const selectedStrategyIds = executionSettings.selectedStrategyIds;
     const allStrategiesSelected = strategies.length > 0 && selectedStrategyIds.length === strategies.length;
     const selectedEnabledStrategies = strategies.filter(strategy => strategy.enabled && selectedStrategyIds.includes(strategy.id));
@@ -3428,6 +3771,45 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                             <span className='dtl__strategy-word'>TICKS</span>
                         </>
                     )}
+                    {usesCandlePatternConfirmation && (
+                        <>
+                            <div className='dtl__strategy-control dtl__strategy-control--condition'>
+                                <DropdownField
+                                    label='Candle pattern'
+                                    value={draft.confirmation.candlePattern}
+                                    options={CANDLE_PATTERN_OPTIONS}
+                                    onChange={value => updateDraft({ confirmation: { ...draft.confirmation, candlePattern: value as CandlePattern } })}
+                                    noLabel
+                                />
+                            </div>
+                            <span className='dtl__strategy-word'>ON CLOSED</span>
+                            <div className='dtl__strategy-control dtl__strategy-control--number'>
+                                <NumberField label='Pattern timeframe' value={draft.confirmation.candleTimeframe} onChange={value => updateDraft({ confirmation: { ...draft.confirmation, candleTimeframe: Math.round(value) } })} min={1} max={9999} step={1} noLabel />
+                            </div>
+                            <div className='dtl__strategy-control dtl__strategy-control--unit'>
+                                <DropdownField
+                                    label='Pattern timeframe unit'
+                                    value={draft.confirmation.candleTimeframeUnit}
+                                    options={[
+                                        { value: 's', label: 'Seconds' },
+                                        { value: 'm', label: 'Minutes' },
+                                        { value: 'h', label: 'Hours' },
+                                        { value: 'd', label: 'Days' },
+                                    ]}
+                                    onChange={value => updateDraft({ confirmation: { ...draft.confirmation, candleTimeframeUnit: value as CandleTimeframeUnit } })}
+                                    noLabel
+                                />
+                            </div>
+                            <details className='dtl__strategy-advanced-settings'>
+                                <summary>Pattern thresholds</summary>
+                                <div className='dtl__strategy-settings-grid'>
+                                    <NumberField label='Minimum body %' value={draft.confirmation.minimumBodyPercent} onChange={value => updateDraft({ confirmation: { ...draft.confirmation, minimumBodyPercent: value } })} min={0} max={100} step={0.1} />
+                                    <NumberField label='Wick to body ratio' value={draft.confirmation.wickToBodyRatio} onChange={value => updateDraft({ confirmation: { ...draft.confirmation, wickToBodyRatio: value } })} min={0.1} max={100} step={0.1} />
+                                    <NumberField label='Neutral body maximum %' value={draft.confirmation.maximumNeutralBodyPercent} onChange={value => updateDraft({ confirmation: { ...draft.confirmation, maximumNeutralBodyPercent: value } })} min={0} max={100} step={0.1} />
+                                </div>
+                            </details>
+                        </>
+                    )}
                 </div>
                 {usesConfirmationLanding && (
                     <>
@@ -3530,7 +3912,7 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                                     })}
                                 />
                                 <span className='dtl__strategy-auto-track' aria-hidden='true' />
-                                <span>Grouped execution</span>
+                                <span>Hedging / Multiple Strategies</span>
                             </label>
                             <div className='dtl__strategy-portfolio-mode'>
                                 <DropdownField
@@ -3823,7 +4205,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                         )}
                         <DropdownField
                             label='Tick Speed'
-                            hint='Execution speed between trades'
+                            hint={TICK_SPEED_OPTIONS.find(option => option.value === config.tickSpeed)?.description || 'Execution speed between trades'}
                             value={config.tickSpeed}
                             options={TICK_SPEED_OPTIONS.map(o => ({ value: o.value, label: o.label }))}
                             onChange={v => updateConfig(contractType, { tickSpeed: v as TickSpeed })}

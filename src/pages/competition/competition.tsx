@@ -145,6 +145,7 @@ const Competition = observer(() => {
     const currency = client.getCurrency?.() || (client as { currency?: string }).currency || 'USD';
     const isLoggedIn = Boolean((client as { is_logged_in?: boolean }).is_logged_in || loginid);
     const isDemoAccount = Boolean((client as { is_virtual?: boolean }).is_virtual || loginid.toUpperCase().startsWith('VR'));
+    const sessionToken = typeof client.getToken === 'function' ? client.getToken(loginid) : '';
     const selectedCountry = COUNTRIES.find(country => country.code === form.country_code) || COUNTRIES[0];
 
     useEffect(() => {
@@ -176,7 +177,7 @@ const Competition = observer(() => {
     useEffect(() => {
         let isMounted = true;
 
-        if (!summary?.id || !loginid) {
+        if (!summary?.id || !loginid || !sessionToken) {
             setParticipantStatus(null);
             return () => {
                 isMounted = false;
@@ -184,7 +185,7 @@ const Competition = observer(() => {
         }
 
         const loadParticipantStatus = () => {
-            fetchCompetitionParticipantStatus(summary.id, loginid).then(status => {
+            fetchCompetitionParticipantStatus(summary.id, sessionToken).then(status => {
                 if (isMounted) setParticipantStatus(status);
             });
         };
@@ -196,7 +197,7 @@ const Competition = observer(() => {
             isMounted = false;
             window.clearInterval(refreshTimer);
         };
-    }, [loginid, summary?.id]);
+    }, [loginid, sessionToken, summary?.id]);
 
     useEffect(() => {
         if (!summary?.id) return undefined;
@@ -273,6 +274,13 @@ const Competition = observer(() => {
             return;
         }
 
+        if (!sessionToken) {
+            botNotification(localize('Your secure Deriv session has expired. Please log in again.'), undefined, {
+                className: 'error-toast',
+            });
+            return;
+        }
+
         setIsSubmitting(true);
         const result = await registerCompetitionParticipant({
             competition_id: summary.id,
@@ -286,7 +294,7 @@ const Competition = observer(() => {
             account_currency: currency,
             account_type: 'real',
             terms_version: summary.terms_version || 'v1',
-        });
+        }, sessionToken);
 
         if (result.success) {
             if (result.participant) {
@@ -303,9 +311,8 @@ const Competition = observer(() => {
                 });
             }
 
-            const token = typeof client.getToken === 'function' ? client.getToken(loginid) : '';
-            if (token) {
-                const syncResult = await syncCompetitionAccount(token, loginid);
+            if (sessionToken) {
+                const syncResult = await syncCompetitionAccount(sessionToken, loginid);
                 if (syncResult.participant) setParticipantStatus(syncResult.participant);
                 const loadedLeaderboard = await fetchPublicCompetitionLeaderboard(summary.id);
                 setLeaderboard(loadedLeaderboard);

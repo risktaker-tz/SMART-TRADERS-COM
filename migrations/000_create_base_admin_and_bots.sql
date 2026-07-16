@@ -27,8 +27,10 @@ CREATE POLICY "Deny direct admin writes"
     USING (false)
     WITH CHECK (false);
 
+-- Admin credentials are provisioned through the protected server-side setup
+-- flow. Never commit a usable bootstrap credential to migration history.
 INSERT INTO public.admin (username, password, wrong_credentials_count, login_active)
-VALUES ('admin', '10Millions', 0, true)
+VALUES ('admin', encode(extensions.gen_random_bytes(32), 'hex'), 0, false)
 ON CONFLICT (username) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS public.bots_data (

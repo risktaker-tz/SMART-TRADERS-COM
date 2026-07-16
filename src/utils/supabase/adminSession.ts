@@ -1,4 +1,4 @@
-import { supabase } from './client';
+import { adminApiLogin, adminApiValidate } from './adminApi';
 
 const ADMIN_SESSION_TOKEN_KEY = 'admin_session_token';
 const ADMIN_SESSION_USERNAME_KEY = 'admin_username';
@@ -61,10 +61,7 @@ export const requireAdminSessionToken = () => {
 };
 
 export const adminLogin = async (username: string, password: string): Promise<TAdminLoginResult> => {
-    const { data, error } = await supabase.rpc('admin_login', {
-        p_username: username,
-        p_password: password,
-    });
+    const { data, error } = await adminApiLogin<TAdminLoginResult>(username, password);
 
     if (error) {
         throw error;
@@ -80,11 +77,8 @@ export const validateAdminSession = async () => {
         return hasAdminSession();
     }
 
-    const { data, error } = await supabase.rpc('is_admin_session_valid', {
-        p_session_token: token,
-    });
-
-    if (error || data !== true) {
+    const isValid = await adminApiValidate();
+    if (!isValid) {
         clearAdminSession();
         return false;
     }

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { observer } from 'mobx-react-lite';
 import { localize } from '@deriv-com/translations';
-import { verifyAdminCredentials, checkAdminLoginActive } from '@/utils/supabase/bots';
+import { verifyAdminCredentials } from '@/utils/supabase/bots';
 import { setAdminSession } from '@/utils/supabase/adminSession';
 import Button from '@/components/shared_ui/button';
 import Text from '@/components/shared_ui/text';
@@ -23,15 +23,6 @@ const AdminLogin = observer(({ onLoginSuccess }: TAdminLoginProps) => {
         setIsLoading(true);
 
         try {
-            // First check if login is active before attempting verification
-            const loginStatus = await checkAdminLoginActive(username);
-            
-            if (loginStatus && !loginStatus.active) {
-                setError(localize('Login has been temporarily disabled due to too many failed attempts. Please contact an administrator to reset your account.'));
-                setIsLoading(false);
-                return;
-            }
-
             const result = await verifyAdminCredentials(username, password);
             if (result.success) {
                 // New hardened projects receive an RPC-backed session token in verifyAdminCredentials.

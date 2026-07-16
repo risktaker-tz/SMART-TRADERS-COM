@@ -1,6 +1,17 @@
 import { DurationUnit, PredictionSide } from './digit-trading-engine';
+import {
+    AppliedPrice,
+    CandlePattern,
+    IndicatorComparison,
+    IndicatorOperand,
+    LiveCandleDirection,
+    LiveCandleSegment,
+    MarketStructureState,
+    MovingAverageMethod,
+    StrategyMarketCandle,
+} from './strategy-market-analysis';
 
-export type StrategyConditionSource = 'digits' | 'moves' | 'candles' | 'percentage';
+export type StrategyConditionSource = 'digits' | 'moves' | 'candles' | 'percentage' | 'live_candle' | 'indicator' | 'market_structure';
 export type StrategyLogic = 'all' | 'any';
 export type ConditionCountMode = 'exact' | 'at_least';
 export type ComparisonTargetMode = 'fixed' | 'ranked';
@@ -38,7 +49,8 @@ export type ConfirmationMode =
     | 'sequence_breakout'
     | 'digit_sequence_breakout'
     | 'breakout_reappearance'
-    | 'breakout_reappearance_second_breakout';
+    | 'breakout_reappearance_second_breakout'
+    | 'candle_pattern';
 export type ReferenceDirection = 'rise' | 'fall';
 export type StrategyRuntimePhase =
     | 'setup'
@@ -74,6 +86,33 @@ export interface StrategyCondition {
     percentageTargetRank: PercentageRank;
     percentageGroupPreset: DigitGroupPreset;
     percentageCustomGroup: string;
+    liveCandleSegment: LiveCandleSegment;
+    liveCandleSeconds: number;
+    liveCandleDirection: LiveCandleDirection;
+    liveCandleOncePerCandle: boolean;
+    liveCandleNeutralBodyPercent: number;
+    analysisTimeframe: number;
+    analysisTimeframeUnit: CandleTimeframeUnit;
+    indicatorLeft: IndicatorOperand;
+    indicatorComparison: IndicatorComparison;
+    indicatorRight: IndicatorOperand;
+    indicatorPriceApplied: AppliedPrice;
+    bollingerPeriod: number;
+    bollingerDeviation: number;
+    bollingerShift: number;
+    bollingerAppliedPrice: AppliedPrice;
+    movingAveragePeriod: number;
+    movingAverageShift: number;
+    movingAverageMethod: MovingAverageMethod;
+    movingAverageAppliedPrice: AppliedPrice;
+    marketStructureState: MarketStructureState;
+    marketStructureLookback: number;
+    marketStructureSwingRadius: number;
+    marketStructureMinimumTouches: number;
+    marketStructureZoneAtrMultiplier: number;
+    marketStructureMinimumStrength: number;
+    marketStructureMaximumRetests: number;
+    marketStructureImpulseAtrMultiplier: number;
 }
 
 export interface LandingRule {
@@ -99,6 +138,12 @@ export interface StrategyConfirmation {
     secondBreakoutTimeoutTicks: number;
     landingEnabled: boolean;
     landing: LandingRule;
+    candlePattern: CandlePattern;
+    candleTimeframe: number;
+    candleTimeframeUnit: CandleTimeframeUnit;
+    minimumBodyPercent: number;
+    wickToBodyRatio: number;
+    maximumNeutralBodyPercent: number;
 }
 
 export interface StrategyRule {
@@ -129,13 +174,7 @@ interface LegacyStrategyFields {
 
 export type StrategyRuleInput = Partial<StrategyRule> & LegacyStrategyFields;
 
-export interface StrategyCandle {
-    epoch: number;
-    open: number;
-    close: number;
-    high?: number;
-    low?: number;
-}
+export type StrategyCandle = StrategyMarketCandle;
 
 export interface StrategySignal {
     matched: boolean;
@@ -238,6 +277,50 @@ export const CONFIRMATION_MODE_OPTIONS: { value: ConfirmationMode; label: string
     { value: 'digit_sequence_breakout', label: 'Breakout After Digit Sequence' },
     { value: 'breakout_reappearance', label: 'Breakout and Digit Reappearance' },
     { value: 'breakout_reappearance_second_breakout', label: 'Breakout, Reappearance and Second Breakout' },
+    { value: 'candle_pattern', label: 'Candle Pattern' },
+];
+
+export const APPLIED_PRICE_OPTIONS: { value: AppliedPrice; label: string }[] = [
+    { value: 'open', label: 'Open' },
+    { value: 'high', label: 'High' },
+    { value: 'low', label: 'Low' },
+    { value: 'close', label: 'Close' },
+    { value: 'median', label: 'Median (H+L)/2' },
+    { value: 'typical', label: 'Typical (H+L+C)/3' },
+    { value: 'weighted', label: 'Weighted (H+L+2C)/4' },
+];
+
+export const INDICATOR_OPERAND_OPTIONS: { value: IndicatorOperand; label: string }[] = [
+    { value: 'price', label: 'Price' },
+    { value: 'moving_average', label: 'Moving Average' },
+    { value: 'bollinger_upper', label: 'Upper Bollinger Band' },
+    { value: 'bollinger_middle', label: 'Middle Bollinger Band' },
+    { value: 'bollinger_lower', label: 'Lower Bollinger Band' },
+];
+
+export const MARKET_STRUCTURE_OPTIONS: { value: MarketStructureState; label: string }[] = [
+    { value: 'price_in_support', label: 'Price In Support' },
+    { value: 'price_in_strong_support', label: 'Price In Strong Support' },
+    { value: 'price_in_resistance', label: 'Price In Resistance' },
+    { value: 'broke_resistance', label: 'Price Broke Resistance' },
+    { value: 'retest_resistance', label: 'Price Retested Resistance' },
+    { value: 'price_in_supply', label: 'Price In Strong Supply' },
+    { value: 'retest_supply', label: 'Price Retested Supply' },
+    { value: 'price_in_demand', label: 'Price In Strong Demand' },
+    { value: 'weak_demand', label: 'Price In Weak Demand' },
+    { value: 'broke_support', label: 'Price Broke Support' },
+    { value: 'retest_support', label: 'Price Retested Support' },
+];
+
+export const CANDLE_PATTERN_OPTIONS: { value: CandlePattern; label: string }[] = [
+    { value: 'bullish', label: 'Basic Bullish Candle' },
+    { value: 'bearish', label: 'Basic Bearish Candle' },
+    { value: 'hammer', label: 'Hammer' },
+    { value: 'pin_bar', label: 'Pin Bar' },
+    { value: 'bullish_engulfing', label: 'Bullish Engulfing' },
+    { value: 'bearish_engulfing', label: 'Bearish Engulfing' },
+    { value: 'morning_star', label: 'Morning Star' },
+    { value: 'evening_star', label: 'Evening Star' },
 ];
 
 export const STRATEGY_ACTION_OPTIONS: { value: PredictionSide; label: string }[] = [
@@ -264,6 +347,12 @@ const clampInteger = (value: unknown, min: number, max: number, fallback: number
     const parsed = Number(value);
     if (!Number.isFinite(parsed)) return fallback;
     return Math.min(max, Math.max(min, Math.round(parsed)));
+};
+
+const clampNumber = (value: unknown, min: number, max: number, fallback: number) => {
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.min(max, Math.max(min, parsed));
 };
 
 const optionIncludes = <T extends string>(options: { value: T }[], value: unknown): value is T =>
@@ -306,6 +395,33 @@ export const createDefaultCondition = (source: StrategyConditionSource = 'digits
     percentageTargetRank: 'most_1',
     percentageGroupPreset: 'low_0_4',
     percentageCustomGroup: '0,1,2,3,4',
+    liveCandleSegment: 'ending',
+    liveCandleSeconds: 3,
+    liveCandleDirection: 'any',
+    liveCandleOncePerCandle: true,
+    liveCandleNeutralBodyPercent: 10,
+    analysisTimeframe: 1,
+    analysisTimeframeUnit: 'm',
+    indicatorLeft: 'price',
+    indicatorComparison: 'above',
+    indicatorRight: 'bollinger_upper',
+    indicatorPriceApplied: 'close',
+    bollingerPeriod: 10,
+    bollingerDeviation: 0.9,
+    bollingerShift: 0,
+    bollingerAppliedPrice: 'close',
+    movingAveragePeriod: 50,
+    movingAverageShift: 0,
+    movingAverageMethod: 'exponential',
+    movingAverageAppliedPrice: 'close',
+    marketStructureState: 'price_in_strong_support',
+    marketStructureLookback: 100,
+    marketStructureSwingRadius: 2,
+    marketStructureMinimumTouches: 2,
+    marketStructureZoneAtrMultiplier: 0.5,
+    marketStructureMinimumStrength: 0.6,
+    marketStructureMaximumRetests: 2,
+    marketStructureImpulseAtrMultiplier: 1.5,
 });
 
 export const createDefaultStrategyDraft = (): StrategyDraft => ({
@@ -321,6 +437,12 @@ export const createDefaultStrategyDraft = (): StrategyDraft => ({
         secondBreakoutTimeoutTicks: 10,
         landingEnabled: false,
         landing: createDefaultLandingRule(),
+        candlePattern: 'bullish',
+        candleTimeframe: 1,
+        candleTimeframeUnit: 'm',
+        minimumBodyPercent: 20,
+        wickToBodyRatio: 2,
+        maximumNeutralBodyPercent: 20,
     },
     action: 'even',
     actionValue: 5,
@@ -405,6 +527,7 @@ const normalizeLanding = (landing?: Partial<LandingRule>): LandingRule => {
 export function normalizeStrategyCondition(input: Partial<StrategyCondition>, fallbackId?: string): StrategyCondition {
     const fallback = createDefaultCondition(optionIncludes([
         { value: 'digits' }, { value: 'moves' }, { value: 'candles' }, { value: 'percentage' },
+        { value: 'live_candle' }, { value: 'indicator' }, { value: 'market_structure' },
     ], input.source) ? input.source : 'digits');
     return {
         id: String(input.id || fallbackId || fallback.id),
@@ -448,6 +571,39 @@ export function normalizeStrategyCondition(input: Partial<StrategyCondition>, fa
             ? input.percentageGroupPreset
             : fallback.percentageGroupPreset,
         percentageCustomGroup: String(input.percentageCustomGroup ?? fallback.percentageCustomGroup),
+        liveCandleSegment: input.liveCandleSegment === 'beginning' ? 'beginning' : 'ending',
+        liveCandleSeconds: clampInteger(input.liveCandleSeconds, 1, 86400, fallback.liveCandleSeconds),
+        liveCandleDirection: ['bullish', 'bearish', 'neutral', 'any'].includes(String(input.liveCandleDirection))
+            ? input.liveCandleDirection as LiveCandleDirection
+            : fallback.liveCandleDirection,
+        liveCandleOncePerCandle: input.liveCandleOncePerCandle !== false,
+        liveCandleNeutralBodyPercent: clampNumber(input.liveCandleNeutralBodyPercent, 0, 100, fallback.liveCandleNeutralBodyPercent),
+        analysisTimeframe: clampInteger(input.analysisTimeframe, 1, 9999, fallback.analysisTimeframe),
+        analysisTimeframeUnit: ['s', 'm', 'h', 'd'].includes(String(input.analysisTimeframeUnit))
+            ? input.analysisTimeframeUnit as CandleTimeframeUnit
+            : fallback.analysisTimeframeUnit,
+        indicatorLeft: optionIncludes(INDICATOR_OPERAND_OPTIONS, input.indicatorLeft) ? input.indicatorLeft : fallback.indicatorLeft,
+        indicatorComparison: input.indicatorComparison === 'below' ? 'below' : 'above',
+        indicatorRight: optionIncludes(INDICATOR_OPERAND_OPTIONS, input.indicatorRight) ? input.indicatorRight : fallback.indicatorRight,
+        indicatorPriceApplied: optionIncludes(APPLIED_PRICE_OPTIONS, input.indicatorPriceApplied) ? input.indicatorPriceApplied : fallback.indicatorPriceApplied,
+        bollingerPeriod: clampInteger(input.bollingerPeriod, 2, 5000, fallback.bollingerPeriod),
+        bollingerDeviation: clampNumber(input.bollingerDeviation, 0.001, 100, fallback.bollingerDeviation),
+        bollingerShift: clampInteger(input.bollingerShift, 0, 5000, fallback.bollingerShift),
+        bollingerAppliedPrice: optionIncludes(APPLIED_PRICE_OPTIONS, input.bollingerAppliedPrice) ? input.bollingerAppliedPrice : fallback.bollingerAppliedPrice,
+        movingAveragePeriod: clampInteger(input.movingAveragePeriod, 2, 5000, fallback.movingAveragePeriod),
+        movingAverageShift: clampInteger(input.movingAverageShift, 0, 5000, fallback.movingAverageShift),
+        movingAverageMethod: ['simple', 'exponential', 'smoothed', 'linear_weighted'].includes(String(input.movingAverageMethod))
+            ? input.movingAverageMethod as MovingAverageMethod
+            : fallback.movingAverageMethod,
+        movingAverageAppliedPrice: optionIncludes(APPLIED_PRICE_OPTIONS, input.movingAverageAppliedPrice) ? input.movingAverageAppliedPrice : fallback.movingAverageAppliedPrice,
+        marketStructureState: optionIncludes(MARKET_STRUCTURE_OPTIONS, input.marketStructureState) ? input.marketStructureState : fallback.marketStructureState,
+        marketStructureLookback: clampInteger(input.marketStructureLookback, 20, 5000, fallback.marketStructureLookback),
+        marketStructureSwingRadius: clampInteger(input.marketStructureSwingRadius, 1, 20, fallback.marketStructureSwingRadius),
+        marketStructureMinimumTouches: clampInteger(input.marketStructureMinimumTouches, 1, 20, fallback.marketStructureMinimumTouches),
+        marketStructureZoneAtrMultiplier: clampNumber(input.marketStructureZoneAtrMultiplier, 0.05, 10, fallback.marketStructureZoneAtrMultiplier),
+        marketStructureMinimumStrength: clampNumber(input.marketStructureMinimumStrength, 0, 1, fallback.marketStructureMinimumStrength),
+        marketStructureMaximumRetests: clampInteger(input.marketStructureMaximumRetests, 0, 100, fallback.marketStructureMaximumRetests),
+        marketStructureImpulseAtrMultiplier: clampNumber(input.marketStructureImpulseAtrMultiplier, 0.1, 20, fallback.marketStructureImpulseAtrMultiplier),
     };
 }
 
@@ -521,6 +677,21 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
             ),
             landingEnabled,
             landing: normalizeLanding(rule.confirmation?.landing),
+            candlePattern: optionIncludes(CANDLE_PATTERN_OPTIONS, rule.confirmation?.candlePattern)
+                ? rule.confirmation.candlePattern
+                : fallback.confirmation.candlePattern,
+            candleTimeframe: clampInteger(rule.confirmation?.candleTimeframe, 1, 9999, fallback.confirmation.candleTimeframe),
+            candleTimeframeUnit: ['s', 'm', 'h', 'd'].includes(String(rule.confirmation?.candleTimeframeUnit))
+                ? rule.confirmation?.candleTimeframeUnit as CandleTimeframeUnit
+                : fallback.confirmation.candleTimeframeUnit,
+            minimumBodyPercent: clampNumber(rule.confirmation?.minimumBodyPercent, 0, 100, fallback.confirmation.minimumBodyPercent),
+            wickToBodyRatio: clampNumber(rule.confirmation?.wickToBodyRatio, 0.1, 100, fallback.confirmation.wickToBodyRatio),
+            maximumNeutralBodyPercent: clampNumber(
+                rule.confirmation?.maximumNeutralBodyPercent,
+                0,
+                100,
+                fallback.confirmation.maximumNeutralBodyPercent,
+            ),
         },
         action,
         actionValue: clampInteger(rule.actionValue, 0, 9, fallback.actionValue),
@@ -935,6 +1106,7 @@ export function advanceStrategyRuntime(
     decimalPlaces: number | null,
     revision: number,
     previousState?: StrategyRuntimeState,
+    externalConfirmation?: StrategySignal,
 ): StrategyRuntimeResult {
     const state = previousState ? { ...previousState } : createDefaultRuntimeState();
     const numericQuotes = getNumericQuotes(quotes);
@@ -949,6 +1121,9 @@ export function advanceStrategyRuntime(
             return { state, signal: { matched: false, signalKey: '' } };
         }
         if (!strategy.breakout.enabled && !hasConfirmation) {
+            return triggerResult(strategy, revision);
+        }
+        if (!strategy.breakout.enabled && strategy.confirmation.mode === 'candle_pattern' && externalConfirmation?.matched) {
             return triggerResult(strategy, revision);
         }
         const confirmationPhase = getConfirmationStartPhase(strategy.confirmation.mode);
@@ -1023,6 +1198,14 @@ export function advanceStrategyRuntime(
             : { state, signal: { matched: false, signalKey: '' } };
     }
 
+    if (strategy.confirmation.mode === 'candle_pattern') {
+        state.lastRevision = revision;
+        state.previousQuote = latestQuote;
+        return externalConfirmation?.matched
+            ? triggerResult(strategy, revision)
+            : { state, signal: { matched: false, signalKey: '' } };
+    }
+
     const previousQuote = state.previousQuote;
     state.lastRevision = revision;
     state.previousQuote = latestQuote;
@@ -1075,6 +1258,17 @@ const optionLabel = <T extends string>(options: { value: T; label: string }[], v
     options.find(option => option.value === value)?.label || title(value);
 
 export function describeCondition(condition: StrategyCondition): string {
+    if (condition.source === 'live_candle') {
+        return `${condition.liveCandleSegment === 'beginning' ? 'first' : 'last'} ${condition.liveCandleSeconds} seconds of the live ${condition.analysisTimeframe}${condition.analysisTimeframeUnit} candle are ${condition.liveCandleDirection}${condition.liveCandleOncePerCandle ? ', once per candle' : ''}`;
+    }
+    if (condition.source === 'indicator') {
+        const left = optionLabel(INDICATOR_OPERAND_OPTIONS, condition.indicatorLeft);
+        const right = optionLabel(INDICATOR_OPERAND_OPTIONS, condition.indicatorRight);
+        return `${left} is ${condition.indicatorComparison} ${right} on ${condition.analysisTimeframe}${condition.analysisTimeframeUnit} (BB ${condition.bollingerPeriod}, ${condition.bollingerDeviation.toFixed(3)}; ${title(condition.movingAverageMethod)} MA ${condition.movingAveragePeriod})`;
+    }
+    if (condition.source === 'market_structure') {
+        return `${optionLabel(MARKET_STRUCTURE_OPTIONS, condition.marketStructureState)} on ${condition.analysisTimeframe}${condition.analysisTimeframeUnit} using ${condition.marketStructureLookback} closed candles`;
+    }
     if (condition.source === 'moves') {
         return `last ${condition.lookback}${condition.countMode === 'at_least' ? ' or more' : ''} moves are ${optionLabel(MOVE_CONDITION_OPTIONS, condition.movementOperator)}`;
     }
@@ -1131,6 +1325,8 @@ export function describeStrategy(strategy: StrategyRule): string {
         : '';
     const confirmation = strategy.confirmation.mode === 'none'
         ? ''
+        : strategy.confirmation.mode === 'candle_pattern'
+            ? `, confirm ${optionLabel(CANDLE_PATTERN_OPTIONS, strategy.confirmation.candlePattern)} on ${strategy.confirmation.candleTimeframe}${strategy.confirmation.candleTimeframeUnit}`
         : DIGIT_CONFIRMATION_MODES.has(strategy.confirmation.mode)
             ? `, confirm ${optionLabel(CONFIRMATION_MODE_OPTIONS, strategy.confirmation.mode)} (${digitConfirmationTiming}${confirmationLanding})`
             : `, confirm ${optionLabel(CONFIRMATION_MODE_OPTIONS, strategy.confirmation.mode)} (${strategy.confirmation.count}${confirmationLanding})`;

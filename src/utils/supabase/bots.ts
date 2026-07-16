@@ -1,5 +1,6 @@
 import { TBotCategory, TBotData, TBotFormData } from '@/types/bot';
-import { adminLogin, requireAdminSessionToken, setAdminSession, TAdminLoginResult } from './adminSession';
+import { adminLogin, setAdminSession, TAdminLoginResult } from './adminSession';
+import { adminRpc } from './adminApi';
 import { supabase } from './client';
 
 const withCategoryNames = async (bots: TBotData[]): Promise<TBotData[]> => {
@@ -175,8 +176,7 @@ export const fetchBotById = async (bot_id: string): Promise<TBotData | null> => 
  */
 export const createBot = async (botData: TBotFormData): Promise<TBotData | null> => {
     try {
-        const { data, error } = await supabase.rpc('admin_create_bot', {
-            p_session_token: requireAdminSessionToken(),
+        const { data, error } = await adminRpc<TBotData>('admin_create_bot', {
             p_bot: botData,
         });
 
@@ -200,8 +200,7 @@ export const updateBot = async (
     updates: Partial<TBotFormData>
 ): Promise<TBotData | null> => {
     try {
-        const { data, error } = await supabase.rpc('admin_update_bot', {
-            p_session_token: requireAdminSessionToken(),
+        const { data, error } = await adminRpc<TBotData>('admin_update_bot', {
             p_bot_id: bot_id,
             p_updates: updates,
         });
@@ -233,8 +232,7 @@ export const setBotFeatured = async (
  */
 export const archiveBot = async (bot_id: string): Promise<boolean> => {
     try {
-        const { data, error } = await supabase.rpc('admin_archive_bot', {
-            p_session_token: requireAdminSessionToken(),
+        const { data, error } = await adminRpc<boolean>('admin_archive_bot', {
             p_bot_id: bot_id,
             p_is_archived: true,
         });
@@ -256,8 +254,7 @@ export const archiveBot = async (bot_id: string): Promise<boolean> => {
  */
 export const unarchiveBot = async (bot_id: string): Promise<boolean> => {
     try {
-        const { data, error } = await supabase.rpc('admin_archive_bot', {
-            p_session_token: requireAdminSessionToken(),
+        const { data, error } = await adminRpc<boolean>('admin_archive_bot', {
             p_bot_id: bot_id,
             p_is_archived: false,
         });
@@ -281,8 +278,7 @@ export const unarchiveBot = async (bot_id: string): Promise<boolean> => {
 export const deleteBot = async (bot_id: string): Promise<boolean> => {
     try {
         // Use the database function for cascading deletion
-        const { data, error } = await supabase.rpc('admin_delete_bot_cascade', {
-            p_session_token: requireAdminSessionToken(),
+        const { data, error } = await adminRpc<boolean>('admin_delete_bot_cascade', {
             p_bot_id: bot_id,
         });
 
@@ -329,8 +325,7 @@ export const fetchActiveBotCategories = async (): Promise<TBotCategory[]> => {
 
 export const createBotCategory = async (category_name: string): Promise<TBotCategory | null> => {
     try {
-        const { data, error } = await supabase.rpc('admin_create_bot_category', {
-            p_session_token: requireAdminSessionToken(),
+        const { data, error } = await adminRpc<TBotCategory>('admin_create_bot_category', {
             p_category_name: category_name,
         });
 
@@ -344,8 +339,7 @@ export const createBotCategory = async (category_name: string): Promise<TBotCate
 
 export const archiveBotCategory = async (category_id: string, is_archived: boolean): Promise<boolean> => {
     try {
-        const { data, error } = await supabase.rpc('admin_archive_bot_category', {
-            p_session_token: requireAdminSessionToken(),
+        const { data, error } = await adminRpc<boolean>('admin_archive_bot_category', {
             p_category_id: category_id,
             p_is_archived: is_archived,
         });
@@ -360,8 +354,7 @@ export const archiveBotCategory = async (category_id: string, is_archived: boole
 
 export const deleteBotCategory = async (category_id: string): Promise<boolean> => {
     try {
-        const { data, error } = await supabase.rpc('admin_delete_bot_category', {
-            p_session_token: requireAdminSessionToken(),
+        const { data, error } = await adminRpc<boolean>('admin_delete_bot_category', {
             p_category_id: category_id,
         });
 
@@ -374,90 +367,24 @@ export const deleteBotCategory = async (category_id: string): Promise<boolean> =
 };
 
 /**
- * Check if admin login is active (for UI feedback)
- */
-export const checkAdminLoginActive = async (username: string): Promise<{
-    active: boolean;
-    count: number;
-} | null> => {
-    try {
-        const { data, error } = await supabase.rpc('check_admin_login_active', {
-            p_username: username,
-        });
-
-        if (error) {
-            console.error('Error checking admin login status:', error);
-            return null;
-        }
-
-        return data as { active: boolean; count: number };
-    } catch (error) {
-        console.error('Failed to check admin login status:', error);
-        return null;
-    }
-};
-
-/**
- * Verify admin credentials with rate limiting
- * - First checks if login_active is true
- * - If false, rejects login (rate limit reached)
- * - If credentials are wrong, increments wrong_credentials_count
- * - If count reaches 3, sets login_active to false
- * - On successful login, resets wrong_credentials_count to 0
+ * Verify admin credentials through the rate-limited server boundary.
  */
 export const verifyAdminCredentials = async (
     username: string,
     password: string
 ): Promise<{ success: boolean; rateLimited: boolean; remainingAttempts?: number }> => {
     try {
-        try {
-            const loginResult: TAdminLoginResult = await adminLogin(username, password);
-
-            if (loginResult.success && loginResult.session_token && loginResult.expires_at) {
-                setAdminSession(loginResult.username || username, loginResult.session_token, loginResult.expires_at);
-                return { success: true, rateLimited: false };
-            }
-
-            if (loginResult.rateLimited) {
-                return { success: false, rateLimited: true };
-            }
-
-            return {
-                success: false,
-                rateLimited: false,
-                remainingAttempts: loginResult.remainingAttempts,
-            };
-        } catch {
-            // Older Supabase projects may not have the hardening migration yet.
-            // Fall back to the legacy verifier so the admin can still log in and apply it.
+        const loginResult: TAdminLoginResult = await adminLogin(username, password);
+        if (loginResult.success && loginResult.session_token && loginResult.expires_at) {
+            setAdminSession(loginResult.username || username, loginResult.session_token, loginResult.expires_at);
+            return { success: true, rateLimited: false };
         }
-
-        // Use RPC function which handles rate limiting
-        const { data, error } = await supabase.rpc('verify_admin', {
-            p_username: username,
-            p_password: password,
-        });
-
-        if (error) {
-            console.error('Error verifying admin credentials:', error);
-            return { success: false, rateLimited: false };
-        }
-
-        // If login failed, check if it's due to rate limiting
-        if (data === false) {
-            const loginStatus = await checkAdminLoginActive(username);
-            if (loginStatus && !loginStatus.active) {
-                return { success: false, rateLimited: true };
-            }
-            // Calculate remaining attempts
-            const remainingAttempts = loginStatus ? Math.max(0, 3 - loginStatus.count) : undefined;
-            return { success: false, rateLimited: false, remainingAttempts };
-        }
-
-        setAdminSession(username);
-        return { success: true, rateLimited: false };
-    } catch (error) {
-        console.error('Error verifying admin credentials:', error);
+        return {
+            success: false,
+            rateLimited: Boolean(loginResult.rateLimited),
+            remainingAttempts: loginResult.remainingAttempts,
+        };
+    } catch {
         return { success: false, rateLimited: false };
     }
 };

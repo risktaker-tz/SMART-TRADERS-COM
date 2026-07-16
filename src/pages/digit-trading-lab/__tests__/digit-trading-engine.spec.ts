@@ -2,6 +2,7 @@ jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: {}
 
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import {
+    canOpenBeforeSettlement,
     calculateNextStake,
     checkSecondLeastToLeastCondition,
     ContractTypeConfig,
@@ -94,6 +95,14 @@ describe('Trading Lab purchase serialization', () => {
         expect(getTickDelay('normal')).toBe(1200);
         expect(getTickDelay('medium')).toBe(350);
         expect(getTickDelay('fast')).toBe(0);
+    });
+
+    it('keeps medium and fast pacing active while all money-management results settle', () => {
+        expect(canOpenBeforeSettlement('normal', 'none')).toBe(false);
+        expect(canOpenBeforeSettlement('medium', 'none')).toBe(true);
+        expect(canOpenBeforeSettlement('fast', 'none')).toBe(true);
+        expect(canOpenBeforeSettlement('medium', 'martingale')).toBe(true);
+        expect(canOpenBeforeSettlement('fast', 'percentage')).toBe(true);
     });
 
     it('retries proposal failures but never retries an ambiguous submitted buy', () => {
