@@ -1,6 +1,6 @@
 import { isMultiplierContract } from '@/components/shared';
 import cloneThorough from '@/utils/clone';
-import JSInterpreter from '@deriv/js-interpreter';
+import JSInterpreter from '@deriv/js-interpreter/lib/js-interpreter.js';
 import { unrecoverable_errors } from '../../../constants/messages';
 import { observer as globalObserver } from '../../../utils/observer';
 import { api_base } from '../../api/api-base';
