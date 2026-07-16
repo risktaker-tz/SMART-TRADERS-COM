@@ -245,18 +245,13 @@ class APIBase {
     }
 
     reconnectIfNotConnected = () => {
-        // eslint-disable-next-line no-console
-        console.log('connection state: ', this.api?.connection?.readyState);
         if (this.api?.connection?.readyState && this.api?.connection?.readyState > 1) {
-            // eslint-disable-next-line no-console
-            console.log('Info: Connection to the server was closed, trying to reconnect.');
             this.init(true);
         }
     };
 
     // Method to trigger re-authorization when user logs in manually
     async reauthorizeOnLogin() {
-        console.log('reauthorizeOnLogin - Triggering re-authorization after manual login');
         const token = V2GetActiveToken();
         
         if (!token) {
@@ -268,7 +263,6 @@ class APIBase {
 
         // If already authorized with the same token and same account, no need to re-authorize
         if (this.is_authorized && this.token === token && this.account_id === activeAccountId) {
-            console.log('reauthorizeOnLogin - Already authorized with same token, skipping');
             return;
         }
         

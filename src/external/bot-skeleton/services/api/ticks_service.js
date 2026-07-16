@@ -391,7 +391,7 @@ export default class TicksService {
                         })
                         .catch(reject);
                 } catch (e) {
-                    console.log('Error in forget ticks', e);
+                    reject(e);
                 }
             } else {
                 resolve();
@@ -410,7 +410,7 @@ export default class TicksService {
                         })
                         .catch(reject);
                 } catch (e) {
-                    console.log('Error in forget candles', e);
+                    reject(e);
                 }
             } else {
                 resolve();
@@ -429,7 +429,7 @@ export default class TicksService {
                             })
                             .catch(reject);
                     } catch (e) {
-                        console.log('Error in unsubscribeFromTicksService', e);
+                        reject(e);
                     }
                 })
                 .catch(reject);

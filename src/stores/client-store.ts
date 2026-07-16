@@ -142,8 +142,6 @@ export default class ClientStore {
                     this.accounts = accounts;
                     this.setIsLoggedIn(true);
                     
-                    console.log(`Successfully loaded ${accountList.length} accounts from localStorage`);
-                    
                     // Set the active account with persistent currency
                     const activeLoginid = localStorage.getItem('active_loginid') || 
                                         localStorage.getItem('active_wallet_loginid');

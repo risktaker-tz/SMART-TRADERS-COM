@@ -311,16 +311,12 @@ export const useAIBotTrading = (bot: TAIBot, tradingParams: TradingParams, analy
 
         try {
             contractSubscriptionsRef.current.add(contractId);
-            console.log(`🔔 Subscribing to contract: ${contractId}`);
-            
+
             const response = await api_base.api.send({
                 proposal_open_contract: 1,
                 contract_id: contractId,
                 subscribe: 1,
             });
-
-            console.log(`📊 Subscription response for ${contractId}:`, response.proposal_open_contract);
-
             if (response.proposal_open_contract) {
                 handleContractOutcome(response.proposal_open_contract);
             }
@@ -504,13 +500,6 @@ export const useAIBotTrading = (bot: TAIBot, tradingParams: TradingParams, analy
                     // Trade execution failed
                     addLog(`Trading error: ${error.message}`);
                     waitingForNextTradeRef.current = false;
-                });
-            } else {
-                // No trade taken - conditions not met
-                console.log(`⏸️ AI Bot Analysis - No Trade:`, { 
-                    botType: bot.logicType, 
-                    analysisLog,
-                    reason: 'Conditions not met'
                 });
             }
         }

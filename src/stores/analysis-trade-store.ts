@@ -393,11 +393,6 @@ class AnalysisTradeStore {
             if (enabled) {
                 this.setUpDownField('enabled', false);
                 this.enabled_section = 'digits';
-                // Debug log for section enabling
-                console.log('[AnalysisTrade] Digits section enabled', {
-                    digits_settings: { ...this.digits_settings },
-                    updown_settings: { ...this.updown_settings },
-                });
             } else if (this.enabled_section === 'digits') {
                 this.enabled_section = null;
             }

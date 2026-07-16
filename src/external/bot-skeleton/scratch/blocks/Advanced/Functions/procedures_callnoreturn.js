@@ -140,17 +140,6 @@ window.Blockly.Blocks.procedures_callnoreturn = {
             const def = window.Blockly.Procedures.getDefinition(name, this.workspace);
 
             if (def && def.id === event.blockId) {
-                // in most cases the old group should be ''
-                const oldGroup = window.Blockly.Events.getGroup();
-
-                if (oldGroup) {
-                    // This should only be possible programatically and may indicate a problem
-                    // with event grouping. If you see this message please investigate. If the
-                    // use ends up being valid we may need to reorder events in the undo stack.
-                    // eslint-disable-next-line no-console
-                    console.log('Saw an existing group while responding to a definition change');
-                }
-
                 window.Blockly.Events.setGroup(event.group);
 
                 if (event.newValue) {

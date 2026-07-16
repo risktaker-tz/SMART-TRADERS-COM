@@ -236,9 +236,6 @@ window.Blockly.Blocks.procedures_defnoreturn = {
 
                 if (variable !== null) {
                     this.argument_var_models.push(variable);
-                } else {
-                    // eslint-disable-next-line no-console
-                    console.log(`Failed to create a variable with name ${var_name}, ignoring.`);
                 }
             }
         });

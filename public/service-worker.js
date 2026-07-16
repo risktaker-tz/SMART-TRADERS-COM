@@ -17,9 +17,7 @@ self.addEventListener('install', (event) => {
       .then((cache) => {
         return cache.addAll(urlsToCache);
       })
-      .catch((error) => {
-        console.log('Service Worker: Cache failed', error);
-      })
+      .catch(() => undefined)
   );
   self.skipWaiting();
 });

@@ -9,8 +9,6 @@ class ErrorBoundary extends React.Component {
     }
 
     componentDidCatch = (error, info) => {
-        if (window.TrackJS) window.TrackJS.console.log(this.props.root_store);
-
         this.setState({
             hasError: true,
             error,
