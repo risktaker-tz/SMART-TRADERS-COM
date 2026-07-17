@@ -16,7 +16,6 @@ export type PredictionSide = 'over' | 'under' | 'even' | 'odd' | 'matches' | 'di
 export type StakeMode = 'fixed' | 'percentage';
 export type EntryCondition = 'none' | 'second_least_to_least';
 export type EntryConditionMarket = string; // symbol like 'R_100' or '__auto__'
-export type BarrierMode = 'manual' | 'ranked';
 
 export interface DigitDistributionSnapshot {
     counts: number[];
@@ -44,8 +43,6 @@ export interface ContractTypeConfig {
     entryCondition: EntryCondition; // matches/differs only
     entryConditionMarket: EntryConditionMarket; // '__auto__' for all markets, or specific symbol
     strategyAutoMarkets: boolean; // strategy builder only
-    barrierMode: BarrierMode;
-    barrierRank: string;
 }
 
 export interface StrategyMarketSupport {
@@ -92,14 +89,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     entryCondition: 'none',
     entryConditionMarket: '__auto__',
     strategyAutoMarkets: false,
-    barrierMode: 'manual',
-    barrierRank: 'most_1',
 };
-
-export const BARRIER_MODE_OPTIONS: { value: BarrierMode; label: string }[] = [
-    { value: 'manual', label: 'Manual Digit' },
-    { value: 'ranked', label: 'Ranked Digit' },
-];
 
 export const DEFAULT_SESSION: SessionState = {
     isRunning: false,
@@ -1017,7 +1007,7 @@ export function saveConfig(contractType: DigitContractType, config: ContractType
     } catch { /* silent */ }
 }
 
-export function saveAnalysisPrefs(data: { contractType: DigitContractType; tickCount: number; barrier: number; barrierMode?: string; barrierRank?: string }): void {
+export function saveAnalysisPrefs(data: { contractType: DigitContractType; tickCount: number; barrier: number }): void {
     try {
         const raw = localStorage.getItem(STORAGE_KEY);
         let existing: Record<string, unknown> = {};
