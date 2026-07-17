@@ -1338,7 +1338,11 @@ export function describeStrategy(strategy: StrategyRule): string {
         : DIGIT_CONFIRMATION_MODES.has(strategy.confirmation.mode)
             ? `, confirm ${optionLabel(CONFIRMATION_MODE_OPTIONS, strategy.confirmation.mode)} (${digitConfirmationTiming}${confirmationLanding})`
             : `, confirm ${optionLabel(CONFIRMATION_MODE_OPTIONS, strategy.confirmation.mode)} (${strategy.confirmation.count}${confirmationLanding})`;
-    const barrier = actionRequiresBarrier(strategy.action) ? ` ${strategy.actionValue}` : '';
+    const barrier = actionRequiresBarrier(strategy.action)
+        ? strategy.actionBarrierMode === 'ranked'
+            ? ` of ${optionLabel(PERCENTAGE_RANK_OPTIONS, strategy.actionBarrierRank || 'most_1')}`
+            : ` ${strategy.actionValue}`
+        : '';
     const durationUnit = strategy.actionDurationUnit === 't'
         ? 'tick'
         : strategy.actionDurationUnit === 's'

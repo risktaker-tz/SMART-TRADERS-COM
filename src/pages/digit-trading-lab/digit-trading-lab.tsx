@@ -722,7 +722,7 @@ const DigitTradingLabInner = () => {
             let hedgeBarrier = strategy.actionValue;
             if (strategy.actionBarrierMode === 'ranked') {
                 try {
-                    const ranked = getRankedDigits(quotesRef.current, decimalPlacesRef.current, configsRef.current.strategy_builder.purchaseDuration * 1000 || 1000, strategy.actionBarrierRank || 'most_1');
+                    const ranked = getRankedDigits(quotesRef.current, decimalPlacesRef.current, tickCount, strategy.actionBarrierRank || 'most_1');
                     if (ranked?.length && typeof ranked[0] === 'number') hedgeBarrier = ranked[0];
                 } catch { /* fallback to actionValue */ }
             }
