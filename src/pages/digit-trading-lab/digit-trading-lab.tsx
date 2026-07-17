@@ -593,6 +593,8 @@ const DigitTradingLabInner = () => {
             executedStrategySignalsRef.current.clear();
             continuousExecutionReadyRef.current.strategy_builder = false;
             continuousStrategyExecutionRef.current = null;
+            continuousDigitStreamRef.current.cleanup?.();
+            continuousDigitStreamRef.current = { digits: [], decimalPlaces: null, subscriptionId: null, messageSubscription: null, cleanup: null };
             saveStrategies(next);
             return next;
         });
@@ -1021,11 +1023,20 @@ const DigitTradingLabInner = () => {
                 prediction = triggeredStrategy.action;
                 currentBarrier = triggeredStrategy.actionValue;
                 if (triggeredStrategy.actionBarrierMode === 'ranked') {
-                    try {
-                        const rankedDigits = continuousStrategy.digits.length ? continuousStrategy.digits : digitsRef.current;
-                        const ranked = getRankedDigitsFromDigits(rankedDigits, triggeredStrategy.actionBarrierLookback || 1000, triggeredStrategy.actionBarrierRank || 'most_1');
-                        if (ranked?.length && typeof ranked[0] === 'number') { currentBarrier = ranked[0]; rankedBarrierResolved = true; }
-                    } catch { /* fallback to actionValue */ }
+                    // Use live digit stream if available, otherwise pre-computed from lock-in time.
+                    const liveDigits = continuousDigitStreamRef.current.digits;
+                    const rankedSource = liveDigits.length ? liveDigits : continuousStrategy.digits;
+                    if (rankedSource.length) {
+                        try {
+                            const ranked = getRankedDigitsFromDigits(rankedSource, triggeredStrategy.actionBarrierLookback || 1000, triggeredStrategy.actionBarrierRank || 'most_1');
+                            if (ranked?.length && typeof ranked[0] === 'number') { currentBarrier = ranked[0]; rankedBarrierResolved = true; }
+                        } catch { /* stay on actionValue — will not trade without rankedBarrierResolved */ }
+                    }
+                    if (!rankedBarrierResolved) {
+                        // Ranked barrier required but not computable — skip this cycle.
+                        if (!isFast) scheduleTrade(ct, generation, 250);
+                        return;
+                    }
                 }
                 tradeDuration = triggeredStrategy.actionDuration;
                 tradeDurationUnit = triggeredStrategy.actionDurationUnit;
@@ -1057,12 +1068,28 @@ const DigitTradingLabInner = () => {
                 prediction = triggeredStrategy.action;
                 currentBarrier = triggeredStrategy.actionValue;
                 if (triggeredStrategy.actionBarrierMode === 'ranked') {
-                    try {
-                        const autoDigits = ('digits' in resolved && resolved.digits?.length) ? resolved.digits : digitsRef.current;
-                        lastResolvedDigitsRef.current = autoDigits;
-                        const ranked = getRankedDigitsFromDigits(autoDigits, triggeredStrategy.actionBarrierLookback || 1000, triggeredStrategy.actionBarrierRank || 'most_1');
-                        if (ranked?.length && typeof ranked[0] === 'number') { currentBarrier = ranked[0]; rankedBarrierResolved = true; }
-                    } catch { /* fallback to actionValue */ }
+                    // Auto-scan: use pre-computed ranked barrier from signal time — no re-computation, no fallback.
+                    // Non-auto (manual): compute from the live chart stream which IS the trade market.
+                    const precomputed = 'rankedBarrierDigit' in resolved && typeof resolved.rankedBarrierDigit === 'number'
+                        ? resolved.rankedBarrierDigit
+                        : null;
+                    if (precomputed !== null) {
+                        currentBarrier = precomputed;
+                        rankedBarrierResolved = true;
+                    } else if (!config.strategyAutoMarkets) {
+                        // Non-auto mode: digitsRef.current is the live chart stream for the trade market.
+                        try {
+                            const ranked = getRankedDigitsFromDigits(digitsRef.current, triggeredStrategy.actionBarrierLookback || 1000, triggeredStrategy.actionBarrierRank || 'most_1');
+                            if (ranked?.length && typeof ranked[0] === 'number') { currentBarrier = ranked[0]; rankedBarrierResolved = true; }
+                        } catch { /* will abort below */ }
+                    }
+                    if (!rankedBarrierResolved) {
+                        // Ranked barrier required but not computable — abort this trade.
+                        activeStrategyIdsRef.current.delete(triggeredStrategy.id);
+                        releaseStrategyReservation();
+                        if (!isFast) scheduleTrade(ct, generation, 250);
+                        return;
+                    }
                 }
                 tradeDuration = triggeredStrategy.actionDuration;
                 tradeDurationUnit = triggeredStrategy.actionDurationUnit;
@@ -1232,14 +1259,87 @@ const DigitTradingLabInner = () => {
         if (isContinuous) {
             continuousExecutionReadyRef.current[ct] = true;
             if (ct === 'strategy_builder' && triggeredStrategy && !continuousStrategyExecutionRef.current) {
+                const needsLiveRankedStream = triggeredStrategy.actionBarrierMode === 'ranked';
+                const dp = needsLiveRankedStream
+                    ? (lastResolvedDigitsRef.current.length
+                        // Derive decimalPlaces from the auto-scan result's pre-computed barrier context
+                        ? (continuousDigitStreamRef.current.decimalPlaces ?? null)
+                        : null)
+                    : null;
                 continuousStrategyExecutionRef.current = {
                     symbol: tradeSymbol,
                     strategy: triggeredStrategy,
                     signalKey: triggeredStrategySignalKey,
                     digits: lastResolvedDigitsRef.current.length ? [...lastResolvedDigitsRef.current] : [...digitsRef.current],
+                    decimalPlaces: dp,
+                    rankedBarrierDigit: null,
                 };
                 autoStrategyResultsRef.current = [];
                 strategyAutoScannerCleanupRef.current();
+
+                // Set up a dedicated live tick stream for the locked market so ranked barriers stay fresh.
+                if (needsLiveRankedStream && api_base?.api) {
+                    continuousDigitStreamRef.current.cleanup?.();
+                    continuousDigitStreamRef.current = { digits: [], decimalPlaces: null, subscriptionId: null, messageSubscription: null, cleanup: null };
+                    const streamRef = continuousDigitStreamRef.current;
+                    const initStream = async () => {
+                        try {
+                            // Fetch history to seed the digit buffer.
+                            const histResp: any = await api_base.api?.send({
+                                ticks_history: tradeSymbol,
+                                end: 'latest',
+                                style: 'ticks',
+                                count: Math.max(1000, triggeredStrategy.actionBarrierLookback || 1000),
+                                adjust_start_time: 1,
+                            });
+                            if (histResp?.error) return;
+                            const rawPip = histResp?.pip_size
+                                ?? histResp?.history?.pip_size
+                                ?? (api_base?.pip_sizes as Record<string, number>)?.[tradeSymbol];
+                            const parsedPip = Number(rawPip);
+                            const streamDp = Number.isInteger(parsedPip) && parsedPip >= 0 ? parsedPip : 2;
+                            streamRef.decimalPlaces = streamDp;
+                            const prices: number[] = histResp?.history?.prices ?? [];
+                            streamRef.digits = prices.map(q => extractRawDigit(q, streamDp)).filter((d): d is number => d !== null);
+
+                            // Subscribe to live ticks.
+                            const subResp: any = await api_base.api?.send({ ticks: tradeSymbol, subscribe: 1 });
+                            if (subResp?.error) return;
+                            const subId: string | null = subResp?.subscription?.id ?? null;
+                            streamRef.subscriptionId = subId;
+
+                            // Process initial tick from subscription response.
+                            if (subResp?.tick?.quote !== undefined) {
+                                const d = extractRawDigit(subResp.tick.quote, streamDp);
+                                if (d !== null) streamRef.digits.push(d);
+                            }
+
+                            // Listen for subsequent ticks.
+                            streamRef.messageSubscription = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
+                                if (!runningLoopRef.current.strategy_builder) return;
+                                if (data?.msg_type !== 'tick' || data?.tick?.symbol !== tradeSymbol) return;
+                                if (subId && data?.subscription?.id !== subId) return;
+                                if (data?.tick?.quote === undefined) return;
+                                const d = extractRawDigit(data.tick.quote, streamDp);
+                                if (d !== null) streamRef.digits.push(d);
+                                // Cap the buffer to avoid unbounded growth.
+                                const maxLen = Math.max(1000, triggeredStrategy.actionBarrierLookback || 1000) + 500;
+                                if (streamRef.digits.length > maxLen) {
+                                    streamRef.digits.splice(0, streamRef.digits.length - maxLen);
+                                }
+                            }) ?? null;
+                        } catch { /* best-effort — continuousStrategy.digits remains as fallback */ }
+                    };
+                    initStream();
+                    streamRef.cleanup = () => {
+                        streamRef.messageSubscription?.unsubscribe?.();
+                        streamRef.messageSubscription = null;
+                        if (streamRef.subscriptionId && api_base?.api) {
+                            try { api_base.api.send({ forget: streamRef.subscriptionId }); } catch { /* best-effort */ }
+                        }
+                        streamRef.subscriptionId = null;
+                    };
+                }
             }
         }
 
@@ -1594,6 +1694,8 @@ const DigitTradingLabInner = () => {
         openContractCountRef.current[ct] = 0;
         continuousExecutionReadyRef.current[ct] = false;
         if (ct === 'strategy_builder') continuousStrategyExecutionRef.current = null;
+        if (ct === 'strategy_builder') continuousDigitStreamRef.current.cleanup?.();
+        continuousDigitStreamRef.current = { digits: [], decimalPlaces: null, subscriptionId: null, messageSubscription: null, cleanup: null };
         conditionSnapshotRef.current[ct] = null;
         if (ct === 'matches_differs') autoConditionResultRef.current = null;
         if (ct === 'strategy_builder') {
@@ -1661,6 +1763,8 @@ const DigitTradingLabInner = () => {
         openContractCountRef.current[ct] = 0;
         continuousExecutionReadyRef.current[ct] = false;
         if (ct === 'strategy_builder') continuousStrategyExecutionRef.current = null;
+        if (ct === 'strategy_builder') continuousDigitStreamRef.current.cleanup?.();
+        continuousDigitStreamRef.current = { digits: [], decimalPlaces: null, subscriptionId: null, messageSubscription: null, cleanup: null };
         const pendingTimer = nextTradeTimerRef.current[ct];
         if (pendingTimer) clearTimeout(pendingTimer);
         nextTradeTimerRef.current[ct] = null;
@@ -1780,6 +1884,7 @@ const DigitTradingLabInner = () => {
             autoScannerCleanupRef.current();
             singleMarketCleanupRef.current();
             strategyAutoScannerCleanupRef.current();
+            continuousDigitStreamRef.current.cleanup?.();
         };
     }, [run_panel, summary_card, transactions]);
 
