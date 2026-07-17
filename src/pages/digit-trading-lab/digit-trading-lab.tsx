@@ -276,6 +276,7 @@ type StrategyAutoResult = {
     strategy: StrategyRule;
     signalKey: string;
     digits: number[];
+    rankedBarrierDigit: number | null;
 };
 
 type ContinuousStrategyExecution = {
@@ -283,6 +284,8 @@ type ContinuousStrategyExecution = {
     strategy: StrategyRule;
     signalKey: string;
     digits: number[];
+    decimalPlaces: number | null;
+    rankedBarrierDigit: number | null;
 };
 
 type StrategyJournalEntry = {
@@ -423,6 +426,14 @@ const DigitTradingLabInner = () => {
         strategy_builder: false,
     });
     const continuousStrategyExecutionRef = useRef<ContinuousStrategyExecution | null>(null);
+    // Live digit stream for continuous mode ranked barriers — keeps digits fresh after scanner stops.
+    const continuousDigitStreamRef = useRef<{
+        digits: number[];
+        decimalPlaces: number | null;
+        subscriptionId: string | null;
+        messageSubscription: { unsubscribe?: () => void } | null;
+        cleanup: (() => void) | null;
+    }>({ digits: [], decimalPlaces: null, subscriptionId: null, messageSubscription: null, cleanup: null });
     const strategyLegSessionsRef = useRef<Record<string, SessionState>>({});
     const strategyOpenContractCountRef = useRef<Record<string, number>>({});
     const openContractCountRef = useRef<Record<DigitContractType, number>>({
@@ -2143,12 +2154,32 @@ const DigitTradingLabInner = () => {
                             );
                             lastStrategySignalRef.current = signalResolution.consumedSignals;
                             if (signalResolution.triggered && !activeStrategyIdsRef.current.has(strategy.id)) {
+                                // Pre-compute ranked barrier at signal time from the market's live digit buffer.
+                                let rankedBarrierDigit: number | null = null;
+                                if (strategy.actionBarrierMode === 'ranked') {
+                                    try {
+                                        const ranked = getRankedDigitsFromDigits(
+                                            state.digits,
+                                            strategy.actionBarrierLookback || 1000,
+                                            strategy.actionBarrierRank || 'most_1',
+                                        );
+                                        if (ranked?.length && typeof ranked[0] === 'number') {
+                                            rankedBarrierDigit = ranked[0];
+                                        }
+                                    } catch { /* computation failed — rankedBarrierDigit stays null */ }
+                                    // If ranked barrier is required but could not be computed, skip this signal entirely.
+                                    if (rankedBarrierDigit === null) {
+                                        activeStrategyIdsRef.current.delete(strategy.id);
+                                        continue;
+                                    }
+                                }
                                 activeStrategyIdsRef.current.add(strategy.id);
                                 autoStrategyResultsRef.current.push({
                                     symbol: state.symbol,
                                     strategy,
                                     signalKey: signalResolution.triggered.signal.signalKey,
                                     digits: [...state.digits],
+                                    rankedBarrierDigit,
                                 });
                                 if (configsRef.current.strategy_builder.tickSpeed === 'fast') {
                                     scheduleTrade('strategy_builder', runGenerationRef.current.strategy_builder, 0);
