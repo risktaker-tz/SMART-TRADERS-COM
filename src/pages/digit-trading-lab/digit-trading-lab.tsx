@@ -722,7 +722,7 @@ const DigitTradingLabInner = () => {
             let hedgeBarrier = strategy.actionValue;
             if (strategy.actionBarrierMode === 'ranked') {
                 try {
-                    const ranked = getRankedDigits(quotesRef.current, decimalPlacesRef.current, tickCount, strategy.actionBarrierRank || 'most_1');
+                    const ranked = getRankedDigits(quotesRef.current, decimalPlacesRef.current, strategy.actionBarrierLookback || 1000, strategy.actionBarrierRank || 'most_1');
                     if (ranked?.length && typeof ranked[0] === 'number') hedgeBarrier = ranked[0];
                 } catch { /* fallback to actionValue */ }
             }
@@ -982,7 +982,7 @@ const DigitTradingLabInner = () => {
                 currentBarrier = triggeredStrategy.actionValue;
                 if (triggeredStrategy.actionBarrierMode === 'ranked') {
                     try {
-                        const ranked = getRankedDigits(quotesRef.current, decimalPlacesRef.current, tickCount, triggeredStrategy.actionBarrierRank || 'most_1');
+                        const ranked = getRankedDigits(quotesRef.current, decimalPlacesRef.current, triggeredStrategy.actionBarrierLookback || 1000, triggeredStrategy.actionBarrierRank || 'most_1');
                         if (ranked?.length && typeof ranked[0] === 'number') currentBarrier = ranked[0];
                     } catch { /* fallback to actionValue */ }
                 }
@@ -1017,7 +1017,7 @@ const DigitTradingLabInner = () => {
                 currentBarrier = triggeredStrategy.actionValue;
                 if (triggeredStrategy.actionBarrierMode === 'ranked') {
                     try {
-                        const ranked = getRankedDigits(quotesRef.current, decimalPlacesRef.current, tickCount, triggeredStrategy.actionBarrierRank || 'most_1');
+                        const ranked = getRankedDigits(quotesRef.current, decimalPlacesRef.current, triggeredStrategy.actionBarrierLookback || 1000, triggeredStrategy.actionBarrierRank || 'most_1');
                         if (ranked?.length && typeof ranked[0] === 'number') currentBarrier = ranked[0];
                     } catch { /* fallback to actionValue */ }
                 }
@@ -3088,6 +3088,9 @@ const toStrategyDraft = (strategy: StrategyRule): StrategyDraft => ({
     confirmation: { ...strategy.confirmation, landing: { ...strategy.confirmation.landing } },
     action: strategy.action,
     actionValue: strategy.actionValue,
+    actionBarrierMode: strategy.actionBarrierMode,
+    actionBarrierRank: strategy.actionBarrierRank,
+    actionBarrierLookback: strategy.actionBarrierLookback,
     actionDuration: strategy.actionDuration,
     actionDurationUnit: strategy.actionDurationUnit,
 });
@@ -3961,6 +3964,11 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                                         onChange={v => updateDraft({ actionBarrierRank: v as PercentageRank })}
                                         noLabel
                                     />
+                                </div>
+                            )}
+                            {(draft.actionBarrierMode || 'manual') === 'ranked' && (
+                                <div className='dtl__strategy-control dtl__strategy-control--number'>
+                                    <NumberField label='N ticks' value={draft.actionBarrierLookback || 1000} onChange={value => updateDraft({ actionBarrierLookback: Math.min(20000, Math.max(10, Math.round(value))) })} min={10} max={20000} step={1} noLabel />
                                 </div>
                             )}
                         </>

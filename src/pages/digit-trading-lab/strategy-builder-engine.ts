@@ -157,6 +157,7 @@ export interface StrategyRule {
     actionValue: number;
     actionBarrierMode?: BarrierMode;
     actionBarrierRank?: PercentageRank;
+    actionBarrierLookback?: number;
     actionDuration: number;
     actionDurationUnit: DurationUnit;
 }
@@ -450,6 +451,7 @@ export const createDefaultStrategyDraft = (): StrategyDraft => ({
     actionValue: 5,
     actionBarrierMode: 'manual',
     actionBarrierRank: 'most_1' as PercentageRank,
+    actionBarrierLookback: 1000,
     actionDuration: 1,
     actionDurationUnit: 't',
 });
@@ -703,6 +705,7 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
         actionBarrierRank: optionIncludes(PERCENTAGE_RANK_OPTIONS, rule.actionBarrierRank as any)
             ? (rule.actionBarrierRank as PercentageRank)
             : 'most_1' as PercentageRank,
+        actionBarrierLookback: clampInteger(rule.actionBarrierLookback, 10, 20000, 1000),
         actionDuration: clampInteger(rule.actionDuration, durationLimits.min, durationLimits.max, durationLimits.min),
         actionDurationUnit,
     };
@@ -1340,7 +1343,7 @@ export function describeStrategy(strategy: StrategyRule): string {
             : `, confirm ${optionLabel(CONFIRMATION_MODE_OPTIONS, strategy.confirmation.mode)} (${strategy.confirmation.count}${confirmationLanding})`;
     const barrier = actionRequiresBarrier(strategy.action)
         ? strategy.actionBarrierMode === 'ranked'
-            ? ` of ${optionLabel(PERCENTAGE_RANK_OPTIONS, strategy.actionBarrierRank || 'most_1')}`
+            ? ` of ${optionLabel(PERCENTAGE_RANK_OPTIONS, strategy.actionBarrierRank || 'most_1')} (${strategy.actionBarrierLookback || 1000} ticks)`
             : ` ${strategy.actionValue}`
         : '';
     const durationUnit = strategy.actionDurationUnit === 't'
