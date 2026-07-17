@@ -719,13 +719,20 @@ const DigitTradingLabInner = () => {
             const stake = config.stakeMode === 'percentage' && config.mmType === 'none'
                 ? calculateNextStake(config, legSession, liveBalance)
                 : legSession.currentStake;
+            let hedgeBarrier = strategy.actionValue;
+            if (strategy.actionBarrierMode === 'ranked') {
+                try {
+                    const ranked = getRankedDigits(quotesRef.current, decimalPlacesRef.current, configsRef.current.strategy_builder.purchaseDuration * 1000 || 1000, strategy.actionBarrierRank || 'most_1');
+                    if (ranked?.length && typeof ranked[0] === 'number') hedgeBarrier = ranked[0];
+                } catch { /* fallback to actionValue */ }
+            }
             return {
                 symbol,
                 currency: currentCurrency,
                 stake,
                 contractType,
                 barrier: ['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF'].includes(contractType)
-                    ? strategy.actionValue
+                    ? hedgeBarrier
                     : undefined,
                 duration: strategy.actionDuration,
                 durationUnit: strategy.actionDurationUnit,
@@ -973,6 +980,12 @@ const DigitTradingLabInner = () => {
                 tradeSymbol = continuousStrategy.symbol;
                 prediction = triggeredStrategy.action;
                 currentBarrier = triggeredStrategy.actionValue;
+                if (triggeredStrategy.actionBarrierMode === 'ranked') {
+                    try {
+                        const ranked = getRankedDigits(quotesRef.current, decimalPlacesRef.current, tickCount, triggeredStrategy.actionBarrierRank || 'most_1');
+                        if (ranked?.length && typeof ranked[0] === 'number') currentBarrier = ranked[0];
+                    } catch { /* fallback to actionValue */ }
+                }
                 tradeDuration = triggeredStrategy.actionDuration;
                 tradeDurationUnit = triggeredStrategy.actionDurationUnit;
             } else {
@@ -1002,6 +1015,12 @@ const DigitTradingLabInner = () => {
                 if ('symbol' in resolved) tradeSymbol = resolved.symbol;
                 prediction = triggeredStrategy.action;
                 currentBarrier = triggeredStrategy.actionValue;
+                if (triggeredStrategy.actionBarrierMode === 'ranked') {
+                    try {
+                        const ranked = getRankedDigits(quotesRef.current, decimalPlacesRef.current, tickCount, triggeredStrategy.actionBarrierRank || 'most_1');
+                        if (ranked?.length && typeof ranked[0] === 'number') currentBarrier = ranked[0];
+                    } catch { /* fallback to actionValue */ }
+                }
                 tradeDuration = triggeredStrategy.actionDuration;
                 tradeDurationUnit = triggeredStrategy.actionDurationUnit;
             }
@@ -3914,9 +3933,37 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                         />
                     </div>
                     {actionRequiresBarrier(draft.action) && (
-                        <div className='dtl__strategy-control dtl__strategy-control--number'>
-                            <NumberField label={draft.action === 'matches' || draft.action === 'differs' ? 'Prediction digit' : 'Barrier digit'} value={draft.actionValue} onChange={value => updateDraft({ actionValue: Math.round(value) })} min={0} max={9} step={1} noLabel />
-                        </div>
+                        <>
+                            <div className='dtl__strategy-control dtl__strategy-control--mode'>
+                                <div className='dtl__barrier-mode-toggle'>
+                                    {BARRIER_MODE_OPTIONS.map(m => (
+                                        <button
+                                            key={m.value}
+                                            className={classNames('dtl__barrier-mode-btn', { 'dtl__barrier-mode-btn--active': (draft.actionBarrierMode || 'manual') === m.value })}
+                                            onClick={() => updateDraft({ actionBarrierMode: m.value as BarrierMode })}
+                                        >
+                                            <Text size='xxs' color={(draft.actionBarrierMode || 'manual') === m.value ? 'prominent' : 'general'}>{m.label}</Text>
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                            {(draft.actionBarrierMode || 'manual') === 'manual' && (
+                                <div className='dtl__strategy-control dtl__strategy-control--number'>
+                                    <NumberField label={draft.action === 'matches' || draft.action === 'differs' ? 'Prediction digit' : 'Barrier digit'} value={draft.actionValue} onChange={value => updateDraft({ actionValue: Math.round(value) })} min={0} max={9} step={1} noLabel />
+                                </div>
+                            )}
+                            {(draft.actionBarrierMode || 'manual') === 'ranked' && (
+                                <div className='dtl__strategy-control dtl__strategy-control--dropdown'>
+                                    <DropdownField
+                                        label='Ranked barrier'
+                                        value={draft.actionBarrierRank || 'most_1'}
+                                        options={PERCENTAGE_RANK_OPTIONS.map(o => ({ value: o.value, label: o.label }))}
+                                        onChange={v => updateDraft({ actionBarrierRank: v as PercentageRank })}
+                                        noLabel
+                                    />
+                                </div>
+                            )}
+                        </>
                     )}
                     <span className='dtl__strategy-word'>FOR</span>
                     <div className='dtl__strategy-control dtl__strategy-control--number'>

@@ -1,4 +1,4 @@
-import { DurationUnit, PredictionSide } from './digit-trading-engine';
+import { BarrierMode, DurationUnit, PredictionSide } from './digit-trading-engine';
 import {
     AppliedPrice,
     CandlePattern,
@@ -155,6 +155,8 @@ export interface StrategyRule {
     confirmation: StrategyConfirmation;
     action: PredictionSide;
     actionValue: number;
+    actionBarrierMode?: BarrierMode;
+    actionBarrierRank?: PercentageRank;
     actionDuration: number;
     actionDurationUnit: DurationUnit;
 }
@@ -446,6 +448,8 @@ export const createDefaultStrategyDraft = (): StrategyDraft => ({
     },
     action: 'even',
     actionValue: 5,
+    actionBarrierMode: 'manual',
+    actionBarrierRank: 'most_1' as PercentageRank,
     actionDuration: 1,
     actionDurationUnit: 't',
 });
@@ -695,6 +699,10 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
         },
         action,
         actionValue: clampInteger(rule.actionValue, 0, 9, fallback.actionValue),
+        actionBarrierMode: rule.actionBarrierMode === 'ranked' ? 'ranked' : 'manual',
+        actionBarrierRank: optionIncludes(PERCENTAGE_RANK_OPTIONS, rule.actionBarrierRank as any)
+            ? (rule.actionBarrierRank as PercentageRank)
+            : 'most_1' as PercentageRank,
         actionDuration: clampInteger(rule.actionDuration, durationLimits.min, durationLimits.max, durationLimits.min),
         actionDurationUnit,
     };
