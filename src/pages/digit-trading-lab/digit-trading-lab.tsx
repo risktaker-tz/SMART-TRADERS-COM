@@ -725,10 +725,11 @@ const DigitTradingLabInner = () => {
                 ? calculateNextStake(config, legSession, liveBalance)
                 : legSession.currentStake;
             let hedgeBarrier = strategy.actionValue;
+            let rankedResolved = false;
             if (strategy.actionBarrierMode === 'ranked') {
                 try {
                     const ranked = getRankedDigits(quotesRef.current, decimalPlacesRef.current, strategy.actionBarrierLookback || 1000, strategy.actionBarrierRank || 'most_1');
-                    if (ranked?.length && typeof ranked[0] === 'number') hedgeBarrier = ranked[0];
+                    if (ranked?.length && typeof ranked[0] === 'number') { hedgeBarrier = ranked[0]; rankedResolved = true; }
                 } catch { /* fallback to actionValue */ }
             }
             return {
@@ -741,6 +742,7 @@ const DigitTradingLabInner = () => {
                     : undefined,
                 duration: strategy.actionDuration,
                 durationUnit: strategy.actionDurationUnit,
+                rankedResolved,
             };
         });
 
@@ -791,7 +793,7 @@ const DigitTradingLabInner = () => {
         const marketName = (api_base?.active_symbols as any[])?.find((market: any) => market.symbol === symbol)?.display_name || symbol;
         successfulLegs.forEach(({ result, strategy, params: legParams }) => {
             const predictionLabel = strategy.action.charAt(0).toUpperCase() + strategy.action.slice(1).replace(/_/g, ' ');
-            const isRanked = strategy.actionBarrierMode === 'ranked';
+            const isRanked = strategy.actionBarrierMode === 'ranked' && (legParams as any).rankedResolved;
             const rankedNote = isRanked
                 ? (() => {
                     const label = PERCENTAGE_RANK_OPTIONS.find(o => o.value === strategy.actionBarrierRank)?.label || strategy.actionBarrierRank || '';
@@ -3972,7 +3974,7 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                     {actionRequiresBarrier(draft.action) && (
                         <>
                             <div className='dtl__strategy-control dtl__strategy-control--mode'>
-                                <div className='dtl__barrier-mode-toggle'>
+                                <div className='dtl__barrier-mode-toggle dtl__barrier-mode-toggle--strategy'>
                                     {BARRIER_MODE_OPTIONS.map(m => (
                                         <button
                                             key={m.value}

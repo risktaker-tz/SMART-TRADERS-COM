@@ -1909,3 +1909,15 @@
         opacity: 0.9;
     }
 }
+
+.dtl__barrier-mode-toggle--strategy {
+    .dtl__barrier-mode-btn--active {
+        background: linear-gradient(135deg, #22c55e, #16a34a);
+        color: #fff;
+
+        &:hover {
+            background: linear-gradient(135deg, #22c55e, #16a34a);
+            opacity: 0.9;
+        }
+    }
+}
