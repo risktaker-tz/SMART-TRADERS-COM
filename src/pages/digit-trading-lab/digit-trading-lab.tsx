@@ -273,12 +273,16 @@ type StrategyAutoResult = {
     symbol: string;
     strategy: StrategyRule;
     signalKey: string;
+    quotes: Array<number | string>;
+    decimalPlaces: number | null;
 };
 
 type ContinuousStrategyExecution = {
     symbol: string;
     strategy: StrategyRule;
     signalKey: string;
+    quotes: Array<number | string>;
+    decimalPlaces: number | null;
 };
 
 type StrategyJournalEntry = {
@@ -394,6 +398,7 @@ const DigitTradingLabInner = () => {
     const strategyRuntimeRef = useRef<Record<string, StrategyRuntimeState>>({});
     const candleCacheRef = useRef<Record<string, { fetchedAt: number; requestedCount: number; candles: StrategyCandle[] }>>({});
     const autoStrategyResultsRef = useRef<StrategyAutoResult[]>([]);
+    const lastResolvedQuotesRef = useRef<{ quotes: Array<number | string>; decimalPlaces: number | null }>({ quotes: [], decimalPlaces: null });
     const activeStrategyIdsRef = useRef<Set<string>>(new Set());
     const executedStrategySignalsRef = useRef<Set<string>>(new Set());
     const continuousExecutionReadyRef = useRef<Record<DigitContractType, boolean>>({
@@ -935,6 +940,7 @@ const DigitTradingLabInner = () => {
         let tradeSymbol = currentSymbol;
         let prediction = config.prediction;
         let tradeDuration = config.purchaseDuration;
+        let rankedBarrierResolved = false;
         let tradeDurationUnit = config.durationUnit;
         let triggeredStrategy: StrategyRule | null = null;
         let triggeredStrategySignalKey = '';
@@ -969,6 +975,7 @@ const DigitTradingLabInner = () => {
                 );
                 if (ranked != null && ranked.length > 0 && typeof ranked[0] === 'number') {
                     currentBarrier = ranked[0];
+                    rankedBarrierResolved = true;
                 }
             } catch { /* fall through to manual barrier value */ }
         }
@@ -989,8 +996,10 @@ const DigitTradingLabInner = () => {
                 currentBarrier = triggeredStrategy.actionValue;
                 if (triggeredStrategy.actionBarrierMode === 'ranked') {
                     try {
-                        const ranked = getRankedDigits(quotesRef.current, decimalPlacesRef.current, triggeredStrategy.actionBarrierLookback || 1000, triggeredStrategy.actionBarrierRank || 'most_1');
-                        if (ranked?.length && typeof ranked[0] === 'number') currentBarrier = ranked[0];
+                        const rankedQuotes = continuousStrategy.quotes.length ? continuousStrategy.quotes : quotesRef.current;
+                        const rankedDp = continuousStrategy.decimalPlaces ?? decimalPlacesRef.current;
+                        const ranked = getRankedDigits(rankedQuotes, rankedDp, triggeredStrategy.actionBarrierLookback || 1000, triggeredStrategy.actionBarrierRank || 'most_1');
+                        if (ranked?.length && typeof ranked[0] === 'number') { currentBarrier = ranked[0]; rankedBarrierResolved = true; }
                     } catch { /* fallback to actionValue */ }
                 }
                 tradeDuration = triggeredStrategy.actionDuration;
@@ -1024,8 +1033,11 @@ const DigitTradingLabInner = () => {
                 currentBarrier = triggeredStrategy.actionValue;
                 if (triggeredStrategy.actionBarrierMode === 'ranked') {
                     try {
-                        const ranked = getRankedDigits(quotesRef.current, decimalPlacesRef.current, triggeredStrategy.actionBarrierLookback || 1000, triggeredStrategy.actionBarrierRank || 'most_1');
-                        if (ranked?.length && typeof ranked[0] === 'number') currentBarrier = ranked[0];
+                        const autoQuotes = ('quotes' in resolved && resolved.quotes?.length) ? resolved.quotes : quotesRef.current;
+                        const autoDp = 'decimalPlaces' in resolved ? resolved.decimalPlaces : decimalPlacesRef.current;
+                        lastResolvedQuotesRef.current = { quotes: autoQuotes, decimalPlaces: autoDp };
+                        const ranked = getRankedDigits(autoQuotes, autoDp, triggeredStrategy.actionBarrierLookback || 1000, triggeredStrategy.actionBarrierRank || 'most_1');
+                        if (ranked?.length && typeof ranked[0] === 'number') { currentBarrier = ranked[0]; rankedBarrierResolved = true; }
                     } catch { /* fallback to actionValue */ }
                 }
                 tradeDuration = triggeredStrategy.actionDuration;
@@ -1200,6 +1212,8 @@ const DigitTradingLabInner = () => {
                     symbol: tradeSymbol,
                     strategy: triggeredStrategy,
                     signalKey: triggeredStrategySignalKey,
+                    quotes: lastResolvedQuotesRef.current.quotes.length ? [...lastResolvedQuotesRef.current.quotes] : [...quotesRef.current],
+                    decimalPlaces: lastResolvedQuotesRef.current.decimalPlaces ?? decimalPlacesRef.current,
                 };
                 autoStrategyResultsRef.current = [];
                 strategyAutoScannerCleanupRef.current();
@@ -1228,8 +1242,10 @@ const DigitTradingLabInner = () => {
 
         // ── Build human-readable longcode for journal + summary ──
         const predictionLabel = prediction.charAt(0).toUpperCase() + prediction.slice(1).replace(/_/g, ' ');
-        const isRankedBarrier = triggeredStrategy?.actionBarrierMode === 'ranked'
-            || (barrierModeRef.current === 'ranked' && (ct === 'over_under' || ct === 'matches_differs'));
+        const isRankedBarrier = rankedBarrierResolved && (
+            triggeredStrategy?.actionBarrierMode === 'ranked'
+            || (barrierModeRef.current === 'ranked' && (ct === 'over_under' || ct === 'matches_differs'))
+        );
         const rankedAnnotation = isRankedBarrier
             ? (() => {
                 const rankVal = triggeredStrategy?.actionBarrierRank || barrierRankRef.current;
@@ -2120,6 +2136,8 @@ const DigitTradingLabInner = () => {
                                     symbol: state.symbol,
                                     strategy,
                                     signalKey: signalResolution.triggered.signal.signalKey,
+                                    quotes: [...state.quotes],
+                                    decimalPlaces: state.decimalPlaces,
                                 });
                                 if (configsRef.current.strategy_builder.tickSpeed === 'fast') {
                                     scheduleTrade('strategy_builder', runGenerationRef.current.strategy_builder, 0);
