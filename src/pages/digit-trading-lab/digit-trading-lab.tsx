@@ -786,8 +786,15 @@ const DigitTradingLabInner = () => {
         const marketName = (api_base?.active_symbols as any[])?.find((market: any) => market.symbol === symbol)?.display_name || symbol;
         successfulLegs.forEach(({ result, strategy, params: legParams }) => {
             const predictionLabel = strategy.action.charAt(0).toUpperCase() + strategy.action.slice(1).replace(/_/g, ' ');
-            const barrierText = legParams.barrier === undefined ? '' : ` barrier ${legParams.barrier}`;
-            const longcode = `${predictionLabel}${barrierText} on ${marketName} - synchronized hedge`;
+            const isRanked = strategy.actionBarrierMode === 'ranked';
+            const rankedNote = isRanked
+                ? (() => {
+                    const label = PERCENTAGE_RANK_OPTIONS.find(o => o.value === strategy.actionBarrierRank)?.label || strategy.actionBarrierRank || '';
+                    return ` (${label}, ${strategy.actionBarrierLookback || 1000} ticks)`;
+                })()
+                : '';
+            const barrierLabel = legParams.barrier === undefined ? '' : ` ${isRanked ? 'ranked digit' : 'barrier'} ${legParams.barrier}${rankedNote}`;
+            const longcode = `${predictionLabel}${barrierLabel} on ${marketName} - synchronized hedge`;
             setStrategyJournal(current => [{
                 contractId: String(result.contract_id),
                 openedAt: new Date().toISOString(),
@@ -1221,9 +1228,18 @@ const DigitTradingLabInner = () => {
 
         // ── Build human-readable longcode for journal + summary ──
         const predictionLabel = prediction.charAt(0).toUpperCase() + prediction.slice(1).replace(/_/g, ' ');
-        const barrierText = ['DIGITMATCH', 'DIGITDIFF'].includes(derivType)
-            ? ` digit ${currentBarrier}`
-            : needsBarrier ? ` barrier ${currentBarrier}` : '';
+        const isRankedBarrier = triggeredStrategy?.actionBarrierMode === 'ranked'
+            || (barrierModeRef.current === 'ranked' && (ct === 'over_under' || ct === 'matches_differs'));
+        const rankedAnnotation = isRankedBarrier
+            ? (() => {
+                const rankVal = triggeredStrategy?.actionBarrierRank || barrierRankRef.current;
+                const lookback = triggeredStrategy?.actionBarrierLookback || (typeof tickCount === 'number' ? tickCount : 1000);
+                const label = PERCENTAGE_RANK_OPTIONS.find(o => o.value === rankVal)?.label || rankVal;
+                return ` (${label}, ${lookback} ticks)`;
+            })()
+            : '';
+        const digitPrefix = isRankedBarrier ? 'ranked digit' : ['DIGITMATCH', 'DIGITDIFF'].includes(derivType) ? 'digit' : 'barrier';
+        const barrierText = needsBarrier ? ` ${digitPrefix} ${currentBarrier}${rankedAnnotation}` : '';
         const durationText = isTicks ? `${tradeDuration} tick${tradeDuration > 1 ? 's' : ''}` : `${tradeDuration} ${DURATION_UNIT_OPTIONS.find(o => o.value === durUnit)?.label || durUnit}${tradeDuration > 1 ? 's' : ''}`;
         const marketName = (api_base?.active_symbols as any[])?.find((s: any) => s.symbol === tradeSymbol)?.display_name || tradeSymbol;
         const conditionText = triggeredStrategy
