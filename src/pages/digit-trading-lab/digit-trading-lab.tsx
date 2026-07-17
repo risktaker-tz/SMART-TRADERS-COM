@@ -58,6 +58,8 @@ import {
     subscribeToContractSettlement,
     TICK_SPEED_OPTIONS,
     TickSpeed,
+    BARRIER_MODE_OPTIONS,
+    BarrierMode,
 } from './digit-trading-engine';
 import {
     actionRequiresBarrier,
@@ -83,6 +85,7 @@ import {
     duplicateStrategyRule,
     evaluateCandleCondition,
     evaluateStrategyCondition,
+    getRankedDigits,
     getCandleTimeframeSeconds,
     getStrategyDurationLimits,
     getStrategyRequiredTickHistory,
@@ -344,6 +347,12 @@ const DigitTradingLabInner = () => {
     const [barrier, setBarrier] = useState<number>(() => {
         try { const s = localStorage.getItem(ANALYSIS_STORAGE_KEY); return s ? JSON.parse(s).barrier ?? 5 : 5; } catch { return 5; }
     });
+    const [barrierMode, setBarrierMode] = useState<BarrierMode>(() => {
+        try { const s = localStorage.getItem(ANALYSIS_STORAGE_KEY); const m = s ? JSON.parse(s).barrierMode : undefined; return m === 'ranked' ? 'ranked' : 'manual'; } catch { return 'manual'; }
+    });
+    const [barrierRank, setBarrierRank] = useState<string>(() => {
+        try { const s = localStorage.getItem(ANALYSIS_STORAGE_KEY); return s ? JSON.parse(s).barrierRank ?? 'most_1' : 'most_1'; } catch { return 'most_1'; }
+    });
     const [strategies, setStrategies] = useState<StrategyRule[]>(loadStrategies);
     const [strategyExecutionSettings, setStrategyExecutionSettings] = useState<StrategyExecutionSettings>(loadStrategyExecutionSettings);
     const [strategyScannerMarketCount, setStrategyScannerMarketCount] = useState(0);
@@ -366,6 +375,8 @@ const DigitTradingLabInner = () => {
     const configsRef = useRef(configs);
     const sessionsRef = useRef(sessions);
     const barrierRef = useRef(barrier);
+    const barrierModeRef = useRef(barrierMode);
+    const barrierRankRef = useRef(barrierRank);
     const strategiesRef = useRef(strategies);
     const strategyExecutionSettingsRef = useRef(strategyExecutionSettings);
     const quotesRef = useRef(quotes);
@@ -414,6 +425,8 @@ const DigitTradingLabInner = () => {
     useEffect(() => { configsRef.current = configs; }, [configs]);
     useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
     useEffect(() => { barrierRef.current = barrier; }, [barrier]);
+    useEffect(() => { barrierModeRef.current = barrierMode; }, [barrierMode]);
+    useEffect(() => { barrierRankRef.current = barrierRank; }, [barrierRank]);
     useEffect(() => { strategiesRef.current = strategies; }, [strategies]);
     useEffect(() => { strategyExecutionSettingsRef.current = strategyExecutionSettings; }, [strategyExecutionSettings]);
     useEffect(() => {
@@ -508,7 +521,7 @@ const DigitTradingLabInner = () => {
         return dispose;
     }, [common]);
 
-    useEffect(() => { saveAnalysisPrefs({ contractType, tickCount, barrier }); }, [contractType, tickCount, barrier]);
+    useEffect(() => { saveAnalysisPrefs({ contractType, tickCount, barrier, barrierMode, barrierRank }); }, [contractType, tickCount, barrier, barrierMode, barrierRank]);
 
     // ── Listen for drawer Stop button — allows user to stop lab bot from drawer ──
     const stopTradingRef = useRef<(ct: DigitContractType) => void>(() => {});
@@ -917,6 +930,18 @@ const DigitTradingLabInner = () => {
         const isMultipleStrategies = ct === 'strategy_builder' && strategyExecutionSettingsRef.current.mode === 'multiple';
         const canOverlapContracts = isMultipleStrategies || canOpenBeforeSettlement(config.tickSpeed, config.mmType);
         let strategyResolutionReserved = false;
+
+        // ── Ranked barrier resolution (over/under & matches/differs) ──
+        try {
+            if (barrierModeRef.current === 'ranked' && (ct === 'over_under' || ct === 'matches_differs')) {
+                const ranked = getRankedDigits(quotesRef.current, decimalPlacesRef.current, tickCount, barrierRankRef.current as PercentageRank);
+                if (ranked.length === 0) {
+                    if (isFast) scheduleTrade(ct, generation, 250);
+                    return;
+                }
+                currentBarrier = ranked[Math.floor(Math.random() * ranked.length)];
+            }
+        } catch { /* non-critical: ranked barrier resolution failed, fall through with manual barrier */ }
 
         const releaseStrategyReservation = () => {
             strategyResolutionInFlightRef.current = false;
@@ -2254,6 +2279,22 @@ const DigitTradingLabInner = () => {
                 ? 'Add and enable at least one strategy.'
                 : null;
 
+    // ── Live ranked barrier preview (useEffect to avoid render-phase errors) ──
+    const [rankedBarrierPreview, setRankedBarrierPreview] = useState<{ digit: number; percentage: number } | null>(null);
+    useEffect(() => {
+        if (barrierMode !== 'ranked') { setRankedBarrierPreview(null); return; }
+        try {
+            const digits = getRankedDigits(quotes, streamDecimalPlaces, tickCount, barrierRank as PercentageRank);
+            if (!digits.length) { setRankedBarrierPreview(null); return; }
+            const sampleSize = Math.max(10, Math.round(tickCount));
+            const recentQuotes = (quotes.map(Number).filter(Number.isFinite) as number[]).slice(-sampleSize);
+            const precision = Number.isInteger(streamDecimalPlaces) && Number(streamDecimalPlaces) >= 0 ? Number(streamDecimalPlaces) : 2;
+            const allDigits = recentQuotes.map(q => { const d = Number(q.toFixed(Math.max(0, precision)).slice(-1)); return Number.isInteger(d) ? d : -1; }).filter(d => d >= 0);
+            const total = allDigits.length || 1;
+            setRankedBarrierPreview({ digit: digits[0], percentage: (allDigits.filter(d => d === digits[0]).length / total) * 100 });
+        } catch { setRankedBarrierPreview(null); }
+    }, [barrierMode, barrierRank, quotes.length, streamDecimalPlaces, tickCount]);
+
     return (
         <div className='dtl__scroll-wrap'>
             <div className='dtl'>
@@ -2264,7 +2305,12 @@ const DigitTradingLabInner = () => {
                     setTickCount={setTickCount}
                     barrier={barrier}
                     setBarrier={setBarrier}
+                    barrierMode={barrierMode}
+                    setBarrierMode={setBarrierMode}
+                    barrierRank={barrierRank}
+                    setBarrierRank={setBarrierRank}
                     mdEntryCondition={configs.matches_differs.entryCondition}
+                    rankedBarrierPreview={rankedBarrierPreview}
                 />
 
                 {contractType === 'over_under' && (
@@ -2451,7 +2497,7 @@ const DigitTradingLabInner = () => {
     );
 };
 
-// --------------- Config Section (unchanged) ---------------
+// --------------- Config Section ---------------
 type ConfigProps = {
     contractType: DigitContractType;
     setContractType: (t: DigitContractType) => void;
@@ -2459,18 +2505,26 @@ type ConfigProps = {
     setTickCount: (n: number) => void;
     barrier: number;
     setBarrier: (n: number) => void;
-    mdEntryCondition?: string; // matches/differs entry condition — controls barrier visibility
+    barrierMode: BarrierMode;
+    setBarrierMode: (m: BarrierMode) => void;
+    barrierRank: string;
+    setBarrierRank: (r: string) => void;
+    mdEntryCondition?: string;
+    rankedBarrierPreview: { digit: number; percentage: number } | null;
 };
 
-const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount, barrier, setBarrier, mdEntryCondition }: ConfigProps) => {
+const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount, barrier, setBarrier, barrierMode, setBarrierMode, barrierRank, setBarrierRank, mdEntryCondition, rankedBarrierPreview }: ConfigProps) => {
     const [open, setOpen] = useState(false);
+    const [rankOpen, setRankOpen] = useState(false);
     const ref = useRef<HTMLDivElement>(null);
+    const rankRef = useRef<HTMLDivElement>(null);
     const [localTick, setLocalTick] = useState(tickCount.toString());
     const [localBarrier, setLocalBarrier] = useState(barrier.toString());
 
     useEffect(() => { setLocalTick(tickCount.toString()); }, [tickCount]);
     useEffect(() => { setLocalBarrier(barrier.toString()); }, [barrier]);
     useOnClickOutside(ref, () => setOpen(false));
+    useOnClickOutside(rankRef, () => setRankOpen(false));
 
     const selected = CONTRACT_TYPES.find(t => t.value === contractType)?.label;
     const showBarrier = (contractType === 'over_under' || contractType === 'matches_differs') && !(contractType === 'matches_differs' && mdEntryCondition !== 'none');
@@ -2523,20 +2577,64 @@ const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount,
                 )}
                 {showBarrier && (
                     <div className='dtl__config-field'>
-                        <Text size='xs' color='less-prominent'>Barrier Digit (0 – 9)</Text>
-                        <input
-                            type='number'
-                            className='dtl__input'
-                            value={localBarrier}
-                            min={0}
-                            max={9}
-                            onChange={e => {
-                                const v = e.target.value;
-                                setLocalBarrier(v);
-                                if (v !== '') { const n = parseInt(v); if (!isNaN(n)) setBarrier(Math.min(9, Math.max(0, n))); }
-                            }}
-                            onBlur={() => setLocalBarrier(barrier.toString())}
-                        />
+                        <Text size='xs' color='less-prominent'>Barrier Source</Text>
+                        <div className='dtl__dropdown' style={{ marginBottom: 6 }}>
+                            <button
+                                className={classNames('dtl__dropdown-trigger', { 'dtl__dropdown-trigger--open': false })}
+                                onClick={() => setBarrierMode(barrierMode === 'manual' ? 'ranked' : 'manual')}
+                            >
+                                <Text size='s' color='prominent'>{BARRIER_MODE_OPTIONS.find(o => o.value === barrierMode)?.label || barrierMode}</Text>
+                                <Icon icon='IcChevronDown' className='dtl__chevron' />
+                            </button>
+                        </div>
+                        {barrierMode === 'manual' ? (
+                            <div style={{ marginTop: 6 }}>
+                                <Text size='xxs' color='less-prominent' style={{ marginBottom: 4 }}>Barrier Digit (0 – 9)</Text>
+                                <input
+                                    type='number'
+                                    className='dtl__input'
+                                    value={localBarrier}
+                                    min={0}
+                                    max={9}
+                                    onChange={e => {
+                                        const v = e.target.value;
+                                        setLocalBarrier(v);
+                                        if (v !== '') { const n = parseInt(v); if (!isNaN(n)) setBarrier(Math.min(9, Math.max(0, n))); }
+                                    }}
+                                    onBlur={() => setLocalBarrier(barrier.toString())}
+                                />
+                            </div>
+                        ) : (
+                            <div style={{ marginTop: 6 }}>
+                                <Text size='xxs' color='less-prominent' style={{ marginBottom: 4 }}>Ranked Digit from last {tickCount} ticks</Text>
+                                <div className='dtl__dropdown' ref={rankRef}>
+                                    <button className={classNames('dtl__dropdown-trigger', { 'dtl__dropdown-trigger--open': rankOpen })} onClick={() => setRankOpen(!rankOpen)}>
+                                        <Text size='s' color='prominent'>
+                                            {(() => {
+                                                const opt = PERCENTAGE_RANK_OPTIONS.find(o => o.value === barrierRank);
+                                                if (rankedBarrierPreview && opt) return `${opt.label} → Digit ${rankedBarrierPreview.digit} (${rankedBarrierPreview.percentage.toFixed(1)}%)`;
+                                                return opt?.label || barrierRank;
+                                            })()}
+                                        </Text>
+                                        <Icon icon='IcChevronDown' className={classNames('dtl__chevron', { 'dtl__chevron--open': rankOpen })} />
+                                    </button>
+                                    {rankOpen && (
+                                        <div className='dtl__dropdown-menu' style={{ maxHeight: 220, overflowY: 'auto' }}>
+                                            {PERCENTAGE_RANK_OPTIONS.map(o => (
+                                                <button key={o.value} className={classNames('dtl__dropdown-item', { 'dtl__dropdown-item--active': barrierRank === o.value })} onClick={() => { setBarrierRank(o.value); setRankOpen(false); }}>
+                                                    <Text size='s' color='prominent'>{o.label}</Text>
+                                                </button>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                                {rankedBarrierPreview && (
+                                    <Text size='xxs' color='general' style={{ marginTop: 4, opacity: 0.7 }}>
+                                        Live: digit {rankedBarrierPreview.digit} at {rankedBarrierPreview.percentage.toFixed(1)}%
+                                    </Text>
+                                )}
+                            </div>
+                        )}
                     </div>
                 )}
             </div>
