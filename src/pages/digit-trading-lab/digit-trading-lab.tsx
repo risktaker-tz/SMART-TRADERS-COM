@@ -103,6 +103,7 @@ import {
     PERCENTAGE_RANK_OPTIONS,
     PercentageRank,
     getRankedDigits,
+    getRankedDigitsFromDigits,
     RANKED_DIGIT_TEST_OPTIONS,
     RankedDigitTest,
     RankedGroupScope,
@@ -257,6 +258,7 @@ const evaluateCandleBackedCondition = (
 type StrategyAutoMarketState = {
     symbol: string;
     quotes: Array<number | string>;
+    digits: number[];
     decimalPlaces: number | null;
     revision: number;
     lastTickEpoch: number | null;
@@ -273,16 +275,14 @@ type StrategyAutoResult = {
     symbol: string;
     strategy: StrategyRule;
     signalKey: string;
-    quotes: Array<number | string>;
-    decimalPlaces: number | null;
+    digits: number[];
 };
 
 type ContinuousStrategyExecution = {
     symbol: string;
     strategy: StrategyRule;
     signalKey: string;
-    quotes: Array<number | string>;
-    decimalPlaces: number | null;
+    digits: number[];
 };
 
 type StrategyJournalEntry = {
@@ -322,9 +322,21 @@ const emitContractStatus = (data: number | Record<string, unknown>) => {
     safeEmit('contract.status', data);
 };
 
+// Extract last decimal digit from a raw price, matching useDigitStream's logic.
+const extractRawDigit = (quote: number | string, dp: number): number | null => {
+    const num = Number(quote);
+    if (!Number.isFinite(num)) return null;
+    const formatted = num.toFixed(Math.max(0, dp));
+    for (let i = formatted.length - 1; i >= 0; i--) {
+        const ch = formatted.charCodeAt(i);
+        if (ch >= 48 && ch <= 57) return ch - 48; // '0'-'9'
+    }
+    return null;
+};
+
 // --------------- Inner Component (inside Provider) ---------------
 const DigitTradingLabInner = () => {
-    const { quotes, decimalPlaces: streamDecimalPlaces, isLoading } = useDigitAnalysisContext();
+    const { quotes, digits: streamDigits, decimalPlaces: streamDecimalPlaces, isLoading } = useDigitAnalysisContext();
     const { client, chart_store, run_panel, summary_card, transactions, common } = useStore();
 
     // ── Active contract expiry tracking (for countdown display) ──
@@ -383,6 +395,7 @@ const DigitTradingLabInner = () => {
     const strategiesRef = useRef(strategies);
     const strategyExecutionSettingsRef = useRef(strategyExecutionSettings);
     const quotesRef = useRef(quotes);
+    const digitsRef = useRef(streamDigits);
     const decimalPlacesRef = useRef(streamDecimalPlaces);
     const quoteRevisionRef = useRef(0);
     const fastTradeRevisionRef = useRef<Record<DigitContractType, number>>({
@@ -398,7 +411,7 @@ const DigitTradingLabInner = () => {
     const strategyRuntimeRef = useRef<Record<string, StrategyRuntimeState>>({});
     const candleCacheRef = useRef<Record<string, { fetchedAt: number; requestedCount: number; candles: StrategyCandle[] }>>({});
     const autoStrategyResultsRef = useRef<StrategyAutoResult[]>([]);
-    const lastResolvedQuotesRef = useRef<{ quotes: Array<number | string>; decimalPlaces: number | null }>({ quotes: [], decimalPlaces: null });
+    const lastResolvedDigitsRef = useRef<number[]>([]);
     const activeStrategyIdsRef = useRef<Set<string>>(new Set());
     const executedStrategySignalsRef = useRef<Set<string>>(new Set());
     const continuousExecutionReadyRef = useRef<Record<DigitContractType, boolean>>({
@@ -437,6 +450,7 @@ const DigitTradingLabInner = () => {
         quotesRef.current = quotes;
         quoteRevisionRef.current += 1;
     }, [quotes]);
+    useEffect(() => { digitsRef.current = streamDigits; }, [streamDigits]);
     useEffect(() => { decimalPlacesRef.current = streamDecimalPlaces; }, [streamDecimalPlaces]);
 
     // Unsubscribe refs per contract type
@@ -728,7 +742,7 @@ const DigitTradingLabInner = () => {
             let rankedResolved = false;
             if (strategy.actionBarrierMode === 'ranked') {
                 try {
-                    const ranked = getRankedDigits(quotesRef.current, decimalPlacesRef.current, strategy.actionBarrierLookback || 1000, strategy.actionBarrierRank || 'most_1');
+                    const ranked = getRankedDigitsFromDigits(digitsRef.current, strategy.actionBarrierLookback || 1000, strategy.actionBarrierRank || 'most_1');
                     if (ranked?.length && typeof ranked[0] === 'number') { hedgeBarrier = ranked[0]; rankedResolved = true; }
                 } catch { /* fallback to actionValue */ }
             }
@@ -969,9 +983,8 @@ const DigitTradingLabInner = () => {
         // Ranked barrier resolution: override currentBarrier from tick history
         if (barrierModeRef.current === 'ranked' && (ct === 'over_under' || ct === 'matches_differs')) {
             try {
-                const ranked = getRankedDigits(
-                    quotesRef.current,
-                    decimalPlacesRef.current,
+                const ranked = getRankedDigitsFromDigits(
+                    digitsRef.current,
                     typeof tickCount === 'number' ? tickCount : 1000,
                     barrierRankRef.current,
                 );
@@ -998,9 +1011,8 @@ const DigitTradingLabInner = () => {
                 currentBarrier = triggeredStrategy.actionValue;
                 if (triggeredStrategy.actionBarrierMode === 'ranked') {
                     try {
-                        const rankedQuotes = continuousStrategy.quotes.length ? continuousStrategy.quotes : quotesRef.current;
-                        const rankedDp = continuousStrategy.decimalPlaces ?? decimalPlacesRef.current;
-                        const ranked = getRankedDigits(rankedQuotes, rankedDp, triggeredStrategy.actionBarrierLookback || 1000, triggeredStrategy.actionBarrierRank || 'most_1');
+                        const rankedDigits = continuousStrategy.digits.length ? continuousStrategy.digits : digitsRef.current;
+                        const ranked = getRankedDigitsFromDigits(rankedDigits, triggeredStrategy.actionBarrierLookback || 1000, triggeredStrategy.actionBarrierRank || 'most_1');
                         if (ranked?.length && typeof ranked[0] === 'number') { currentBarrier = ranked[0]; rankedBarrierResolved = true; }
                     } catch { /* fallback to actionValue */ }
                 }
@@ -1035,10 +1047,9 @@ const DigitTradingLabInner = () => {
                 currentBarrier = triggeredStrategy.actionValue;
                 if (triggeredStrategy.actionBarrierMode === 'ranked') {
                     try {
-                        const autoQuotes = ('quotes' in resolved && resolved.quotes?.length) ? resolved.quotes : quotesRef.current;
-                        const autoDp = 'decimalPlaces' in resolved ? resolved.decimalPlaces : decimalPlacesRef.current;
-                        lastResolvedQuotesRef.current = { quotes: autoQuotes, decimalPlaces: autoDp };
-                        const ranked = getRankedDigits(autoQuotes, autoDp, triggeredStrategy.actionBarrierLookback || 1000, triggeredStrategy.actionBarrierRank || 'most_1');
+                        const autoDigits = ('digits' in resolved && resolved.digits?.length) ? resolved.digits : digitsRef.current;
+                        lastResolvedDigitsRef.current = autoDigits;
+                        const ranked = getRankedDigitsFromDigits(autoDigits, triggeredStrategy.actionBarrierLookback || 1000, triggeredStrategy.actionBarrierRank || 'most_1');
                         if (ranked?.length && typeof ranked[0] === 'number') { currentBarrier = ranked[0]; rankedBarrierResolved = true; }
                     } catch { /* fallback to actionValue */ }
                 }
@@ -1214,8 +1225,7 @@ const DigitTradingLabInner = () => {
                     symbol: tradeSymbol,
                     strategy: triggeredStrategy,
                     signalKey: triggeredStrategySignalKey,
-                    quotes: lastResolvedQuotesRef.current.quotes.length ? [...lastResolvedQuotesRef.current.quotes] : [...quotesRef.current],
-                    decimalPlaces: lastResolvedQuotesRef.current.decimalPlaces ?? decimalPlacesRef.current,
+                    digits: lastResolvedDigitsRef.current.length ? [...lastResolvedDigitsRef.current] : [...digitsRef.current],
                 };
                 autoStrategyResultsRef.current = [];
                 strategyAutoScannerCleanupRef.current();
@@ -2138,8 +2148,7 @@ const DigitTradingLabInner = () => {
                                     symbol: state.symbol,
                                     strategy,
                                     signalKey: signalResolution.triggered.signal.signalKey,
-                                    quotes: [...state.quotes],
-                                    decimalPlaces: state.decimalPlaces,
+                                    digits: [...state.digits],
                                 });
                                 if (configsRef.current.strategy_builder.tickSpeed === 'fast') {
                                     scheduleTrade('strategy_builder', runGenerationRef.current.strategy_builder, 0);
@@ -2178,8 +2187,10 @@ const DigitTradingLabInner = () => {
                     ?? historyResponse?.history?.pip_size
                     ?? (api_base?.pip_sizes as Record<string, number>)?.[market.symbol];
                 const parsedPrecision = Number(rawPrecision);
+                const dp = Number.isInteger(parsedPrecision) && parsedPrecision >= 0 ? parsedPrecision : 2;
                 const quotes: Array<number | string> = (historyResponse?.history?.prices ?? [])
                     .slice(-requiredTickHistory);
+                const digits = quotes.map(q => extractRawDigit(q, dp)).filter((d): d is number => d !== null);
                 const historyTimes: number[] = (historyResponse?.history?.times ?? [])
                     .slice(-requiredTickHistory)
                     .map((epoch: unknown) => Number(epoch));
@@ -2187,7 +2198,8 @@ const DigitTradingLabInner = () => {
                 const state: StrategyAutoMarketState = {
                     symbol: market.symbol,
                     quotes,
-                    decimalPlaces: Number.isInteger(parsedPrecision) && parsedPrecision >= 0 ? parsedPrecision : 2,
+                    digits,
+                    decimalPlaces: dp,
                     revision: 1,
                     lastTickEpoch: Number.isFinite(latestHistoryEpoch) ? latestHistoryEpoch : null,
                     strategies: marketStrategies,
@@ -2214,8 +2226,11 @@ const DigitTradingLabInner = () => {
                     const tickEpoch = Number(subscriptionResponse.tick.epoch);
                     if (!Number.isFinite(tickEpoch) || tickEpoch !== state.lastTickEpoch) {
                         state.quotes.push(subscriptionResponse.tick.quote);
+                        const d = extractRawDigit(subscriptionResponse.tick.quote, state.decimalPlaces);
+                        if (d !== null) state.digits.push(d);
                         if (state.quotes.length > requiredTickHistory) {
                             state.quotes.splice(0, state.quotes.length - requiredTickHistory);
+                            state.digits.splice(0, state.digits.length - requiredTickHistory);
                         }
                         if (Number.isFinite(tickEpoch)) state.lastTickEpoch = tickEpoch;
                         state.revision += 1;
@@ -2230,8 +2245,11 @@ const DigitTradingLabInner = () => {
                     const tickEpoch = Number(data.tick.epoch);
                     if (Number.isFinite(tickEpoch) && tickEpoch === state.lastTickEpoch) return;
                     state.quotes.push(data.tick.quote);
+                    const d = extractRawDigit(data.tick.quote, state.decimalPlaces);
+                    if (d !== null) state.digits.push(d);
                     if (state.quotes.length > requiredTickHistory) {
                         state.quotes.splice(0, state.quotes.length - requiredTickHistory);
+                        state.digits.splice(0, state.digits.length - requiredTickHistory);
                     }
                     if (Number.isFinite(tickEpoch)) state.lastTickEpoch = tickEpoch;
                     state.revision += 1;

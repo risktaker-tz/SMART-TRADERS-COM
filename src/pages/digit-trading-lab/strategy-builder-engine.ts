@@ -793,9 +793,28 @@ export function getRankedDigits(
 ): number[] {
     const sampleSize = Math.max(10, Math.round(lookback));
     const digits = getDigitsFromQuotes(quotes, decimalPlaces, sampleSize);
+    return rankDigits(digits, sampleSize, rank);
+}
+
+/**
+ * Rank digits from a pre-extracted digit array (e.g. from a live tick stream).
+ * This avoids re-extracting digits from quotes via toFixed, which can produce
+ * wrong digits when decimalPlaces changed between ticks.
+ */
+export function getRankedDigitsFromDigits(
+    digits: number[],
+    lookback: number,
+    rank: PercentageRank,
+): number[] {
+    const sampleSize = Math.max(10, Math.round(lookback));
+    const window = digits.slice(-sampleSize);
+    return rankDigits(window, sampleSize, rank);
+}
+
+const rankDigits = (digits: number[], sampleSize: number, rank: PercentageRank): number[] => {
     if (digits.length < sampleSize) return [];
     const counts = Array(10).fill(0) as number[];
-    digits.forEach(digit => { counts[digit] += 1; });
+    digits.forEach(digit => { if (digit >= 0 && digit <= 9) counts[digit] += 1; });
     const most = Array.from({ length: 10 }, (_, digit) => digit)
         .sort((left, right) => counts[right] - counts[left] || left - right);
     const least = Array.from({ length: 10 }, (_, digit) => digit)
@@ -806,7 +825,7 @@ export function getRankedDigits(
     if (kind === 'least') return position >= 1 && position <= 9 ? [least[position - 1]] : [];
     if (kind === 'top') return most.slice(0, position);
     return least.slice(0, position);
-}
+};
 
 const resolveConditionTargets = (
     mode: ComparisonTargetMode,
