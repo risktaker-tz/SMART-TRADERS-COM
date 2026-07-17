@@ -1864,3 +1864,46 @@
         }
     }
 }
+
+// ═══════════════════════════════════════════════════════════════
+// BARRIER MODE TOGGLE (ConfigSection)
+// ═══════════════════════════════════════════════════════════════
+.dtl__barrier-mode-toggle {
+    display: flex;
+    gap: 0;
+    border: 1px solid var(--border-normal);
+    border-radius: 6px;
+    overflow: hidden;
+    width: 100%;
+    max-width: 18rem;
+}
+
+.dtl__barrier-mode-btn {
+    flex: 1;
+    padding: 0.5rem 0.75rem;
+    border: none;
+    background: transparent;
+    color: var(--text-general);
+    cursor: pointer;
+    font-size: 0.8rem;
+    transition: all 0.15s ease;
+    border-right: 1px solid var(--border-normal);
+
+    &:last-child {
+        border-right: none;
+    }
+
+    &:hover {
+        background: var(--text-prominent, rgba(255, 255, 255, 0.04));
+    }
+}
+
+.dtl__barrier-mode-btn--active {
+    background: var(--brand-red-coral, #e74c3c);
+    color: #fff;
+
+    &:hover {
+        background: var(--brand-red-coral, #e74c3c);
+        opacity: 0.9;
+    }
+}
