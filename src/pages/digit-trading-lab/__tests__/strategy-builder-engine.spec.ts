@@ -202,7 +202,9 @@ describe('Trading Lab Strategy Builder percentage rankings', () => {
         expect(getRankedDigits(quotes, 2, 10, 'most_2')).toEqual([2]);
         expect(getRankedDigits(quotes, 2, 10, 'top_3')).toEqual([1, 2, 3]);
         expect(getRankedDigits(quotes, 2, 10, 'bottom_2')).toHaveLength(2);
-        expect(getRankedDigits(quotes.slice(0, 9), 2, 10, 'most_1')).toEqual([]);
+        // Tick-analyser behaviour: compute from available data, not require exact sample size.
+        // 9 quotes with dp=2 → digits [1,1,2,2,3,3,4,5,6] → most_1 = 1 (count 2, tied with 2 and 3, but 1 < 2 < 3).
+        expect(getRankedDigits(quotes.slice(0, 9), 2, 10, 'most_1')).toEqual([1]);
     });
 
     it('tests ranked digits by parity, value, and group membership with ANY or ALL', () => {

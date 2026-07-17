@@ -762,6 +762,11 @@ export function getStrategyRequiredTickHistory(strategies: StrategyRule[]): numb
         ) {
             required = Math.max(required, strategy.confirmation.landing.percentageLookback);
         }
+
+        // Trade action ranked barrier needs its own lookback worth of digit history.
+        if (strategy.actionBarrierMode === 'ranked') {
+            required = Math.max(required, strategy.actionBarrierLookback);
+        }
     });
 
     return Math.min(MAX_PERCENTAGE_LOOKBACK, Math.max(2, required));
@@ -792,14 +797,14 @@ export function getRankedDigits(
     rank: PercentageRank,
 ): number[] {
     const sampleSize = Math.max(10, Math.round(lookback));
-    const digits = getDigitsFromQuotes(quotes, decimalPlaces, sampleSize);
-    return rankDigits(digits, sampleSize, rank);
+    const digits = getDigitsFromQuotes(quotes, decimalPlaces);
+    return rankDigitsFromWindow(digits, sampleSize, rank);
 }
 
 /**
  * Rank digits from a pre-extracted digit array (e.g. from a live tick stream).
- * This avoids re-extracting digits from quotes via toFixed, which can produce
- * wrong digits when decimalPlaces changed between ticks.
+ * Matches the tick analyser: always computes from the last N available digits,
+ * using percentage distribution like calculateDigitPercentages in digit-stats.ts.
  */
 export function getRankedDigitsFromDigits(
     digits: number[],
@@ -807,18 +812,36 @@ export function getRankedDigitsFromDigits(
     rank: PercentageRank,
 ): number[] {
     const sampleSize = Math.max(10, Math.round(lookback));
-    const window = digits.slice(-sampleSize);
-    return rankDigits(window, sampleSize, rank);
+    return rankDigitsFromWindow(digits, sampleSize, rank);
 }
 
-const rankDigits = (digits: number[], sampleSize: number, rank: PercentageRank): number[] => {
-    if (digits.length < sampleSize) return [];
+/**
+ * Core ranking — mirrors exactly what the tick analyser does:
+ * 1. Take the last sampleSize digits (or fewer if buffer hasn't filled)
+ * 2. Count occurrences of each digit 0-9
+ * 3. Compute percentage = (count * 100) / total  (same as digit-stats.ts)
+ * 4. Sort by count descending, tie-break by digit ascending
+ * 5. Resolve the requested rank position
+ */
+const rankDigitsFromWindow = (digits: number[], sampleSize: number, rank: PercentageRank): number[] => {
+    const window = digits.slice(-sampleSize);
+    if (window.length === 0) return [];
+
+    // Step 1-2: Count digit occurrences (identical to tick analyser)
     const counts = Array(10).fill(0) as number[];
-    digits.forEach(digit => { if (digit >= 0 && digit <= 9) counts[digit] += 1; });
+    window.forEach(digit => { if (digit >= 0 && digit <= 9) counts[digit] += 1; });
+
+    // Step 3: Compute percentages (matches calculateDigitPercentages in digit-stats.ts)
+    const total = counts.reduce((sum, c) => sum + c, 0);
+    if (total === 0) return [];
+
+    // Step 4: Sort by count descending, then digit ascending (matches tick analyser + findRankedDigits)
     const most = Array.from({ length: 10 }, (_, digit) => digit)
         .sort((left, right) => counts[right] - counts[left] || left - right);
     const least = Array.from({ length: 10 }, (_, digit) => digit)
         .sort((left, right) => counts[left] - counts[right] || left - right);
+
+    // Step 5: Resolve the requested rank
     const [kind, rawPosition] = rank.split('_');
     const position = Number(rawPosition);
     if (kind === 'most') return position >= 1 && position <= 9 ? [most[position - 1]] : [];
