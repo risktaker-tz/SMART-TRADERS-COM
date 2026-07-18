@@ -4959,16 +4959,23 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                     />
                                     <NumberField
                                         label=''
-                                        hint='Count'
+                                        hint={config.activationTrigger === 'drawdown' || config.activationTrigger === 'profit_target' ? 'Amount ($)' : 'Count'}
                                         value={config.activationCount}
-                                        onChange={v => updateConfig(contractType, { activationCount: Math.max(1, Math.round(v)) })}
-                                        min={1} step={1}
+                                        onChange={v => updateConfig(contractType, { activationCount: (config.activationTrigger === 'drawdown' || config.activationTrigger === 'profit_target') ? Math.max(0.01, Math.round(v * 100) / 100) : Math.max(1, Math.round(v)) })}
+                                        min={config.activationTrigger === 'drawdown' || config.activationTrigger === 'profit_target' ? 0.01 : 1}
+                                        step={config.activationTrigger === 'drawdown' || config.activationTrigger === 'profit_target' ? 0.5 : 1}
                                         noLabel
                                         suffix={config.activationTrigger === 'loss'
                                             ? 'consecutive loss(es)'
                                             : config.activationTrigger === 'win'
                                                 ? 'consecutive win(s)'
-                                                : 'recovery win(s)'}
+                                                : config.activationTrigger === 'drawdown'
+                                                    ? 'down ($)'
+                                                    : config.activationTrigger === 'profit_target'
+                                                        ? 'profit ($)'
+                                                        : config.activationTrigger === 'total_trades'
+                                                            ? 'trade(s)'
+                                                            : 'recovery win(s)'}
                                     />
                                 </div>
                                 <Text size='xxs' color='less-prominent' className='dtl__mm-activation-hint'>
@@ -4976,6 +4983,12 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                         ? 'Money management kicks in after this many consecutive losses'
                                         : config.activationTrigger === 'win'
                                         ? 'Money management kicks in after this many consecutive wins'
+                                        : config.activationTrigger === 'drawdown'
+                                        ? 'Money management kicks in when session P&L drops to or below this amount'
+                                        : config.activationTrigger === 'profit_target'
+                                        ? 'Money management kicks in when session P&L reaches or exceeds this amount'
+                                        : config.activationTrigger === 'total_trades'
+                                        ? 'Money management kicks in after this many total trades (win or loss)'
                                         : 'Money management starts after the configured recovery wins and continues until PnL is positive.'}
                                 </Text>
                             </div>

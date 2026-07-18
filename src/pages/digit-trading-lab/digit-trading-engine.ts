@@ -11,7 +11,7 @@ export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'compound_wi
 export type TickSpeed = 'normal' | 'medium' | 'fast';
 export type ExecutionMode = 'conditions' | 'continuous';
 export type DurationUnit = 't' | 's' | 'm' | 'h' | 'd';
-export type ActivationTrigger = 'loss' | 'win' | 'recovery_win';
+export type ActivationTrigger = 'loss' | 'win' | 'recovery_win' | 'drawdown' | 'total_trades' | 'profit_target';
 export type PredictionSide = 'over' | 'under' | 'even' | 'odd' | 'matches' | 'differs' | 'rise' | 'fall' | 'only_ups' | 'only_downs';
 export type StakeMode = 'fixed' | 'percentage';
 export type EntryCondition = 'none' | 'second_least_to_least';
@@ -140,6 +140,9 @@ export const ACTIVATION_OPTIONS: { value: ActivationTrigger; label: string }[] =
     { value: 'loss', label: 'After Loss(es)' },
     { value: 'win', label: 'After Win(s)' },
     { value: 'recovery_win', label: 'After Recovery Win(s)' },
+    { value: 'drawdown', label: 'After Drawdown' },
+    { value: 'total_trades', label: 'After N Trades' },
+    { value: 'profit_target', label: 'After Profit Target' },
 ];
 
 export function getMmParamLabel(mmType: MmType): string {
@@ -276,6 +279,7 @@ export function calculateNextStake(
         activationTrigger, activationCount,
         consecutiveLosses, consecutiveWins,
         isRecoveryMode, recoveryWins,
+        session.sessionPnl, session.totalTrades,
     );
 
     if (activationLevel === 0 || mmType === 'none') return roundStake(effectiveBase);
@@ -321,15 +325,34 @@ function getActivationLevel(
     consecutiveWins: number,
     isRecoveryMode: boolean,
     recoveryWins: number,
+    sessionPnl: number,
+    totalTrades: number,
 ): number {
     if (!trigger) return 0;
-    const threshold = Math.max(1, Math.floor(count || 1));
-    const qualifyingRuns = trigger === 'loss'
-        ? consecutiveLosses
-        : trigger === 'win'
-            ? consecutiveWins
-            : isRecoveryMode ? recoveryWins : 0;
-    return qualifyingRuns < threshold ? 0 : qualifyingRuns - threshold + 1;
+
+    switch (trigger) {
+        case 'drawdown': {
+            const threshold = Math.max(0.01, Math.abs(count || 1));
+            return sessionPnl <= -threshold ? 1 : 0;
+        }
+        case 'profit_target': {
+            const threshold = Math.max(0.01, Math.abs(count || 1));
+            return sessionPnl >= threshold ? 1 : 0;
+        }
+        case 'total_trades': {
+            const threshold = Math.max(1, Math.floor(count || 1));
+            return totalTrades >= threshold ? 1 : 0;
+        }
+        default: {
+            const threshold = Math.max(1, Math.floor(count || 1));
+            const qualifyingRuns = trigger === 'loss'
+                ? consecutiveLosses
+                : trigger === 'win'
+                    ? consecutiveWins
+                    : isRecoveryMode ? recoveryWins : 0;
+            return qualifyingRuns < threshold ? 0 : qualifyingRuns - threshold + 1;
+        }
+    }
 }
 
 /**
