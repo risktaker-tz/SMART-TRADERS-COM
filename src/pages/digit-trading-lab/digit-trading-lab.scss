@@ -1244,6 +1244,7 @@
         }
 
         &--number { width: 7rem; }
+        &--verb { width: 6.5rem; }
         &--mode { width: 14rem; }
         &--dropdown { width: 16rem; }
         &--quantifier { width: 8rem; }
@@ -2032,12 +2033,12 @@
     }
 }
 
-// NOT chip — inline within the condition sentence
+// NOT chip — only for sources without ARE/IS dropdown (live_candle, market_structure, time, streak)
 .dtl__strategy-negate-chip {
     display: inline-block;
-    font-size: 0.7rem;
+    font-size: 0.65rem;
     font-weight: 800;
-    color: rgba(255, 255, 255, 0.15);
+    color: rgba(255, 255, 255, 0.18);
     cursor: pointer;
     user-select: none;
     padding: 0.05rem 0.3rem;

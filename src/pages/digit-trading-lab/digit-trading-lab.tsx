@@ -3488,11 +3488,14 @@ const StrategyConditionEditor: React.FC<{
         <div className='dtl__strategy-condition-row'>
             <div className='dtl__strategy-condition-marker'>{marker}</div>
             <div className='dtl__strategy-composer'>
-                <span
-                    className={classNames('dtl__strategy-negate-chip', { 'dtl__strategy-negate-chip--active': !!condition.negate })}
-                    onClick={() => update({ negate: !condition.negate })}
-                    title={condition.negate ? 'Remove NOT' : 'Negate this condition'}
-                >NOT</span>
+                {/* For sources without ARE/IS verb, show a small NOT toggle */}
+                {!isWindowedSource && condition.source !== 'indicator' && condition.source !== 'percentage' && (
+                    <span
+                        className={classNames('dtl__strategy-negate-chip', { 'dtl__strategy-negate-chip--active': !!condition.negate })}
+                        onClick={() => update({ negate: !condition.negate })}
+                        title={condition.negate ? 'Remove NOT' : 'Negate this condition'}
+                    >NOT</span>
+                )}
                 {isWindowedSource && <span className='dtl__strategy-word'>{condition.source === 'percentage' ? 'IN LAST' : 'LAST'}</span>}
                 {isWindowedSource && (
                     <div className='dtl__strategy-control dtl__strategy-control--number'>
@@ -3552,7 +3555,9 @@ const StrategyConditionEditor: React.FC<{
 
                 {condition.source === 'digits' && (
                     <>
-                        <span className='dtl__strategy-word'>ARE</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--verb'>
+                            <DropdownField label='Negate' value={condition.negate ? 'are_not' : 'are'} options={[{ value: 'are', label: 'ARE' }, { value: 'are_not', label: 'ARE NOT' }]} onChange={value => update({ negate: value === 'are_not' })} noLabel />
+                        </div>
                         <div className='dtl__strategy-control dtl__strategy-control--condition'>
                             <DropdownField label='Digit condition' value={condition.digitOperator} options={DIGIT_CONDITION_OPTIONS} onChange={value => update({ digitOperator: value as DigitConditionOperator })} noLabel />
                         </div>
@@ -3617,7 +3622,9 @@ const StrategyConditionEditor: React.FC<{
 
                 {condition.source === 'moves' && (
                     <>
-                        <span className='dtl__strategy-word'>ARE</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--verb'>
+                            <DropdownField label='Negate' value={condition.negate ? 'are_not' : 'are'} options={[{ value: 'are', label: 'ARE' }, { value: 'are_not', label: 'ARE NOT' }]} onChange={value => update({ negate: value === 'are_not' })} noLabel />
+                        </div>
                         <div className='dtl__strategy-control dtl__strategy-control--condition'>
                             <DropdownField label='Movement condition' value={condition.movementOperator} options={MOVE_CONDITION_OPTIONS} onChange={value => update({ movementOperator: value as MovementConditionOperator })} noLabel />
                         </div>
@@ -3633,7 +3640,9 @@ const StrategyConditionEditor: React.FC<{
                         <div className='dtl__strategy-control dtl__strategy-control--unit'>
                             <DropdownField label='Candle timeframe unit' value={condition.candleTimeframeUnit} options={candleTimeframeOptions} onChange={value => update({ candleTimeframeUnit: value as CandleTimeframeUnit })} noLabel />
                         </div>
-                        <span className='dtl__strategy-word'>ARE</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--verb'>
+                            <DropdownField label='Negate' value={condition.negate ? 'are_not' : 'are'} options={[{ value: 'are', label: 'ARE' }, { value: 'are_not', label: 'ARE NOT' }]} onChange={value => update({ negate: value === 'are_not' })} noLabel />
+                        </div>
                         <div className='dtl__strategy-control dtl__strategy-control--condition'>
                             <DropdownField
                                 label='Candle direction'
@@ -3662,7 +3671,9 @@ const StrategyConditionEditor: React.FC<{
                         <div className='dtl__strategy-control dtl__strategy-control--rank'>
                             <DropdownField label='Digit percentage rank' value={condition.percentageRank} options={PERCENTAGE_RANK_OPTIONS} onChange={value => update({ percentageRank: value as PercentageRank })} noLabel />
                         </div>
-                        <span className='dtl__strategy-word'>{rankIsGroup(condition.percentageRank) ? 'ARE' : 'IS'}</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--verb'>
+                            <DropdownField label='Negate' value={condition.negate ? (rankIsGroup(condition.percentageRank) ? 'are_not' : 'is_not') : (rankIsGroup(condition.percentageRank) ? 'are' : 'is')} options={rankIsGroup(condition.percentageRank) ? [{ value: 'are', label: 'ARE' }, { value: 'are_not', label: 'ARE NOT' }] : [{ value: 'is', label: 'IS' }, { value: 'is_not', label: 'IS NOT' }]} onChange={value => update({ negate: value === 'are_not' || value === 'is_not' })} noLabel />
+                        </div>
                         <div className='dtl__strategy-control dtl__strategy-control--condition'>
                             <DropdownField label='Ranked digit test' value={condition.percentageTest} options={RANKED_DIGIT_TEST_OPTIONS} onChange={value => update({ percentageTest: value as RankedDigitTest })} noLabel />
                         </div>
@@ -3762,7 +3773,9 @@ const StrategyConditionEditor: React.FC<{
                         <div className='dtl__strategy-control dtl__strategy-control--condition'>
                             <DropdownField label='Left indicator' value={condition.indicatorLeft} options={INDICATOR_OPERAND_OPTIONS} onChange={value => update({ indicatorLeft: value as IndicatorOperand })} noLabel />
                         </div>
-                        <span className='dtl__strategy-word'>IS</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--verb'>
+                            <DropdownField label='Negate' value={condition.negate ? 'is_not' : 'is'} options={[{ value: 'is', label: 'IS' }, { value: 'is_not', label: 'IS NOT' }]} onChange={value => update({ negate: value === 'is_not' })} noLabel />
+                        </div>
                         <div className='dtl__strategy-control dtl__strategy-control--condition'>
                             <DropdownField label='Indicator comparison' value={condition.indicatorComparison} options={[{ value: 'above', label: 'Above' }, { value: 'below', label: 'Below' }]} onChange={value => update({ indicatorComparison: value as IndicatorComparison })} noLabel />
                         </div>
