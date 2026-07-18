@@ -3488,6 +3488,11 @@ const StrategyConditionEditor: React.FC<{
         <div className='dtl__strategy-condition-row'>
             <div className='dtl__strategy-condition-marker'>{marker}</div>
             <div className='dtl__strategy-composer'>
+                <span
+                    className={classNames('dtl__strategy-negate-chip', { 'dtl__strategy-negate-chip--active': !!condition.negate })}
+                    onClick={() => update({ negate: !condition.negate })}
+                    title={condition.negate ? 'Remove NOT' : 'Negate this condition'}
+                >NOT</span>
                 {isWindowedSource && <span className='dtl__strategy-word'>{condition.source === 'percentage' ? 'IN LAST' : 'LAST'}</span>}
                 {isWindowedSource && (
                     <div className='dtl__strategy-control dtl__strategy-control--number'>
@@ -3906,10 +3911,6 @@ const StrategyConditionEditor: React.FC<{
                 )}
             </div>
             <div className='dtl__strategy-condition-actions'>
-                <label className='dtl__strategy-negate-toggle' title={condition.negate ? 'Remove NOT' : 'Negate this condition'}>
-                    <input type='checkbox' checked={!!condition.negate} onChange={event => update({ negate: event.target.checked })} />
-                    <span>NOT</span>
-                </label>
                 {removable && (
                     <button className='dtl__strategy-action-btn dtl__strategy-action-btn--remove' onClick={onDelete} title='Remove condition' aria-label='Remove condition'>
                         <span aria-hidden='true'>&minus;</span>

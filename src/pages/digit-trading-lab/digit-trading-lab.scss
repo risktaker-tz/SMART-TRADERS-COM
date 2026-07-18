@@ -2032,29 +2032,33 @@
     }
 }
 
-// NOT toggle
-.dtl__strategy-negate-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.15rem;
+// NOT chip — inline within the condition sentence
+.dtl__strategy-negate-chip {
+    display: inline-block;
+    font-size: 0.7rem;
+    font-weight: 800;
+    color: rgba(255, 255, 255, 0.15);
     cursor: pointer;
-    font-size: 0.55rem;
-    font-weight: 700;
-    color: #f59e0b;
-    opacity: 0.7;
+    user-select: none;
+    padding: 0.05rem 0.3rem;
+    border-radius: 3px;
+    transition: color 0.15s, background 0.15s;
+    letter-spacing: 0.04em;
     text-transform: uppercase;
-    letter-spacing: 0.03em;
-    margin-right: 0.2rem;
 
-    input {
-        width: 0.75rem;
-        height: 0.75rem;
-        cursor: pointer;
+    &:hover {
+        color: rgba(245, 158, 11, 0.5);
+        background: rgba(245, 158, 11, 0.06);
     }
 
-    &:has(input:checked) {
-        opacity: 1;
+    &--active {
         color: #f59e0b;
+        background: rgba(245, 158, 11, 0.12);
+
+        &:hover {
+            color: #d97706;
+            background: rgba(245, 158, 11, 0.18);
+        }
     }
 }
 
