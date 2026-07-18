@@ -68,6 +68,7 @@ export interface SessionState {
     losses: number;
     lastProfit: number;
     isWaitingForSettlement: boolean;
+    mmActiveTrades: number; // trades executed while MM activation condition is continuously true
 }
 
 // ───────────── Defaults ─────────────
@@ -108,6 +109,7 @@ export const DEFAULT_SESSION: SessionState = {
     losses: 0,
     lastProfit: 0,
     isWaitingForSettlement: false,
+    mmActiveTrades: 0,
 };
 
 // ───────────── Mapping: prediction → Deriv contract_type ─────────────
@@ -280,6 +282,7 @@ export function calculateNextStake(
         consecutiveLosses, consecutiveWins,
         isRecoveryMode, recoveryWins,
         session.sessionPnl, session.totalTrades,
+        session.mmActiveTrades,
     );
 
     if (activationLevel === 0 || mmType === 'none') return roundStake(effectiveBase);
@@ -327,21 +330,22 @@ function getActivationLevel(
     recoveryWins: number,
     sessionPnl: number,
     totalTrades: number,
+    mmActiveTrades: number,
 ): number {
     if (!trigger) return 0;
 
     switch (trigger) {
         case 'drawdown': {
             const threshold = Math.max(0.01, Math.abs(count || 1));
-            return sessionPnl <= -threshold ? 1 : 0;
+            return sessionPnl <= -threshold ? mmActiveTrades : 0;
         }
         case 'profit_target': {
             const threshold = Math.max(0.01, Math.abs(count || 1));
-            return sessionPnl >= threshold ? 1 : 0;
+            return sessionPnl >= threshold ? mmActiveTrades : 0;
         }
         case 'total_trades': {
             const threshold = Math.max(1, Math.floor(count || 1));
-            return totalTrades >= threshold ? 1 : 0;
+            return totalTrades < threshold ? 0 : totalTrades - threshold + 1;
         }
         default: {
             const threshold = Math.max(1, Math.floor(count || 1));
@@ -496,6 +500,23 @@ export function processTradeResult(
     }
     if (config.tradeLimit > 0 && newSession.totalTrades >= config.tradeLimit) {
         return { session: newSession, shouldStop: true, stopReason: 'Trade limit reached', nextStake: config.baseStake };
+    }
+
+    // Update mmActiveTrades: increment if activation condition is met, reset if not.
+    // This drives evolving MM levels for drawdown/profit_target triggers.
+    if (config.activationTrigger === 'drawdown') {
+        const threshold = Math.max(0.01, Math.abs(config.activationCount || 1));
+        newSession.mmActiveTrades = newSession.sessionPnl <= -threshold
+            ? newSession.mmActiveTrades + 1
+            : 0;
+    } else if (config.activationTrigger === 'profit_target') {
+        const threshold = Math.max(0.01, Math.abs(config.activationCount || 1));
+        newSession.mmActiveTrades = newSession.sessionPnl >= threshold
+            ? newSession.mmActiveTrades + 1
+            : 0;
+    } else {
+        // For consecutive-based triggers, mmActiveTrades is unused — keep at 0
+        newSession.mmActiveTrades = 0;
     }
 
     const nextStake = calculateNextStake(config, newSession, 0); // balance passed from caller
