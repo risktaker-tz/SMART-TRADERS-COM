@@ -148,11 +148,17 @@ export interface StrategyConfirmation {
     maximumNeutralBodyPercent: number;
 }
 
+export interface ConditionGroup {
+    id: string;
+    conditions: StrategyCondition[];
+}
+
 export interface StrategyRule {
     id: string;
     enabled: boolean;
     logic: StrategyLogic;
     conditions: StrategyCondition[];
+    conditionGroups: ConditionGroup[];
     breakout: StrategyBreakout;
     confirmation: StrategyConfirmation;
     action: PredictionSide;
@@ -429,9 +435,15 @@ export const createDefaultCondition = (source: StrategyConditionSource = 'digits
     marketStructureImpulseAtrMultiplier: 1.5,
 });
 
+export const createDefaultConditionGroup = (conditions?: StrategyCondition[]): ConditionGroup => ({
+    id: createId('group'),
+    conditions: conditions ? conditions.slice(0, 20) : [createDefaultCondition()],
+});
+
 export const createDefaultStrategyDraft = (): StrategyDraft => ({
     logic: 'all',
     conditions: [createDefaultCondition()],
+    conditionGroups: [createDefaultConditionGroup()],
     breakout: { enabled: false, landing: createDefaultLandingRule() },
     confirmation: {
         mode: 'none',
@@ -651,6 +663,17 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
     const conditions = Array.isArray(rule.conditions) && rule.conditions.length
         ? rule.conditions.slice(0, 20).map((condition, index) => normalizeStrategyCondition(condition, `condition-${index}`))
         : [legacyCondition(rule)];
+    const normalizeGroupConditions = (raw: unknown[]): StrategyCondition[] =>
+        raw.slice(0, 20).map((condition, index) => normalizeStrategyCondition(condition, `group-condition-${index}`));
+    const hasMultiGroups = Array.isArray(rule.conditionGroups) && rule.conditionGroups.length > 1;
+    const conditionGroups: ConditionGroup[] = hasMultiGroups
+        ? rule.conditionGroups.slice(0, 10).map((group, index) => ({
+              id: String(group.id || `group-${index}`),
+              conditions: Array.isArray(group.conditions) && group.conditions.length
+                  ? normalizeGroupConditions(group.conditions)
+                  : [normalizeStrategyCondition(createDefaultCondition(), `group-${index}-condition-0`)],
+          }))
+        : [{ id: createId('group'), conditions }];
     const confirmationMode = optionIncludes(CONFIRMATION_MODE_OPTIONS, rule.confirmation?.mode)
         ? rule.confirmation.mode
         : fallback.confirmation.mode;
@@ -664,6 +687,7 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
         enabled: rule.enabled !== false,
         logic: rule.logic === 'any' ? 'any' : 'all',
         conditions,
+        conditionGroups,
         breakout: {
             enabled: rule.breakout?.enabled === true,
             landing: normalizeLanding(rule.breakout?.landing),
@@ -749,15 +773,17 @@ export function getStrategyRequiredTickHistory(strategies: StrategyRule[]): numb
     let required = 2;
 
     strategies.filter(strategy => strategy.enabled).forEach(strategy => {
-        strategy.conditions.forEach(condition => {
-            if (condition.source === 'percentage') required = Math.max(required, condition.percentageLookback);
-            if (condition.source === 'digits') {
-                required = Math.max(required, condition.lookback);
-                if (condition.digitTargetMode === 'ranked' && conditionRequiresValue(condition.digitOperator)) {
-                    required = Math.max(required, condition.digitTargetLookback);
+        strategy.conditionGroups.forEach(group => {
+            group.conditions.forEach(condition => {
+                if (condition.source === 'percentage') required = Math.max(required, condition.percentageLookback);
+                if (condition.source === 'digits') {
+                    required = Math.max(required, condition.lookback);
+                    if (condition.digitTargetMode === 'ranked' && conditionRequiresValue(condition.digitOperator)) {
+                        required = Math.max(required, condition.digitTargetLookback);
+                    }
                 }
-            }
-            if (condition.source === 'moves') required = Math.max(required, condition.lookback + 1);
+                if (condition.source === 'moves') required = Math.max(required, condition.lookback + 1);
+            });
         });
 
         if (strategy.breakout.enabled && strategy.breakout.landing.type === 'ranked') {
@@ -1046,13 +1072,31 @@ export function combineConditionSignals(
     strategy: StrategyRule,
     signals: StrategySignal[],
 ): StrategySignal {
-    if (!strategy.conditions.length || signals.length !== strategy.conditions.length) return { matched: false, signalKey: '' };
-    const matched = strategy.logic === 'all' ? signals.every(signal => signal.matched) : signals.some(signal => signal.matched);
-    if (!matched) return { matched: false, signalKey: '' };
-    const keys = signals
-        .map((signal, index) => signal.matched ? `${strategy.conditions[index].id}:${signal.signalKey}` : '')
-        .filter(Boolean);
-    return { matched: true, signalKey: `setup:${strategy.id}:${strategy.logic}:${keys.join('|')}` };
+    const groups = strategy.conditionGroups;
+    if (!groups.length) return { matched: false, signalKey: '' };
+    let signalIndex = 0;
+    const evaluateGroup = (group: ConditionGroup): { matched: boolean; signalKey: string } => {
+        const groupSignals: StrategySignal[] = [];
+        for (const condition of group.conditions) {
+            if (signalIndex >= signals.length) return { matched: false, signalKey: '' };
+            groupSignals.push(signals[signalIndex]);
+            signalIndex += 1;
+        }
+        if (!groupSignals.length || groupSignals.length !== group.conditions.length) return { matched: false, signalKey: '' };
+        const allMatched = groupSignals.every(signal => signal.matched);
+        if (!allMatched) return { matched: false, signalKey: '' };
+        const keys = groupSignals
+            .map((signal, i) => signal.matched ? `${group.conditions[i].id}:${signal.signalKey}` : '')
+            .filter(Boolean);
+        return { matched: true, signalKey: `group:${group.id}:${keys.join('|')}` };
+    };
+    const mainGroup = evaluateGroup(groups[0]);
+    if (!mainGroup.matched) return { matched: false, signalKey: '' };
+    if (groups.length === 1) return { matched: true, signalKey: `setup:${strategy.id}:groups:${mainGroup.signalKey}` };
+    const orIfGroups = groups.slice(1);
+    const matchedOrIf = orIfGroups.some(group => evaluateGroup(group).matched);
+    if (!matchedOrIf) return { matched: false, signalKey: '' };
+    return { matched: true, signalKey: `setup:${strategy.id}:groups:${mainGroup.signalKey}` };
 }
 
 export function evaluateLandingRule(
@@ -1137,14 +1181,29 @@ export const isLatestDigitInsideSetup = (
     quotes: Array<number | string>,
     decimalPlaces: number | null,
 ) : boolean | null => {
-    const digitConditions = strategy.conditions.filter(condition => condition.source === 'digits');
-    if (!digitConditions.length) return null;
-    const matches = digitConditions.map(condition => evaluateStrategyCondition(
+    const allDigitConditions = strategy.conditionGroups.flatMap(group =>
+        group.conditions.filter(condition => condition.source === 'digits'),
+    );
+    if (!allDigitConditions.length) return null;
+    const mainDigitConditions = strategy.conditionGroups[0].conditions
+        .filter(condition => condition.source === 'digits');
+    const mainMatches = mainDigitConditions.map(condition => evaluateStrategyCondition(
         { ...condition, lookback: 1, countMode: 'exact' },
         quotes,
         decimalPlaces,
     ).matched);
-    return strategy.logic === 'all' ? matches.every(Boolean) : matches.some(Boolean);
+    const mainAllMatched = mainMatches.length > 0 && mainMatches.every(Boolean);
+    if (strategy.conditionGroups.length === 1) return mainAllMatched;
+    const orIfGroupsMatched = strategy.conditionGroups.slice(1).some(group => {
+        const digitConditions = group.conditions.filter(condition => condition.source === 'digits');
+        if (!digitConditions.length) return true;
+        return digitConditions.every(condition => evaluateStrategyCondition(
+            { ...condition, lookback: 1, countMode: 'exact' },
+            quotes,
+            decimalPlaces,
+        ).matched);
+    });
+    return mainAllMatched && orIfGroupsMatched;
 };
 
 const confirmationBreakoutMatches = (
@@ -1378,7 +1437,12 @@ export function describeLandingRule(landing: LandingRule): string {
 }
 
 export function describeStrategy(strategy: StrategyRule): string {
-    const joinedConditions = strategy.conditions.map(describeCondition).join(strategy.logic === 'all' ? ' AND ' : ' OR ');
+    const describeGroup = (group: ConditionGroup, index: number): string => {
+        const prefix = index === 0 ? 'IF ' : 'OR IF ';
+        const joinedConditions = group.conditions.map(describeCondition).join(' AND ');
+        return `${prefix}${joinedConditions}`;
+    };
+    const joinedGroups = strategy.conditionGroups.map(describeGroup).join(', ');
     const breakout = strategy.breakout.enabled ? `, wait for ${describeLandingRule(strategy.breakout.landing)}` : '';
     const digitConfirmationTiming = strategy.confirmation.mode === 'digit_sequence_breakout'
         ? `breakout within ${pluralize(strategy.confirmation.timeoutTicks, 'tick')}`
@@ -1410,5 +1474,5 @@ export function describeStrategy(strategy: StrategyRule): string {
             : strategy.actionDurationUnit === 'm'
                 ? 'minute'
                 : strategy.actionDurationUnit === 'h' ? 'hour' : 'day';
-    return `IF ${joinedConditions}${breakout}${confirmation}, THEN trade ${title(strategy.action)}${barrier} for ${pluralize(strategy.actionDuration, durationUnit)}`;
+    return `${joinedGroups}${breakout}${confirmation}, THEN trade ${title(strategy.action)}${barrier} for ${pluralize(strategy.actionDuration, durationUnit)}`;
 }

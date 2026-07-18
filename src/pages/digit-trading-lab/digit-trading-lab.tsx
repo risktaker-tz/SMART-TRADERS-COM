@@ -70,10 +70,12 @@ import {
     combineConditionSignals,
     ComparisonTargetMode,
     ConditionCountMode,
+    ConditionGroup,
     conditionRequiresValue,
     CONFIRMATION_MODE_OPTIONS,
     ConfirmationMode,
     createDefaultCondition,
+    createDefaultConditionGroup,
     createDefaultStrategyDraft,
     createStrategyRule,
     describeStrategy,
@@ -671,18 +673,20 @@ const DigitTradingLabInner = () => {
         for (const strategy of enabledStrategies) {
             const conditionSignals: StrategySignal[] = [];
 
-            for (const condition of strategy.conditions) {
-                if (!CANDLE_ANALYSIS_SOURCES.has(condition.source)) {
-                    conditionSignals.push(evaluateStrategyCondition(
-                        condition,
-                        quotesRef.current,
-                        decimalPlacesRef.current,
-                    ));
-                    continue;
+            for (const group of strategy.conditionGroups) {
+                for (const condition of group.conditions) {
+                    if (!CANDLE_ANALYSIS_SOURCES.has(condition.source)) {
+                        conditionSignals.push(evaluateStrategyCondition(
+                            condition,
+                            quotesRef.current,
+                            decimalPlacesRef.current,
+                        ));
+                        continue;
+                    }
+                    const granularity = getConditionGranularity(condition);
+                    const candles = await getCandles(granularity, getConditionCandleCount(condition));
+                    conditionSignals.push(evaluateCandleBackedCondition(condition, candles, quotesRef.current, serverEpoch));
                 }
-                const granularity = getConditionGranularity(condition);
-                const candles = await getCandles(granularity, getConditionCandleCount(condition));
-                conditionSignals.push(evaluateCandleBackedCondition(condition, candles, quotesRef.current, serverEpoch));
             }
 
             const setupSignal = combineConditionSignals(strategy, conditionSignals);
@@ -2216,14 +2220,16 @@ const DigitTradingLabInner = () => {
                         const revision = state.revision;
                         for (const strategy of state.strategies) {
                             if (activeStrategyIdsRef.current.has(strategy.id)) continue;
-                            const conditionSignals: StrategySignal[] = strategy.conditions.map(condition => {
-                                if (!CANDLE_ANALYSIS_SOURCES.has(condition.source)) {
-                                    return evaluateStrategyCondition(condition, quoteSnapshot, state.decimalPlaces);
-                                }
-                                const granularity = getConditionGranularity(condition);
-                                const candles = state.candles[String(granularity)]?.candles || [];
-                                return evaluateCandleBackedCondition(condition, candles, quoteSnapshot, nowEpoch);
-                            });
+                            const conditionSignals: StrategySignal[] = strategy.conditionGroups.flatMap(group =>
+                                group.conditions.map(condition => {
+                                    if (!CANDLE_ANALYSIS_SOURCES.has(condition.source)) {
+                                        return evaluateStrategyCondition(condition, quoteSnapshot, state.decimalPlaces);
+                                    }
+                                    const granularity = getConditionGranularity(condition);
+                                    const candles = state.candles[String(granularity)]?.candles || [];
+                                    return evaluateCandleBackedCondition(condition, candles, quoteSnapshot, nowEpoch);
+                                }),
+                            );
                             const setupSignal = combineConditionSignals(strategy, conditionSignals);
                             let externalConfirmation: StrategySignal | undefined;
                             if (strategy.confirmation.mode === 'candle_pattern') {
@@ -3274,8 +3280,12 @@ interface StrategyBuilderEditorProps {
 const toStrategyDraft = (strategy: StrategyRule): StrategyDraft => ({
     logic: strategy.logic,
     conditions: strategy.conditions.map(condition => ({ ...condition })),
+    conditionGroups: strategy.conditionGroups.map(group => ({
+        id: group.id,
+        conditions: group.conditions.map(condition => ({ ...condition })),
+    })),
     breakout: { ...strategy.breakout, landing: { ...strategy.breakout.landing } },
-    confirmation: { ...strategy.confirmation, landing: { ...strategy.confirmation.landing } },
+    confirmation: { ...strategy.confirmation, landing: { ...strategy.confirmation.landing }, reappearanceLanding: { ...strategy.confirmation.reappearanceLanding } },
     action: strategy.action,
     actionValue: strategy.actionValue,
     actionBarrierMode: strategy.actionBarrierMode,
@@ -3371,11 +3381,16 @@ const LandingRuleEditor: React.FC<{
 const StrategyConditionEditor: React.FC<{
     condition: StrategyCondition;
     index: number;
-    logic: 'all' | 'any';
+    marker: string;
     removable: boolean;
+    onInsert: (label: 'IF' | 'AND') => void;
     onChange: (condition: StrategyCondition) => void;
     onDelete: () => void;
-}> = ({ condition, index, logic, removable, onChange, onDelete }) => {
+    canAddConditions: boolean;
+}> = ({ condition, index, marker, removable, onInsert, onChange, onDelete, canAddConditions }) => {
+    const [insertMenuOpen, setInsertMenuOpen] = useState(false);
+    const insertMenuRef = useRef<HTMLDivElement>(null);
+    useOnClickOutside(insertMenuRef, () => setInsertMenuOpen(false));
     const update = (patch: Partial<StrategyCondition>) => onChange(normalizeStrategyCondition({ ...condition, ...patch }));
     const changeSource = (value: string) => onChange(normalizeStrategyCondition({
         ...createDefaultCondition(value as StrategyConditionSource),
@@ -3401,7 +3416,7 @@ const StrategyConditionEditor: React.FC<{
 
     return (
         <div className='dtl__strategy-condition-row'>
-            <div className='dtl__strategy-condition-marker'>{index === 0 ? 'IF' : logic === 'all' ? 'AND' : 'OR'}</div>
+            <div className='dtl__strategy-condition-marker'>{marker}</div>
             <div className='dtl__strategy-composer'>
                 {isWindowedSource && <span className='dtl__strategy-word'>{condition.source === 'percentage' ? 'IN LAST' : 'LAST'}</span>}
                 {isWindowedSource && (
@@ -3732,12 +3747,31 @@ const StrategyConditionEditor: React.FC<{
                     </>
                 )}
             </div>
-            {removable && (
-                <button className='dtl__strategy-delete dtl__strategy-delete--condition' onClick={onDelete} title='Delete condition' aria-label='Delete condition'>
-                    <Icon icon='IcTrash' aria-hidden='true' />
-                    <span>Remove</span>
-                </button>
-            )}
+            <div className='dtl__strategy-condition-actions'>
+                {removable && (
+                    <button className='dtl__strategy-action-btn dtl__strategy-action-btn--remove' onClick={onDelete} title='Remove condition' aria-label='Remove condition'>
+                        <span aria-hidden='true'>&minus;</span>
+                    </button>
+                )}
+                {canAddConditions && (
+                    <div className='dtl__strategy-insert-menu' ref={insertMenuRef}>
+                        <button
+                            className='dtl__strategy-action-btn dtl__strategy-action-btn--add'
+                            onClick={() => setInsertMenuOpen(current => !current)}
+                            title='Add condition below'
+                            aria-label='Add condition below'
+                        >
+                            <span aria-hidden='true'>+</span>
+                        </button>
+                        {insertMenuOpen && (
+                            <div className='dtl__strategy-insert-popup'>
+                                <button onClick={() => { onInsert('IF'); setInsertMenuOpen(false); }}>IF</button>
+                                <button onClick={() => { onInsert('AND'); setInsertMenuOpen(false); }}>AND</button>
+                            </div>
+                        )}
+                    </div>
+                )}
+            </div>
         </div>
     );
 };
@@ -3793,8 +3827,52 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
         setEditingId(null);
     };
 
-    const updateCondition = (id: string, nextCondition: StrategyCondition) => {
-        updateDraft({ conditions: draft.conditions.map(condition => condition.id === id ? nextCondition : condition) });
+    const updateCondition = (groupId: string, conditionId: string, nextCondition: StrategyCondition) => {
+        const nextGroups = draft.conditionGroups.map(group =>
+            group.id === groupId
+                ? { ...group, conditions: group.conditions.map(c => c.id === conditionId ? nextCondition : c) }
+                : group,
+        );
+        const nextConditions = nextGroups.flatMap(group => group.conditions);
+        updateDraft({ conditionGroups: nextGroups, conditions: nextConditions });
+    };
+
+    const deleteCondition = (groupId: string, conditionId: string) => {
+        const nextGroups = draft.conditionGroups.map(group =>
+            group.id === groupId
+                ? { ...group, conditions: group.conditions.filter(c => c.id !== conditionId) }
+                : group,
+        );
+        const nextConditions = nextGroups.flatMap(group => group.conditions);
+        updateDraft({ conditionGroups: nextGroups, conditions: nextConditions });
+    };
+
+    const insertCondition = (groupId: string, afterIndex: number, label: 'IF' | 'AND') => {
+        const newCondition = createDefaultCondition();
+        const nextGroups = draft.conditionGroups.map(group => {
+            if (group.id !== groupId) return group;
+            const insertAt = afterIndex + 1;
+            const conditions = [...group.conditions];
+            if (conditions.length >= 20) return group;
+            conditions.splice(insertAt, 0, newCondition);
+            return { ...group, conditions };
+        });
+        const nextConditions = nextGroups.flatMap(group => group.conditions);
+        updateDraft({ conditionGroups: nextGroups, conditions: nextConditions });
+    };
+
+    const addOrIfGroup = () => {
+        if (draft.conditionGroups.length >= 10) return;
+        const newGroup = createDefaultConditionGroup();
+        const nextGroups = [...draft.conditionGroups, newGroup];
+        const nextConditions = nextGroups.flatMap(group => group.conditions);
+        updateDraft({ conditionGroups: nextGroups, conditions: nextConditions });
+    };
+
+    const deleteGroup = (groupId: string) => {
+        const nextGroups = draft.conditionGroups.filter(group => group.id !== groupId);
+        const nextConditions = nextGroups.flatMap(group => group.conditions);
+        updateDraft({ conditionGroups: nextGroups, conditions: nextConditions });
     };
 
     const changeAction = (value: string) => {
@@ -3914,42 +3992,45 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
 
             <div className='dtl__strategy-conditions-header'>
                 <Text size='xs' weight='bold' color='less-prominent'>SETUP CONDITIONS</Text>
-                {draft.conditions.length > 1 && (
-                    <div className='dtl__strategy-logic'>
-                        <span>Require</span>
-                        <div className='dtl__strategy-control dtl__strategy-control--logic'>
-                            <DropdownField
-                                label='Condition logic'
-                                value={draft.logic}
-                                options={[{ value: 'all', label: 'ALL' }, { value: 'any', label: 'ANY' }]}
-                                onChange={value => updateDraft({ logic: value as 'all' | 'any' })}
-                                noLabel
-                            />
-                        </div>
-                    </div>
-                )}
             </div>
 
-            <div className='dtl__strategy-conditions'>
-                {draft.conditions.map((condition, index) => (
-                    <StrategyConditionEditor
-                        key={condition.id}
-                        condition={condition}
-                        index={index}
-                        logic={draft.logic}
-                        removable={draft.conditions.length > 1}
-                        onChange={nextCondition => updateCondition(condition.id, nextCondition)}
-                        onDelete={() => updateDraft({ conditions: draft.conditions.filter(item => item.id !== condition.id) })}
-                    />
-                ))}
-            </div>
+            {draft.conditionGroups.map((group, groupIndex) => (
+                <div key={group.id} className='dtl__strategy-condition-group'>
+                    <div className='dtl__strategy-conditions'>
+                        {group.conditions.map((condition, condIndex) => {
+                            const marker = condIndex === 0
+                                ? (groupIndex === 0 ? 'IF' : 'OR IF')
+                                : 'AND';
+                            return (
+                                <StrategyConditionEditor
+                                    key={condition.id}
+                                    condition={condition}
+                                    index={condIndex}
+                                    marker={marker}
+                                    removable={group.conditions.length > 1}
+                                    canAddConditions={group.conditions.length < 20}
+                                    onInsert={label => insertCondition(group.id, condIndex, label)}
+                                    onChange={nextCondition => updateCondition(group.id, condition.id, nextCondition)}
+                                    onDelete={() => deleteCondition(group.id, condition.id)}
+                                />
+                            );
+                        })}
+                    </div>
+                    {groupIndex > 0 && (
+                        <button className='dtl__strategy-delete dtl__strategy-delete--group' onClick={() => deleteGroup(group.id)} title='Remove group' aria-label='Remove OR IF group'>
+                            <Icon icon='IcTrash' aria-hidden='true' />
+                            <span>Remove Group</span>
+                        </button>
+                    )}
+                </div>
+            ))}
 
             <button
-                className='dtl__strategy-secondary-action'
-                onClick={() => updateDraft({ conditions: [...draft.conditions, createDefaultCondition()] })}
-                disabled={draft.conditions.length >= 20}
+                className='dtl__strategy-secondary-action dtl__strategy-secondary-action--or-if'
+                onClick={addOrIfGroup}
+                disabled={draft.conditionGroups.length >= 10}
             >
-                Add Condition
+                OR IF
             </button>
 
             <div className='dtl__strategy-optional'>

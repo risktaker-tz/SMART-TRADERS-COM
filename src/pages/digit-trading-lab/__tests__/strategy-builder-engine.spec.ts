@@ -292,17 +292,44 @@ describe('Trading Lab Strategy Builder candle and logic conditions', () => {
         expect(evaluateCandleCondition(condition, [...extended, { epoch: 240, open: 102, close: 101 }], 301).matched).toBe(false);
     });
 
-    it('combines setup conditions using simple ALL or ANY logic', () => {
+    it('combines setup conditions using group-based ALL logic', () => {
         const conditions = [createDefaultCondition('digits'), createDefaultCondition('moves')];
-        const all = strategy({ conditions, logic: 'all' });
-        const any = strategy({ conditions, logic: 'any' });
+        const rule = strategy({ conditions });
         const signals = [
             { matched: true, signalKey: 'digit-window' },
             { matched: false, signalKey: 'move-window' },
         ];
 
-        expect(combineConditionSignals(all, signals).matched).toBe(false);
-        expect(combineConditionSignals(any, signals).matched).toBe(true);
+        expect(combineConditionSignals(rule, signals).matched).toBe(false);
+    });
+
+    it('requires main group ALL and allows OR IF groups as alternatives', () => {
+        const condA = { ...createDefaultCondition('digits'), digitOperator: 'even' as const };
+        const condC = { ...createDefaultCondition('digits'), digitOperator: 'odd' as const, lookback: 1 };
+        const rule = strategy({
+            conditionGroups: [
+                { id: 'g0', conditions: [condA] },
+                { id: 'g1', conditions: [condC] },
+            ],
+        });
+
+        const mainPassesOrIfPasses = [
+            { matched: true, signalKey: 'digit-even' },
+            { matched: true, signalKey: 'digit-odd' },
+        ];
+        expect(combineConditionSignals(rule, mainPassesOrIfPasses).matched).toBe(true);
+
+        const mainPassesOrIfFails = [
+            { matched: true, signalKey: 'digit-even' },
+            { matched: false, signalKey: 'digit-odd' },
+        ];
+        expect(combineConditionSignals(rule, mainPassesOrIfFails).matched).toBe(false);
+
+        const mainFailsOrIfPasses = [
+            { matched: false, signalKey: 'digit-even' },
+            { matched: true, signalKey: 'digit-odd' },
+        ];
+        expect(combineConditionSignals(rule, mainFailsOrIfPasses).matched).toBe(false);
     });
 });
 
