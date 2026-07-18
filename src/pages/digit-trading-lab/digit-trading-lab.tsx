@@ -4109,26 +4109,22 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                                 onChange={landing => updateDraft({ confirmation: { ...draft.confirmation, landing } })}
                             />
                         )}
-                        {usesReappearanceConfirmation && (
-                            <>
-                                <label className='dtl__strategy-landing-toggle'>
-                                    <input
-                                        type='checkbox'
-                                        checked={draft.confirmation.reappearanceLandingEnabled}
-                                        onChange={event => updateDraft({ confirmation: { ...draft.confirmation, reappearanceLandingEnabled: event.target.checked } })}
-                                    />
-                                    <span className='dtl__strategy-auto-track' aria-hidden='true' />
-                                    <span className='dtl__strategy-word'>REAPPEARANCE</span>
-                                    <span className='dtl__strategy-landing-status'>{draft.confirmation.reappearanceLandingEnabled ? 'Enabled' : 'Optional'}</span>
-                                </label>
-                                {draft.confirmation.reappearanceLandingEnabled && (
-                                    <LandingRuleEditor
-                                        label='REAPPEARANCE LANDS ON'
-                                        landing={draft.confirmation.reappearanceLanding}
-                                        onChange={reappearanceLanding => updateDraft({ confirmation: { ...draft.confirmation, reappearanceLanding } })}
-                                    />
-                                )}
-                            </>
+                        <label className='dtl__strategy-landing-toggle'>
+                            <input
+                                type='checkbox'
+                                checked={draft.confirmation.reappearanceLandingEnabled}
+                                onChange={event => updateDraft({ confirmation: { ...draft.confirmation, reappearanceLandingEnabled: event.target.checked } })}
+                            />
+                            <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                            <span className='dtl__strategy-word'>REAPPEARANCE</span>
+                            <span className='dtl__strategy-landing-status'>{draft.confirmation.reappearanceLandingEnabled ? 'Enabled' : 'Optional'}</span>
+                        </label>
+                        {draft.confirmation.reappearanceLandingEnabled && (
+                            <LandingRuleEditor
+                                label='REAPPEARANCE LANDS ON'
+                                landing={draft.confirmation.reappearanceLanding}
+                                onChange={reappearanceLanding => updateDraft({ confirmation: { ...draft.confirmation, reappearanceLanding } })}
+                            />
                         )}
                     </>
                 )}
