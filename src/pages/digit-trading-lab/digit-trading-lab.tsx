@@ -85,10 +85,14 @@ import {
     DigitGroupPreset,
     duplicateStrategyRule,
     evaluateCandleCondition,
+    evaluateStreakCondition,
     evaluateStrategyCondition,
+    findTriggeredGroupIndex,
     getCandleTimeframeSeconds,
     getStrategyDurationLimits,
     getStrategyRequiredTickHistory,
+    STREAK_TYPE_OPTIONS,
+    TIME_CONDITION_OPTIONS,
     INDICATOR_OPERAND_OPTIONS,
     LANDING_RULE_OPTIONS,
     landingRequiresGroup,
@@ -447,6 +451,8 @@ const DigitTradingLabInner = () => {
         strategy_builder: 0,
     });
     const strategyNextEligibleAtRef = useRef<Record<string, number>>({});
+    const strategyLastTradeTickRef = useRef<Record<string, number>>({});
+    const strategyTriggeredGroupRef = useRef<Record<string, number>>({});
     const strategySettlementUnsubsRef = useRef<Set<() => void>>(new Set());
     const hedgeBatchInFlightRef = useRef(false);
     const hedgeCyclePnlRef = useRef(0);
@@ -630,6 +636,10 @@ const DigitTradingLabInner = () => {
             if (settings.mode !== 'multiple') return true;
             if (strategyLegSessionsRef.current[strategy.id]?.isRunning === false) return false;
             if ((strategyNextEligibleAtRef.current[strategy.id] || 0) > Date.now()) return false;
+            if (strategy.cooldownTicks && strategy.cooldownTicks > 0) {
+                const cooldownRemaining = quoteRevisionRef.current - (strategyLastTradeTickRef.current[strategy.id] || 0);
+                if (cooldownRemaining < strategy.cooldownTicks) return false;
+            }
             const openContracts = strategyOpenContractCountRef.current[strategy.id] || 0;
             return openContracts === 0 || (strategyConfig.tickSpeed === 'fast' && strategyConfig.mmType === 'none');
         });
@@ -675,7 +685,15 @@ const DigitTradingLabInner = () => {
 
             for (const group of strategy.conditionGroups) {
                 for (const condition of group.conditions) {
-                    if (!CANDLE_ANALYSIS_SOURCES.has(condition.source)) {
+                    if (!CANDLE_ANALYSIS_SOURCES.has(condition.source) && condition.source !== 'time' && condition.source !== 'streak') {
+                        conditionSignals.push(evaluateStrategyCondition(
+                            condition,
+                            quotesRef.current,
+                            decimalPlacesRef.current,
+                        ));
+                        continue;
+                    }
+                    if (condition.source === 'time' || condition.source === 'streak') {
                         conditionSignals.push(evaluateStrategyCondition(
                             condition,
                             quotesRef.current,
@@ -686,6 +704,26 @@ const DigitTradingLabInner = () => {
                     const granularity = getConditionGranularity(condition);
                     const candles = await getCandles(granularity, getConditionCandleCount(condition));
                     conditionSignals.push(evaluateCandleBackedCondition(condition, candles, quotesRef.current, serverEpoch));
+                }
+            }
+
+            // Handle streak conditions with session context
+            for (const group of strategy.conditionGroups) {
+                for (let ci = 0; ci < group.conditions.length; ci++) {
+                    const condition = group.conditions[ci];
+                    if (condition.source === 'streak') {
+                        const legSession = strategyLegSessionsRef.current[strategy.id];
+                        const currentStreak = condition.streakType === 'win'
+                            ? (legSession?.currentWinStreak ?? 0)
+                            : condition.streakType === 'loss'
+                                ? (legSession?.currentLossStreak ?? 0)
+                                : (legSession?.totalTrades ?? 0);
+                        const flatIndex = strategy.conditionGroups.slice(0, strategy.conditionGroups.indexOf(group))
+                            .reduce((sum, g) => sum + g.conditions.length, 0) + ci;
+                        if (flatIndex < conditionSignals.length) {
+                            conditionSignals[flatIndex] = evaluateStreakCondition(condition, currentStreak);
+                        }
+                    }
                 }
             }
 
@@ -714,6 +752,8 @@ const DigitTradingLabInner = () => {
                 externalConfirmation,
             );
             strategyRuntimeRef.current[strategy.id] = runtimeResult.state;
+            const triggeredGroupIdx = findTriggeredGroupIndex(strategy, conditionSignals);
+            strategyTriggeredGroupRef.current[strategy.id] = triggeredGroupIdx;
             candidates.push({ strategy, signal: runtimeResult.signal });
         }
 
@@ -900,6 +940,10 @@ const DigitTradingLabInner = () => {
             aggregate.isRunning = runningLoopRef.current[ct] && !stopReason;
             sessionsRef.current = { ...sessionsRef.current, [ct]: aggregate };
             setSessions(previous => ({ ...previous, [ct]: aggregate }));
+            // Track cooldown ticks for each hedge leg
+            for (const strategyId of Object.keys(settledProfits)) {
+                strategyLastTradeTickRef.current[strategyId] = quoteRevisionRef.current;
+            }
             activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
 
             const starts = new Set(Object.values(settledContracts)
@@ -1069,11 +1113,30 @@ const DigitTradingLabInner = () => {
                 triggeredStrategySignalKey = 'signalKey' in resolved ? resolved.signalKey : resolved.signal.signalKey;
                 activeStrategyIdsRef.current.add(triggeredStrategy.id);
                 if ('symbol' in resolved) tradeSymbol = resolved.symbol;
-                prediction = triggeredStrategy.action;
-                currentBarrier = triggeredStrategy.actionValue;
-                if (triggeredStrategy.actionBarrierMode === 'ranked') {
+                // Apply per-OR-IF-group action override if the triggered group has one
+                const triggeredGroupIdx2 = strategyTriggeredGroupRef.current[triggeredStrategy.id] ?? 0;
+                const triggeredGroup = triggeredStrategy.conditionGroups[triggeredGroupIdx2];
+                const groupOverride = triggeredGroup?.actionOverride;
+                if (groupOverride) {
+                    prediction = groupOverride.action;
+                    currentBarrier = groupOverride.actionValue ?? triggeredStrategy.actionValue;
+                    tradeDuration = groupOverride.actionDuration ?? triggeredStrategy.actionDuration;
+                    tradeDurationUnit = groupOverride.actionDurationUnit ?? triggeredStrategy.actionDurationUnit;
+                    if (groupOverride.actionBarrierMode === 'ranked') {
+                        // ranked barrier handling will follow below
+                    }
+                } else {
+                    prediction = triggeredStrategy.action;
+                }
+                if (!groupOverride) {
+                    currentBarrier = triggeredStrategy.actionValue;
+                }
+                const effectiveBarrierMode = groupOverride?.actionBarrierMode || triggeredStrategy.actionBarrierMode;
+                if (effectiveBarrierMode === 'ranked') {
                     // Auto-scan: use pre-computed ranked barrier from signal time — no re-computation, no fallback.
                     // Non-auto (manual): compute from the live chart stream which IS the trade market.
+                    const effectiveBarrierRank = groupOverride?.actionBarrierRank || triggeredStrategy.actionBarrierRank;
+                    const effectiveBarrierLookback = groupOverride?.actionBarrierLookback || triggeredStrategy.actionBarrierLookback;
                     const precomputed = 'rankedBarrierDigit' in resolved && typeof resolved.rankedBarrierDigit === 'number'
                         ? resolved.rankedBarrierDigit
                         : null;
@@ -1083,7 +1146,7 @@ const DigitTradingLabInner = () => {
                     } else if (!config.strategyAutoMarkets) {
                         // Non-auto mode: digitsRef.current is the live chart stream for the trade market.
                         try {
-                            const ranked = getRankedDigitsFromDigits(digitsRef.current, triggeredStrategy.actionBarrierLookback || 1000, triggeredStrategy.actionBarrierRank || 'most_1');
+                            const ranked = getRankedDigitsFromDigits(digitsRef.current, effectiveBarrierLookback || 1000, effectiveBarrierRank || 'most_1');
                             if (ranked?.length && typeof ranked[0] === 'number') { currentBarrier = ranked[0]; rankedBarrierResolved = true; }
                         } catch { /* will abort below */ }
                     }
@@ -1095,8 +1158,10 @@ const DigitTradingLabInner = () => {
                         return;
                     }
                 }
-                tradeDuration = triggeredStrategy.actionDuration;
-                tradeDurationUnit = triggeredStrategy.actionDurationUnit;
+                if (!groupOverride) {
+                    tradeDuration = triggeredStrategy.actionDuration;
+                    tradeDurationUnit = triggeredStrategy.actionDurationUnit;
+                }
             }
         }
 
@@ -1595,6 +1660,9 @@ const DigitTradingLabInner = () => {
                     strategyNextEligibleAtRef.current[strategyId] = latestSpeed === 'fast'
                         ? 0
                         : Date.now() + getTickDelay(latestSpeed);
+                    if (strategyId) {
+                        strategyLastTradeTickRef.current[strategyId] = quoteRevisionRef.current;
+                    }
                     if (!riskResult.shouldStop && !allSelectedLegsStopped && runningLoopRef.current[ct] && latestSpeed !== 'fast') {
                         scheduleTrade(ct, generation, getTickDelay(latestSpeed));
                     }
@@ -3283,6 +3351,7 @@ const toStrategyDraft = (strategy: StrategyRule): StrategyDraft => ({
     conditionGroups: strategy.conditionGroups.map(group => ({
         id: group.id,
         conditions: group.conditions.map(condition => ({ ...condition })),
+        actionOverride: group.actionOverride ? { ...group.actionOverride } : undefined,
     })),
     breakout: { ...strategy.breakout, landing: { ...strategy.breakout.landing } },
     confirmation: { ...strategy.confirmation, landing: { ...strategy.confirmation.landing }, reappearanceLanding: { ...strategy.confirmation.reappearanceLanding } },
@@ -3293,6 +3362,7 @@ const toStrategyDraft = (strategy: StrategyRule): StrategyDraft => ({
     actionBarrierLookback: strategy.actionBarrierLookback,
     actionDuration: strategy.actionDuration,
     actionDurationUnit: strategy.actionDurationUnit,
+    cooldownTicks: strategy.cooldownTicks,
 });
 
 const InlineTextField: React.FC<{
@@ -3444,7 +3514,12 @@ const StrategyConditionEditor: React.FC<{
                         <DropdownField
                             label='Quantity rule'
                             value={condition.countMode}
-                            options={[{ value: 'exact', label: 'Exact' }, { value: 'at_least', label: 'or More' }]}
+                            options={[
+                                { value: 'exact', label: 'Exact' },
+                                { value: 'at_least', label: 'or More' },
+                                { value: 'at_most', label: 'or Fewer' },
+                                { value: 'consecutive', label: 'Consecutive' },
+                            ]}
                             onChange={value => update({ countMode: value as ConditionCountMode })}
                             noLabel
                         />
@@ -3462,6 +3537,8 @@ const StrategyConditionEditor: React.FC<{
                             { value: 'live_candle', label: 'Live Candle Segment' },
                             { value: 'indicator', label: 'Indicators' },
                             { value: 'market_structure', label: 'Market Structure' },
+                            { value: 'time', label: 'Time' },
+                            { value: 'streak', label: 'Streak' },
                         ]}
                         onChange={changeSource}
                         noLabel
@@ -3515,7 +3592,22 @@ const StrategyConditionEditor: React.FC<{
                                 )}
                             </>
                         )}
+                        {condition.digitOperator === 'range' && (
+                            <>
+                                <NumberField label='Range min' value={condition.digitValue} onChange={value => update({ digitValue: Math.round(value) })} min={0} max={9} step={1} noLabel />
+                                <span className='dtl__strategy-word'>TO</span>
+                                <NumberField label='Range max' value={condition.digitValueMax ?? condition.digitValue} onChange={value => update({ digitValueMax: Math.round(value) })} min={0} max={9} step={1} noLabel />
+                            </>
+                        )}
                     </>
+                )}
+                {condition.source === 'digits' && condition.digitOperator === 'match' && (
+                    <InlineTextField
+                        label='Match digits (comma-separated, e.g. 3,5,7)'
+                        value={condition.digitValues || ''}
+                        onChange={value => update({ digitValues: value })}
+                        placeholder='e.g. 3,5,7'
+                    />
                 )}
 
                 {condition.source === 'moves' && (
@@ -3746,8 +3838,78 @@ const StrategyConditionEditor: React.FC<{
                         </details>
                     </>
                 )}
+
+                {condition.source === 'time' && (
+                    <>
+                        <span className='dtl__strategy-word'>WHEN</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--condition'>
+                            <DropdownField
+                                label='Time condition type'
+                                value={condition.timeCondition || 'second_in_minute'}
+                                options={TIME_CONDITION_OPTIONS}
+                                onChange={value => update({ timeCondition: value as any })}
+                                noLabel
+                            />
+                        </div>
+                        <span className='dtl__strategy-word'>BETWEEN</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--number'>
+                            <NumberField
+                                label='Start second'
+                                value={condition.timeStart ?? 0}
+                                onChange={value => update({ timeStart: Math.round(value) })}
+                                min={0}
+                                max={condition.timeCondition === 'second_in_minute' ? 59 : 3599}
+                                step={1}
+                                noLabel
+                            />
+                        </div>
+                        <span className='dtl__strategy-word'>AND</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--number'>
+                            <NumberField
+                                label='End second'
+                                value={condition.timeEnd ?? (condition.timeCondition === 'second_in_minute' ? 29 : 1800)}
+                                onChange={value => update({ timeEnd: Math.round(value) })}
+                                min={0}
+                                max={condition.timeCondition === 'second_in_minute' ? 59 : 3599}
+                                step={1}
+                                noLabel
+                            />
+                        </div>
+                    </>
+                )}
+
+                {condition.source === 'streak' && (
+                    <>
+                        <span className='dtl__strategy-word'>WHEN</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--condition'>
+                            <DropdownField
+                                label='Streak type'
+                                value={condition.streakType || 'loss'}
+                                options={STREAK_TYPE_OPTIONS}
+                                onChange={value => update({ streakType: value as any })}
+                                noLabel
+                            />
+                        </div>
+                        <span className='dtl__strategy-word'>STREAK REACHES</span>
+                        <div className='dtl__strategy-control dtl__strategy-control--number'>
+                            <NumberField
+                                label='Streak count'
+                                value={condition.streakCount ?? 3}
+                                onChange={value => update({ streakCount: Math.round(value) })}
+                                min={1}
+                                max={1000}
+                                step={1}
+                                noLabel
+                            />
+                        </div>
+                    </>
+                )}
             </div>
             <div className='dtl__strategy-condition-actions'>
+                <label className='dtl__strategy-negate-toggle' title={condition.negate ? 'Remove NOT' : 'Negate this condition'}>
+                    <input type='checkbox' checked={!!condition.negate} onChange={event => update({ negate: event.target.checked })} />
+                    <span>NOT</span>
+                </label>
                 {removable && (
                     <button className='dtl__strategy-action-btn dtl__strategy-action-btn--remove' onClick={onDelete} title='Remove condition' aria-label='Remove condition'>
                         <span aria-hidden='true'>&minus;</span>
@@ -4022,6 +4184,72 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                             <span>Remove Group</span>
                         </button>
                     )}
+                    {groupIndex > 0 && (
+                        <details className='dtl__strategy-advanced-settings dtl__strategy-group-action-override'>
+                            <summary>Custom action for this OR IF group</summary>
+                            <div className='dtl__strategy-settings-grid'>
+                                <label className='dtl__strategy-check'>
+                                    <input
+                                        type='checkbox'
+                                        checked={!!group.actionOverride}
+                                        onChange={event => {
+                                            const nextGroups = draft.conditionGroups.map(g =>
+                                                g.id === group.id
+                                                    ? { ...g, actionOverride: event.target.checked ? { action: draft.action } : undefined }
+                                                    : g,
+                                            );
+                                            updateDraft({ conditionGroups: nextGroups });
+                                        }}
+                                    />
+                                    <span>Use custom action</span>
+                                </label>
+                                {group.actionOverride && (
+                                    <>
+                                        <DropdownField
+                                            label='Group action'
+                                            value={group.actionOverride.action}
+                                            options={STRATEGY_ACTION_OPTIONS}
+                                            onChange={value => {
+                                                const nextGroups = draft.conditionGroups.map(g =>
+                                                    g.id === group.id
+                                                        ? { ...g, actionOverride: { ...g.actionOverride!, action: value as PredictionSide, actionDurationUnit: ['rise', 'fall'].includes(value) ? g.actionOverride!.actionDurationUnit : 't' } }
+                                                        : g,
+                                                );
+                                                updateDraft({ conditionGroups: nextGroups });
+                                            }}
+                                        />
+                                        {actionRequiresBarrier(group.actionOverride.action) && (
+                                            <>
+                                                <DropdownField label='Barrier mode' value={group.actionOverride.actionBarrierMode || 'manual'} options={[{ value: 'manual', label: 'Fixed Digit' }, { value: 'ranked', label: 'Ranked Digit' }]} onChange={value => {
+                                                    const nextGroups = draft.conditionGroups.map(g => g.id === group.id ? { ...g, actionOverride: { ...g.actionOverride!, actionBarrierMode: value as BarrierMode } } : g);
+                                                    updateDraft({ conditionGroups: nextGroups });
+                                                }} />
+                                                {(group.actionOverride.actionBarrierMode || 'manual') === 'manual' ? (
+                                                    <NumberField label='Barrier value' value={group.actionOverride.actionValue ?? 5} onChange={value => {
+                                                        const nextGroups = draft.conditionGroups.map(g => g.id === group.id ? { ...g, actionOverride: { ...g.actionOverride!, actionValue: Math.round(value) } } : g);
+                                                        updateDraft({ conditionGroups: nextGroups });
+                                                    }} min={0} max={9} step={1} />
+                                                ) : (
+                                                    <DropdownField label='Barrier rank' value={group.actionOverride.actionBarrierRank || 'most_1'} options={PERCENTAGE_RANK_OPTIONS} onChange={value => {
+                                                        const nextGroups = draft.conditionGroups.map(g => g.id === group.id ? { ...g, actionOverride: { ...g.actionOverride!, actionBarrierRank: value as PercentageRank } } : g);
+                                                        updateDraft({ conditionGroups: nextGroups });
+                                                    }} />
+                                                )}
+                                            </>
+                                        )}
+                                        <NumberField label='Duration' value={group.actionOverride.actionDuration ?? draft.actionDuration} onChange={value => {
+                                            const nextGroups = draft.conditionGroups.map(g => g.id === group.id ? { ...g, actionOverride: { ...g.actionOverride!, actionDuration: Math.round(value) } } : g);
+                                            updateDraft({ conditionGroups: nextGroups });
+                                        }} min={1} max={100} step={1} />
+                                        <DropdownField label='Duration unit' value={group.actionOverride.actionDurationUnit ?? draft.actionDurationUnit} options={tradeDurationOptions} onChange={value => {
+                                            const nextGroups = draft.conditionGroups.map(g => g.id === group.id ? { ...g, actionOverride: { ...g.actionOverride!, actionDurationUnit: value as DurationUnit } } : g);
+                                            updateDraft({ conditionGroups: nextGroups });
+                                        }} />
+                                    </>
+                                )}
+                            </div>
+                        </details>
+                    )}
                 </div>
             ))}
 
@@ -4294,6 +4522,17 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                             <span className='dtl__strategy-unit-value'>{draft.actionDuration === 1 ? 'Tick' : 'Ticks'}</span>
                         )}
                     </div>
+                </div>
+                <div className='dtl__strategy-composer dtl__strategy-composer--nested'>
+                    <NumberField
+                        label='Cooldown Ticks'
+                        hint='Ticks to wait after a trade before re-evaluating (0 = disabled)'
+                        value={draft.cooldownTicks ?? 0}
+                        onChange={value => updateDraft({ cooldownTicks: Math.round(value) })}
+                        min={0}
+                        max={10000}
+                        step={1}
+                    />
                 </div>
             </div>
 

@@ -11,9 +11,9 @@ import {
     StrategyMarketCandle,
 } from './strategy-market-analysis';
 
-export type StrategyConditionSource = 'digits' | 'moves' | 'candles' | 'percentage' | 'live_candle' | 'indicator' | 'market_structure';
+export type StrategyConditionSource = 'digits' | 'moves' | 'candles' | 'percentage' | 'live_candle' | 'indicator' | 'market_structure' | 'time' | 'streak';
 export type StrategyLogic = 'all' | 'any';
-export type ConditionCountMode = 'exact' | 'at_least';
+export type ConditionCountMode = 'exact' | 'at_least' | 'at_most' | 'consecutive';
 export type ComparisonTargetMode = 'fixed' | 'ranked';
 export type DigitConditionOperator =
     | 'even'
@@ -27,7 +27,8 @@ export type DigitConditionOperator =
     | 'below_barrier'
     | 'less_or_equal'
     | 'greater_or_equal'
-    | 'within_group';
+    | 'within_group'
+    | 'range';
 export type MovementConditionOperator = 'rise' | 'fall' | 'only_ups' | 'only_downs';
 export type CandleDirection = 'bullish' | 'bearish';
 export type CandleTimeframeUnit = 's' | 'm' | 'h' | 'd';
@@ -65,11 +66,14 @@ export type ConditionMarker = 'AND' | 'AND IF';
 export interface StrategyCondition {
     id: string;
     marker?: ConditionMarker;
+    negate?: boolean;
     source: StrategyConditionSource;
     lookback: number;
     countMode: ConditionCountMode;
     digitOperator: DigitConditionOperator;
     digitValue: number;
+    digitValueMax?: number;
+    digitValues?: string;
     digitTargetMode: ComparisonTargetMode;
     digitTargetRank: PercentageRank;
     digitTargetLookback: number;
@@ -116,6 +120,11 @@ export interface StrategyCondition {
     marketStructureMinimumStrength: number;
     marketStructureMaximumRetests: number;
     marketStructureImpulseAtrMultiplier: number;
+    timeCondition?: 'second_in_minute' | 'second_in_hour';
+    timeStart?: number;
+    timeEnd?: number;
+    streakType?: 'win' | 'loss' | 'trade';
+    streakCount?: number;
 }
 
 export interface LandingRule {
@@ -154,6 +163,15 @@ export interface StrategyConfirmation {
 export interface ConditionGroup {
     id: string;
     conditions: StrategyCondition[];
+    actionOverride?: {
+        action: PredictionSide;
+        actionValue?: number;
+        actionBarrierMode?: BarrierMode;
+        actionBarrierRank?: PercentageRank;
+        actionBarrierLookback?: number;
+        actionDuration?: number;
+        actionDurationUnit?: DurationUnit;
+    };
 }
 
 export interface StrategyRule {
@@ -171,6 +189,7 @@ export interface StrategyRule {
     actionBarrierLookback?: number;
     actionDuration: number;
     actionDurationUnit: DurationUnit;
+    cooldownTicks?: number;
 }
 
 export type StrategyDraft = Omit<StrategyRule, 'id' | 'enabled'>;
@@ -231,6 +250,7 @@ export const DIGIT_CONDITION_OPTIONS: { value: DigitConditionOperator; label: st
     { value: 'less_or_equal', label: 'Less Than or Equal To X' },
     { value: 'greater_or_equal', label: 'Greater Than or Equal To X' },
     { value: 'within_group', label: 'Within Group' },
+    { value: 'range', label: 'Between' },
 ];
 
 export const MOVE_CONDITION_OPTIONS: { value: MovementConditionOperator; label: string }[] = [
@@ -350,6 +370,17 @@ export const STRATEGY_ACTION_OPTIONS: { value: PredictionSide; label: string }[]
     { value: 'only_downs', label: 'Only Downs' },
 ];
 
+export const TIME_CONDITION_OPTIONS: { value: 'second_in_minute' | 'second_in_hour'; label: string }[] = [
+    { value: 'second_in_minute', label: 'Second in Minute' },
+    { value: 'second_in_hour', label: 'Second in Hour' },
+];
+
+export const STREAK_TYPE_OPTIONS: { value: 'win' | 'loss' | 'trade'; label: string }[] = [
+    { value: 'win', label: 'Win Streak' },
+    { value: 'loss', label: 'Loss Streak' },
+    { value: 'trade', label: 'Trade Streak' },
+];
+
 const STRATEGY_STORAGE_KEY = 'digit_trading_lab_strategies';
 const DIGIT_VALUE_OPERATORS = new Set<DigitConditionOperator>([
     'over', 'under', 'equal', 'match', 'differs', 'above_barrier', 'below_barrier', 'less_or_equal', 'greater_or_equal',
@@ -390,6 +421,8 @@ export const createDefaultCondition = (source: StrategyConditionSource = 'digits
     countMode: 'exact',
     digitOperator: 'even',
     digitValue: 5,
+    digitValueMax: 9,
+    digitValues: '',
     digitTargetMode: 'fixed',
     digitTargetRank: 'most_1',
     digitTargetLookback: DEFAULT_PERCENTAGE_LOOKBACK,
@@ -436,6 +469,11 @@ export const createDefaultCondition = (source: StrategyConditionSource = 'digits
     marketStructureMinimumStrength: 0.6,
     marketStructureMaximumRetests: 2,
     marketStructureImpulseAtrMultiplier: 1.5,
+    timeCondition: 'second_in_minute',
+    timeStart: 0,
+    timeEnd: 29,
+    streakType: 'loss',
+    streakCount: 3,
 });
 
 export const createDefaultConditionGroup = (conditions?: StrategyCondition[]): ConditionGroup => ({
@@ -473,6 +511,7 @@ export const createDefaultStrategyDraft = (): StrategyDraft => ({
     actionBarrierLookback: 1000,
     actionDuration: 1,
     actionDurationUnit: 't',
+    cooldownTicks: 0,
 });
 
 export const DEFAULT_STRATEGY_DRAFT: StrategyDraft = createDefaultStrategyDraft();
@@ -553,17 +592,23 @@ export function normalizeStrategyCondition(input: Partial<StrategyCondition>, fa
     const fallback = createDefaultCondition(optionIncludes([
         { value: 'digits' }, { value: 'moves' }, { value: 'candles' }, { value: 'percentage' },
         { value: 'live_candle' }, { value: 'indicator' }, { value: 'market_structure' },
+        { value: 'time' }, { value: 'streak' },
     ], input.source) ? input.source : 'digits');
     const isAndIf = input.marker === 'AND IF';
     const marker: ConditionMarker | undefined = input.marker === 'AND' || isAndIf ? input.marker as ConditionMarker : undefined;
     return {
         id: String(input.id || fallbackId || fallback.id),
         marker,
+        negate: input.negate === true,
         source: fallback.source,
         lookback: clampInteger(input.lookback, 1, 1000, fallback.lookback),
-        countMode: input.countMode === 'at_least' ? 'at_least' : 'exact',
+        countMode: ['at_least', 'at_most', 'consecutive'].includes(String(input.countMode))
+            ? input.countMode as ConditionCountMode
+            : 'exact',
         digitOperator: optionIncludes(DIGIT_CONDITION_OPTIONS, input.digitOperator) ? input.digitOperator : fallback.digitOperator,
         digitValue: clampInteger(input.digitValue, 0, 9, fallback.digitValue),
+        digitValueMax: input.digitValueMax != null ? clampInteger(input.digitValueMax, 0, 9, fallback.digitValueMax as number) : undefined,
+        digitValues: typeof input.digitValues === 'string' ? input.digitValues : fallback.digitValues,
         digitTargetMode: input.digitTargetMode === 'ranked' ? 'ranked' : 'fixed',
         digitTargetRank: optionIncludes(PERCENTAGE_RANK_OPTIONS, input.digitTargetRank) ? input.digitTargetRank : fallback.digitTargetRank,
         digitTargetLookback: clampInteger(
@@ -632,6 +677,11 @@ export function normalizeStrategyCondition(input: Partial<StrategyCondition>, fa
         marketStructureMinimumStrength: clampNumber(input.marketStructureMinimumStrength, 0, 1, fallback.marketStructureMinimumStrength),
         marketStructureMaximumRetests: clampInteger(input.marketStructureMaximumRetests, 0, 100, fallback.marketStructureMaximumRetests),
         marketStructureImpulseAtrMultiplier: clampNumber(input.marketStructureImpulseAtrMultiplier, 0.1, 20, fallback.marketStructureImpulseAtrMultiplier),
+        timeCondition: optionIncludes(TIME_CONDITION_OPTIONS, input.timeCondition) ? input.timeCondition : fallback.timeCondition,
+        timeStart: clampInteger(input.timeStart, 0, 3599, fallback.timeStart as number),
+        timeEnd: clampInteger(input.timeEnd, 0, 3599, fallback.timeEnd as number),
+        streakType: optionIncludes(STREAK_TYPE_OPTIONS, input.streakType) ? input.streakType : fallback.streakType,
+        streakCount: clampInteger(input.streakCount, 1, 1000, fallback.streakCount as number),
     };
 }
 
@@ -673,12 +723,34 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
         raw.slice(0, 20).map((condition, index) => normalizeStrategyCondition(condition, `group-condition-${index}`));
     const hasMultiGroups = Array.isArray(rule.conditionGroups) && rule.conditionGroups.length > 1;
     const conditionGroups: ConditionGroup[] = hasMultiGroups
-        ? rule.conditionGroups.slice(0, 10).map((group, index) => ({
-              id: String(group.id || `group-${index}`),
-              conditions: Array.isArray(group.conditions) && group.conditions.length
-                  ? normalizeGroupConditions(group.conditions)
-                  : [normalizeStrategyCondition(createDefaultCondition(), `group-${index}-condition-0`)],
-          }))
+        ? rule.conditionGroups.slice(0, 10).map((group, index) => {
+              const raw = group as unknown as Record<string, unknown>;
+              const override = raw.actionOverride as Partial<ConditionGroup['actionOverride']> | undefined;
+              const normalizedOverride = override && optionIncludes(STRATEGY_ACTION_OPTIONS, override.action)
+                  ? {
+                        action: override.action,
+                        actionValue: override.actionValue != null ? clampInteger(override.actionValue, 0, 9, 5) : undefined,
+                        actionBarrierMode: override.actionBarrierMode === 'ranked' ? 'ranked' as BarrierMode : undefined,
+                        actionBarrierRank: optionIncludes(PERCENTAGE_RANK_OPTIONS, override.actionBarrierRank as any)
+                            ? override.actionBarrierRank as PercentageRank
+                            : undefined,
+                        actionBarrierLookback: override.actionBarrierLookback != null
+                            ? clampInteger(override.actionBarrierLookback, 10, 20000, 1000)
+                            : undefined,
+                        actionDuration: override.actionDuration != null ? clampInteger(override.actionDuration, 1, 365, 1) : undefined,
+                        actionDurationUnit: ['t', 's', 'm', 'h', 'd'].includes(String(override.actionDurationUnit))
+                            ? override.actionDurationUnit as DurationUnit
+                            : undefined,
+                    }
+                  : undefined;
+              return {
+                  id: String(group.id || `group-${index}`),
+                  conditions: Array.isArray(group.conditions) && group.conditions.length
+                      ? normalizeGroupConditions(group.conditions)
+                      : [normalizeStrategyCondition(createDefaultCondition(), `group-${index}-condition-0`)],
+                  actionOverride: normalizedOverride,
+              };
+          })
         : [{ id: createId('group'), conditions }];
     const confirmationMode = optionIncludes(CONFIRMATION_MODE_OPTIONS, rule.confirmation?.mode)
         ? rule.confirmation.mode
@@ -746,6 +818,7 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
         actionBarrierLookback: clampInteger(rule.actionBarrierLookback, 10, 20000, 1000),
         actionDuration: clampInteger(rule.actionDuration, durationLimits.min, durationLimits.max, durationLimits.min),
         actionDurationUnit,
+        cooldownTicks: clampInteger(rule.cooldownTicks, 0, 10000, 0),
     };
 }
 
@@ -936,8 +1009,22 @@ const digitMatchesCondition = (
         case 'below_barrier': return digit < upperTarget;
         case 'less_or_equal': return digit <= upperTarget;
         case 'greater_or_equal': return digit >= lowerTarget;
-        case 'equal':
-        case 'match': return targets.includes(digit);
+        case 'equal': return targets.includes(digit);
+        case 'match': {
+            if (condition.digitValues && condition.digitValues.trim()) {
+                const multiTargets = condition.digitValues.split(/[\s,]+/)
+                    .map(v => Number(v))
+                    .filter(v => Number.isInteger(v) && v >= 0 && v <= 9);
+                return multiTargets.includes(digit);
+            }
+            return targets.includes(digit);
+        }
+        case 'range': {
+            const max = condition.digitValueMax ?? condition.digitValue;
+            const lo = Math.min(condition.digitValue, max);
+            const hi = Math.max(condition.digitValue, max);
+            return digit >= lo && digit <= hi;
+        }
         case 'differs': return !targets.includes(digit);
         case 'within_group': return group.includes(digit);
         default: return false;
@@ -950,6 +1037,29 @@ export function evaluateStrategyCondition(
     decimalPlaces: number | null,
 ): StrategySignal {
     const numericQuotes = getNumericQuotes(quotes);
+
+    if (condition.source === 'time') {
+        if (!condition.timeCondition) return { matched: false, signalKey: '' };
+        const now = new Date();
+        let current: number;
+        if (condition.timeCondition === 'second_in_minute') {
+            current = now.getSeconds();
+        } else {
+            current = now.getMinutes() * 60 + now.getSeconds();
+        }
+        const start = condition.timeStart ?? 0;
+        const end = condition.timeEnd ?? (condition.timeCondition === 'second_in_minute' ? 59 : 3599);
+        const matched = start <= end
+            ? (current >= start && current <= end)
+            : (current >= start || current <= end);
+        const negated = condition.negate ? !matched : matched;
+        return { matched: negated, signalKey: `time:${condition.id}:${current}` };
+    }
+
+    if (condition.source === 'streak') {
+        // Streak conditions require session context and are evaluated via evaluateStreakCondition.
+        return { matched: false, signalKey: '' };
+    }
 
     if (condition.source === 'digits') {
         const digits = getDigitsFromQuotes(numericQuotes, decimalPlaces, condition.lookback);
@@ -966,43 +1076,102 @@ export function evaluateStrategyCondition(
         if (conditionRequiresValue(condition.digitOperator) && !targets.length) {
             return { matched: false, signalKey: '' };
         }
-        const evaluatedDigits = condition.countMode === 'at_least'
+        const needsFullHistory = condition.countMode === 'at_least' || condition.countMode === 'at_most' || condition.countMode === 'consecutive';
+        const evaluatedDigits = needsFullHistory
             ? getDigitsFromQuotes(numericQuotes, decimalPlaces)
             : digits;
-        const matchingSuffix = condition.countMode === 'at_least' ? [] as number[] : digits;
+        const matchingSuffix = needsFullHistory ? [] as number[] : digits;
+
         if (condition.countMode === 'at_least') {
             for (let index = evaluatedDigits.length - 1; index >= 0; index -= 1) {
                 if (!digitMatchesCondition(evaluatedDigits[index], condition, targets, group)) break;
                 matchingSuffix.unshift(evaluatedDigits[index]);
             }
+        } else if (condition.countMode === 'at_most') {
+            for (let index = evaluatedDigits.length - 1; index >= 0; index -= 1) {
+                if (!digitMatchesCondition(evaluatedDigits[index], condition, targets, group)) break;
+                matchingSuffix.unshift(evaluatedDigits[index]);
+            }
+        } else if (condition.countMode === 'consecutive') {
+            let maxStreak = 0;
+            let currentStreak = 0;
+            for (const digit of evaluatedDigits) {
+                if (digitMatchesCondition(digit, condition, targets, group)) {
+                    currentStreak++;
+                    if (currentStreak > maxStreak) maxStreak = currentStreak;
+                } else {
+                    currentStreak = 0;
+                }
+            }
+            const matched = maxStreak >= condition.lookback;
+            return {
+                matched: condition.negate ? !matched : matched,
+                signalKey: `digits:${condition.id}:consecutive:${maxStreak}`,
+            };
         }
+
         const matched = condition.countMode === 'at_least'
             ? matchingSuffix.length >= condition.lookback
-            : digits.every(digit => digitMatchesCondition(digit, condition, targets, group));
+            : condition.countMode === 'at_most'
+                ? matchingSuffix.length < condition.lookback
+                : digits.every(digit => digitMatchesCondition(digit, condition, targets, group));
         return {
-            matched,
+            matched: condition.negate ? !matched : matched,
             signalKey: `digits:${condition.id}:${condition.countMode}:${matchingSuffix.length}:${matchingSuffix.slice(-condition.lookback).join(',')}:target:${targets.join(',')}`,
         };
     }
 
     if (condition.source === 'moves') {
         if (numericQuotes.length < condition.lookback + 1) return { matched: false, signalKey: '' };
-        const window = condition.countMode === 'at_least'
+        const needsFullHistory = condition.countMode === 'at_least' || condition.countMode === 'at_most' || condition.countMode === 'consecutive';
+        const window = needsFullHistory
             ? numericQuotes
             : numericQuotes.slice(-(condition.lookback + 1));
         const moves = window.slice(1).map((quote, index) => quote - window[index]);
+        const targetIsRise = condition.movementOperator === 'rise' || condition.movementOperator === 'only_ups';
+        const moveMatches = (move: number) => targetIsRise ? move > 0 : move < 0;
+
         if (condition.countMode === 'at_least') {
-            const targetIsRise = condition.movementOperator === 'rise' || condition.movementOperator === 'only_ups';
             let matchingCount = 0;
             for (let index = moves.length - 1; index >= 0; index -= 1) {
-                if (targetIsRise ? moves[index] <= 0 : moves[index] >= 0) break;
+                if (!moveMatches(moves[index])) break;
                 matchingCount += 1;
             }
             return {
-                matched: matchingCount >= condition.lookback,
+                matched: condition.negate ? !(matchingCount >= condition.lookback) : matchingCount >= condition.lookback,
                 signalKey: `moves:${condition.id}:at_least:${matchingCount}:${window.slice(-(matchingCount + 1)).join(',')}`,
             };
         }
+
+        if (condition.countMode === 'at_most') {
+            let matchingCount = 0;
+            for (let index = moves.length - 1; index >= 0; index -= 1) {
+                if (!moveMatches(moves[index])) break;
+                matchingCount += 1;
+            }
+            return {
+                matched: condition.negate ? !(matchingCount < condition.lookback) : matchingCount < condition.lookback,
+                signalKey: `moves:${condition.id}:at_most:${matchingCount}`,
+            };
+        }
+
+        if (condition.countMode === 'consecutive') {
+            let maxStreak = 0;
+            let currentStreak = 0;
+            for (const move of moves) {
+                if (moveMatches(move)) {
+                    currentStreak++;
+                    if (currentStreak > maxStreak) maxStreak = currentStreak;
+                } else {
+                    currentStreak = 0;
+                }
+            }
+            return {
+                matched: condition.negate ? !(maxStreak >= condition.lookback) : maxStreak >= condition.lookback,
+                signalKey: `moves:${condition.id}:consecutive:${maxStreak}`,
+            };
+        }
+
         let matched = false;
         switch (condition.movementOperator) {
             case 'rise': matched = window[window.length - 1] > window[0]; break;
@@ -1011,7 +1180,7 @@ export function evaluateStrategyCondition(
             case 'only_downs': matched = moves.every(move => move < 0); break;
             default: break;
         }
-        return { matched, signalKey: `moves:${condition.id}:${window.join(',')}` };
+        return { matched: condition.negate ? !matched : matched, signalKey: `moves:${condition.id}:${window.join(',')}` };
     }
 
     if (condition.source === 'percentage') {
@@ -1032,7 +1201,7 @@ export function evaluateStrategyCondition(
         const results = ranked.map(digit => testDigit(digit, condition.percentageTest, condition.percentageValue, group, targets));
         const matched = condition.percentageScope === 'all' ? results.every(Boolean) : results.some(Boolean);
         return {
-            matched,
+            matched: condition.negate ? !matched : matched,
             signalKey: `percentage:${condition.id}:${condition.percentageRank}:${ranked.join(',')}:target:${targets.join(',')}`,
         };
     }
@@ -1059,6 +1228,25 @@ export function evaluateCandleCondition(
     const candleMatches = (candle: StrategyCandle) => condition.candleDirection === 'bullish'
         ? candle.close > candle.open
         : candle.close < candle.open;
+
+    if (condition.countMode === 'consecutive') {
+        let maxStreak = 0;
+        let currentStreak = 0;
+        for (const candle of closed) {
+            if (candleMatches(candle)) {
+                currentStreak++;
+                if (currentStreak > maxStreak) maxStreak = currentStreak;
+            } else {
+                currentStreak = 0;
+            }
+        }
+        const matched = maxStreak >= condition.candleCount;
+        return {
+            matched: condition.negate ? !matched : matched,
+            signalKey: `candles:${condition.id}:consecutive:${maxStreak}:${granularity}`,
+        };
+    }
+
     let window = closed.slice(-condition.candleCount);
     if (condition.countMode === 'at_least') {
         window = [];
@@ -1066,10 +1254,22 @@ export function evaluateCandleCondition(
             if (!candleMatches(closed[index])) break;
             window.unshift(closed[index]);
         }
+    } else if (condition.countMode === 'at_most') {
+        window = [];
+        for (let index = closed.length - 1; index >= 0; index -= 1) {
+            if (!candleMatches(closed[index])) break;
+            window.unshift(closed[index]);
+        }
     }
-    const matched = window.length >= condition.candleCount && window.every(candleMatches);
+
+    let matched: boolean;
+    if (condition.countMode === 'at_most') {
+        matched = window.length < condition.candleCount;
+    } else {
+        matched = window.length >= condition.candleCount && window.every(candleMatches);
+    }
     return {
-        matched,
+        matched: condition.negate ? !matched : matched,
         signalKey: `candles:${condition.id}:${granularity}:${window.map(candle => candle.epoch).join(',')}`,
     };
 }
@@ -1103,6 +1303,31 @@ export function combineConditionSignals(
     const matchedOrIf = orIfGroups.some(group => evaluateGroup(group).matched);
     if (!matchedOrIf) return { matched: false, signalKey: '' };
     return { matched: true, signalKey: `setup:${strategy.id}:groups:${mainGroup.signalKey}` };
+}
+
+export function findTriggeredGroupIndex(strategy: StrategyRule, signals: StrategySignal[]): number {
+    const groups = strategy.conditionGroups;
+    if (!groups.length) return 0;
+    let signalIndex = 0;
+    for (let gi = 0; gi < groups.length; gi++) {
+        let allMatched = true;
+        for (const condition of groups[gi].conditions) {
+            if (signalIndex >= signals.length) { allMatched = false; break; }
+            if (!signals[signalIndex].matched) { allMatched = false; signalIndex++; break; }
+            signalIndex++;
+        }
+        if (gi > 0 && allMatched) return gi;
+    }
+    return 0;
+}
+
+export function evaluateStreakCondition(
+    condition: StrategyCondition,
+    currentStreakCount: number,
+): StrategySignal {
+    if (!condition.streakType || !condition.streakCount) return { matched: false, signalKey: '' };
+    const matched = currentStreakCount >= condition.streakCount;
+    return { matched: condition.negate ? !matched : matched, signalKey: `streak:${condition.id}:${currentStreakCount}` };
 }
 
 export function evaluateLandingRule(
@@ -1389,21 +1614,52 @@ const optionLabel = <T extends string>(options: { value: T; label: string }[], v
 
 export function describeCondition(condition: StrategyCondition): string {
     if (condition.source === 'live_candle') {
-        return `${condition.liveCandleSegment === 'beginning' ? 'first' : 'last'} ${condition.liveCandleSeconds} seconds of the live ${condition.analysisTimeframe}${condition.analysisTimeframeUnit} candle are ${condition.liveCandleDirection}${condition.liveCandleOncePerCandle ? ', once per candle' : ''}`;
+        const desc = `${condition.liveCandleSegment === 'beginning' ? 'first' : 'last'} ${condition.liveCandleSeconds} seconds of the live ${condition.analysisTimeframe}${condition.analysisTimeframeUnit} candle are ${condition.liveCandleDirection}${condition.liveCandleOncePerCandle ? ', once per candle' : ''}`;
+        return condition.negate ? `NOT ${desc}` : desc;
     }
     if (condition.source === 'indicator') {
         const left = optionLabel(INDICATOR_OPERAND_OPTIONS, condition.indicatorLeft);
         const right = optionLabel(INDICATOR_OPERAND_OPTIONS, condition.indicatorRight);
-        return `${left} is ${condition.indicatorComparison} ${right} on ${condition.analysisTimeframe}${condition.analysisTimeframeUnit} (BB ${condition.bollingerPeriod}, ${condition.bollingerDeviation.toFixed(3)}; ${title(condition.movingAverageMethod)} MA ${condition.movingAveragePeriod})`;
+        const desc = `${left} is ${condition.indicatorComparison} ${right} on ${condition.analysisTimeframe}${condition.analysisTimeframeUnit} (BB ${condition.bollingerPeriod}, ${condition.bollingerDeviation.toFixed(3)}; ${title(condition.movingAverageMethod)} MA ${condition.movingAveragePeriod})`;
+        return condition.negate ? `NOT ${desc}` : desc;
     }
     if (condition.source === 'market_structure') {
-        return `${optionLabel(MARKET_STRUCTURE_OPTIONS, condition.marketStructureState)} on ${condition.analysisTimeframe}${condition.analysisTimeframeUnit} using ${condition.marketStructureLookback} closed candles`;
+        const desc = `${optionLabel(MARKET_STRUCTURE_OPTIONS, condition.marketStructureState)} on ${condition.analysisTimeframe}${condition.analysisTimeframeUnit} using ${condition.marketStructureLookback} closed candles`;
+        return condition.negate ? `NOT ${desc}` : desc;
+    }
+    if (condition.source === 'time') {
+        const mode = condition.timeCondition === 'second_in_hour' ? 'second in hour' : 'second in minute';
+        const start = condition.timeStart ?? 0;
+        const end = condition.timeEnd ?? (condition.timeCondition === 'second_in_minute' ? 59 : 3599);
+        const desc = `current ${mode} is between ${start} and ${end}`;
+        return condition.negate ? `NOT ${desc}` : desc;
+    }
+    if (condition.source === 'streak') {
+        const streakLabel = optionLabel(STREAK_TYPE_OPTIONS, condition.streakType ?? 'loss');
+        const desc = `current ${streakLabel.toLowerCase()} is ${condition.streakCount ?? 3} or more`;
+        return condition.negate ? `NOT ${desc}` : desc;
     }
     if (condition.source === 'moves') {
-        return `last ${condition.lookback}${condition.countMode === 'at_least' ? ' or more' : ''} moves are ${optionLabel(MOVE_CONDITION_OPTIONS, condition.movementOperator)}`;
+        const countSuffix = condition.countMode === 'at_least'
+            ? ' or more'
+            : condition.countMode === 'at_most'
+                ? ' or fewer'
+                : condition.countMode === 'consecutive'
+                    ? `+ consecutive`
+                    : '';
+        const desc = `last ${condition.lookback}${countSuffix} moves are ${optionLabel(MOVE_CONDITION_OPTIONS, condition.movementOperator)}`;
+        return condition.negate ? `NOT ${desc}` : desc;
     }
     if (condition.source === 'candles') {
-        return `last ${condition.candleCount}${condition.countMode === 'at_least' ? ' or more' : ''} closed candle${condition.candleCount === 1 ? '' : 's'} on ${condition.candleTimeframe}${condition.candleTimeframeUnit} are ${condition.candleDirection}`;
+        const countSuffix = condition.countMode === 'at_least'
+            ? ' or more'
+            : condition.countMode === 'at_most'
+                ? ' or fewer'
+                : condition.countMode === 'consecutive'
+                    ? `+ consecutive`
+                    : '';
+        const desc = `last ${condition.candleCount}${countSuffix} closed candle${condition.candleCount === 1 ? '' : 's'} on ${condition.candleTimeframe}${condition.candleTimeframeUnit} are ${condition.candleDirection}`;
+        return condition.negate ? `NOT ${desc}` : desc;
     }
     if (condition.source === 'percentage') {
         const rank = optionLabel(PERCENTAGE_RANK_OPTIONS, condition.percentageRank);
@@ -1420,18 +1676,35 @@ export function describeCondition(condition: StrategyCondition): string {
                 : '';
         const scope = rankIsGroup(condition.percentageRank) ? `${title(condition.percentageScope)} of ` : '';
         const verb = rankIsGroup(condition.percentageRank) ? 'are' : 'is';
-        return `in last ${condition.percentageLookback} ticks, ${scope}${rank} ${verb} ${test}${detail}`;
+        const desc = `in last ${condition.percentageLookback} ticks, ${scope}${rank} ${verb} ${test}${detail}`;
+        return condition.negate ? `NOT ${desc}` : desc;
     }
+    // Digits source
     const operator = optionLabel(DIGIT_CONDITION_OPTIONS, condition.digitOperator);
-    const target = condition.digitTargetMode === 'ranked'
-        ? optionLabel(PERCENTAGE_RANK_OPTIONS, condition.digitTargetRank)
-        : String(condition.digitValue);
-    const detail = conditionRequiresValue(condition.digitOperator)
-        ? ` ${target}`
-        : condition.digitOperator === 'within_group'
-            ? ` ${optionLabel(DIGIT_GROUP_OPTIONS, condition.groupPreset)}`
-            : '';
-    return `last ${condition.lookback}${condition.countMode === 'at_least' ? ' or more' : ''} digits are ${operator}${detail}`;
+    let detail: string;
+    if (condition.digitOperator === 'range') {
+        detail = ` ${condition.digitValue}–${condition.digitValueMax ?? condition.digitValue}`;
+    } else if (condition.digitOperator === 'match' && condition.digitValues && condition.digitValues.trim()) {
+        detail = ` any of ${condition.digitValues.trim()}`;
+    } else if (conditionRequiresValue(condition.digitOperator)) {
+        const target = condition.digitTargetMode === 'ranked'
+            ? optionLabel(PERCENTAGE_RANK_OPTIONS, condition.digitTargetRank)
+            : String(condition.digitValue);
+        detail = ` ${target}`;
+    } else if (condition.digitOperator === 'within_group') {
+        detail = ` ${optionLabel(DIGIT_GROUP_OPTIONS, condition.groupPreset)}`;
+    } else {
+        detail = '';
+    }
+    const countSuffix = condition.countMode === 'at_least'
+        ? ' or more'
+        : condition.countMode === 'at_most'
+            ? ' or fewer'
+            : condition.countMode === 'consecutive'
+                ? `+ consecutive`
+                : '';
+    const desc = `last ${condition.lookback}${countSuffix} digits are ${operator}${detail}`;
+    return condition.negate ? `NOT ${desc}` : desc;
 }
 
 export function describeLandingRule(landing: LandingRule): string {
@@ -1450,7 +1723,25 @@ export function describeStrategy(strategy: StrategyRule): string {
             if (i === 0) return desc;
             return `${condition.marker === 'AND IF' ? 'AND IF' : 'AND'} ${desc}`;
         });
-        return `${prefix}${parts.join(' ')}`;
+        let result = `${prefix}${parts.join(' ')}`;
+        if (group.actionOverride) {
+            const override = group.actionOverride;
+            const overrideAction = title(override.action);
+            const overrideBarrier = actionRequiresBarrier(override.action)
+                ? override.actionBarrierMode === 'ranked'
+                    ? ` of ${optionLabel(PERCENTAGE_RANK_OPTIONS, override.actionBarrierRank || 'most_1')} (${override.actionBarrierLookback || 1000} ticks)`
+                    : ` ${override.actionValue ?? 5}`
+                : '';
+            const overrideUnit = override.actionDurationUnit === 't'
+                ? 'tick'
+                : override.actionDurationUnit === 's'
+                    ? 'second'
+                    : override.actionDurationUnit === 'm'
+                        ? 'minute'
+                        : override.actionDurationUnit === 'h' ? 'hour' : 'day';
+            result += ` → trade ${overrideAction}${overrideBarrier} for ${pluralize(override.actionDuration ?? 1, overrideUnit)}`;
+        }
+        return result;
     };
     const joinedGroups = strategy.conditionGroups.map(describeGroup).join(', ');
     const breakout = strategy.breakout.enabled ? `, wait for ${describeLandingRule(strategy.breakout.landing)}` : '';
