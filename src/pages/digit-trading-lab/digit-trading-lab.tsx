@@ -452,6 +452,7 @@ const DigitTradingLabInner = () => {
     });
     const strategyNextEligibleAtRef = useRef<Record<string, number>>({});
     const strategyLastTradeTickRef = useRef<Record<string, number>>({});
+    const strategyLastTradeTimeRef = useRef<Record<string, number>>({});
     const strategyTriggeredGroupRef = useRef<Record<string, number>>({});
     const strategySettlementUnsubsRef = useRef<Set<() => void>>(new Set());
     const hedgeBatchInFlightRef = useRef(false);
@@ -636,9 +637,15 @@ const DigitTradingLabInner = () => {
             if (settings.mode !== 'multiple') return true;
             if (strategyLegSessionsRef.current[strategy.id]?.isRunning === false) return false;
             if ((strategyNextEligibleAtRef.current[strategy.id] || 0) > Date.now()) return false;
-            if (strategy.cooldownTicks && strategy.cooldownTicks > 0) {
-                const cooldownRemaining = quoteRevisionRef.current - (strategyLastTradeTickRef.current[strategy.id] || 0);
-                if (cooldownRemaining < strategy.cooldownTicks) return false;
+            if (strategy.cooldownValue && strategy.cooldownValue > 0) {
+                if (strategy.cooldownUnit === 'seconds' || strategy.cooldownUnit === 'minutes') {
+                    const cooldownMs = strategy.cooldownUnit === 'minutes' ? strategy.cooldownValue * 60000 : strategy.cooldownValue * 1000;
+                    const elapsed = Date.now() - (strategyLastTradeTimeRef.current[strategy.id] || 0);
+                    if (elapsed < cooldownMs) return false;
+                } else {
+                    const cooldownRemaining = quoteRevisionRef.current - (strategyLastTradeTickRef.current[strategy.id] || 0);
+                    if (cooldownRemaining < strategy.cooldownValue) return false;
+                }
             }
             const openContracts = strategyOpenContractCountRef.current[strategy.id] || 0;
             return openContracts === 0 || (strategyConfig.tickSpeed === 'fast' && strategyConfig.mmType === 'none');
@@ -940,9 +947,10 @@ const DigitTradingLabInner = () => {
             aggregate.isRunning = runningLoopRef.current[ct] && !stopReason;
             sessionsRef.current = { ...sessionsRef.current, [ct]: aggregate };
             setSessions(previous => ({ ...previous, [ct]: aggregate }));
-            // Track cooldown ticks for each hedge leg
+            // Track cooldown ticks and time for each hedge leg
             for (const strategyId of Object.keys(settledProfits)) {
                 strategyLastTradeTickRef.current[strategyId] = quoteRevisionRef.current;
+                strategyLastTradeTimeRef.current[strategyId] = Date.now();
             }
             activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
 
@@ -1662,6 +1670,7 @@ const DigitTradingLabInner = () => {
                         : Date.now() + getTickDelay(latestSpeed);
                     if (strategyId) {
                         strategyLastTradeTickRef.current[strategyId] = quoteRevisionRef.current;
+                        strategyLastTradeTimeRef.current[strategyId] = Date.now();
                     }
                     if (!riskResult.shouldStop && !allSelectedLegsStopped && runningLoopRef.current[ct] && latestSpeed !== 'fast') {
                         scheduleTrade(ct, generation, getTickDelay(latestSpeed));
@@ -3362,7 +3371,7 @@ const toStrategyDraft = (strategy: StrategyRule): StrategyDraft => ({
     actionBarrierLookback: strategy.actionBarrierLookback,
     actionDuration: strategy.actionDuration,
     actionDurationUnit: strategy.actionDurationUnit,
-    cooldownTicks: strategy.cooldownTicks,
+    cooldownValue: strategy.cooldownValue,
 });
 
 const InlineTextField: React.FC<{
@@ -4539,13 +4548,23 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                 </div>
                 <div className='dtl__strategy-composer dtl__strategy-composer--nested'>
                     <NumberField
-                        label='Cooldown Ticks'
-                        hint='Ticks to wait after a trade before re-evaluating (0 = disabled)'
-                        value={draft.cooldownTicks ?? 0}
-                        onChange={value => updateDraft({ cooldownTicks: Math.round(value) })}
+                        label='Cooldown'
+                        hint='Wait after a trade before re-evaluating (0 = disabled)'
+                        value={draft.cooldownValue ?? 0}
+                        onChange={value => updateDraft({ cooldownValue: Math.round(value) })}
                         min={0}
                         max={10000}
                         step={1}
+                    />
+                    <DropdownField
+                        label='Cooldown unit'
+                        value={draft.cooldownUnit ?? 'ticks'}
+                        options={[
+                            { value: 'ticks', label: 'Ticks' },
+                            { value: 'seconds', label: 'Seconds' },
+                            { value: 'minutes', label: 'Minutes' },
+                        ]}
+                        onChange={value => updateDraft({ cooldownUnit: value as 'ticks' | 'seconds' | 'minutes' })}
                     />
                 </div>
             </div>

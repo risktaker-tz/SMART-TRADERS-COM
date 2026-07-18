@@ -189,7 +189,8 @@ export interface StrategyRule {
     actionBarrierLookback?: number;
     actionDuration: number;
     actionDurationUnit: DurationUnit;
-    cooldownTicks?: number;
+    cooldownValue?: number;
+    cooldownUnit?: 'ticks' | 'seconds' | 'minutes';
 }
 
 export type StrategyDraft = Omit<StrategyRule, 'id' | 'enabled'>;
@@ -511,7 +512,8 @@ export const createDefaultStrategyDraft = (): StrategyDraft => ({
     actionBarrierLookback: 1000,
     actionDuration: 1,
     actionDurationUnit: 't',
-    cooldownTicks: 0,
+    cooldownValue: 0,
+    cooldownUnit: 'ticks' as const,
 });
 
 export const DEFAULT_STRATEGY_DRAFT: StrategyDraft = createDefaultStrategyDraft();
@@ -818,7 +820,8 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
         actionBarrierLookback: clampInteger(rule.actionBarrierLookback, 10, 20000, 1000),
         actionDuration: clampInteger(rule.actionDuration, durationLimits.min, durationLimits.max, durationLimits.min),
         actionDurationUnit,
-        cooldownTicks: clampInteger(rule.cooldownTicks, 0, 10000, 0),
+        cooldownValue: clampInteger(rule.cooldownValue, 0, 10000, 0),
+        cooldownUnit: (rule.cooldownUnit === 'seconds' || rule.cooldownUnit === 'minutes') ? rule.cooldownUnit : 'ticks' as const,
     };
 }
 
