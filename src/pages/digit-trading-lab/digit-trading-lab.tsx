@@ -3383,7 +3383,7 @@ const StrategyConditionEditor: React.FC<{
     index: number;
     marker: string;
     removable: boolean;
-    onInsert: (label: 'IF' | 'AND') => void;
+    onInsert: (label: 'AND IF' | 'AND') => void;
     onChange: (condition: StrategyCondition) => void;
     onDelete: () => void;
     canAddConditions: boolean;
@@ -3765,7 +3765,7 @@ const StrategyConditionEditor: React.FC<{
                         </button>
                         {insertMenuOpen && (
                             <div className='dtl__strategy-insert-popup'>
-                                <button onClick={() => { onInsert('IF'); setInsertMenuOpen(false); }}>IF</button>
+                                <button onClick={() => { onInsert('AND IF'); setInsertMenuOpen(false); }}>AND IF</button>
                                 <button onClick={() => { onInsert('AND'); setInsertMenuOpen(false); }}>AND</button>
                             </div>
                         )}
@@ -3847,8 +3847,8 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
         updateDraft({ conditionGroups: nextGroups, conditions: nextConditions });
     };
 
-    const insertCondition = (groupId: string, afterIndex: number, label: 'IF' | 'AND') => {
-        const newCondition = createDefaultCondition();
+    const insertCondition = (groupId: string, afterIndex: number, label: 'AND IF' | 'AND') => {
+        const newCondition = { ...createDefaultCondition(), marker: label };
         const nextGroups = draft.conditionGroups.map(group => {
             if (group.id !== groupId) return group;
             const insertAt = afterIndex + 1;
@@ -4000,7 +4000,7 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                         {group.conditions.map((condition, condIndex) => {
                             const marker = condIndex === 0
                                 ? (groupIndex === 0 ? 'IF' : 'OR IF')
-                                : 'AND';
+                                : (condition.marker || 'AND');
                             return (
                                 <StrategyConditionEditor
                                     key={condition.id}

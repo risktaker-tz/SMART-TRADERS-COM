@@ -60,8 +60,11 @@ export type StrategyRuntimePhase =
     | 'confirmation_reappearance'
     | 'confirmation_second_breakout';
 
+export type ConditionMarker = 'AND' | 'AND IF';
+
 export interface StrategyCondition {
     id: string;
+    marker?: ConditionMarker;
     source: StrategyConditionSource;
     lookback: number;
     countMode: ConditionCountMode;
@@ -551,8 +554,11 @@ export function normalizeStrategyCondition(input: Partial<StrategyCondition>, fa
         { value: 'digits' }, { value: 'moves' }, { value: 'candles' }, { value: 'percentage' },
         { value: 'live_candle' }, { value: 'indicator' }, { value: 'market_structure' },
     ], input.source) ? input.source : 'digits');
+    const isAndIf = input.marker === 'AND IF';
+    const marker: ConditionMarker | undefined = input.marker === 'AND' || isAndIf ? input.marker as ConditionMarker : undefined;
     return {
         id: String(input.id || fallbackId || fallback.id),
+        marker,
         source: fallback.source,
         lookback: clampInteger(input.lookback, 1, 1000, fallback.lookback),
         countMode: input.countMode === 'at_least' ? 'at_least' : 'exact',
@@ -1439,8 +1445,12 @@ export function describeLandingRule(landing: LandingRule): string {
 export function describeStrategy(strategy: StrategyRule): string {
     const describeGroup = (group: ConditionGroup, index: number): string => {
         const prefix = index === 0 ? 'IF ' : 'OR IF ';
-        const joinedConditions = group.conditions.map(describeCondition).join(' AND ');
-        return `${prefix}${joinedConditions}`;
+        const parts = group.conditions.map((condition, i) => {
+            const desc = describeCondition(condition);
+            if (i === 0) return desc;
+            return `${condition.marker === 'AND IF' ? 'AND IF' : 'AND'} ${desc}`;
+        });
+        return `${prefix}${parts.join(' ')}`;
     };
     const joinedGroups = strategy.conditionGroups.map(describeGroup).join(', ');
     const breakout = strategy.breakout.enabled ? `, wait for ${describeLandingRule(strategy.breakout.landing)}` : '';
