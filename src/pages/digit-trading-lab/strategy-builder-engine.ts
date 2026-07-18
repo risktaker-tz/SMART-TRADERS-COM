@@ -138,6 +138,8 @@ export interface StrategyConfirmation {
     secondBreakoutTimeoutTicks: number;
     landingEnabled: boolean;
     landing: LandingRule;
+    reappearanceLandingEnabled: boolean;
+    reappearanceLanding: LandingRule;
     candlePattern: CandlePattern;
     candleTimeframe: number;
     candleTimeframeUnit: CandleTimeframeUnit;
@@ -440,6 +442,8 @@ export const createDefaultStrategyDraft = (): StrategyDraft => ({
         secondBreakoutTimeoutTicks: 10,
         landingEnabled: false,
         landing: createDefaultLandingRule(),
+        reappearanceLandingEnabled: false,
+        reappearanceLanding: createDefaultLandingRule(),
         candlePattern: 'bullish',
         candleTimeframe: 1,
         candleTimeframeUnit: 'm',
@@ -683,6 +687,10 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
             ),
             landingEnabled,
             landing: normalizeLanding(rule.confirmation?.landing),
+            reappearanceLandingEnabled: typeof storedConfirmation?.reappearanceLandingEnabled === 'boolean'
+                ? storedConfirmation.reappearanceLandingEnabled
+                : false,
+            reappearanceLanding: normalizeLanding(rule.confirmation?.reappearanceLanding),
             candlePattern: optionIncludes(CANDLE_PATTERN_OPTIONS, rule.confirmation?.candlePattern)
                 ? rule.confirmation.candlePattern
                 : fallback.confirmation.candlePattern,
@@ -1234,6 +1242,10 @@ export function advanceStrategyRuntime(
         if (isLatestDigitInsideSetup(strategy, quotes, decimalPlaces) !== true) {
             return { state, signal: { matched: false, signalKey: '' } };
         }
+        if (strategy.confirmation.reappearanceLandingEnabled
+            && !evaluateLandingRule(strategy.confirmation.reappearanceLanding, quotes, decimalPlaces)) {
+            return { state, signal: { matched: false, signalKey: '' } };
+        }
         if (strategy.confirmation.mode === 'breakout_reappearance') return triggerResult(strategy, revision);
         state.phase = 'confirmation_second_breakout';
         state.armedRevision = revision;
@@ -1374,14 +1386,17 @@ export function describeStrategy(strategy: StrategyRule): string {
             ? `breakout within ${pluralize(strategy.confirmation.timeoutTicks, 'tick')} and reappearance within ${pluralize(strategy.confirmation.reappearanceTimeoutTicks, 'tick')}`
             : `breakout within ${pluralize(strategy.confirmation.timeoutTicks, 'tick')}, reappearance within ${pluralize(strategy.confirmation.reappearanceTimeoutTicks, 'tick')}, and second breakout within ${pluralize(strategy.confirmation.secondBreakoutTimeoutTicks, 'tick')}`;
     const confirmationLanding = strategy.confirmation.landingEnabled
-        ? `, landing on ${describeLandingRule(strategy.confirmation.landing)}`
+        ? `, breakout lands on ${describeLandingRule(strategy.confirmation.landing)}`
+        : '';
+    const reappearanceLanding = strategy.confirmation.reappearanceLandingEnabled
+        ? `, reappearance lands on ${describeLandingRule(strategy.confirmation.reappearanceLanding)}`
         : '';
     const confirmation = strategy.confirmation.mode === 'none'
         ? ''
         : strategy.confirmation.mode === 'candle_pattern'
             ? `, confirm ${optionLabel(CANDLE_PATTERN_OPTIONS, strategy.confirmation.candlePattern)} on ${strategy.confirmation.candleTimeframe}${strategy.confirmation.candleTimeframeUnit}`
         : DIGIT_CONFIRMATION_MODES.has(strategy.confirmation.mode)
-            ? `, confirm ${optionLabel(CONFIRMATION_MODE_OPTIONS, strategy.confirmation.mode)} (${digitConfirmationTiming}${confirmationLanding})`
+            ? `, confirm ${optionLabel(CONFIRMATION_MODE_OPTIONS, strategy.confirmation.mode)} (${digitConfirmationTiming}${confirmationLanding}${reappearanceLanding})`
             : `, confirm ${optionLabel(CONFIRMATION_MODE_OPTIONS, strategy.confirmation.mode)} (${strategy.confirmation.count}${confirmationLanding})`;
     const barrier = actionRequiresBarrier(strategy.action)
         ? strategy.actionBarrierMode === 'ranked'
