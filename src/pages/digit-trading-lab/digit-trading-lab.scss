@@ -2126,7 +2126,6 @@
     border: 1px solid var(--border-normal);
     border-radius: 4px;
     background: rgba(20, 184, 166, 0.03);
-    overflow: hidden;
 }
 
 .dtl__strategy-chained-header {
@@ -2135,6 +2134,13 @@
     justify-content: space-between;
     padding: 0.15rem 0.4rem;
     background: rgba(20, 184, 166, 0.08);
+    border-radius: 4px 4px 0 0;
+}
+
+.dtl__strategy-chained-header-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
 }
 
 .dtl__strategy-chained-label {

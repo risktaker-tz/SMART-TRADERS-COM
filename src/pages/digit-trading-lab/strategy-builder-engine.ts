@@ -191,8 +191,7 @@ export interface ChainedAction {
     actionBarrierLookback?: number;
     actionDuration: number;
     actionDurationUnit: DurationUnit;
-    onWinRoute: ChainedActionRoute;
-    onLossRoute: ChainedActionRoute;
+    route: ChainedActionRoute;
 }
 
 export interface StrategyRule {
@@ -874,8 +873,7 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
                         : undefined,
                     actionDuration: clampInteger(ca.actionDuration, caLimits.min, caLimits.max, caLimits.min),
                     actionDurationUnit: caDurationUnit,
-                    onWinRoute: normalizeRoute(ca.onWinRoute),
-                    onLossRoute: normalizeRoute(ca.onLossRoute),
+                    route: normalizeRoute(ca.route || ca.onWinRoute || ca.onLossRoute),
                 };
             })
             : [],
@@ -1837,6 +1835,12 @@ export function describeStrategy(strategy: StrategyRule): string {
                 : strategy.actionDurationUnit === 'h' ? 'hour' : 'day';
     let description = `${joinedGroups}${breakout}${confirmation}, THEN trade ${title(strategy.action)}${barrier} for ${pluralize(strategy.actionDuration, durationUnit)}`;
     if (strategy.chainedActions?.length) {
+        const routeLabel = (route: ChainedActionRoute) => {
+            if (route === 'return_to_primary') return 'then back to #0';
+            if (route === 'return_to_previous') return 'then back to previous';
+            if (route === 'stay_here') return 'then repeat this';
+            return `then go to #${route.goto}`;
+        };
         strategy.chainedActions.forEach((ca, idx) => {
             const caBarrier = actionRequiresBarrier(ca.action)
                 ? ca.actionBarrierMode === 'ranked'
@@ -1853,13 +1857,7 @@ export function describeStrategy(strategy: StrategyRule): string {
             const triggerLabel = ca.triggerCount === 0
                 ? 'immediately'
                 : `after ${ca.triggerCount} ${ca.triggerType === 'after_wins' ? 'wins' : 'losses'}`;
-            const routeLabel = (route: ChainedActionRoute) => {
-                if (route === 'return_to_primary') return '→ #0';
-                if (route === 'return_to_previous') return '→ previous';
-                if (route === 'stay_here') return '→ stay';
-                return `→ #${route.goto}`;
-            };
-            description += `, THEN #${idx + 1} ${triggerLabel} → trade ${title(ca.action)}${caBarrier} for ${pluralize(ca.actionDuration, caUnit)} (win${routeLabel(ca.onWinRoute)}, loss${routeLabel(ca.onLossRoute)})`;
+            description += `, THEN #${idx + 1} ${triggerLabel} → trade ${title(ca.action)}${caBarrier} for ${pluralize(ca.actionDuration, caUnit)} ${routeLabel(ca.route)}`;
         });
     }
     return description;

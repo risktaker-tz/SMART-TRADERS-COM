@@ -996,9 +996,7 @@ const DigitTradingLabInner = () => {
                         else { cs.consecutiveLosses += 1; cs.consecutiveWins = 0; }
                         // If on a chained action, apply routing based on result
                         if (cs.activeIndex >= 0 && cs.activeIndex < strategy.chainedActions.length) {
-                            const route = isWin
-                                ? strategy.chainedActions[cs.activeIndex].onWinRoute
-                                : strategy.chainedActions[cs.activeIndex].onLossRoute;
+                            const route = strategy.chainedActions[cs.activeIndex].route;
                             if (route === 'return_to_primary') {
                                 cs.activeIndex = -1;
                             } else if (route === 'return_to_previous') {
@@ -1657,9 +1655,7 @@ const DigitTradingLabInner = () => {
                     if (isWin) { cs.consecutiveWins += 1; cs.consecutiveLosses = 0; }
                     else { cs.consecutiveLosses += 1; cs.consecutiveWins = 0; }
                     if (cs.activeIndex >= 0 && cs.activeIndex < triggeredStrategy.chainedActions.length) {
-                        const route = isWin
-                            ? triggeredStrategy.chainedActions[cs.activeIndex].onWinRoute
-                            : triggeredStrategy.chainedActions[cs.activeIndex].onLossRoute;
+                        const route = triggeredStrategy.chainedActions[cs.activeIndex].route;
                         if (route === 'return_to_primary') {
                             cs.activeIndex = -1;
                         } else if (route === 'return_to_previous') {
@@ -4163,7 +4159,7 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
         });
     };
 
-    const chainedRouteOptions = (currentChainedIndex: number): { value: string; label: string }[] => {
+    const chainedRouteOptions = (excludeIndex?: number): { value: string; label: string }[] => {
         const base = [
             { value: 'return_to_primary', label: 'Return to #0' },
             { value: 'return_to_previous', label: 'Return to previous' },
@@ -4172,7 +4168,7 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
         const gotos = (draft.chainedActions || []).map((_, i) => ({
             value: `goto:${i + 1}`,
             label: `Go to #${i + 1}`,
-        }));
+        })).filter(o => excludeIndex === undefined || o.value !== `goto:${excludeIndex + 1}`);
         return [...base, ...gotos];
     };
 
@@ -4189,7 +4185,7 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
         return `goto:${route.goto}`;
     };
 
-    const addChainedAction = () => {
+    const addChainedAction = (afterIndex?: number) => {
         const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
         const newCa: ChainedAction = {
             id,
@@ -4202,10 +4198,15 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
             actionBarrierLookback: draft.actionBarrierLookback,
             actionDuration: draft.actionDuration,
             actionDurationUnit: draft.actionDurationUnit,
-            onWinRoute: 'return_to_primary',
-            onLossRoute: 'return_to_primary',
+            route: 'return_to_primary' as ChainedActionRoute,
         };
-        updateDraft({ chainedActions: [...(draft.chainedActions || []), newCa] });
+        const current = draft.chainedActions || [];
+        if (typeof afterIndex === 'number' && afterIndex >= 0) {
+            const insertAt = afterIndex + 1;
+            updateDraft({ chainedActions: [...current.slice(0, insertAt), newCa, ...current.slice(insertAt)] });
+        } else {
+            updateDraft({ chainedActions: [...current, newCa] });
+        }
     };
 
     const removeChainedAction = (id: string) => {
@@ -4703,7 +4704,10 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                                         <span className='dtl__strategy-chained-badge'>#{index + 1}</span>
                                         {index === 0 ? 'THEN' : 'AND THEN'}
                                     </span>
-                                    <button className='dtl__strategy-chained-remove' onClick={() => removeChainedAction(ca.id)} title='Remove chained action'>−</button>
+                                    <div className='dtl__strategy-chained-header-actions'>
+                                        <button className='dtl__strategy-chained-add-btn' onClick={() => addChainedAction(index)} title='Add next action'>+</button>
+                                        <button className='dtl__strategy-chained-remove' onClick={() => removeChainedAction(ca.id)} title='Remove this action'>−</button>
+                                    </div>
                                 </div>
                                 <div className='dtl__strategy-composer dtl__strategy-composer--chained'>
                                     <DropdownField
@@ -4807,20 +4811,14 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                                     ) : (
                                         <span className='dtl__strategy-unit-value'>{ca.actionDuration === 1 ? 'Tick' : 'Ticks'}</span>
                                     )}
+                                    <span className='dtl__strategy-word'>THEN</span>
                                     <DropdownField
-                                        label='On Win'
-                                        value={serializeRouteValue(ca.onWinRoute)}
-                                        options={chainedRouteOptions(index)}
-                                        onChange={v => updateChainedAction(ca.id, { onWinRoute: parseRouteValue(v) })}
-                                        noLabel
-                                    />
-                                    <DropdownField
-                                        label='On Loss'
-                                        value={serializeRouteValue(ca.onLossRoute)}
-                                        options={chainedRouteOptions(index)}
-                                        onChange={v => updateChainedAction(ca.id, { onLossRoute: parseRouteValue(v) })}
-                                        noLabel
-                                    />
+                                        label='After result'
+                                            value={serializeRouteValue(ca.route)}
+                                            options={chainedRouteOptions(index)}
+                                            onChange={v => updateChainedAction(ca.id, { route: parseRouteValue(v) })}
+                                            noLabel
+                                        />
                                 </div>
                             </div>
                         ))}
