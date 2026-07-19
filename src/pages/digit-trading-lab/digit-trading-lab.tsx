@@ -97,9 +97,6 @@ import {
     LANDING_RULE_OPTIONS,
     landingRequiresGroup,
     landingRequiresValue,
-    ChainedAction,
-    ChainedActionRoute,
-    createDefaultChainedAction,
     LandingRuleType,
     loadStrategies,
     MAX_PERCENTAGE_LOOKBACK,
@@ -456,7 +453,6 @@ const DigitTradingLabInner = () => {
     const strategyNextEligibleAtRef = useRef<Record<string, number>>({});
     const strategyLastTradeTickRef = useRef<Record<string, number>>({});
     const strategyLastTradeTimeRef = useRef<Record<string, number>>({});
-    const strategyChainedStateRef = useRef<Record<string, { activeIndex: number; consecutiveWins: number; consecutiveLosses: number; visitHistory: number[] }>>({});
     const strategyTriggeredGroupRef = useRef<Record<string, number>>({});
     const strategySettlementUnsubsRef = useRef<Set<() => void>>(new Set());
     const hedgeBatchInFlightRef = useRef(false);
@@ -604,7 +600,6 @@ const DigitTradingLabInner = () => {
             autoStrategyResultsRef.current = [];
             activeStrategyIdsRef.current.clear();
             executedStrategySignalsRef.current.clear();
-            strategyChainedStateRef.current = {};
             continuousExecutionReadyRef.current.strategy_builder = false;
             continuousStrategyExecutionRef.current = null;
             continuousDigitStreamRef.current.cleanup?.();
@@ -802,25 +797,16 @@ const DigitTradingLabInner = () => {
             strategyLegSessionsRef.current = createStrategyLegSessions(selectedStrategies, config, liveBalance);
         }
         const params = selectedStrategies.map(strategy => {
-            const chainOverrides = getChainedActionOverrides(strategy);
-            const effectiveAction = chainOverrides?.action ?? strategy.action;
-            const effectiveActionValue = chainOverrides?.actionValue ?? strategy.actionValue;
-            const effectiveBarrierMode = chainOverrides?.actionBarrierMode ?? strategy.actionBarrierMode;
-            const effectiveBarrierRank = chainOverrides?.actionBarrierRank ?? strategy.actionBarrierRank;
-            const effectiveBarrierLookback = chainOverrides?.actionBarrierLookback ?? strategy.actionBarrierLookback;
-            const effectiveDuration = chainOverrides?.actionDuration ?? strategy.actionDuration;
-            const effectiveDurationUnit = chainOverrides?.actionDurationUnit ?? strategy.actionDurationUnit;
-
-            const contractType = getDerivContractType(effectiveAction);
+            const contractType = getDerivContractType(strategy.action);
             const legSession = strategyLegSessionsRef.current[strategy.id] || DEFAULT_SESSION;
             const stake = config.stakeMode === 'percentage' && config.mmType === 'none'
                 ? calculateNextStake(config, legSession, liveBalance)
                 : legSession.currentStake;
-            let hedgeBarrier = effectiveActionValue;
+            let hedgeBarrier = strategy.actionValue;
             let rankedResolved = false;
-            if (effectiveBarrierMode === 'ranked') {
+            if (strategy.actionBarrierMode === 'ranked') {
                 try {
-                    const ranked = getRankedDigitsFromDigits(digitsRef.current, effectiveBarrierLookback || 1000, effectiveBarrierRank || 'most_1');
+                    const ranked = getRankedDigitsFromDigits(digitsRef.current, strategy.actionBarrierLookback || 1000, strategy.actionBarrierRank || 'most_1');
                     if (ranked?.length && typeof ranked[0] === 'number') { hedgeBarrier = ranked[0]; rankedResolved = true; }
                 } catch { /* fallback to actionValue */ }
             }
@@ -832,8 +818,8 @@ const DigitTradingLabInner = () => {
                 barrier: ['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF'].includes(contractType)
                     ? hedgeBarrier
                     : undefined,
-                duration: effectiveDuration,
-                durationUnit: effectiveDurationUnit,
+                duration: strategy.actionDuration,
+                durationUnit: strategy.actionDurationUnit,
                 rankedResolved,
             };
         });
@@ -1022,7 +1008,6 @@ const DigitTradingLabInner = () => {
                     setStrategyJournal(current => current.map(entry => entry.contractId === String(result.contract_id)
                         ? { ...entry, settledAt: new Date().toISOString(), status: isWin ? 'won' : 'lost', profit }
                         : entry));
-                    resolveChainedRoute(strategy.id, isWin);
                     finishBatch();
                 },
                 legParams.durationUnit !== 't' ? 5000 : getSettlementPollInterval(config.tickSpeed),
@@ -1031,90 +1016,6 @@ const DigitTradingLabInner = () => {
             strategySettlementUnsubsRef.current.add(unsubscribe);
         });
     }, [client.balance, client.loginid, currentCurrency, run_panel, scheduleTrade, updateSession]);
-
-    // ── Resolve chained action index for a strategy ──
-    const resolveChainedRoute = useCallback((strategyId: string, isWin: boolean) => {
-        const state = strategyChainedStateRef.current[strategyId];
-        const strategy = strategiesRef.current.find(s => s.id === strategyId);
-        if (!state || !strategy) return;
-        const chain = strategy.chainedActions;
-        if (!chain || !chain.length) return;
-
-        // Activation from primary (#0): check first chain step's thresholds
-        if (state.activeIndex === 0) {
-            const firstStep = chain[0];
-            if (isWin) {
-                state.consecutiveWins++;
-                state.consecutiveLosses = 0;
-                if (state.consecutiveWins > firstStep.onWinCount) {
-                    state.activeIndex = 1;
-                    state.consecutiveWins = 0;
-                    state.consecutiveLosses = 0;
-                }
-            } else {
-                state.consecutiveLosses++;
-                state.consecutiveWins = 0;
-                if (state.consecutiveLosses > firstStep.onLossCount) {
-                    state.activeIndex = 1;
-                    state.consecutiveWins = 0;
-                    state.consecutiveLosses = 0;
-                }
-            }
-            return;
-        }
-
-        if (state.activeIndex > chain.length) return;
-        const step = chain[state.activeIndex - 1]; // activeIndex is 1-based: 0=primary, 1=first chain step
-
-        const applyRoute = (route: ChainedActionRoute) => {
-            const prevIndex = state.activeIndex;
-            if (route === 'return_to_primary') { state.activeIndex = 0; }
-            else if (route === 'return_to_previous') { state.activeIndex = Math.max(0, state.activeIndex - 1); }
-            else if (route === 'stay_here') { /* keep activeIndex */ }
-            else if (typeof route === 'object' && typeof route.goto === 'number') { state.activeIndex = route.goto; }
-            // Reset counters when action changes
-            if (state.activeIndex !== prevIndex) {
-                state.consecutiveWins = 0;
-                state.consecutiveLosses = 0;
-            }
-        };
-
-        if (isWin) {
-            state.consecutiveWins++;
-            state.consecutiveLosses = 0;
-            if (state.consecutiveWins > step.onWinCount) {
-                state.consecutiveWins = 0;
-                applyRoute(step.onWinRoute);
-            }
-        } else {
-            state.consecutiveLosses++;
-            state.consecutiveWins = 0;
-            if (state.consecutiveLosses > step.onLossCount) {
-                state.consecutiveLosses = 0;
-                applyRoute(step.onLossRoute);
-            }
-        }
-    }, []);
-
-    // ── Apply chained action swap — returns overridden action params or null ──
-    const getChainedActionOverrides = useCallback((strategy: StrategyRule) => {
-        const state = strategyChainedStateRef.current[strategy.id];
-        if (!state || state.activeIndex === 0) return null;
-        const chain = strategy.chainedActions;
-        if (!chain || state.activeIndex > chain.length) return null;
-        const step = chain[state.activeIndex - 1]; // activeIndex is 1-based: 0=primary, 1=first chain step
-        state.visitHistory.push(state.activeIndex);
-        if (state.visitHistory.length > 50) state.visitHistory = state.visitHistory.slice(-50);
-        return {
-            action: step.action,
-            actionValue: step.actionValue ?? strategy.actionValue,
-            actionBarrierMode: step.actionBarrierMode ?? strategy.actionBarrierMode,
-            actionBarrierRank: step.actionBarrierRank ?? strategy.actionBarrierRank,
-            actionBarrierLookback: step.actionBarrierLookback ?? strategy.actionBarrierLookback,
-            actionDuration: step.actionDuration,
-            actionDurationUnit: step.actionDurationUnit,
-        };
-    }, []);
 
     // ── Fire a single trade (uses refs to avoid stale closures) ──
     const fireTrade = useCallback(async (ct: DigitContractType, generation = runGenerationRef.current[ct]) => {
@@ -1268,26 +1169,6 @@ const DigitTradingLabInner = () => {
                 if (!groupOverride) {
                     tradeDuration = triggeredStrategy.actionDuration;
                     tradeDurationUnit = triggeredStrategy.actionDurationUnit;
-                }
-            }
-
-            // ── Chained action: swap action params if a chain step is active ──
-            if (triggeredStrategy) {
-                const chainOverrides = getChainedActionOverrides(triggeredStrategy);
-                if (chainOverrides) {
-                    prediction = chainOverrides.action;
-                    currentBarrier = chainOverrides.actionValue;
-                    tradeDuration = chainOverrides.actionDuration;
-                    tradeDurationUnit = chainOverrides.actionDurationUnit;
-                    if (chainOverrides.actionBarrierMode) {
-                        // Re-evaluate ranked barrier if the chained step specifies ranked mode
-                        if (chainOverrides.actionBarrierMode === 'ranked') {
-                            try {
-                                const ranked = getRankedDigitsFromDigits(digitsRef.current, chainOverrides.actionBarrierLookback || 1000, chainOverrides.actionBarrierRank || 'most_1');
-                                if (ranked?.length && typeof ranked[0] === 'number') { currentBarrier = ranked[0]; rankedBarrierResolved = true; }
-                            } catch { /* fall through */ }
-                        }
-                    }
                 }
             }
         }
@@ -1744,11 +1625,6 @@ const DigitTradingLabInner = () => {
                 // ── Emit contract.sold status ──
                 emitContractStatus({ id: result.contract_id, data: 3 });
 
-                // ── Chained action: advance chain state after trade result ──
-                if (ct === 'strategy_builder' && triggeredStrategy) {
-                    resolveChainedRoute(triggeredStrategy.id, isWin);
-                }
-
                 if (isMultipleStrategies && triggeredStrategy) {
                     const strategyId = triggeredStrategy.id;
                     strategyOpenContractCountRef.current[strategyId] = Math.max(
@@ -1916,13 +1792,6 @@ const DigitTradingLabInner = () => {
             strategyNextEligibleAtRef.current = {};
             hedgeBatchInFlightRef.current = false;
             hedgeCyclePnlRef.current = 0;
-            // Initialize chained state for all enabled strategies
-            strategyChainedStateRef.current = {};
-            for (const s of strategiesRef.current) {
-                if (s.enabled && s.chainedActions?.length) {
-                    strategyChainedStateRef.current[s.id] = { activeIndex: 0, consecutiveWins: 0, consecutiveLosses: 0, visitHistory: [] };
-                }
-            }
         }
 
         const startingBalance = parseFloat(client.balance) || 0;
@@ -2925,21 +2794,6 @@ const BARRIER_MODE_OPTIONS: { value: BarrierMode; label: string }[] = [
     { value: 'ranked', label: 'Ranked Digit' },
 ];
 
-const CHAINED_ROUTE_OPTIONS: { value: ChainedActionRoute; label: string }[] = [
-    { value: 'return_to_primary', label: 'Return to Primary' },
-    { value: 'return_to_previous', label: 'Return to Previous' },
-    { value: 'stay_here', label: 'Stay Here' },
-];
-
-const stringifyChainedRoute = (route: ChainedActionRoute): string => {
-    if (typeof route === 'object') return `goto:${route.goto}`;
-    return route;
-};
-const parseChainedRoute = (s: string): ChainedActionRoute => {
-    if (s.startsWith('goto:')) return { goto: parseInt(s.slice(5), 10) };
-    return s as ChainedActionRoute;
-};
-
 const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount, barrier, setBarrier, barrierMode, setBarrierMode, barrierRank, setBarrierRank, mdEntryCondition }: ConfigProps) => {
     const [open, setOpen] = useState(false);
     const ref = useRef<HTMLDivElement>(null);
@@ -3518,8 +3372,6 @@ const toStrategyDraft = (strategy: StrategyRule): StrategyDraft => ({
     actionDuration: strategy.actionDuration,
     actionDurationUnit: strategy.actionDurationUnit,
     cooldownValue: strategy.cooldownValue,
-    cooldownUnit: strategy.cooldownUnit,
-    chainedActions: strategy.chainedActions ? strategy.chainedActions.map(ca => ({ ...ca })) : [],
 });
 
 const InlineTextField: React.FC<{
@@ -4611,14 +4463,7 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
             </div>
 
             <div className='dtl__strategy-trade-block'>
-                <div className='dtl__strategy-trade-block-header'>
-                    <Text size='xs' weight='bold' color='less-prominent'>TRADE ACTION</Text>
-                    <button
-                        className='dtl__strategy-chained-add-inline'
-                        onClick={() => updateDraft({ chainedActions: [...(draft.chainedActions || []), createDefaultChainedAction(draft)] })}
-                        title='Add chained trade action'
-                    >+</button>
-                </div>
+                <Text size='xs' weight='bold' color='less-prominent'>TRADE ACTION</Text>
                 <div className='dtl__strategy-composer dtl__strategy-composer--trade'>
                     <span className='dtl__strategy-keyword'>THEN TRADE</span>
                     <div className='dtl__strategy-control dtl__strategy-control--action'>
@@ -4723,290 +4568,6 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                     />
                 </div>
             </div>
-
-            {/* ── Chained Trade Actions ── */}
-            {draft.chainedActions?.map((chainStep, ci) => {
-                const chainLimits = getStrategyDurationLimits(chainStep.action, chainStep.actionDurationUnit);
-                const gotoOptions = [
-                    ...CHAINED_ROUTE_OPTIONS.map(o => ({ value: stringifyChainedRoute(o.value), label: o.label })),
-                    ...draft.chainedActions.map((_, gi) => ({ value: `goto:${gi + 1}`, label: `Go to #${gi + 1}` })),
-                ];
-                const isFirst = ci === 0;
-                const updateChain = (patch: Partial<ChainedAction>) => {
-                    const updated = [...draft.chainedActions!];
-                    updated[ci] = { ...updated[ci], ...patch };
-                    updateDraft({ chainedActions: updated });
-                };
-
-                // Shared trade-definition row JSX (compact, for #2+)
-                const tradeDefRow = (
-                    <div className='dtl__strategy-composer dtl__strategy-composer--trade'>
-                        <div className='dtl__strategy-control dtl__strategy-control--action'>
-                            <DropdownField
-                                label='Contract'
-                                value={chainStep.action}
-                                options={STRATEGY_ACTION_OPTIONS}
-                                onChange={v => {
-                                    const p: Partial<ChainedAction> = { action: v as DigitAction };
-                                    if (!actionRequiresBarrier(v)) { p.actionBarrierMode = undefined; p.actionValue = undefined; }
-                                    updateChain(p);
-                                }}
-                                noLabel
-                            />
-                        </div>
-                        {actionRequiresBarrier(chainStep.action) && (
-                            <>
-                                <div className='dtl__strategy-control dtl__strategy-control--mode'>
-                                    <div className='dtl__barrier-mode-toggle dtl__barrier-mode-toggle--strategy'>
-                                        {BARRIER_MODE_OPTIONS.map(m => (
-                                            <button
-                                                key={m.value}
-                                                className={classNames('dtl__barrier-mode-btn', { 'dtl__barrier-mode-btn--active': (chainStep.actionBarrierMode || 'manual') === m.value })}
-                                                onClick={() => updateChain({ actionBarrierMode: m.value as BarrierMode })}
-                                            >
-                                                <Text size='xxs' color={(chainStep.actionBarrierMode || 'manual') === m.value ? 'prominent' : 'general'}>{m.label}</Text>
-                                            </button>
-                                        ))}
-                                    </div>
-                                </div>
-                                {(chainStep.actionBarrierMode || 'manual') === 'manual' && (
-                                    <div className='dtl__strategy-control dtl__strategy-control--number'>
-                                        <NumberField
-                                            value={chainStep.actionValue ?? draft.actionValue}
-                                            onChange={v => updateChain({ actionValue: Math.round(v) })}
-                                            min={0} max={9} step={1} noLabel
-                                        />
-                                    </div>
-                                )}
-                                {(chainStep.actionBarrierMode || 'manual') === 'ranked' && (
-                                    <>
-                                        <div className='dtl__strategy-control dtl__strategy-control--dropdown'>
-                                            <DropdownField
-                                                value={chainStep.actionBarrierRank || 'most_1'}
-                                                options={PERCENTAGE_RANK_OPTIONS.map(o => ({ value: o.value, label: o.label }))}
-                                                onChange={v => updateChain({ actionBarrierRank: v as PercentageRank })}
-                                                noLabel
-                                            />
-                                        </div>
-                                        <div className='dtl__strategy-control dtl__strategy-control--number'>
-                                            <NumberField
-                                                value={chainStep.actionBarrierLookback || 1000}
-                                                onChange={v => updateChain({ actionBarrierLookback: Math.min(20000, Math.max(10, Math.round(v))) })}
-                                                min={10} max={20000} step={1} noLabel
-                                            />
-                                        </div>
-                                    </>
-                                )}
-                            </>
-                        )}
-                        <span className='dtl__strategy-word'>FOR</span>
-                        <div className='dtl__strategy-control dtl__strategy-control--number'>
-                            <NumberField
-                                value={chainStep.actionDuration}
-                                onChange={v => updateChain({ actionDuration: Math.min(chainLimits.max, Math.max(chainLimits.min, Math.round(v))) })}
-                                min={chainLimits.min} max={chainLimits.max} step={1} noLabel
-                            />
-                        </div>
-                        <div className='dtl__strategy-control dtl__strategy-control--unit'>
-                            {chainStep.action === 'rise' || chainStep.action === 'fall' ? (
-                                <DropdownField
-                                    value={chainStep.actionDurationUnit}
-                                    options={tradeDurationOptions}
-                                    onChange={v => {
-                                        const unit = v as DurationUnit;
-                                        const limits = getStrategyDurationLimits(chainStep.action, unit);
-                                        updateChain({ actionDurationUnit: unit, actionDuration: Math.min(limits.max, Math.max(limits.min, chainStep.actionDuration)) });
-                                    }}
-                                    noLabel
-                                />
-                            ) : (
-                                <span className='dtl__strategy-unit-value'>{chainStep.actionDuration === 1 ? 'Tick' : 'Ticks'}</span>
-                            )}
-                        </div>
-                    </div>
-                );
-
-                return (
-                    <div key={chainStep.id} className='dtl__strategy-chained-card'>
-                        <div className='dtl__strategy-chained-header'>
-                            <span className='dtl__strategy-chained-label'>#{ci + 1}</span>
-                            <button
-                                className='dtl__strategy-chained-add-inline'
-                                onClick={() => {
-                                    const newAction = createDefaultChainedAction(draft);
-                                    const updated = [...draft.chainedActions!];
-                                    updated.splice(ci + 1, 0, newAction);
-                                    updateDraft({ chainedActions: updated });
-                                }}
-                                title='Add trade action after this one'
-                            >+</button>
-                            <button
-                                className='dtl__strategy-chained-label dtl__strategy-chained-label--remove'
-                                onClick={() => updateDraft({ chainedActions: draft.chainedActions!.filter((_, i) => i !== ci) })}
-                            >−</button>
-                        </div>
-                        {isFirst ? (
-                            /* #1 — full primary-style layout: THEN TRADE keyword + contract + barriers + duration + routing */
-                            <div className='dtl__strategy-composer dtl__strategy-composer--trade'>
-                                <span className='dtl__strategy-keyword'>THEN TRADE</span>
-                                <div className='dtl__strategy-control dtl__strategy-control--action'>
-                                    <DropdownField
-                                        label='Contract'
-                                        value={chainStep.action}
-                                        options={STRATEGY_ACTION_OPTIONS}
-                                        onChange={v => {
-                                            const p: Partial<ChainedAction> = { action: v as DigitAction };
-                                            if (!actionRequiresBarrier(v)) { p.actionBarrierMode = undefined; p.actionValue = undefined; }
-                                            updateChain(p);
-                                        }}
-                                        noLabel
-                                    />
-                                </div>
-                                {actionRequiresBarrier(chainStep.action) && (
-                                    <>
-                                        <div className='dtl__strategy-control dtl__strategy-control--mode'>
-                                            <div className='dtl__barrier-mode-toggle dtl__barrier-mode-toggle--strategy'>
-                                                {BARRIER_MODE_OPTIONS.map(m => (
-                                                    <button
-                                                        key={m.value}
-                                                        className={classNames('dtl__barrier-mode-btn', { 'dtl__barrier-mode-btn--active': (chainStep.actionBarrierMode || 'manual') === m.value })}
-                                                        onClick={() => updateChain({ actionBarrierMode: m.value as BarrierMode })}
-                                                    >
-                                                        <Text size='xxs' color={(chainStep.actionBarrierMode || 'manual') === m.value ? 'prominent' : 'general'}>{m.label}</Text>
-                                                    </button>
-                                                ))}
-                                            </div>
-                                        </div>
-                                        {(chainStep.actionBarrierMode || 'manual') === 'manual' && (
-                                            <div className='dtl__strategy-control dtl__strategy-control--number'>
-                                                <NumberField
-                                                    value={chainStep.actionValue ?? draft.actionValue}
-                                                    onChange={v => updateChain({ actionValue: Math.round(v) })}
-                                                    min={0} max={9} step={1} noLabel
-                                                />
-                                            </div>
-                                        )}
-                                        {(chainStep.actionBarrierMode || 'manual') === 'ranked' && (
-                                            <>
-                                                <div className='dtl__strategy-control dtl__strategy-control--dropdown'>
-                                                    <DropdownField
-                                                        value={chainStep.actionBarrierRank || 'most_1'}
-                                                        options={PERCENTAGE_RANK_OPTIONS.map(o => ({ value: o.value, label: o.label }))}
-                                                        onChange={v => updateChain({ actionBarrierRank: v as PercentageRank })}
-                                                        noLabel
-                                                    />
-                                                </div>
-                                                <div className='dtl__strategy-control dtl__strategy-control--number'>
-                                                    <NumberField
-                                                        value={chainStep.actionBarrierLookback || 1000}
-                                                        onChange={v => updateChain({ actionBarrierLookback: Math.min(20000, Math.max(10, Math.round(v))) })}
-                                                        min={10} max={20000} step={1} noLabel
-                                                    />
-                                                </div>
-                                            </>
-                                        )}
-                                    </>
-                                )}
-                                <span className='dtl__strategy-word'>FOR</span>
-                                <div className='dtl__strategy-control dtl__strategy-control--number'>
-                                    <NumberField
-                                        value={chainStep.actionDuration}
-                                        onChange={v => updateChain({ actionDuration: Math.min(chainLimits.max, Math.max(chainLimits.min, Math.round(v))) })}
-                                        min={chainLimits.min} max={chainLimits.max} step={1} noLabel
-                                    />
-                                </div>
-                                <div className='dtl__strategy-control dtl__strategy-control--unit'>
-                                    {chainStep.action === 'rise' || chainStep.action === 'fall' ? (
-                                        <DropdownField
-                                            value={chainStep.actionDurationUnit}
-                                            options={tradeDurationOptions}
-                                            onChange={v => {
-                                                const unit = v as DurationUnit;
-                                                const limits = getStrategyDurationLimits(chainStep.action, unit);
-                                                updateChain({ actionDurationUnit: unit, actionDuration: Math.min(limits.max, Math.max(limits.min, chainStep.actionDuration)) });
-                                            }}
-                                            noLabel
-                                        />
-                                    ) : (
-                                        <span className='dtl__strategy-unit-value'>{chainStep.actionDuration === 1 ? 'Tick' : 'Ticks'}</span>
-                                    )}
-                                </div>
-                            </div>
-                        ) : (
-                            /* #2+ — compact trade def row */
-                            tradeDefRow
-                        )}
-                        {/* Result routing — all cards */}
-                        {isFirst ? (
-                            <div className='dtl__strategy-composer dtl__strategy-composer--nested'>
-                                <div className='dtl__strategy-control'>
-                                    <NumberField
-                                        label={`After ${chainStep.onWinCount} win${chainStep.onWinCount !== 1 ? 's' : ''}`}
-                                        value={chainStep.onWinCount}
-                                        onChange={v => updateChain({ onWinCount: Math.max(0, Math.round(v)) })}
-                                        min={0} max={999} step={1}
-                                    />
-                                    <DropdownField
-                                        label='Win route'
-                                        value={stringifyChainedRoute(chainStep.onWinRoute)}
-                                        options={gotoOptions}
-                                        onChange={v => updateChain({ onWinRoute: parseChainedRoute(v) })}
-                                    />
-                                </div>
-                                <div className='dtl__strategy-control'>
-                                    <NumberField
-                                        label={`After ${chainStep.onLossCount} loss${chainStep.onLossCount !== 1 ? 'es' : ''}`}
-                                        value={chainStep.onLossCount}
-                                        onChange={v => updateChain({ onLossCount: Math.max(0, Math.round(v)) })}
-                                        min={0} max={999} step={1}
-                                    />
-                                    <DropdownField
-                                        label='Loss route'
-                                        value={stringifyChainedRoute(chainStep.onLossRoute)}
-                                        options={gotoOptions}
-                                        onChange={v => updateChain({ onLossRoute: parseChainedRoute(v) })}
-                                    />
-                                </div>
-                            </div>
-                        ) : (
-                            <div className='dtl__strategy-chained-routing'>
-                                <div className='dtl__strategy-routing-row'>
-                                    <span className='dtl__strategy-routing-word'>AFTER</span>
-                                    <NumberField
-                                        value={chainStep.onWinCount}
-                                        onChange={v => updateChain({ onWinCount: Math.max(0, Math.round(v)) })}
-                                        min={0} max={999} step={1} noLabel
-                                    />
-                                    <span className='dtl__strategy-routing-word'>WINS</span>
-                                    <span className='dtl__strategy-routing-word'>→</span>
-                                    <DropdownField
-                                        value={stringifyChainedRoute(chainStep.onWinRoute)}
-                                        options={gotoOptions}
-                                        onChange={v => updateChain({ onWinRoute: parseChainedRoute(v) })}
-                                        noLabel
-                                    />
-                                </div>
-                                <div className='dtl__strategy-routing-row'>
-                                    <span className='dtl__strategy-routing-word'>AFTER</span>
-                                    <NumberField
-                                        value={chainStep.onLossCount}
-                                        onChange={v => updateChain({ onLossCount: Math.max(0, Math.round(v)) })}
-                                        min={0} max={999} step={1} noLabel
-                                    />
-                                    <span className='dtl__strategy-routing-word'>LOSSES</span>
-                                    <span className='dtl__strategy-routing-word'>→</span>
-                                    <DropdownField
-                                        value={stringifyChainedRoute(chainStep.onLossRoute)}
-                                        options={gotoOptions}
-                                        onChange={v => updateChain({ onLossRoute: parseChainedRoute(v) })}
-                                        noLabel
-                                    />
-                                </div>
-                            </div>
-                        )}
-                    </div>
-                );
-            })}
 
             <div className='dtl__strategy-actions'>
                 <button className='dtl__strategy-add' onClick={saveStrategy}>
