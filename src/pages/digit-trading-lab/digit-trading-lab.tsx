@@ -426,6 +426,7 @@ const DigitTradingLabInner = () => {
     const pendingStrategySignalsRef = useRef<StrategySignalCandidate[]>([]);
     const strategyRuntimeRef = useRef<Record<string, StrategyRuntimeState>>({});
     const strategyChainedStateRef = useRef<Record<string, { activeIndex: number; consecutiveWins: number; consecutiveLosses: number }>>({});
+    const chainImmCounterRef = useRef(0);
     const candleCacheRef = useRef<Record<string, { fetchedAt: number; requestedCount: number; candles: StrategyCandle[] }>>({});
     const autoStrategyResultsRef = useRef<StrategyAutoResult[]>([]);
     const lastResolvedDigitsRef = useRef<number[]>([]);
@@ -1175,7 +1176,7 @@ const DigitTradingLabInner = () => {
                     const step = s.chainedActions[cs.activeIndex - 1];
                     if (step.executionMode !== 'immediate') continue;
                     triggeredStrategy = s;
-                    triggeredStrategySignalKey = `chain_imm_${cs.activeIndex}`;
+                    triggeredStrategySignalKey = `chain_imm_${cs.activeIndex}_${++chainImmCounterRef.current}`;
                     prediction = step.action;
                     currentBarrier = step.actionValue ?? s.actionValue;
                     tradeDuration = step.actionDuration;
@@ -1938,6 +1939,7 @@ const DigitTradingLabInner = () => {
             activeStrategyIdsRef.current.clear();
             executedStrategySignalsRef.current.clear();
             strategyResolutionInFlightRef.current = false;
+            chainImmCounterRef.current = 0;
             strategyOpenContractCountRef.current = {};
             strategyNextEligibleAtRef.current = {};
             hedgeBatchInFlightRef.current = false;
