@@ -81,6 +81,8 @@ export default class ChartStore {
 
     updateSymbol = () => {
         const workspace = window.Blockly.derivWorkspace;
+        // No Blockly workspace (e.g. Digit Trading Lab) — don't clobber the symbol
+        if (!workspace) return;
         const market_block = workspace?.getAllBlocks().find((block: window.Blockly.Block) => {
             return block.type === 'trade_definition_market';
         });
