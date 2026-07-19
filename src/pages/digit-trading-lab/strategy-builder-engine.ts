@@ -174,6 +174,26 @@ export interface ConditionGroup {
     };
 }
 
+// ── Chained Trade Actions ──
+
+export type ChainedActionRoute = 'return_to_primary' | 'stay_here' | { goto: number };
+
+export interface ChainedAction {
+    id: string;
+    activateAfterAction: number;   // which action card triggers this one (0=primary, 1+=chain)
+    activateOnResult: 'win' | 'loss' | 'any';
+    activateOnCount: number;       // consecutive wins/losses needed (0=immediate)
+    action: PredictionSide;
+    actionValue: number;
+    actionBarrierMode?: BarrierMode;
+    actionBarrierRank?: PercentageRank;
+    actionBarrierLookback?: number;
+    actionDuration: number;
+    actionDurationUnit: DurationUnit;
+    onWinRoute: ChainedActionRoute;  // after this card wins, go where?
+    onLossRoute: ChainedActionRoute; // after this card loses, go where?
+}
+
 export interface StrategyRule {
     id: string;
     enabled: boolean;
@@ -191,6 +211,7 @@ export interface StrategyRule {
     actionDurationUnit: DurationUnit;
     cooldownValue?: number;
     cooldownUnit?: 'ticks' | 'seconds' | 'minutes';
+    chainedActions?: ChainedAction[];
 }
 
 export type StrategyDraft = Omit<StrategyRule, 'id' | 'enabled'>;
@@ -514,9 +535,74 @@ export const createDefaultStrategyDraft = (): StrategyDraft => ({
     actionDurationUnit: 't',
     cooldownValue: 0,
     cooldownUnit: 'ticks' as const,
+    chainedActions: [],
 });
 
 export const DEFAULT_STRATEGY_DRAFT: StrategyDraft = createDefaultStrategyDraft();
+
+// ── Chained Action Helpers ──
+
+export function createDefaultChainedAction(activateAfterAction: number): ChainedAction {
+    return {
+        id: createId('chained'),
+        activateAfterAction,
+        activateOnResult: 'loss',
+        activateOnCount: 1,
+        action: 'even',
+        actionValue: 5,
+        actionBarrierMode: 'manual',
+        actionBarrierRank: 'most_1' as PercentageRank,
+        actionBarrierLookback: 1000,
+        actionDuration: 1,
+        actionDurationUnit: 't',
+        onWinRoute: 'return_to_primary',
+        onLossRoute: 'return_to_primary',
+    };
+}
+
+function normalizeChainedRoute(raw: unknown): ChainedActionRoute {
+    if (typeof raw === 'object' && raw !== null && typeof (raw as any).goto === 'number') {
+        return { goto: Math.max(0, Math.round((raw as any).goto)) };
+    }
+    if (raw === 'return_to_primary' || raw === 'stay_here') return raw;
+    return 'return_to_primary';
+}
+
+function normalizeChainedAction(raw: unknown, index: number): ChainedAction {
+    const r = raw as Record<string, unknown>;
+    const fallback = createDefaultChainedAction(index);
+    const action = optionIncludes(STRATEGY_ACTION_OPTIONS, r.action) ? r.action as PredictionSide : fallback.action;
+    const requestedUnit = ['t', 's', 'm', 'h', 'd'].includes(String(r.actionDurationUnit))
+        ? r.actionDurationUnit as DurationUnit : fallback.actionDurationUnit;
+    const actionDurationUnit = (action === 'rise' || action === 'fall') ? requestedUnit : 't';
+    const durationLimits = getStrategyDurationLimits(action, actionDurationUnit);
+    return {
+        id: typeof r.id === 'string' ? r.id : fallback.id,
+        activateAfterAction: typeof r.activateAfterAction === 'number' ? Math.max(0, Math.round(r.activateAfterAction)) : fallback.activateAfterAction,
+        activateOnResult: r.activateOnResult === 'win' || r.activateOnResult === 'loss' || r.activateOnResult === 'any' ? r.activateOnResult : 'loss',
+        activateOnCount: typeof r.activateOnCount === 'number' ? Math.max(0, Math.min(999, Math.round(r.activateOnCount))) : 1,
+        action,
+        actionValue: typeof r.actionValue === 'number' ? clampInteger(r.actionValue, 0, 9, fallback.actionValue) : fallback.actionValue,
+        actionBarrierMode: r.actionBarrierMode === 'ranked' ? 'ranked' : 'manual',
+        actionBarrierRank: optionIncludes(PERCENTAGE_RANK_OPTIONS, r.actionBarrierRank as any) ? r.actionBarrierRank as PercentageRank : fallback.actionBarrierRank,
+        actionBarrierLookback: typeof r.actionBarrierLookback === 'number' ? clampInteger(r.actionBarrierLookback, 10, 20000, 1000) : 1000,
+        actionDuration: typeof r.actionDuration === 'number' ? clampInteger(r.actionDuration, durationLimits.min, durationLimits.max, durationLimits.min) : durationLimits.min,
+        actionDurationUnit,
+        onWinRoute: normalizeChainedRoute(r.onWinRoute),
+        onLossRoute: normalizeChainedRoute(r.onLossRoute),
+    };
+}
+
+export function stringifyChainedRoute(route: ChainedActionRoute): string {
+    if (typeof route === 'object') return `goto:${route.goto}`;
+    return route;
+}
+
+export function parseChainedRoute(s: string): ChainedActionRoute {
+    if (s.startsWith('goto:')) return { goto: parseInt(s.slice(5), 10) };
+    if (s === 'stay_here') return 'stay_here';
+    return 'return_to_primary';
+}
 
 export function conditionRequiresValue(condition: DigitConditionOperator): boolean {
     return DIGIT_VALUE_OPERATORS.has(condition);
@@ -822,6 +908,9 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
         actionDurationUnit,
         cooldownValue: clampInteger(rule.cooldownValue, 0, 10000, 0),
         cooldownUnit: (rule.cooldownUnit === 'seconds' || rule.cooldownUnit === 'minutes') ? rule.cooldownUnit : 'ticks' as const,
+        chainedActions: Array.isArray(rule.chainedActions)
+            ? rule.chainedActions.slice(0, 20).map((ca: unknown, i: number) => normalizeChainedAction(ca, i))
+            : [],
     };
 }
 
@@ -1778,5 +1867,23 @@ export function describeStrategy(strategy: StrategyRule): string {
             : strategy.actionDurationUnit === 'm'
                 ? 'minute'
                 : strategy.actionDurationUnit === 'h' ? 'hour' : 'day';
-    return `${joinedGroups}${breakout}${confirmation}, THEN trade ${title(strategy.action)}${barrier} for ${pluralize(strategy.actionDuration, durationUnit)}`;
+    let desc = `${joinedGroups}${breakout}${confirmation}, THEN trade ${title(strategy.action)}${barrier} for ${pluralize(strategy.actionDuration, durationUnit)}`;
+    if (strategy.chainedActions?.length) {
+        const describeRoute = (route: ChainedActionRoute): string => {
+            if (typeof route === 'object') return `go to #${route.goto}`;
+            if (route === 'stay_here') return 'stay here';
+            return 'return to primary';
+        };
+        for (const ca of strategy.chainedActions) {
+            const caBarrier = actionRequiresBarrier(ca.action)
+                ? ca.actionBarrierMode === 'ranked'
+                    ? ` of ${optionLabel(PERCENTAGE_RANK_OPTIONS, ca.actionBarrierRank || 'most_1')} (${ca.actionBarrierLookback || 1000} ticks)`
+                    : ` ${ca.actionValue}`
+                : '';
+            const caUnit = ca.actionDurationUnit === 't' ? 'tick' : ca.actionDurationUnit === 's' ? 'second' : ca.actionDurationUnit === 'm' ? 'minute' : ca.actionDurationUnit === 'h' ? 'hour' : 'day';
+            const afterWord = ca.activateOnCount === 0 ? 'immediately on' : `after ${ca.activateOnCount} ${ca.activateOnResult}${ca.activateOnCount > 1 ? 's' : ''} on`;
+            desc += `. ${afterWord} #${ca.activateAfterAction}, trade ${title(ca.action)}${caBarrier} for ${pluralize(ca.actionDuration, caUnit)}. On win → ${describeRoute(ca.onWinRoute)}, on loss → ${describeRoute(ca.onLossRoute)}`;
+        }
+    }
+    return desc;
 }
