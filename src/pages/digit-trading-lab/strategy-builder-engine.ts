@@ -174,6 +174,27 @@ export interface ConditionGroup {
     };
 }
 
+export type ChainedActionRoute =
+    | 'return_to_primary'
+    | 'return_to_previous'
+    | 'stay_here'
+    | { goto: number }; // goto action index (0 = primary)
+
+export interface ChainedAction {
+    id: string;
+    triggerType: 'after_wins' | 'after_losses';
+    triggerCount: number; // 0 = immediately after previous
+    action: PredictionSide;
+    actionValue: number;
+    actionBarrierMode?: BarrierMode;
+    actionBarrierRank?: PercentageRank;
+    actionBarrierLookback?: number;
+    actionDuration: number;
+    actionDurationUnit: DurationUnit;
+    onWinRoute: ChainedActionRoute;
+    onLossRoute: ChainedActionRoute;
+}
+
 export interface StrategyRule {
     id: string;
     enabled: boolean;
@@ -191,6 +212,7 @@ export interface StrategyRule {
     actionDurationUnit: DurationUnit;
     cooldownValue?: number;
     cooldownUnit?: 'ticks' | 'seconds' | 'minutes';
+    chainedActions?: ChainedAction[];
 }
 
 export type StrategyDraft = Omit<StrategyRule, 'id' | 'enabled'>;
@@ -514,6 +536,7 @@ export const createDefaultStrategyDraft = (): StrategyDraft => ({
     actionDurationUnit: 't',
     cooldownValue: 0,
     cooldownUnit: 'ticks' as const,
+    chainedActions: [],
 });
 
 export const DEFAULT_STRATEGY_DRAFT: StrategyDraft = createDefaultStrategyDraft();
@@ -822,6 +845,40 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
         actionDurationUnit,
         cooldownValue: clampInteger(rule.cooldownValue, 0, 10000, 0),
         cooldownUnit: (rule.cooldownUnit === 'seconds' || rule.cooldownUnit === 'minutes') ? rule.cooldownUnit : 'ticks' as const,
+        chainedActions: Array.isArray(raw.chainedActions)
+            ? raw.chainedActions.filter((ca: any) => ca && optionIncludes(STRATEGY_ACTION_OPTIONS, ca.action)).map((ca: any) => {
+                const caAction = optionIncludes(STRATEGY_ACTION_OPTIONS, ca.action) ? ca.action : fallback.action;
+                const caDurationUnit: DurationUnit = caAction === 'rise' || caAction === 'fall'
+                    ? (['t','s','m','h','d'].includes(String(ca.actionDurationUnit)) ? ca.actionDurationUnit as DurationUnit : 't')
+                    : 't';
+                const caLimits = getStrategyDurationLimits(caAction, caDurationUnit);
+                const normalizeRoute = (raw: any): ChainedActionRoute => {
+                    if (!raw || raw === 'return_to_primary') return 'return_to_primary';
+                    if (raw === 'return_to_previous') return 'return_to_previous';
+                    if (raw === 'stay_here') return 'stay_here';
+                    if (typeof raw === 'object' && typeof raw.goto === 'number') return { goto: Math.max(0, Math.round(raw.goto)) };
+                    return 'return_to_primary';
+                };
+                return {
+                    id: typeof ca.id === 'string' && ca.id.trim() ? ca.id : createId('chained'),
+                    triggerType: ca.triggerType === 'after_losses' ? 'after_losses' : 'after_wins',
+                    triggerCount: typeof ca.triggerCount === 'number' ? Math.max(0, Math.round(ca.triggerCount)) : 1,
+                    action: caAction,
+                    actionValue: clampInteger(ca.actionValue, 0, 9, fallback.actionValue),
+                    actionBarrierMode: ca.actionBarrierMode === 'ranked' ? 'ranked' : undefined,
+                    actionBarrierRank: optionIncludes(PERCENTAGE_RANK_OPTIONS, ca.actionBarrierRank as any)
+                        ? (ca.actionBarrierRank as PercentageRank)
+                        : undefined,
+                    actionBarrierLookback: ca.actionBarrierLookback != null
+                        ? clampInteger(ca.actionBarrierLookback, 10, 20000, 1000)
+                        : undefined,
+                    actionDuration: clampInteger(ca.actionDuration, caLimits.min, caLimits.max, caLimits.min),
+                    actionDurationUnit: caDurationUnit,
+                    onWinRoute: normalizeRoute(ca.onWinRoute),
+                    onLossRoute: normalizeRoute(ca.onLossRoute),
+                };
+            })
+            : [],
     };
 }
 
@@ -1778,5 +1835,32 @@ export function describeStrategy(strategy: StrategyRule): string {
             : strategy.actionDurationUnit === 'm'
                 ? 'minute'
                 : strategy.actionDurationUnit === 'h' ? 'hour' : 'day';
-    return `${joinedGroups}${breakout}${confirmation}, THEN trade ${title(strategy.action)}${barrier} for ${pluralize(strategy.actionDuration, durationUnit)}`;
+    let description = `${joinedGroups}${breakout}${confirmation}, THEN trade ${title(strategy.action)}${barrier} for ${pluralize(strategy.actionDuration, durationUnit)}`;
+    if (strategy.chainedActions?.length) {
+        strategy.chainedActions.forEach((ca, idx) => {
+            const caBarrier = actionRequiresBarrier(ca.action)
+                ? ca.actionBarrierMode === 'ranked'
+                    ? ` of ${optionLabel(PERCENTAGE_RANK_OPTIONS, ca.actionBarrierRank || 'most_1')} (${ca.actionBarrierLookback || 1000} ticks)`
+                    : ` ${ca.actionValue}`
+                : '';
+            const caUnit = ca.actionDurationUnit === 't'
+                ? 'tick'
+                : ca.actionDurationUnit === 's'
+                    ? 'second'
+                    : ca.actionDurationUnit === 'm'
+                        ? 'minute'
+                        : ca.actionDurationUnit === 'h' ? 'hour' : 'day';
+            const triggerLabel = ca.triggerCount === 0
+                ? 'immediately'
+                : `after ${ca.triggerCount} ${ca.triggerType === 'after_wins' ? 'wins' : 'losses'}`;
+            const routeLabel = (route: ChainedActionRoute) => {
+                if (route === 'return_to_primary') return '→ #0';
+                if (route === 'return_to_previous') return '→ previous';
+                if (route === 'stay_here') return '→ stay';
+                return `→ #${route.goto}`;
+            };
+            description += `, THEN #${idx + 1} ${triggerLabel} → trade ${title(ca.action)}${caBarrier} for ${pluralize(ca.actionDuration, caUnit)} (win${routeLabel(ca.onWinRoute)}, loss${routeLabel(ca.onLossRoute)})`;
+        });
+    }
+    return description;
 }
