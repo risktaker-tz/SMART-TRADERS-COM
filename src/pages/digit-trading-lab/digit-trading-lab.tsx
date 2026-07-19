@@ -1065,7 +1065,7 @@ const DigitTradingLabInner = () => {
                 || (step.activateOnResult === 'loss' && !isWin);
             if (!resultMatch) continue;
             const counter = isWin ? state.consecutiveWins : state.consecutiveLosses;
-            if (counter > step.activateOnCount) {
+            if (counter >= step.activateOnCount) {
                 // Activate this chain step
                 state.activeIndex = i + 1; // 1-based: 0=primary
                 state.consecutiveWins = 0;
