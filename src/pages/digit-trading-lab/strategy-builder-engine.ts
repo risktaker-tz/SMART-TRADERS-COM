@@ -174,6 +174,23 @@ export interface ConditionGroup {
     };
 }
 
+export type ChainedActionRoute = 'return_to_primary' | 'return_to_previous' | 'stay_here' | { goto: number };
+
+export interface ChainedAction {
+    id: string;
+    action: PredictionSide;
+    actionValue: number;
+    actionBarrierMode?: BarrierMode;
+    actionBarrierRank?: PercentageRank;
+    actionBarrierLookback?: number;
+    actionDuration: number;
+    actionDurationUnit: DurationUnit;
+    onWinCount: number;
+    onWinRoute: ChainedActionRoute;
+    onLossCount: number;
+    onLossRoute: ChainedActionRoute;
+}
+
 export interface StrategyRule {
     id: string;
     enabled: boolean;
@@ -191,6 +208,7 @@ export interface StrategyRule {
     actionDurationUnit: DurationUnit;
     cooldownValue?: number;
     cooldownUnit?: 'ticks' | 'seconds' | 'minutes';
+    chainedActions?: ChainedAction[];
 }
 
 export type StrategyDraft = Omit<StrategyRule, 'id' | 'enabled'>;
@@ -514,6 +532,7 @@ export const createDefaultStrategyDraft = (): StrategyDraft => ({
     actionDurationUnit: 't',
     cooldownValue: 0,
     cooldownUnit: 'ticks' as const,
+    chainedActions: [],
 });
 
 export const DEFAULT_STRATEGY_DRAFT: StrategyDraft = createDefaultStrategyDraft();
@@ -822,6 +841,9 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
         actionDurationUnit,
         cooldownValue: clampInteger(rule.cooldownValue, 0, 10000, 0),
         cooldownUnit: (rule.cooldownUnit === 'seconds' || rule.cooldownUnit === 'minutes') ? rule.cooldownUnit : 'ticks' as const,
+        chainedActions: Array.isArray(rule.chainedActions)
+            ? rule.chainedActions.slice(0, 20).map((ca: any, i: number) => normalizeChainedAction(ca, i))
+            : [],
     };
 }
 
@@ -1778,5 +1800,84 @@ export function describeStrategy(strategy: StrategyRule): string {
             : strategy.actionDurationUnit === 'm'
                 ? 'minute'
                 : strategy.actionDurationUnit === 'h' ? 'hour' : 'day';
-    return `${joinedGroups}${breakout}${confirmation}, THEN trade ${title(strategy.action)}${barrier} for ${pluralize(strategy.actionDuration, durationUnit)}`;
+    let result = `${joinedGroups}${breakout}${confirmation}, THEN trade ${title(strategy.action)}${barrier} for ${pluralize(strategy.actionDuration, durationUnit)}`;
+    if (strategy.chainedActions && strategy.chainedActions.length > 0) {
+        strategy.chainedActions.forEach((ca, i) => {
+            const caBarrier = actionRequiresBarrier(ca.action)
+                ? ca.actionBarrierMode === 'ranked'
+                    ? ` of ${optionLabel(PERCENTAGE_RANK_OPTIONS, ca.actionBarrierRank || 'most_1')} (${ca.actionBarrierLookback || 1000} ticks)`
+                    : ` ${ca.actionValue}`
+                : '';
+            const caUnit = ca.actionDurationUnit === 't'
+                ? 'tick'
+                : ca.actionDurationUnit === 's'
+                    ? 'second'
+                    : ca.actionDurationUnit === 'm'
+                        ? 'minute'
+                        : ca.actionDurationUnit === 'h' ? 'hour' : 'day';
+            const caDesc = `  → #${i + 1}: trade ${title(ca.action)}${caBarrier} for ${pluralize(ca.actionDuration, caUnit)}`;
+            const winRoute = ca.onWinCount > 0 ? `, after ${ca.onWinCount} win${ca.onWinCount > 1 ? 's' : ''} ${describeRoute(ca.onWinRoute)}` : '';
+            const lossRoute = ca.onLossCount > 0 ? `, after ${ca.onLossCount} loss${ca.onLossCount > 1 ? 'es' : ''} ${describeRoute(ca.onLossRoute)}` : '';
+            result += `\n${caDesc}${winRoute}${lossRoute}`;
+        });
+    }
+    return result;
+}
+
+function describeRoute(route: ChainedActionRoute): string {
+    if (route === 'return_to_primary') return 'return to #0';
+    if (route === 'return_to_previous') return 'return to previous';
+    if (route === 'stay_here') return 'stay here';
+    if (typeof route === 'object' && 'goto' in route) return `go to #${route.goto + 1}`;
+    return '';
+}
+
+function normalizeChainedAction(raw: any, index: number): ChainedAction {
+    const fallback = createDefaultChainedAction();
+    const action = optionIncludes(STRATEGY_ACTION_OPTIONS, raw.action) ? raw.action : fallback.action;
+    const requestedUnit = ['t', 's', 'm', 'h', 'd'].includes(String(raw.actionDurationUnit))
+        ? raw.actionDurationUnit as DurationUnit
+        : fallback.actionDurationUnit;
+    const actionDurationUnit = action === 'rise' || action === 'fall' ? requestedUnit : 't';
+    return {
+        id: String(raw.id || `chained-${index}`),
+        action,
+        actionValue: clampInteger(raw.actionValue, 0, 9, fallback.actionValue),
+        actionBarrierMode: raw.actionBarrierMode === 'ranked' ? 'ranked' : 'manual',
+        actionBarrierRank: optionIncludes(PERCENTAGE_RANK_OPTIONS, raw.actionBarrierRank as any)
+            ? (raw.actionBarrierRank as PercentageRank)
+            : 'most_1' as PercentageRank,
+        actionBarrierLookback: clampInteger(raw.actionBarrierLookback, 10, 20000, 1000),
+        actionDuration: clampInteger(raw.actionDuration, 1, 365, fallback.actionDuration),
+        actionDurationUnit,
+        onWinCount: clampInteger(raw.onWinCount, 0, 999, 1),
+        onWinRoute: normalizeChainedRoute(raw.onWinRoute),
+        onLossCount: clampInteger(raw.onLossCount, 0, 999, 1),
+        onLossRoute: normalizeChainedRoute(raw.onLossRoute),
+    };
+}
+
+function normalizeChainedRoute(raw: any): ChainedActionRoute {
+    if (raw === 'return_to_primary' || raw === 'return_to_previous' || raw === 'stay_here') return raw;
+    if (typeof raw === 'object' && raw != null && typeof raw.goto === 'number') {
+        return { goto: Math.max(0, Math.floor(raw.goto)) };
+    }
+    return 'return_to_primary';
+}
+
+export function createDefaultChainedAction(): ChainedAction {
+    return {
+        id: createId('chained'),
+        action: 'even',
+        actionValue: 5,
+        actionBarrierMode: 'manual',
+        actionBarrierRank: 'most_1' as PercentageRank,
+        actionBarrierLookback: 1000,
+        actionDuration: 1,
+        actionDurationUnit: 't',
+        onWinCount: 1,
+        onWinRoute: 'return_to_primary',
+        onLossCount: 1,
+        onLossRoute: 'return_to_primary',
+    };
 }
