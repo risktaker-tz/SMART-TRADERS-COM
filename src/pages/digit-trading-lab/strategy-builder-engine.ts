@@ -182,6 +182,7 @@ export type ChainedActionRoute =
 
 export interface ChainedAction {
     id: string;
+    // Used by #1 (first added action): entry trigger
     triggerType: 'after_wins' | 'after_losses';
     triggerCount: number; // 0 = immediately after previous
     action: PredictionSide;
@@ -191,7 +192,13 @@ export interface ChainedAction {
     actionBarrierLookback?: number;
     actionDuration: number;
     actionDurationUnit: DurationUnit;
+    // Used by #1: single exit route (backward compat)
     route: ChainedActionRoute;
+    // Used by #2+: per-result exit routing with thresholds
+    onWinCount?: number;  // consecutive wins before this route triggers (0 = immediately)
+    onWinRoute?: ChainedActionRoute;  // destination after win threshold met
+    onLossCount?: number;  // consecutive losses before this route triggers (0 = immediately)
+    onLossRoute?: ChainedActionRoute; // destination after loss threshold met
 }
 
 export interface StrategyRule {
@@ -874,6 +881,10 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
                     actionDuration: clampInteger(ca.actionDuration, caLimits.min, caLimits.max, caLimits.min),
                     actionDurationUnit: caDurationUnit,
                     route: normalizeRoute(ca.route || ca.onWinRoute || ca.onLossRoute),
+                    onWinCount: typeof ca.onWinCount === 'number' ? Math.max(0, Math.round(ca.onWinCount)) : undefined,
+                    onWinRoute: ca.onWinRoute != null ? normalizeRoute(ca.onWinRoute) : undefined,
+                    onLossCount: typeof ca.onLossCount === 'number' ? Math.max(0, Math.round(ca.onLossCount)) : undefined,
+                    onLossRoute: ca.onLossRoute != null ? normalizeRoute(ca.onLossRoute) : undefined,
                 };
             })
             : [],
@@ -1854,10 +1865,25 @@ export function describeStrategy(strategy: StrategyRule): string {
                     : ca.actionDurationUnit === 'm'
                         ? 'minute'
                         : ca.actionDurationUnit === 'h' ? 'hour' : 'day';
-            const triggerLabel = ca.triggerCount === 0
-                ? 'immediately'
-                : `after ${ca.triggerCount} ${ca.triggerType === 'after_wins' ? 'wins' : 'losses'}`;
-            description += `, THEN #${idx + 1} ${triggerLabel} → trade ${title(ca.action)}${caBarrier} for ${pluralize(ca.actionDuration, caUnit)} ${routeLabel(ca.route)}`;
+            if (idx === 0) {
+                // #1: trigger-based entry with single route
+                const triggerLabel = ca.triggerCount === 0
+                    ? 'immediately'
+                    : `after ${ca.triggerCount} ${ca.triggerType === 'after_wins' ? 'wins' : 'losses'}`;
+                description += `, THEN #1 ${triggerLabel} trade ${title(ca.action)}${caBarrier} for ${pluralize(ca.actionDuration, caUnit)} ${routeLabel(ca.route)}`;
+            } else {
+                // #2+: trade def then dual win/loss routing
+                description += `, THEN #${idx + 1} trade ${title(ca.action)}${caBarrier} for ${pluralize(ca.actionDuration, caUnit)}`;
+                if (ca.onWinRoute) {
+                    const wCount = ca.onWinCount === 0 ? '' : ` ${ca.onWinCount}`;
+                    description += ` (after${wCount} win${ca.onWinCount !== 1 ? 's' : ''} ${routeLabel(ca.onWinRoute)}`;
+                }
+                if (ca.onLossRoute) {
+                    const lCount = ca.onLossCount === 0 ? '' : ` ${ca.onLossCount}`;
+                    description += `${ca.onWinRoute ? ', ' : ' (after'}${lCount} loss${ca.onLossCount !== 1 ? 'es' : ''} ${routeLabel(ca.onLossRoute)}`;
+                }
+                if (ca.onWinRoute || ca.onLossRoute) description += ')';
+            }
         });
     }
     return description;

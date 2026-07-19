@@ -2181,3 +2181,16 @@
     gap: 0.5rem;
     padding: 0.4rem;
 }
+
+.dtl__strategy-composer--routing {
+    border-top: 1px solid var(--border-normal);
+    padding-top: 0.25rem;
+}
+
+.dtl__strategy-routing-word {
+    font-size: 0.55rem;
+    font-weight: 700;
+    color: #0f9f91;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
