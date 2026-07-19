@@ -574,7 +574,11 @@ const DigitTradingLabInner = () => {
     const stopTradingRef = useRef<(ct: DigitContractType) => void>(() => {});
     // (stopTradingRef will be set after stopTrading is defined below)
 
-    const currentSymbol = chart_store?.symbol || 'R_100';
+    // NOTE: chart_store.symbol is a MobX observable but this component is NOT a MobX observer.
+    // Reading it here gives the value at render time only. All trade-time reads must
+    // use chart_store?.symbol directly (not this variable) to get the live value.
+    const _currentSymbolRender = chart_store?.symbol || 'R_100';
+    const currentSymbol = _currentSymbolRender;
     const currentCurrency = client.currency || 'USD';
 
     // Config updater — updates BOTH state AND ref immediately so fireTrade
@@ -664,13 +668,14 @@ const DigitTradingLabInner = () => {
         const candidates: StrategySignalCandidate[] = [];
         const serverEpoch = common?.server_time?.unix() ?? Math.floor(Date.now() / 1000);
         const getCandles = async (granularity: number, requestedCount: number): Promise<StrategyCandle[]> => {
-            const cacheKey = `${currentSymbol}:${granularity}`;
+            const liveSymbol = chart_store?.symbol || 'R_100';
+            const cacheKey = `${liveSymbol}:${granularity}`;
             const nowMs = Date.now();
             let cached = candleCacheRef.current[cacheKey];
             if (!cached || cached.requestedCount < requestedCount || nowMs - cached.fetchedAt >= 1000) {
                 try {
                     const response: any = await api_base?.api?.send({
-                        ticks_history: currentSymbol,
+                        ticks_history: liveSymbol,
                         end: 'latest',
                         style: 'candles',
                         count: requestedCount,
@@ -778,7 +783,7 @@ const DigitTradingLabInner = () => {
         lastStrategySignalRef.current = resolution.consumedSignals;
         pendingStrategySignalsRef.current.push(...resolution.pending);
         return resolution.triggered;
-    }, [common, currentSymbol]);
+    }, [common]);
 
     const executeHedgeTrade = useCallback(async (symbol: string, signalKey: string, generation: number) => {
         const ct: DigitContractType = 'strategy_builder';
@@ -1116,7 +1121,9 @@ const DigitTradingLabInner = () => {
         const config = configsRef.current[ct];
         const session = sessionsRef.current[ct];
         let currentBarrier = barrierRef.current;
-        let tradeSymbol = currentSymbol;
+        // Read symbol directly from store at execution time — the closure's
+        // currentSymbol can be stale because this component is not a MobX observer.
+        let tradeSymbol = chart_store?.symbol || 'R_100';
         let prediction = config.prediction;
         let tradeDuration = config.purchaseDuration;
         let rankedBarrierResolved = false;
@@ -1892,7 +1899,7 @@ const DigitTradingLabInner = () => {
 
         if (isMultipleStrategies) strategySettlementUnsubsRef.current.add(unsubscribe);
         else unsubRefs.current[ct] = unsubscribe;
-    }, [currentSymbol, currentCurrency, client.balance, client.loginid, executeHedgeTrade, resolveStrategySignal, run_panel, scheduleTrade, tickCount, updateSession]);
+    }, [currentCurrency, client.balance, client.loginid, executeHedgeTrade, resolveStrategySignal, run_panel, scheduleTrade, tickCount, updateSession]);
 
     fireTradeRef.current = fireTrade;
 
