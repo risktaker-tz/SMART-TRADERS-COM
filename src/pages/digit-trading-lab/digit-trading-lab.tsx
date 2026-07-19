@@ -69,6 +69,8 @@ import {
     CandleTimeframeUnit,
     ChainedAction,
     ChainedActionRoute,
+    CHAINED_EXECUTION_MODE_OPTIONS,
+    ChainedActionExecutionMode,
     combineConditionSignals,
     ComparisonTargetMode,
     ConditionCountMode,
@@ -1163,6 +1165,36 @@ const DigitTradingLabInner = () => {
 
         if (ct === 'strategy_builder') {
             const continuousStrategy = isContinuous ? continuousStrategyExecutionRef.current : null;
+
+            // ── Immediate chain bypass: skip condition evaluation ──
+            if (!continuousStrategy && !strategyResolutionInFlightRef.current) {
+                for (const s of strategiesRef.current) {
+                    if (!s.enabled || !s.chainedActions?.length) continue;
+                    const cs = strategyChainedStateRef.current[s.id];
+                    if (!cs || cs.activeIndex === 0 || cs.activeIndex > s.chainedActions.length) continue;
+                    const step = s.chainedActions[cs.activeIndex - 1];
+                    if (step.executionMode !== 'immediate') continue;
+                    triggeredStrategy = s;
+                    triggeredStrategySignalKey = `chain_imm_${cs.activeIndex}`;
+                    prediction = step.action;
+                    currentBarrier = step.actionValue ?? s.actionValue;
+                    tradeDuration = step.actionDuration;
+                    tradeDurationUnit = step.actionDurationUnit;
+                    if (step.actionBarrierMode === 'ranked') {
+                        try {
+                            const ranked = getRankedDigitsFromDigits(digitsRef.current, step.actionBarrierLookback || 1000, step.actionBarrierRank || 'most_1');
+                            if (ranked?.length && typeof ranked[0] === 'number') { currentBarrier = ranked[0]; rankedBarrierResolved = true; }
+                        } catch { /* fall through to manual barrier */ }
+                    } else if (step.actionBarrierMode === 'manual' && actionRequiresBarrier(step.action)) {
+                        rankedBarrierResolved = true;
+                    } else if (!actionRequiresBarrier(step.action)) {
+                        rankedBarrierResolved = true;
+                    }
+                    if (rankedBarrierResolved || step.actionBarrierMode !== 'ranked') { break; }
+                    triggeredStrategy = null;
+                }
+            }
+
             if (continuousStrategy) {
                 triggeredStrategy = continuousStrategy.strategy;
                 triggeredStrategySignalKey = continuousStrategy.signalKey;
@@ -1187,7 +1219,7 @@ const DigitTradingLabInner = () => {
                 }
                 tradeDuration = triggeredStrategy.actionDuration;
                 tradeDurationUnit = triggeredStrategy.actionDurationUnit;
-            } else {
+            } else if (!triggeredStrategy) {
                 if (
                     strategyResolutionInFlightRef.current ||
                     (!canOverlapContracts && isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, isMultipleStrategies ? false : session.isWaitingForSettlement)) ||
@@ -4741,6 +4773,11 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                             <DropdownField label='is' value={chainStep.activateOnResult} options={[{ value: 'win', label: 'Win' }, { value: 'loss', label: 'Loss' }, { value: 'any', label: 'Any' }]} onChange={v => updateChain({ activateOnResult: v as 'win' | 'loss' | 'any' })} noLabel />
                             <span className='dtl__strategy-routing-word'>×{chainStep.activateOnCount}</span>
                             <NumberField label='Count' value={chainStep.activateOnCount} onChange={v => updateChain({ activateOnCount: Math.max(0, Math.round(v)) })} min={0} max={999} step={1} noLabel />
+                        </div>
+                        {/* Execution mode */}
+                        <div className='dtl__strategy-composer dtl__strategy-composer--nested'>
+                            <span className='dtl__strategy-routing-word'>EXECUTE</span>
+                            <DropdownField label='Execution mode' value={chainStep.executionMode} options={CHAINED_EXECUTION_MODE_OPTIONS} onChange={v => updateChain({ executionMode: v as ChainedActionExecutionMode })} noLabel />
                         </div>
                         {/* Trade definition */}
                         <div className='dtl__strategy-composer dtl__strategy-composer--trade'>

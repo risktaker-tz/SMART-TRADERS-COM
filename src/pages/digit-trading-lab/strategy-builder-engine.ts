@@ -178,11 +178,19 @@ export interface ConditionGroup {
 
 export type ChainedActionRoute = 'return_to_primary' | 'stay_here' | { goto: number };
 
+export type ChainedActionExecutionMode = 'immediate' | 'conditional';
+
+export const CHAINED_EXECUTION_MODE_OPTIONS: { value: ChainedActionExecutionMode; label: string }[] = [
+    { value: 'immediate', label: 'Immediately' },
+    { value: 'conditional', label: 'When conditions met' },
+];
+
 export interface ChainedAction {
     id: string;
     activateAfterAction: number;   // which action card triggers this one (0=primary, 1+=chain)
     activateOnResult: 'win' | 'loss' | 'any';
     activateOnCount: number;       // consecutive wins/losses needed (0=immediate)
+    executionMode: ChainedActionExecutionMode; // 'immediate'=skip conditions, 'conditional'=re-evaluate
     action: PredictionSide;
     actionValue: number;
     actionBarrierMode?: BarrierMode;
@@ -548,6 +556,7 @@ export function createDefaultChainedAction(activateAfterAction: number): Chained
         activateAfterAction,
         activateOnResult: 'loss',
         activateOnCount: 1,
+        executionMode: 'immediate',
         action: 'even',
         actionValue: 5,
         actionBarrierMode: 'manual',
@@ -581,6 +590,7 @@ function normalizeChainedAction(raw: unknown, index: number): ChainedAction {
         activateAfterAction: typeof r.activateAfterAction === 'number' ? Math.max(0, Math.round(r.activateAfterAction)) : fallback.activateAfterAction,
         activateOnResult: r.activateOnResult === 'win' || r.activateOnResult === 'loss' || r.activateOnResult === 'any' ? r.activateOnResult : 'loss',
         activateOnCount: typeof r.activateOnCount === 'number' ? Math.max(0, Math.min(999, Math.round(r.activateOnCount))) : 1,
+        executionMode: r.executionMode === 'conditional' ? 'conditional' : 'immediate',
         action,
         actionValue: typeof r.actionValue === 'number' ? clampInteger(r.actionValue, 0, 9, fallback.actionValue) : fallback.actionValue,
         actionBarrierMode: r.actionBarrierMode === 'ranked' ? 'ranked' : 'manual',
@@ -1882,7 +1892,8 @@ export function describeStrategy(strategy: StrategyRule): string {
                 : '';
             const caUnit = ca.actionDurationUnit === 't' ? 'tick' : ca.actionDurationUnit === 's' ? 'second' : ca.actionDurationUnit === 'm' ? 'minute' : ca.actionDurationUnit === 'h' ? 'hour' : 'day';
             const afterWord = ca.activateOnCount === 0 ? 'immediately on' : `after ${ca.activateOnCount} ${ca.activateOnResult}${ca.activateOnCount > 1 ? 's' : ''} on`;
-            desc += `. ${afterWord} #${ca.activateAfterAction}, trade ${title(ca.action)}${caBarrier} for ${pluralize(ca.actionDuration, caUnit)}. On win → ${describeRoute(ca.onWinRoute)}, on loss → ${describeRoute(ca.onLossRoute)}`;
+            const conditionNote = ca.executionMode === 'conditional' ? ' when conditions are met' : '';
+            desc += `. ${afterWord} #${ca.activateAfterAction}, trade ${title(ca.action)}${caBarrier} for ${pluralize(ca.actionDuration, caUnit)}${conditionNote}. On win → ${describeRoute(ca.onWinRoute)}, on loss → ${describeRoute(ca.onLossRoute)}`;
         }
     }
     return desc;
