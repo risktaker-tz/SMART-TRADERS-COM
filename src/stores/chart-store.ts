@@ -80,19 +80,16 @@ export default class ChartStore {
     };
 
     updateSymbol = () => {
-        const workspace = window.Blockly.derivWorkspace;
-        // No Blockly workspace (e.g. Digit Trading Lab) — don't clobber the symbol
+        // Only update from the Blockly workspace's market block (Bot Builder).
+        // Digit Trading Lab has no such block — never clobber the user's selection.
+        const workspace = (window as any).Blockly?.derivWorkspace;
         if (!workspace) return;
-        const market_block = workspace?.getAllBlocks().find((block: window.Blockly.Block) => {
+        const market_block = workspace?.getAllBlocks?.()?.find((block: any) => {
             return block.type === 'trade_definition_market';
         });
-
-        const symbol =
-            market_block?.getFieldValue('SYMBOL_LIST') ??
-            (api_base?.active_symbols[0]
-                ? (api_base.active_symbols[0] as any).underlying_symbol || (api_base.active_symbols[0] as any).symbol
-                : undefined);
-        this.symbol = symbol;
+        if (!market_block) return;
+        const symbol = market_block?.getFieldValue?.('SYMBOL_LIST');
+        if (symbol) this.symbol = symbol;
     };
 
     onSymbolChange = (symbol: string) => {
