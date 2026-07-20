@@ -682,7 +682,7 @@ const AppWrapper = observer(() => {
                                 <Suspense
                                     fallback={<ChunkLoader message={localize('Please wait, loading Smart Trader Pro...')} />}
                                 >
-                                    <SmartTraderPro onNavigate={handleTabChange} />
+                                    <SmartTraderPro onNavigate={handleMoreNavbarTabClick} />
                                 </Suspense>
                             </div>
                             <div
