@@ -1,16 +1,25 @@
-import { supabase } from './client';
+const getActiveToken = (): string =>
+	localStorage.getItem('authToken') ||
+	localStorage.getItem('session_token') ||
+	localStorage.getItem('callback_token') ||
+	'';
 
-export const EMAIL_KEY = 'client.email';
+export async function upsertUserActivity(isActive: boolean): Promise<void> {
+	const token = getActiveToken();
+	if (!token) return;
 
-export const getCachedEmail = (): string => localStorage.getItem(EMAIL_KEY) ?? '';
-export const setCachedEmail = (email: string): void => localStorage.setItem(EMAIL_KEY, email);
-export const clearCachedEmail = (): void => localStorage.removeItem(EMAIL_KEY);
-
-export async function upsertUserActivity(email: string, isActive: boolean): Promise<void> {
-	if (!email) return;
-	const { error } = await supabase.rpc('fn_upsert_user_activity', { p_email: email, p_is_active: isActive });
-	if (error) {
-		// eslint-disable-next-line no-console
-		console.error('Supabase upsertUserActivity error:', error);
+	try {
+		const response = await fetch('/api/user-activity', {
+			method: 'POST',
+			headers: {
+				Authorization: `Bearer ${token}`,
+				'Content-Type': 'application/json',
+			},
+			body: JSON.stringify({ is_active: isActive }),
+		});
+		if (!response.ok) throw new Error('Activity update failed.');
+	} catch (error) {
+		// Activity telemetry must never interrupt authentication or logout.
+		console.error('User activity update failed:', error);
 	}
 }

@@ -1,4 +1,4 @@
-import { supabase } from './client';
+import { adminRpc } from './adminApi';
 
 export type TStatistics = {
 	id: number;
@@ -9,7 +9,7 @@ export type TStatistics = {
 };
 
 export async function getStatistics(): Promise<TStatistics | null> {
-	const { data, error } = await supabase.from('statistics').select('*').eq('id', 1).single();
+	const { data, error } = await adminRpc<TStatistics>('admin_get_user_statistics');
 	if (error) {
 		// eslint-disable-next-line no-console
 		console.error('getStatistics error:', error);
@@ -19,7 +19,7 @@ export async function getStatistics(): Promise<TStatistics | null> {
 }
 
 export async function refreshStatistics(): Promise<void> {
-	const { error } = await supabase.rpc('fn_refresh_statistics');
+	const { error } = await adminRpc<TStatistics>('admin_get_user_statistics');
 	if (error) {
 		// eslint-disable-next-line no-console
 		console.error('refreshStatistics error:', error);

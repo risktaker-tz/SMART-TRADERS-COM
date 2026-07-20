@@ -7,7 +7,7 @@ import { api_base } from '@/external/bot-skeleton';
 import { useStore } from '@/hooks/useStore';
 import { useApiBase } from '@/hooks/useApiBase';
 import { useInitialization } from '@/contexts/initialization-context';
-import { getCachedEmail, setCachedEmail, upsertUserActivity } from '@/utils/supabase/userActivity';
+import { upsertUserActivity } from '@/utils/supabase/userActivity';
 import './app-root.scss';
 
 const AppContent = lazy(() => import('./app-content'));
@@ -74,24 +74,11 @@ const AppRoot = () => {
         }
     }, [store, setStoreReady]);
 
-    // Bootstrap: for existing users without cached email, fetch once and mark active
+    // Bootstrap activity after Deriv has authorized the current token.
     useEffect(() => {
         const run = async () => {
             if (!is_api_initialized || !isAuthorized) return;
-            try {
-                let email = getCachedEmail();
-                if (!email && api_base?.api) {
-                    const resp = await api_base.api.send({ get_settings: 1 });
-                    email = resp?.get_settings?.email ?? '';
-                    if (email) {
-                        setCachedEmail(email);
-                        await upsertUserActivity(email, true);
-                    }
-                }
-            } catch (e) {
-                // eslint-disable-next-line no-console
-                console.error('Bootstrap email capture failed:', e);
-            }
+            await upsertUserActivity(true);
         };
         run();
     }, [is_api_initialized, isAuthorized]);

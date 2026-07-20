@@ -8,7 +8,7 @@ import { useApiBase } from '@/hooks/useApiBase';
 import { useStore } from '@/hooks/useStore';
 import { generateDerivOAuthUrl } from '@/utils/deriv-oauth';
 import { getAffiliateLinkFromDatabase, getAppSetting } from '@/utils/supabase/appSettings';
-import { clearCachedEmail,getCachedEmail, upsertUserActivity } from '@/utils/supabase/userActivity';
+import { upsertUserActivity } from '@/utils/supabase/userActivity';
 import { Localize } from '@deriv-com/translations';
 import { Header, useDevice, Wrapper } from '@deriv-com/ui';
 import { AppLogo } from '../app-logo';
@@ -126,17 +126,7 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
     const has_logged_in_account = Boolean(activeLoginid || client?.loginid || client?.is_logged_in || storedActiveLoginid);
 
     const handleLogout = useCallback(async () => {
-        try {
-            const email = getCachedEmail();
-            if (email) {
-                await upsertUserActivity(email, false);
-            }
-        } catch (e) {
-            // eslint-disable-next-line no-console
-            console.error('Failed to update user activity on logout:', e);
-        } finally {
-            clearCachedEmail();
-        }
+        await upsertUserActivity(false);
         try {
             await oAuthLogout();
             // Reload page after logout - splash screen will initialize and then show landing page

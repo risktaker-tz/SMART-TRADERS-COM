@@ -25,6 +25,7 @@ const ADMIN_ACTIONS = new Set([
     'admin_export_competition_winners',
     'admin_finalize_competition_winners',
     'admin_get_app_settings',
+    'admin_get_user_statistics',
     'admin_get_competition_config',
     'admin_list_competition_participants',
     'admin_reorder_community_links',

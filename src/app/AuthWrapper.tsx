@@ -12,7 +12,7 @@ import { clearAuthData, setLoggedInCookie } from '@/utils/auth-utils';
 import { localize } from '@deriv-com/translations';
 import { URLUtils } from '@deriv-com/utils';
 import App from './App';
-import { upsertUserActivity, getCachedEmail, setCachedEmail } from '@/utils/supabase/userActivity';
+import { upsertUserActivity } from '@/utils/supabase/userActivity';
 
 const setLocalStorageToken = async (
     loginInfo: URLUtils.LoginInfo[],
@@ -290,20 +290,7 @@ const setLocalStorageToken = async (
                         
                         clientStore.initializeAccountsFromAuth([authorize], accountTokenMap);
                         persistAuthSessionAfterStartup(authorize.account_list || [authorize], accountTokenMap, loginid);
-                        // Capture and cache email once, then mark active in Supabase
-                        try {
-                            let email = getCachedEmail();
-                            if (!email) {
-                                const resp = await api_base.api.send({ get_settings: 1 });
-                                email = resp?.get_settings?.email ?? '';
-                                if (email) setCachedEmail(email);
-                            }
-                            if (email) {
-                                await upsertUserActivity(email, true);
-                            }
-                        } catch (e) {
-                            // Silently handle email/activity capture errors
-                        }
+                        await upsertUserActivity(true);
                         return;
                     }
                 }
