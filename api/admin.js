@@ -176,16 +176,18 @@ module.exports = async (request, response) => {
                 if (botLookupError) throw botLookupError;
 
                 const storagePath = getBotStoragePath(bot?.bot_file_url);
-                if (storagePath) {
-                    const { error: storageError } = await supabase.storage.from('bots').remove([storagePath]);
-                    if (storageError) throw storageError;
-                }
-
                 const { data, error } = await supabase.rpc('admin_delete_bot_cascade', {
                     p_session_token: sessionToken,
                     p_bot_id: botId,
                 });
                 if (error) throw error;
+
+                if (storagePath) {
+                    const { error: storageError } = await supabase.storage.from('bots').remove([storagePath]);
+                    if (storageError) {
+                        console.error('Bot record deleted but XML cleanup failed:', storageError.message);
+                    }
+                }
                 sendJson(response, 200, { data });
                 return;
             }

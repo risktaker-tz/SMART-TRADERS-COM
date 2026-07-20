@@ -334,11 +334,11 @@ const PlatformSettingsSection: React.FC = () => {
     const [settings, setSettings] = useState<Record<string, string>>({});
     const [statuses, setStatuses] = useState<Record<string, 'idle' | 'saving' | 'saved' | 'error'>>({});
     const [loading, setLoading] = useState(true);
-    const [loadError, setLoadError] = useState('');
+    const [loadError, setLoadError] = useState(false);
 
     const loadSettings = useCallback(async () => {
         setLoading(true);
-        setLoadError('');
+        setLoadError(false);
         try {
             const fields = PLATFORM_SETTING_GROUPS.flatMap(group => group.fields);
             const storedSettings = await getAllAppSettings();
@@ -353,11 +353,11 @@ const PlatformSettingsSection: React.FC = () => {
             setSettings(Object.fromEntries(entries));
         } catch (error) {
             console.error('Error loading settings:', error);
-            setLoadError(localize('Platform settings could not be loaded securely. Please retry before making changes.'));
+            setLoadError(true);
         } finally {
             setLoading(false);
         }
-    }, [localize]);
+    }, []);
 
     useEffect(() => {
         void loadSettings();
@@ -490,7 +490,9 @@ const PlatformSettingsSection: React.FC = () => {
     if (loadError) {
         return (
             <div className='settings-loading'>
-                <Text as='p' size='xs'>{loadError}</Text>
+                <Text as='p' size='xs'>
+                    {localize('Platform settings could not be loaded securely. Please retry before making changes.')}
+                </Text>
                 <Button onClick={loadSettings} text={localize('Retry')} primary small />
             </div>
         );

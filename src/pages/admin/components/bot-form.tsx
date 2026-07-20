@@ -6,7 +6,7 @@ import Input from '@/components/shared_ui/input';
 import Text from '@/components/shared_ui/text';
 import { TBotCategory, TBotData, TBotFormData } from '@/types/bot';
 import { createBot, createBotCategory, fetchActiveBotCategories, fetchAllBots, updateBot } from '@/utils/supabase/bots';
-import { uploadBotFile } from '@/utils/supabase/storage';
+import { deleteBotFile, uploadBotFile } from '@/utils/supabase/storage';
 import { localize } from '@deriv-com/translations';
 import '../admin.scss';
 
@@ -135,6 +135,8 @@ const BotForm = observer(({ bot, onSuccess, onCancel }: TBotFormProps) => {
         }
         setIsSubmitting(true);
 
+        let uploadedBotFileUrl: string | null = null;
+
         try {
             let botFileUrl = formData.bot_file_url;
 
@@ -144,6 +146,7 @@ const BotForm = observer(({ bot, onSuccess, onCancel }: TBotFormProps) => {
                 if (!botFileUrl) {
                     throw new Error('Failed to upload bot file');
                 }
+                uploadedBotFileUrl = botFileUrl;
             }
             if (!botFileUrl) {
                 botNotification(localize('Bot file is required.'), undefined, {
@@ -159,6 +162,9 @@ const BotForm = observer(({ bot, onSuccess, onCancel }: TBotFormProps) => {
 
             if (isEditing) {
                 await updateBot(bot.bot_id, submitData);
+                if (uploadedBotFileUrl && bot.bot_file_url && bot.bot_file_url !== uploadedBotFileUrl) {
+                    void deleteBotFile(bot.bot_file_url);
+                }
                 botNotification(localize('Bot updated successfully!'), undefined, {
                     className: 'success-toast',
                 });
@@ -171,6 +177,9 @@ const BotForm = observer(({ bot, onSuccess, onCancel }: TBotFormProps) => {
 
             onSuccess();
         } catch (error) {
+            if (uploadedBotFileUrl) {
+                await deleteBotFile(uploadedBotFileUrl);
+            }
             console.error('Error submitting bot:', error);
             botNotification(
                 localize(isEditing ? 'Failed to update bot. Please try again.' : 'Failed to create bot. Please try again.'),
