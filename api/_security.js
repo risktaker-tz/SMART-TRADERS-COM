@@ -1,4 +1,5 @@
-const DERIV_WS_URL = `wss://ws.derivws.com/websockets/v3?app_id=${process.env.APP_ID || '33Iv4avyjrjcCHpv0zWZi'}`;
+const DERIV_REST_BASE_URL = 'https://api.derivws.com';
+const DERIV_APP_ID = process.env.APP_ID || '33Iv4avyjrjcCHpv0zWZi';
 const TOKEN_PATTERN = /^[A-Za-z0-9._~-]{10,4096}$/;
 const rateBuckets = new Map();
 
@@ -100,57 +101,34 @@ const consumeRateLimit = (request, scope, maximum, windowMs) => {
     };
 };
 
-const openDerivSocket = () => new Promise((resolve, reject) => {
-    const socket = new WebSocket(DERIV_WS_URL);
-    const timer = setTimeout(() => {
-        try { socket.close(); } catch { /* best effort */ }
-        reject(new Error('Deriv connection timed out'));
-    }, 10000);
-    socket.addEventListener('open', () => {
-        clearTimeout(timer);
-        resolve(socket);
-    }, { once: true });
-    socket.addEventListener('error', () => {
-        clearTimeout(timer);
-        reject(new Error('Deriv connection failed'));
-    }, { once: true });
-});
-
-const sendDeriv = (socket, payload) => new Promise((resolve, reject) => {
-    const reqId = Math.floor(Math.random() * 1e9);
-    const timer = setTimeout(() => {
-        socket.removeEventListener('message', handleMessage);
-        reject(new Error('Deriv request timed out'));
-    }, 12000);
-    const handleMessage = event => {
-        let message;
-        try { message = JSON.parse(event.data); } catch { return; }
-        if (message.req_id !== reqId) return;
-        clearTimeout(timer);
-        socket.removeEventListener('message', handleMessage);
-        if (message.error) {
-            const error = new Error(message.error.message || 'Deriv authorization failed');
-            error.code = message.error.code;
-            reject(error);
-            return;
-        }
-        resolve(message);
-    };
-    socket.addEventListener('message', handleMessage);
-    socket.send(JSON.stringify({ ...payload, req_id: reqId }));
-});
-
 const authorizeDerivToken = async token => {
-    const socket = await openDerivSocket();
-    try {
-        const response = await sendDeriv(socket, { authorize: token });
-        const authorize = response.authorize || {};
-        const loginid = String(authorize.loginid || '').trim().toUpperCase();
-        if (!loginid) throw new Error('Deriv account authorization failed');
-        return { ...authorize, loginid };
-    } finally {
-        try { socket.close(); } catch { /* best effort */ }
+    const response = await fetch(`${DERIV_REST_BASE_URL}/trading/v1/options/accounts`, {
+        method: 'GET',
+        headers: {
+            Authorization: `Bearer ${token}`,
+            'Deriv-App-ID': DERIV_APP_ID,
+            'Content-Type': 'application/json',
+        },
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+        const upstreamError = Array.isArray(payload?.errors) ? payload.errors[0] : payload?.error;
+        const error = new Error(upstreamError?.message || 'Deriv authorization failed');
+        error.code = upstreamError?.code || 'DerivAuthorizationFailed';
+        error.statusCode = response.status === 401 || response.status === 403 ? response.status : 502;
+        throw error;
     }
+
+    const accounts = Array.isArray(payload?.data) ? payload.data : [];
+    const account = accounts.find(item => item?.account_id) || {};
+    const loginid = String(account.account_id || '').trim().toUpperCase();
+    if (!loginid) {
+        const error = new Error('No Deriv Options account was returned for this token.');
+        error.code = 'OptionsAccountMissing';
+        error.statusCode = 403;
+        throw error;
+    }
+    return { ...account, loginid };
 };
 
 module.exports = {
