@@ -333,7 +333,28 @@ const setLocalStorageToken = async (
         }
     } else {
         // No tokens in URL, check if we have stored tokens from previous session
-        const storedTokens = sessionStorage.getItem('account_token_map') || localStorage.getItem('accountsList');
+        let storedTokens = sessionStorage.getItem('account_token_map') || localStorage.getItem('accountsList');
+
+        // A browser or interrupted write can leave the Deriv V1 bearer and account
+        // details intact while the derived account-token map is missing. Repair the
+        // map from Deriv before deciding that the session is unauthenticated.
+        if (
+            !storedTokens &&
+            localStorage.getItem('auth.api_mode') === 'deriv_v1' &&
+            Boolean(localStorage.getItem('authToken') || localStorage.getItem('session_token'))
+        ) {
+            const repaired = await withTimeout(syncDerivV1OptionsAccounts(), 6000, 'Deriv account recovery').catch(
+                () => false
+            );
+
+            if (repaired) {
+                storedTokens = sessionStorage.getItem('account_token_map') || localStorage.getItem('accountsList');
+            }
+        }
+
+        if (!storedTokens && localStorage.getItem('active_loginid')) {
+            clearAuthData();
+        }
         
         if (storedTokens) {
             try {
