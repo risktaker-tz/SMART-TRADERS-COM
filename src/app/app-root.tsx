@@ -11,6 +11,7 @@ import { upsertUserActivity } from '@/utils/supabase/userActivity';
 import './app-root.scss';
 
 const AppContent = lazy(() => import('./app-content'));
+const ACTIVITY_HEARTBEAT_INTERVAL_MS = 10 * 60 * 1000;
 
 const ErrorComponentWrapper = observer(() => {
     const { common } = useStore();
@@ -74,13 +75,28 @@ const AppRoot = () => {
         }
     }, [store, setStoreReady]);
 
-    // Bootstrap activity after Deriv has authorized the current token.
+    // Keep authenticated sessions current for the admin's 30-minute activity window.
     useEffect(() => {
-        const run = async () => {
-            if (!is_api_initialized || !isAuthorized) return;
-            await upsertUserActivity(true);
+        if (!is_api_initialized || !isAuthorized) return;
+
+        const reportActivity = () => {
+            void upsertUserActivity(true);
         };
-        run();
+
+        reportActivity();
+        const heartbeatId = window.setInterval(reportActivity, ACTIVITY_HEARTBEAT_INTERVAL_MS);
+        const handleVisibilityChange = () => {
+            if (!document.hidden) reportActivity();
+        };
+
+        window.addEventListener('focus', reportActivity);
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+
+        return () => {
+            window.clearInterval(heartbeatId);
+            window.removeEventListener('focus', reportActivity);
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+        };
     }, [is_api_initialized, isAuthorized]);
 
     // Don't render until store and API are ready (but splash screen persists via context)
