@@ -3,6 +3,8 @@ const {
     authorizeDerivToken,
     consumeRateLimit,
     getBearerToken,
+    isValidDerivLoginid,
+    normalizeDerivLoginid,
     prepareCors,
     readJsonBody,
     sendJson,
@@ -57,15 +59,19 @@ module.exports = async (request, response) => {
         const countryName = cleanText(body.country_name, 80);
         const accountNumber = cleanText(body.trading_account_number, 64);
         const termsVersion = cleanText(body.terms_version, 64);
+        const requestedLoginid = normalizeDerivLoginid(cleanText(body.deriv_loginid, 32));
 
         if (!UUID_PATTERN.test(competitionId) || displayName.length < 2 || !EMAIL_PATTERN.test(email) ||
-            !PHONE_PATTERN.test(phone) || countryCode.length < 2 || !termsVersion) {
+            !PHONE_PATTERN.test(phone) || countryCode.length < 2 || !termsVersion || !isValidDerivLoginid(requestedLoginid)) {
             sendJson(response, 400, { error: 'Please complete every required competition field correctly.' });
             return;
         }
 
-        const account = await authorizeDerivToken(token);
-        const isVirtual = account.is_virtual === 1 || account.is_virtual === true || account.loginid.startsWith('VR');
+        const account = await authorizeDerivToken(token, requestedLoginid);
+        const isVirtual =
+            account.is_virtual === 1 ||
+            account.is_virtual === true ||
+            String(account.account_type).toLowerCase() === 'demo';
         if (isVirtual) {
             sendJson(response, 403, { error: 'Competitions are available only for real Deriv accounts.' });
             return;

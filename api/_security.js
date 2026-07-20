@@ -1,6 +1,7 @@
 const DERIV_REST_BASE_URL = 'https://api.derivws.com';
 const DERIV_APP_ID = process.env.APP_ID || '33Iv4avyjrjcCHpv0zWZi';
 const TOKEN_PATTERN = /^[A-Za-z0-9._~-]{10,4096}$/;
+const DERIV_LOGINID_PATTERN = /^[A-Z0-9]{2,32}$/;
 const rateBuckets = new Map();
 
 const getClientAddress = request => String(
@@ -80,6 +81,9 @@ const getBearerToken = request => {
     return TOKEN_PATTERN.test(token) ? token : '';
 };
 
+const normalizeDerivLoginid = value => String(value || '').trim().toUpperCase();
+const isValidDerivLoginid = value => DERIV_LOGINID_PATTERN.test(normalizeDerivLoginid(value));
+
 const consumeRateLimit = (request, scope, maximum, windowMs) => {
     const now = Date.now();
     const key = `${scope}:${getClientAddress(request)}`;
@@ -101,7 +105,7 @@ const consumeRateLimit = (request, scope, maximum, windowMs) => {
     };
 };
 
-const authorizeDerivToken = async token => {
+const authorizeDerivToken = async (token, expectedLoginid = '') => {
     const response = await fetch(`${DERIV_REST_BASE_URL}/trading/v1/options/accounts`, {
         method: 'GET',
         headers: {
@@ -120,22 +124,35 @@ const authorizeDerivToken = async token => {
     }
 
     const accounts = Array.isArray(payload?.data) ? payload.data : [];
-    const account = accounts.find(item => item?.account_id) || {};
-    const loginid = String(account.account_id || '').trim().toUpperCase();
+    const normalizedExpectedLoginid = normalizeDerivLoginid(expectedLoginid);
+    const account = normalizedExpectedLoginid
+        ? accounts.find(item => normalizeDerivLoginid(item?.account_id) === normalizedExpectedLoginid)
+        : accounts.find(item => item?.account_id);
+    const loginid = normalizeDerivLoginid(account?.account_id);
     if (!loginid) {
-        const error = new Error('No Deriv Options account was returned for this token.');
-        error.code = 'OptionsAccountMissing';
+        const error = new Error(
+            normalizedExpectedLoginid
+                ? 'Deriv token does not match the active account.'
+                : 'No Deriv Options account was returned for this token.'
+        );
+        error.code = normalizedExpectedLoginid ? 'AccountTokenMismatch' : 'OptionsAccountMissing';
         error.statusCode = 403;
         throw error;
     }
-    return { ...account, loginid };
+    return {
+        ...account,
+        loginid,
+        is_virtual: String(account.account_type || '').toLowerCase() === 'demo' ? 1 : 0,
+    };
 };
 
 module.exports = {
     authorizeDerivToken,
     consumeRateLimit,
     getBearerToken,
+    isValidDerivLoginid,
     isOriginAllowed,
+    normalizeDerivLoginid,
     prepareCors,
     readJsonBody,
     sendJson,

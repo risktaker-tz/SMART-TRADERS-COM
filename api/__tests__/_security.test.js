@@ -1,4 +1,17 @@
-const { authorizeDerivToken } = require('../_security');
+const { authorizeDerivToken, isValidDerivLoginid, normalizeDerivLoginid } = require('../_security');
+
+describe('Deriv login ID validation', () => {
+    it('normalizes valid selected account IDs', () => {
+        expect(normalizeDerivLoginid(' cr900001 ')).toBe('CR900001');
+        expect(isValidDerivLoginid(' cr900001 ')).toBe(true);
+    });
+
+    it('rejects missing or malformed selected account IDs', () => {
+        expect(isValidDerivLoginid('')).toBe(false);
+        expect(isValidDerivLoginid('CR 900001')).toBe(false);
+        expect(isValidDerivLoginid('../CR900001')).toBe(false);
+    });
+});
 
 describe('authorizeDerivToken', () => {
     const originalFetch = global.fetch;
@@ -20,6 +33,7 @@ describe('authorizeDerivToken', () => {
             loginid: 'DOT900001',
             account_type: 'demo',
             currency: 'USD',
+            is_virtual: 1,
         });
         expect(global.fetch).toHaveBeenCalledWith(
             'https://api.derivws.com/trading/v1/options/accounts',
@@ -31,6 +45,18 @@ describe('authorizeDerivToken', () => {
                 }),
             })
         );
+    });
+
+    it('rejects a requested account that does not belong to the token', async () => {
+        global.fetch = jest.fn().mockResolvedValue({
+            ok: true,
+            json: async () => ({ data: [{ account_id: 'DOT900001', account_type: 'demo' }] }),
+        });
+
+        await expect(authorizeDerivToken('valid-oauth-token', 'CR900002')).rejects.toMatchObject({
+            code: 'AccountTokenMismatch',
+            statusCode: 403,
+        });
     });
 
     it('preserves authentication failures as client errors', async () => {

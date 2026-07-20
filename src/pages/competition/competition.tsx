@@ -185,7 +185,7 @@ const Competition = observer(() => {
         }
 
         const loadParticipantStatus = () => {
-            fetchCompetitionParticipantStatus(summary.id, sessionToken).then(status => {
+            fetchCompetitionParticipantStatus(summary.id, sessionToken, loginid).then(status => {
                 if (isMounted) setParticipantStatus(status);
             });
         };

@@ -1,19 +1,24 @@
 const { createClient } = require('@supabase/supabase-js');
+const WebSocket = require('ws');
 const {
+    authorizeDerivToken,
     consumeRateLimit,
     getBearerToken,
+    isValidDerivLoginid,
+    normalizeDerivLoginid,
     prepareCors,
     readJsonBody,
     sendJson,
 } = require('./_security');
 
-const DERIV_WS_URL = `wss://ws.derivws.com/websockets/v3?app_id=${process.env.APP_ID || '33Iv4avyjrjcCHpv0zWZi'}`;
+const DERIV_REST_BASE_URL = 'https://api.derivws.com';
+const DERIV_APP_ID = process.env.APP_ID || '33Iv4avyjrjcCHpv0zWZi';
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY;
 
-const openDerivSocket = () =>
+const openDerivSocket = websocketUrl =>
     new Promise((resolve, reject) => {
-        const socket = new WebSocket(DERIV_WS_URL);
+        const socket = new WebSocket(websocketUrl);
         const timer = setTimeout(() => {
             socket.close();
             reject(new Error('Deriv connection timed out'));
@@ -28,6 +33,45 @@ const openDerivSocket = () =>
             reject(new Error('Deriv connection failed'));
         });
     });
+
+const getAuthenticatedWebSocketUrl = async ({ token, loginid }) => {
+    const response = await fetch(
+        `${DERIV_REST_BASE_URL}/trading/v1/options/accounts/${encodeURIComponent(loginid)}/otp`,
+        {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${token}`,
+                'Deriv-App-ID': DERIV_APP_ID,
+                'Content-Type': 'application/json',
+            },
+        }
+    );
+    const payload = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+        const upstreamError = Array.isArray(payload?.errors) ? payload.errors[0] : payload?.error;
+        const error = new Error(upstreamError?.message || 'Deriv WebSocket authorization failed.');
+        error.code = upstreamError?.code || 'WebSocketOtpFailed';
+        error.statusCode = response.status === 401 || response.status === 403 ? response.status : 502;
+        throw error;
+    }
+
+    const websocketUrl = String(payload?.data?.url || '').trim();
+    let parsedWebSocketUrl;
+    try {
+        parsedWebSocketUrl = new URL(websocketUrl);
+    } catch {
+        parsedWebSocketUrl = null;
+    }
+    if (!parsedWebSocketUrl || parsedWebSocketUrl.protocol !== 'wss:') {
+        const error = new Error('Deriv did not return an authenticated WebSocket URL.');
+        error.code = 'WebSocketOtpMissing';
+        error.statusCode = 502;
+        throw error;
+    }
+
+    return websocketUrl;
+};
 
 const sendDeriv = (socket, payload) =>
     new Promise((resolve, reject) => {
@@ -118,23 +162,19 @@ const fetchParticipantStatus = async ({ supabase, loginid }) => {
 };
 
 const syncStatement = async ({ supabase, token, loginid }) => {
-    const socket = await openDerivSocket();
+    const account = await authorizeDerivToken(token, loginid);
+    const authorizedLoginid = String(account.loginid || '').toUpperCase();
+
+    if (account.is_virtual === 1 || account.is_virtual === true || String(account.account_type).toLowerCase() === 'demo') {
+        return { success: false, statusCode: 403, message: 'Competitions are strictly for real Deriv accounts.' };
+    }
+
+    const websocketUrl = await getAuthenticatedWebSocketUrl({ token, loginid: authorizedLoginid });
+    const socket = await openDerivSocket(websocketUrl);
     try {
-        const authResponse = await sendDeriv(socket, { authorize: token });
-        const authorize = authResponse.authorize || {};
-        const authorizedLoginid = String(authorize.loginid || '').toUpperCase();
-
-        if (!authorizedLoginid || authorizedLoginid !== loginid.toUpperCase()) {
-            return { success: false, statusCode: 403, message: 'Deriv token does not match the active account.' };
-        }
-
-        if (authorizedLoginid.startsWith('VR') || authorize.is_virtual === 1 || authorize.is_virtual === true) {
-            return { success: false, statusCode: 403, message: 'Competitions are strictly for real Deriv accounts.' };
-        }
-
         const balanceResponse = await sendDeriv(socket, { balance: 1 });
         const balance = toNumber(balanceResponse.balance?.balance);
-        const currency = balanceResponse.balance?.currency || authorize.currency || 'USD';
+        const currency = balanceResponse.balance?.currency || account.currency || 'USD';
 
         const statementResponse = await sendDeriv(socket, {
             statement: 1,
@@ -204,7 +244,11 @@ const syncStatement = async ({ supabase, token, loginid }) => {
 
         return { success: true, statusCode: 200, recorded, balance, currency, participant };
     } finally {
-        socket.close();
+        try {
+            socket.close();
+        } catch {
+            // The connection may already be closed after an upstream failure.
+        }
     }
 };
 
@@ -223,7 +267,7 @@ module.exports = async (request, response) => {
         return;
     }
 
-    if (!SUPABASE_SERVICE_ROLE_KEY) {
+    if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
         sendJson(response, 503, { error: 'Competition sync service is not configured.' });
         return;
     }
@@ -237,9 +281,9 @@ module.exports = async (request, response) => {
         }
         const body = await readJsonBody(request, 24 * 1024);
         const token = getBearerToken(request);
-        const loginid = String(body.loginid || '').trim().toUpperCase();
+        const loginid = normalizeDerivLoginid(body.loginid);
 
-        if (!token || !loginid) {
+        if (!token || !isValidDerivLoginid(loginid)) {
             sendJson(response, 400, { error: 'Missing or invalid sync credentials.' });
             return;
         }
@@ -249,7 +293,16 @@ module.exports = async (request, response) => {
         });
         const result = await syncStatement({ supabase, token, loginid });
         sendJson(response, result.statusCode, result.success ? result : { error: result.message });
-    } catch {
-        sendJson(response, 500, { error: 'Competition sync failed.' });
+    } catch (error) {
+        const statusCode = Number(error?.statusCode) || 500;
+        console.error('Competition sync failed.', {
+            stage: error?.code || 'sync',
+            message: error instanceof Error ? error.message : 'Unknown error',
+        });
+        sendJson(response, statusCode, {
+            error: statusCode === 500 ? 'Competition sync failed.' : error.message,
+        });
     }
 };
+
+module.exports.getAuthenticatedWebSocketUrl = getAuthenticatedWebSocketUrl;

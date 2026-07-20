@@ -3,6 +3,8 @@ const {
     authorizeDerivToken,
     consumeRateLimit,
     getBearerToken,
+    isValidDerivLoginid,
+    normalizeDerivLoginid,
     prepareCors,
     readJsonBody,
     sendJson,
@@ -86,11 +88,12 @@ module.exports = async (request, response) => {
     try {
         const body = await readJsonBody(request, 8 * 1024);
         const competitionId = String(body.competition_id || '').trim();
-        if (!UUID_PATTERN.test(competitionId)) {
+        const requestedLoginid = normalizeDerivLoginid(body.loginid);
+        if (!UUID_PATTERN.test(competitionId) || !isValidDerivLoginid(requestedLoginid)) {
             sendJson(response, 400, { error: 'Invalid competition.' });
             return;
         }
-        const account = await authorizeDerivToken(token);
+        const account = await authorizeDerivToken(token, requestedLoginid);
         const loginid = String(account.loginid || '').toUpperCase();
         const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } });
         const { data, error } = await supabase

@@ -314,9 +314,10 @@ export const registerCompetitionParticipant = async (payload: TCompetitionRegist
 
 export const fetchCompetitionParticipantStatus = async (
     competitionId: string,
-    token: string
+    token: string,
+    loginid: string
 ): Promise<TCompetitionParticipantSnapshot | null> => {
-    if (!competitionId || !token) return null;
+    if (!competitionId || !token || !loginid) return null;
 
     try {
         const response = await fetch('/api/competition-participant-status', {
@@ -325,7 +326,7 @@ export const fetchCompetitionParticipantStatus = async (
                 Authorization: `Bearer ${token}`,
                 'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ competition_id: competitionId }),
+            body: JSON.stringify({ competition_id: competitionId, loginid }),
         });
         const payload = await response.json().catch(() => ({}));
         if (!response.ok) return null;
