@@ -12,6 +12,7 @@ const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY;
 
 module.exports = async (request, response) => {
+    let failureStage = 'request';
     const cors = prepareCors(request, response);
     if (cors.handled) return;
     if (request.headers.origin && !cors.allowed) {
@@ -48,9 +49,11 @@ module.exports = async (request, response) => {
             return;
         }
 
+        failureStage = 'deriv-authorization';
         const account = await authorizeDerivToken(token);
         const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } });
         const now = new Date().toISOString();
+        failureStage = 'database-upsert';
         const { error } = await supabase.from('user_activity').upsert(
             {
                 deriv_loginid: account.loginid,
@@ -63,6 +66,12 @@ module.exports = async (request, response) => {
         if (error) throw error;
         sendJson(response, 200, { success: true });
     } catch (error) {
+        console.error('User activity request failed', {
+            stage: failureStage,
+            name: String(error?.name || 'Error').slice(0, 80),
+            code: String(error?.code || '').slice(0, 80),
+            message: String(error?.message || 'Unknown error').slice(0, 300),
+        });
         const statusCode = Number(error?.statusCode) || 500;
         sendJson(response, statusCode, {
             error: statusCode === 500 ? 'Activity could not be updated.' : error.message,
