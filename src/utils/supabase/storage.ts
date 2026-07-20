@@ -1,20 +1,31 @@
 import { supabase } from './client';
+import { adminRpc } from './adminApi';
+
+type TSignedBotUpload = {
+    path: string;
+    token: string;
+    publicUrl: string;
+};
 
 export const uploadBotFile = async (
     file: File,
     bot_id: string
 ): Promise<string | null> => {
     try {
-        const fileExt = file.name.split('.').pop();
-        const fileName = `${bot_id}_${Date.now()}.${fileExt}`;
-        // Use just fileName - bucket is specified in .from()
-        const filePath = fileName;
+        if (!/\.xml$/i.test(file.name) || file.size < 1 || file.size > 5 * 1024 * 1024) return null;
+        const { data: upload, error: authorizationError } = await adminRpc<TSignedBotUpload>('create_bot_upload', {
+            bot_id,
+            file_name: file.name,
+            file_size: file.size,
+        });
+        if (authorizationError || !upload?.path || !upload.token || !upload.publicUrl) {
+            throw authorizationError || new Error('Unable to authorize bot upload.');
+        }
 
-        const { data, error } = await supabase.storage
+        const { error } = await supabase.storage
             .from('bots')
-            .upload(filePath, file, {
+            .uploadToSignedUrl(upload.path, upload.token, file, {
                 cacheControl: '3600',
-                upsert: false,
                 contentType: 'application/xml',
             });
 
@@ -23,12 +34,7 @@ export const uploadBotFile = async (
             throw error;
         }
 
-        // Get public URL
-        const {
-            data: { publicUrl },
-        } = supabase.storage.from('bots').getPublicUrl(filePath);
-
-        return publicUrl;
+        return upload.publicUrl;
     } catch (error) {
         console.error('Failed to upload bot file:', error);
         return null;
@@ -61,16 +67,9 @@ export const deleteBotFile = async (fileUrl: string): Promise<boolean> => {
             return false;
         }
 
-        const { error } = await supabase.storage
-            .from('bots')
-            .remove([fileName]);
-
-        if (error) {
-            console.error('Error deleting bot file:', error);
-            throw error;
-        }
-
-        return true;
+        const { data, error } = await adminRpc<boolean>('delete_bot_upload', { path: fileName });
+        if (error) throw error;
+        return data === true;
     } catch (error) {
         console.error('Failed to delete bot file:', error);
         return false;

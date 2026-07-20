@@ -6,7 +6,7 @@ import { TItem } from '@/components/shared_ui/dropdown-list';
 import { useTranslations } from '@deriv-com/translations';
 import { 
     DEFAULT_APP_SETTINGS,
-    getAppSetting, 
+    getAllAppSettings,
     upsertAppSetting,
     clearAppSettingsCache 
 } from '@/utils/supabase/appSettings';
@@ -334,30 +334,34 @@ const PlatformSettingsSection: React.FC = () => {
     const [settings, setSettings] = useState<Record<string, string>>({});
     const [statuses, setStatuses] = useState<Record<string, 'idle' | 'saving' | 'saved' | 'error'>>({});
     const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState('');
+
+    const loadSettings = useCallback(async () => {
+        setLoading(true);
+        setLoadError('');
+        try {
+            const fields = PLATFORM_SETTING_GROUPS.flatMap(group => group.fields);
+            const storedSettings = await getAllAppSettings();
+            const storedByKey = new Map(storedSettings.map(setting => [setting.key, setting.value]));
+            const entries = fields.map(field => {
+                const settingValue = storedByKey.get(field.key) || DEFAULT_APP_SETTINGS[field.key] || '';
+                return [
+                    field.key,
+                    field.key === 'oauth_scopes' ? normalizeDerivOAuthScopes(settingValue) : settingValue,
+                ];
+            });
+            setSettings(Object.fromEntries(entries));
+        } catch (error) {
+            console.error('Error loading settings:', error);
+            setLoadError(localize('Platform settings could not be loaded securely. Please retry before making changes.'));
+        } finally {
+            setLoading(false);
+        }
+    }, [localize]);
 
     useEffect(() => {
-        const loadSettings = async () => {
-            try {
-                const fields = PLATFORM_SETTING_GROUPS.flatMap(group => group.fields);
-                const entries = await Promise.all(
-                    fields.map(async field => {
-                        const value = await getAppSetting(field.key);
-                        const settingValue = value || DEFAULT_APP_SETTINGS[field.key] || '';
-                        return [
-                            field.key,
-                            field.key === 'oauth_scopes' ? normalizeDerivOAuthScopes(settingValue) : settingValue,
-                        ];
-                    })
-                );
-                setSettings(Object.fromEntries(entries));
-            } catch (error) {
-                console.error('Error loading settings:', error);
-            } finally {
-                setLoading(false);
-            }
-        };
-        loadSettings();
-    }, []);
+        void loadSettings();
+    }, [loadSettings]);
 
     const setFieldStatus = (key: string, status: 'idle' | 'saving' | 'saved' | 'error') => {
         setStatuses(current => ({ ...current, [key]: status }));
@@ -481,6 +485,15 @@ const PlatformSettingsSection: React.FC = () => {
 
     if (loading) {
         return <div className='settings-loading'>{localize('Loading platform settings...')}</div>;
+    }
+
+    if (loadError) {
+        return (
+            <div className='settings-loading'>
+                <Text as='p' size='xs'>{loadError}</Text>
+                <Button onClick={loadSettings} text={localize('Retry')} primary small />
+            </div>
+        );
     }
 
     return (

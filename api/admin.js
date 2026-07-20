@@ -1,4 +1,5 @@
 const { createClient } = require('@supabase/supabase-js');
+const { randomBytes } = require('crypto');
 const {
     consumeRateLimit,
     getBearerToken,
@@ -9,6 +10,7 @@ const {
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY;
+const BOT_STORAGE_PUBLIC_MARKER = '/storage/v1/object/public/bots/';
 
 const ADMIN_ACTIONS = new Set([
     'admin_add_community_link',
@@ -36,6 +38,18 @@ const ADMIN_ACTIONS = new Set([
 ]);
 
 const cleanCredential = (value, maximumLength) => String(value || '').trim().slice(0, maximumLength);
+
+const getBotStoragePath = value => {
+    try {
+        const pathname = new URL(String(value || '')).pathname;
+        const markerIndex = pathname.indexOf(BOT_STORAGE_PUBLIC_MARKER);
+        if (markerIndex < 0) return '';
+        const path = decodeURIComponent(pathname.slice(markerIndex + BOT_STORAGE_PUBLIC_MARKER.length));
+        return /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}\.xml$/i.test(path) ? path : '';
+    } catch {
+        return '';
+    }
+};
 
 module.exports = async (request, response) => {
     const cors = prepareCors(request, response);
@@ -100,6 +114,90 @@ module.exports = async (request, response) => {
             const { data, error } = await supabase.rpc('is_admin_session_valid', { p_session_token: sessionToken });
             if (error) throw error;
             sendJson(response, data === true ? 200 : 401, { valid: data === true });
+            return;
+        }
+
+        if (
+            action === 'create_bot_upload' ||
+            action === 'delete_bot_upload' ||
+            action === 'admin_delete_bot_cascade'
+        ) {
+            const { data: sessionValid, error: validationError } = await supabase.rpc('is_admin_session_valid', {
+                p_session_token: sessionToken,
+            });
+            if (validationError) throw validationError;
+            if (sessionValid !== true) {
+                sendJson(response, 401, { error: 'Admin session is invalid or expired.' });
+                return;
+            }
+
+            const args = body.args && typeof body.args === 'object' && !Array.isArray(body.args) ? body.args : {};
+            if (action === 'create_bot_upload') {
+                const botId = String(args.bot_id || '').trim();
+                const originalName = String(args.file_name || '').trim();
+                const fileSize = Number(args.file_size);
+                if (!/^[A-Za-z0-9_-]{1,80}$/.test(botId) || !/\.xml$/i.test(originalName)) {
+                    sendJson(response, 400, { error: 'A valid bot ID and XML filename are required.' });
+                    return;
+                }
+                if (!Number.isInteger(fileSize) || fileSize < 1 || fileSize > 5 * 1024 * 1024) {
+                    sendJson(response, 400, { error: 'Bot XML files must be between 1 byte and 5 MB.' });
+                    return;
+                }
+
+                const path = `${botId}_${Date.now()}_${randomBytes(8).toString('hex')}.xml`;
+                const { data, error } = await supabase.storage.from('bots').createSignedUploadUrl(path, {
+                    upsert: false,
+                });
+                if (error) throw error;
+                const { data: publicUrlData } = supabase.storage.from('bots').getPublicUrl(path);
+                sendJson(response, 200, {
+                    data: {
+                        path,
+                        token: data.token,
+                        publicUrl: publicUrlData.publicUrl,
+                    },
+                });
+                return;
+            }
+
+            if (action === 'admin_delete_bot_cascade') {
+                const botId = String(args.p_bot_id || '').trim();
+                if (!/^[A-Za-z0-9_-]{1,80}$/.test(botId)) {
+                    sendJson(response, 400, { error: 'A valid bot ID is required.' });
+                    return;
+                }
+
+                const { data: bot, error: botLookupError } = await supabase
+                    .from('bots_data')
+                    .select('bot_file_url')
+                    .eq('bot_id', botId)
+                    .maybeSingle();
+                if (botLookupError) throw botLookupError;
+
+                const storagePath = getBotStoragePath(bot?.bot_file_url);
+                if (storagePath) {
+                    const { error: storageError } = await supabase.storage.from('bots').remove([storagePath]);
+                    if (storageError) throw storageError;
+                }
+
+                const { data, error } = await supabase.rpc('admin_delete_bot_cascade', {
+                    p_session_token: sessionToken,
+                    p_bot_id: botId,
+                });
+                if (error) throw error;
+                sendJson(response, 200, { data });
+                return;
+            }
+
+            const path = String(args.path || '').trim();
+            if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}\.xml$/i.test(path)) {
+                sendJson(response, 400, { error: 'A valid bot XML path is required.' });
+                return;
+            }
+            const { error } = await supabase.storage.from('bots').remove([path]);
+            if (error) throw error;
+            sendJson(response, 200, { data: true });
             return;
         }
 

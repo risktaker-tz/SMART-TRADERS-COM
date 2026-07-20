@@ -34,6 +34,7 @@ using (
 );
 
 alter view if exists public.competition_public_leaderboard set (security_invoker = true);
+revoke all on table public.competition_public_leaderboard from anon, authenticated;
 
 alter function public.update_app_settings_updated_at() set search_path = public;
 alter function public.update_bots_data_updated_at() set search_path = public;
@@ -50,6 +51,21 @@ grant select on table public.bots_data to anon, authenticated;
 grant select on table public.community_links to anon, authenticated;
 grant select on table public.competitions to anon, authenticated;
 grant select on table public.competition_prizes to anon, authenticated;
+
+-- Signed upload URLs are issued only after /api/admin validates the admin
+-- session, so browsers no longer need a public Storage INSERT policy.
+drop policy if exists "Public insert bot XML objects" on storage.objects;
+update storage.buckets
+set file_size_limit = 5 * 1024 * 1024,
+    allowed_mime_types = array['text/xml', 'application/xml']::text[]
+where id = 'bots';
+
+-- Keep future objects closed by default. Explicit public grants must be added
+-- intentionally in a reviewed migration.
+alter default privileges in schema public revoke all on tables from anon, authenticated;
+alter default privileges in schema public revoke all on sequences from anon, authenticated;
+alter default privileges in schema public revoke execute on functions from public, anon, authenticated;
+alter default privileges in schema public grant execute on functions to service_role;
 
 do $$
 declare

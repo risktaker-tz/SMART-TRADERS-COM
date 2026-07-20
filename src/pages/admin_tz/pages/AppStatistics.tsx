@@ -8,7 +8,7 @@ import { Localize } from '@deriv-com/translations';
 import analysis_api from '@/external/bot-skeleton/services/api/analysis-api';
 import { getAppId } from '@/components/shared/utils/config/config';
 import { V2GetActiveToken, V2GetActiveClientId } from '@/external/bot-skeleton/services/api/appId';
-import { DEFAULT_APP_SETTINGS, getAppSetting } from '@/utils/supabase/appSettings';
+import { DEFAULT_APP_SETTINGS, getAllAppSettings } from '@/utils/supabase/appSettings';
 
 // App Details Component
 const AppDetailsCard: React.FC<{ title: string; value: string | number; loading?: boolean }> = ({ 
@@ -226,12 +226,12 @@ const AppStatistics: React.FC = () => {
     };
 
     const loadConfiguredDetails = async () => {
-        const [dbAppId, dbAppName, dbMarkupPercentage, dbRedirectUrl] = await Promise.all([
-            getAppSetting('app_id'),
-            getAppSetting('app_name'),
-            getAppSetting('app_markup_percentage'),
-            getAppSetting('redirect_url'),
-        ]);
+        const storedSettings = await getAllAppSettings();
+        const storedByKey = new Map(storedSettings.map(setting => [setting.key, setting.value]));
+        const dbAppId = storedByKey.get('app_id');
+        const dbAppName = storedByKey.get('app_name');
+        const dbMarkupPercentage = storedByKey.get('app_markup_percentage');
+        const dbRedirectUrl = storedByKey.get('redirect_url');
 
         const nextDetails: AppDetails = {
             app_id: dbAppId || getAppId() || DEFAULT_APP_SETTINGS.app_id,
@@ -373,7 +373,15 @@ const AppStatistics: React.FC = () => {
 
     const loadData = async () => {
         setError(null);
-        const configured = await loadConfiguredDetails();
+        let configured: AppDetails;
+        try {
+            configured = await loadConfiguredDetails();
+        } catch (err: any) {
+            setAppDetails(null);
+            setMarkupStats(null);
+            setError(`Protected app settings could not be loaded: ${err.message || 'Please retry.'}`);
+            return;
+        }
         
         // Check if user is logged in before making API calls
         const token = V2GetActiveToken();

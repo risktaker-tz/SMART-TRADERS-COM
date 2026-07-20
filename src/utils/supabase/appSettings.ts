@@ -83,15 +83,12 @@ export const getAllAppSettings = async (): Promise<TAppSetting[]> => {
     try {
         const { data, error } = await adminRpc<TAppSetting[]>('admin_get_app_settings');
 
-        if (error) {
-            console.error('Error fetching all app settings:', error);
-            return [];
-        }
+        if (error) throw error;
 
         return data || [];
     } catch (error) {
         console.error('Failed to fetch all app settings:', error);
-        return [];
+        throw error instanceof Error ? error : new Error('Failed to fetch protected app settings.');
     }
 };
 
