@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import classNames from 'classnames';
 import { reaction } from 'mobx';
+import { botNotification } from '@/components/bot-notification/bot-notification';
 import { DigitAnalysisProvider, useDigitAnalysisContext } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
 import Icon from '@/components/shared_ui/icon/icon';
 import MarketSelector from '@/components/shared_ui/market-selector';
@@ -11,7 +12,7 @@ import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import { observer } from '@/external/bot-skeleton/utils';
 import { useOnClickOutside } from '@/hooks/useOnClickOutside';
 import { useStore } from '@/hooks/useStore';
-import { fetchAdminGuides, getPublishedStrategyRecommendations, TAdminGuide } from '@/utils/supabase/adminGuides';
+import { consumeRecommendedStrategy, fetchAdminGuides, getPublishedStrategyRecommendations, TAdminGuide } from '@/utils/supabase/adminGuides';
 import {
     ACTIVATION_OPTIONS,
     ActivationTrigger,
@@ -63,7 +64,7 @@ import {
 import {
     actionRequiresBarrier,
     APPLIED_PRICE_OPTIONS,
-    advanceStrategyRuntime,
+    advanceStrategyChainRuntime,
     CANDLE_PATTERN_OPTIONS,
     CandleDirection,
     CandleTimeframeUnit,
@@ -71,7 +72,6 @@ import {
     ChainedActionRoute,
     CHAINED_EXECUTION_MODE_OPTIONS,
     ChainedActionExecutionMode,
-    combineConditionSignals,
     ComparisonTargetMode,
     ConditionCountMode,
     ConditionGroup,
@@ -92,7 +92,6 @@ import {
     evaluateCandleCondition,
     evaluateStreakCondition,
     evaluateStrategyCondition,
-    findTriggeredGroupIndex,
     getCandleTimeframeSeconds,
     getStrategyDurationLimits,
     getStrategyRequiredTickHistory,
@@ -128,9 +127,10 @@ import {
     StrategyCandle,
     StrategyCondition,
     StrategyConditionSource,
+    StrategyConfirmation,
+    StrategyChainRuntimeState,
     StrategyDraft,
     StrategyRule,
-    StrategyRuntimeState,
     StrategySignal,
     StrategySignalCandidate,
 } from './strategy-builder-engine';
@@ -208,21 +208,21 @@ const getConditionCandleCount = (condition: StrategyCondition) => {
     return 0;
 };
 
-const getExternalConfirmationRequirement = (strategy: StrategyRule): { granularity: number; count: number } | null => {
-    if (strategy.confirmation.mode === 'candle_pattern') {
+const getConfirmationRequirement = (confirmation: StrategyConfirmation): { granularity: number; count: number } | null => {
+    if (confirmation.mode === 'candle_pattern') {
         return {
             granularity: getCandleTimeframeSeconds(
-                strategy.confirmation.candleTimeframe,
-                strategy.confirmation.candleTimeframeUnit,
+                confirmation.candleTimeframe,
+                confirmation.candleTimeframeUnit,
             ),
             count: 6,
         };
     }
-    if (strategy.confirmation.mode === 'candle_timing') {
+    if (confirmation.mode === 'candle_timing') {
         return {
             granularity: getCandleTimeframeSeconds(
-                strategy.confirmation.timingTimeframe,
-                strategy.confirmation.timingTimeframeUnit,
+                confirmation.timingTimeframe,
+                confirmation.timingTimeframeUnit,
             ),
             count: 3,
         };
@@ -230,20 +230,20 @@ const getExternalConfirmationRequirement = (strategy: StrategyRule): { granulari
     return null;
 };
 
-const evaluateExternalStrategyConfirmation = (
-    strategy: StrategyRule,
+const evaluateExternalConfirmation = (
+    confirmation: StrategyConfirmation,
     candles: StrategyCandle[],
     quotes: Array<number | string>,
     serverEpoch: number,
 ): StrategySignal | undefined => {
-    const requirement = getExternalConfirmationRequirement(strategy);
+    const requirement = getConfirmationRequirement(confirmation);
     if (!requirement) return undefined;
-    if (strategy.confirmation.mode === 'candle_pattern') {
+    if (confirmation.mode === 'candle_pattern') {
         return evaluateCandlePattern(candles, requirement.granularity, serverEpoch, {
-            pattern: strategy.confirmation.candlePattern,
-            minimumBodyPercent: strategy.confirmation.minimumBodyPercent,
-            wickToBodyRatio: strategy.confirmation.wickToBodyRatio,
-            maximumNeutralBodyPercent: strategy.confirmation.maximumNeutralBodyPercent,
+            pattern: confirmation.candlePattern,
+            minimumBodyPercent: confirmation.minimumBodyPercent,
+            wickToBodyRatio: confirmation.wickToBodyRatio,
+            maximumNeutralBodyPercent: confirmation.maximumNeutralBodyPercent,
         });
     }
     const currentQuote = Number(quotes[quotes.length - 1]);
@@ -252,12 +252,12 @@ const evaluateExternalStrategyConfirmation = (
         currentQuote,
         requirement.granularity,
         serverEpoch,
-        strategy.confirmation.timingSegment,
-        getCandleTimeframeSeconds(strategy.confirmation.timingWindow, strategy.confirmation.timingWindowUnit),
+        confirmation.timingSegment,
+        getCandleTimeframeSeconds(confirmation.timingWindow, confirmation.timingWindowUnit),
         'any',
         10,
     );
-    return signal.matched && !strategy.confirmation.timingOncePerCandle
+    return signal.matched && !confirmation.timingOncePerCandle
         ? { ...signal, signalKey: `${signal.signalKey}:${serverEpoch}:${currentQuote}` }
         : signal;
 };
@@ -335,7 +335,7 @@ type StrategyAutoMarketState = {
     revision: number;
     lastTickEpoch: number | null;
     strategies: StrategyRule[];
-    runtime: Record<string, StrategyRuntimeState>;
+    runtime: Record<string, StrategyChainRuntimeState>;
     triggeredGroups: Record<string, number>;
     candles: Record<string, StrategyAutoCandleCache>;
     evaluating: boolean;
@@ -485,7 +485,7 @@ const DigitTradingLabInner = () => {
     });
     const lastStrategySignalRef = useRef<Record<string, string>>({});
     const pendingStrategySignalsRef = useRef<StrategySignalCandidate[]>([]);
-    const strategyRuntimeRef = useRef<Record<string, StrategyRuntimeState>>({});
+    const strategyRuntimeRef = useRef<Record<string, StrategyChainRuntimeState>>({});
     const strategyChainedStateRef = useRef<Record<string, { activeIndex: number; consecutiveWins: number; consecutiveLosses: number }>>({});
     const chainImmCounterRef = useRef(0);
     const candleCacheRef = useRef<Record<string, { fetchedAt: number; requestedCount: number; candles: StrategyCandle[] }>>({});
@@ -529,6 +529,8 @@ const DigitTradingLabInner = () => {
     const hedgeCyclePnlRef = useRef(0);
     const strategyResolutionInFlightRef = useRef(false);
     const strategyAutoScannerCleanupRef = useRef<() => void>(() => {});
+    const selectedMarketSymbolRef = useRef<string>('');
+    const [, setSelectedMarketSymbol] = useState('');
     useEffect(() => { configsRef.current = configs; }, [configs]);
     useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
     useEffect(() => { barrierRef.current = barrier; }, [barrier]);
@@ -542,6 +544,18 @@ const DigitTradingLabInner = () => {
     }, [quotes]);
     useEffect(() => { digitsRef.current = streamDigits; }, [streamDigits]);
     useEffect(() => { decimalPlacesRef.current = streamDecimalPlaces; }, [streamDecimalPlaces]);
+    useEffect(() => {
+        if (!chart_store) return;
+        return reaction(
+            () => chart_store.symbol,
+            nextSymbol => {
+                const normalized = String(nextSymbol || '').trim();
+                selectedMarketSymbolRef.current = normalized;
+                setSelectedMarketSymbol(normalized);
+            },
+            { fireImmediately: true },
+        );
+    }, [chart_store]);
 
     // Unsubscribe refs per contract type
     const unsubRefs = useRef<Record<DigitContractType, (() => void) | null>>({
@@ -638,8 +652,6 @@ const DigitTradingLabInner = () => {
     // NOTE: chart_store.symbol is a MobX observable but this component is NOT a MobX observer.
     // Reading it here gives the value at render time only. All trade-time reads must
     // use chart_store?.symbol directly (not this variable) to get the live value.
-    const _currentSymbolRender = chart_store?.symbol || 'R_100';
-    const currentSymbol = _currentSymbolRender;
     const currentCurrency = client.currency || 'USD';
 
     // Config updater — updates BOTH state AND ref immediately so fireTrade
@@ -810,31 +822,70 @@ const DigitTradingLabInner = () => {
                 }
             }
 
-            const setupSignal = combineConditionSignals(strategy, conditionSignals);
-            const confirmationRequirement = getExternalConfirmationRequirement(strategy);
-            const confirmationCandles = confirmationRequirement
-                ? await getCandles(confirmationRequirement.granularity, confirmationRequirement.count)
-                : [];
-            const externalConfirmation = evaluateExternalStrategyConfirmation(
-                strategy,
-                confirmationCandles,
-                quotesRef.current,
-                serverEpoch,
-            );
-            const previousRuntime = strategyRuntimeRef.current[strategy.id];
-            if (setupSignal.matched && (!previousRuntime || previousRuntime.phase === 'setup')) {
-                strategyTriggeredGroupRef.current[strategy.id] = findTriggeredGroupIndex(strategy, conditionSignals);
+            const allConditions = strategy.conditionGroups.flatMap(group => group.conditions);
+            const externalConfirmations: Record<string, StrategySignal | undefined> = {};
+            for (const condition of allConditions) {
+                const requirement = getConfirmationRequirement(condition.confirmation!);
+                if (!requirement) continue;
+                externalConfirmations[condition.id] = evaluateExternalConfirmation(
+                    condition.confirmation!,
+                    await getCandles(requirement.granularity, requirement.count),
+                    quotesRef.current,
+                    serverEpoch,
+                );
             }
-            const runtimeResult = advanceStrategyRuntime(
+            const entryCondition = strategy.entryPoint.condition;
+            const entryRequirement = getConfirmationRequirement(strategy.entryPoint.confirmation);
+            if (strategy.entryPoint.enabled && entryRequirement) {
+                externalConfirmations[entryCondition.id] = evaluateExternalConfirmation(
+                    strategy.entryPoint.confirmation,
+                    await getCandles(entryRequirement.granularity, entryRequirement.count),
+                    quotesRef.current,
+                    serverEpoch,
+                );
+            }
+            let entrySignal: StrategySignal = { matched: false, signalKey: '' };
+            if (strategy.entryPoint.enabled) {
+                if (strategy.entryPoint.source === 'strike') {
+                    const latestQuote = Number(quotesRef.current[quotesRef.current.length - 1]);
+                    const target = strategy.entryPoint.strikeValue;
+                    const matched = strategy.entryPoint.strikeOperator === 'equal'
+                        ? latestQuote === target
+                        : strategy.entryPoint.strikeOperator === 'below' ? latestQuote < target : latestQuote > target;
+                    entrySignal = { matched, signalKey: matched ? `strike:${strategy.id}:${latestQuote}` : '' };
+                } else if (CANDLE_ANALYSIS_SOURCES.has(entryCondition.source)) {
+                    const granularity = getConditionGranularity(entryCondition);
+                    entrySignal = evaluateCandleBackedCondition(
+                        entryCondition,
+                        await getCandles(granularity, getConditionCandleCount(entryCondition)),
+                        quotesRef.current,
+                        serverEpoch,
+                    );
+                } else if (entryCondition.source === 'streak') {
+                    const legSession = strategyLegSessionsRef.current[strategy.id];
+                    const currentStreak = entryCondition.streakType === 'win'
+                        ? (legSession?.currentWinStreak ?? 0)
+                        : entryCondition.streakType === 'loss'
+                            ? (legSession?.currentLossStreak ?? 0)
+                            : (legSession?.totalTrades ?? 0);
+                    entrySignal = evaluateStreakCondition(entryCondition, currentStreak);
+                } else {
+                    entrySignal = evaluateStrategyCondition(entryCondition, quotesRef.current, decimalPlacesRef.current);
+                }
+            }
+            const runtimeResult = advanceStrategyChainRuntime(
                 strategy,
-                setupSignal,
+                conditionSignals,
                 quotesRef.current,
                 decimalPlacesRef.current,
                 quoteRevisionRef.current,
+                serverEpoch,
                 strategyRuntimeRef.current[strategy.id],
-                externalConfirmation,
+                externalConfirmations,
+                entrySignal,
             );
             strategyRuntimeRef.current[strategy.id] = runtimeResult.state;
+            if (runtimeResult.signal.matched) strategyTriggeredGroupRef.current[strategy.id] = runtimeResult.triggeredGroupIndex;
             candidates.push({ strategy, signal: runtimeResult.signal });
         }
 
@@ -1182,7 +1233,7 @@ const DigitTradingLabInner = () => {
         let currentBarrier = barrierRef.current;
         // Read symbol directly from store at execution time — the closure's
         // currentSymbol can be stale because this component is not a MobX observer.
-        let tradeSymbol = chart_store?.symbol || 'R_100';
+        let tradeSymbol = selectedMarketSymbolRef.current;
         let prediction = config.prediction;
         let tradeDuration = config.purchaseDuration;
         let rankedBarrierResolved = false;
@@ -1208,6 +1259,12 @@ const DigitTradingLabInner = () => {
             !runningLoopRef.current[ct] ||
             !session.isRunning
         ) return;
+
+        if (!tradeSymbol && !(ct === 'strategy_builder' && config.strategyAutoMarkets)) {
+            emitError('Trading Lab is waiting for a selected market. Choose a market and start again.');
+            if (!isFast) scheduleTrade(ct, generation, 250);
+            return;
+        }
 
         // Ranked barrier resolution: override currentBarrier from tick history
         if (barrierModeRef.current === 'ranked' && (ct === 'over_under' || ct === 'matches_differs')) {
@@ -1289,7 +1346,8 @@ const DigitTradingLabInner = () => {
             } else if (!triggeredStrategy) {
                 if (
                     strategyResolutionInFlightRef.current ||
-                    (!canOverlapContracts && isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, isMultipleStrategies ? false : session.isWaitingForSettlement)) ||
+                    purchaseInFlightRef.current[ct] ||
+                    (!canOverlapContracts && isPurchaseBlocked(false, config.tickSpeed, isMultipleStrategies ? false : session.isWaitingForSettlement)) ||
                     (!canOverlapContracts && session.isWaitingForSettlement)
                 ) return;
                 strategyResolutionInFlightRef.current = true;
@@ -1436,7 +1494,8 @@ const DigitTradingLabInner = () => {
         // Normal execution is result-serial. Medium and Fast keep their own
         // pacing while settlement updates the stake state in the background.
         if (
-            (!canOverlapContracts && isPurchaseBlocked(purchaseInFlightRef.current[ct], config.tickSpeed, isMultipleStrategies ? false : session.isWaitingForSettlement)) ||
+            purchaseInFlightRef.current[ct] ||
+            (!canOverlapContracts && isPurchaseBlocked(false, config.tickSpeed, isMultipleStrategies ? false : session.isWaitingForSettlement)) ||
             (!canOverlapContracts && session.isWaitingForSettlement)
         ) {
             if (strategyResolutionReserved) releaseStrategyReservation();
@@ -1471,7 +1530,7 @@ const DigitTradingLabInner = () => {
         }
 
         // Mark purchase in-flight
-        if (!canOverlapContracts) purchaseInFlightRef.current[ct] = true;
+        purchaseInFlightRef.current[ct] = true;
         if (!isContinuous && strategyExecutionKey) {
             executedStrategySignalsRef.current.add(strategyExecutionKey);
             if (executedStrategySignalsRef.current.size > 500) {
@@ -1492,7 +1551,7 @@ const DigitTradingLabInner = () => {
         const maxRetries = 5;
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
             if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) {
-                if (!canOverlapContracts) purchaseInFlightRef.current[ct] = false;
+                purchaseInFlightRef.current[ct] = false;
                 if (triggeredStrategy) activeStrategyIdsRef.current.delete(triggeredStrategy.id);
                 return;
             }
@@ -1520,7 +1579,7 @@ const DigitTradingLabInner = () => {
         }
 
         // Clear purchase-in-flight immediately after API returns
-        if (!canOverlapContracts) purchaseInFlightRef.current[ct] = false;
+        purchaseInFlightRef.current[ct] = false;
         if (triggeredStrategy) activeStrategyIdsRef.current.delete(triggeredStrategy.id);
 
         // Re-check running state after async purchase (may have been stopped)
@@ -2508,11 +2567,28 @@ const DigitTradingLabInner = () => {
                             );
                         }));
                         state.strategies.forEach(strategy => {
-                            const requirement = getExternalConfirmationRequirement(strategy);
-                            if (!requirement) return;
-                            candleRequirements.set(
-                                requirement.granularity,
-                                Math.max(candleRequirements.get(requirement.granularity) || 0, requirement.count),
+                            const stagedConditions = strategy.conditionGroups.flatMap(group => group.conditions);
+                            if (strategy.entryPoint.enabled && strategy.entryPoint.source !== 'strike') {
+                                stagedConditions.push(strategy.entryPoint.condition);
+                            }
+                            stagedConditions.forEach(condition => {
+                                if (CANDLE_ANALYSIS_SOURCES.has(condition.source)) {
+                                    const granularity = getConditionGranularity(condition);
+                                    candleRequirements.set(granularity, Math.max(
+                                        candleRequirements.get(granularity) || 0,
+                                        getConditionCandleCount(condition),
+                                    ));
+                                }
+                                const requirement = getConfirmationRequirement(condition.confirmation!);
+                                if (requirement) candleRequirements.set(
+                                    requirement.granularity,
+                                    Math.max(candleRequirements.get(requirement.granularity) || 0, requirement.count),
+                                );
+                            });
+                            const entryRequirement = getConfirmationRequirement(strategy.entryPoint.confirmation);
+                            if (strategy.entryPoint.enabled && entryRequirement) candleRequirements.set(
+                                entryRequirement.granularity,
+                                Math.max(candleRequirements.get(entryRequirement.granularity) || 0, entryRequirement.count),
                             );
                         });
 
@@ -2527,6 +2603,15 @@ const DigitTradingLabInner = () => {
                             if (activeStrategyIdsRef.current.has(strategy.id)) continue;
                             const conditionSignals: StrategySignal[] = strategy.conditionGroups.flatMap(group =>
                                 group.conditions.map(condition => {
+                                    if (condition.source === 'streak') {
+                                        const legSession = strategyLegSessionsRef.current[strategy.id];
+                                        const currentStreak = condition.streakType === 'win'
+                                            ? (legSession?.currentWinStreak ?? 0)
+                                            : condition.streakType === 'loss'
+                                                ? (legSession?.currentLossStreak ?? 0)
+                                                : (legSession?.totalTrades ?? 0);
+                                        return evaluateStreakCondition(condition, currentStreak);
+                                    }
                                     if (!CANDLE_ANALYSIS_SOURCES.has(condition.source)) {
                                         return evaluateStrategyCondition(condition, quoteSnapshot, state.decimalPlaces);
                                     }
@@ -2535,30 +2620,69 @@ const DigitTradingLabInner = () => {
                                     return evaluateCandleBackedCondition(condition, candles, quoteSnapshot, nowEpoch);
                                 }),
                             );
-                            const setupSignal = combineConditionSignals(strategy, conditionSignals);
-                            const confirmationRequirement = getExternalConfirmationRequirement(strategy);
-                            const externalConfirmation = evaluateExternalStrategyConfirmation(
-                                strategy,
-                                confirmationRequirement
-                                    ? state.candles[String(confirmationRequirement.granularity)]?.candles || []
-                                    : [],
-                                quoteSnapshot,
-                                nowEpoch,
-                            );
-                            const previousRuntime = state.runtime[strategy.id];
-                            if (setupSignal.matched && (!previousRuntime || previousRuntime.phase === 'setup')) {
-                                state.triggeredGroups[strategy.id] = findTriggeredGroupIndex(strategy, conditionSignals);
+                            const externalConfirmations: Record<string, StrategySignal | undefined> = {};
+                            strategy.conditionGroups.flatMap(group => group.conditions).forEach(condition => {
+                                const requirement = getConfirmationRequirement(condition.confirmation!);
+                                if (!requirement) return;
+                                externalConfirmations[condition.id] = evaluateExternalConfirmation(
+                                    condition.confirmation!,
+                                    state.candles[String(requirement.granularity)]?.candles || [],
+                                    quoteSnapshot,
+                                    nowEpoch,
+                                );
+                            });
+                            const entryCondition = strategy.entryPoint.condition;
+                            const entryRequirement = getConfirmationRequirement(strategy.entryPoint.confirmation);
+                            if (strategy.entryPoint.enabled && entryRequirement) {
+                                externalConfirmations[entryCondition.id] = evaluateExternalConfirmation(
+                                    strategy.entryPoint.confirmation,
+                                    state.candles[String(entryRequirement.granularity)]?.candles || [],
+                                    quoteSnapshot,
+                                    nowEpoch,
+                                );
                             }
-                            const runtimeResult = advanceStrategyRuntime(
+                            let entrySignal: StrategySignal = { matched: false, signalKey: '' };
+                            if (strategy.entryPoint.enabled) {
+                                if (strategy.entryPoint.source === 'strike') {
+                                    const latestQuote = Number(quoteSnapshot[quoteSnapshot.length - 1]);
+                                    const target = strategy.entryPoint.strikeValue;
+                                    const matched = strategy.entryPoint.strikeOperator === 'equal'
+                                        ? latestQuote === target
+                                        : strategy.entryPoint.strikeOperator === 'below' ? latestQuote < target : latestQuote > target;
+                                    entrySignal = { matched, signalKey: matched ? `strike:${strategy.id}:${latestQuote}` : '' };
+                                } else if (CANDLE_ANALYSIS_SOURCES.has(entryCondition.source)) {
+                                    const granularity = getConditionGranularity(entryCondition);
+                                    entrySignal = evaluateCandleBackedCondition(
+                                        entryCondition,
+                                        state.candles[String(granularity)]?.candles || [],
+                                        quoteSnapshot,
+                                        nowEpoch,
+                                    );
+                                } else if (entryCondition.source === 'streak') {
+                                    const legSession = strategyLegSessionsRef.current[strategy.id];
+                                    const currentStreak = entryCondition.streakType === 'win'
+                                        ? (legSession?.currentWinStreak ?? 0)
+                                        : entryCondition.streakType === 'loss'
+                                            ? (legSession?.currentLossStreak ?? 0)
+                                            : (legSession?.totalTrades ?? 0);
+                                    entrySignal = evaluateStreakCondition(entryCondition, currentStreak);
+                                } else {
+                                    entrySignal = evaluateStrategyCondition(entryCondition, quoteSnapshot, state.decimalPlaces);
+                                }
+                            }
+                            const runtimeResult = advanceStrategyChainRuntime(
                                 strategy,
-                                setupSignal,
+                                conditionSignals,
                                 quoteSnapshot,
                                 state.decimalPlaces,
                                 revision,
+                                nowEpoch,
                                 state.runtime[strategy.id],
-                                externalConfirmation,
+                                externalConfirmations,
+                                entrySignal,
                             );
                             state.runtime[strategy.id] = runtimeResult.state;
+                            if (runtimeResult.signal.matched) state.triggeredGroups[strategy.id] = runtimeResult.triggeredGroupIndex;
                             const signalResolution = resolveFreshStrategySignals(
                                 [{ strategy, signal: runtimeResult.signal }],
                                 lastStrategySignalRef.current,
@@ -2611,9 +2735,11 @@ const DigitTradingLabInner = () => {
                 executionSettings.mode === 'hedging' &&
                 !selectedStrategies.every(strategy => market.contractTypes.includes(getDerivContractType(strategy.action)))
             ) return;
-            const marketStrategies = enabledStrategies.filter(strategy =>
-                market.contractTypes.includes(getDerivContractType(strategy.action))
-            );
+            const marketStrategies = enabledStrategies.filter(strategy => [
+                strategy.action,
+                ...strategy.conditionGroups.flatMap(group => group.actionOverride ? [group.actionOverride.action] : []),
+                ...(strategy.chainedActions || []).map(action => action.action),
+            ].some(action => market.contractTypes.includes(getDerivContractType(action))));
             if (!marketStrategies.length) return;
 
             try {
@@ -2707,7 +2833,12 @@ const DigitTradingLabInner = () => {
         };
 
         const startScanner = async () => {
-            const markets = await discoverStrategyMarkets(selectedStrategies.map(strategy => strategy.action));
+            const requestedActions = Array.from(new Set(selectedStrategies.flatMap(strategy => [
+                strategy.action,
+                ...strategy.conditionGroups.flatMap(group => group.actionOverride ? [group.actionOverride.action] : []),
+                ...(strategy.chainedActions || []).map(action => action.action),
+            ])));
+            const markets = await discoverStrategyMarkets(requestedActions);
             if (!active) return;
             const concurrency = 4;
             for (let index = 0; index < markets.length && active; index += concurrency) {
@@ -3581,14 +3712,33 @@ interface StrategyBuilderEditorProps {
 
 const toStrategyDraft = (strategy: StrategyRule): StrategyDraft => ({
     logic: strategy.logic,
-    conditions: strategy.conditions.map(condition => ({ ...condition })),
+    conditions: strategy.conditions.map(condition => ({
+        ...condition,
+        breakout: condition.breakout ? { ...condition.breakout, landing: { ...condition.breakout.landing } } : undefined,
+        confirmation: condition.confirmation ? { ...condition.confirmation, landing: { ...condition.confirmation.landing }, reappearanceLanding: { ...condition.confirmation.reappearanceLanding } } : undefined,
+    })),
     conditionGroups: strategy.conditionGroups.map(group => ({
         id: group.id,
-        conditions: group.conditions.map(condition => ({ ...condition })),
+        conditions: group.conditions.map(condition => ({
+            ...condition,
+            breakout: condition.breakout ? { ...condition.breakout, landing: { ...condition.breakout.landing } } : undefined,
+            confirmation: condition.confirmation ? { ...condition.confirmation, landing: { ...condition.confirmation.landing }, reappearanceLanding: { ...condition.confirmation.reappearanceLanding } } : undefined,
+        })),
         actionOverride: group.actionOverride ? { ...group.actionOverride } : undefined,
     })),
     breakout: { ...strategy.breakout, landing: { ...strategy.breakout.landing } },
     confirmation: { ...strategy.confirmation, landing: { ...strategy.confirmation.landing }, reappearanceLanding: { ...strategy.confirmation.reappearanceLanding } },
+    setupChain: { ...strategy.setupChain, routes: strategy.setupChain.routes.map(route => ({ ...route })) },
+    entryPoint: {
+        ...strategy.entryPoint,
+        condition: {
+            ...strategy.entryPoint.condition,
+            breakout: strategy.entryPoint.condition.breakout ? { ...strategy.entryPoint.condition.breakout, landing: { ...strategy.entryPoint.condition.breakout.landing } } : undefined,
+            confirmation: strategy.entryPoint.condition.confirmation ? { ...strategy.entryPoint.condition.confirmation, landing: { ...strategy.entryPoint.condition.confirmation.landing }, reappearanceLanding: { ...strategy.entryPoint.condition.confirmation.reappearanceLanding } } : undefined,
+        },
+        breakout: { ...strategy.entryPoint.breakout, landing: { ...strategy.entryPoint.breakout.landing } },
+        confirmation: { ...strategy.entryPoint.confirmation, landing: { ...strategy.entryPoint.confirmation.landing }, reappearanceLanding: { ...strategy.entryPoint.confirmation.reappearanceLanding } },
+    },
     action: strategy.action,
     actionValue: strategy.actionValue,
     actionBarrierMode: strategy.actionBarrierMode,
@@ -3684,6 +3834,188 @@ const LandingRuleEditor: React.FC<{
     </div>
 );
 
+const BlockConfirmationEditor: React.FC<{
+    breakout: StrategyRule['breakout'];
+    confirmation: StrategyConfirmation;
+    onBreakoutChange: (breakout: StrategyRule['breakout']) => void;
+    onConfirmationChange: (confirmation: StrategyConfirmation) => void;
+    label?: string;
+}> = ({ breakout, confirmation, onBreakoutChange, onConfirmationChange, label = 'THEN CONFIRM' }) => {
+    const usesMovement = ['exact_same', 'at_least_same', 'exact_opposite', 'at_least_opposite', 'sequence_breakout'].includes(confirmation.mode);
+    const usesDigitBreakout = ['digit_sequence_breakout', 'breakout_reappearance', 'breakout_reappearance_second_breakout'].includes(confirmation.mode);
+    const usesReappearance = ['breakout_reappearance', 'breakout_reappearance_second_breakout'].includes(confirmation.mode);
+    const usesSecondBreakout = confirmation.mode === 'breakout_reappearance_second_breakout';
+    const usesLanding = confirmation.mode === 'sequence_breakout' || usesDigitBreakout;
+    const usesCandlePattern = confirmation.mode === 'candle_pattern';
+    const usesCandleTiming = confirmation.mode === 'candle_timing';
+    const update = (patch: Partial<StrategyConfirmation>) => onConfirmationChange({ ...confirmation, ...patch });
+    const timingCandleSeconds = getCandleTimeframeSeconds(
+        confirmation.timingTimeframe,
+        confirmation.timingTimeframeUnit,
+    );
+    const timingWindowMaximum = Math.max(1, Math.floor(
+        timingCandleSeconds / getCandleTimeframeSeconds(1, confirmation.timingWindowUnit),
+    ));
+    const timingWindowUnitOptions = ([
+        { value: 's' as const, label: confirmation.timingWindow === 1 ? 'Second' : 'Seconds' },
+        { value: 'm' as const, label: confirmation.timingWindow === 1 ? 'Minute' : 'Minutes' },
+        { value: 'h' as const, label: confirmation.timingWindow === 1 ? 'Hour' : 'Hours' },
+        { value: 'd' as const, label: confirmation.timingWindow === 1 ? 'Day' : 'Days' },
+    ]).filter(option => getCandleTimeframeSeconds(1, option.value) <= timingCandleSeconds);
+    const updateTimingCandle = (value: number, unit: CandleTimeframeUnit) => {
+        const timingTimeframe = Math.max(1, Math.round(value));
+        const candleSeconds = getCandleTimeframeSeconds(timingTimeframe, unit);
+        const timingWindowUnit = getCandleTimeframeSeconds(1, confirmation.timingWindowUnit) <= candleSeconds
+            ? confirmation.timingWindowUnit
+            : 's';
+        const maximum = Math.max(1, Math.floor(candleSeconds / getCandleTimeframeSeconds(1, timingWindowUnit)));
+        update({
+            timingTimeframe,
+            timingTimeframeUnit: unit,
+            timingWindowUnit,
+            timingWindow: Math.min(confirmation.timingWindow, maximum),
+        });
+    };
+    return (
+        <details className='dtl__strategy-block-confirmation'>
+            <summary>{confirmation.mode === 'none' && !breakout.enabled ? 'Add optional confirmation' : 'Edit block confirmation'}</summary>
+            <div className='dtl__strategy-block-confirmation-body'>
+                <div className='dtl__strategy-composer dtl__strategy-composer--nested'>
+                    <span className='dtl__strategy-keyword'>{label}</span>
+                    <DropdownField
+                        label='Block confirmation'
+                        value={confirmation.mode}
+                        options={CONFIRMATION_MODE_OPTIONS}
+                        onChange={value => update({ mode: value as ConfirmationMode })}
+                        noLabel
+                    />
+                    {usesMovement && (
+                        <>
+                            <NumberField label='Confirmation ticks' value={confirmation.count} onChange={value => update({ count: Math.round(value) })} min={1} max={100} step={1} noLabel />
+                            <span className='dtl__strategy-word'>TICKS RELATIVE TO</span>
+                            <DropdownField label='Reference direction' value={confirmation.referenceDirection} options={[{ value: 'rise', label: 'Rise' }, { value: 'fall', label: 'Fall' }]} onChange={value => update({ referenceDirection: value as ReferenceDirection })} noLabel />
+                        </>
+                    )}
+                    {usesDigitBreakout && (
+                        <>
+                            <span className='dtl__strategy-word'>WITHIN</span>
+                            <NumberField label='Breakout tick limit' value={confirmation.timeoutTicks} onChange={value => update({ timeoutTicks: Math.round(value) })} min={1} max={1000} step={1} noLabel />
+                            <span className='dtl__strategy-word'>TICKS</span>
+                        </>
+                    )}
+                    {usesReappearance && (
+                        <>
+                            <span className='dtl__strategy-word'>REAPPEARS WITHIN</span>
+                            <NumberField label='Reappearance tick limit' value={confirmation.reappearanceTimeoutTicks} onChange={value => update({ reappearanceTimeoutTicks: Math.round(value) })} min={1} max={1000} step={1} noLabel />
+                            <span className='dtl__strategy-word'>TICKS</span>
+                        </>
+                    )}
+                    {usesSecondBreakout && (
+                        <>
+                            <span className='dtl__strategy-word'>BREAKS AGAIN WITHIN</span>
+                            <NumberField label='Second breakout tick limit' value={confirmation.secondBreakoutTimeoutTicks} onChange={value => update({ secondBreakoutTimeoutTicks: Math.round(value) })} min={1} max={1000} step={1} noLabel />
+                            <span className='dtl__strategy-word'>TICKS</span>
+                        </>
+                    )}
+                    {usesCandleTiming && (
+                        <>
+                            <span className='dtl__strategy-word'>IN THE</span>
+                            <DropdownField
+                                label='Candle entry segment'
+                                value={confirmation.timingSegment}
+                                options={[{ value: 'beginning', label: 'First' }, { value: 'ending', label: 'Last' }]}
+                                onChange={value => update({ timingSegment: value as 'beginning' | 'ending' })}
+                                noLabel
+                            />
+                            <NumberField label='Entry window' value={confirmation.timingWindow} onChange={value => update({ timingWindow: Math.min(Math.round(value), timingWindowMaximum) })} min={1} max={timingWindowMaximum} step={1} noLabel />
+                            <DropdownField
+                                label='Entry window unit'
+                                value={confirmation.timingWindowUnit}
+                                options={timingWindowUnitOptions}
+                                onChange={value => {
+                                    const timingWindowUnit = value as CandleTimeframeUnit;
+                                    const maximum = Math.max(1, Math.floor(timingCandleSeconds / getCandleTimeframeSeconds(1, timingWindowUnit)));
+                                    update({ timingWindowUnit, timingWindow: Math.min(confirmation.timingWindow, maximum) });
+                                }}
+                                noLabel
+                            />
+                            <span className='dtl__strategy-word'>OF LIVE</span>
+                            <NumberField label='Live candle timeframe' value={confirmation.timingTimeframe} onChange={value => updateTimingCandle(value, confirmation.timingTimeframeUnit)} min={1} max={9999} step={1} noLabel />
+                            <DropdownField
+                                label='Live candle timeframe unit'
+                                value={confirmation.timingTimeframeUnit}
+                                options={[
+                                    { value: 's', label: 'Second Candle' },
+                                    { value: 'm', label: 'Minute Candle' },
+                                    { value: 'h', label: 'Hour Candle' },
+                                    { value: 'd', label: 'Day Candle' },
+                                ]}
+                                onChange={value => updateTimingCandle(confirmation.timingTimeframe, value as CandleTimeframeUnit)}
+                                noLabel
+                            />
+                            <label className='dtl__strategy-check dtl__strategy-check--inline'>
+                                <input type='checkbox' checked={confirmation.timingOncePerCandle} onChange={event => update({ timingOncePerCandle: event.target.checked })} />
+                                <span>Once per candle</span>
+                            </label>
+                        </>
+                    )}
+                    {usesCandlePattern && (
+                        <>
+                            <DropdownField label='Candle pattern' value={confirmation.candlePattern} options={CANDLE_PATTERN_OPTIONS} onChange={value => update({ candlePattern: value as CandlePattern })} noLabel />
+                            <span className='dtl__strategy-word'>ON CLOSED</span>
+                            <NumberField label='Pattern timeframe' value={confirmation.candleTimeframe} onChange={value => update({ candleTimeframe: Math.round(value) })} min={1} max={9999} step={1} noLabel />
+                            <DropdownField
+                                label='Pattern timeframe unit'
+                                value={confirmation.candleTimeframeUnit}
+                                options={[{ value: 's', label: 'Seconds' }, { value: 'm', label: 'Minutes' }, { value: 'h', label: 'Hours' }, { value: 'd', label: 'Days' }]}
+                                onChange={value => update({ candleTimeframeUnit: value as CandleTimeframeUnit })}
+                                noLabel
+                            />
+                            <details className='dtl__strategy-advanced-settings'>
+                                <summary>Pattern thresholds</summary>
+                                <div className='dtl__strategy-settings-grid'>
+                                    <NumberField label='Minimum body %' value={confirmation.minimumBodyPercent} onChange={value => update({ minimumBodyPercent: value })} min={0} max={100} step={0.1} />
+                                    <NumberField label='Wick to body ratio' value={confirmation.wickToBodyRatio} onChange={value => update({ wickToBodyRatio: value })} min={0.1} max={100} step={0.1} />
+                                    <NumberField label='Neutral body maximum %' value={confirmation.maximumNeutralBodyPercent} onChange={value => update({ maximumNeutralBodyPercent: value })} min={0} max={100} step={0.1} />
+                                </div>
+                            </details>
+                        </>
+                    )}
+                </div>
+                <label className='dtl__strategy-landing-toggle'>
+                    <input type='checkbox' checked={breakout.enabled} onChange={event => onBreakoutChange({ ...breakout, enabled: event.target.checked })} />
+                    <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                    <span>Wait for breakout landing</span>
+                    <span className='dtl__strategy-landing-status'>{breakout.enabled ? 'Enabled' : 'Optional'}</span>
+                </label>
+                {breakout.enabled && <LandingRuleEditor landing={breakout.landing} onChange={landing => onBreakoutChange({ ...breakout, landing })} />}
+                {usesLanding && (
+                    <>
+                        <label className='dtl__strategy-landing-toggle'>
+                            <input type='checkbox' checked={confirmation.landingEnabled} onChange={event => update({ landingEnabled: event.target.checked })} />
+                            <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                            <span>Breakout lands on</span>
+                            <span className='dtl__strategy-landing-status'>{confirmation.landingEnabled ? 'Enabled' : 'Optional'}</span>
+                        </label>
+                        {confirmation.landingEnabled && <LandingRuleEditor label='LANDS ON' landing={confirmation.landing} onChange={landing => update({ landing })} />}
+                        {usesReappearance && (
+                            <>
+                                <label className='dtl__strategy-landing-toggle'>
+                                    <input type='checkbox' checked={confirmation.reappearanceLandingEnabled} onChange={event => update({ reappearanceLandingEnabled: event.target.checked })} />
+                                    <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                                    <span>Reappearance lands on</span>
+                                    <span className='dtl__strategy-landing-status'>{confirmation.reappearanceLandingEnabled ? 'Enabled' : 'Optional'}</span>
+                                </label>
+                                {confirmation.reappearanceLandingEnabled && <LandingRuleEditor label='REAPPEARS ON' landing={confirmation.reappearanceLanding} onChange={reappearanceLanding => update({ reappearanceLanding })} />}
+                            </>
+                        )}
+                    </>
+                )}
+            </div>
+        </details>
+    );
+};
+
 const StrategyConditionEditor: React.FC<{
     condition: StrategyCondition;
     index: number;
@@ -3693,7 +4025,10 @@ const StrategyConditionEditor: React.FC<{
     onChange: (condition: StrategyCondition) => void;
     onDelete: () => void;
     canAddConditions: boolean;
-}> = ({ condition, index, marker, removable, onInsert, onChange, onDelete, canAddConditions }) => {
+    blockNumber?: number;
+    showActions?: boolean;
+    showBlockConfirmation?: boolean;
+}> = ({ condition, index, marker, removable, onInsert, onChange, onDelete, canAddConditions, blockNumber = index + 1, showActions = true, showBlockConfirmation = true }) => {
     const [insertMenuOpen, setInsertMenuOpen] = useState(false);
     const insertMenuRef = useRef<HTMLDivElement>(null);
     useOnClickOutside(insertMenuRef, () => setInsertMenuOpen(false));
@@ -3701,6 +4036,8 @@ const StrategyConditionEditor: React.FC<{
     const changeSource = (value: string) => onChange(normalizeStrategyCondition({
         ...createDefaultCondition(value as StrategyConditionSource),
         id: condition.id,
+        breakout: condition.breakout,
+        confirmation: condition.confirmation,
     }));
     const candleTimeframeOptions = [
         { value: 's', label: condition.candleTimeframe === 1 ? 'Second' : 'Seconds' },
@@ -3722,7 +4059,7 @@ const StrategyConditionEditor: React.FC<{
 
     return (
         <div className='dtl__strategy-condition-row'>
-            <div className='dtl__strategy-condition-marker'>{marker}</div>
+            <div className='dtl__strategy-condition-marker'><span>{marker}</span><small>Block {blockNumber}</small></div>
             <div className='dtl__strategy-composer'>
                 {/* For sources without ARE/IS verb, show a small NOT toggle */}
                 {!isWindowedSource && condition.source !== 'indicator' && condition.source !== 'percentage' && (
@@ -4169,7 +4506,15 @@ const StrategyConditionEditor: React.FC<{
                     </>
                 )}
             </div>
-            <div className='dtl__strategy-condition-actions'>
+            {showBlockConfirmation && (
+                <BlockConfirmationEditor
+                    breakout={condition.breakout!}
+                    confirmation={condition.confirmation!}
+                    onBreakoutChange={breakout => update({ breakout })}
+                    onConfirmationChange={confirmation => update({ confirmation })}
+                />
+            )}
+            {showActions && <div className='dtl__strategy-condition-actions'>
                 {removable && (
                     <button className='dtl__strategy-action-btn dtl__strategy-action-btn--remove' onClick={onDelete} title='Remove condition' aria-label='Remove condition'>
                         <span aria-hidden='true'>&minus;</span>
@@ -4193,7 +4538,7 @@ const StrategyConditionEditor: React.FC<{
                         )}
                     </div>
                 )}
-            </div>
+            </div>}
         </div>
     );
 };
@@ -4216,6 +4561,7 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
     const [recommendations, setRecommendations] = useState<TAdminGuide[]>([]);
     const [recommendationsLoaded, setRecommendationsLoaded] = useState(false);
     const [recommendationsLoading, setRecommendationsLoading] = useState(false);
+    const recommendationsRef = useRef<HTMLDetailsElement>(null);
     const updateDraft = (patch: Partial<StrategyDraft>) => setDraft(current => ({ ...current, ...patch }));
     const actionLimits = getStrategyDurationLimits(draft.action, draft.actionDurationUnit);
     const usesMovementConfirmation = [
@@ -4277,11 +4623,48 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
     const hedgeCompatibilityError = executionSettings.mode === 'hedging'
         ? getHedgeCompatibilityError(selectedEnabledStrategies)
         : null;
+    const numberedBlocks = draft.conditionGroups.flatMap(group => group.conditions).map((condition, index) => ({
+        value: condition.id,
+        label: `Block ${index + 1}`,
+    }));
+    const chainTargetOptions = [
+        { value: 'next', label: 'Then next block' },
+        { value: 'execute', label: 'Then trade' },
+        { value: 'reset', label: 'Then restart analysis' },
+        ...numberedBlocks.map(block => ({ value: block.value, label: `Then ${block.label}` })),
+    ];
+    const entrySourceOptions = [
+        { value: 'digits', label: 'Digits' },
+        { value: 'moves', label: 'Movements' },
+        { value: 'candles', label: 'Candles' },
+        { value: 'percentage', label: 'Digit Percentage' },
+        { value: 'live_candle', label: 'Live Candle Segment' },
+        { value: 'indicator', label: 'Indicators' },
+        { value: 'market_structure', label: 'Market Structure' },
+        { value: 'time', label: 'Time' },
+        { value: 'streak', label: 'Streak' },
+        { value: 'strike', label: 'Strike Price' },
+    ];
 
     const resetBuilder = () => {
         setDraft(createDefaultStrategyDraft());
         setEditingId(null);
     };
+
+    const loadRecommendedStrategy = (recommendation: TAdminGuide) => {
+        if (!recommendation.strategy_json) return;
+        const normalized = normalizeStrategyRule(recommendation.strategy_json as unknown as Partial<StrategyRule>);
+        onAdd(toStrategyDraft(normalized));
+        if (recommendationsRef.current) recommendationsRef.current.open = false;
+        botNotification(`"${recommendation.title}" is saved and ready in your strategies.`, undefined, { className: 'success-toast' });
+    };
+
+    useEffect(() => {
+        const queued = consumeRecommendedStrategy();
+        if (queued) loadRecommendedStrategy(queued);
+        // The queue is consumed once on arrival from Smart Trader Pro.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
     const updateCondition = (groupId: string, conditionId: string, nextCondition: StrategyCondition) => {
         const nextGroups = draft.conditionGroups.map(group =>
@@ -4460,9 +4843,10 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                             return (
                                 <StrategyConditionEditor
                                     key={condition.id}
-                                    condition={condition}
-                                    index={condIndex}
-                                    marker={marker}
+                                     condition={condition}
+                                     index={condIndex}
+                                     blockNumber={draft.conditionGroups.slice(0, groupIndex).reduce((total, current) => total + current.conditions.length, 0) + condIndex + 1}
+                                     marker={marker}
                                     removable={group.conditions.length > 1}
                                     canAddConditions={group.conditions.length < 20}
                                     onInsert={label => insertCondition(group.id, condIndex, label)}
@@ -4555,6 +4939,7 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                 OR IF
             </button>
 
+            {false && <>
             <div className='dtl__strategy-optional'>
                 <label className='dtl__strategy-check'>
                     <input
@@ -4812,6 +5197,134 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                     </>
                 )}
             </div>
+            </>}
+
+            <div className='dtl__strategy-chain-panel'>
+                <div className='dtl__strategy-composer dtl__strategy-composer--nested'>
+                    <span className='dtl__strategy-keyword'>CHAIN CONFIRMATION</span>
+                    <DropdownField
+                        label='Chain confirmation mode'
+                        value={draft.setupChain.mode}
+                        options={[
+                            { value: 'sequential', label: 'Follow Block to Block' },
+                            { value: 'custom', label: 'Custom Block Routes' },
+                        ]}
+                        onChange={value => updateDraft({ setupChain: { ...draft.setupChain, mode: value as 'sequential' | 'custom' } })}
+                        noLabel
+                    />
+                    <span className='dtl__strategy-word'>START FROM</span>
+                    <DropdownField
+                        label='Starting block'
+                        value={numberedBlocks.some(block => block.value === draft.setupChain.startBlockId) ? draft.setupChain.startBlockId : numberedBlocks[0]?.value || ''}
+                        options={numberedBlocks}
+                        onChange={value => updateDraft({ setupChain: { ...draft.setupChain, startBlockId: value } })}
+                        noLabel
+                    />
+                </div>
+                {draft.setupChain.mode === 'custom' && (
+                    <div className='dtl__strategy-chain-routes'>
+                        {draft.setupChain.routes.map((route, routeIndex) => (
+                            <div className='dtl__strategy-composer dtl__strategy-composer--nested' key={route.id}>
+                                <span className='dtl__strategy-word'>FROM</span>
+                                <DropdownField label='From block' value={route.fromBlockId} options={numberedBlocks} onChange={value => {
+                                    const routes = draft.setupChain.routes.map(current => current.id === route.id ? { ...current, fromBlockId: value } : current);
+                                    updateDraft({ setupChain: { ...draft.setupChain, routes } });
+                                }} noLabel />
+                                <DropdownField label='Route event' value={route.event} options={[
+                                    { value: 'confirmed', label: 'When Confirmed' },
+                                    { value: 'expired', label: 'When Expired' },
+                                    { value: 'failed', label: 'When Invalidated' },
+                                ]} onChange={value => {
+                                    const routes = draft.setupChain.routes.map(current => current.id === route.id ? { ...current, event: value as 'confirmed' | 'expired' | 'failed' } : current);
+                                    updateDraft({ setupChain: { ...draft.setupChain, routes } });
+                                }} noLabel />
+                                <DropdownField label='Route destination' value={route.to} options={chainTargetOptions} onChange={value => {
+                                    const routes = draft.setupChain.routes.map(current => current.id === route.id ? { ...current, to: value } : current);
+                                    updateDraft({ setupChain: { ...draft.setupChain, routes } });
+                                }} noLabel />
+                                <button className='dtl__strategy-action-btn dtl__strategy-action-btn--remove' onClick={() => {
+                                    updateDraft({ setupChain: { ...draft.setupChain, routes: draft.setupChain.routes.filter(current => current.id !== route.id) } });
+                                }} title={`Remove route ${routeIndex + 1}`} aria-label={`Remove route ${routeIndex + 1}`}><span aria-hidden='true'>&minus;</span></button>
+                            </div>
+                        ))}
+                        <button className='dtl__strategy-secondary-action' onClick={() => updateDraft({
+                            setupChain: {
+                                ...draft.setupChain,
+                                routes: [...draft.setupChain.routes, {
+                                    id: `setup-route-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                                    fromBlockId: numberedBlocks[0]?.value || '',
+                                    event: 'confirmed',
+                                    to: 'next',
+                                }],
+                            },
+                        })}>+ Add Route</button>
+                    </div>
+                )}
+            </div>
+
+            <details className='dtl__strategy-entry-point'>
+                <summary>
+                    <span>ENTRY POINT</span>
+                    <span className='dtl__strategy-landing-status'>{draft.entryPoint.enabled ? 'Enabled' : 'Optional'}</span>
+                </summary>
+                <div className='dtl__strategy-entry-point-body'>
+                    <label className='dtl__strategy-landing-toggle'>
+                        <input type='checkbox' checked={draft.entryPoint.enabled} onChange={event => updateDraft({ entryPoint: { ...draft.entryPoint, enabled: event.target.checked } })} />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span>Use entry point</span>
+                    </label>
+                    {draft.entryPoint.enabled && (
+                        <>
+                            <div className='dtl__strategy-composer dtl__strategy-composer--nested'>
+                                <span className='dtl__strategy-keyword'>WAIT FOR</span>
+                                <DropdownField label='Entry point mode' value={draft.entryPoint.mode} options={[{ value: 'manual', label: 'Manual Entry Point' }, { value: 'smart', label: 'Smart Entry Point' }]} onChange={value => updateDraft({ entryPoint: { ...draft.entryPoint, mode: value as 'manual' | 'smart' } })} noLabel />
+                                <DropdownField label='Entry point source' value={draft.entryPoint.source} options={entrySourceOptions} onChange={value => {
+                                    const source = value as typeof draft.entryPoint.source;
+                                    updateDraft({ entryPoint: {
+                                        ...draft.entryPoint,
+                                        source,
+                                        condition: source === 'strike' ? draft.entryPoint.condition : createDefaultCondition(source),
+                                    } });
+                                }} noLabel />
+                                {draft.entryPoint.mode === 'smart' && (
+                                    <>
+                                        <span className='dtl__strategy-word'>FRESH WINDOW</span>
+                                        <NumberField label='Smart analysis window seconds' value={draft.entryPoint.analysisWindowSeconds} onChange={value => updateDraft({ entryPoint: { ...draft.entryPoint, analysisWindowSeconds: Math.round(value) } })} min={1} max={3600} step={1} noLabel />
+                                        <span className='dtl__strategy-word'>SECONDS</span>
+                                    </>
+                                )}
+                            </div>
+                            {draft.entryPoint.source === 'strike' ? (
+                                <div className='dtl__strategy-composer dtl__strategy-composer--nested'>
+                                    <span className='dtl__strategy-word'>PRICE IS</span>
+                                    <DropdownField label='Strike comparison' value={draft.entryPoint.strikeOperator} options={[{ value: 'above', label: 'Above' }, { value: 'below', label: 'Below' }, { value: 'equal', label: 'Equal To' }]} onChange={value => updateDraft({ entryPoint: { ...draft.entryPoint, strikeOperator: value as 'above' | 'below' | 'equal' } })} noLabel />
+                                    <NumberField label='Strike price' value={draft.entryPoint.strikeValue} onChange={value => updateDraft({ entryPoint: { ...draft.entryPoint, strikeValue: value } })} min={0} max={Number.MAX_SAFE_INTEGER} step={0.00001} noLabel />
+                                </div>
+                            ) : (
+                                <StrategyConditionEditor
+                                    condition={draft.entryPoint.condition}
+                                    index={0}
+                                    marker='WHEN'
+                                    removable={false}
+                                    canAddConditions={false}
+                                    showActions={false}
+                                    showBlockConfirmation={false}
+                                    onInsert={() => undefined}
+                                    onDelete={() => undefined}
+                                    onChange={condition => updateDraft({ entryPoint: { ...draft.entryPoint, source: condition.source, condition } })}
+                                />
+                            )}
+                            <BlockConfirmationEditor
+                                label='THEN CONFIRM ENTRY'
+                                breakout={draft.entryPoint.breakout}
+                                confirmation={draft.entryPoint.confirmation}
+                                onBreakoutChange={breakout => updateDraft({ entryPoint: { ...draft.entryPoint, breakout } })}
+                                onConfirmationChange={confirmation => updateDraft({ entryPoint: { ...draft.entryPoint, confirmation } })}
+                            />
+                        </>
+                    )}
+                </div>
+            </details>
 
             <div className='dtl__strategy-trade-block'>
                 <div className='dtl__strategy-trade-block-header'>
@@ -5154,6 +5667,7 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                     Download Strategies & Performance
                 </button>
                 <details
+                    ref={recommendationsRef}
                     className='dtl__strategy-recommendations'
                     onToggle={event => {
                         if (event.currentTarget.open) void loadRecommendations();
@@ -5172,6 +5686,7 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                             <article className='dtl__strategy-recommendation' key={recommendation.id}>
                                 <Text as='h3' size='s' weight='bold' color='prominent'>{recommendation.title}</Text>
                                 <Text as='p' size='xs' color='less-prominent'>{recommendation.content}</Text>
+                                <button className='dtl__strategy-add' type='button' onClick={() => loadRecommendedStrategy(recommendation)}>Load Strategy</button>
                             </article>
                         ))}
                     </div>

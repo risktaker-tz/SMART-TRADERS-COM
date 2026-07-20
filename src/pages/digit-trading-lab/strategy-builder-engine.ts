@@ -12,6 +12,11 @@ import {
 } from './strategy-market-analysis';
 
 export type StrategyConditionSource = 'digits' | 'moves' | 'candles' | 'percentage' | 'live_candle' | 'indicator' | 'market_structure' | 'time' | 'streak';
+export type EntryPointSource = StrategyConditionSource | 'strike';
+export type EntryPointMode = 'manual' | 'smart';
+export type SetupChainMode = 'sequential' | 'custom';
+export type SetupChainRouteEvent = 'confirmed' | 'expired' | 'failed';
+export type SetupChainRouteTarget = 'next' | 'execute' | 'reset' | string;
 export type StrategyLogic = 'all' | 'any';
 export type ConditionCountMode = 'exact' | 'at_least' | 'at_most' | 'consecutive';
 export type ComparisonTargetMode = 'fixed' | 'ranked';
@@ -126,6 +131,8 @@ export interface StrategyCondition {
     timeEnd?: number;
     streakType?: 'win' | 'loss' | 'trade';
     streakCount?: number;
+    breakout?: StrategyBreakout;
+    confirmation?: StrategyConfirmation;
 }
 
 export interface LandingRule {
@@ -181,6 +188,31 @@ export interface ConditionGroup {
     };
 }
 
+export interface SetupChainRoute {
+    id: string;
+    fromBlockId: string;
+    event: SetupChainRouteEvent;
+    to: SetupChainRouteTarget;
+}
+
+export interface SetupChain {
+    mode: SetupChainMode;
+    startBlockId: string;
+    routes: SetupChainRoute[];
+}
+
+export interface StrategyEntryPoint {
+    enabled: boolean;
+    mode: EntryPointMode;
+    source: EntryPointSource;
+    condition: StrategyCondition;
+    strikeOperator: 'above' | 'below' | 'equal';
+    strikeValue: number;
+    analysisWindowSeconds: number;
+    breakout: StrategyBreakout;
+    confirmation: StrategyConfirmation;
+}
+
 // ── Chained Trade Actions ──
 
 export type ChainedActionRoute = 'return_to_primary' | 'stay_here' | { goto: number };
@@ -217,6 +249,8 @@ export interface StrategyRule {
     conditionGroups: ConditionGroup[];
     breakout: StrategyBreakout;
     confirmation: StrategyConfirmation;
+    setupChain: SetupChain;
+    entryPoint: StrategyEntryPoint;
     action: PredictionSide;
     actionValue: number;
     actionBarrierMode?: BarrierMode;
@@ -268,6 +302,33 @@ export interface StrategyRuntimeState {
 export interface StrategyRuntimeResult {
     state: StrategyRuntimeState;
     signal: StrategySignal;
+}
+
+export interface StrategyChainGroupRuntimeState {
+    activeBlockId: string;
+    blockRuntime: StrategyRuntimeState;
+}
+
+export interface StrategySmartWindowState {
+    startedAt: number;
+    quotes: number[];
+    sawConfiguredSignal: boolean;
+    armedTriggerDigit: number | null;
+}
+
+export interface StrategyChainRuntimeState {
+    phase: 'blocks' | 'entry';
+    groups: Record<string, StrategyChainGroupRuntimeState>;
+    pendingGroupIndex: number;
+    pendingSignalKey: string;
+    entryRuntime: StrategyRuntimeState;
+    smartWindow: StrategySmartWindowState;
+}
+
+export interface StrategyChainRuntimeResult {
+    state: StrategyChainRuntimeState;
+    signal: StrategySignal;
+    triggeredGroupIndex: number;
 }
 
 export const DEFAULT_PERCENTAGE_LOOKBACK = 1000;
@@ -452,6 +513,36 @@ export const createDefaultLandingRule = (): LandingRule => ({
     percentageLookback: DEFAULT_PERCENTAGE_LOOKBACK,
 });
 
+export const createDefaultBreakout = (): StrategyBreakout => ({
+    enabled: false,
+    landing: createDefaultLandingRule(),
+});
+
+export const createDefaultConfirmation = (): StrategyConfirmation => ({
+    mode: 'none',
+    referenceDirection: 'rise',
+    count: 2,
+    timeoutTicks: 10,
+    reappearanceTimeoutTicks: 10,
+    secondBreakoutTimeoutTicks: 10,
+    landingEnabled: false,
+    landing: createDefaultLandingRule(),
+    reappearanceLandingEnabled: false,
+    reappearanceLanding: createDefaultLandingRule(),
+    candlePattern: 'bullish',
+    candleTimeframe: 1,
+    candleTimeframeUnit: 'm',
+    minimumBodyPercent: 20,
+    wickToBodyRatio: 2,
+    maximumNeutralBodyPercent: 20,
+    timingSegment: 'ending',
+    timingWindow: 5,
+    timingWindowUnit: 's',
+    timingTimeframe: 1,
+    timingTimeframeUnit: 'm',
+    timingOncePerCandle: true,
+});
+
 export const createDefaultCondition = (source: StrategyConditionSource = 'digits'): StrategyCondition => ({
     id: createId('condition'),
     source,
@@ -512,6 +603,8 @@ export const createDefaultCondition = (source: StrategyConditionSource = 'digits
     timeEnd: 29,
     streakType: 'loss',
     streakCount: 3,
+    breakout: createDefaultBreakout(),
+    confirmation: createDefaultConfirmation(),
 });
 
 export const createDefaultConditionGroup = (conditions?: StrategyCondition[]): ConditionGroup => ({
@@ -523,30 +616,19 @@ export const createDefaultStrategyDraft = (): StrategyDraft => ({
     logic: 'all',
     conditions: [createDefaultCondition()],
     conditionGroups: [createDefaultConditionGroup()],
-    breakout: { enabled: false, landing: createDefaultLandingRule() },
-    confirmation: {
-        mode: 'none',
-        referenceDirection: 'rise',
-        count: 2,
-        timeoutTicks: 10,
-        reappearanceTimeoutTicks: 10,
-        secondBreakoutTimeoutTicks: 10,
-        landingEnabled: false,
-        landing: createDefaultLandingRule(),
-        reappearanceLandingEnabled: false,
-        reappearanceLanding: createDefaultLandingRule(),
-        candlePattern: 'bullish',
-        candleTimeframe: 1,
-        candleTimeframeUnit: 'm',
-        minimumBodyPercent: 20,
-        wickToBodyRatio: 2,
-        maximumNeutralBodyPercent: 20,
-        timingSegment: 'ending',
-        timingWindow: 5,
-        timingWindowUnit: 's',
-        timingTimeframe: 1,
-        timingTimeframeUnit: 'm',
-        timingOncePerCandle: true,
+    breakout: createDefaultBreakout(),
+    confirmation: createDefaultConfirmation(),
+    setupChain: { mode: 'sequential', startBlockId: '', routes: [] },
+    entryPoint: {
+        enabled: false,
+        mode: 'manual',
+        source: 'digits',
+        condition: createDefaultCondition('digits'),
+        strikeOperator: 'above',
+        strikeValue: 0,
+        analysisWindowSeconds: 15,
+        breakout: createDefaultBreakout(),
+        confirmation: createDefaultConfirmation(),
     },
     action: 'even',
     actionValue: 5,
@@ -700,6 +782,56 @@ const normalizeLanding = (landing?: Partial<LandingRule>): LandingRule => {
     };
 };
 
+const normalizeBreakout = (breakout?: Partial<StrategyBreakout>): StrategyBreakout => ({
+    enabled: breakout?.enabled === true,
+    landing: normalizeLanding(breakout?.landing),
+});
+
+const normalizeConfirmation = (stored?: Partial<StrategyConfirmation>): StrategyConfirmation => {
+    const fallback = createDefaultConfirmation();
+    const mode = optionIncludes(CONFIRMATION_MODE_OPTIONS, stored?.mode) ? stored.mode : fallback.mode;
+    const timingTimeframe = clampInteger(stored?.timingTimeframe, 1, 9999, fallback.timingTimeframe);
+    const timingTimeframeUnit = ['s', 'm', 'h', 'd'].includes(String(stored?.timingTimeframeUnit))
+        ? stored?.timingTimeframeUnit as CandleTimeframeUnit
+        : fallback.timingTimeframeUnit;
+    const candleSeconds = getCandleTimeframeSeconds(timingTimeframe, timingTimeframeUnit);
+    const requestedWindowUnit = ['s', 'm', 'h', 'd'].includes(String(stored?.timingWindowUnit))
+        ? stored?.timingWindowUnit as CandleTimeframeUnit
+        : fallback.timingWindowUnit;
+    const timingWindowUnit = getCandleTimeframeSeconds(1, requestedWindowUnit) <= candleSeconds
+        ? requestedWindowUnit
+        : 's';
+    const maximumWindow = Math.max(1, Math.floor(candleSeconds / getCandleTimeframeSeconds(1, timingWindowUnit)));
+    return {
+        mode,
+        referenceDirection: stored?.referenceDirection === 'fall' ? 'fall' : 'rise',
+        count: clampInteger(stored?.count, 1, 100, fallback.count),
+        timeoutTicks: clampInteger(stored?.timeoutTicks, 1, 1000, fallback.timeoutTicks),
+        reappearanceTimeoutTicks: clampInteger(stored?.reappearanceTimeoutTicks, 1, 1000, fallback.reappearanceTimeoutTicks),
+        secondBreakoutTimeoutTicks: clampInteger(stored?.secondBreakoutTimeoutTicks, 1, 1000, fallback.secondBreakoutTimeoutTicks),
+        landingEnabled: typeof stored?.landingEnabled === 'boolean'
+            ? stored.landingEnabled
+            : mode !== 'none' && Boolean(stored?.landing),
+        landing: normalizeLanding(stored?.landing),
+        reappearanceLandingEnabled: stored?.reappearanceLandingEnabled === true,
+        reappearanceLanding: normalizeLanding(stored?.reappearanceLanding),
+        candlePattern: optionIncludes(CANDLE_PATTERN_OPTIONS, stored?.candlePattern) ? stored.candlePattern : fallback.candlePattern,
+        candleTimeframe: clampInteger(stored?.candleTimeframe, 1, 9999, fallback.candleTimeframe),
+        candleTimeframeUnit: ['s', 'm', 'h', 'd'].includes(String(stored?.candleTimeframeUnit))
+            ? stored?.candleTimeframeUnit as CandleTimeframeUnit
+            : fallback.candleTimeframeUnit,
+        minimumBodyPercent: clampNumber(stored?.minimumBodyPercent, 0, 100, fallback.minimumBodyPercent),
+        wickToBodyRatio: clampNumber(stored?.wickToBodyRatio, 0.1, 100, fallback.wickToBodyRatio),
+        maximumNeutralBodyPercent: clampNumber(stored?.maximumNeutralBodyPercent, 0, 100, fallback.maximumNeutralBodyPercent),
+        timingSegment: stored?.timingSegment === 'beginning' ? 'beginning' : 'ending',
+        timingWindow: clampInteger(stored?.timingWindow, 1, maximumWindow, Math.min(fallback.timingWindow, maximumWindow)),
+        timingWindowUnit,
+        timingTimeframe,
+        timingTimeframeUnit,
+        timingOncePerCandle: stored?.timingOncePerCandle !== false,
+    };
+};
+
 export function normalizeStrategyCondition(input: Partial<StrategyCondition>, fallbackId?: string): StrategyCondition {
     const fallback = createDefaultCondition(optionIncludes([
         { value: 'digits' }, { value: 'moves' }, { value: 'candles' }, { value: 'percentage' },
@@ -796,6 +928,8 @@ export function normalizeStrategyCondition(input: Partial<StrategyCondition>, fa
         timeEnd: clampInteger(input.timeEnd, 0, 3599, fallback.timeEnd as number),
         streakType: optionIncludes(STREAK_TYPE_OPTIONS, input.streakType) ? input.streakType : fallback.streakType,
         streakCount: clampInteger(input.streakCount, 1, 1000, fallback.streakCount as number),
+        breakout: normalizeBreakout(input.breakout),
+        confirmation: normalizeConfirmation(input.confirmation),
     };
 }
 
@@ -836,7 +970,7 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
     const normalizeGroupConditions = (raw: unknown[]): StrategyCondition[] =>
         raw.slice(0, 20).map((condition, index) => normalizeStrategyCondition(condition, `group-condition-${index}`));
     const hasMultiGroups = Array.isArray(rule.conditionGroups) && rule.conditionGroups.length > 1;
-    const conditionGroups: ConditionGroup[] = hasMultiGroups
+    let conditionGroups: ConditionGroup[] = hasMultiGroups
         ? rule.conditionGroups.slice(0, 10).map((group, index) => {
               const raw = group as unknown as Record<string, unknown>;
               const override = raw.actionOverride as Partial<ConditionGroup['actionOverride']> | undefined;
@@ -894,11 +1028,80 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
         getCandleTimeframeSeconds(1, timingWindowUnit),
     ));
 
+    const normalizedLegacyBreakout = normalizeBreakout(rule.breakout);
+    const normalizedLegacyConfirmation = normalizeConfirmation(rule.confirmation);
+    const rawBlockConditions = Array.isArray(rule.conditionGroups) && rule.conditionGroups.length
+        ? rule.conditionGroups.flatMap(group => Array.isArray(group.conditions) ? group.conditions : [])
+        : Array.isArray(rule.conditions) ? rule.conditions : [];
+    const hasStoredBlockStages = rawBlockConditions.some(condition => {
+        const raw = condition as unknown as Record<string, unknown>;
+        const breakout = raw.breakout as Partial<StrategyBreakout> | undefined;
+        const confirmation = raw.confirmation as Partial<StrategyConfirmation> | undefined;
+        return breakout?.enabled === true || (confirmation?.mode != null && confirmation.mode !== 'none');
+    });
+    if (!hasStoredBlockStages && (normalizedLegacyBreakout.enabled || normalizedLegacyConfirmation.mode !== 'none')) {
+        conditionGroups = conditionGroups.map(group => ({
+            ...group,
+            conditions: group.conditions.map((condition, index) => index === group.conditions.length - 1
+                ? {
+                    ...condition,
+                    breakout: normalizedLegacyBreakout,
+                    confirmation: normalizedLegacyConfirmation,
+                }
+                : condition),
+        }));
+    }
+
+    const blockIds = conditionGroups.flatMap(group => group.conditions.map(condition => condition.id));
+    const firstBlockId = blockIds[0] || '';
+    const rawSetupChain = rule.setupChain as Partial<SetupChain> | undefined;
+    const setupChain: SetupChain = {
+        mode: rawSetupChain?.mode === 'custom' ? 'custom' : 'sequential',
+        startBlockId: blockIds.includes(String(rawSetupChain?.startBlockId || ''))
+            ? String(rawSetupChain?.startBlockId)
+            : firstBlockId,
+        routes: Array.isArray(rawSetupChain?.routes)
+            ? rawSetupChain.routes.slice(0, 100).map((route, index) => {
+                const raw = route as Partial<SetupChainRoute>;
+                const target = String(raw.to || 'next');
+                return {
+                    id: String(raw.id || `setup-route-${index}`),
+                    fromBlockId: blockIds.includes(String(raw.fromBlockId || '')) ? String(raw.fromBlockId) : firstBlockId,
+                    event: raw.event === 'expired' || raw.event === 'failed' ? raw.event : 'confirmed',
+                    to: ['next', 'execute', 'reset'].includes(target) || blockIds.includes(target) ? target : 'next',
+                };
+            })
+            : [],
+    };
+    const rawEntryPoint = rule.entryPoint as Partial<StrategyEntryPoint> | undefined;
+    const entrySourceOptions: EntryPointSource[] = [
+        'digits', 'moves', 'candles', 'percentage', 'live_candle', 'indicator', 'market_structure', 'time', 'streak', 'strike',
+    ];
+    const entrySource = entrySourceOptions.includes(rawEntryPoint?.source as EntryPointSource)
+        ? rawEntryPoint?.source as EntryPointSource
+        : 'digits';
+    const entryPoint: StrategyEntryPoint = {
+        enabled: rawEntryPoint?.enabled === true,
+        mode: rawEntryPoint?.mode === 'smart' ? 'smart' : 'manual',
+        source: entrySource,
+        condition: normalizeStrategyCondition({
+            ...(rawEntryPoint?.condition || createDefaultCondition(entrySource === 'strike' ? 'digits' : entrySource)),
+            source: entrySource === 'strike' ? 'digits' : entrySource,
+        }, 'entry-condition'),
+        strikeOperator: rawEntryPoint?.strikeOperator === 'below' || rawEntryPoint?.strikeOperator === 'equal'
+            ? rawEntryPoint.strikeOperator
+            : 'above',
+        strikeValue: clampNumber(rawEntryPoint?.strikeValue, 0, Number.MAX_SAFE_INTEGER, 0),
+        analysisWindowSeconds: clampInteger(rawEntryPoint?.analysisWindowSeconds, 1, 3600, 15),
+        breakout: normalizeBreakout(rawEntryPoint?.breakout),
+        confirmation: normalizeConfirmation(rawEntryPoint?.confirmation),
+    };
+
     return {
         id: String(rule.id || fallbackId || createId('strategy')),
         enabled: rule.enabled !== false,
         logic: rule.logic === 'any' ? 'any' : 'all',
-        conditions,
+        conditions: conditionGroups.flatMap(group => group.conditions),
         conditionGroups,
         breakout: {
             enabled: rule.breakout?.enabled === true,
@@ -954,6 +1157,8 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
             timingTimeframeUnit,
             timingOncePerCandle: rule.confirmation?.timingOncePerCandle !== false,
         },
+        setupChain,
+        entryPoint,
         action,
         actionValue: clampInteger(rule.actionValue, 0, 9, fallback.actionValue),
         actionBarrierMode: rule.actionBarrierMode === 'ranked' ? 'ranked' : 'manual',
@@ -999,20 +1204,31 @@ export function saveStrategies(strategies: StrategyRule[]): void {
 
 export function getStrategyRequiredTickHistory(strategies: StrategyRule[]): number {
     let required = 2;
+    const includeCondition = (condition: StrategyCondition) => {
+        if (condition.source === 'percentage') required = Math.max(required, condition.percentageLookback);
+        if (condition.source === 'digits') {
+            required = Math.max(required, condition.lookback);
+            if (condition.digitTargetMode === 'ranked' && conditionRequiresValue(condition.digitOperator)) {
+                required = Math.max(required, condition.digitTargetLookback);
+            }
+        }
+        if (condition.source === 'moves') required = Math.max(required, condition.lookback + 1);
+        if (condition.breakout?.enabled && condition.breakout.landing.type === 'ranked') {
+            required = Math.max(required, condition.breakout.landing.percentageLookback);
+        }
+        if (condition.confirmation?.landingEnabled && condition.confirmation.landing.type === 'ranked') {
+            required = Math.max(required, condition.confirmation.landing.percentageLookback);
+        }
+        if (condition.confirmation?.reappearanceLandingEnabled && condition.confirmation.reappearanceLanding.type === 'ranked') {
+            required = Math.max(required, condition.confirmation.reappearanceLanding.percentageLookback);
+        }
+    };
 
     strategies.filter(strategy => strategy.enabled).forEach(strategy => {
         strategy.conditionGroups.forEach(group => {
-            group.conditions.forEach(condition => {
-                if (condition.source === 'percentage') required = Math.max(required, condition.percentageLookback);
-                if (condition.source === 'digits') {
-                    required = Math.max(required, condition.lookback);
-                    if (condition.digitTargetMode === 'ranked' && conditionRequiresValue(condition.digitOperator)) {
-                        required = Math.max(required, condition.digitTargetLookback);
-                    }
-                }
-                if (condition.source === 'moves') required = Math.max(required, condition.lookback + 1);
-            });
+            group.conditions.forEach(includeCondition);
         });
+        if (strategy.entryPoint.enabled && strategy.entryPoint.source !== 'strike') includeCondition(strategy.entryPoint.condition);
 
         if (strategy.breakout.enabled && strategy.breakout.landing.type === 'ranked') {
             required = Math.max(required, strategy.breakout.landing.percentageLookback);
@@ -1432,7 +1648,7 @@ export function combineConditionSignals(
     let signalIndex = 0;
     const evaluateGroup = (group: ConditionGroup): { matched: boolean; signalKey: string } => {
         const groupSignals: StrategySignal[] = [];
-        for (const condition of group.conditions) {
+        for (let conditionIndex = 0; conditionIndex < group.conditions.length; conditionIndex++) {
             if (signalIndex >= signals.length) return { matched: false, signalKey: '' };
             groupSignals.push(signals[signalIndex]);
             signalIndex += 1;
@@ -1460,9 +1676,12 @@ export function findTriggeredGroupIndex(strategy: StrategyRule, signals: Strateg
     let signalIndex = 0;
     for (let gi = 0; gi < groups.length; gi++) {
         let allMatched = true;
-        for (const condition of groups[gi].conditions) {
-            if (signalIndex >= signals.length) { allMatched = false; break; }
-            if (!signals[signalIndex].matched) { allMatched = false; signalIndex++; break; }
+        for (let conditionIndex = 0; conditionIndex < groups[gi].conditions.length; conditionIndex++) {
+            if (signalIndex >= signals.length) {
+                allMatched = false;
+                continue;
+            }
+            if (!signals[signalIndex].matched) allMatched = false;
             signalIndex++;
         }
         if (gi > 0 && allMatched) return gi;
@@ -1741,6 +1960,242 @@ export function advanceStrategyRuntime(
     return triggerResult(strategy, revision);
 }
 
+export const createDefaultChainRuntimeState = (): StrategyChainRuntimeState => ({
+    phase: 'blocks',
+    groups: {},
+    pendingGroupIndex: 0,
+    pendingSignalKey: '',
+    entryRuntime: createDefaultRuntimeState(),
+    smartWindow: {
+        startedAt: 0,
+        quotes: [],
+        sawConfiguredSignal: false,
+        armedTriggerDigit: null,
+    },
+});
+
+const resetChainRuntime = (): StrategyChainRuntimeState => createDefaultChainRuntimeState();
+
+const strategyForBlock = (
+    strategy: StrategyRule,
+    condition: StrategyCondition,
+    breakout: StrategyBreakout = condition.breakout || createDefaultBreakout(),
+    confirmation: StrategyConfirmation = condition.confirmation || createDefaultConfirmation(),
+): StrategyRule => ({
+    ...strategy,
+    conditions: [condition],
+    conditionGroups: [{ id: `runtime-${condition.id}`, conditions: [condition] }],
+    breakout,
+    confirmation,
+});
+
+const resolveChainTarget = (
+    strategy: StrategyRule,
+    group: ConditionGroup,
+    blockIndex: number,
+    event: SetupChainRouteEvent,
+): SetupChainRouteTarget => {
+    if (strategy.setupChain.mode !== 'custom') return blockIndex >= group.conditions.length - 1 ? 'execute' : 'next';
+    return strategy.setupChain.routes.find(route =>
+        route.fromBlockId === group.conditions[blockIndex]?.id && route.event === event
+    )?.to || (event === 'confirmed' ? (blockIndex >= group.conditions.length - 1 ? 'execute' : 'next') : 'reset');
+};
+
+const smartOutcomeMatches = (
+    action: PredictionSide,
+    barrier: number,
+    previousQuote: number,
+    nextQuote: number,
+    nextDigit: number,
+): boolean => {
+    if (action === 'even') return nextDigit % 2 === 0;
+    if (action === 'odd') return nextDigit % 2 !== 0;
+    if (action === 'over') return nextDigit > barrier;
+    if (action === 'under') return nextDigit < barrier;
+    if (action === 'matches') return nextDigit === barrier;
+    if (action === 'differs') return nextDigit !== barrier;
+    if (action === 'rise' || action === 'only_ups') return nextQuote > previousQuote;
+    return nextQuote < previousQuote;
+};
+
+export function selectSmartEntryTrigger(
+    action: PredictionSide,
+    barrier: number,
+    quotes: Array<number | string>,
+    decimalPlaces: number | null,
+): number | null {
+    const numericQuotes = getNumericQuotes(quotes);
+    const digits = getDigitsFromQuotes(quotes, decimalPlaces, numericQuotes.length);
+    if (numericQuotes.length < 4 || digits.length !== numericQuotes.length) return null;
+    const scores = Array.from({ length: 10 }, () => ({ hits: 0, total: 0 }));
+    for (let index = 0; index < numericQuotes.length - 1; index++) {
+        const trigger = digits[index];
+        const nextDigit = digits[index + 1];
+        if (!Number.isInteger(trigger) || !Number.isInteger(nextDigit)) continue;
+        scores[trigger].total += 1;
+        if (smartOutcomeMatches(action, barrier, numericQuotes[index], numericQuotes[index + 1], nextDigit)) {
+            scores[trigger].hits += 1;
+        }
+    }
+    let bestDigit: number | null = null;
+    let bestScore = 0;
+    scores.forEach((score, digit) => {
+        if (score.total < 2) return;
+        const confidence = score.hits / score.total;
+        if (confidence >= 0.6 && (confidence > bestScore || (confidence === bestScore && score.hits > (bestDigit === null ? 0 : scores[bestDigit].hits)))) {
+            bestDigit = digit;
+            bestScore = confidence;
+        }
+    });
+    return bestDigit;
+}
+
+export function advanceStrategyChainRuntime(
+    strategy: StrategyRule,
+    conditionSignals: StrategySignal[],
+    quotes: Array<number | string>,
+    decimalPlaces: number | null,
+    revision: number,
+    serverEpoch: number,
+    previousState?: StrategyChainRuntimeState,
+    externalConfirmations: Record<string, StrategySignal | undefined> = {},
+    entrySignal: StrategySignal = { matched: false, signalKey: '' },
+): StrategyChainRuntimeResult {
+    const state: StrategyChainRuntimeState = previousState
+        ? {
+            ...previousState,
+            groups: { ...previousState.groups },
+            entryRuntime: { ...previousState.entryRuntime },
+            smartWindow: { ...previousState.smartWindow, quotes: [...previousState.smartWindow.quotes] },
+        }
+        : createDefaultChainRuntimeState();
+
+    if (state.phase === 'entry') {
+        if (!strategy.entryPoint.enabled) {
+            return {
+                state: resetChainRuntime(),
+                signal: { matched: true, signalKey: `${state.pendingSignalKey}:entry:none:${revision}` },
+                triggeredGroupIndex: state.pendingGroupIndex,
+            };
+        }
+        if (strategy.entryPoint.mode === 'smart') {
+            const latestQuote = Number(quotes[quotes.length - 1]);
+            const latestDigit = getDigitsFromQuotes(quotes, decimalPlaces, 1)[0];
+            if (Number.isFinite(latestQuote)) state.smartWindow.quotes.push(latestQuote);
+            state.smartWindow.quotes = state.smartWindow.quotes.slice(-20000);
+            state.smartWindow.sawConfiguredSignal ||= entrySignal.matched;
+            if (!state.smartWindow.startedAt) state.smartWindow.startedAt = serverEpoch;
+            if (state.smartWindow.armedTriggerDigit !== null && latestDigit === state.smartWindow.armedTriggerDigit) {
+                return {
+                    state: resetChainRuntime(),
+                    signal: { matched: true, signalKey: `${state.pendingSignalKey}:entry:smart:${serverEpoch}:${latestDigit}` },
+                    triggeredGroupIndex: state.pendingGroupIndex,
+                };
+            }
+            if (serverEpoch - state.smartWindow.startedAt >= strategy.entryPoint.analysisWindowSeconds) {
+                const armedTriggerDigit = state.smartWindow.sawConfiguredSignal
+                    ? selectSmartEntryTrigger(strategy.action, strategy.actionValue, state.smartWindow.quotes, decimalPlaces)
+                    : null;
+                state.smartWindow = armedTriggerDigit === null
+                    ? { startedAt: serverEpoch, quotes: Number.isFinite(latestQuote) ? [latestQuote] : [], sawConfiguredSignal: false, armedTriggerDigit: null }
+                    : { ...state.smartWindow, startedAt: serverEpoch, armedTriggerDigit };
+            }
+            return { state, signal: { matched: false, signalKey: '' }, triggeredGroupIndex: state.pendingGroupIndex };
+        }
+        const entryStrategy = strategyForBlock(
+            strategy,
+            strategy.entryPoint.condition,
+            strategy.entryPoint.breakout,
+            strategy.entryPoint.confirmation,
+        );
+        const entryRuntime = advanceStrategyRuntime(
+            entryStrategy,
+            entrySignal,
+            quotes,
+            decimalPlaces,
+            revision,
+            state.entryRuntime,
+            externalConfirmations[strategy.entryPoint.condition.id],
+        );
+        state.entryRuntime = entryRuntime.state;
+        return entryRuntime.signal.matched
+            ? {
+                state: resetChainRuntime(),
+                signal: { matched: true, signalKey: `${state.pendingSignalKey}:entry:manual:${entryRuntime.signal.signalKey}` },
+                triggeredGroupIndex: state.pendingGroupIndex,
+            }
+            : { state, signal: { matched: false, signalKey: '' }, triggeredGroupIndex: state.pendingGroupIndex };
+    }
+
+    let signalOffset = 0;
+    for (let groupIndex = 0; groupIndex < strategy.conditionGroups.length; groupIndex++) {
+        const group = strategy.conditionGroups[groupIndex];
+        const groupSignals = conditionSignals.slice(signalOffset, signalOffset + group.conditions.length);
+        signalOffset += group.conditions.length;
+        if (!group.conditions.length) continue;
+        const storedGroupState = state.groups[group.id];
+        const defaultStartId = group.conditions.some(condition => condition.id === strategy.setupChain.startBlockId)
+            ? strategy.setupChain.startBlockId
+            : group.conditions[0].id;
+        const activeBlockId = storedGroupState?.activeBlockId || defaultStartId;
+        const blockIndex = Math.max(0, group.conditions.findIndex(condition => condition.id === activeBlockId));
+        const condition = group.conditions[blockIndex];
+        const previousBlockRuntime = storedGroupState?.blockRuntime || createDefaultRuntimeState();
+        const blockResult = advanceStrategyRuntime(
+            strategyForBlock(strategy, condition),
+            groupSignals[blockIndex] || { matched: false, signalKey: '' },
+            quotes,
+            decimalPlaces,
+            revision,
+            previousBlockRuntime,
+            externalConfirmations[condition.id],
+        );
+        const expired = previousBlockRuntime.phase !== 'setup' && blockResult.state.phase === 'setup' && !blockResult.signal.matched;
+        const event: SetupChainRouteEvent | null = blockResult.signal.matched ? 'confirmed' : expired ? 'expired' : null;
+        if (!event) {
+            state.groups[group.id] = { activeBlockId: condition.id, blockRuntime: blockResult.state };
+            continue;
+        }
+        const target = resolveChainTarget(strategy, group, blockIndex, event);
+        if (target === 'execute') {
+            state.phase = 'entry';
+            state.pendingGroupIndex = groupIndex;
+            state.pendingSignalKey = `strategy:${strategy.id}:group:${group.id}:chain:${revision}`;
+            state.entryRuntime = createDefaultRuntimeState();
+            state.smartWindow = { startedAt: serverEpoch, quotes: [], sawConfiguredSignal: false, armedTriggerDigit: null };
+            if (!strategy.entryPoint.enabled) {
+                return {
+                    state: resetChainRuntime(),
+                    signal: { matched: true, signalKey: `${state.pendingSignalKey}:entry:none` },
+                    triggeredGroupIndex: groupIndex,
+                };
+            }
+            return { state, signal: { matched: false, signalKey: '' }, triggeredGroupIndex: groupIndex };
+        }
+        if (target === 'reset') {
+            state.groups[group.id] = { activeBlockId: defaultStartId, blockRuntime: resetRuntimeAtRevision(revision) };
+            continue;
+        }
+        const nextBlock = target === 'next'
+            ? group.conditions[blockIndex + 1]
+            : strategy.conditionGroups.flatMap(candidateGroup => candidateGroup.conditions)
+                .find(candidate => candidate.id === target);
+        const targetGroup = nextBlock
+            ? strategy.conditionGroups.find(candidateGroup => candidateGroup.conditions.some(candidate => candidate.id === nextBlock.id))
+            : group;
+        if (nextBlock && targetGroup && targetGroup.id !== group.id) {
+            state.groups[group.id] = { activeBlockId: defaultStartId, blockRuntime: resetRuntimeAtRevision(revision) };
+            state.groups[targetGroup.id] = { activeBlockId: nextBlock.id, blockRuntime: resetRuntimeAtRevision(revision) };
+            return { state, signal: { matched: false, signalKey: '' }, triggeredGroupIndex: groupIndex };
+        }
+        state.groups[group.id] = {
+            activeBlockId: nextBlock?.id || defaultStartId,
+            blockRuntime: resetRuntimeAtRevision(revision),
+        };
+    }
+    return { state, signal: { matched: false, signalKey: '' }, triggeredGroupIndex: 0 };
+}
+
 export function resolveFreshStrategySignals(
     candidates: StrategySignalCandidate[],
     consumedSignals: Record<string, string>,
@@ -1884,11 +2339,44 @@ export function describeLandingRule(landing: LandingRule): string {
     return label;
 }
 
+const describeConfirmationStage = (breakout: StrategyBreakout, confirmation: StrategyConfirmation): string => {
+    const parts: string[] = [];
+    if (breakout.enabled) parts.push(`wait for ${describeLandingRule(breakout.landing)}`);
+    if (confirmation.mode !== 'none') {
+        const timing = DIGIT_CONFIRMATION_MODES.has(confirmation.mode)
+            ? ` within ${pluralize(confirmation.timeoutTicks, 'tick')}`
+            : ['exact_same', 'at_least_same', 'exact_opposite', 'at_least_opposite', 'sequence_breakout'].includes(confirmation.mode)
+                ? ` (${pluralize(confirmation.count, 'tick')})`
+                : '';
+        let detail = `${optionLabel(CONFIRMATION_MODE_OPTIONS, confirmation.mode)}${timing}`;
+        if (confirmation.landingEnabled) detail += ` landing on ${describeLandingRule(confirmation.landing)}`;
+        if (REAPPEARANCE_MODES.has(confirmation.mode)) {
+            detail += `, reappearance within ${pluralize(confirmation.reappearanceTimeoutTicks, 'tick')}`;
+            if (confirmation.reappearanceLandingEnabled) detail += ` on ${describeLandingRule(confirmation.reappearanceLanding)}`;
+        }
+        if (confirmation.mode === 'breakout_reappearance_second_breakout') {
+            detail += `, second breakout within ${pluralize(confirmation.secondBreakoutTimeoutTicks, 'tick')}`;
+        }
+        if (confirmation.mode === 'candle_pattern') {
+            detail = `${optionLabel(CANDLE_PATTERN_OPTIONS, confirmation.candlePattern)} on closed ${confirmation.candleTimeframe}${confirmation.candleTimeframeUnit} candles`;
+        }
+        if (confirmation.mode === 'candle_timing') {
+            detail = `${confirmation.timingSegment === 'beginning' ? 'first' : 'last'} ${confirmation.timingWindow}${confirmation.timingWindowUnit} of the live ${confirmation.timingTimeframe}${confirmation.timingTimeframeUnit} candle`;
+        }
+        parts.push(`confirm ${detail}`);
+    }
+    return parts.length ? `, then ${parts.join(', then ')}` : '';
+};
+
 export function describeStrategy(strategy: StrategyRule): string {
+    const hasLegacyGlobalStage = strategy.breakout.enabled || strategy.confirmation.mode !== 'none';
     const describeGroup = (group: ConditionGroup, index: number): string => {
         const prefix = index === 0 ? 'IF ' : 'OR IF ';
         const parts = group.conditions.map((condition, i) => {
-            const desc = describeCondition(condition);
+            const desc = `${describeCondition(condition)}${hasLegacyGlobalStage ? '' : describeConfirmationStage(
+                condition.breakout || createDefaultBreakout(),
+                condition.confirmation || createDefaultConfirmation(),
+            )}`;
             if (i === 0) return desc;
             return `${condition.marker === 'AND IF' ? 'AND IF' : 'AND'} ${desc}`;
         });
@@ -1913,27 +2401,6 @@ export function describeStrategy(strategy: StrategyRule): string {
         return result;
     };
     const joinedGroups = strategy.conditionGroups.map(describeGroup).join(', ');
-    const breakout = strategy.breakout.enabled ? `, wait for ${describeLandingRule(strategy.breakout.landing)}` : '';
-    const digitConfirmationTiming = strategy.confirmation.mode === 'digit_sequence_breakout'
-        ? `breakout within ${pluralize(strategy.confirmation.timeoutTicks, 'tick')}`
-        : strategy.confirmation.mode === 'breakout_reappearance'
-            ? `breakout within ${pluralize(strategy.confirmation.timeoutTicks, 'tick')} and reappearance within ${pluralize(strategy.confirmation.reappearanceTimeoutTicks, 'tick')}`
-            : `breakout within ${pluralize(strategy.confirmation.timeoutTicks, 'tick')}, reappearance within ${pluralize(strategy.confirmation.reappearanceTimeoutTicks, 'tick')}, and second breakout within ${pluralize(strategy.confirmation.secondBreakoutTimeoutTicks, 'tick')}`;
-    const confirmationLanding = strategy.confirmation.landingEnabled
-        ? `, breakout lands on ${describeLandingRule(strategy.confirmation.landing)}`
-        : '';
-    const reappearanceLanding = strategy.confirmation.reappearanceLandingEnabled
-        ? `, reappearance lands on ${describeLandingRule(strategy.confirmation.reappearanceLanding)}`
-        : '';
-    const confirmation = strategy.confirmation.mode === 'none'
-        ? ''
-        : strategy.confirmation.mode === 'candle_timing'
-            ? ''
-        : strategy.confirmation.mode === 'candle_pattern'
-            ? `, confirm ${optionLabel(CANDLE_PATTERN_OPTIONS, strategy.confirmation.candlePattern)} on ${strategy.confirmation.candleTimeframe}${strategy.confirmation.candleTimeframeUnit}`
-        : DIGIT_CONFIRMATION_MODES.has(strategy.confirmation.mode)
-            ? `, confirm ${optionLabel(CONFIRMATION_MODE_OPTIONS, strategy.confirmation.mode)} (${digitConfirmationTiming}${confirmationLanding}${reappearanceLanding})`
-            : `, confirm ${optionLabel(CONFIRMATION_MODE_OPTIONS, strategy.confirmation.mode)} (${strategy.confirmation.count}${confirmationLanding})`;
     const barrier = actionRequiresBarrier(strategy.action)
         ? strategy.actionBarrierMode === 'ranked'
             ? ` of ${optionLabel(PERCENTAGE_RANK_OPTIONS, strategy.actionBarrierRank || 'most_1')} (${strategy.actionBarrierLookback || 1000} ticks)`
@@ -1946,17 +2413,27 @@ export function describeStrategy(strategy: StrategyRule): string {
             : strategy.actionDurationUnit === 'm'
                 ? 'minute'
                 : strategy.actionDurationUnit === 'h' ? 'hour' : 'day';
+    const chain = strategy.setupChain.mode === 'custom'
+        ? `, CHAIN from ${strategy.setupChain.startBlockId || 'Block 1'} using ${strategy.setupChain.routes.length} custom route${strategy.setupChain.routes.length === 1 ? '' : 's'}`
+        : '';
+    const entry = !strategy.entryPoint.enabled
+        ? ''
+        : strategy.entryPoint.mode === 'smart'
+            ? `, then use a fresh ${strategy.entryPoint.analysisWindowSeconds}-second Smart Entry Point on ${title(strategy.entryPoint.source)}`
+            : strategy.entryPoint.source === 'strike'
+                ? `, then wait until price is ${strategy.entryPoint.strikeOperator} ${strategy.entryPoint.strikeValue}`
+                : `, then wait until ${describeCondition(strategy.entryPoint.condition)}${describeConfirmationStage(strategy.entryPoint.breakout, strategy.entryPoint.confirmation)}`;
+    const legacyBreakout = strategy.breakout.enabled ? `, wait for ${describeLandingRule(strategy.breakout.landing)}` : '';
+    const legacyConfirmation = strategy.confirmation.mode !== 'none' && strategy.confirmation.mode !== 'candle_timing'
+        ? describeConfirmationStage(createDefaultBreakout(), strategy.confirmation)
+        : '';
     const timedEntry = strategy.confirmation.mode === 'candle_timing'
         ? `in the ${strategy.confirmation.timingSegment === 'beginning' ? 'first' : 'last'} ${pluralize(
             strategy.confirmation.timingWindow,
-            strategy.confirmation.timingWindowUnit === 's'
-                ? 'second'
-                : strategy.confirmation.timingWindowUnit === 'm'
-                    ? 'minute'
-                    : strategy.confirmation.timingWindowUnit === 'h' ? 'hour' : 'day',
+            strategy.confirmation.timingWindowUnit === 's' ? 'second' : strategy.confirmation.timingWindowUnit === 'm' ? 'minute' : strategy.confirmation.timingWindowUnit === 'h' ? 'hour' : 'day',
         )} of the live ${strategy.confirmation.timingTimeframe}${strategy.confirmation.timingTimeframeUnit} candle, `
         : '';
-    let desc = `${joinedGroups}${breakout}${confirmation}, THEN ${timedEntry}trade ${title(strategy.action)}${barrier} for ${pluralize(strategy.actionDuration, durationUnit)}`;
+    let desc = `${joinedGroups}${legacyBreakout}${legacyConfirmation}${chain}${entry}, THEN ${timedEntry}trade ${title(strategy.action)}${barrier} for ${pluralize(strategy.actionDuration, durationUnit)}`;
     if (strategy.chainedActions?.length) {
         const describeRoute = (route: ChainedActionRoute): string => {
             if (typeof route === 'object') return `go to #${route.goto}`;

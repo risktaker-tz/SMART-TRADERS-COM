@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api_base, analysis_api } from '@/external/bot-skeleton';
 import { useStore } from '@/hooks/useStore';
+import { reaction } from 'mobx';
 
 const MAX_DIGIT_HISTORY = 20000;
 
@@ -115,7 +116,7 @@ const extractDigitFromFormatted = (formatted: string): number | null => {
 
 export const useDigitStream = (enabled = true) => {
     const { chart_store } = useStore() ?? {};
-    const symbol = chart_store?.symbol;
+    const [symbol, setSymbol] = useState<string | undefined>(() => chart_store?.symbol);
 
     const [digits, setDigits] = useState<number[]>([]);
     const [quotes, setQuotes] = useState<number[]>([]);
@@ -129,6 +130,15 @@ export const useDigitStream = (enabled = true) => {
     const decimalPlacesRef = useRef<number | null>(null);
     const isSubscribingRef = useRef<boolean>(false);
     const currentSymbolRef = useRef<string | null>(null);
+
+    useEffect(() => {
+        if (!chart_store) return;
+        return reaction(
+            () => chart_store.symbol,
+            nextSymbol => setSymbol(nextSymbol || undefined),
+            { fireImmediately: true },
+        );
+    }, [chart_store]);
 
     useEffect(() => {
         let isMounted = true;

@@ -6,7 +6,7 @@ import Button from '@/components/shared_ui/button';
 import useThemeSwitcher from '@/hooks/useThemeSwitcher';
 import { Localize, useTranslations } from '@deriv-com/translations';
 import { LabelPairedBriefcaseCaptionRegularIcon, LabelPairedChartMixedCaptionRegularIcon, LabelPairedGearCaptionRegularIcon } from '@deriv/quill-icons';
-import { Trophy } from 'lucide-react';
+import { Lightbulb, Trophy } from 'lucide-react';
 import { ADMIN_TABS, ADMIN_TAB_IDS, ADMIN_TAB_NAMES } from '@/constants/admin-contents';
 import { clearAdminSession, hasAdminSession, validateAdminSession } from '@/utils/supabase/adminSession';
 import AdminLogin from '@/pages/admin/components/admin-login';
@@ -14,6 +14,7 @@ import BotsManagementPage from './pages/BotsManagementPage';
 import StatisticsPage from './pages/StatisticsPage';
 import SettingsPage from './pages/SettingsPage';
 import CompetitionManagement from '@/pages/admin/components/competition-management';
+import RecommendedStrategiesManagement from '@/pages/admin/components/recommended-strategies-management';
 import '../admin/admin.scss';
 import './admin-layout.scss';
 
@@ -68,6 +69,8 @@ const AdminLayout: React.FC = () => {
 			setActiveTab(ADMIN_TABS.SETTINGS);
 		} else if (current_hash === 'competitions') {
 			setActiveTab(ADMIN_TABS.COMPETITIONS);
+		} else if (current_hash === 'strategies') {
+			setActiveTab(ADMIN_TABS.STRATEGIES);
 		} else {
 			// Default to bots management if no hash
 			setActiveTab(ADMIN_TABS.BOTS_MANAGEMENT);
@@ -147,6 +150,13 @@ const AdminLayout: React.FC = () => {
                         <Trophy size={20} color='var(--text-general)' />
                         <span>{localize('Competitions')}</span>
                     </div>
+                    <div
+                        className={`admin-layout__tab ${activeTab === ADMIN_TABS.STRATEGIES ? 'admin-layout__tab--active' : ''}`}
+                        onClick={() => handleTabChange(ADMIN_TABS.STRATEGIES)}
+                    >
+                        <Lightbulb size={20} color='var(--text-general)' />
+                        <span>{localize('Strategies')}</span>
+                    </div>
                 </div>
             </div>
 
@@ -156,6 +166,7 @@ const AdminLayout: React.FC = () => {
                 {activeTab === ADMIN_TABS.STATICS && <StatisticsPage />}
                 {activeTab === ADMIN_TABS.SETTINGS && <SettingsPage />}
                 {activeTab === ADMIN_TABS.COMPETITIONS && <CompetitionManagement />}
+                {activeTab === ADMIN_TABS.STRATEGIES && <RecommendedStrategiesManagement />}
             </div>
 		</div>
 	);

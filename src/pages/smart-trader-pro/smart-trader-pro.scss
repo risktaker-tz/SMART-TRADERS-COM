@@ -157,6 +157,26 @@
         }
     }
 
+    &__featured-strategies {
+        display: flex;
+        flex-direction: column;
+        gap: 1.2rem;
+        max-width: 128rem;
+        padding-top: 0.4rem;
+        width: 100%;
+    }
+
+    &__featured-strategies-heading {
+        display: flex;
+        flex-direction: column;
+        gap: 0.35rem;
+
+        h3,
+        p {
+            margin: 0;
+        }
+    }
+
     &__recommendation-grid {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(min(100%, 30rem), 1fr));

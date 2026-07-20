@@ -1,6 +1,7 @@
 jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: {} }));
 
 import {
+    advanceStrategyChainRuntime,
     advanceStrategyRuntime,
     combineConditionSignals,
     createDefaultCondition,
@@ -22,6 +23,7 @@ import {
     parseDigitGroup,
     resolveFreshStrategySignals,
     saveStrategies,
+    selectSmartEntryTrigger,
     StrategyRule,
 } from '../strategy-builder-engine';
 
@@ -47,7 +49,8 @@ describe('Trading Lab Strategy Builder normalization', () => {
 
     it('defaults new live-candle conditions to the whole candle while preserving older ending-window rules', () => {
         const fresh = createDefaultCondition('live_candle');
-        const { liveCandleSegment: _legacySegment, ...legacyWithoutSegment } = fresh;
+        const legacyWithoutSegment = { ...fresh } as Partial<typeof fresh>;
+        delete legacyWithoutSegment.liveCandleSegment;
         const legacy = normalizeStrategyRule({
             ...createDefaultStrategyDraft(),
             conditions: [legacyWithoutSegment as StrategyRule['conditions'][number]],
@@ -114,6 +117,25 @@ describe('Trading Lab Strategy Builder normalization', () => {
 
         expect(fresh.confirmation.landingEnabled).toBe(false);
         expect(legacy.confirmation.landingEnabled).toBe(true);
+    });
+
+    it('migrates a legacy global confirmation onto the final numbered block', () => {
+        const first = createDefaultCondition('digits');
+        const second = createDefaultCondition('moves');
+        const withoutStages = (condition: typeof first) => {
+            const plain = { ...condition } as Partial<typeof condition>;
+            delete plain.breakout;
+            delete plain.confirmation;
+            return plain;
+        };
+        const normalized = normalizeStrategyRule({
+            ...createDefaultStrategyDraft(),
+            conditions: [withoutStages(first), withoutStages(second)],
+            confirmation: { ...createDefaultStrategyDraft().confirmation, mode: 'exact_same', count: 3 },
+        });
+
+        expect(normalized.conditions[0].confirmation?.mode).toBe('none');
+        expect(normalized.conditions[1].confirmation).toMatchObject({ mode: 'exact_same', count: 3 });
     });
 
     it('sizes each auto-market history for the deepest enabled strategy requirement', () => {
@@ -605,6 +627,157 @@ describe('Trading Lab Strategy Builder breakout and confirmation runtime', () =>
 
         expect(evaluateLandingRule(groupLanding, [100.14], 2)).toBe(true);
         expect(evaluateLandingRule(rankedLanding, rankedQuotes, 2)).toBe(true);
+    });
+    it('walks numbered setup blocks in order before producing one trade signal', () => {
+        const first = { ...createDefaultCondition('digits'), id: 'block-1' };
+        const second = { ...createDefaultCondition('moves'), id: 'block-2' };
+        const rule = strategy({
+            conditions: [first, second],
+            setupChain: { mode: 'sequential', startBlockId: 'block-1', routes: [] },
+        });
+        const firstResult = advanceStrategyChainRuntime(
+            rule,
+            [{ matched: true, signalKey: 'first' }, { matched: false, signalKey: '' }],
+            [100.01, 100.02],
+            2,
+            1,
+            100,
+        );
+        const secondResult = advanceStrategyChainRuntime(
+            rule,
+            [{ matched: false, signalKey: '' }, { matched: true, signalKey: 'second' }],
+            [100.01, 100.02, 100.03],
+            2,
+            2,
+            101,
+            firstResult.state,
+        );
+
+        expect(firstResult.signal.matched).toBe(false);
+        expect(secondResult.signal.matched).toBe(true);
+    });
+
+    it('supports a custom route to a numbered block in another setup group', () => {
+        const first = { ...createDefaultCondition('digits'), id: 'block-a' };
+        const second = { ...createDefaultCondition('moves'), id: 'block-b' };
+        const rule = strategy({
+            conditionGroups: [
+                { id: 'group-a', conditions: [first] },
+                { id: 'group-b', conditions: [second] },
+            ],
+            setupChain: {
+                mode: 'custom',
+                startBlockId: 'block-a',
+                routes: [{ id: 'route-a-b', fromBlockId: 'block-a', event: 'confirmed', to: 'block-b' }],
+            },
+        });
+        const routed = advanceStrategyChainRuntime(
+            rule,
+            [{ matched: true, signalKey: 'a' }, { matched: false, signalKey: '' }],
+            [100.01, 100.02],
+            2,
+            1,
+            100,
+        );
+        const executed = advanceStrategyChainRuntime(
+            rule,
+            [{ matched: false, signalKey: '' }, { matched: true, signalKey: 'b' }],
+            [100.01, 100.02, 100.03],
+            2,
+            2,
+            101,
+            routed.state,
+        );
+
+        expect(routed.state.groups['group-b'].activeBlockId).toBe('block-b');
+        expect(executed.signal.matched).toBe(true);
+        expect(executed.triggeredGroupIndex).toBe(1);
+    });
+
+    it('waits for a manual entry point after setup completes', () => {
+        const entryCondition = { ...createDefaultCondition('digits'), id: 'entry-block' };
+        const rule = strategy({
+            entryPoint: {
+                ...createDefaultStrategyDraft().entryPoint,
+                enabled: true,
+                mode: 'manual',
+                source: 'digits',
+                condition: entryCondition,
+            },
+        });
+        const setup = advanceStrategyChainRuntime(
+            rule,
+            [{ matched: true, signalKey: 'setup' }],
+            [100.02],
+            2,
+            1,
+            100,
+        );
+        const entered = advanceStrategyChainRuntime(
+            rule,
+            [{ matched: false, signalKey: '' }],
+            [100.02, 100.04],
+            2,
+            2,
+            101,
+            setup.state,
+            {},
+            { matched: true, signalKey: 'manual-entry' },
+        );
+
+        expect(setup.signal.matched).toBe(false);
+        expect(setup.state.phase).toBe('entry');
+        expect(entered.signal.matched).toBe(true);
+    });
+
+    it('uses a fresh smart window, arms a trigger, and resets after execution', () => {
+        const rule = strategy({
+            action: 'over',
+            actionValue: 2,
+            entryPoint: {
+                ...createDefaultStrategyDraft().entryPoint,
+                enabled: true,
+                mode: 'smart',
+                analysisWindowSeconds: 5,
+            },
+        });
+        let result = advanceStrategyChainRuntime(
+            rule,
+            [{ matched: true, signalKey: 'setup' }],
+            [100.00],
+            2,
+            1,
+            100,
+        );
+        const smartQuotes = [100.00, 100.05, 100.00, 100.06, 100.00];
+        smartQuotes.forEach((quote, index) => {
+            result = advanceStrategyChainRuntime(
+                rule,
+                [{ matched: false, signalKey: '' }],
+                [quote],
+                2,
+                index + 2,
+                101 + index,
+                result.state,
+                {},
+                { matched: index === 0, signalKey: index === 0 ? 'configured' : '' },
+            );
+        });
+
+        expect(result.signal.matched).toBe(false);
+        expect(result.state.smartWindow.armedTriggerDigit).toBe(0);
+        const executed = advanceStrategyChainRuntime(
+            rule,
+            [{ matched: false, signalKey: '' }],
+            [100.00],
+            2,
+            10,
+            107,
+            result.state,
+        );
+        expect(executed.signal.matched).toBe(true);
+        expect(executed.state.smartWindow.quotes).toEqual([]);
+        expect(selectSmartEntryTrigger('over', 2, smartQuotes, 2)).toBe(0);
     });
 });
 

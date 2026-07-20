@@ -4,6 +4,7 @@ import { observer } from 'mobx-react-lite';
 import { botNotification } from '@/components/bot-notification/bot-notification';
 import CustomLoader from '@/components/shared_ui/custom-loader';
 import { Text } from '@/components/shared_ui';
+import { DBOT_TABS } from '@/constants/bot-contents';
 import { api_base } from '@/external/bot-skeleton';
 import { V2GetActiveToken } from '@/external/bot-skeleton/services/api/appId';
 import { observer as globalObserver } from '@/external/bot-skeleton/utils/observer';
@@ -12,6 +13,12 @@ import { useStore } from '@/hooks/useStore';
 import { TBotData } from '@/types/bot';
 import { loadBotFromUrl } from '@/utils/bot-loader';
 import { getFavoriteBotIds, subscribeToFavoriteBots } from '@/utils/bot-favorites';
+import {
+    fetchAdminGuides,
+    getFeaturedStrategyRecommendations,
+    queueRecommendedStrategy,
+    TAdminGuide,
+} from '@/utils/supabase/adminGuides';
 import { fetchBots } from '@/utils/supabase/bots';
 import { localize } from '@deriv-com/translations';
 import './smart-trader-pro.scss';
@@ -328,6 +335,7 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
     const [sessionProfit, setSessionProfit] = useState(0);
     const [lastHedgeLost, setLastHedgeLost] = useState(false);
     const [smartTraderBots, setSmartTraderBots] = useState<TBotData[]>([]);
+    const [featuredStrategies, setFeaturedStrategies] = useState<TAdminGuide[]>([]);
     const [favoriteBotIds, setFavoriteBotIds] = useState<string[]>(() => getFavoriteBotIds());
     const [isSmartTraderBotsLoading, setIsSmartTraderBotsLoading] = useState(true);
     const [loadingSmartTraderBotId, setLoadingSmartTraderBotId] = useState<string | null>(null);
@@ -1244,9 +1252,11 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
         const loadSmartTraderBots = async () => {
             setIsSmartTraderBotsLoading(true);
             try {
-                setSmartTraderBots(await fetchBots());
+                const [bots, guides] = await Promise.all([fetchBots(), fetchAdminGuides()]);
+                setSmartTraderBots(bots);
+                setFeaturedStrategies(getFeaturedStrategyRecommendations(guides));
             } catch (loadError) {
-                console.error('Failed to load Smart Trader Pro bots:', loadError);
+                console.error('Failed to load Smart Trader Pro recommendations:', loadError);
             } finally {
                 setIsSmartTraderBotsLoading(false);
             }
@@ -1318,6 +1328,15 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
         } finally {
             setLoadingSmartTraderBotId(null);
         }
+    };
+
+    const handleLoadRecommendedStrategy = (recommendation: TAdminGuide) => {
+        if (!queueRecommendedStrategy(recommendation)) {
+            botNotification(localize('This strategy configuration is not available.'), undefined, { className: 'error-toast' });
+            return;
+        }
+        window.location.hash = 'digit_trading_lab';
+        onNavigate?.(DBOT_TABS.DIGIT_TRADING_LAB);
     };
 
     return (
@@ -1410,6 +1429,32 @@ const SmartTraderPro = observer(({ onNavigate }: TSmartTraderProProps) => {
                                     </article>
                                 );
                             })}
+                        </div>
+                    )}
+
+                    {featuredStrategies.length > 0 && (
+                        <div className='smart-trader-pro__featured-strategies'>
+                            <div className='smart-trader-pro__featured-strategies-heading'>
+                                <Text as='h3' size='s' weight='bold'>{localize('Recommended Trading Lab Strategies')}</Text>
+                                <Text as='p' size='xs' color='less-prominent'>{localize('Load a ready strategy, then choose your own stake and risk settings in Trading Lab.')}</Text>
+                            </div>
+                            <div className='smart-trader-pro__recommendation-grid'>
+                                {featuredStrategies.map(recommendation => (
+                                    <article className='smart-trader-pro__recommendation-card' key={`strategy-${recommendation.id}`}>
+                                        <div className='smart-trader-pro__recommendation-card-header'>
+                                            <div className='smart-trader-pro__recommendation-title-group'>
+                                                <Text as='h3' size='s' weight='bold'>{recommendation.title}</Text>
+                                                <Text as='p' size='xxs' color='less-prominent'>{localize('Trading Lab Strategy')}</Text>
+                                            </div>
+                                            <span className='smart-trader-pro__recommendation-badge'>{localize('Recommended')}</span>
+                                        </div>
+                                        <Text as='p' size='xs' color='less-prominent'>{recommendation.content}</Text>
+                                        <button className='smart-trader-pro__recommendation-action' type='button' onClick={() => handleLoadRecommendedStrategy(recommendation)}>
+                                            {localize('Load Strategy')}
+                                        </button>
+                                    </article>
+                                ))}
+                            </div>
                         </div>
                     )}
                 </div>
