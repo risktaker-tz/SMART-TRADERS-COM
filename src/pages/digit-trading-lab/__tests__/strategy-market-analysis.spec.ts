@@ -48,6 +48,22 @@ describe('Strategy Builder live candle timing', () => {
 
         expect(signal.matched).toBe(true);
     });
+
+    it('evaluates the whole live candle direction without imposing a hidden time window', () => {
+        const signal = evaluateLiveCandleSegment(
+            [candle(120, 100, 101, 102, 99)],
+            101.5,
+            60,
+            145,
+            'full',
+            5,
+            'bullish',
+            10,
+        );
+
+        expect(signal.matched).toBe(true);
+        expect(signal.signalKey).toBe('live-candle:120:full:bullish');
+    });
 });
 
 describe('Advanced Candle Master compatible indicators', () => {

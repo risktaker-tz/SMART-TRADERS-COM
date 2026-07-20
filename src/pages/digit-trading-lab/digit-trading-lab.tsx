@@ -194,13 +194,72 @@ const getConditionCandleCount = (condition: StrategyCondition) => {
     if (condition.source === 'candles') return Math.min(5000, Math.max(3, condition.candleCount + 2));
     if (condition.source === 'live_candle') return 3;
     if (condition.source === 'indicator') {
-        return Math.min(5000, Math.max(
-            condition.bollingerPeriod + condition.bollingerShift,
-            condition.movingAveragePeriod + condition.movingAverageShift,
-        ) + 3);
+        const operands = [condition.indicatorLeft, condition.indicatorRight];
+        const requiredPeriods = [3];
+        if (operands.some(operand => operand.startsWith('bollinger_'))) {
+            requiredPeriods.push(condition.bollingerPeriod + condition.bollingerShift);
+        }
+        if (operands.includes('moving_average')) {
+            requiredPeriods.push(condition.movingAveragePeriod + condition.movingAverageShift);
+        }
+        return Math.min(5000, Math.max(...requiredPeriods) + 3);
     }
     if (condition.source === 'market_structure') return Math.min(5000, Math.max(20, condition.marketStructureLookback) + 2);
     return 0;
+};
+
+const getExternalConfirmationRequirement = (strategy: StrategyRule): { granularity: number; count: number } | null => {
+    if (strategy.confirmation.mode === 'candle_pattern') {
+        return {
+            granularity: getCandleTimeframeSeconds(
+                strategy.confirmation.candleTimeframe,
+                strategy.confirmation.candleTimeframeUnit,
+            ),
+            count: 6,
+        };
+    }
+    if (strategy.confirmation.mode === 'candle_timing') {
+        return {
+            granularity: getCandleTimeframeSeconds(
+                strategy.confirmation.timingTimeframe,
+                strategy.confirmation.timingTimeframeUnit,
+            ),
+            count: 3,
+        };
+    }
+    return null;
+};
+
+const evaluateExternalStrategyConfirmation = (
+    strategy: StrategyRule,
+    candles: StrategyCandle[],
+    quotes: Array<number | string>,
+    serverEpoch: number,
+): StrategySignal | undefined => {
+    const requirement = getExternalConfirmationRequirement(strategy);
+    if (!requirement) return undefined;
+    if (strategy.confirmation.mode === 'candle_pattern') {
+        return evaluateCandlePattern(candles, requirement.granularity, serverEpoch, {
+            pattern: strategy.confirmation.candlePattern,
+            minimumBodyPercent: strategy.confirmation.minimumBodyPercent,
+            wickToBodyRatio: strategy.confirmation.wickToBodyRatio,
+            maximumNeutralBodyPercent: strategy.confirmation.maximumNeutralBodyPercent,
+        });
+    }
+    const currentQuote = Number(quotes[quotes.length - 1]);
+    const signal = evaluateLiveCandleSegment(
+        candles,
+        currentQuote,
+        requirement.granularity,
+        serverEpoch,
+        strategy.confirmation.timingSegment,
+        getCandleTimeframeSeconds(strategy.confirmation.timingWindow, strategy.confirmation.timingWindowUnit),
+        'any',
+        10,
+    );
+    return signal.matched && !strategy.confirmation.timingOncePerCandle
+        ? { ...signal, signalKey: `${signal.signalKey}:${serverEpoch}:${currentQuote}` }
+        : signal;
 };
 
 const evaluateCandleBackedCondition = (
@@ -277,6 +336,7 @@ type StrategyAutoMarketState = {
     lastTickEpoch: number | null;
     strategies: StrategyRule[];
     runtime: Record<string, StrategyRuntimeState>;
+    triggeredGroups: Record<string, number>;
     candles: Record<string, StrategyAutoCandleCache>;
     evaluating: boolean;
     pendingEvaluation: boolean;
@@ -290,6 +350,7 @@ type StrategyAutoResult = {
     signalKey: string;
     digits: number[];
     rankedBarrierDigit: number | null;
+    triggeredGroupIndex: number;
 };
 
 type ContinuousStrategyExecution = {
@@ -750,19 +811,19 @@ const DigitTradingLabInner = () => {
             }
 
             const setupSignal = combineConditionSignals(strategy, conditionSignals);
-            let externalConfirmation: StrategySignal | undefined;
-            if (strategy.confirmation.mode === 'candle_pattern') {
-                const granularity = getCandleTimeframeSeconds(
-                    strategy.confirmation.candleTimeframe,
-                    strategy.confirmation.candleTimeframeUnit,
-                );
-                const candles = await getCandles(granularity, 6);
-                externalConfirmation = evaluateCandlePattern(candles, granularity, serverEpoch, {
-                    pattern: strategy.confirmation.candlePattern,
-                    minimumBodyPercent: strategy.confirmation.minimumBodyPercent,
-                    wickToBodyRatio: strategy.confirmation.wickToBodyRatio,
-                    maximumNeutralBodyPercent: strategy.confirmation.maximumNeutralBodyPercent,
-                });
+            const confirmationRequirement = getExternalConfirmationRequirement(strategy);
+            const confirmationCandles = confirmationRequirement
+                ? await getCandles(confirmationRequirement.granularity, confirmationRequirement.count)
+                : [];
+            const externalConfirmation = evaluateExternalStrategyConfirmation(
+                strategy,
+                confirmationCandles,
+                quotesRef.current,
+                serverEpoch,
+            );
+            const previousRuntime = strategyRuntimeRef.current[strategy.id];
+            if (setupSignal.matched && (!previousRuntime || previousRuntime.phase === 'setup')) {
+                strategyTriggeredGroupRef.current[strategy.id] = findTriggeredGroupIndex(strategy, conditionSignals);
             }
             const runtimeResult = advanceStrategyRuntime(
                 strategy,
@@ -774,8 +835,6 @@ const DigitTradingLabInner = () => {
                 externalConfirmation,
             );
             strategyRuntimeRef.current[strategy.id] = runtimeResult.state;
-            const triggeredGroupIdx = findTriggeredGroupIndex(strategy, conditionSignals);
-            strategyTriggeredGroupRef.current[strategy.id] = triggeredGroupIdx;
             candidates.push({ strategy, signal: runtimeResult.signal });
         }
 
@@ -1252,6 +1311,9 @@ const DigitTradingLabInner = () => {
                 triggeredStrategySignalKey = 'signalKey' in resolved ? resolved.signalKey : resolved.signal.signalKey;
                 activeStrategyIdsRef.current.add(triggeredStrategy.id);
                 if ('symbol' in resolved) tradeSymbol = resolved.symbol;
+                if ('triggeredGroupIndex' in resolved) {
+                    strategyTriggeredGroupRef.current[triggeredStrategy.id] = resolved.triggeredGroupIndex;
+                }
                 // Apply per-OR-IF-group action override if the triggered group has one
                 const triggeredGroupIdx2 = strategyTriggeredGroupRef.current[triggeredStrategy.id] ?? 0;
                 const triggeredGroup = triggeredStrategy.conditionGroups[triggeredGroupIdx2];
@@ -2437,7 +2499,7 @@ const DigitTradingLabInner = () => {
                         state.pendingEvaluation = false;
                         const nowEpoch = common?.server_time?.unix() ?? Math.floor(Date.now() / 1000);
                         const candleRequirements = new Map<number, number>();
-                        state.strategies.forEach(strategy => strategy.conditions.forEach(condition => {
+                        state.strategies.forEach(strategy => strategy.conditionGroups.flatMap(group => group.conditions).forEach(condition => {
                             if (!CANDLE_ANALYSIS_SOURCES.has(condition.source)) return;
                             const granularity = getConditionGranularity(condition);
                             candleRequirements.set(
@@ -2446,12 +2508,12 @@ const DigitTradingLabInner = () => {
                             );
                         }));
                         state.strategies.forEach(strategy => {
-                            if (strategy.confirmation.mode !== 'candle_pattern') return;
-                            const granularity = getCandleTimeframeSeconds(
-                                strategy.confirmation.candleTimeframe,
-                                strategy.confirmation.candleTimeframeUnit,
+                            const requirement = getExternalConfirmationRequirement(strategy);
+                            if (!requirement) return;
+                            candleRequirements.set(
+                                requirement.granularity,
+                                Math.max(candleRequirements.get(requirement.granularity) || 0, requirement.count),
                             );
-                            candleRequirements.set(granularity, Math.max(candleRequirements.get(granularity) || 0, 6));
                         });
 
                         for (const [granularity, requestedCount] of candleRequirements) {
@@ -2474,23 +2536,18 @@ const DigitTradingLabInner = () => {
                                 }),
                             );
                             const setupSignal = combineConditionSignals(strategy, conditionSignals);
-                            let externalConfirmation: StrategySignal | undefined;
-                            if (strategy.confirmation.mode === 'candle_pattern') {
-                                const granularity = getCandleTimeframeSeconds(
-                                    strategy.confirmation.candleTimeframe,
-                                    strategy.confirmation.candleTimeframeUnit,
-                                );
-                                externalConfirmation = evaluateCandlePattern(
-                                    state.candles[String(granularity)]?.candles || [],
-                                    granularity,
-                                    nowEpoch,
-                                    {
-                                        pattern: strategy.confirmation.candlePattern,
-                                        minimumBodyPercent: strategy.confirmation.minimumBodyPercent,
-                                        wickToBodyRatio: strategy.confirmation.wickToBodyRatio,
-                                        maximumNeutralBodyPercent: strategy.confirmation.maximumNeutralBodyPercent,
-                                    },
-                                );
+                            const confirmationRequirement = getExternalConfirmationRequirement(strategy);
+                            const externalConfirmation = evaluateExternalStrategyConfirmation(
+                                strategy,
+                                confirmationRequirement
+                                    ? state.candles[String(confirmationRequirement.granularity)]?.candles || []
+                                    : [],
+                                quoteSnapshot,
+                                nowEpoch,
+                            );
+                            const previousRuntime = state.runtime[strategy.id];
+                            if (setupSignal.matched && (!previousRuntime || previousRuntime.phase === 'setup')) {
+                                state.triggeredGroups[strategy.id] = findTriggeredGroupIndex(strategy, conditionSignals);
                             }
                             const runtimeResult = advanceStrategyRuntime(
                                 strategy,
@@ -2534,6 +2591,7 @@ const DigitTradingLabInner = () => {
                                     signalKey: signalResolution.triggered.signal.signalKey,
                                     digits: [...state.digits],
                                     rankedBarrierDigit,
+                                    triggeredGroupIndex: state.triggeredGroups[strategy.id] ?? 0,
                                 });
                                 if (configsRef.current.strategy_builder.tickSpeed === 'fast') {
                                     scheduleTrade('strategy_builder', runGenerationRef.current.strategy_builder, 0);
@@ -2589,6 +2647,7 @@ const DigitTradingLabInner = () => {
                     lastTickEpoch: Number.isFinite(latestHistoryEpoch) ? latestHistoryEpoch : null,
                     strategies: marketStrategies,
                     runtime: {},
+                    triggeredGroups: {},
                     candles: {},
                     evaluating: false,
                     pendingEvaluation: false,
@@ -3719,7 +3778,7 @@ const StrategyConditionEditor: React.FC<{
                             { value: 'moves', label: 'Movements' },
                             { value: 'candles', label: 'Candles' },
                             { value: 'percentage', label: 'Digit Percentage' },
-                            { value: 'live_candle', label: 'Live Candle Segment' },
+                            { value: 'live_candle', label: 'Live Candle' },
                             { value: 'indicator', label: 'Indicators' },
                             { value: 'market_structure', label: 'Market Structure' },
                             { value: 'time', label: 'Time' },
@@ -3898,20 +3957,28 @@ const StrategyConditionEditor: React.FC<{
 
                 {condition.source === 'live_candle' && (
                     <>
-                        <span className='dtl__strategy-word'>IN THE</span>
                         <div className='dtl__strategy-control dtl__strategy-control--condition'>
                             <DropdownField
-                                label='Live candle segment'
+                                label='Live candle analysis'
                                 value={condition.liveCandleSegment}
-                                options={[{ value: 'beginning', label: 'Beginning' }, { value: 'ending', label: 'Ending' }]}
+                                options={[
+                                    { value: 'full', label: 'Whole Live Candle' },
+                                    { value: 'beginning', label: 'Beginning' },
+                                    { value: 'ending', label: 'Ending' },
+                                ]}
                                 onChange={value => update({ liveCandleSegment: value as LiveCandleSegment })}
                                 noLabel
                             />
                         </div>
-                        <div className='dtl__strategy-control dtl__strategy-control--number'>
-                            <NumberField label='Segment seconds' value={condition.liveCandleSeconds} onChange={value => update({ liveCandleSeconds: Math.round(value) })} min={1} max={86400} step={1} noLabel />
-                        </div>
-                        <span className='dtl__strategy-word'>SECONDS OF LIVE</span>
+                        {condition.liveCandleSegment !== 'full' && (
+                            <>
+                                <div className='dtl__strategy-control dtl__strategy-control--number'>
+                                    <NumberField label='Segment seconds' value={condition.liveCandleSeconds} onChange={value => update({ liveCandleSeconds: Math.round(value) })} min={1} max={86400} step={1} noLabel />
+                                </div>
+                                <span className='dtl__strategy-word'>SECONDS OF</span>
+                            </>
+                        )}
+                        <span className='dtl__strategy-word'>LIVE</span>
                         <div className='dtl__strategy-control dtl__strategy-control--number'>
                             <NumberField label='Live candle timeframe' value={condition.analysisTimeframe} onChange={value => update({ analysisTimeframe: Math.round(value) })} min={1} max={9999} step={1} noLabel />
                         </div>
@@ -3938,10 +4005,12 @@ const StrategyConditionEditor: React.FC<{
                                 <NumberField label='Neutral body maximum percent' value={condition.liveCandleNeutralBodyPercent} onChange={value => update({ liveCandleNeutralBodyPercent: value })} min={0} max={100} step={0.1} noLabel />
                             </div>
                         )}
-                        <label className='dtl__strategy-check dtl__strategy-check--inline'>
-                            <input type='checkbox' checked={condition.liveCandleOncePerCandle} onChange={event => update({ liveCandleOncePerCandle: event.target.checked })} />
-                            <span>Trigger once per candle</span>
-                        </label>
+                        {condition.liveCandleSegment !== 'full' && (
+                            <label className='dtl__strategy-check dtl__strategy-check--inline'>
+                                <input type='checkbox' checked={condition.liveCandleOncePerCandle} onChange={event => update({ liveCandleOncePerCandle: event.target.checked })} />
+                                <span>Trigger once per candle</span>
+                            </label>
+                        )}
                     </>
                 )}
 
@@ -4168,6 +4237,40 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
     const usesSecondBreakoutConfirmation = draft.confirmation.mode === 'breakout_reappearance_second_breakout';
     const usesConfirmationLanding = draft.confirmation.mode === 'sequence_breakout' || usesDigitBreakoutConfirmation;
     const usesCandlePatternConfirmation = draft.confirmation.mode === 'candle_pattern';
+    const usesCandleTimingConfirmation = draft.confirmation.mode === 'candle_timing';
+    const timingCandleSeconds = getCandleTimeframeSeconds(
+        draft.confirmation.timingTimeframe,
+        draft.confirmation.timingTimeframeUnit,
+    );
+    const timingWindowMaximum = Math.max(1, Math.floor(
+        timingCandleSeconds /
+        getCandleTimeframeSeconds(1, draft.confirmation.timingWindowUnit),
+    ));
+    const timingWindowUnitOptions = ([
+        { value: 's' as const, label: draft.confirmation.timingWindow === 1 ? 'Second' : 'Seconds' },
+        { value: 'm' as const, label: draft.confirmation.timingWindow === 1 ? 'Minute' : 'Minutes' },
+        { value: 'h' as const, label: draft.confirmation.timingWindow === 1 ? 'Hour' : 'Hours' },
+        { value: 'd' as const, label: draft.confirmation.timingWindow === 1 ? 'Day' : 'Days' },
+    ]).filter(option => getCandleTimeframeSeconds(1, option.value) <= timingCandleSeconds);
+    const updateTimingCandle = (value: number, unit: CandleTimeframeUnit) => {
+        const nextTimeframe = Math.max(1, Math.round(value));
+        const nextCandleSeconds = getCandleTimeframeSeconds(nextTimeframe, unit);
+        const nextWindowUnit = getCandleTimeframeSeconds(1, draft.confirmation.timingWindowUnit) <= nextCandleSeconds
+            ? draft.confirmation.timingWindowUnit
+            : 's';
+        const nextMaximum = Math.max(1, Math.floor(
+            nextCandleSeconds / getCandleTimeframeSeconds(1, nextWindowUnit),
+        ));
+        updateDraft({
+            confirmation: {
+                ...draft.confirmation,
+                timingTimeframe: nextTimeframe,
+                timingTimeframeUnit: unit,
+                timingWindowUnit: nextWindowUnit,
+                timingWindow: Math.min(draft.confirmation.timingWindow, nextMaximum),
+            },
+        });
+    };
     const selectedStrategyIds = executionSettings.selectedStrategyIds;
     const allStrategiesSelected = strategies.length > 0 && selectedStrategyIds.length === strategies.length;
     const selectedEnabledStrategies = strategies.filter(strategy => strategy.enabled && selectedStrategyIds.includes(strategy.id));
@@ -4547,6 +4650,86 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                                 />
                             </div>
                             <span className='dtl__strategy-word'>TICKS</span>
+                        </>
+                    )}
+                    {usesCandleTimingConfirmation && (
+                        <>
+                            <span className='dtl__strategy-word'>ENTER IN THE</span>
+                            <div className='dtl__strategy-control dtl__strategy-control--condition'>
+                                <DropdownField
+                                    label='Candle entry segment'
+                                    value={draft.confirmation.timingSegment}
+                                    options={[{ value: 'beginning', label: 'First' }, { value: 'ending', label: 'Last' }]}
+                                    onChange={value => updateDraft({ confirmation: { ...draft.confirmation, timingSegment: value as 'beginning' | 'ending' } })}
+                                    noLabel
+                                />
+                            </div>
+                            <div className='dtl__strategy-control dtl__strategy-control--number'>
+                                <NumberField
+                                    label='Entry window'
+                                    value={draft.confirmation.timingWindow}
+                                    onChange={value => updateDraft({ confirmation: { ...draft.confirmation, timingWindow: Math.round(value) } })}
+                                    min={1}
+                                    max={timingWindowMaximum}
+                                    step={1}
+                                    noLabel
+                                />
+                            </div>
+                            <div className='dtl__strategy-control dtl__strategy-control--unit'>
+                                <DropdownField
+                                    label='Entry window unit'
+                                    value={draft.confirmation.timingWindowUnit}
+                                    options={timingWindowUnitOptions}
+                                    onChange={value => {
+                                        const unit = value as CandleTimeframeUnit;
+                                        const maximum = Math.max(1, Math.floor(
+                                            timingCandleSeconds / getCandleTimeframeSeconds(1, unit),
+                                        ));
+                                        updateDraft({
+                                            confirmation: {
+                                                ...draft.confirmation,
+                                                timingWindowUnit: unit,
+                                                timingWindow: Math.min(draft.confirmation.timingWindow, maximum),
+                                            },
+                                        });
+                                    }}
+                                    noLabel
+                                />
+                            </div>
+                            <span className='dtl__strategy-word'>OF LIVE</span>
+                            <div className='dtl__strategy-control dtl__strategy-control--number'>
+                                <NumberField
+                                    label='Live candle timeframe'
+                                    value={draft.confirmation.timingTimeframe}
+                                    onChange={value => updateTimingCandle(value, draft.confirmation.timingTimeframeUnit)}
+                                    min={1}
+                                    max={9999}
+                                    step={1}
+                                    noLabel
+                                />
+                            </div>
+                            <div className='dtl__strategy-control dtl__strategy-control--unit'>
+                                <DropdownField
+                                    label='Live candle timeframe unit'
+                                    value={draft.confirmation.timingTimeframeUnit}
+                                    options={[
+                                        { value: 's', label: draft.confirmation.timingTimeframe === 1 ? 'Second Candle' : 'Second Candles' },
+                                        { value: 'm', label: draft.confirmation.timingTimeframe === 1 ? 'Minute Candle' : 'Minute Candles' },
+                                        { value: 'h', label: draft.confirmation.timingTimeframe === 1 ? 'Hour Candle' : 'Hour Candles' },
+                                        { value: 'd', label: draft.confirmation.timingTimeframe === 1 ? 'Day Candle' : 'Day Candles' },
+                                    ]}
+                                    onChange={value => updateTimingCandle(draft.confirmation.timingTimeframe, value as CandleTimeframeUnit)}
+                                    noLabel
+                                />
+                            </div>
+                            <label className='dtl__strategy-check dtl__strategy-check--inline'>
+                                <input
+                                    type='checkbox'
+                                    checked={draft.confirmation.timingOncePerCandle}
+                                    onChange={event => updateDraft({ confirmation: { ...draft.confirmation, timingOncePerCandle: event.target.checked } })}
+                                />
+                                <span>Once per candle</span>
+                            </label>
                         </>
                     )}
                     {usesCandlePatternConfirmation && (

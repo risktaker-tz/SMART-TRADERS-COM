@@ -51,7 +51,8 @@ export type ConfirmationMode =
     | 'digit_sequence_breakout'
     | 'breakout_reappearance'
     | 'breakout_reappearance_second_breakout'
-    | 'candle_pattern';
+    | 'candle_pattern'
+    | 'candle_timing';
 export type ReferenceDirection = 'rise' | 'fall';
 export type StrategyRuntimePhase =
     | 'setup'
@@ -158,6 +159,12 @@ export interface StrategyConfirmation {
     minimumBodyPercent: number;
     wickToBodyRatio: number;
     maximumNeutralBodyPercent: number;
+    timingSegment: Exclude<LiveCandleSegment, 'full'>;
+    timingWindow: number;
+    timingWindowUnit: CandleTimeframeUnit;
+    timingTimeframe: number;
+    timingTimeframeUnit: CandleTimeframeUnit;
+    timingOncePerCandle: boolean;
 }
 
 export interface ConditionGroup {
@@ -342,6 +349,7 @@ export const CONFIRMATION_MODE_OPTIONS: { value: ConfirmationMode; label: string
     { value: 'breakout_reappearance', label: 'Breakout and Digit Reappearance' },
     { value: 'breakout_reappearance_second_breakout', label: 'Breakout, Reappearance and Second Breakout' },
     { value: 'candle_pattern', label: 'Candle Pattern' },
+    { value: 'candle_timing', label: 'Live Candle Entry Timing' },
 ];
 
 export const APPLIED_PRICE_OPTIONS: { value: AppliedPrice; label: string }[] = [
@@ -472,7 +480,7 @@ export const createDefaultCondition = (source: StrategyConditionSource = 'digits
     percentageTargetRank: 'most_1',
     percentageGroupPreset: 'low_0_4',
     percentageCustomGroup: '0,1,2,3,4',
-    liveCandleSegment: 'ending',
+    liveCandleSegment: source === 'live_candle' ? 'full' : 'ending',
     liveCandleSeconds: 3,
     liveCandleDirection: 'any',
     liveCandleOncePerCandle: true,
@@ -533,6 +541,12 @@ export const createDefaultStrategyDraft = (): StrategyDraft => ({
         minimumBodyPercent: 20,
         wickToBodyRatio: 2,
         maximumNeutralBodyPercent: 20,
+        timingSegment: 'ending',
+        timingWindow: 5,
+        timingWindowUnit: 's',
+        timingTimeframe: 1,
+        timingTimeframeUnit: 'm',
+        timingOncePerCandle: true,
     },
     action: 'even',
     actionValue: 5,
@@ -742,7 +756,9 @@ export function normalizeStrategyCondition(input: Partial<StrategyCondition>, fa
             ? input.percentageGroupPreset
             : fallback.percentageGroupPreset,
         percentageCustomGroup: String(input.percentageCustomGroup ?? fallback.percentageCustomGroup),
-        liveCandleSegment: input.liveCandleSegment === 'beginning' ? 'beginning' : 'ending',
+        liveCandleSegment: ['full', 'beginning', 'ending'].includes(String(input.liveCandleSegment))
+            ? input.liveCandleSegment as LiveCandleSegment
+            : input.source === 'live_candle' ? 'ending' : fallback.liveCandleSegment,
         liveCandleSeconds: clampInteger(input.liveCandleSeconds, 1, 86400, fallback.liveCandleSeconds),
         liveCandleDirection: ['bullish', 'bearish', 'neutral', 'any'].includes(String(input.liveCandleDirection))
             ? input.liveCandleDirection as LiveCandleDirection
@@ -857,6 +873,26 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
     const landingEnabled = typeof storedConfirmation?.landingEnabled === 'boolean'
         ? storedConfirmation.landingEnabled
         : confirmationMode !== 'none' && Boolean(storedConfirmation?.landing);
+    const timingTimeframe = clampInteger(
+        rule.confirmation?.timingTimeframe,
+        1,
+        9999,
+        fallback.confirmation.timingTimeframe,
+    );
+    const timingTimeframeUnit = ['s', 'm', 'h', 'd'].includes(String(rule.confirmation?.timingTimeframeUnit))
+        ? rule.confirmation?.timingTimeframeUnit as CandleTimeframeUnit
+        : fallback.confirmation.timingTimeframeUnit;
+    const timingCandleSeconds = getCandleTimeframeSeconds(timingTimeframe, timingTimeframeUnit);
+    const requestedTimingWindowUnit = ['s', 'm', 'h', 'd'].includes(String(rule.confirmation?.timingWindowUnit))
+        ? rule.confirmation?.timingWindowUnit as CandleTimeframeUnit
+        : fallback.confirmation.timingWindowUnit;
+    const timingWindowUnit = getCandleTimeframeSeconds(1, requestedTimingWindowUnit) <= timingCandleSeconds
+        ? requestedTimingWindowUnit
+        : 's';
+    const maximumTimingWindow = Math.max(1, Math.floor(
+        timingCandleSeconds /
+        getCandleTimeframeSeconds(1, timingWindowUnit),
+    ));
 
     return {
         id: String(rule.id || fallbackId || createId('strategy')),
@@ -906,6 +942,17 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
                 100,
                 fallback.confirmation.maximumNeutralBodyPercent,
             ),
+            timingSegment: rule.confirmation?.timingSegment === 'beginning' ? 'beginning' : 'ending',
+            timingWindow: clampInteger(
+                rule.confirmation?.timingWindow,
+                1,
+                maximumTimingWindow,
+                Math.min(fallback.confirmation.timingWindow, maximumTimingWindow),
+            ),
+            timingWindowUnit,
+            timingTimeframe,
+            timingTimeframeUnit,
+            timingOncePerCandle: rule.confirmation?.timingOncePerCandle !== false,
         },
         action,
         actionValue: clampInteger(rule.actionValue, 0, 9, fallback.actionValue),
@@ -1471,9 +1518,14 @@ const resetRuntimeAtRevision = (revision: number): StrategyRuntimeState => ({
     lastRevision: revision,
 });
 
-const triggerResult = (strategy: StrategyRule, revision: number): StrategyRuntimeResult => ({
+const triggerResult = (strategy: StrategyRule, revision: number, externalSignalKey?: string): StrategyRuntimeResult => ({
     state: resetRuntimeAtRevision(revision),
-    signal: { matched: true, signalKey: `strategy:${strategy.id}:revision:${revision}` },
+    signal: {
+        matched: true,
+        signalKey: externalSignalKey
+            ? `strategy:${strategy.id}:${externalSignalKey}`
+            : `strategy:${strategy.id}:revision:${revision}`,
+    },
 });
 
 const moveDirection = (previous: number, current: number): ReferenceDirection | null => {
@@ -1492,6 +1544,8 @@ const REAPPEARANCE_MODES = new Set<ConfirmationMode>([
     'breakout_reappearance',
     'breakout_reappearance_second_breakout',
 ]);
+
+const EXTERNAL_CONFIRMATION_MODES = new Set<ConfirmationMode>(['candle_pattern', 'candle_timing']);
 
 const getConfirmationStartPhase = (mode: ConfirmationMode): StrategyRuntimePhase =>
     DIGIT_CONFIRMATION_MODES.has(mode) ? 'confirmation_breakout' : 'confirmation';
@@ -1576,8 +1630,8 @@ export function advanceStrategyRuntime(
         if (!strategy.breakout.enabled && !hasConfirmation) {
             return triggerResult(strategy, revision);
         }
-        if (!strategy.breakout.enabled && strategy.confirmation.mode === 'candle_pattern' && externalConfirmation?.matched) {
-            return triggerResult(strategy, revision);
+        if (!strategy.breakout.enabled && EXTERNAL_CONFIRMATION_MODES.has(strategy.confirmation.mode) && externalConfirmation?.matched) {
+            return triggerResult(strategy, revision, externalConfirmation.signalKey);
         }
         const confirmationPhase = getConfirmationStartPhase(strategy.confirmation.mode);
         return {
@@ -1655,11 +1709,14 @@ export function advanceStrategyRuntime(
             : { state, signal: { matched: false, signalKey: '' } };
     }
 
-    if (strategy.confirmation.mode === 'candle_pattern') {
+    if (EXTERNAL_CONFIRMATION_MODES.has(strategy.confirmation.mode)) {
         state.lastRevision = revision;
         state.previousQuote = latestQuote;
+        if (strategy.confirmation.mode === 'candle_timing' && !setupSignal.matched) {
+            return { state: resetRuntimeAtRevision(revision), signal: { matched: false, signalKey: '' } };
+        }
         return externalConfirmation?.matched
-            ? triggerResult(strategy, revision)
+            ? triggerResult(strategy, revision, externalConfirmation.signalKey)
             : { state, signal: { matched: false, signalKey: '' } };
     }
 
@@ -1716,13 +1773,23 @@ const optionLabel = <T extends string>(options: { value: T; label: string }[], v
 
 export function describeCondition(condition: StrategyCondition): string {
     if (condition.source === 'live_candle') {
-        const desc = `${condition.liveCandleSegment === 'beginning' ? 'first' : 'last'} ${condition.liveCandleSeconds} seconds of the live ${condition.analysisTimeframe}${condition.analysisTimeframeUnit} candle are ${condition.liveCandleDirection}${condition.liveCandleOncePerCandle ? ', once per candle' : ''}`;
+        const desc = condition.liveCandleSegment === 'full'
+            ? `the live ${condition.analysisTimeframe}${condition.analysisTimeframeUnit} candle is ${condition.liveCandleDirection}`
+            : `${condition.liveCandleSegment === 'beginning' ? 'first' : 'last'} ${condition.liveCandleSeconds} seconds of the live ${condition.analysisTimeframe}${condition.analysisTimeframeUnit} candle are ${condition.liveCandleDirection}${condition.liveCandleOncePerCandle ? ', once per candle' : ''}`;
         return condition.negate ? `NOT ${desc}` : desc;
     }
     if (condition.source === 'indicator') {
         const left = optionLabel(INDICATOR_OPERAND_OPTIONS, condition.indicatorLeft);
         const right = optionLabel(INDICATOR_OPERAND_OPTIONS, condition.indicatorRight);
-        const desc = `${left} is ${condition.indicatorComparison} ${right} on ${condition.analysisTimeframe}${condition.analysisTimeframeUnit} (BB ${condition.bollingerPeriod}, ${condition.bollingerDeviation.toFixed(3)}; ${title(condition.movingAverageMethod)} MA ${condition.movingAveragePeriod})`;
+        const operands = [condition.indicatorLeft, condition.indicatorRight];
+        const settings: string[] = [];
+        if (operands.some(operand => operand.startsWith('bollinger_'))) {
+            settings.push(`BB ${condition.bollingerPeriod}, ${condition.bollingerDeviation.toFixed(3)}`);
+        }
+        if (operands.includes('moving_average')) {
+            settings.push(`${title(condition.movingAverageMethod)} MA ${condition.movingAveragePeriod}`);
+        }
+        const desc = `${left} is ${condition.indicatorComparison} ${right} on ${condition.analysisTimeframe}${condition.analysisTimeframeUnit}${settings.length ? ` (${settings.join('; ')})` : ''}`;
         return condition.negate ? `NOT ${desc}` : desc;
     }
     if (condition.source === 'market_structure') {
@@ -1860,6 +1927,8 @@ export function describeStrategy(strategy: StrategyRule): string {
         : '';
     const confirmation = strategy.confirmation.mode === 'none'
         ? ''
+        : strategy.confirmation.mode === 'candle_timing'
+            ? ''
         : strategy.confirmation.mode === 'candle_pattern'
             ? `, confirm ${optionLabel(CANDLE_PATTERN_OPTIONS, strategy.confirmation.candlePattern)} on ${strategy.confirmation.candleTimeframe}${strategy.confirmation.candleTimeframeUnit}`
         : DIGIT_CONFIRMATION_MODES.has(strategy.confirmation.mode)
@@ -1877,7 +1946,17 @@ export function describeStrategy(strategy: StrategyRule): string {
             : strategy.actionDurationUnit === 'm'
                 ? 'minute'
                 : strategy.actionDurationUnit === 'h' ? 'hour' : 'day';
-    let desc = `${joinedGroups}${breakout}${confirmation}, THEN trade ${title(strategy.action)}${barrier} for ${pluralize(strategy.actionDuration, durationUnit)}`;
+    const timedEntry = strategy.confirmation.mode === 'candle_timing'
+        ? `in the ${strategy.confirmation.timingSegment === 'beginning' ? 'first' : 'last'} ${pluralize(
+            strategy.confirmation.timingWindow,
+            strategy.confirmation.timingWindowUnit === 's'
+                ? 'second'
+                : strategy.confirmation.timingWindowUnit === 'm'
+                    ? 'minute'
+                    : strategy.confirmation.timingWindowUnit === 'h' ? 'hour' : 'day',
+        )} of the live ${strategy.confirmation.timingTimeframe}${strategy.confirmation.timingTimeframeUnit} candle, `
+        : '';
+    let desc = `${joinedGroups}${breakout}${confirmation}, THEN ${timedEntry}trade ${title(strategy.action)}${barrier} for ${pluralize(strategy.actionDuration, durationUnit)}`;
     if (strategy.chainedActions?.length) {
         const describeRoute = (route: ChainedActionRoute): string => {
             if (typeof route === 'object') return `go to #${route.goto}`;

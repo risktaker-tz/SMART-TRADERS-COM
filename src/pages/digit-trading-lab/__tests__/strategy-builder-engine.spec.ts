@@ -45,6 +45,34 @@ describe('Trading Lab Strategy Builder normalization', () => {
         expect(candle.conditions[0]).toMatchObject({ source: 'candles', candleCount: 5, candleDirection: 'bearish' });
     });
 
+    it('defaults new live-candle conditions to the whole candle while preserving older ending-window rules', () => {
+        const fresh = createDefaultCondition('live_candle');
+        const { liveCandleSegment: _legacySegment, ...legacyWithoutSegment } = fresh;
+        const legacy = normalizeStrategyRule({
+            ...createDefaultStrategyDraft(),
+            conditions: [legacyWithoutSegment as StrategyRule['conditions'][number]],
+        });
+
+        expect(fresh.liveCandleSegment).toBe('full');
+        expect(legacy.conditions[0].liveCandleSegment).toBe('ending');
+    });
+
+    it('normalizes an entry-window unit that is longer than its candle', () => {
+        const normalized = strategy({
+            confirmation: {
+                ...createDefaultStrategyDraft().confirmation,
+                mode: 'candle_timing',
+                timingWindow: 1,
+                timingWindowUnit: 'h',
+                timingTimeframe: 1,
+                timingTimeframeUnit: 'm',
+            },
+        });
+
+        expect(normalized.confirmation.timingWindowUnit).toBe('s');
+        expect(normalized.confirmation.timingWindow).toBe(1);
+    });
+
     it('clamps invalid actions to contract-specific duration rules', () => {
         const digit = strategy({ action: 'over', actionValue: 15, actionDuration: 20, actionDurationUnit: 'h' });
         const onlyUps = strategy({ action: 'only_ups', actionDuration: 1, actionDurationUnit: 'm' });
@@ -343,6 +371,74 @@ describe('Trading Lab Strategy Builder breakout and confirmation runtime', () =>
         expect(result.state.phase).toBe('setup');
     });
 
+    it('arms a valid setup until the configured live candle entry window opens', () => {
+        const rule = strategy({
+            confirmation: {
+                ...createDefaultStrategyDraft().confirmation,
+                mode: 'candle_timing',
+                timingSegment: 'ending',
+                timingWindow: 5,
+                timingWindowUnit: 's',
+                timingTimeframe: 1,
+                timingTimeframeUnit: 'm',
+            },
+        });
+        const armed = advanceStrategyRuntime(
+            rule,
+            setupSignal,
+            [100.12],
+            2,
+            1,
+            undefined,
+            { matched: false, signalKey: '' },
+        );
+        const triggered = advanceStrategyRuntime(
+            rule,
+            setupSignal,
+            [100.12, 100.13],
+            2,
+            2,
+            armed.state,
+            { matched: true, signalKey: 'live-candle:120:ending:any' },
+        );
+
+        expect(armed.state.phase).toBe('confirmation');
+        expect(triggered.signal).toEqual({
+            matched: true,
+            signalKey: 'strategy:test-strategy:live-candle:120:ending:any',
+        });
+    });
+
+    it('disarms live candle timing when the setup is no longer valid', () => {
+        const rule = strategy({
+            confirmation: {
+                ...createDefaultStrategyDraft().confirmation,
+                mode: 'candle_timing',
+            },
+        });
+        const armed = advanceStrategyRuntime(
+            rule,
+            setupSignal,
+            [100.12],
+            2,
+            1,
+            undefined,
+            { matched: false, signalKey: '' },
+        );
+        const stale = advanceStrategyRuntime(
+            rule,
+            { matched: false, signalKey: '' },
+            [100.12, 100.13],
+            2,
+            2,
+            armed.state,
+            { matched: true, signalKey: 'live-candle:120:ending:any' },
+        );
+
+        expect(stale.signal.matched).toBe(false);
+        expect(stale.state.phase).toBe('setup');
+    });
+
     it('arms on setup and waits for a later breakout landing', () => {
         const rule = strategy({
             breakout: { enabled: true, landing: { type: 'any_odd', value: 5, groupPreset: 'low_0_4', customGroup: '', rank: 'most_1', percentageLookback: 10 } },
@@ -529,6 +625,57 @@ describe('Trading Lab Strategy Builder summaries and serialization', () => {
         expect(describeStrategy(rule)).toContain('IF last 2 digits are Within Group Low 0-4 AND last 2 moves are Only Ups');
         expect(describeStrategy(rule)).toContain('wait for Any Odd');
         expect(describeStrategy(rule)).toContain('THEN trade Matches 7 for 1 tick');
+    });
+
+    it('keeps Bollinger and moving average settings independent and places timing after THEN', () => {
+        const liveCandle = {
+            ...createDefaultCondition('live_candle'),
+            liveCandleSegment: 'full' as const,
+            liveCandleDirection: 'bullish' as const,
+            analysisTimeframe: 1,
+            analysisTimeframeUnit: 'm' as const,
+        };
+        const bollinger = {
+            ...createDefaultCondition('indicator'),
+            indicatorLeft: 'price' as const,
+            indicatorComparison: 'above' as const,
+            indicatorRight: 'bollinger_upper' as const,
+            analysisTimeframe: 1,
+            analysisTimeframeUnit: 'm' as const,
+            bollingerPeriod: 10,
+            bollingerDeviation: 0.9,
+            movingAveragePeriod: 50,
+        };
+        const rule = strategy({
+            conditions: [liveCandle, bollinger],
+            confirmation: {
+                ...createDefaultStrategyDraft().confirmation,
+                mode: 'candle_timing',
+                timingSegment: 'ending',
+                timingWindow: 5,
+                timingWindowUnit: 's',
+                timingTimeframe: 1,
+                timingTimeframeUnit: 'm',
+            },
+            action: 'rise',
+            actionDuration: 1,
+            actionDurationUnit: 't',
+        });
+        const summary = describeStrategy(rule);
+
+        expect(summary).toBe('IF the live 1m candle is bullish AND Price is above Upper Bollinger Band on 1m (BB 10, 0.900), THEN in the last 5 seconds of the live 1m candle, trade Rise for 1 tick');
+        expect(summary).not.toContain('MA 50');
+    });
+
+    it('mentions moving average settings only when the rule selects that indicator', () => {
+        const indicator = {
+            ...createDefaultCondition('indicator'),
+            indicatorLeft: 'moving_average' as const,
+            indicatorRight: 'bollinger_upper' as const,
+        };
+        const summary = describeStrategy(strategy({ conditions: [indicator] }));
+
+        expect(summary).toContain('(BB 10, 0.900; Exponential MA 50)');
     });
 
     it('queues simultaneous matches so each enabled strategy can execute once', () => {

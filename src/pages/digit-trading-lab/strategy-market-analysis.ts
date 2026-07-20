@@ -1,6 +1,6 @@
 export type AppliedPrice = 'open' | 'high' | 'low' | 'close' | 'median' | 'typical' | 'weighted';
 export type MovingAverageMethod = 'simple' | 'exponential' | 'smoothed' | 'linear_weighted';
-export type LiveCandleSegment = 'beginning' | 'ending';
+export type LiveCandleSegment = 'full' | 'beginning' | 'ending';
 export type LiveCandleDirection = 'bullish' | 'bearish' | 'neutral' | 'any';
 export type IndicatorOperand = 'price' | 'moving_average' | 'bollinger_upper' | 'bollinger_middle' | 'bollinger_lower';
 export type IndicatorComparison = 'above' | 'below';
@@ -202,8 +202,13 @@ export const evaluateIndicatorCondition = (
         .sort((left, right) => left.epoch - right.epoch);
     const forming = orderedCandles[orderedCandles.length - 1] || closed[closed.length - 1];
     if (!forming) return { matched: false, signalKey: '' };
-    const bands = calculateBollingerBands(closed, settings.bollinger);
-    const movingAverage = calculateMovingAverage(closed, settings.movingAverage);
+    const operands = [settings.left, settings.right];
+    const bands = operands.some(operand => operand.startsWith('bollinger_'))
+        ? calculateBollingerBands(closed, settings.bollinger)
+        : null;
+    const movingAverage = operands.includes('moving_average')
+        ? calculateMovingAverage(closed, settings.movingAverage)
+        : null;
     const left = resolveIndicatorOperand(settings.left, forming, settings, bands, movingAverage);
     const right = resolveIndicatorOperand(settings.right, forming, settings, bands, movingAverage);
     if (left === null || right === null || !Number.isFinite(left) || !Number.isFinite(right)) {
@@ -236,7 +241,7 @@ export const evaluateLiveCandleSegment = (
     if (!forming) return { matched: false, signalKey: '' };
     const elapsed = Math.max(0, serverEpoch - candleStart);
     const seconds = Math.min(granularity, Math.max(1, Math.round(segmentSeconds)));
-    const inSegment = segment === 'beginning' ? elapsed < seconds : elapsed >= granularity - seconds;
+    const inSegment = segment === 'full' || (segment === 'beginning' ? elapsed < seconds : elapsed >= granularity - seconds);
     if (!inSegment) return { matched: false, signalKey: '' };
     const body = currentQuote - forming.open;
     const range = Math.max(Math.abs(candleHigh(forming) - candleLow(forming)), Math.abs(body), Number.EPSILON);
