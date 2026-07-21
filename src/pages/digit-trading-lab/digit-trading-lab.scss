@@ -1809,6 +1809,24 @@
         font-size: 0.8rem;
         font-weight: 800;
     }
+
+    &__strategy-winner-badge {
+        background: rgba(234, 179, 8, 0.15);
+        color: #ca8a04;
+        max-width: 14rem;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    &__strategy-stay-winner {
+        margin-left: 0.25rem;
+
+        input:checked + .dtl__strategy-auto-track {
+            border-color: #eab308;
+            background: #eab308;
+        }
+    }
 }
 
 // ---- Animations ----

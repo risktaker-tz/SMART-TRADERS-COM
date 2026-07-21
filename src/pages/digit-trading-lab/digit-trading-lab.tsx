@@ -502,6 +502,9 @@ const DigitTradingLabInner = () => {
         strategy_builder: false,
     });
     const continuousStrategyExecutionRef = useRef<ContinuousStrategyExecution | null>(null);
+    // Incremented on stay-on-winner loss to force the scanner useEffect to restart
+    const strategyScannerGenerationRef = useRef(0);
+    const [strategyScannerGeneration, setStrategyScannerGeneration] = useState(0);
     // Live digit stream for continuous mode ranked barriers — keeps digits fresh after scanner stops.
     const continuousDigitStreamRef = useRef<{
         digits: number[];
@@ -529,8 +532,16 @@ const DigitTradingLabInner = () => {
     const hedgeCyclePnlRef = useRef(0);
     const strategyResolutionInFlightRef = useRef(false);
     const strategyAutoScannerCleanupRef = useRef<() => void>(() => {});
+    // Stay On Winning Market: when enabled + auto markets, locks to the market that
+    // just won. On a loss, unlocks so the next winner from the scanner queue takes over.
+    const stayOnWinnerMarketRef = useRef<string | null>(null);
     const selectedMarketSymbolRef = useRef<string>('');
     const [, setSelectedMarketSymbol] = useState('');
+    // Symbol snapshot ref: insulates manual-mode trades from the updateSymbol() clobber.
+    // chart_store.updateSymbol() fires synchronously when run_panel.setIsRunning(true) and
+    // overwrites chart_store.symbol with the Bot Builder's Blockly workspace market block.
+    // This ref preserves the user's selected market across that clobber.
+    const manualSymbolRef = useRef<string | undefined>(chart_store?.symbol);
     useEffect(() => { configsRef.current = configs; }, [configs]);
     useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
     useEffect(() => { barrierRef.current = barrier; }, [barrier]);
@@ -741,7 +752,7 @@ const DigitTradingLabInner = () => {
         const candidates: StrategySignalCandidate[] = [];
         const serverEpoch = common?.server_time?.unix() ?? Math.floor(Date.now() / 1000);
         const getCandles = async (granularity: number, requestedCount: number): Promise<StrategyCandle[]> => {
-            const liveSymbol = chart_store?.symbol || 'R_100';
+            const liveSymbol = manualSymbolRef.current || chart_store?.symbol || 'R_100';
             const cacheKey = `${liveSymbol}:${granularity}`;
             const nowMs = Date.now();
             let cached = candleCacheRef.current[cacheKey];
@@ -1231,9 +1242,10 @@ const DigitTradingLabInner = () => {
         const config = configsRef.current[ct];
         const session = sessionsRef.current[ct];
         let currentBarrier = barrierRef.current;
-        // Read symbol directly from store at execution time — the closure's
-        // currentSymbol can be stale because this component is not a MobX observer.
-        let tradeSymbol = selectedMarketSymbolRef.current;
+        // Prefer manualSymbolRef (immune to updateSymbol() clobber) then
+        // selectedMarketSymbolRef, then live store value. Auto-market modes
+        // override tradeSymbol later via resolved.symbol.
+        let tradeSymbol = manualSymbolRef.current || selectedMarketSymbolRef.current || chart_store?.symbol || 'R_100';
         let prediction = config.prediction;
         let tradeDuration = config.purchaseDuration;
         let rankedBarrierResolved = false;
@@ -1352,9 +1364,30 @@ const DigitTradingLabInner = () => {
                 ) return;
                 strategyResolutionInFlightRef.current = true;
                 strategyResolutionReserved = true;
-                const resolved = config.strategyAutoMarkets
-                    ? autoStrategyResultsRef.current.shift() || null
-                    : await resolveStrategySignal();
+                let resolved;
+                if (config.strategyAutoMarkets) {
+                    // Stay On Winning Market: prefer results from the locked
+                    // market. If none found, shift the first available and lock it.
+                    const stayOnWinner = config.stayOnWinningMarket;
+                    const lockedSymbol = stayOnWinnerMarketRef.current;
+                    if (stayOnWinner && lockedSymbol) {
+                        const idx = autoStrategyResultsRef.current.findIndex(r => r.symbol === lockedSymbol);
+                        if (idx >= 0) {
+                            resolved = autoStrategyResultsRef.current.splice(idx, 1)[0];
+                        } else {
+                            // No signal on locked market this cycle — wait
+                            resolved = null;
+                        }
+                    } else {
+                        resolved = autoStrategyResultsRef.current.shift() || null;
+                    }
+                    // Lock the market on first signal when no winner yet
+                    if (stayOnWinner && resolved && !lockedSymbol) {
+                        stayOnWinnerMarketRef.current = resolved.symbol;
+                    }
+                } else {
+                    resolved = await resolveStrategySignal();
+                }
                 if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) {
                     if (resolved) activeStrategyIdsRef.current.delete(resolved.strategy.id);
                     releaseStrategyReservation();
@@ -1621,7 +1654,11 @@ const DigitTradingLabInner = () => {
                     rankedBarrierDigit: null,
                 };
                 autoStrategyResultsRef.current = [];
-                strategyAutoScannerCleanupRef.current();
+                // Stay On Winning Market: keep the scanner alive so it can resume
+                // scanning after a loss. Only kill when stayOnWinner is OFF.
+                if (!configsRef.current.strategy_builder.stayOnWinningMarket) {
+                    strategyAutoScannerCleanupRef.current();
+                }
 
                 // Set up a dedicated live tick stream for the locked market so ranked barriers stay fresh.
                 if (needsLiveRankedStream && api_base?.api) {
@@ -1851,6 +1888,21 @@ const DigitTradingLabInner = () => {
                 const latestSession = sessionsRef.current[ct];
                 const isWin = profit > 0;
 
+                // ── Stay On Winning Market: win keeps lock, loss unlocks ──
+                if (latestConfig.strategyAutoMarkets && latestConfig.stayOnWinningMarket && tradeSymbol) {
+                    if (isWin) {
+                        // (Re-)lock to this winning market
+                        stayOnWinnerMarketRef.current = tradeSymbol;
+                    } else {
+                        // Loss — unlock + release the continuous lock so fireTrade()
+                        // falls through to the scanner queue and picks the next winner.
+                        stayOnWinnerMarketRef.current = null;
+                        continuousStrategyExecutionRef.current = null;
+                        continuousDigitStreamRef.current.cleanup?.();
+                        continuousDigitStreamRef.current = { digits: [], decimalPlaces: null, subscriptionId: null, messageSubscription: null, cleanup: null };
+                    }
+                }
+
                 const { session: newSession, shouldStop, stopReason } = processTradeResult(profit, latestConfig, latestSession);
 
                 // ── Feed into drawer: Transactions + Summary via bot.contract ──
@@ -2064,6 +2116,7 @@ const DigitTradingLabInner = () => {
             strategyRuntimeRef.current = {};
             candleCacheRef.current = {};
             autoStrategyResultsRef.current = [];
+            stayOnWinnerMarketRef.current = null;
             activeStrategyIdsRef.current.clear();
             executedStrategySignalsRef.current.clear();
             strategyResolutionInFlightRef.current = false;
@@ -2100,6 +2153,13 @@ const DigitTradingLabInner = () => {
         sessionsRef.current = { ...sessionsRef.current, [ct]: freshSession };
         setSessions(prev => ({ ...prev, [ct]: freshSession }));
 
+        // ── Freeze symbol and block Blockly clobber BEFORE setIsRunning ──
+        // chart_store's MobX reaction fires synchronously on setIsRunning(true)
+        // and calls updateSymbol() which reads the global Blockly workspace's
+        // market block — overwriting the user's Digit Trading Lab selection.
+        manualSymbolRef.current = chart_store?.symbol;
+        try { chart_store?.setIgnoreBlocklySymbol(true); } catch { /* non-critical */ }
+
         // ── Integrate with drawer: set running state, open drawer ──
         try {
             run_panel?.setIsRunning(true);
@@ -2130,8 +2190,13 @@ const DigitTradingLabInner = () => {
         runningLoopRef.current[ct] = false;
         openContractCountRef.current[ct] = 0;
         continuousExecutionReadyRef.current[ct] = false;
-        if (ct === 'strategy_builder') continuousStrategyExecutionRef.current = null;
-        if (ct === 'strategy_builder') continuousDigitStreamRef.current.cleanup?.();
+        if (ct === 'strategy_builder') {
+            continuousStrategyExecutionRef.current = null;
+            stayOnWinnerMarketRef.current = null;
+            continuousDigitStreamRef.current.cleanup?.();
+            strategyScannerGenerationRef.current = 0;
+            setStrategyScannerGeneration(0);
+        }
         continuousDigitStreamRef.current = { digits: [], decimalPlaces: null, subscriptionId: null, messageSubscription: null, cleanup: null };
         const pendingTimer = nextTradeTimerRef.current[ct];
         if (pendingTimer) clearTimeout(pendingTimer);
@@ -2164,6 +2229,9 @@ const DigitTradingLabInner = () => {
         const stoppedSession = { ...sessionsRef.current[ct], isRunning: false, isWaitingForSettlement: false };
         sessionsRef.current = { ...sessionsRef.current, [ct]: stoppedSession };
         updateSession(ct, { isRunning: false, isWaitingForSettlement: false });
+
+        // ── Re-allow Blockly symbol sync for Bot Builder ──
+        try { chart_store?.setIgnoreBlocklySymbol(false); } catch { /* non-critical */ }
 
         // ── Integrate with drawer: stop state ──
         try {
@@ -2876,6 +2944,7 @@ const DigitTradingLabInner = () => {
         strategies,
         strategyExecutionSettings,
         scheduleTrade,
+        strategyScannerGeneration,
     ]);
 
     // ── Non-fast mode: poll for condition trigger in matches/differs ──
@@ -3120,6 +3189,22 @@ const DigitTradingLabInner = () => {
                                             </span>
                                         )}
                                     </label>
+                                    {configs.strategy_builder.strategyAutoMarkets && (
+                                        <label className='dtl__strategy-auto-toggle dtl__strategy-stay-winner' title='Lock to a winning market until it loses, then switch to the next winner'>
+                                            <input
+                                                type='checkbox'
+                                                checked={configs.strategy_builder.stayOnWinningMarket}
+                                                onChange={event => updateConfig('strategy_builder', { stayOnWinningMarket: event.target.checked })}
+                                            />
+                                            <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                                            <span className='dtl__strategy-auto-label'>Stay On Winning Market</span>
+                                            {sessions.strategy_builder.isRunning && configs.strategy_builder.stayOnWinningMarket && stayOnWinnerMarketRef.current && (
+                                                <span className='dtl__strategy-market-count dtl__strategy-winner-badge'>
+                                                    {(api_base?.active_symbols as any[])?.find((m: any) => m.symbol === stayOnWinnerMarketRef.current)?.display_name || stayOnWinnerMarketRef.current}
+                                                </span>
+                                            )}
+                                        </label>
+                                    )}
                                 </div>
                             )}
                         />

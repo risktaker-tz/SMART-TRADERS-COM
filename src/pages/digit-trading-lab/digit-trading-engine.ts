@@ -44,6 +44,7 @@ export interface ContractTypeConfig {
     entryCondition: EntryCondition; // matches/differs only
     entryConditionMarket: EntryConditionMarket; // '__auto__' for all markets, or specific symbol
     strategyAutoMarkets: boolean; // strategy builder only
+    stayOnWinningMarket: boolean; // lock to winning market, switch on loss
 }
 
 export interface StrategyMarketSupport {
@@ -91,6 +92,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     entryCondition: 'none',
     entryConditionMarket: '__auto__',
     strategyAutoMarkets: false,
+    stayOnWinningMarket: false,
 };
 
 export const DEFAULT_SESSION: SessionState = {

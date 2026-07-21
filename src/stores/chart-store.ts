@@ -17,12 +17,14 @@ export default class ChartStore {
             chart_type: observable,
             granularity: observable,
             is_contract_ended: computed,
+            ignoreBlocklySymbol: observable,
             updateSymbol: action,
             onSymbolChange: action,
             updateGranularity: action,
             updateChartType: action,
             setChartStatus: action,
             restoreFromStorage: action,
+            setIgnoreBlocklySymbol: action,
             chart_subscription_id: observable,
             onMarketCycled: action,
             setChartSubscriptionId: action,
@@ -49,6 +51,11 @@ export default class ChartStore {
         subscriber: null,
     };
     chart_subscription_id = '';
+
+    // When true, updateSymbol() is a no-op. Digit Trading Lab sets this before
+    // calling run_panel.setIsRunning(true) to prevent the Blockly workspace's
+    // market block from clobbering the user's manually selected symbol.
+    ignoreBlocklySymbol = false;
 
     symbol: string | undefined;
     is_chart_loading: boolean | undefined;
@@ -79,7 +86,15 @@ export default class ChartStore {
         // main_content.setActiveTab(tabs_title.WORKSPACE);
     };
 
+    setIgnoreBlocklySymbol = (value: boolean) => {
+        this.ignoreBlocklySymbol = value;
+    };
+
     updateSymbol = () => {
+        // When Digit Trading Lab is running, skip the Blockly workspace lookup
+        // entirely — the lab manages its own symbol via the market selector.
+        if (this.ignoreBlocklySymbol) return;
+
         // Only update from the Blockly workspace's market block (Bot Builder).
         // Digit Trading Lab has no such block — never clobber the user's selection.
         const workspace = (window as any).Blockly?.derivWorkspace;
