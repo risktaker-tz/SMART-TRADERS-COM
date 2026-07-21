@@ -63,6 +63,14 @@ export function getSelectedExecutionStrategies(
     return enabled.filter(strategy => selected.has(strategy.id));
 }
 
+export function shouldResetPrimaryStrategyAnalysis(
+    previousActionIndex: number,
+    nextActionIndex: number,
+    executionMode: ContractTypeConfig['executionMode'],
+): boolean {
+    return previousActionIndex > 0 && nextActionIndex === 0 && executionMode === 'conditions';
+}
+
 const setupFingerprint = (strategy: StrategyRule): string => JSON.stringify({
     logic: strategy.logic,
     conditions: strategy.conditions.map(({ id, ...condition }) => {

@@ -79,6 +79,9 @@ describe('Trading Lab purchase serialization', () => {
     it('keeps Strategy Builder auto-market monitoring disabled by default', () => {
         expect(DEFAULT_CONFIG.strategyAutoMarkets).toBe(false);
         expect(DEFAULT_CONFIG.executionMode).toBe('conditions');
+        expect(DEFAULT_CONFIG.resetStakeEnabled).toBe(true);
+        expect(DEFAULT_CONFIG.resetStakeTrigger).toBe('win');
+        expect(DEFAULT_CONFIG.resetStakeCount).toBe(1);
     });
 
     it.each(['normal', 'medium', 'fast'] as const)('blocks a second in-flight purchase in %s mode', speed => {
@@ -97,12 +100,12 @@ describe('Trading Lab purchase serialization', () => {
         expect(getTickDelay('fast')).toBe(0);
     });
 
-    it('keeps medium and fast pacing active while all money-management results settle', () => {
+    it('only overlaps result-independent trades so money management follows settlement order', () => {
         expect(canOpenBeforeSettlement('normal', 'none')).toBe(false);
         expect(canOpenBeforeSettlement('medium', 'none')).toBe(true);
         expect(canOpenBeforeSettlement('fast', 'none')).toBe(true);
-        expect(canOpenBeforeSettlement('medium', 'martingale')).toBe(true);
-        expect(canOpenBeforeSettlement('fast', 'percentage')).toBe(true);
+        expect(canOpenBeforeSettlement('medium', 'martingale')).toBe(false);
+        expect(canOpenBeforeSettlement('fast', 'percentage')).toBe(false);
     });
 
     it('retries proposal failures but never retries an ambiguous submitted buy', () => {
@@ -201,6 +204,65 @@ describe('Trading Lab money management', () => {
         expect(calculateNextStake(config, { ...recovery, recoveryWins: 2 }, 100)).toBe(0.7);
         expect(calculateNextStake(config, { ...recovery, recoveryWins: 3 }, 100)).toBe(1.4);
     });
+
+    it('keeps martingale progressing after losses and resets after the default managed win', () => {
+        const config = {
+            ...DEFAULT_CONFIG,
+            mmType: 'martingale' as const,
+            mmParam: 2,
+            activationTrigger: 'loss' as const,
+            activationCount: 1,
+        };
+
+        const firstLoss = processTradeResult(-0.35, config, DEFAULT_SESSION).session;
+        expect(calculateNextStake(config, firstLoss, 100)).toBe(0.7);
+
+        const secondLoss = processTradeResult(-0.7, config, firstLoss).session;
+        expect(calculateNextStake(config, secondLoss, 100)).toBe(1.4);
+        expect(secondLoss.mmResetLosses).toBe(1);
+
+        const recoveryWin = processTradeResult(0.9, config, secondLoss).session;
+        expect(calculateNextStake(config, recoveryWin, 100)).toBe(0.35);
+        expect(recoveryWin.consecutiveLosses).toBe(0);
+        expect(recoveryWin.mmCycleStartTrades).toBe(3);
+    });
+
+    it('resets after the configured number of managed losses without counting the activation loss', () => {
+        const config = {
+            ...DEFAULT_CONFIG,
+            mmType: 'martingale' as const,
+            mmParam: 2,
+            activationTrigger: 'loss' as const,
+            activationCount: 1,
+            resetStakeTrigger: 'loss' as const,
+            resetStakeCount: 2,
+        };
+
+        const activationLoss = processTradeResult(-0.35, config, DEFAULT_SESSION).session;
+        expect(activationLoss.mmResetLosses).toBe(0);
+        const firstManagedLoss = processTradeResult(-0.7, config, activationLoss).session;
+        expect(firstManagedLoss.mmResetLosses).toBe(1);
+        const secondManagedLoss = processTradeResult(-1.4, config, firstManagedLoss).session;
+
+        expect(secondManagedLoss.mmResetLosses).toBe(0);
+        expect(secondManagedLoss.mmCycleStartTrades).toBe(3);
+        expect(calculateNextStake(config, secondManagedLoss, 100)).toBe(0.35);
+    });
+
+    it('retains uninterrupted progression when automatic reset is disabled', () => {
+        const config = {
+            ...DEFAULT_CONFIG,
+            mmType: 'martingale' as const,
+            mmParam: 2,
+            activationTrigger: 'loss' as const,
+            activationCount: 1,
+            resetStakeEnabled: false,
+        };
+        const firstLoss = processTradeResult(-0.35, config, DEFAULT_SESSION).session;
+        const secondLoss = processTradeResult(-0.7, config, firstLoss).session;
+
+        expect(calculateNextStake(config, secondLoss, 100)).toBe(1.4);
+    });
 });
 
 describe('Trading Lab risk limits', () => {
@@ -267,6 +329,26 @@ describe('Trading Lab proposal payloads', () => {
         expect(send.mock.calls[0][0].barrier).toBe('5');
     });
 
+    it('does not submit a buy when Stop occurs while the proposal is pending', async () => {
+        let resolveProposal: (value: unknown) => void = () => undefined;
+        const proposal = new Promise(resolve => { resolveProposal = resolve; });
+        const send = jest.fn((request: Record<string, unknown>) => request.proposal
+            ? proposal
+            : Promise.resolve({ buy: { contract_id: 'must-not-buy' } }));
+        (api_base as unknown as { api: { send: jest.Mock } }).api = { send };
+        let running = true;
+
+        const pending = purchaseDigitContract({
+            symbol: 'R_100', currency: 'USD', stake: 0.35, contractType: 'DIGITEVEN', duration: 1,
+        }, { shouldContinue: () => running });
+        running = false;
+        resolveProposal({ proposal: { id: 'proposal-stop', ask_price: '0.35' } });
+        const result = await pending;
+
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(result?.error).toContain('cancelled before buy');
+    });
+
     it('validates every hedge proposal before sending the buy requests', async () => {
         let proposalIndex = 0;
         const send = jest.fn((request: Record<string, unknown>) => {
@@ -301,6 +383,24 @@ describe('Trading Lab proposal payloads', () => {
 
         expect(send).toHaveBeenCalledTimes(2);
         expect(results.every(result => result.error?.includes('Hedge proposal failed'))).toBe(true);
+    });
+
+    it('does not submit hedge buys when Stop occurs after proposal validation', async () => {
+        const send = jest.fn((request: Record<string, unknown>) => request.proposal
+            ? Promise.resolve({ proposal: { id: String(request.contract_type), ask_price: '0.35' } })
+            : Promise.resolve({ buy: { contract_id: 'must-not-buy' } }));
+        (api_base as unknown as { api: { send: jest.Mock } }).api = { send };
+        let running = true;
+
+        const pending = purchaseDigitContractsBatch([
+            { symbol: 'R_100', currency: 'USD', stake: 0.35, contractType: 'DIGITUNDER', barrier: 4, duration: 1 },
+            { symbol: 'R_100', currency: 'USD', stake: 0.35, contractType: 'DIGITOVER', barrier: 5, duration: 1 },
+        ], { shouldContinue: () => running });
+        running = false;
+        const results = await pending;
+
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(results.every(result => result.error?.includes('cancelled before buy'))).toBe(true);
     });
 
     it('rejects a mixed-market or mixed-duration hedge before requesting proposals', async () => {

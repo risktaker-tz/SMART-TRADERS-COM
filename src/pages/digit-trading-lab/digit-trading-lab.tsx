@@ -6,6 +6,7 @@ import { DigitAnalysisProvider, useDigitAnalysisContext } from '@/components/sha
 import Icon from '@/components/shared_ui/icon/icon';
 import MarketSelector from '@/components/shared_ui/market-selector';
 import Text from '@/components/shared_ui/text';
+import ToggleSwitch from '@/components/shared_ui/toggle-switch/toggle-switch';
 import { contract_stages } from '@/constants/contract-stage';
 import { LogTypes } from '@/external/bot-skeleton/constants/messages';
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
@@ -51,6 +52,7 @@ import {
     processTradeResult,
     purchaseDigitContract,
     purchaseDigitContractsBatch,
+    ResetStakeTrigger,
     saveAnalysisPrefs,
     saveConfig,
     SessionState,
@@ -156,6 +158,7 @@ import {
     getSelectedExecutionStrategies,
     loadStrategyExecutionSettings,
     saveStrategyExecutionSettings,
+    shouldResetPrimaryStrategyAnalysis,
     StrategyExecutionSettings,
     StrategyPortfolioMode,
 } from './strategy-execution-engine';
@@ -906,6 +909,12 @@ const DigitTradingLabInner = () => {
         return resolution.triggered;
     }, [common]);
 
+    const requestStrategyScannerRestart = useCallback(() => {
+        const nextGeneration = strategyScannerGenerationRef.current + 1;
+        strategyScannerGenerationRef.current = nextGeneration;
+        setStrategyScannerGeneration(nextGeneration);
+    }, []);
+
     const executeHedgeTrade = useCallback(async (symbol: string, signalKey: string, generation: number) => {
         const ct: DigitContractType = 'strategy_builder';
         const config = configsRef.current[ct];
@@ -968,7 +977,9 @@ const DigitTradingLabInner = () => {
             };
         });
 
-        const results = await purchaseDigitContractsBatch(params);
+        const results = await purchaseDigitContractsBatch(params, {
+            shouldContinue: () => runGenerationRef.current[ct] === generation && runningLoopRef.current[ct],
+        });
         purchaseInFlightRef.current[ct] = false;
         activeStrategyIdsRef.current.clear();
         if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) {
@@ -1204,6 +1215,29 @@ const DigitTradingLabInner = () => {
     }, []);
 
     // ── Chained action: apply escape route after chain step settles ──
+    const resetPrimaryStrategyAnalysis = useCallback((strategyId: string) => {
+        delete strategyRuntimeRef.current[strategyId];
+        delete lastStrategySignalRef.current[strategyId];
+        delete strategyTriggeredGroupRef.current[strategyId];
+        pendingStrategySignalsRef.current = pendingStrategySignalsRef.current
+            .filter(candidate => candidate.strategy.id !== strategyId);
+        autoStrategyResultsRef.current = autoStrategyResultsRef.current
+            .filter(result => result.strategy.id !== strategyId);
+        activeStrategyIdsRef.current.delete(strategyId);
+        executedStrategySignalsRef.current = new Set(
+            Array.from(executedStrategySignalsRef.current)
+                .filter(key => !key.startsWith(`${strategyId}:`)),
+        );
+        if (continuousStrategyExecutionRef.current?.strategy.id === strategyId) {
+            continuousStrategyExecutionRef.current = null;
+        }
+        continuousExecutionReadyRef.current.strategy_builder = false;
+        strategyResolutionInFlightRef.current = false;
+        if (configsRef.current.strategy_builder.strategyAutoMarkets) {
+            requestStrategyScannerRestart();
+        }
+    }, [requestStrategyScannerRestart]);
+
     const resolveChainedEscape = useCallback((strategyId: string, isWin: boolean) => {
         const state = strategyChainedStateRef.current[strategyId];
         const strategy = strategiesRef.current.find(s => s.id === strategyId);
@@ -1217,7 +1251,14 @@ const DigitTradingLabInner = () => {
         else if (route === 'stay_here') { /* keep */ }
         else if (typeof route === 'object' && typeof route.goto === 'number') { state.activeIndex = route.goto; }
         if (state.activeIndex !== prevIndex) { state.consecutiveWins = 0; state.consecutiveLosses = 0; }
-    }, []);
+        if (shouldResetPrimaryStrategyAnalysis(
+            prevIndex,
+            state.activeIndex,
+            configsRef.current.strategy_builder.executionMode,
+        )) {
+            resetPrimaryStrategyAnalysis(strategyId);
+        }
+    }, [resetPrimaryStrategyAnalysis]);
 
     // ── Chained action: get action overrides if a chain step is active ──
     const getChainedActionOverrides = useCallback((strategy: StrategyRule) => {
@@ -1596,6 +1637,8 @@ const DigitTradingLabInner = () => {
                 barrier: needsBarrier ? currentBarrier : undefined,
                 duration: tradeDuration,
                 durationUnit: tradeDurationUnit,
+            }, {
+                shouldContinue: () => runGenerationRef.current[ct] === generation && runningLoopRef.current[ct],
             });
             if (result && !result.error) break; // success
             lastError = result?.error || 'Unknown error';
@@ -1900,6 +1943,7 @@ const DigitTradingLabInner = () => {
                         continuousStrategyExecutionRef.current = null;
                         continuousDigitStreamRef.current.cleanup?.();
                         continuousDigitStreamRef.current = { digits: [], decimalPlaces: null, subscriptionId: null, messageSubscription: null, cleanup: null };
+                        requestStrategyScannerRestart();
                     }
                 }
 
@@ -2072,7 +2116,7 @@ const DigitTradingLabInner = () => {
 
         if (isMultipleStrategies) strategySettlementUnsubsRef.current.add(unsubscribe);
         else unsubRefs.current[ct] = unsubscribe;
-    }, [currentCurrency, client.balance, client.loginid, executeHedgeTrade, resolveStrategySignal, run_panel, scheduleTrade, tickCount, updateSession]);
+    }, [currentCurrency, client.balance, client.loginid, executeHedgeTrade, requestStrategyScannerRestart, resolveStrategySignal, run_panel, scheduleTrade, tickCount, updateSession]);
 
     fireTradeRef.current = fireTrade;
 
@@ -6010,7 +6054,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                     {config.mmType !== 'none' && (
                         <div className='dtl__mm-row dtl__mm-row--activation'>
                             <div className='dtl__mm-field dtl__mm-field--full'>
-                                <Text size='s' color='less-prominent'>When to Start Money Management</Text>
+                                <Text size='s' color='less-prominent'>When to Apply Money Management</Text>
                                 <div className='dtl__mm-activation'>
                                     <DropdownField
                                         label=''
@@ -6053,6 +6097,48 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                         ? 'Money management kicks in after this many total trades (win or loss)'
                                         : 'Money management starts after the configured recovery wins and continues until PnL is positive.'}
                                 </Text>
+                            </div>
+                        </div>
+                    )}
+                    {config.mmType !== 'none' && (
+                        <div className='dtl__mm-row dtl__mm-row--activation'>
+                            <div className='dtl__mm-field dtl__mm-field--full'>
+                                <div className='dtl__mm-reset-heading'>
+                                    <div>
+                                        <Text size='s' color='prominent'>Reset back to base stake</Text>
+                                        <Text size='xxs' color='less-prominent'>Start a fresh money-management cycle after the selected settled result count.</Text>
+                                    </div>
+                                    <ToggleSwitch
+                                        id={`dtl-mm-reset-${contractType}`}
+                                        name='Reset back to base stake'
+                                        is_enabled={config.resetStakeEnabled}
+                                        handleToggle={() => updateConfig(contractType, { resetStakeEnabled: !config.resetStakeEnabled })}
+                                    />
+                                </div>
+                                {config.resetStakeEnabled && (
+                                    <div className='dtl__mm-reset-controls'>
+                                        <Text size='xs' color='less-prominent'>After</Text>
+                                        <NumberField
+                                            label=''
+                                            hint='Settled result count before resetting'
+                                            value={config.resetStakeCount}
+                                            onChange={value => updateConfig(contractType, { resetStakeCount: Math.max(1, Math.round(value)) })}
+                                            min={1}
+                                            step={1}
+                                            noLabel
+                                        />
+                                        <DropdownField
+                                            label=''
+                                            value={config.resetStakeTrigger}
+                                            options={[
+                                                { value: 'win', label: 'Win(s)' },
+                                                { value: 'loss', label: 'Loss(es)' },
+                                            ]}
+                                            onChange={value => updateConfig(contractType, { resetStakeTrigger: value as ResetStakeTrigger })}
+                                            noLabel
+                                        />
+                                    </div>
+                                )}
                             </div>
                         </div>
                     )}

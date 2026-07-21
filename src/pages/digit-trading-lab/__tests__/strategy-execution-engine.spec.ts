@@ -7,6 +7,7 @@ import {
     applyIndependentStrategyResult,
     getHedgeCompatibilityError,
     getSelectedExecutionStrategies,
+    shouldResetPrimaryStrategyAnalysis,
 } from '../strategy-execution-engine';
 
 const strategy = (id: string, action: 'over' | 'under' | 'even', actionValue: number) => normalizeStrategyRule({
@@ -28,6 +29,13 @@ describe('Trading Lab saved-strategy execution', () => {
             .toEqual([second]);
         expect(getSelectedExecutionStrategies([first, disabled], { mode: 'hedging', selectedStrategyIds: ['first', 'second'] }))
             .toEqual([first]);
+    });
+
+    it('requires fresh primary analysis only when a chain returns under condition-based execution', () => {
+        expect(shouldResetPrimaryStrategyAnalysis(2, 0, 'conditions')).toBe(true);
+        expect(shouldResetPrimaryStrategyAnalysis(2, 0, 'continuous')).toBe(false);
+        expect(shouldResetPrimaryStrategyAnalysis(1, 1, 'conditions')).toBe(false);
+        expect(shouldResetPrimaryStrategyAnalysis(0, 0, 'conditions')).toBe(false);
     });
 
     it('accepts hedge legs with the same setup and different predictions', () => {

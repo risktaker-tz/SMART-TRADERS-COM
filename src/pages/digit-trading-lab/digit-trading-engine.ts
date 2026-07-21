@@ -12,6 +12,7 @@ export type TickSpeed = 'normal' | 'medium' | 'fast';
 export type ExecutionMode = 'conditions' | 'continuous';
 export type DurationUnit = 't' | 's' | 'm' | 'h' | 'd';
 export type ActivationTrigger = 'loss' | 'win' | 'recovery_win' | 'drawdown' | 'total_trades' | 'profit_target';
+export type ResetStakeTrigger = 'win' | 'loss';
 export type PredictionSide = 'over' | 'under' | 'even' | 'odd' | 'matches' | 'differs' | 'rise' | 'fall' | 'only_ups' | 'only_downs';
 export type StakeMode = 'fixed' | 'percentage';
 export type EntryCondition = 'none' | 'second_least_to_least';
@@ -38,6 +39,9 @@ export interface ContractTypeConfig {
     mmParam: number;
     activationTrigger: ActivationTrigger | null;
     activationCount: number;
+    resetStakeEnabled: boolean;
+    resetStakeTrigger: ResetStakeTrigger;
+    resetStakeCount: number;
     tickSpeed: TickSpeed;
     executionMode: ExecutionMode;
     prediction: PredictionSide | null;
@@ -70,6 +74,10 @@ export interface SessionState {
     lastProfit: number;
     isWaitingForSettlement: boolean;
     mmActiveTrades: number; // trades executed while MM activation condition is continuously true
+    mmResetWins: number;
+    mmResetLosses: number;
+    mmCycleStartPnl: number;
+    mmCycleStartTrades: number;
 }
 
 // ───────────── Defaults ─────────────
@@ -85,6 +93,9 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     mmParam: 2,
     activationTrigger: null,
     activationCount: 1,
+    resetStakeEnabled: true,
+    resetStakeTrigger: 'win',
+    resetStakeCount: 1,
     tickSpeed: 'normal',
     executionMode: 'conditions',
     durationUnit: 't',
@@ -112,6 +123,10 @@ export const DEFAULT_SESSION: SessionState = {
     lastProfit: 0,
     isWaitingForSettlement: false,
     mmActiveTrades: 0,
+    mmResetWins: 0,
+    mmResetLosses: 0,
+    mmCycleStartPnl: 0,
+    mmCycleStartTrades: 0,
 };
 
 // ───────────── Mapping: prediction → Deriv contract_type ─────────────
@@ -283,7 +298,8 @@ export function calculateNextStake(
         activationTrigger, activationCount,
         consecutiveLosses, consecutiveWins,
         isRecoveryMode, recoveryWins,
-        session.sessionPnl, session.totalTrades,
+        session.sessionPnl - (session.mmCycleStartPnl ?? 0),
+        session.totalTrades - (session.mmCycleStartTrades ?? 0),
         session.mmActiveTrades,
     );
 
@@ -316,11 +332,11 @@ export function calculateNextStake(
 
 /**
  * Only result-independent fixed-stake trades may safely overlap settlement.
- * Normal mode is result-serial. Medium and Fast keep their selected pace while
- * settled results update the shared money-management state in the background.
+ * Result-dependent stake modes stay serial so every next stake uses the latest
+ * settled outcome; medium and fast resume at their selected pace afterwards.
  */
-export function canOpenBeforeSettlement(speed: TickSpeed, _mmType: MmType): boolean {
-    return speed !== 'normal';
+export function canOpenBeforeSettlement(speed: TickSpeed, mmType: MmType): boolean {
+    return speed !== 'normal' && mmType === 'none';
 }
 
 function getActivationLevel(
@@ -422,6 +438,17 @@ export function processTradeResult(
 ): { session: SessionState; shouldStop: boolean; stopReason: string | null; nextStake: number } {
     const newSession = { ...session };
     const isWin = profit > 0;
+    const wasMoneyManagementActive = config.mmType !== 'none' && getActivationLevel(
+        config.activationTrigger,
+        config.activationCount,
+        session.consecutiveLosses,
+        session.consecutiveWins,
+        session.isRecoveryMode,
+        session.recoveryWins,
+        session.sessionPnl - (session.mmCycleStartPnl ?? 0),
+        session.totalTrades - (session.mmCycleStartTrades ?? 0),
+        session.mmActiveTrades,
+    ) > 0;
 
     newSession.totalTrades += 1;
     newSession.sessionPnl = Math.round((newSession.sessionPnl + profit) * 100) / 100;
@@ -506,19 +533,52 @@ export function processTradeResult(
 
     // Update mmActiveTrades: increment if activation condition is met, reset if not.
     // This drives evolving MM levels for drawdown/profit_target triggers.
+    const cyclePnl = newSession.sessionPnl - (newSession.mmCycleStartPnl ?? 0);
     if (config.activationTrigger === 'drawdown') {
         const threshold = Math.max(0.01, Math.abs(config.activationCount || 1));
-        newSession.mmActiveTrades = newSession.sessionPnl <= -threshold
+        newSession.mmActiveTrades = cyclePnl <= -threshold
             ? newSession.mmActiveTrades + 1
             : 0;
     } else if (config.activationTrigger === 'profit_target') {
         const threshold = Math.max(0.01, Math.abs(config.activationCount || 1));
-        newSession.mmActiveTrades = newSession.sessionPnl >= threshold
+        newSession.mmActiveTrades = cyclePnl >= threshold
             ? newSession.mmActiveTrades + 1
             : 0;
     } else {
         // For consecutive-based triggers, mmActiveTrades is unused — keep at 0
         newSession.mmActiveTrades = 0;
+    }
+
+    if (config.resetStakeEnabled && wasMoneyManagementActive) {
+        if (isWin) {
+            newSession.mmResetWins = (newSession.mmResetWins ?? 0) + 1;
+            newSession.mmResetLosses = 0;
+        } else {
+            newSession.mmResetLosses = (newSession.mmResetLosses ?? 0) + 1;
+            newSession.mmResetWins = 0;
+        }
+
+        const resetCount = Math.max(1, Math.floor(config.resetStakeCount || 1));
+        const reachedReset = config.resetStakeTrigger === 'loss'
+            ? newSession.mmResetLosses >= resetCount
+            : newSession.mmResetWins >= resetCount;
+        if (reachedReset) {
+            newSession.consecutiveLosses = 0;
+            newSession.consecutiveWins = 0;
+            newSession.consecutiveWinProfit = 0;
+            newSession.isRecoveryMode = false;
+            newSession.recoveryWins = 0;
+            newSession.recoveryCompleted = false;
+            newSession.lossStreakAccumulatedLoss = 0;
+            newSession.mmActiveTrades = 0;
+            newSession.mmResetWins = 0;
+            newSession.mmResetLosses = 0;
+            newSession.mmCycleStartPnl = newSession.sessionPnl;
+            newSession.mmCycleStartTrades = newSession.totalTrades;
+        }
+    } else if (!wasMoneyManagementActive) {
+        newSession.mmResetWins = 0;
+        newSession.mmResetLosses = 0;
     }
 
     const nextStake = calculateNextStake(config, newSession, 0); // balance passed from caller
@@ -791,8 +851,13 @@ export interface DigitContractPurchaseResult {
     error?: string;
 }
 
+export interface PurchaseExecutionControl {
+    shouldContinue?: () => boolean;
+}
+
 export async function purchaseDigitContract(
     params: DigitContractPurchaseParams,
+    control: PurchaseExecutionControl = {},
 ): Promise<DigitContractPurchaseResult | null> {
     if (!api_base?.api) return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'API not connected' };
 
@@ -846,6 +911,10 @@ export async function purchaseDigitContract(
 
     if (!proposalId) {
         return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'No proposal ID received' };
+    }
+
+    if (control.shouldContinue && !control.shouldContinue()) {
+        return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Purchase cancelled before buy' };
     }
 
     // ── Step 2: Buy using the proposal ID ──
@@ -1067,6 +1136,7 @@ export function saveAnalysisPrefs(data: { contractType: DigitContractType; tickC
 // prevents a known-invalid leg from leaving the user with a partial hedge.
 export async function purchaseDigitContractsBatch(
     params: DigitContractPurchaseParams[],
+    control: PurchaseExecutionControl = {},
 ): Promise<DigitContractPurchaseResult[]> {
     if (!params.length) return [];
     if (!api_base?.api) {
@@ -1128,9 +1198,22 @@ export async function purchaseDigitContractsBatch(
         }));
     }
 
+    if (control.shouldContinue && !control.shouldContinue()) {
+        return params.map(() => ({
+            contract_id: '',
+            buy_price: 0,
+            payout: 0,
+            balance_after: 0,
+            error: 'Hedge purchase cancelled before buy',
+        }));
+    }
+
     return Promise.all(proposals.map(async (proposal, index) => {
         if (!('proposalId' in proposal)) {
             return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Hedge proposal unavailable' };
+        }
+        if (control.shouldContinue && !control.shouldContinue()) {
+            return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Hedge purchase cancelled before buy' };
         }
         try {
             const response: any = await api_base.api.send({ buy: proposal.proposalId, price: proposal.askPrice });
