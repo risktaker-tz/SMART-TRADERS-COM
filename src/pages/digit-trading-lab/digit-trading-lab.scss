@@ -2181,6 +2181,127 @@
     }
 }
 
+// Strategy paths use progressive disclosure: each numbered IF block owns its
+// confirmation, while route and entry controls stay hidden until requested.
+.dtl {
+    &__strategy-legacy-editor {
+        display: none;
+    }
+
+    &__strategy-condition-group {
+        padding: 0.9rem 0 1rem 1rem;
+        border-left: 3px solid rgba(20, 184, 166, 0.45);
+
+        & + & {
+            padding-top: 1rem;
+            border-top: 1px dashed rgba(20, 184, 166, 0.3);
+        }
+    }
+
+    &__strategy-condition-row {
+        grid-template-columns: 4.5rem minmax(0, 1fr);
+        align-items: start;
+        padding: 0.75rem;
+        border: 1px solid var(--border-disabled);
+        border-radius: 6px;
+        background: var(--general-main-1);
+    }
+
+    &__strategy-condition-row > &__strategy-composer {
+        grid-column: 2;
+        grid-row: 1;
+    }
+
+    &__strategy-block-confirmation {
+        grid-column: 2;
+        grid-row: 2;
+        margin-top: 0.65rem;
+
+        summary {
+            list-style-position: inside;
+        }
+    }
+
+    &__strategy-condition-actions {
+        grid-column: 2;
+        grid-row: 3;
+        justify-self: end;
+        margin-top: 0.6rem;
+    }
+
+    &__strategy-branch-chain {
+        margin-top: 0.85rem;
+        padding: 0.75rem;
+        border-top: 1px solid var(--border-disabled);
+    }
+
+    &__strategy-trade-block--branch {
+        margin-top: 0.5rem;
+        padding: 0.85rem;
+        border: 1px solid var(--border-disabled);
+        border-radius: 6px;
+        background: var(--general-main-2);
+    }
+
+    &__strategy-entry-point--inside-action {
+        margin-top: 0.75rem;
+        padding-top: 0.75rem;
+        border-top: 1px solid var(--border-disabled);
+    }
+
+    &__strategy-after-trade-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        margin-top: 1rem;
+        padding-top: 1rem;
+        border-top: 1px solid var(--border-disabled);
+
+        > div {
+            display: grid;
+            gap: 0.2rem;
+        }
+
+        > div > span {
+            color: var(--text-less-prominent);
+            font-size: 0.8rem;
+        }
+
+        .dtl__strategy-chained-add-btn {
+            width: 2.4rem;
+            height: 2.4rem;
+        }
+    }
+}
+
+@media screen and (max-width: 520px) {
+    .dtl {
+        &__strategy-condition-group {
+            padding-left: 0.5rem;
+        }
+
+        &__strategy-condition-row {
+            grid-template-columns: 3.8rem minmax(0, 1fr);
+            padding: 0.55rem;
+        }
+
+        &__strategy-block-confirmation,
+        &__strategy-condition-actions {
+            grid-column: 1 / -1;
+        }
+
+        &__strategy-condition-actions {
+            justify-self: end;
+        }
+
+        &__strategy-branch-chain,
+        &__strategy-trade-block--branch {
+            padding: 0.65rem;
+        }
+    }
+}
+
 // ═══════════════════════════════════════════════════════════════
 // BARRIER MODE TOGGLE (ConfigSection)
 // ═══════════════════════════════════════════════════════════════

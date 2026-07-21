@@ -71,12 +71,10 @@ import {
     CandleDirection,
     CandleTimeframeUnit,
     ChainedAction,
-    ChainedActionRoute,
     CHAINED_EXECUTION_MODE_OPTIONS,
     ChainedActionExecutionMode,
     ComparisonTargetMode,
     ConditionCountMode,
-    ConditionGroup,
     conditionRequiresValue,
     CONFIRMATION_MODE_OPTIONS,
     ConfirmationMode,
@@ -115,7 +113,6 @@ import {
     parseChainedRoute,
     PERCENTAGE_RANK_OPTIONS,
     PercentageRank,
-    getRankedDigits,
     getRankedDigitsFromDigits,
     RANKED_DIGIT_TEST_OPTIONS,
     RankedDigitTest,
@@ -135,6 +132,8 @@ import {
     StrategyRule,
     StrategySignal,
     StrategySignalCandidate,
+    StrategyEntryPoint,
+    SetupChain,
 } from './strategy-builder-engine';
 import {
     AppliedPrice,
@@ -158,6 +157,7 @@ import {
     getSelectedExecutionStrategies,
     loadStrategyExecutionSettings,
     saveStrategyExecutionSettings,
+    resolveStrategySignalLatch,
     shouldResetPrimaryStrategyAnalysis,
     StrategyExecutionSettings,
     StrategyPortfolioMode,
@@ -496,6 +496,7 @@ const DigitTradingLabInner = () => {
     const lastResolvedDigitsRef = useRef<number[]>([]);
     const activeStrategyIdsRef = useRef<Set<string>>(new Set());
     const executedStrategySignalsRef = useRef<Set<string>>(new Set());
+    const strategySignalLatchesRef = useRef<Record<string, boolean>>({});
     const continuousExecutionReadyRef = useRef<Record<DigitContractType, boolean>>({
         over_under: false,
         even_odd: false,
@@ -701,6 +702,7 @@ const DigitTradingLabInner = () => {
             autoStrategyResultsRef.current = [];
             activeStrategyIdsRef.current.clear();
             executedStrategySignalsRef.current.clear();
+            strategySignalLatchesRef.current = {};
             continuousExecutionReadyRef.current.strategy_builder = false;
             continuousStrategyExecutionRef.current = null;
             continuousDigitStreamRef.current.cleanup?.();
@@ -848,25 +850,29 @@ const DigitTradingLabInner = () => {
                     serverEpoch,
                 );
             }
-            const entryCondition = strategy.entryPoint.condition;
-            const entryRequirement = getConfirmationRequirement(strategy.entryPoint.confirmation);
-            if (strategy.entryPoint.enabled && entryRequirement) {
-                externalConfirmations[entryCondition.id] = evaluateExternalConfirmation(
-                    strategy.entryPoint.confirmation,
-                    await getCandles(entryRequirement.granularity, entryRequirement.count),
-                    quotesRef.current,
-                    serverEpoch,
-                );
-            }
-            let entrySignal: StrategySignal = { matched: false, signalKey: '' };
-            if (strategy.entryPoint.enabled) {
-                if (strategy.entryPoint.source === 'strike') {
+            const groupEntrySignals: Record<string, StrategySignal | undefined> = {};
+            for (let groupIndex = 0; groupIndex < strategy.conditionGroups.length; groupIndex++) {
+                const group = strategy.conditionGroups[groupIndex];
+                const entryPoint = group.entryPoint || (groupIndex === 0 ? strategy.entryPoint : undefined);
+                if (!entryPoint?.enabled) continue;
+                const entryCondition = entryPoint.condition;
+                const entryRequirement = getConfirmationRequirement(entryPoint.confirmation);
+                if (entryRequirement) {
+                    externalConfirmations[entryCondition.id] = evaluateExternalConfirmation(
+                        entryPoint.confirmation,
+                        await getCandles(entryRequirement.granularity, entryRequirement.count),
+                        quotesRef.current,
+                        serverEpoch,
+                    );
+                }
+                let entrySignal: StrategySignal = { matched: false, signalKey: '' };
+                if (entryPoint.source === 'strike') {
                     const latestQuote = Number(quotesRef.current[quotesRef.current.length - 1]);
-                    const target = strategy.entryPoint.strikeValue;
-                    const matched = strategy.entryPoint.strikeOperator === 'equal'
+                    const target = entryPoint.strikeValue;
+                    const matched = entryPoint.strikeOperator === 'equal'
                         ? latestQuote === target
-                        : strategy.entryPoint.strikeOperator === 'below' ? latestQuote < target : latestQuote > target;
-                    entrySignal = { matched, signalKey: matched ? `strike:${strategy.id}:${latestQuote}` : '' };
+                        : entryPoint.strikeOperator === 'below' ? latestQuote < target : latestQuote > target;
+                    entrySignal = { matched, signalKey: matched ? `strike:${strategy.id}:${group.id}:${latestQuote}` : '' };
                 } else if (CANDLE_ANALYSIS_SOURCES.has(entryCondition.source)) {
                     const granularity = getConditionGranularity(entryCondition);
                     entrySignal = evaluateCandleBackedCondition(
@@ -886,7 +892,10 @@ const DigitTradingLabInner = () => {
                 } else {
                     entrySignal = evaluateStrategyCondition(entryCondition, quotesRef.current, decimalPlacesRef.current);
                 }
+                groupEntrySignals[group.id] = entrySignal;
             }
+            const entrySignal = groupEntrySignals[strategy.conditionGroups[0]?.id]
+                || { matched: false, signalKey: '' };
             const runtimeResult = advanceStrategyChainRuntime(
                 strategy,
                 conditionSignals,
@@ -897,10 +906,33 @@ const DigitTradingLabInner = () => {
                 strategyRuntimeRef.current[strategy.id],
                 externalConfirmations,
                 entrySignal,
+                groupEntrySignals,
             );
             strategyRuntimeRef.current[strategy.id] = runtimeResult.state;
-            if (runtimeResult.signal.matched) strategyTriggeredGroupRef.current[strategy.id] = runtimeResult.triggeredGroupIndex;
-            candidates.push({ strategy, signal: runtimeResult.signal });
+            let acceptedSignal = runtimeResult.signal;
+            let signalOffset = 0;
+            strategy.conditionGroups.forEach((group, groupIndex) => {
+                const setupIsActive = conditionSignals[signalOffset]?.matched === true
+                    || (runtimeResult.signal.matched && runtimeResult.triggeredGroupIndex === groupIndex);
+                signalOffset += group.conditions.length;
+                const latchKey = `${strategy.id}:${group.id}`;
+                const latchResult = resolveStrategySignalLatch(
+                    strategySignalLatchesRef.current[latchKey] === true,
+                    setupIsActive,
+                    runtimeResult.signal.matched && runtimeResult.triggeredGroupIndex === groupIndex,
+                );
+                if (latchResult.latched) strategySignalLatchesRef.current[latchKey] = true;
+                else delete strategySignalLatchesRef.current[latchKey];
+                if (
+                    runtimeResult.signal.matched &&
+                    runtimeResult.triggeredGroupIndex === groupIndex &&
+                    !latchResult.accepted
+                ) {
+                    acceptedSignal = { matched: false, signalKey: '' };
+                }
+            });
+            if (acceptedSignal.matched) strategyTriggeredGroupRef.current[strategy.id] = runtimeResult.triggeredGroupIndex;
+            candidates.push({ strategy, signal: acceptedSignal });
         }
 
         const resolution = resolveFreshStrategySignals(candidates, lastStrategySignalRef.current);
@@ -1228,6 +1260,9 @@ const DigitTradingLabInner = () => {
             Array.from(executedStrategySignalsRef.current)
                 .filter(key => !key.startsWith(`${strategyId}:`)),
         );
+        Object.keys(strategySignalLatchesRef.current)
+            .filter(key => key.startsWith(`${strategyId}:`))
+            .forEach(key => delete strategySignalLatchesRef.current[key]);
         if (continuousStrategyExecutionRef.current?.strategy.id === strategyId) {
             continuousStrategyExecutionRef.current = null;
         }
@@ -1296,7 +1331,9 @@ const DigitTradingLabInner = () => {
         const isFast = config.tickSpeed === 'fast';
         const isContinuous = config.executionMode === 'continuous';
         const isMultipleStrategies = ct === 'strategy_builder' && strategyExecutionSettingsRef.current.mode === 'multiple';
-        const canOverlapContracts = isMultipleStrategies || canOpenBeforeSettlement(config.tickSpeed, config.mmType);
+        const canOverlapContracts = ct === 'strategy_builder'
+            ? isMultipleStrategies || isContinuous
+            : canOpenBeforeSettlement(config.tickSpeed, config.mmType);
         let strategyResolutionReserved = false;
 
         const releaseStrategyReservation = () => {
@@ -2163,6 +2200,7 @@ const DigitTradingLabInner = () => {
             stayOnWinnerMarketRef.current = null;
             activeStrategyIdsRef.current.clear();
             executedStrategySignalsRef.current.clear();
+            strategySignalLatchesRef.current = {};
             strategyResolutionInFlightRef.current = false;
             chainImmCounterRef.current = 0;
             strategyOpenContractCountRef.current = {};
@@ -2223,8 +2261,7 @@ const DigitTradingLabInner = () => {
         } catch { /* non-critical */ }
 
         if (config.tickSpeed !== 'fast') {
-            const initialDelay = config.tickSpeed === 'medium' ? 175 : 300;
-            scheduleTrade(ct, generation, initialDelay);
+            scheduleTrade(ct, generation, getTickDelay(config.tickSpeed));
         }
     }, [client.balance, run_panel, scheduleTrade, summary_card, transactions]);
 
@@ -2255,6 +2292,7 @@ const DigitTradingLabInner = () => {
             autoStrategyResultsRef.current = [];
             activeStrategyIdsRef.current.clear();
             executedStrategySignalsRef.current.clear();
+            strategySignalLatchesRef.current = {};
             strategyResolutionInFlightRef.current = false;
             strategyAutoScannerCleanupRef.current();
             strategySettlementUnsubsRef.current.forEach(unsubscribe => unsubscribe());
@@ -2680,9 +2718,10 @@ const DigitTradingLabInner = () => {
                         }));
                         state.strategies.forEach(strategy => {
                             const stagedConditions = strategy.conditionGroups.flatMap(group => group.conditions);
-                            if (strategy.entryPoint.enabled && strategy.entryPoint.source !== 'strike') {
-                                stagedConditions.push(strategy.entryPoint.condition);
-                            }
+                            strategy.conditionGroups.forEach((group, groupIndex) => {
+                                const entryPoint = group.entryPoint || (groupIndex === 0 ? strategy.entryPoint : undefined);
+                                if (entryPoint?.enabled && entryPoint.source !== 'strike') stagedConditions.push(entryPoint.condition);
+                            });
                             stagedConditions.forEach(condition => {
                                 if (CANDLE_ANALYSIS_SOURCES.has(condition.source)) {
                                     const granularity = getConditionGranularity(condition);
@@ -2697,11 +2736,15 @@ const DigitTradingLabInner = () => {
                                     Math.max(candleRequirements.get(requirement.granularity) || 0, requirement.count),
                                 );
                             });
-                            const entryRequirement = getConfirmationRequirement(strategy.entryPoint.confirmation);
-                            if (strategy.entryPoint.enabled && entryRequirement) candleRequirements.set(
-                                entryRequirement.granularity,
-                                Math.max(candleRequirements.get(entryRequirement.granularity) || 0, entryRequirement.count),
-                            );
+                            strategy.conditionGroups.forEach((group, groupIndex) => {
+                                const entryPoint = group.entryPoint || (groupIndex === 0 ? strategy.entryPoint : undefined);
+                                if (!entryPoint?.enabled) return;
+                                const entryRequirement = getConfirmationRequirement(entryPoint.confirmation);
+                                if (entryRequirement) candleRequirements.set(
+                                    entryRequirement.granularity,
+                                    Math.max(candleRequirements.get(entryRequirement.granularity) || 0, entryRequirement.count),
+                                );
+                            });
                         });
 
                         for (const [granularity, requestedCount] of candleRequirements) {
@@ -2743,25 +2786,29 @@ const DigitTradingLabInner = () => {
                                     nowEpoch,
                                 );
                             });
-                            const entryCondition = strategy.entryPoint.condition;
-                            const entryRequirement = getConfirmationRequirement(strategy.entryPoint.confirmation);
-                            if (strategy.entryPoint.enabled && entryRequirement) {
-                                externalConfirmations[entryCondition.id] = evaluateExternalConfirmation(
-                                    strategy.entryPoint.confirmation,
-                                    state.candles[String(entryRequirement.granularity)]?.candles || [],
-                                    quoteSnapshot,
-                                    nowEpoch,
-                                );
-                            }
-                            let entrySignal: StrategySignal = { matched: false, signalKey: '' };
-                            if (strategy.entryPoint.enabled) {
-                                if (strategy.entryPoint.source === 'strike') {
+                            const groupEntrySignals: Record<string, StrategySignal | undefined> = {};
+                            for (let groupIndex = 0; groupIndex < strategy.conditionGroups.length; groupIndex++) {
+                                const group = strategy.conditionGroups[groupIndex];
+                                const entryPoint = group.entryPoint || (groupIndex === 0 ? strategy.entryPoint : undefined);
+                                if (!entryPoint?.enabled) continue;
+                                const entryCondition = entryPoint.condition;
+                                const entryRequirement = getConfirmationRequirement(entryPoint.confirmation);
+                                if (entryRequirement) {
+                                    externalConfirmations[entryCondition.id] = evaluateExternalConfirmation(
+                                        entryPoint.confirmation,
+                                        state.candles[String(entryRequirement.granularity)]?.candles || [],
+                                        quoteSnapshot,
+                                        nowEpoch,
+                                    );
+                                }
+                                let entrySignal: StrategySignal = { matched: false, signalKey: '' };
+                                if (entryPoint.source === 'strike') {
                                     const latestQuote = Number(quoteSnapshot[quoteSnapshot.length - 1]);
-                                    const target = strategy.entryPoint.strikeValue;
-                                    const matched = strategy.entryPoint.strikeOperator === 'equal'
+                                    const target = entryPoint.strikeValue;
+                                    const matched = entryPoint.strikeOperator === 'equal'
                                         ? latestQuote === target
-                                        : strategy.entryPoint.strikeOperator === 'below' ? latestQuote < target : latestQuote > target;
-                                    entrySignal = { matched, signalKey: matched ? `strike:${strategy.id}:${latestQuote}` : '' };
+                                        : entryPoint.strikeOperator === 'below' ? latestQuote < target : latestQuote > target;
+                                    entrySignal = { matched, signalKey: matched ? `strike:${strategy.id}:${group.id}:${latestQuote}` : '' };
                                 } else if (CANDLE_ANALYSIS_SOURCES.has(entryCondition.source)) {
                                     const granularity = getConditionGranularity(entryCondition);
                                     entrySignal = evaluateCandleBackedCondition(
@@ -2781,7 +2828,10 @@ const DigitTradingLabInner = () => {
                                 } else {
                                     entrySignal = evaluateStrategyCondition(entryCondition, quoteSnapshot, state.decimalPlaces);
                                 }
+                                groupEntrySignals[group.id] = entrySignal;
                             }
+                            const entrySignal = groupEntrySignals[strategy.conditionGroups[0]?.id]
+                                || { matched: false, signalKey: '' };
                             const runtimeResult = advanceStrategyChainRuntime(
                                 strategy,
                                 conditionSignals,
@@ -2792,23 +2842,51 @@ const DigitTradingLabInner = () => {
                                 state.runtime[strategy.id],
                                 externalConfirmations,
                                 entrySignal,
+                                groupEntrySignals,
                             );
                             state.runtime[strategy.id] = runtimeResult.state;
-                            if (runtimeResult.signal.matched) state.triggeredGroups[strategy.id] = runtimeResult.triggeredGroupIndex;
+                            let acceptedSignal = runtimeResult.signal;
+                            let signalOffset = 0;
+                            strategy.conditionGroups.forEach((group, groupIndex) => {
+                                const setupIsActive = conditionSignals[signalOffset]?.matched === true
+                                    || (runtimeResult.signal.matched && runtimeResult.triggeredGroupIndex === groupIndex);
+                                signalOffset += group.conditions.length;
+                                const latchKey = `${strategy.id}:${group.id}:${state.symbol}`;
+                                const latchResult = resolveStrategySignalLatch(
+                                    strategySignalLatchesRef.current[latchKey] === true,
+                                    setupIsActive,
+                                    runtimeResult.signal.matched && runtimeResult.triggeredGroupIndex === groupIndex,
+                                );
+                                if (latchResult.latched) strategySignalLatchesRef.current[latchKey] = true;
+                                else delete strategySignalLatchesRef.current[latchKey];
+                                if (
+                                    runtimeResult.signal.matched &&
+                                    runtimeResult.triggeredGroupIndex === groupIndex &&
+                                    !latchResult.accepted
+                                ) {
+                                    acceptedSignal = { matched: false, signalKey: '' };
+                                }
+                            });
+                            if (acceptedSignal.matched) state.triggeredGroups[strategy.id] = runtimeResult.triggeredGroupIndex;
                             const signalResolution = resolveFreshStrategySignals(
-                                [{ strategy, signal: runtimeResult.signal }],
+                                [{ strategy, signal: acceptedSignal }],
                                 lastStrategySignalRef.current,
                             );
                             lastStrategySignalRef.current = signalResolution.consumedSignals;
                             if (signalResolution.triggered && !activeStrategyIdsRef.current.has(strategy.id)) {
                                 // Pre-compute ranked barrier at signal time from the market's live digit buffer.
                                 let rankedBarrierDigit: number | null = null;
-                                if (strategy.actionBarrierMode === 'ranked') {
+                                const triggeredGroupIndex = state.triggeredGroups[strategy.id] ?? 0;
+                                const actionOverride = strategy.conditionGroups[triggeredGroupIndex]?.actionOverride;
+                                const effectiveBarrierMode = actionOverride?.actionBarrierMode || strategy.actionBarrierMode;
+                                const effectiveBarrierLookback = actionOverride?.actionBarrierLookback || strategy.actionBarrierLookback;
+                                const effectiveBarrierRank = actionOverride?.actionBarrierRank || strategy.actionBarrierRank;
+                                if (effectiveBarrierMode === 'ranked') {
                                     try {
                                         const ranked = getRankedDigitsFromDigits(
                                             state.digits,
-                                            strategy.actionBarrierLookback || 1000,
-                                            strategy.actionBarrierRank || 'most_1',
+                                            effectiveBarrierLookback || 1000,
+                                            effectiveBarrierRank || 'most_1',
                                         );
                                         if (ranked?.length && typeof ranked[0] === 'number') {
                                             rankedBarrierDigit = ranked[0];
@@ -2827,7 +2905,7 @@ const DigitTradingLabInner = () => {
                                     signalKey: signalResolution.triggered.signal.signalKey,
                                     digits: [...state.digits],
                                     rankedBarrierDigit,
-                                    triggeredGroupIndex: state.triggeredGroups[strategy.id] ?? 0,
+                                    triggeredGroupIndex,
                                 });
                                 if (configsRef.current.strategy_builder.tickSpeed === 'fast') {
                                     scheduleTrade('strategy_builder', runGenerationRef.current.strategy_builder, 0);
@@ -3853,6 +3931,33 @@ const toStrategyDraft = (strategy: StrategyRule): StrategyDraft => ({
             breakout: condition.breakout ? { ...condition.breakout, landing: { ...condition.breakout.landing } } : undefined,
             confirmation: condition.confirmation ? { ...condition.confirmation, landing: { ...condition.confirmation.landing }, reappearanceLanding: { ...condition.confirmation.reappearanceLanding } } : undefined,
         })),
+        setupChain: group.setupChain
+            ? { ...group.setupChain, routes: group.setupChain.routes.map(route => ({ ...route })) }
+            : undefined,
+        entryPoint: group.entryPoint
+            ? {
+                ...group.entryPoint,
+                condition: {
+                    ...group.entryPoint.condition,
+                    breakout: group.entryPoint.condition.breakout
+                        ? { ...group.entryPoint.condition.breakout, landing: { ...group.entryPoint.condition.breakout.landing } }
+                        : undefined,
+                    confirmation: group.entryPoint.condition.confirmation
+                        ? {
+                            ...group.entryPoint.condition.confirmation,
+                            landing: { ...group.entryPoint.condition.confirmation.landing },
+                            reappearanceLanding: { ...group.entryPoint.condition.confirmation.reappearanceLanding },
+                        }
+                        : undefined,
+                },
+                breakout: { ...group.entryPoint.breakout, landing: { ...group.entryPoint.breakout.landing } },
+                confirmation: {
+                    ...group.entryPoint.confirmation,
+                    landing: { ...group.entryPoint.confirmation.landing },
+                    reappearanceLanding: { ...group.entryPoint.confirmation.reappearanceLanding },
+                },
+            }
+            : undefined,
         actionOverride: group.actionOverride ? { ...group.actionOverride } : undefined,
     })),
     breakout: { ...strategy.breakout, landing: { ...strategy.breakout.landing } },
@@ -3964,12 +4069,10 @@ const LandingRuleEditor: React.FC<{
 );
 
 const BlockConfirmationEditor: React.FC<{
-    breakout: StrategyRule['breakout'];
     confirmation: StrategyConfirmation;
-    onBreakoutChange: (breakout: StrategyRule['breakout']) => void;
     onConfirmationChange: (confirmation: StrategyConfirmation) => void;
     label?: string;
-}> = ({ breakout, confirmation, onBreakoutChange, onConfirmationChange, label = 'THEN CONFIRM' }) => {
+}> = ({ confirmation, onConfirmationChange, label = 'THEN CONFIRM' }) => {
     const usesMovement = ['exact_same', 'at_least_same', 'exact_opposite', 'at_least_opposite', 'sequence_breakout'].includes(confirmation.mode);
     const usesDigitBreakout = ['digit_sequence_breakout', 'breakout_reappearance', 'breakout_reappearance_second_breakout'].includes(confirmation.mode);
     const usesReappearance = ['breakout_reappearance', 'breakout_reappearance_second_breakout'].includes(confirmation.mode);
@@ -4007,7 +4110,7 @@ const BlockConfirmationEditor: React.FC<{
     };
     return (
         <details className='dtl__strategy-block-confirmation'>
-            <summary>{confirmation.mode === 'none' && !breakout.enabled ? 'Add optional confirmation' : 'Edit block confirmation'}</summary>
+            <summary>{confirmation.mode === 'none' ? 'No confirmation (optional)' : 'Edit confirmation'}</summary>
             <div className='dtl__strategy-block-confirmation-body'>
                 <div className='dtl__strategy-composer dtl__strategy-composer--nested'>
                     <span className='dtl__strategy-keyword'>{label}</span>
@@ -4111,13 +4214,6 @@ const BlockConfirmationEditor: React.FC<{
                         </>
                     )}
                 </div>
-                <label className='dtl__strategy-landing-toggle'>
-                    <input type='checkbox' checked={breakout.enabled} onChange={event => onBreakoutChange({ ...breakout, enabled: event.target.checked })} />
-                    <span className='dtl__strategy-auto-track' aria-hidden='true' />
-                    <span>Wait for breakout landing</span>
-                    <span className='dtl__strategy-landing-status'>{breakout.enabled ? 'Enabled' : 'Optional'}</span>
-                </label>
-                {breakout.enabled && <LandingRuleEditor landing={breakout.landing} onChange={landing => onBreakoutChange({ ...breakout, landing })} />}
                 {usesLanding && (
                     <>
                         <label className='dtl__strategy-landing-toggle'>
@@ -4637,9 +4733,7 @@ const StrategyConditionEditor: React.FC<{
             </div>
             {showBlockConfirmation && (
                 <BlockConfirmationEditor
-                    breakout={condition.breakout!}
                     confirmation={condition.confirmation!}
-                    onBreakoutChange={breakout => update({ breakout })}
                     onConfirmationChange={confirmation => update({ confirmation })}
                 />
             )}
@@ -4669,6 +4763,387 @@ const StrategyConditionEditor: React.FC<{
                 )}
             </div>}
         </div>
+    );
+};
+
+const BranchChainEditor: React.FC<{
+    chain: SetupChain;
+    conditions: StrategyCondition[];
+    onChange: (chain: SetupChain) => void;
+}> = ({ chain, conditions, onChange }) => {
+    const blocks = conditions.map((condition, index) => ({ value: condition.id, label: `Block ${index + 1}` }));
+    const targets = [
+        { value: 'next', label: 'Then next block' },
+        { value: 'execute', label: 'Then trade' },
+        { value: 'reset', label: 'Then restart this branch' },
+        ...blocks.map(block => ({ value: block.value, label: `Then ${block.label}` })),
+    ];
+    const normalizedStart = blocks.some(block => block.value === chain.startBlockId)
+        ? chain.startBlockId
+        : blocks[0]?.value || '';
+
+    return (
+        <section className='dtl__strategy-branch-chain'>
+            <div className='dtl__strategy-composer dtl__strategy-composer--nested'>
+                <span className='dtl__strategy-keyword'>CHAIN OF CONFIRMATION</span>
+                <DropdownField
+                    label='Chain confirmation mode'
+                    value={chain.mode}
+                    options={[
+                        { value: 'sequential', label: 'Follow Block to Block' },
+                        { value: 'custom', label: 'Custom Route' },
+                    ]}
+                    onChange={value => onChange({ ...chain, mode: value as SetupChain['mode'] })}
+                    noLabel
+                />
+            </div>
+            {chain.mode === 'custom' && (
+                <div className='dtl__strategy-chain-routes'>
+                    <div className='dtl__strategy-composer dtl__strategy-composer--nested'>
+                        <span className='dtl__strategy-word'>START FROM</span>
+                        <DropdownField
+                            label='Starting block'
+                            value={normalizedStart}
+                            options={blocks}
+                            onChange={startBlockId => onChange({ ...chain, startBlockId })}
+                            noLabel
+                        />
+                    </div>
+                    {chain.routes.map((route, routeIndex) => (
+                        <div className='dtl__strategy-composer dtl__strategy-composer--nested' key={route.id}>
+                            <span className='dtl__strategy-word'>FROM</span>
+                            <DropdownField
+                                label='From block'
+                                value={route.fromBlockId}
+                                options={blocks}
+                                onChange={fromBlockId => onChange({
+                                    ...chain,
+                                    routes: chain.routes.map(current => current.id === route.id ? { ...current, fromBlockId } : current),
+                                })}
+                                noLabel
+                            />
+                            <DropdownField
+                                label='Route event'
+                                value={route.event}
+                                options={[
+                                    { value: 'confirmed', label: 'When Confirmed' },
+                                    { value: 'expired', label: 'When Expired' },
+                                    { value: 'failed', label: 'When Invalidated' },
+                                ]}
+                                onChange={event => onChange({
+                                    ...chain,
+                                    routes: chain.routes.map(current => current.id === route.id
+                                        ? { ...current, event: event as typeof route.event }
+                                        : current),
+                                })}
+                                noLabel
+                            />
+                            <DropdownField
+                                label='Route destination'
+                                value={route.to}
+                                options={targets}
+                                onChange={to => onChange({
+                                    ...chain,
+                                    routes: chain.routes.map(current => current.id === route.id ? { ...current, to } : current),
+                                })}
+                                noLabel
+                            />
+                            <button
+                                className='dtl__strategy-action-btn dtl__strategy-action-btn--remove'
+                                onClick={() => onChange({ ...chain, routes: chain.routes.filter(current => current.id !== route.id) })}
+                                title={`Remove route ${routeIndex + 1}`}
+                                aria-label={`Remove route ${routeIndex + 1}`}
+                            >
+                                <span aria-hidden='true'>&minus;</span>
+                            </button>
+                        </div>
+                    ))}
+                    <button
+                        className='dtl__strategy-secondary-action'
+                        onClick={() => onChange({
+                            ...chain,
+                            routes: [...chain.routes, {
+                                id: `setup-route-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                                fromBlockId: normalizedStart,
+                                event: 'confirmed',
+                                to: 'next',
+                            }],
+                        })}
+                    >
+                        + Add Route
+                    </button>
+                </div>
+            )}
+        </section>
+    );
+};
+
+const EntryPointEditor: React.FC<{
+    entryPoint: StrategyEntryPoint;
+    onChange: (entryPoint: StrategyEntryPoint) => void;
+}> = ({ entryPoint, onChange }) => {
+    const sourceOptions = [
+        { value: 'digits', label: 'Digits' },
+        { value: 'moves', label: 'Movements' },
+        { value: 'candles', label: 'Candles' },
+        { value: 'percentage', label: 'Digit Percentage' },
+        { value: 'live_candle', label: 'Live Candle Segment' },
+        { value: 'indicator', label: 'Indicators' },
+        { value: 'market_structure', label: 'Market Structure' },
+        { value: 'time', label: 'Time' },
+        { value: 'streak', label: 'Streak' },
+        { value: 'strike', label: 'Strike Price' },
+    ];
+    return (
+        <div className='dtl__strategy-entry-point dtl__strategy-entry-point--inside-action'>
+            <label className='dtl__strategy-landing-toggle'>
+                <input
+                    type='checkbox'
+                    checked={entryPoint.enabled}
+                    onChange={event => onChange({ ...entryPoint, enabled: event.target.checked })}
+                />
+                <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                <span>Entry Point</span>
+                <span className='dtl__strategy-landing-status'>{entryPoint.enabled ? 'Enabled' : 'Optional'}</span>
+            </label>
+            {entryPoint.enabled && (
+                <div className='dtl__strategy-entry-point-body'>
+                    <div className='dtl__strategy-composer dtl__strategy-composer--nested'>
+                        <span className='dtl__strategy-keyword'>FINALLY WAIT FOR</span>
+                        <DropdownField
+                            label='Entry point mode'
+                            value={entryPoint.mode}
+                            options={[
+                                { value: 'manual', label: 'Manual Trigger' },
+                                { value: 'smart', label: 'Smart Trigger' },
+                            ]}
+                            onChange={mode => onChange({ ...entryPoint, mode: mode as StrategyEntryPoint['mode'] })}
+                            noLabel
+                        />
+                        <DropdownField
+                            label='Entry point source'
+                            value={entryPoint.source}
+                            options={sourceOptions}
+                            onChange={value => {
+                                const source = value as StrategyEntryPoint['source'];
+                                onChange({
+                                    ...entryPoint,
+                                    source,
+                                    condition: source === 'strike'
+                                        ? entryPoint.condition
+                                        : createDefaultCondition(source),
+                                });
+                            }}
+                            noLabel
+                        />
+                        {entryPoint.mode === 'smart' && (
+                            <>
+                                <span className='dtl__strategy-word'>FRESH WINDOW</span>
+                                <NumberField
+                                    label='Smart analysis window seconds'
+                                    value={entryPoint.analysisWindowSeconds}
+                                    onChange={analysisWindowSeconds => onChange({ ...entryPoint, analysisWindowSeconds: Math.round(analysisWindowSeconds) })}
+                                    min={1}
+                                    max={3600}
+                                    step={1}
+                                    noLabel
+                                />
+                                <span className='dtl__strategy-word'>SECONDS</span>
+                            </>
+                        )}
+                    </div>
+                    {entryPoint.source === 'strike' ? (
+                        <div className='dtl__strategy-composer dtl__strategy-composer--nested'>
+                            <span className='dtl__strategy-word'>PRICE IS</span>
+                            <DropdownField
+                                label='Strike comparison'
+                                value={entryPoint.strikeOperator}
+                                options={[
+                                    { value: 'above', label: 'Above' },
+                                    { value: 'below', label: 'Below' },
+                                    { value: 'equal', label: 'Equal To' },
+                                ]}
+                                onChange={strikeOperator => onChange({
+                                    ...entryPoint,
+                                    strikeOperator: strikeOperator as StrategyEntryPoint['strikeOperator'],
+                                })}
+                                noLabel
+                            />
+                            <NumberField
+                                label='Strike price'
+                                value={entryPoint.strikeValue}
+                                onChange={strikeValue => onChange({ ...entryPoint, strikeValue })}
+                                min={0}
+                                max={Number.MAX_SAFE_INTEGER}
+                                step={0.00001}
+                                noLabel
+                            />
+                        </div>
+                    ) : (
+                        <StrategyConditionEditor
+                            condition={entryPoint.condition}
+                            index={0}
+                            marker='WHEN'
+                            removable={false}
+                            canAddConditions={false}
+                            showActions={false}
+                            showBlockConfirmation={false}
+                            onInsert={() => undefined}
+                            onDelete={() => undefined}
+                            onChange={condition => onChange({ ...entryPoint, source: condition.source, condition })}
+                        />
+                    )}
+                    <BlockConfirmationEditor
+                        label='THEN CONFIRM ENTRY'
+                        confirmation={entryPoint.confirmation}
+                        onConfirmationChange={confirmation => onChange({ ...entryPoint, confirmation })}
+                    />
+                </div>
+            )}
+        </div>
+    );
+};
+
+type BranchActionConfig = {
+    action: PredictionSide;
+    actionValue: number;
+    actionBarrierMode?: BarrierMode;
+    actionBarrierRank?: PercentageRank;
+    actionBarrierLookback?: number;
+    actionDuration: number;
+    actionDurationUnit: DurationUnit;
+};
+
+const BranchTradeActionEditor: React.FC<{
+    label: string;
+    actionConfig: BranchActionConfig;
+    entryPoint: StrategyEntryPoint;
+    onActionChange: (action: BranchActionConfig) => void;
+    onEntryPointChange: (entryPoint: StrategyEntryPoint) => void;
+}> = ({ label, actionConfig, entryPoint, onActionChange, onEntryPointChange }) => {
+    const actionLimits = getStrategyDurationLimits(actionConfig.action, actionConfig.actionDurationUnit);
+    const durationOptions = DURATION_UNIT_OPTIONS.map(option => ({
+        value: option.value,
+        label: actionConfig.actionDuration === 1 ? option.label.replace(/s$/, '') : option.label,
+    }));
+    const changeAction = (value: string) => {
+        const action = value as PredictionSide;
+        const actionDurationUnit = action === 'rise' || action === 'fall'
+            ? actionConfig.actionDurationUnit
+            : 't';
+        const limits = getStrategyDurationLimits(action, actionDurationUnit);
+        onActionChange({
+            ...actionConfig,
+            action,
+            actionDurationUnit,
+            actionDuration: Math.min(limits.max, Math.max(limits.min, actionConfig.actionDuration)),
+        });
+    };
+
+    return (
+        <section className='dtl__strategy-trade-block dtl__strategy-trade-block--branch'>
+            <div className='dtl__strategy-trade-block-header'>
+                <Text size='xs' weight='bold' color='less-prominent'>{label}</Text>
+            </div>
+            <div className='dtl__strategy-composer dtl__strategy-composer--trade'>
+                <span className='dtl__strategy-keyword'>THEN TRADE</span>
+                <DropdownField
+                    label='Contract to trade'
+                    value={actionConfig.action}
+                    options={STRATEGY_ACTION_OPTIONS}
+                    onChange={changeAction}
+                    noLabel
+                />
+                {actionRequiresBarrier(actionConfig.action) && (
+                    <>
+                        <div className='dtl__barrier-mode-toggle dtl__barrier-mode-toggle--strategy'>
+                            {BARRIER_MODE_OPTIONS.map(mode => (
+                                <button
+                                    key={mode.value}
+                                    className={classNames('dtl__barrier-mode-btn', {
+                                        'dtl__barrier-mode-btn--active': (actionConfig.actionBarrierMode || 'manual') === mode.value,
+                                    })}
+                                    onClick={() => onActionChange({ ...actionConfig, actionBarrierMode: mode.value as BarrierMode })}
+                                >
+                                    <Text size='xxs' color={(actionConfig.actionBarrierMode || 'manual') === mode.value ? 'prominent' : 'general'}>
+                                        {mode.label}
+                                    </Text>
+                                </button>
+                            ))}
+                        </div>
+                        {(actionConfig.actionBarrierMode || 'manual') === 'manual' ? (
+                            <NumberField
+                                label={actionConfig.action === 'matches' || actionConfig.action === 'differs' ? 'Prediction digit' : 'Barrier digit'}
+                                value={actionConfig.actionValue}
+                                onChange={actionValue => onActionChange({ ...actionConfig, actionValue: Math.round(actionValue) })}
+                                min={0}
+                                max={9}
+                                step={1}
+                                noLabel
+                            />
+                        ) : (
+                            <>
+                                <DropdownField
+                                    label='Ranked barrier'
+                                    value={actionConfig.actionBarrierRank || 'most_1'}
+                                    options={PERCENTAGE_RANK_OPTIONS}
+                                    onChange={actionBarrierRank => onActionChange({
+                                        ...actionConfig,
+                                        actionBarrierRank: actionBarrierRank as PercentageRank,
+                                    })}
+                                    noLabel
+                                />
+                                <NumberField
+                                    label='Rank sample ticks'
+                                    value={actionConfig.actionBarrierLookback || 1000}
+                                    onChange={actionBarrierLookback => onActionChange({
+                                        ...actionConfig,
+                                        actionBarrierLookback: Math.min(20000, Math.max(10, Math.round(actionBarrierLookback))),
+                                    })}
+                                    min={10}
+                                    max={20000}
+                                    step={1}
+                                    noLabel
+                                />
+                            </>
+                        )}
+                    </>
+                )}
+                <span className='dtl__strategy-word'>FOR</span>
+                <NumberField
+                    label='Trade duration'
+                    value={actionConfig.actionDuration}
+                    onChange={actionDuration => onActionChange({
+                        ...actionConfig,
+                        actionDuration: Math.min(actionLimits.max, Math.max(actionLimits.min, Math.round(actionDuration))),
+                    })}
+                    min={actionLimits.min}
+                    max={actionLimits.max}
+                    step={1}
+                    noLabel
+                />
+                {actionConfig.action === 'rise' || actionConfig.action === 'fall' ? (
+                    <DropdownField
+                        label='Trade duration unit'
+                        value={actionConfig.actionDurationUnit}
+                        options={durationOptions}
+                        onChange={value => {
+                            const actionDurationUnit = value as DurationUnit;
+                            const limits = getStrategyDurationLimits(actionConfig.action, actionDurationUnit);
+                            onActionChange({
+                                ...actionConfig,
+                                actionDurationUnit,
+                                actionDuration: Math.min(limits.max, Math.max(limits.min, actionConfig.actionDuration)),
+                            });
+                        }}
+                        noLabel
+                    />
+                ) : (
+                    <span className='dtl__strategy-unit-value'>{actionConfig.actionDuration === 1 ? 'Tick' : 'Ticks'}</span>
+                )}
+            </div>
+            <EntryPointEditor entryPoint={entryPoint} onChange={onEntryPointChange} />
+        </section>
     );
 };
 
@@ -4805,6 +5280,36 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
         updateDraft({ conditionGroups: nextGroups, conditions: nextConditions });
     };
 
+    const updateBranchChain = (groupId: string, setupChain: SetupChain) => {
+        const groupIndex = draft.conditionGroups.findIndex(group => group.id === groupId);
+        const nextGroups = draft.conditionGroups.map(group => group.id === groupId ? { ...group, setupChain } : group);
+        updateDraft({
+            conditionGroups: nextGroups,
+            ...(groupIndex === 0 ? { setupChain } : {}),
+        });
+    };
+
+    const updateBranchEntryPoint = (groupId: string, entryPoint: StrategyEntryPoint) => {
+        const groupIndex = draft.conditionGroups.findIndex(group => group.id === groupId);
+        const nextGroups = draft.conditionGroups.map(group => group.id === groupId ? { ...group, entryPoint } : group);
+        updateDraft({
+            conditionGroups: nextGroups,
+            ...(groupIndex === 0 ? { entryPoint } : {}),
+        });
+    };
+
+    const updateBranchAction = (groupId: string, actionConfig: BranchActionConfig) => {
+        const groupIndex = draft.conditionGroups.findIndex(group => group.id === groupId);
+        if (groupIndex === 0) {
+            updateDraft(actionConfig);
+            return;
+        }
+        const nextGroups = draft.conditionGroups.map(group => group.id === groupId
+            ? { ...group, actionOverride: { ...actionConfig } }
+            : group);
+        updateDraft({ conditionGroups: nextGroups });
+    };
+
     const deleteCondition = (groupId: string, conditionId: string) => {
         const nextGroups = draft.conditionGroups.map(group =>
             group.id === groupId
@@ -4831,7 +5336,18 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
 
     const addOrIfGroup = () => {
         if (draft.conditionGroups.length >= 10) return;
-        const newGroup = createDefaultConditionGroup();
+        const newGroup = {
+            ...createDefaultConditionGroup(),
+            actionOverride: {
+                action: draft.action,
+                actionValue: draft.actionValue,
+                actionBarrierMode: draft.actionBarrierMode,
+                actionBarrierRank: draft.actionBarrierRank,
+                actionBarrierLookback: draft.actionBarrierLookback,
+                actionDuration: draft.actionDuration,
+                actionDurationUnit: draft.actionDurationUnit,
+            },
+        };
         const nextGroups = [...draft.conditionGroups, newGroup];
         const nextConditions = nextGroups.flatMap(group => group.conditions);
         updateDraft({ conditionGroups: nextGroups, conditions: nextConditions });
@@ -4962,7 +5478,31 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                 <Text size='xs' weight='bold' color='less-prominent'>SETUP CONDITIONS</Text>
             </div>
 
-            {draft.conditionGroups.map((group, groupIndex) => (
+            {draft.conditionGroups.map((group, groupIndex) => {
+                const branchAction: BranchActionConfig = groupIndex === 0
+                    ? {
+                        action: draft.action,
+                        actionValue: draft.actionValue,
+                        actionBarrierMode: draft.actionBarrierMode,
+                        actionBarrierRank: draft.actionBarrierRank,
+                        actionBarrierLookback: draft.actionBarrierLookback,
+                        actionDuration: draft.actionDuration,
+                        actionDurationUnit: draft.actionDurationUnit,
+                    }
+                    : {
+                        action: group.actionOverride?.action || draft.action,
+                        actionValue: group.actionOverride?.actionValue ?? draft.actionValue,
+                        actionBarrierMode: group.actionOverride?.actionBarrierMode || draft.actionBarrierMode,
+                        actionBarrierRank: group.actionOverride?.actionBarrierRank || draft.actionBarrierRank,
+                        actionBarrierLookback: group.actionOverride?.actionBarrierLookback || draft.actionBarrierLookback,
+                        actionDuration: group.actionOverride?.actionDuration || draft.actionDuration,
+                        actionDurationUnit: group.actionOverride?.actionDurationUnit || draft.actionDurationUnit,
+                    };
+                const branchEntryPoint = group.entryPoint || (groupIndex === 0 ? draft.entryPoint : createDefaultStrategyDraft().entryPoint);
+                const branchChain = group.setupChain || (groupIndex === 0
+                    ? draft.setupChain
+                    : { mode: 'sequential' as const, startBlockId: group.conditions[0]?.id || '', routes: [] });
+                return (
                 <div key={group.id} className='dtl__strategy-condition-group'>
                     <div className='dtl__strategy-conditions'>
                         {group.conditions.map((condition, condIndex) => {
@@ -4991,74 +5531,21 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                             <span>Remove Group</span>
                         </button>
                     )}
-                    {groupIndex > 0 && (
-                        <details className='dtl__strategy-advanced-settings dtl__strategy-group-action-override'>
-                            <summary>Custom action for this OR IF group</summary>
-                            <div className='dtl__strategy-settings-grid'>
-                                <label className='dtl__strategy-check'>
-                                    <input
-                                        type='checkbox'
-                                        checked={!!group.actionOverride}
-                                        onChange={event => {
-                                            const nextGroups = draft.conditionGroups.map(g =>
-                                                g.id === group.id
-                                                    ? { ...g, actionOverride: event.target.checked ? { action: draft.action } : undefined }
-                                                    : g,
-                                            );
-                                            updateDraft({ conditionGroups: nextGroups });
-                                        }}
-                                    />
-                                    <span>Use custom action</span>
-                                </label>
-                                {group.actionOverride && (
-                                    <>
-                                        <DropdownField
-                                            label='Group action'
-                                            value={group.actionOverride.action}
-                                            options={STRATEGY_ACTION_OPTIONS}
-                                            onChange={value => {
-                                                const nextGroups = draft.conditionGroups.map(g =>
-                                                    g.id === group.id
-                                                        ? { ...g, actionOverride: { ...g.actionOverride!, action: value as PredictionSide, actionDurationUnit: ['rise', 'fall'].includes(value) ? g.actionOverride!.actionDurationUnit : 't' } }
-                                                        : g,
-                                                );
-                                                updateDraft({ conditionGroups: nextGroups });
-                                            }}
-                                        />
-                                        {actionRequiresBarrier(group.actionOverride.action) && (
-                                            <>
-                                                <DropdownField label='Barrier mode' value={group.actionOverride.actionBarrierMode || 'manual'} options={[{ value: 'manual', label: 'Fixed Digit' }, { value: 'ranked', label: 'Ranked Digit' }]} onChange={value => {
-                                                    const nextGroups = draft.conditionGroups.map(g => g.id === group.id ? { ...g, actionOverride: { ...g.actionOverride!, actionBarrierMode: value as BarrierMode } } : g);
-                                                    updateDraft({ conditionGroups: nextGroups });
-                                                }} />
-                                                {(group.actionOverride.actionBarrierMode || 'manual') === 'manual' ? (
-                                                    <NumberField label='Barrier value' value={group.actionOverride.actionValue ?? 5} onChange={value => {
-                                                        const nextGroups = draft.conditionGroups.map(g => g.id === group.id ? { ...g, actionOverride: { ...g.actionOverride!, actionValue: Math.round(value) } } : g);
-                                                        updateDraft({ conditionGroups: nextGroups });
-                                                    }} min={0} max={9} step={1} />
-                                                ) : (
-                                                    <DropdownField label='Barrier rank' value={group.actionOverride.actionBarrierRank || 'most_1'} options={PERCENTAGE_RANK_OPTIONS} onChange={value => {
-                                                        const nextGroups = draft.conditionGroups.map(g => g.id === group.id ? { ...g, actionOverride: { ...g.actionOverride!, actionBarrierRank: value as PercentageRank } } : g);
-                                                        updateDraft({ conditionGroups: nextGroups });
-                                                    }} />
-                                                )}
-                                            </>
-                                        )}
-                                        <NumberField label='Duration' value={group.actionOverride.actionDuration ?? draft.actionDuration} onChange={value => {
-                                            const nextGroups = draft.conditionGroups.map(g => g.id === group.id ? { ...g, actionOverride: { ...g.actionOverride!, actionDuration: Math.round(value) } } : g);
-                                            updateDraft({ conditionGroups: nextGroups });
-                                        }} min={1} max={100} step={1} />
-                                        <DropdownField label='Duration unit' value={group.actionOverride.actionDurationUnit ?? draft.actionDurationUnit} options={tradeDurationOptions} onChange={value => {
-                                            const nextGroups = draft.conditionGroups.map(g => g.id === group.id ? { ...g, actionOverride: { ...g.actionOverride!, actionDurationUnit: value as DurationUnit } } : g);
-                                            updateDraft({ conditionGroups: nextGroups });
-                                        }} />
-                                    </>
-                                )}
-                            </div>
-                        </details>
-                    )}
+                    <BranchChainEditor
+                        chain={branchChain}
+                        conditions={group.conditions}
+                        onChange={setupChain => updateBranchChain(group.id, setupChain)}
+                    />
+                    <BranchTradeActionEditor
+                        label={groupIndex === 0 ? 'IF PATH TRADE ACTION' : `OR IF PATH ${groupIndex + 1} TRADE ACTION`}
+                        actionConfig={branchAction}
+                        entryPoint={branchEntryPoint}
+                        onActionChange={actionConfig => updateBranchAction(group.id, actionConfig)}
+                        onEntryPointChange={entryPoint => updateBranchEntryPoint(group.id, entryPoint)}
+                    />
                 </div>
-            ))}
+                );
+            })}
 
             <button
                 className='dtl__strategy-secondary-action dtl__strategy-secondary-action--or-if'
@@ -5328,7 +5815,7 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
             </div>
             </>}
 
-            <div className='dtl__strategy-chain-panel'>
+            <div className='dtl__strategy-chain-panel dtl__strategy-legacy-editor'>
                 <div className='dtl__strategy-composer dtl__strategy-composer--nested'>
                     <span className='dtl__strategy-keyword'>CHAIN CONFIRMATION</span>
                     <DropdownField
@@ -5391,7 +5878,7 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                 )}
             </div>
 
-            <details className='dtl__strategy-entry-point'>
+            <details className='dtl__strategy-entry-point dtl__strategy-legacy-editor'>
                 <summary>
                     <span>ENTRY POINT</span>
                     <span className='dtl__strategy-landing-status'>{draft.entryPoint.enabled ? 'Enabled' : 'Optional'}</span>
@@ -5445,9 +5932,7 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                             )}
                             <BlockConfirmationEditor
                                 label='THEN CONFIRM ENTRY'
-                                breakout={draft.entryPoint.breakout}
                                 confirmation={draft.entryPoint.confirmation}
-                                onBreakoutChange={breakout => updateDraft({ entryPoint: { ...draft.entryPoint, breakout } })}
                                 onConfirmationChange={confirmation => updateDraft({ entryPoint: { ...draft.entryPoint, confirmation } })}
                             />
                         </>
@@ -5455,7 +5940,7 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                 </div>
             </details>
 
-            <div className='dtl__strategy-trade-block'>
+            <div className='dtl__strategy-trade-block dtl__strategy-legacy-editor'>
                 <div className='dtl__strategy-trade-block-header'>
                     <Text size='xs' weight='bold' color='less-prominent'>TRADE ACTION</Text>
                     <button
@@ -5570,6 +6055,23 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
             </div>
 
             {/* ── Chained Trade Actions ── */}
+            <div className='dtl__strategy-after-trade-header'>
+                <div>
+                    <Text size='xs' weight='bold' color='less-prominent'>AFTER-TRADE ACTIONS</Text>
+                    <span>Optional result-based trade routes</span>
+                </div>
+                <button
+                    className='dtl__strategy-chained-add-btn'
+                    onClick={() => updateDraft({
+                        chainedActions: [
+                            ...(draft.chainedActions || []),
+                            createDefaultChainedAction(draft.chainedActions?.length ?? 0),
+                        ],
+                    })}
+                    title='Add after-trade action'
+                    aria-label='Add after-trade action'
+                >+</button>
+            </div>
             {draft.chainedActions?.map((chainStep, ci) => {
                 const chainLimits = getStrategyDurationLimits(chainStep.action, chainStep.actionDurationUnit);
                 const actionLabels = [{ value: '0', label: '#0 Primary' }, ...draft.chainedActions!.map((_, gi) => ({ value: String(gi + 1), label: `#${gi + 1}` }))];

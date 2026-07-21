@@ -63,6 +63,25 @@ export function getSelectedExecutionStrategies(
     return enabled.filter(strategy => selected.has(strategy.id));
 }
 
+export interface StrategySignalLatchResult {
+    accepted: boolean;
+    latched: boolean;
+}
+
+/**
+ * A setup is edge-triggered: staying true cannot create another trade. The
+ * branch must first become false and later complete a fresh signal path.
+ */
+export function resolveStrategySignalLatch(
+    isLatched: boolean,
+    setupIsActive: boolean,
+    signalMatched: boolean,
+): StrategySignalLatchResult {
+    if (!setupIsActive) return { accepted: false, latched: false };
+    if (!signalMatched || isLatched) return { accepted: false, latched: isLatched };
+    return { accepted: true, latched: true };
+}
+
 export function shouldResetPrimaryStrategyAnalysis(
     previousActionIndex: number,
     nextActionIndex: number,

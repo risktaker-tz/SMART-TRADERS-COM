@@ -177,6 +177,8 @@ export interface StrategyConfirmation {
 export interface ConditionGroup {
     id: string;
     conditions: StrategyCondition[];
+    setupChain?: SetupChain;
+    entryPoint?: StrategyEntryPoint;
     actionOverride?: {
         action: PredictionSide;
         actionValue?: number;
@@ -607,9 +609,23 @@ export const createDefaultCondition = (source: StrategyConditionSource = 'digits
     confirmation: createDefaultConfirmation(),
 });
 
+export const createDefaultEntryPoint = (): StrategyEntryPoint => ({
+    enabled: false,
+    mode: 'manual',
+    source: 'digits',
+    condition: createDefaultCondition('digits'),
+    strikeOperator: 'above',
+    strikeValue: 0,
+    analysisWindowSeconds: 15,
+    breakout: createDefaultBreakout(),
+    confirmation: createDefaultConfirmation(),
+});
+
 export const createDefaultConditionGroup = (conditions?: StrategyCondition[]): ConditionGroup => ({
     id: createId('group'),
     conditions: conditions ? conditions.slice(0, 20) : [createDefaultCondition()],
+    setupChain: { mode: 'sequential', startBlockId: '', routes: [] },
+    entryPoint: createDefaultEntryPoint(),
 });
 
 export const createDefaultStrategyDraft = (): StrategyDraft => ({
@@ -619,17 +635,7 @@ export const createDefaultStrategyDraft = (): StrategyDraft => ({
     breakout: createDefaultBreakout(),
     confirmation: createDefaultConfirmation(),
     setupChain: { mode: 'sequential', startBlockId: '', routes: [] },
-    entryPoint: {
-        enabled: false,
-        mode: 'manual',
-        source: 'digits',
-        condition: createDefaultCondition('digits'),
-        strikeOperator: 'above',
-        strikeValue: 0,
-        analysisWindowSeconds: 15,
-        breakout: createDefaultBreakout(),
-        confirmation: createDefaultConfirmation(),
-    },
+    entryPoint: createDefaultEntryPoint(),
     action: 'even',
     actionValue: 5,
     actionBarrierMode: 'manual',
@@ -832,6 +838,57 @@ const normalizeConfirmation = (stored?: Partial<StrategyConfirmation>): Strategy
     };
 };
 
+const normalizeSetupChain = (stored: Partial<SetupChain> | undefined, blockIds: string[]): SetupChain => {
+    const firstBlockId = blockIds[0] || '';
+    return {
+        mode: stored?.mode === 'custom' ? 'custom' : 'sequential',
+        startBlockId: blockIds.includes(String(stored?.startBlockId || ''))
+            ? String(stored?.startBlockId)
+            : firstBlockId,
+        routes: Array.isArray(stored?.routes)
+            ? stored.routes.slice(0, 100).map((route, index) => {
+                const raw = route as Partial<SetupChainRoute>;
+                const target = String(raw.to || 'next');
+                return {
+                    id: String(raw.id || `setup-route-${index}`),
+                    fromBlockId: blockIds.includes(String(raw.fromBlockId || ''))
+                        ? String(raw.fromBlockId)
+                        : firstBlockId,
+                    event: raw.event === 'expired' || raw.event === 'failed' ? raw.event : 'confirmed',
+                    to: ['next', 'execute', 'reset'].includes(target) || blockIds.includes(target)
+                        ? target
+                        : 'next',
+                };
+            })
+            : [],
+    };
+};
+
+const normalizeEntryPoint = (stored?: Partial<StrategyEntryPoint>, conditionId = 'entry-condition'): StrategyEntryPoint => {
+    const entrySourceOptions: EntryPointSource[] = [
+        'digits', 'moves', 'candles', 'percentage', 'live_candle', 'indicator', 'market_structure', 'time', 'streak', 'strike',
+    ];
+    const source = entrySourceOptions.includes(stored?.source as EntryPointSource)
+        ? stored?.source as EntryPointSource
+        : 'digits';
+    return {
+        enabled: stored?.enabled === true,
+        mode: stored?.mode === 'smart' ? 'smart' : 'manual',
+        source,
+        condition: normalizeStrategyCondition({
+            ...(stored?.condition || createDefaultCondition(source === 'strike' ? 'digits' : source)),
+            source: source === 'strike' ? 'digits' : source,
+        }, conditionId),
+        strikeOperator: stored?.strikeOperator === 'below' || stored?.strikeOperator === 'equal'
+            ? stored.strikeOperator
+            : 'above',
+        strikeValue: clampNumber(stored?.strikeValue, 0, Number.MAX_SAFE_INTEGER, 0),
+        analysisWindowSeconds: clampInteger(stored?.analysisWindowSeconds, 1, 3600, 15),
+        breakout: normalizeBreakout(stored?.breakout),
+        confirmation: normalizeConfirmation(stored?.confirmation),
+    };
+};
+
 export function normalizeStrategyCondition(input: Partial<StrategyCondition>, fallbackId?: string): StrategyCondition {
     const fallback = createDefaultCondition(optionIncludes([
         { value: 'digits' }, { value: 'moves' }, { value: 'candles' }, { value: 'percentage' },
@@ -969,8 +1026,14 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
         : [legacyCondition(rule)];
     const normalizeGroupConditions = (raw: unknown[]): StrategyCondition[] =>
         raw.slice(0, 20).map((condition, index) => normalizeStrategyCondition(condition, `group-condition-${index}`));
-    const hasMultiGroups = Array.isArray(rule.conditionGroups) && rule.conditionGroups.length > 1;
-    let conditionGroups: ConditionGroup[] = hasMultiGroups
+    const storedGroups = Array.isArray(rule.conditionGroups) ? rule.conditionGroups : [];
+    const storedGroupConditions = storedGroups.flatMap(group => Array.isArray(group.conditions) ? group.conditions : []);
+    const hasMatchingFlatConditions = Array.isArray(rule.conditions)
+        && rule.conditions.length === storedGroupConditions.length
+        && rule.conditions.every((condition, index) => String(condition.id || '') === String(storedGroupConditions[index]?.id || ''));
+    const hasStoredGroups = storedGroups.length > 1
+        || (storedGroups.length === 1 && (!Array.isArray(rule.conditions) || hasMatchingFlatConditions));
+    let conditionGroups: ConditionGroup[] = hasStoredGroups
         ? rule.conditionGroups.slice(0, 10).map((group, index) => {
               const raw = group as unknown as Record<string, unknown>;
               const override = raw.actionOverride as Partial<ConditionGroup['actionOverride']> | undefined;
@@ -1053,49 +1116,37 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
     }
 
     const blockIds = conditionGroups.flatMap(group => group.conditions.map(condition => condition.id));
-    const firstBlockId = blockIds[0] || '';
-    const rawSetupChain = rule.setupChain as Partial<SetupChain> | undefined;
-    const setupChain: SetupChain = {
-        mode: rawSetupChain?.mode === 'custom' ? 'custom' : 'sequential',
-        startBlockId: blockIds.includes(String(rawSetupChain?.startBlockId || ''))
-            ? String(rawSetupChain?.startBlockId)
-            : firstBlockId,
-        routes: Array.isArray(rawSetupChain?.routes)
-            ? rawSetupChain.routes.slice(0, 100).map((route, index) => {
-                const raw = route as Partial<SetupChainRoute>;
-                const target = String(raw.to || 'next');
-                return {
-                    id: String(raw.id || `setup-route-${index}`),
-                    fromBlockId: blockIds.includes(String(raw.fromBlockId || '')) ? String(raw.fromBlockId) : firstBlockId,
-                    event: raw.event === 'expired' || raw.event === 'failed' ? raw.event : 'confirmed',
-                    to: ['next', 'execute', 'reset'].includes(target) || blockIds.includes(target) ? target : 'next',
-                };
-            })
-            : [],
-    };
-    const rawEntryPoint = rule.entryPoint as Partial<StrategyEntryPoint> | undefined;
-    const entrySourceOptions: EntryPointSource[] = [
-        'digits', 'moves', 'candles', 'percentage', 'live_candle', 'indicator', 'market_structure', 'time', 'streak', 'strike',
-    ];
-    const entrySource = entrySourceOptions.includes(rawEntryPoint?.source as EntryPointSource)
-        ? rawEntryPoint?.source as EntryPointSource
-        : 'digits';
-    const entryPoint: StrategyEntryPoint = {
-        enabled: rawEntryPoint?.enabled === true,
-        mode: rawEntryPoint?.mode === 'smart' ? 'smart' : 'manual',
-        source: entrySource,
-        condition: normalizeStrategyCondition({
-            ...(rawEntryPoint?.condition || createDefaultCondition(entrySource === 'strike' ? 'digits' : entrySource)),
-            source: entrySource === 'strike' ? 'digits' : entrySource,
-        }, 'entry-condition'),
-        strikeOperator: rawEntryPoint?.strikeOperator === 'below' || rawEntryPoint?.strikeOperator === 'equal'
-            ? rawEntryPoint.strikeOperator
-            : 'above',
-        strikeValue: clampNumber(rawEntryPoint?.strikeValue, 0, Number.MAX_SAFE_INTEGER, 0),
-        analysisWindowSeconds: clampInteger(rawEntryPoint?.analysisWindowSeconds, 1, 3600, 15),
-        breakout: normalizeBreakout(rawEntryPoint?.breakout),
-        confirmation: normalizeConfirmation(rawEntryPoint?.confirmation),
-    };
+    const setupChain = normalizeSetupChain(rule.setupChain as Partial<SetupChain> | undefined, blockIds);
+    const entryPoint = normalizeEntryPoint(rule.entryPoint as Partial<StrategyEntryPoint> | undefined);
+    conditionGroups = conditionGroups.map((group, index) => {
+        const rawGroup = Array.isArray(rule.conditionGroups)
+            ? rule.conditionGroups[index] as unknown as Record<string, unknown> | undefined
+            : undefined;
+        const groupBlockIds = group.conditions.map(condition => condition.id);
+        const rawGroupChain = rawGroup?.setupChain as Partial<SetupChain> | undefined;
+        const rawGroupEntryPoint = rawGroup?.entryPoint as Partial<StrategyEntryPoint> | undefined;
+        const firstGroupChain = setupChain.mode === 'custom'
+            ? setupChain
+            : rawGroupChain?.mode === 'custom' ? rawGroupChain : setupChain;
+        const firstGroupEntryPoint = entryPoint.enabled
+            ? entryPoint
+            : rawGroupEntryPoint?.enabled === true ? rawGroupEntryPoint : entryPoint;
+        return {
+            ...group,
+            setupChain: normalizeSetupChain(
+                index === 0
+                    ? firstGroupChain
+                    : rawGroupChain,
+                index === 0 ? blockIds : groupBlockIds,
+            ),
+            entryPoint: normalizeEntryPoint(
+                index === 0
+                    ? firstGroupEntryPoint
+                    : rawGroupEntryPoint,
+                `entry-${group.id}`,
+            ),
+        };
+    });
 
     return {
         id: String(rule.id || fallbackId || createId('strategy')),
@@ -1225,10 +1276,14 @@ export function getStrategyRequiredTickHistory(strategies: StrategyRule[]): numb
     };
 
     strategies.filter(strategy => strategy.enabled).forEach(strategy => {
-        strategy.conditionGroups.forEach(group => {
+        strategy.conditionGroups.forEach((group, groupIndex) => {
             group.conditions.forEach(includeCondition);
+            const entryPoint = group.entryPoint || (groupIndex === 0 ? strategy.entryPoint : undefined);
+            if (entryPoint?.enabled && entryPoint.source !== 'strike') includeCondition(entryPoint.condition);
+            if (group.actionOverride?.actionBarrierMode === 'ranked') {
+                required = Math.max(required, group.actionOverride.actionBarrierLookback || DEFAULT_PERCENTAGE_LOOKBACK);
+            }
         });
-        if (strategy.entryPoint.enabled && strategy.entryPoint.source !== 'strike') includeCondition(strategy.entryPoint.condition);
 
         if (strategy.breakout.enabled && strategy.breakout.landing.type === 'ranked') {
             required = Math.max(required, strategy.breakout.landing.percentageLookback);
@@ -1995,10 +2050,22 @@ const resolveChainTarget = (
     blockIndex: number,
     event: SetupChainRouteEvent,
 ): SetupChainRouteTarget => {
-    if (strategy.setupChain.mode !== 'custom') return blockIndex >= group.conditions.length - 1 ? 'execute' : 'next';
-    return strategy.setupChain.routes.find(route =>
+    const chain = group.setupChain || strategy.setupChain;
+    if (chain.mode !== 'custom') return blockIndex >= group.conditions.length - 1 ? 'execute' : 'next';
+    return chain.routes.find(route =>
         route.fromBlockId === group.conditions[blockIndex]?.id && route.event === event
     )?.to || (event === 'confirmed' ? (blockIndex >= group.conditions.length - 1 ? 'execute' : 'next') : 'reset');
+};
+
+const getGroupEntryPoint = (strategy: StrategyRule, groupIndex: number): StrategyEntryPoint =>
+    strategy.conditionGroups[groupIndex]?.entryPoint || strategy.entryPoint;
+
+const getGroupAction = (strategy: StrategyRule, groupIndex: number): { action: PredictionSide; barrier: number } => {
+    const override = strategy.conditionGroups[groupIndex]?.actionOverride;
+    return {
+        action: override?.action || strategy.action,
+        barrier: override?.actionValue ?? strategy.actionValue,
+    };
 };
 
 const smartOutcomeMatches = (
@@ -2060,6 +2127,7 @@ export function advanceStrategyChainRuntime(
     previousState?: StrategyChainRuntimeState,
     externalConfirmations: Record<string, StrategySignal | undefined> = {},
     entrySignal: StrategySignal = { matched: false, signalKey: '' },
+    groupEntrySignals: Record<string, StrategySignal | undefined> = {},
 ): StrategyChainRuntimeResult {
     const state: StrategyChainRuntimeState = previousState
         ? {
@@ -2071,19 +2139,24 @@ export function advanceStrategyChainRuntime(
         : createDefaultChainRuntimeState();
 
     if (state.phase === 'entry') {
-        if (!strategy.entryPoint.enabled) {
+        const pendingGroup = strategy.conditionGroups[state.pendingGroupIndex];
+        const entryPoint = getGroupEntryPoint(strategy, state.pendingGroupIndex);
+        const pendingEntrySignal = pendingGroup
+            ? groupEntrySignals[pendingGroup.id] || entrySignal
+            : entrySignal;
+        if (!entryPoint.enabled) {
             return {
                 state: resetChainRuntime(),
                 signal: { matched: true, signalKey: `${state.pendingSignalKey}:entry:none:${revision}` },
                 triggeredGroupIndex: state.pendingGroupIndex,
             };
         }
-        if (strategy.entryPoint.mode === 'smart') {
+        if (entryPoint.mode === 'smart') {
             const latestQuote = Number(quotes[quotes.length - 1]);
             const latestDigit = getDigitsFromQuotes(quotes, decimalPlaces, 1)[0];
             if (Number.isFinite(latestQuote)) state.smartWindow.quotes.push(latestQuote);
             state.smartWindow.quotes = state.smartWindow.quotes.slice(-20000);
-            state.smartWindow.sawConfiguredSignal ||= entrySignal.matched;
+            state.smartWindow.sawConfiguredSignal ||= pendingEntrySignal.matched;
             if (!state.smartWindow.startedAt) state.smartWindow.startedAt = serverEpoch;
             if (state.smartWindow.armedTriggerDigit !== null && latestDigit === state.smartWindow.armedTriggerDigit) {
                 return {
@@ -2092,9 +2165,10 @@ export function advanceStrategyChainRuntime(
                     triggeredGroupIndex: state.pendingGroupIndex,
                 };
             }
-            if (serverEpoch - state.smartWindow.startedAt >= strategy.entryPoint.analysisWindowSeconds) {
+            if (serverEpoch - state.smartWindow.startedAt >= entryPoint.analysisWindowSeconds) {
+                const groupAction = getGroupAction(strategy, state.pendingGroupIndex);
                 const armedTriggerDigit = state.smartWindow.sawConfiguredSignal
-                    ? selectSmartEntryTrigger(strategy.action, strategy.actionValue, state.smartWindow.quotes, decimalPlaces)
+                    ? selectSmartEntryTrigger(groupAction.action, groupAction.barrier, state.smartWindow.quotes, decimalPlaces)
                     : null;
                 state.smartWindow = armedTriggerDigit === null
                     ? { startedAt: serverEpoch, quotes: Number.isFinite(latestQuote) ? [latestQuote] : [], sawConfiguredSignal: false, armedTriggerDigit: null }
@@ -2104,18 +2178,18 @@ export function advanceStrategyChainRuntime(
         }
         const entryStrategy = strategyForBlock(
             strategy,
-            strategy.entryPoint.condition,
-            strategy.entryPoint.breakout,
-            strategy.entryPoint.confirmation,
+            entryPoint.condition,
+            entryPoint.breakout,
+            entryPoint.confirmation,
         );
         const entryRuntime = advanceStrategyRuntime(
             entryStrategy,
-            entrySignal,
+            pendingEntrySignal,
             quotes,
             decimalPlaces,
             revision,
             state.entryRuntime,
-            externalConfirmations[strategy.entryPoint.condition.id],
+            externalConfirmations[entryPoint.condition.id],
         );
         state.entryRuntime = entryRuntime.state;
         return entryRuntime.signal.matched
@@ -2134,8 +2208,9 @@ export function advanceStrategyChainRuntime(
         signalOffset += group.conditions.length;
         if (!group.conditions.length) continue;
         const storedGroupState = state.groups[group.id];
-        const defaultStartId = group.conditions.some(condition => condition.id === strategy.setupChain.startBlockId)
-            ? strategy.setupChain.startBlockId
+        const groupChain = group.setupChain || strategy.setupChain;
+        const defaultStartId = group.conditions.some(condition => condition.id === groupChain.startBlockId)
+            ? groupChain.startBlockId
             : group.conditions[0].id;
         const activeBlockId = storedGroupState?.activeBlockId || defaultStartId;
         const blockIndex = Math.max(0, group.conditions.findIndex(condition => condition.id === activeBlockId));
@@ -2163,7 +2238,7 @@ export function advanceStrategyChainRuntime(
             state.pendingSignalKey = `strategy:${strategy.id}:group:${group.id}:chain:${revision}`;
             state.entryRuntime = createDefaultRuntimeState();
             state.smartWindow = { startedAt: serverEpoch, quotes: [], sawConfiguredSignal: false, armedTriggerDigit: null };
-            if (!strategy.entryPoint.enabled) {
+            if (!getGroupEntryPoint(strategy, groupIndex).enabled) {
                 return {
                     state: resetChainRuntime(),
                     signal: { matched: true, signalKey: `${state.pendingSignalKey}:entry:none` },
@@ -2368,72 +2443,91 @@ const describeConfirmationStage = (breakout: StrategyBreakout, confirmation: Str
     return parts.length ? `, then ${parts.join(', then ')}` : '';
 };
 
-export function describeStrategy(strategy: StrategyRule): string {
-    const hasLegacyGlobalStage = strategy.breakout.enabled || strategy.confirmation.mode !== 'none';
-    const describeGroup = (group: ConditionGroup, index: number): string => {
-        const prefix = index === 0 ? 'IF ' : 'OR IF ';
-        const parts = group.conditions.map((condition, i) => {
-            const desc = `${describeCondition(condition)}${hasLegacyGlobalStage ? '' : describeConfirmationStage(
+const describeStrategyPaths = (strategy: StrategyRule): string => {
+    const describeAction = (
+        action: PredictionSide,
+        value: number,
+        barrierMode: BarrierMode,
+        barrierRank: PercentageRank,
+        barrierLookback: number,
+        duration: number,
+        durationUnit: DurationUnit,
+    ): string => {
+        const barrier = actionRequiresBarrier(action)
+            ? barrierMode === 'ranked'
+                ? ` of ${optionLabel(PERCENTAGE_RANK_OPTIONS, barrierRank)} (${barrierLookback} ticks)`
+                : ` ${value}`
+            : '';
+        const unit = durationUnit === 't'
+            ? 'tick'
+            : durationUnit === 's'
+                ? 'second'
+                : durationUnit === 'm'
+                    ? 'minute'
+                    : durationUnit === 'h' ? 'hour' : 'day';
+        return `trade ${title(action)}${barrier} for ${pluralize(duration, unit)}`;
+    };
+    const describeEntryPoint = (entryPoint: StrategyEntryPoint): string => {
+        if (!entryPoint.enabled) return '';
+        if (entryPoint.mode === 'smart') {
+            return `, then use a fresh ${entryPoint.analysisWindowSeconds}-second Smart Entry Point on ${title(entryPoint.source)}`;
+        }
+        if (entryPoint.source === 'strike') {
+            return `, then wait until price is ${entryPoint.strikeOperator} ${entryPoint.strikeValue}`;
+        }
+        return `, then wait until ${describeCondition(entryPoint.condition)}${describeConfirmationStage(
+            entryPoint.breakout,
+            entryPoint.confirmation,
+        )}`;
+    };
+
+    return strategy.conditionGroups.map((group, groupIndex) => {
+        const conditions = group.conditions.map((condition, conditionIndex) => {
+            const isFinalTimedEntry = conditionIndex === group.conditions.length - 1
+                && condition.confirmation?.mode === 'candle_timing';
+            const description = `${describeCondition(condition)}${isFinalTimedEntry ? '' : describeConfirmationStage(
                 condition.breakout || createDefaultBreakout(),
                 condition.confirmation || createDefaultConfirmation(),
             )}`;
-            if (i === 0) return desc;
-            return `${condition.marker === 'AND IF' ? 'AND IF' : 'AND'} ${desc}`;
-        });
-        let result = `${prefix}${parts.join(' ')}`;
-        if (group.actionOverride) {
-            const override = group.actionOverride;
-            const overrideAction = title(override.action);
-            const overrideBarrier = actionRequiresBarrier(override.action)
-                ? override.actionBarrierMode === 'ranked'
-                    ? ` of ${optionLabel(PERCENTAGE_RANK_OPTIONS, override.actionBarrierRank || 'most_1')} (${override.actionBarrierLookback || 1000} ticks)`
-                    : ` ${override.actionValue ?? 5}`
-                : '';
-            const overrideUnit = override.actionDurationUnit === 't'
-                ? 'tick'
-                : override.actionDurationUnit === 's'
+            if (conditionIndex === 0) return description;
+            return `${condition.marker === 'AND IF' ? 'AND IF' : 'AND'} ${description}`;
+        }).join(' ');
+        const chain = group.setupChain?.mode === 'custom'
+            ? `, follow ${group.setupChain.routes.length} custom route${group.setupChain.routes.length === 1 ? '' : 's'} from ${group.setupChain.startBlockId || 'Block 1'}`
+            : '';
+        const entryPoint = group.entryPoint || createDefaultEntryPoint();
+        const action = group.actionOverride?.action || strategy.action;
+        const actionValue = group.actionOverride?.actionValue ?? strategy.actionValue;
+        const barrierMode = group.actionOverride?.actionBarrierMode || strategy.actionBarrierMode;
+        const barrierRank = group.actionOverride?.actionBarrierRank || strategy.actionBarrierRank;
+        const barrierLookback = group.actionOverride?.actionBarrierLookback || strategy.actionBarrierLookback;
+        const duration = group.actionOverride?.actionDuration || strategy.actionDuration;
+        const durationUnit = group.actionOverride?.actionDurationUnit || strategy.actionDurationUnit;
+        const finalConfirmation = group.conditions[group.conditions.length - 1]?.confirmation;
+        const timedEntry = finalConfirmation?.mode === 'candle_timing'
+            ? `in the ${finalConfirmation.timingSegment === 'beginning' ? 'first' : 'last'} ${pluralize(
+                finalConfirmation.timingWindow,
+                finalConfirmation.timingWindowUnit === 's'
                     ? 'second'
-                    : override.actionDurationUnit === 'm'
+                    : finalConfirmation.timingWindowUnit === 'm'
                         ? 'minute'
-                        : override.actionDurationUnit === 'h' ? 'hour' : 'day';
-            result += ` → trade ${overrideAction}${overrideBarrier} for ${pluralize(override.actionDuration ?? 1, overrideUnit)}`;
-        }
-        return result;
-    };
-    const joinedGroups = strategy.conditionGroups.map(describeGroup).join(', ');
-    const barrier = actionRequiresBarrier(strategy.action)
-        ? strategy.actionBarrierMode === 'ranked'
-            ? ` of ${optionLabel(PERCENTAGE_RANK_OPTIONS, strategy.actionBarrierRank || 'most_1')} (${strategy.actionBarrierLookback || 1000} ticks)`
-            : ` ${strategy.actionValue}`
-        : '';
-    const durationUnit = strategy.actionDurationUnit === 't'
-        ? 'tick'
-        : strategy.actionDurationUnit === 's'
-            ? 'second'
-            : strategy.actionDurationUnit === 'm'
-                ? 'minute'
-                : strategy.actionDurationUnit === 'h' ? 'hour' : 'day';
-    const chain = strategy.setupChain.mode === 'custom'
-        ? `, CHAIN from ${strategy.setupChain.startBlockId || 'Block 1'} using ${strategy.setupChain.routes.length} custom route${strategy.setupChain.routes.length === 1 ? '' : 's'}`
-        : '';
-    const entry = !strategy.entryPoint.enabled
-        ? ''
-        : strategy.entryPoint.mode === 'smart'
-            ? `, then use a fresh ${strategy.entryPoint.analysisWindowSeconds}-second Smart Entry Point on ${title(strategy.entryPoint.source)}`
-            : strategy.entryPoint.source === 'strike'
-                ? `, then wait until price is ${strategy.entryPoint.strikeOperator} ${strategy.entryPoint.strikeValue}`
-                : `, then wait until ${describeCondition(strategy.entryPoint.condition)}${describeConfirmationStage(strategy.entryPoint.breakout, strategy.entryPoint.confirmation)}`;
-    const legacyBreakout = strategy.breakout.enabled ? `, wait for ${describeLandingRule(strategy.breakout.landing)}` : '';
-    const legacyConfirmation = strategy.confirmation.mode !== 'none' && strategy.confirmation.mode !== 'candle_timing'
-        ? describeConfirmationStage(createDefaultBreakout(), strategy.confirmation)
-        : '';
-    const timedEntry = strategy.confirmation.mode === 'candle_timing'
-        ? `in the ${strategy.confirmation.timingSegment === 'beginning' ? 'first' : 'last'} ${pluralize(
-            strategy.confirmation.timingWindow,
-            strategy.confirmation.timingWindowUnit === 's' ? 'second' : strategy.confirmation.timingWindowUnit === 'm' ? 'minute' : strategy.confirmation.timingWindowUnit === 'h' ? 'hour' : 'day',
-        )} of the live ${strategy.confirmation.timingTimeframe}${strategy.confirmation.timingTimeframeUnit} candle, `
-        : '';
-    let desc = `${joinedGroups}${legacyBreakout}${legacyConfirmation}${chain}${entry}, THEN ${timedEntry}trade ${title(strategy.action)}${barrier} for ${pluralize(strategy.actionDuration, durationUnit)}`;
+                        : finalConfirmation.timingWindowUnit === 'h' ? 'hour' : 'day',
+            )} of the live ${finalConfirmation.timingTimeframe}${finalConfirmation.timingTimeframeUnit} candle, `
+            : '';
+        return `${groupIndex === 0 ? 'IF' : 'OR IF'} ${conditions}${chain}${describeEntryPoint(entryPoint)}, THEN ${timedEntry}${describeAction(
+            action,
+            actionValue,
+            barrierMode,
+            barrierRank,
+            barrierLookback,
+            duration,
+            durationUnit,
+        )}`;
+    }).join('. ');
+};
+
+export function describeStrategy(strategy: StrategyRule): string {
+    let desc = describeStrategyPaths(strategy);
     if (strategy.chainedActions?.length) {
         const describeRoute = (route: ChainedActionRoute): string => {
             if (typeof route === 'object') return `go to #${route.goto}`;

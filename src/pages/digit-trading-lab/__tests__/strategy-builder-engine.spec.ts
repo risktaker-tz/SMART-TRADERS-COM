@@ -47,6 +47,28 @@ describe('Trading Lab Strategy Builder normalization', () => {
         expect(candle.conditions[0]).toMatchObject({ source: 'candles', candleCount: 5, candleDirection: 'bearish' });
     });
 
+    it('preserves a single saved path with its own chain and entry point', () => {
+        const condition = { ...createDefaultCondition('digits'), id: 'saved-block' };
+        const entryCondition = { ...createDefaultCondition('moves'), id: 'saved-entry' };
+        const normalized = strategy({
+            conditions: [condition],
+            conditionGroups: [{
+                id: 'saved-path',
+                conditions: [condition],
+                setupChain: { mode: 'custom', startBlockId: condition.id, routes: [] },
+                entryPoint: {
+                    ...createDefaultStrategyDraft().entryPoint,
+                    enabled: true,
+                    source: 'moves',
+                    condition: entryCondition,
+                },
+            }],
+        });
+
+        expect(normalized.conditionGroups[0].setupChain).toMatchObject({ mode: 'custom', startBlockId: condition.id });
+        expect(normalized.conditionGroups[0].entryPoint).toMatchObject({ enabled: true, source: 'moves' });
+    });
+
     it('defaults new live-candle conditions to the whole candle while preserving older ending-window rules', () => {
         const fresh = createDefaultCondition('live_candle');
         const legacyWithoutSegment = { ...fresh } as Partial<typeof fresh>;
@@ -728,6 +750,56 @@ describe('Trading Lab Strategy Builder breakout and confirmation runtime', () =>
         expect(setup.signal.matched).toBe(false);
         expect(setup.state.phase).toBe('entry');
         expect(entered.signal.matched).toBe(true);
+    });
+
+    it('uses the entry point owned by the OR IF path that produced the signal', () => {
+        const first = { ...createDefaultCondition('digits'), id: 'first-path-block' };
+        const second = { ...createDefaultCondition('moves'), id: 'second-path-block' };
+        const secondEntry = { ...createDefaultCondition('digits'), id: 'second-path-entry' };
+        const rule = strategy({
+            conditions: [first, second],
+            conditionGroups: [
+                { id: 'first-path', conditions: [first] },
+                {
+                    id: 'second-path',
+                    conditions: [second],
+                    actionOverride: { action: 'fall', actionDuration: 2, actionDurationUnit: 't' },
+                    entryPoint: {
+                        ...createDefaultStrategyDraft().entryPoint,
+                        enabled: true,
+                        source: 'digits',
+                        condition: secondEntry,
+                    },
+                },
+            ],
+        });
+        const setup = advanceStrategyChainRuntime(
+            rule,
+            [{ matched: false, signalKey: '' }, { matched: true, signalKey: 'second-setup' }],
+            [100.01, 100.02],
+            2,
+            1,
+            100,
+        );
+        const entered = advanceStrategyChainRuntime(
+            rule,
+            [{ matched: false, signalKey: '' }, { matched: false, signalKey: '' }],
+            [100.01, 100.02, 100.03],
+            2,
+            2,
+            101,
+            setup.state,
+            {},
+            { matched: false, signalKey: '' },
+            { 'second-path': { matched: true, signalKey: 'second-entry' } },
+        );
+
+        expect(setup.state.phase).toBe('entry');
+        expect(setup.triggeredGroupIndex).toBe(1);
+        expect(entered.signal.matched).toBe(true);
+        expect(entered.triggeredGroupIndex).toBe(1);
+        expect(describeStrategy(rule)).toContain('OR IF');
+        expect(describeStrategy(rule)).toContain('trade Fall for 2 ticks');
     });
 
     it('uses a fresh smart window, arms a trigger, and resets after execution', () => {

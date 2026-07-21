@@ -7,6 +7,7 @@ import {
     applyIndependentStrategyResult,
     getHedgeCompatibilityError,
     getSelectedExecutionStrategies,
+    resolveStrategySignalLatch,
     shouldResetPrimaryStrategyAnalysis,
 } from '../strategy-execution-engine';
 
@@ -19,6 +20,22 @@ const strategy = (id: string, action: 'over' | 'under' | 'even', actionValue: nu
 });
 
 describe('Trading Lab saved-strategy execution', () => {
+    it('accepts one execution while a signal remains true and rearms only after it clears', () => {
+        const firstSignal = resolveStrategySignalLatch(false, true, true);
+        const repeatedSignal = resolveStrategySignalLatch(firstSignal.latched, true, true);
+        const clearedSignal = resolveStrategySignalLatch(repeatedSignal.latched, false, false);
+        const nextSignal = resolveStrategySignalLatch(clearedSignal.latched, true, true);
+
+        expect(firstSignal).toEqual({ accepted: true, latched: true });
+        expect(repeatedSignal).toEqual({ accepted: false, latched: true });
+        expect(clearedSignal).toEqual({ accepted: false, latched: false });
+        expect(nextSignal).toEqual({ accepted: true, latched: true });
+    });
+
+    it('does not latch a setup until its complete path emits an execution signal', () => {
+        expect(resolveStrategySignalLatch(false, true, false)).toEqual({ accepted: false, latched: false });
+    });
+
     it('uses all enabled strategies in the default mode and only selected strategies in grouped modes', () => {
         const first = strategy('first', 'under', 4);
         const second = strategy('second', 'over', 5);
