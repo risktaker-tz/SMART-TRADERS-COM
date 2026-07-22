@@ -161,7 +161,6 @@ import {
     loadStrategyExecutionSettings,
     saveStrategyExecutionSettings,
     resolveStrategySignalLatch,
-    shouldResetPrimaryStrategyAnalysis,
     StrategyExecutionSettings,
     StrategyPortfolioMode,
 } from './strategy-execution-engine';
@@ -379,19 +378,21 @@ type StrategyJournalEntry = {
     profit: number | null;
 };
 
-type PendingPathTradeAction = {
-    generation: number;
-    strategy: StrategyRule;
-    signalKey: string;
+type StrategyPathActionState = {
+    groupId: string;
+    activeIndex: number;
+    consecutiveWins: number;
+    consecutiveLosses: number;
     symbol: string;
-    action: StrategyTradeAction;
 };
 
 type FixedEntrySmartState = {
+    symbol: string;
     startedAt: number;
     lastRevision: number;
-    matches: number;
-    armed: boolean;
+    previousContext: string | null;
+    transitions: Record<string, { favourable: number; total: number }>;
+    armedContext: string | null;
 };
 
 // --------------- Drawer integration helpers ---------------
@@ -505,11 +506,12 @@ const DigitTradingLabInner = () => {
         strategy_builder: -1,
     });
     const fixedEntrySmartStateRef = useRef<Partial<Record<DigitContractType, FixedEntrySmartState>>>({});
+    const fixedEntryManualRevisionRef = useRef<Partial<Record<DigitContractType, number>>>({});
     const lastStrategySignalRef = useRef<Record<string, string>>({});
     const pendingStrategySignalsRef = useRef<StrategySignalCandidate[]>([]);
-    const pendingPathTradeActionsRef = useRef<PendingPathTradeAction[]>([]);
     const strategyRuntimeRef = useRef<Record<string, StrategyChainRuntimeState>>({});
-    const strategyChainedStateRef = useRef<Record<string, { activeIndex: number; consecutiveWins: number; consecutiveLosses: number }>>({});
+    const strategyPathActionStateRef = useRef<Record<string, StrategyPathActionState>>({});
+    const pathActionInFlightRef = useRef<Set<string>>(new Set());
     const chainImmCounterRef = useRef(0);
     const candleCacheRef = useRef<Record<string, { fetchedAt: number; requestedCount: number; candles: StrategyCandle[] }>>({});
     const autoStrategyResultsRef = useRef<StrategyAutoResult[]>([]);
@@ -716,10 +718,10 @@ const DigitTradingLabInner = () => {
             saveStrategyExecutionSettings(nextSettings);
             strategiesRef.current = next;
             strategyRuntimeRef.current = {};
-            strategyChainedStateRef.current = {};
+            strategyPathActionStateRef.current = {};
+            pathActionInFlightRef.current.clear();
             lastStrategySignalRef.current = {};
             pendingStrategySignalsRef.current = [];
-            pendingPathTradeActionsRef.current = [];
             autoStrategyResultsRef.current = [];
             activeStrategyIdsRef.current.clear();
             executedStrategySignalsRef.current.clear();
@@ -1003,16 +1005,15 @@ const DigitTradingLabInner = () => {
             strategyLegSessionsRef.current = createStrategyLegSessions(selectedStrategies, config, liveBalance);
         }
         const params = selectedStrategies.map(strategy => {
-            const chainOverrides = getChainedActionOverrides(strategy);
             const pathAction = strategy.conditionGroups[0]?.tradeActions?.[0]
                 || strategy.conditionGroups[0]?.actionOverride;
-            const effectiveAction = chainOverrides?.action ?? pathAction?.action ?? strategy.action;
-            const effectiveBarrier = chainOverrides?.actionValue ?? pathAction?.actionValue ?? strategy.actionValue;
-            const effectiveBarrierMode = chainOverrides?.actionBarrierMode ?? pathAction?.actionBarrierMode ?? strategy.actionBarrierMode;
-            const effectiveBarrierRank = chainOverrides?.actionBarrierRank ?? pathAction?.actionBarrierRank ?? strategy.actionBarrierRank;
-            const effectiveBarrierLookback = chainOverrides?.actionBarrierLookback ?? pathAction?.actionBarrierLookback ?? strategy.actionBarrierLookback;
-            const effectiveDuration = chainOverrides?.actionDuration ?? pathAction?.actionDuration ?? strategy.actionDuration;
-            const effectiveDurationUnit = chainOverrides?.actionDurationUnit ?? pathAction?.actionDurationUnit ?? strategy.actionDurationUnit;
+            const effectiveAction = pathAction?.action ?? strategy.action;
+            const effectiveBarrier = pathAction?.actionValue ?? strategy.actionValue;
+            const effectiveBarrierMode = pathAction?.actionBarrierMode ?? strategy.actionBarrierMode;
+            const effectiveBarrierRank = pathAction?.actionBarrierRank ?? strategy.actionBarrierRank;
+            const effectiveBarrierLookback = pathAction?.actionBarrierLookback ?? strategy.actionBarrierLookback;
+            const effectiveDuration = pathAction?.actionDuration ?? strategy.actionDuration;
+            const effectiveDurationUnit = pathAction?.actionDurationUnit ?? strategy.actionDurationUnit;
             const contractType = getDerivContractType(effectiveAction);
             const legSession = strategyLegSessionsRef.current[strategy.id] || DEFAULT_SESSION;
             const stake = config.stakeMode === 'percentage' && config.mmType === 'none'
@@ -1226,12 +1227,6 @@ const DigitTradingLabInner = () => {
                         ? { ...entry, settledAt: new Date().toISOString(), status: isWin ? 'won' : 'lost', profit }
                         : entry));
                     // ── Chained action: advance state after hedge settlement ──
-                    const hChainedState = strategyChainedStateRef.current[strategy.id];
-                    if (hChainedState && hChainedState.activeIndex > 0) {
-                        resolveChainedEscape(strategy.id, isWin);
-                    } else {
-                        resolveChainedRoute(strategy.id, isWin);
-                    }
                     finishBatch();
                 },
                 legParams.durationUnit !== 't' ? 5000 : getSettlementPollInterval(config.tickSpeed),
@@ -1242,40 +1237,6 @@ const DigitTradingLabInner = () => {
     }, [client.balance, client.loginid, currentCurrency, run_panel, scheduleTrade, updateSession]);
 
     // ── Chained action: evaluate activation rules, advance state ──
-    const resolveChainedRoute = useCallback((strategyId: string, isWin: boolean) => {
-        const state = strategyChainedStateRef.current[strategyId];
-        const strategy = strategiesRef.current.find(s => s.id === strategyId);
-        if (!state || !strategy) return;
-        const chain = strategy.chainedActions;
-        if (!chain?.length) return;
-
-        // Current action index that just settled
-        const currentActionIdx = state.activeIndex; // 0=primary, 1+=chain step
-
-        // Track consecutive results for the action that just settled
-        if (isWin) { state.consecutiveWins++; state.consecutiveLosses = 0; }
-        else { state.consecutiveLosses++; state.consecutiveWins = 0; }
-
-        // Evaluate each chain step to find one whose activation rule matches
-        for (let i = 0; i < chain.length; i++) {
-            const step = chain[i];
-            if (step.activateAfterAction !== currentActionIdx) continue;
-            const resultMatch = step.activateOnResult === 'any'
-                || (step.activateOnResult === 'win' && isWin)
-                || (step.activateOnResult === 'loss' && !isWin);
-            if (!resultMatch) continue;
-            const counter = isWin ? state.consecutiveWins : state.consecutiveLosses;
-            if (counter >= step.activateOnCount) {
-                // Activate this chain step
-                state.activeIndex = i + 1; // 1-based: 0=primary
-                state.consecutiveWins = 0;
-                state.consecutiveLosses = 0;
-                return;
-            }
-        }
-        // No activation matched — stay on current action
-    }, []);
-
     // ── Chained action: apply escape route after chain step settles ──
     const resetPrimaryStrategyAnalysis = useCallback((strategyId: string) => {
         delete strategyRuntimeRef.current[strategyId];
@@ -1303,45 +1264,75 @@ const DigitTradingLabInner = () => {
         }
     }, [requestStrategyScannerRestart]);
 
-    const resolveChainedEscape = useCallback((strategyId: string, isWin: boolean) => {
-        const state = strategyChainedStateRef.current[strategyId];
-        const strategy = strategiesRef.current.find(s => s.id === strategyId);
-        if (!state || !strategy || state.activeIndex === 0) return;
-        const chain = strategy.chainedActions;
-        if (!chain || state.activeIndex > chain.length) return;
-        const step = chain[state.activeIndex - 1];
-        const route = isWin ? step.onWinRoute : step.onLossRoute;
-        const prevIndex = state.activeIndex;
-        if (route === 'return_to_primary') { state.activeIndex = 0; }
-        else if (route === 'stay_here') { /* keep */ }
-        else if (typeof route === 'object' && typeof route.goto === 'number') { state.activeIndex = route.goto; }
-        if (state.activeIndex !== prevIndex) { state.consecutiveWins = 0; state.consecutiveLosses = 0; }
-        if (shouldResetPrimaryStrategyAnalysis(
-            prevIndex,
-            state.activeIndex,
-            configsRef.current.strategy_builder.executionMode,
-        )) {
+    const resolvePathActionResult = useCallback((
+        strategyId: string,
+        groupId: string,
+        actionIndex: number,
+        isWin: boolean,
+        symbol: string,
+    ) => {
+        const strategy = strategiesRef.current.find(candidate => candidate.id === strategyId);
+        const group = strategy?.conditionGroups.find(candidate => candidate.id === groupId);
+        const actions = group?.tradeActions || [];
+        if (!strategy || !group || !actions.length) return;
+
+        const stateKey = `${strategyId}:${groupId}`;
+        const state = strategyPathActionStateRef.current[stateKey] || {
+            groupId,
+            activeIndex: actionIndex,
+            consecutiveWins: 0,
+            consecutiveLosses: 0,
+            symbol,
+        };
+        state.symbol = symbol || state.symbol;
+        if (isWin) {
+            state.consecutiveWins += 1;
+            state.consecutiveLosses = 0;
+        } else {
+            state.consecutiveLosses += 1;
+            state.consecutiveWins = 0;
+        }
+
+        const nextIndex = actions.findIndex((candidate, index) => {
+            if (index === 0 || (candidate.activateAfterAction ?? index - 1) !== actionIndex) return false;
+            const result = candidate.activateOnResult || 'loss';
+            const resultMatches = result === 'any' || (result === 'win' ? isWin : !isWin);
+            const count = isWin ? state.consecutiveWins : state.consecutiveLosses;
+            return resultMatches && count >= Math.max(1, candidate.activateOnCount || 1);
+        });
+        if (nextIndex > 0) {
+            state.activeIndex = nextIndex;
+            state.consecutiveWins = 0;
+            state.consecutiveLosses = 0;
+            strategyPathActionStateRef.current[stateKey] = state;
+            if (actions[nextIndex].executionMode === 'conditional') resetPrimaryStrategyAnalysis(strategyId);
+            return;
+        }
+
+        if (actionIndex === 0) {
+            state.activeIndex = 0;
+            strategyPathActionStateRef.current[stateKey] = state;
+            return;
+        }
+
+        const settledAction = actions[actionIndex];
+        if (!settledAction) return;
+        const route = isWin ? settledAction.onWinRoute : settledAction.onLossRoute;
+        const previousIndex = actionIndex;
+        state.activeIndex = route === 'stay_here'
+            ? actionIndex
+            : typeof route === 'object' && route !== null
+                ? Math.min(actions.length - 1, Math.max(0, route.goto))
+                : 0;
+        if (state.activeIndex !== previousIndex) {
+            state.consecutiveWins = 0;
+            state.consecutiveLosses = 0;
+        }
+        strategyPathActionStateRef.current[stateKey] = state;
+        if (state.activeIndex === 0 || actions[state.activeIndex]?.executionMode === 'conditional') {
             resetPrimaryStrategyAnalysis(strategyId);
         }
     }, [resetPrimaryStrategyAnalysis]);
-
-    // ── Chained action: get action overrides if a chain step is active ──
-    const getChainedActionOverrides = useCallback((strategy: StrategyRule) => {
-        const state = strategyChainedStateRef.current[strategy.id];
-        if (!state || state.activeIndex === 0) return null;
-        const chain = strategy.chainedActions;
-        if (!chain || state.activeIndex > chain.length) return null;
-        const step = chain[state.activeIndex - 1];
-        return {
-            action: step.action,
-            actionValue: step.actionValue ?? strategy.actionValue,
-            actionBarrierMode: step.actionBarrierMode ?? strategy.actionBarrierMode,
-            actionBarrierRank: step.actionBarrierRank ?? strategy.actionBarrierRank,
-            actionBarrierLookback: step.actionBarrierLookback ?? strategy.actionBarrierLookback,
-            actionDuration: step.actionDuration,
-            actionDurationUnit: step.actionDurationUnit,
-        };
-    }, []);
 
     // ── Fire a single trade (uses refs to avoid stale closures) ──
     const evaluateFixedEntryPoint = useCallback(async (
@@ -1353,23 +1344,21 @@ const DigitTradingLabInner = () => {
         const entry = config.entryPoint;
         const numericQuotes = quotesRef.current.map(Number).filter(Number.isFinite);
         const latestQuote = numericQuotes[numericQuotes.length - 1];
-        const latestDigit = Number.isFinite(latestQuote)
-            ? extractRawDigit(latestQuote, decimalPlacesRef.current ?? 2)
-            : null;
+        const liveDigits = digitsRef.current.length
+            ? digitsRef.current
+            : numericQuotes.map(quote => extractRawDigit(quote, decimalPlacesRef.current ?? 2));
+        const latestDigit = liveDigits[liveDigits.length - 1] ?? null;
+        const revision = quoteRevisionRef.current;
         let matched = false;
 
-        if (entry.source === 'digits' || entry.source === 'percentage') {
+        if (ct === 'even_odd') {
+            const expectedParity = config.prediction === 'odd' ? 1 : 0;
+            const count = Math.max(1, entry.digitCount || 1);
+            const sample = liveDigits.slice(-count);
+            matched = sample.length === count && sample.every(digit => Math.abs(digit % 2) === expectedParity);
+        } else if (entry.source === 'digits' || entry.source === 'percentage') {
             if (latestDigit !== null) {
-                if (entry.mode === 'smart') {
-                    const selected = config.prediction;
-                    matched = selected === 'over' ? latestDigit <= barrierRef.current
-                        : selected === 'under' ? latestDigit >= barrierRef.current
-                            : selected === 'even' ? latestDigit % 2 !== 0
-                                : selected === 'odd' ? latestDigit % 2 === 0
-                                    : selected === 'matches' ? latestDigit !== barrierRef.current
-                                        : selected === 'differs' ? latestDigit === barrierRef.current
-                                            : false;
-                } else if (entry.source === 'percentage' || entry.digitTrigger.startsWith('most_') || entry.digitTrigger.startsWith('least_')) {
+                if (entry.source === 'percentage' || entry.digitTrigger.startsWith('most_') || entry.digitTrigger.startsWith('least_')) {
                     const rank = entry.source === 'percentage' && !entry.digitTrigger.includes('_') ? 'most_1' : entry.digitTrigger;
                     const ranked = getRankedDigitsFromDigits(digitsRef.current, entry.lookback, rank as PercentageRank);
                     matched = ranked?.[0] === latestDigit;
@@ -1383,9 +1372,7 @@ const DigitTradingLabInner = () => {
         } else if (entry.source === 'movements') {
             const count = Math.max(1, entry.movementCount);
             const sample = numericQuotes.slice(-(count + 1));
-            const direction = entry.mode === 'smart'
-                ? (config.prediction === 'rise' || config.prediction === 'only_ups' ? 'fall' : 'rise')
-                : entry.movementDirection;
+            const direction = entry.movementDirection;
             matched = sample.length === count + 1 && sample.slice(1).every((quote, index) =>
                 direction === 'rise' ? quote > sample[index] : quote < sample[index],
             );
@@ -1404,36 +1391,111 @@ const DigitTradingLabInner = () => {
                 const closed = (Array.isArray(response?.candles) ? response.candles : [])
                     .filter((candle: any) => Number(candle.epoch) + granularity <= now)
                     .slice(-Math.max(1, entry.candleCount));
-                const direction = entry.mode === 'smart'
-                    ? (config.prediction === 'rise' || config.prediction === 'only_ups' ? 'bearish' : 'bullish')
-                    : entry.candleDirection;
+                const direction = entry.candleDirection;
                 matched = closed.length === Math.max(1, entry.candleCount) && closed.every((candle: any) =>
                     direction === 'bullish' ? Number(candle.close) > Number(candle.open) : Number(candle.close) < Number(candle.open),
                 );
             } catch { matched = false; }
         }
 
-        if (entry.mode === 'manual') return matched;
+        if (entry.mode === 'manual') {
+            if (!matched || fixedEntryManualRevisionRef.current[ct] === revision) return false;
+            fixedEntryManualRevisionRef.current[ct] = revision;
+            return true;
+        }
+
+        const isFavourable = (digit: number, previousQuote: number, quote: number): boolean => {
+            switch (config.prediction) {
+                case 'over': return digit > barrierRef.current;
+                case 'under': return digit < barrierRef.current;
+                case 'matches': return digit === barrierRef.current;
+                case 'differs': return digit !== barrierRef.current;
+                case 'even': return digit % 2 === 0;
+                case 'odd': return digit % 2 !== 0;
+                case 'rise':
+                case 'only_ups': return quote > previousQuote;
+                case 'fall':
+                case 'only_downs': return quote < previousQuote;
+                default: return false;
+            }
+        };
+        const parityContext = (digits: number[]): string | null => {
+            if (!digits.length) return null;
+            const parity = Math.abs(digits[digits.length - 1] % 2);
+            let streak = 1;
+            for (let index = digits.length - 2; index >= 0 && streak < 20; index -= 1) {
+                if (Math.abs(digits[index] % 2) !== parity) break;
+                streak += 1;
+            }
+            return `parity:${parity}:${streak}`;
+        };
+        const movementContext = (prices: number[]): string | null => {
+            if (prices.length < 2) return null;
+            const lastDirection = prices[prices.length - 1] > prices[prices.length - 2] ? 'rise'
+                : prices[prices.length - 1] < prices[prices.length - 2] ? 'fall'
+                    : 'flat';
+            if (lastDirection === 'flat') return null;
+            let streak = 1;
+            for (let index = prices.length - 2; index > 0 && streak < 20; index -= 1) {
+                const direction = prices[index] > prices[index - 1] ? 'rise'
+                    : prices[index] < prices[index - 1] ? 'fall'
+                        : 'flat';
+                if (direction !== lastDirection) break;
+                streak += 1;
+            }
+            return `movement:${lastDirection}:${streak}`;
+        };
+        const contextFor = (digits: number[], prices: number[]): string | null => {
+            if (ct === 'over_under' || ct === 'matches_differs') {
+                return digits.length ? `digit:${digits[digits.length - 1]}` : null;
+            }
+            if (ct === 'even_odd') return parityContext(digits);
+            return movementContext(prices);
+        };
+
         const now = common?.server_time?.unix() ?? Math.floor(Date.now() / 1000);
-        const revision = quoteRevisionRef.current;
-        const state = fixedEntrySmartStateRef.current[ct] || {
+        const existing = fixedEntrySmartStateRef.current[ct];
+        const state = !existing || existing.symbol !== symbol ? {
+            symbol,
             startedAt: now,
             lastRevision: -1,
-            matches: 0,
-            armed: false,
-        };
-        if (state.armed && matched && state.lastRevision !== revision) {
+            previousContext: null,
+            transitions: {},
+            armedContext: null,
+        } : existing;
+        if (state.lastRevision === revision) return false;
+
+        const currentContext = contextFor(liveDigits, numericQuotes);
+        if (state.armedContext && currentContext === state.armedContext) {
             delete fixedEntrySmartStateRef.current[ct];
             return true;
         }
-        if (state.lastRevision !== revision) {
-            state.lastRevision = revision;
-            if (matched) state.matches += 1;
+        state.lastRevision = revision;
+
+        const priorDigits = liveDigits.slice(0, -1);
+        const priorQuotes = numericQuotes.slice(0, -1);
+        const precedingContext = contextFor(priorDigits, priorQuotes);
+        if (precedingContext && latestDigit !== null && numericQuotes.length >= 2) {
+            const transition = state.transitions[precedingContext] || { favourable: 0, total: 0 };
+            transition.total += 1;
+            if (isFavourable(latestDigit, numericQuotes[numericQuotes.length - 2], latestQuote)) {
+                transition.favourable += 1;
+            }
+            state.transitions[precedingContext] = transition;
         }
+        state.previousContext = currentContext;
+
         if (now - state.startedAt >= Math.max(5, entry.analysisWindowSeconds)) {
-            state.armed = state.matches >= 2;
+            const candidates = Object.entries(state.transitions)
+                .filter(([, sample]) => sample.total >= 2 && sample.favourable > 0)
+                .sort((left, right) => {
+                    const leftScore = (left[1].favourable + 1) / (left[1].total + 2);
+                    const rightScore = (right[1].favourable + 1) / (right[1].total + 2);
+                    return rightScore - leftScore || right[1].total - left[1].total;
+                });
+            state.armedContext = candidates[0]?.[0] || null;
             state.startedAt = now;
-            state.matches = 0;
+            state.transitions = {};
         }
         fixedEntrySmartStateRef.current[ct] = state;
         return false;
@@ -1453,6 +1515,8 @@ const DigitTradingLabInner = () => {
         let tradeDurationUnit = config.durationUnit;
         let triggeredStrategy: StrategyRule | null = null;
         let triggeredStrategySignalKey = '';
+        let triggeredGroupId = '';
+        let triggeredActionIndex = 0;
         const isFast = config.tickSpeed === 'fast';
         const isContinuous = config.executionMode === 'continuous';
         const isMultipleStrategies = ct === 'strategy_builder' && strategyExecutionSettingsRef.current.mode === 'multiple';
@@ -1504,64 +1568,45 @@ const DigitTradingLabInner = () => {
 
         if (ct === 'strategy_builder') {
             const continuousStrategy = isContinuous ? continuousStrategyExecutionRef.current : null;
-            const queuedPathAction = pendingPathTradeActionsRef.current.find(item => item.generation === generation) || null;
-            if (queuedPathAction) {
-                pendingPathTradeActionsRef.current = pendingPathTradeActionsRef.current.filter(item => item !== queuedPathAction);
-                triggeredStrategy = queuedPathAction.strategy;
-                triggeredStrategySignalKey = queuedPathAction.signalKey;
-                tradeSymbol = queuedPathAction.symbol;
-                prediction = queuedPathAction.action.action;
-                currentBarrier = queuedPathAction.action.actionValue;
-                tradeDuration = queuedPathAction.action.actionDuration;
-                tradeDurationUnit = queuedPathAction.action.actionDurationUnit;
-                activeStrategyIdsRef.current.add(triggeredStrategy.id);
-                if (queuedPathAction.action.actionBarrierMode === 'ranked') {
-                    try {
-                        const ranked = getRankedDigitsFromDigits(
-                            digitsRef.current,
-                            queuedPathAction.action.actionBarrierLookback || 1000,
-                            queuedPathAction.action.actionBarrierRank || 'most_1',
-                        );
-                        if (ranked?.length && typeof ranked[0] === 'number') {
-                            currentBarrier = ranked[0];
-                            rankedBarrierResolved = true;
-                        }
-                    } catch { /* the normal ranked-barrier guard below will reject the action */ }
-                    if (!rankedBarrierResolved) {
-                        pendingPathTradeActionsRef.current.unshift(queuedPathAction);
-                        activeStrategyIdsRef.current.delete(triggeredStrategy.id);
-                        if (!isFast) scheduleTrade(ct, generation, 250);
-                        return;
-                    }
-                }
-            }
-
-            // ── Immediate chain bypass: skip condition evaluation ──
+            // Result-routed immediate actions intentionally bypass setup conditions.
+            // Conditional actions fall through to normal path evaluation below.
             if (!continuousStrategy && !triggeredStrategy && !strategyResolutionInFlightRef.current) {
-                for (const s of strategiesRef.current) {
-                    if (!s.enabled || !s.chainedActions?.length) continue;
-                    const cs = strategyChainedStateRef.current[s.id];
-                    if (!cs || cs.activeIndex === 0 || cs.activeIndex > s.chainedActions.length) continue;
-                    const step = s.chainedActions[cs.activeIndex - 1];
-                    if (step.executionMode !== 'immediate') continue;
-                    triggeredStrategy = s;
-                    triggeredStrategySignalKey = `chain_imm_${cs.activeIndex}_${++chainImmCounterRef.current}`;
-                    prediction = step.action;
-                    currentBarrier = step.actionValue ?? s.actionValue;
-                    tradeDuration = step.actionDuration;
-                    tradeDurationUnit = step.actionDurationUnit;
-                    if (step.actionBarrierMode === 'ranked') {
-                        try {
-                            const ranked = getRankedDigitsFromDigits(digitsRef.current, step.actionBarrierLookback || 1000, step.actionBarrierRank || 'most_1');
-                            if (ranked?.length && typeof ranked[0] === 'number') { currentBarrier = ranked[0]; rankedBarrierResolved = true; }
-                        } catch { /* fall through to manual barrier */ }
-                    } else if (step.actionBarrierMode === 'manual' && actionRequiresBarrier(step.action)) {
-                        rankedBarrierResolved = true;
-                    } else if (!actionRequiresBarrier(step.action)) {
-                        rankedBarrierResolved = true;
+                const selectedIds = new Set(getSelectedExecutionStrategies(
+                    strategiesRef.current,
+                    strategyExecutionSettingsRef.current,
+                ).map(strategy => strategy.id));
+                immediateLoop: for (const strategy of strategiesRef.current) {
+                    if (!strategy.enabled || !selectedIds.has(strategy.id)) continue;
+                    for (const group of strategy.conditionGroups) {
+                        const state = strategyPathActionStateRef.current[`${strategy.id}:${group.id}`];
+                        const action = state && state.activeIndex > 0 ? group.tradeActions?.[state.activeIndex] : null;
+                        if (!state || !action || action.executionMode !== 'immediate') continue;
+                        const inFlightKey = `${strategy.id}:${group.id}:${state.activeIndex}`;
+                        if (pathActionInFlightRef.current.has(inFlightKey)) continue;
+                        triggeredStrategy = strategy;
+                        triggeredGroupId = group.id;
+                        triggeredActionIndex = state.activeIndex;
+                        triggeredStrategySignalKey = `path_action_${group.id}_${state.activeIndex}_${++chainImmCounterRef.current}`;
+                        tradeSymbol = state.symbol || tradeSymbol;
+                        prediction = action.action;
+                        currentBarrier = action.actionValue ?? strategy.actionValue;
+                        tradeDuration = action.actionDuration;
+                        tradeDurationUnit = action.actionDurationUnit;
+                        if (action.actionBarrierMode === 'ranked') {
+                            try {
+                                const ranked = getRankedDigitsFromDigits(digitsRef.current, action.actionBarrierLookback || 1000, action.actionBarrierRank || 'most_1');
+                                if (ranked?.length && typeof ranked[0] === 'number') { currentBarrier = ranked[0]; rankedBarrierResolved = true; }
+                            } catch { /* wait for a complete ranked sample */ }
+                            if (!rankedBarrierResolved) {
+                                triggeredStrategy = null;
+                                triggeredGroupId = '';
+                                triggeredActionIndex = 0;
+                                continue;
+                            }
+                        }
+                        activeStrategyIdsRef.current.add(strategy.id);
+                        break immediateLoop;
                     }
-                    if (rankedBarrierResolved || step.actionBarrierMode !== 'ranked') { break; }
-                    triggeredStrategy = null;
                 }
             }
 
@@ -1569,15 +1614,25 @@ const DigitTradingLabInner = () => {
                 triggeredStrategy = continuousStrategy.strategy;
                 triggeredStrategySignalKey = continuousStrategy.signalKey;
                 tradeSymbol = continuousStrategy.symbol;
-                prediction = triggeredStrategy.action;
-                currentBarrier = triggeredStrategy.actionValue;
-                if (triggeredStrategy.actionBarrierMode === 'ranked') {
+                const continuousGroupIndex = strategyTriggeredGroupRef.current[triggeredStrategy.id] ?? 0;
+                const continuousGroup = triggeredStrategy.conditionGroups[continuousGroupIndex];
+                const continuousAction = continuousGroup?.tradeActions?.[0];
+                triggeredGroupId = continuousGroup?.id || '';
+                triggeredActionIndex = 0;
+                prediction = continuousAction?.action || triggeredStrategy.action;
+                currentBarrier = continuousAction?.actionValue ?? triggeredStrategy.actionValue;
+                const continuousBarrierMode = continuousAction?.actionBarrierMode || triggeredStrategy.actionBarrierMode;
+                if (continuousBarrierMode === 'ranked') {
                     // Use live digit stream if available, otherwise pre-computed from lock-in time.
                     const liveDigits = continuousDigitStreamRef.current.digits;
                     const rankedSource = liveDigits.length ? liveDigits : continuousStrategy.digits;
                     if (rankedSource.length) {
                         try {
-                            const ranked = getRankedDigitsFromDigits(rankedSource, triggeredStrategy.actionBarrierLookback || 1000, triggeredStrategy.actionBarrierRank || 'most_1');
+                            const ranked = getRankedDigitsFromDigits(
+                                rankedSource,
+                                continuousAction?.actionBarrierLookback || triggeredStrategy.actionBarrierLookback || 1000,
+                                continuousAction?.actionBarrierRank || triggeredStrategy.actionBarrierRank || 'most_1',
+                            );
                             if (ranked?.length && typeof ranked[0] === 'number') { currentBarrier = ranked[0]; rankedBarrierResolved = true; }
                         } catch { /* stay on actionValue — will not trade without rankedBarrierResolved */ }
                     }
@@ -1587,8 +1642,8 @@ const DigitTradingLabInner = () => {
                         return;
                     }
                 }
-                tradeDuration = triggeredStrategy.actionDuration;
-                tradeDurationUnit = triggeredStrategy.actionDurationUnit;
+                tradeDuration = continuousAction?.actionDuration || triggeredStrategy.actionDuration;
+                tradeDurationUnit = continuousAction?.actionDurationUnit || triggeredStrategy.actionDurationUnit;
             } else if (!triggeredStrategy) {
                 if (
                     strategyResolutionInFlightRef.current ||
@@ -1642,20 +1697,29 @@ const DigitTradingLabInner = () => {
                 // Apply per-OR-IF-group action override if the triggered group has one
                 const triggeredGroupIdx2 = strategyTriggeredGroupRef.current[triggeredStrategy.id] ?? 0;
                 const triggeredGroup = triggeredStrategy.conditionGroups[triggeredGroupIdx2];
+                triggeredGroupId = triggeredGroup?.id || '';
                 const groupActions = triggeredGroup?.tradeActions?.length
                     ? triggeredGroup.tradeActions
                     : triggeredGroup?.actionOverride
                         ? [{ id: `legacy-${triggeredGroup.id}`, ...triggeredGroup.actionOverride } as StrategyTradeAction]
                         : [];
-                const groupOverride = groupActions[0] || triggeredGroup?.actionOverride;
-                if (groupActions.length > 1) {
-                    pendingPathTradeActionsRef.current.push(...groupActions.slice(1).map(action => ({
-                        generation,
-                        strategy: triggeredStrategy!,
-                        signalKey: `${triggeredStrategySignalKey}:action:${action.id}`,
+                const pathStateKey = triggeredGroupId ? `${triggeredStrategy.id}:${triggeredGroupId}` : '';
+                const pathState = pathStateKey ? strategyPathActionStateRef.current[pathStateKey] : null;
+                triggeredActionIndex = pathState && pathState.activeIndex > 0
+                    && groupActions[pathState.activeIndex]?.executionMode === 'conditional'
+                    ? pathState.activeIndex
+                    : 0;
+                const groupOverride = groupActions[triggeredActionIndex] || groupActions[0] || triggeredGroup?.actionOverride;
+                if (pathStateKey && !pathState) {
+                    strategyPathActionStateRef.current[pathStateKey] = {
+                        groupId: triggeredGroupId,
+                        activeIndex: triggeredActionIndex,
+                        consecutiveWins: 0,
+                        consecutiveLosses: 0,
                         symbol: tradeSymbol,
-                        action,
-                    })));
+                    };
+                } else if (pathState) {
+                    pathState.symbol = tradeSymbol;
                 }
                 if (groupOverride) {
                     prediction = groupOverride.action;
@@ -1701,23 +1765,6 @@ const DigitTradingLabInner = () => {
                 if (!groupOverride) {
                     tradeDuration = triggeredStrategy.actionDuration;
                     tradeDurationUnit = triggeredStrategy.actionDurationUnit;
-                }
-            }
-        }
-
-        // ── Chained action: swap params if a chain step is active ──
-        if (triggeredStrategy) {
-            const chainOverrides = getChainedActionOverrides(triggeredStrategy);
-            if (chainOverrides) {
-                prediction = chainOverrides.action;
-                currentBarrier = chainOverrides.actionValue;
-                tradeDuration = chainOverrides.actionDuration;
-                tradeDurationUnit = chainOverrides.actionDurationUnit;
-                if (chainOverrides.actionBarrierMode === 'ranked') {
-                    try {
-                        const ranked = getRankedDigitsFromDigits(digitsRef.current, chainOverrides.actionBarrierLookback || 1000, chainOverrides.actionBarrierRank || 'most_1');
-                        if (ranked?.length && typeof ranked[0] === 'number') { currentBarrier = ranked[0]; rankedBarrierResolved = true; }
-                    } catch { /* fall through */ }
                 }
             }
         }
@@ -1822,6 +1869,10 @@ const DigitTradingLabInner = () => {
 
         // Mark purchase in-flight
         purchaseInFlightRef.current[ct] = true;
+        const pathActionInFlightKey = triggeredStrategy && triggeredGroupId && triggeredActionIndex > 0
+            ? `${triggeredStrategy.id}:${triggeredGroupId}:${triggeredActionIndex}`
+            : '';
+        if (pathActionInFlightKey) pathActionInFlightRef.current.add(pathActionInFlightKey);
         if (!isContinuous && strategyExecutionKey) {
             executedStrategySignalsRef.current.add(strategyExecutionKey);
             if (executedStrategySignalsRef.current.size > 500) {
@@ -1843,6 +1894,7 @@ const DigitTradingLabInner = () => {
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
             if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) {
                 purchaseInFlightRef.current[ct] = false;
+                if (pathActionInFlightKey) pathActionInFlightRef.current.delete(pathActionInFlightKey);
                 if (triggeredStrategy) activeStrategyIdsRef.current.delete(triggeredStrategy.id);
                 return;
             }
@@ -1883,6 +1935,7 @@ const DigitTradingLabInner = () => {
         }
 
         if (!result || result.error) {
+            if (pathActionInFlightKey) pathActionInFlightRef.current.delete(pathActionInFlightKey);
             runningLoopRef.current[ct] = false;
             // Update sessionsRef immediately so guards work
             sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isRunning: false, isWaitingForSettlement: false } };
@@ -2204,14 +2257,15 @@ const DigitTradingLabInner = () => {
                 // ── Emit contract.sold status ──
                 emitContractStatus({ id: result.contract_id, data: 3 });
 
-                // ── Chained action: advance state after settlement ──
-                if (ct === 'strategy_builder' && triggeredStrategy) {
-                    const chainedState = strategyChainedStateRef.current[triggeredStrategy.id];
-                    if (chainedState && chainedState.activeIndex > 0) {
-                        resolveChainedEscape(triggeredStrategy.id, isWin);
-                    } else {
-                        resolveChainedRoute(triggeredStrategy.id, isWin);
-                    }
+                if (ct === 'strategy_builder' && triggeredStrategy && triggeredGroupId) {
+                    if (pathActionInFlightKey) pathActionInFlightRef.current.delete(pathActionInFlightKey);
+                    resolvePathActionResult(
+                        triggeredStrategy.id,
+                        triggeredGroupId,
+                        triggeredActionIndex,
+                        isWin,
+                        tradeSymbol,
+                    );
                 }
 
                 if (isMultipleStrategies && triggeredStrategy) {
@@ -2330,7 +2384,7 @@ const DigitTradingLabInner = () => {
 
         if (isMultipleStrategies) strategySettlementUnsubsRef.current.add(unsubscribe);
         else unsubRefs.current[ct] = unsubscribe;
-    }, [currentCurrency, client.balance, client.loginid, evaluateFixedEntryPoint, executeHedgeTrade, requestStrategyScannerRestart, resolveStrategySignal, run_panel, scheduleTrade, tickCount, updateSession]);
+    }, [currentCurrency, client.balance, client.loginid, evaluateFixedEntryPoint, executeHedgeTrade, requestStrategyScannerRestart, resolvePathActionResult, resolveStrategySignal, run_panel, scheduleTrade, tickCount, updateSession]);
 
     fireTradeRef.current = fireTrade;
 
@@ -2368,11 +2422,13 @@ const DigitTradingLabInner = () => {
         continuousDigitStreamRef.current = { digits: [], decimalPlaces: null, subscriptionId: null, messageSubscription: null, cleanup: null };
         conditionSnapshotRef.current[ct] = null;
         delete fixedEntrySmartStateRef.current[ct];
+        delete fixedEntryManualRevisionRef.current[ct];
         if (ct === 'matches_differs') autoConditionResultRef.current = null;
         if (ct === 'strategy_builder') {
             lastStrategySignalRef.current = {};
             pendingStrategySignalsRef.current = [];
-            pendingPathTradeActionsRef.current = [];
+            strategyPathActionStateRef.current = {};
+            pathActionInFlightRef.current.clear();
             strategyRuntimeRef.current = {};
             candleCacheRef.current = {};
             autoStrategyResultsRef.current = [];
@@ -2387,14 +2443,6 @@ const DigitTradingLabInner = () => {
             hedgeBatchInFlightRef.current = false;
             hedgeCyclePnlRef.current = 0;
         }
-        // Initialize chained state for strategies that have chains
-        strategyChainedStateRef.current = {};
-        for (const s of strategiesRef.current) {
-            if (s.enabled && s.chainedActions?.length) {
-                strategyChainedStateRef.current[s.id] = { activeIndex: 0, consecutiveWins: 0, consecutiveLosses: 0 };
-            }
-        }
-
         const startingBalance = parseFloat(client.balance) || 0;
         if (ct === 'strategy_builder' && strategyExecutionSettingsRef.current.mode !== 'disabled') {
             strategyLegSessionsRef.current = createStrategyLegSessions(selectedStrategies, config, startingBalance);
@@ -2418,7 +2466,7 @@ const DigitTradingLabInner = () => {
         // chart_store's MobX reaction fires synchronously on setIsRunning(true)
         // and calls updateSymbol() which reads the global Blockly workspace's
         // market block — overwriting the user's Digit Trading Lab selection.
-        manualSymbolRef.current = chart_store?.symbol;
+        manualSymbolRef.current = selectedMarketSymbolRef.current || chart_store?.symbol;
         try { chart_store?.setIgnoreBlocklySymbol(true); } catch { /* non-critical */ }
 
         // ── Integrate with drawer: set running state, open drawer ──
@@ -2463,11 +2511,13 @@ const DigitTradingLabInner = () => {
         nextTradeTimerRef.current[ct] = null;
         conditionSnapshotRef.current[ct] = null;
         delete fixedEntrySmartStateRef.current[ct];
+        delete fixedEntryManualRevisionRef.current[ct];
         if (ct === 'matches_differs') autoConditionResultRef.current = null;
         if (ct === 'strategy_builder') {
             lastStrategySignalRef.current = {};
             pendingStrategySignalsRef.current = [];
-            pendingPathTradeActionsRef.current = [];
+            strategyPathActionStateRef.current = {};
+            pathActionInFlightRef.current.clear();
             strategyRuntimeRef.current = {};
             candleCacheRef.current = {};
             autoStrategyResultsRef.current = [];
@@ -4970,10 +5020,10 @@ const BranchChainEditor: React.FC<{
 }> = ({ chain, conditions, onChange }) => {
     const blocks = conditions.map((condition, index) => ({ value: condition.id, label: `Block ${index + 1}` }));
     const targets = [
-        { value: 'next', label: 'Then next block' },
-        { value: 'execute', label: 'Then trade' },
-        { value: 'reset', label: 'Then restart this branch' },
-        ...blocks.map(block => ({ value: block.value, label: `Then ${block.label}` })),
+        { value: 'next', label: 'Next Block' },
+        { value: 'execute', label: 'Trade' },
+        { value: 'reset', label: 'Restart This Branch' },
+        ...blocks.map(block => ({ value: block.value, label: block.label })),
     ];
     const normalizedStart = blocks.some(block => block.value === chain.startBlockId)
         ? chain.startBlockId
@@ -5008,9 +5058,20 @@ const BranchChainEditor: React.FC<{
                     </div>
                     {chain.routes.map((route, routeIndex) => (
                         <div className='dtl__strategy-composer dtl__strategy-composer--nested' key={route.id}>
-                            <span className='dtl__strategy-word'>FROM</span>
+                            <span className='dtl__strategy-word'>THEN</span>
                             <DropdownField
-                                label='From block'
+                                label='Route destination'
+                                value={route.to}
+                                options={targets}
+                                onChange={to => onChange({
+                                    ...chain,
+                                    routes: chain.routes.map(current => current.id === route.id ? { ...current, to } : current),
+                                })}
+                                noLabel
+                            />
+                            <span className='dtl__strategy-word'>WHEN</span>
+                            <DropdownField
+                                label='Previous block'
                                 value={route.fromBlockId}
                                 options={blocks}
                                 onChange={fromBlockId => onChange({
@@ -5032,16 +5093,6 @@ const BranchChainEditor: React.FC<{
                                     routes: chain.routes.map(current => current.id === route.id
                                         ? { ...current, event: event as typeof route.event }
                                         : current),
-                                })}
-                                noLabel
-                            />
-                            <DropdownField
-                                label='Route destination'
-                                value={route.to}
-                                options={targets}
-                                onChange={to => onChange({
-                                    ...chain,
-                                    routes: chain.routes.map(current => current.id === route.id ? { ...current, to } : current),
                                 })}
                                 noLabel
                             />
@@ -5207,17 +5258,28 @@ type BranchActionConfig = StrategyTradeAction;
 
 const BranchTradeActionEditor: React.FC<{
     label: string;
+    actionIndex: number;
+    actionCount: number;
     actionConfig: BranchActionConfig;
     onActionChange: (action: BranchActionConfig) => void;
     onAdd: () => void;
     onRemove: () => void;
     canRemove: boolean;
-}> = ({ label, actionConfig, onActionChange, onAdd, onRemove, canRemove }) => {
+}> = ({ label, actionIndex, actionCount, actionConfig, onActionChange, onAdd, onRemove, canRemove }) => {
     const actionLimits = getStrategyDurationLimits(actionConfig.action, actionConfig.actionDurationUnit);
     const durationOptions = DURATION_UNIT_OPTIONS.map(option => ({
         value: option.value,
         label: actionConfig.actionDuration === 1 ? option.label.replace(/s$/, '') : option.label,
     }));
+    const actionOptions = Array.from({ length: actionCount }, (_, index) => ({
+        value: String(index),
+        label: index === 0 ? '#0 Primary' : `#${index}`,
+    }));
+    const routeOptions = [
+        { value: 'return_to_primary', label: 'Return to #0 Primary' },
+        { value: 'stay_here', label: `Stay on #${actionIndex}` },
+        ...Array.from({ length: actionCount }, (_, index) => ({ value: `goto:${index}`, label: `Go to #${index}` })),
+    ];
     const changeAction = (value: string) => {
         const action = value as PredictionSide;
         const actionDurationUnit = action === 'rise' || action === 'fall'
@@ -5235,7 +5297,10 @@ const BranchTradeActionEditor: React.FC<{
     return (
         <section className='dtl__strategy-trade-block dtl__strategy-trade-block--branch'>
             <div className='dtl__strategy-trade-block-header'>
-                <Text size='xs' weight='bold' color='less-prominent'>{label}</Text>
+                <div className='dtl__strategy-trade-block-title'>
+                    <span className='dtl__strategy-chained-badge'>#{actionIndex}</span>
+                    <Text size='xs' weight='bold' color='less-prominent'>{label}</Text>
+                </div>
                 <div className='dtl__strategy-condition-actions'>
                     <button type='button' className='dtl__strategy-condition-add' onClick={onAdd} title='Add another trade action' aria-label='Add trade action'>+</button>
                     {canRemove && (
@@ -5245,6 +5310,22 @@ const BranchTradeActionEditor: React.FC<{
                     )}
                 </div>
             </div>
+            {actionIndex > 0 && (
+                <>
+                    <div className='dtl__strategy-composer dtl__strategy-composer--nested'>
+                        <span className='dtl__strategy-routing-word'>IF</span>
+                        <DropdownField label='Result of action' value={String(actionConfig.activateAfterAction ?? Math.max(0, actionIndex - 1))} options={actionOptions.filter(option => Number(option.value) !== actionIndex)} onChange={value => onActionChange({ ...actionConfig, activateAfterAction: Number(value) })} noLabel />
+                        <DropdownField label='Trade result' value={actionConfig.activateOnResult || 'loss'} options={[{ value: 'win', label: 'Wins' }, { value: 'loss', label: 'Losses' }, { value: 'any', label: 'Settles' }]} onChange={value => onActionChange({ ...actionConfig, activateOnResult: value as 'win' | 'loss' | 'any' })} noLabel />
+                        <span className='dtl__strategy-word'>REACHES</span>
+                        <NumberField label='Result count' value={actionConfig.activateOnCount || 1} onChange={value => onActionChange({ ...actionConfig, activateOnCount: Math.max(1, Math.round(value)) })} min={1} max={999} step={1} noLabel />
+                        <span className='dtl__strategy-word'>THEN</span>
+                    </div>
+                    <div className='dtl__strategy-composer dtl__strategy-composer--nested'>
+                        <span className='dtl__strategy-routing-word'>EXECUTE</span>
+                        <DropdownField label='Execution timing' value={actionConfig.executionMode || 'immediate'} options={CHAINED_EXECUTION_MODE_OPTIONS} onChange={value => onActionChange({ ...actionConfig, executionMode: value as ChainedActionExecutionMode })} noLabel />
+                    </div>
+                </>
+            )}
             <div className='dtl__strategy-composer dtl__strategy-composer--trade'>
                 <span className='dtl__strategy-keyword'>THEN TRADE</span>
                 <DropdownField
@@ -5342,6 +5423,18 @@ const BranchTradeActionEditor: React.FC<{
                     <span className='dtl__strategy-unit-value'>{actionConfig.actionDuration === 1 ? 'Tick' : 'Ticks'}</span>
                 )}
             </div>
+            {actionIndex > 0 && (
+                <div className='dtl__strategy-chained-routing'>
+                    <div className='dtl__strategy-routing-row'>
+                        <span className='dtl__strategy-routing-word'>ON WIN →</span>
+                        <DropdownField value={stringifyChainedRoute(actionConfig.onWinRoute || 'return_to_primary')} options={routeOptions} onChange={value => onActionChange({ ...actionConfig, onWinRoute: parseChainedRoute(value) })} noLabel />
+                    </div>
+                    <div className='dtl__strategy-routing-row'>
+                        <span className='dtl__strategy-routing-word'>ON LOSS →</span>
+                        <DropdownField value={stringifyChainedRoute(actionConfig.onLossRoute || 'return_to_primary')} options={routeOptions} onChange={value => onActionChange({ ...actionConfig, onLossRoute: parseChainedRoute(value) })} noLabel />
+                    </div>
+                </div>
+            )}
         </section>
     );
 };
@@ -5525,10 +5618,10 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
         });
     };
 
-    const addBranchAction = (groupId: string) => {
+    const addBranchAction = (groupId: string, afterIndex: number) => {
         const nextGroups = draft.conditionGroups.map(group => {
             if (group.id !== groupId || (group.tradeActions?.length || 0) >= 10) return group;
-            const source: StrategyTradeAction = group.tradeActions?.[group.tradeActions.length - 1] || {
+            const source: StrategyTradeAction = group.tradeActions?.[afterIndex] || group.tradeActions?.[0] || {
                 id: `trade-action-primary-${group.id}`,
                 action: draft.action,
                 actionValue: draft.actionValue,
@@ -5541,9 +5634,17 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
             const nextAction: StrategyTradeAction = {
                 ...source,
                 id: `trade-action-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                activateAfterAction: afterIndex,
+                activateOnResult: 'loss',
+                activateOnCount: 1,
+                executionMode: 'immediate',
+                onWinRoute: 'return_to_primary',
+                onLossRoute: 'return_to_primary',
             };
             const existing = group.tradeActions?.length ? group.tradeActions : [source];
-            return { ...group, tradeActions: [...existing, nextAction] };
+            const tradeActions = [...existing];
+            tradeActions.splice(afterIndex + 1, 0, nextAction);
+            return { ...group, tradeActions };
         });
         updateDraft({ conditionGroups: nextGroups });
     };
@@ -5552,7 +5653,20 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
         const groupIndex = draft.conditionGroups.findIndex(group => group.id === groupId);
         const nextGroups = draft.conditionGroups.map(group => {
             if (group.id !== groupId) return group;
-            const tradeActions = (group.tradeActions || []).filter(action => action.id !== actionId);
+            const removedIndex = (group.tradeActions || []).findIndex(action => action.id === actionId);
+            const remapIndex = (index: number) => index === removedIndex
+                ? Math.max(0, removedIndex - 1)
+                : index > removedIndex ? index - 1 : index;
+            const remapRoute = (route: StrategyTradeAction['onWinRoute']) =>
+                typeof route === 'object' && route !== null ? { goto: remapIndex(route.goto) } : route;
+            const tradeActions = (group.tradeActions || [])
+                .filter(action => action.id !== actionId)
+                .map((action, index) => ({
+                    ...action,
+                    activateAfterAction: index === 0 ? 0 : remapIndex(action.activateAfterAction ?? index - 1),
+                    onWinRoute: remapRoute(action.onWinRoute),
+                    onLossRoute: remapRoute(action.onLossRoute),
+                }));
             const primary = tradeActions[0];
             return {
                 ...group,
@@ -5818,12 +5932,14 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                     {branchActions.map((branchAction, actionIndex) => (
                         <BranchTradeActionEditor
                             key={branchAction.id}
-                            label={`${groupIndex === 0 ? 'IF PATH' : `OR IF PATH ${groupIndex + 1}`} TRADE ACTION ${actionIndex + 1}`}
+                            label={`${groupIndex === 0 ? 'IF PATH' : `OR IF PATH ${groupIndex + 1}`} TRADE ACTION`}
+                            actionIndex={actionIndex}
+                            actionCount={branchActions.length}
                             actionConfig={branchAction}
                             onActionChange={actionConfig => updateBranchAction(group.id, branchAction.id, actionConfig)}
-                            onAdd={() => addBranchAction(group.id)}
+                            onAdd={() => addBranchAction(group.id, actionIndex)}
                             onRemove={() => removeBranchAction(group.id, branchAction.id)}
-                            canRemove={branchActions.length > 1}
+                            canRemove={actionIndex > 0}
                         />
                     ))}
                 </div>
@@ -6338,7 +6454,8 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                 </div>
             </div>
 
-            {/* ── Chained Trade Actions ── */}
+            {false && <>
+            {/* Legacy global actions remain parseable for saved-strategy migration only. */}
             <div className='dtl__strategy-after-trade-header'>
                 <div>
                     <Text size='xs' weight='bold' color='less-prominent'>AFTER-TRADE ACTIONS</Text>
@@ -6458,6 +6575,7 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                     </div>
                 );
             })}
+            </>}
 
             <div className='dtl__strategy-actions'>
                 <button className='dtl__strategy-add' onClick={saveStrategy}>
@@ -6639,20 +6757,14 @@ const FixedEntryPointEditor: React.FC<{
 }> = ({ contractType, config, onChange }) => {
     const entry = config.entryPoint;
     const directionalContract = contractType === 'rise_fall' || contractType === 'only_ups_downs';
+    const digitBarrierContract = contractType === 'over_under' || contractType === 'matches_differs';
+    const parityContract = contractType === 'even_odd';
     const compatibleSource: FixedEntryPointSource = directionalContract && (entry.source === 'digits' || entry.source === 'percentage')
         ? 'movements'
-        : entry.source;
-    const sources = directionalContract
-        ? [
-            { value: 'movements', label: 'Ticks / Movements' },
-            { value: 'candles', label: 'Closed Candles' },
-        ]
-        : [
-            { value: 'digits', label: 'Digits' },
-            { value: 'percentage', label: 'Digit Percentage' },
-            { value: 'movements', label: 'Ticks / Movements' },
-            { value: 'candles', label: 'Closed Candles' },
-        ];
+        : digitBarrierContract || parityContract ? 'digits' : entry.source;
+    const rankedTriggerOptions = PERCENTAGE_RANK_OPTIONS.filter(option =>
+        option.value.startsWith('most_') || option.value.startsWith('least_'),
+    );
     const update = (patch: Partial<ContractTypeConfig['entryPoint']>) => onChange({ ...entry, ...patch });
 
     return (
@@ -6675,30 +6787,19 @@ const FixedEntryPointEditor: React.FC<{
                         label='Trigger mode'
                         value={entry.mode}
                         options={[{ value: 'manual', label: 'Manual Trigger' }, { value: 'smart', label: 'Smart Trigger' }]}
-                        onChange={value => update({ mode: value as FixedEntryPointMode })}
-                    />
-                    <DropdownField
-                        label='Trigger source'
-                        value={compatibleSource}
-                        options={sources}
-                        onChange={value => update({ source: value as FixedEntryPointSource })}
+                        onChange={value => update({ mode: value as FixedEntryPointMode, source: compatibleSource })}
                     />
                     {entry.mode === 'smart' && (
                         <NumberField label='Analysis Window' value={entry.analysisWindowSeconds} onChange={value => update({ analysisWindowSeconds: Math.max(5, Math.round(value)) })} min={5} max={3600} step={1} suffix='seconds' />
                     )}
-                    {entry.mode === 'manual' && compatibleSource === 'digits' && (
+                    {entry.mode === 'manual' && digitBarrierContract && (
                         <>
                             <DropdownField
                                 label='Digit trigger'
                                 value={entry.digitTrigger}
                                 options={[
                                     { value: 'exact', label: 'Exact Digit' },
-                                    { value: 'even', label: 'Any Even Digit' },
-                                    { value: 'odd', label: 'Any Odd Digit' },
-                                    { value: 'most_1', label: '1st Most Appearing' },
-                                    { value: 'most_2', label: '2nd Most Appearing' },
-                                    { value: 'least_1', label: '1st Least Appearing' },
-                                    { value: 'least_2', label: '2nd Least Appearing' },
+                                    ...rankedTriggerOptions,
                                 ]}
                                 onChange={value => update({ digitTrigger: value as ContractTypeConfig['entryPoint']['digitTrigger'] })}
                             />
@@ -6710,24 +6811,34 @@ const FixedEntryPointEditor: React.FC<{
                             )}
                         </>
                     )}
-                    {entry.mode === 'manual' && compatibleSource === 'percentage' && (
-                        <>
-                            <DropdownField
-                                label='Ranked digit'
-                                value={entry.digitTrigger.includes('_') ? entry.digitTrigger : 'most_1'}
-                                options={PERCENTAGE_RANK_OPTIONS}
-                                onChange={value => update({ digitTrigger: value as ContractTypeConfig['entryPoint']['digitTrigger'] })}
-                            />
-                            <NumberField label='Distribution Ticks' value={entry.lookback} onChange={value => update({ lookback: Math.max(10, Math.min(20000, Math.round(value))) })} min={10} max={20000} step={1} />
-                        </>
+                    {entry.mode === 'manual' && parityContract && (
+                        <NumberField
+                            label={`Consecutive ${config.prediction === 'odd' ? 'Odd' : 'Even'} Digits`}
+                            value={entry.digitCount || 1}
+                            onChange={value => update({ digitCount: Math.max(1, Math.min(100, Math.round(value))) })}
+                            min={1}
+                            max={100}
+                            step={1}
+                        />
                     )}
-                    {entry.mode === 'manual' && compatibleSource === 'movements' && (
+                    {entry.mode === 'manual' && directionalContract && (
+                        <DropdownField
+                            label='Trigger source'
+                            value={compatibleSource}
+                            options={[
+                                { value: 'movements', label: 'Ticks / Movements' },
+                                { value: 'candles', label: 'Closed Candles' },
+                            ]}
+                            onChange={value => update({ source: value as FixedEntryPointSource })}
+                        />
+                    )}
+                    {entry.mode === 'manual' && directionalContract && compatibleSource === 'movements' && (
                         <>
                             <NumberField label='Movement Count' value={entry.movementCount} onChange={value => update({ movementCount: Math.max(1, Math.round(value)) })} min={1} max={100} step={1} />
                             <DropdownField label='Movement Direction' value={entry.movementDirection} options={[{ value: 'rise', label: 'Rise' }, { value: 'fall', label: 'Fall' }]} onChange={value => update({ movementDirection: value as 'rise' | 'fall' })} />
                         </>
                     )}
-                    {entry.mode === 'manual' && compatibleSource === 'candles' && (
+                    {entry.mode === 'manual' && directionalContract && compatibleSource === 'candles' && (
                         <>
                             <NumberField label='Closed Candles' value={entry.candleCount} onChange={value => update({ candleCount: Math.max(1, Math.round(value)) })} min={1} max={100} step={1} />
                             <NumberField label='Candle Timeframe' value={entry.candleTimeframe} onChange={value => update({ candleTimeframe: Math.max(1, Math.round(value)) })} min={1} max={1440} step={1} />

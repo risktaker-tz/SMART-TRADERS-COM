@@ -39,8 +39,8 @@ export type CandleDirection = 'bullish' | 'bearish';
 export type CandleTimeframeUnit = 's' | 'm' | 'h' | 'd';
 export type DigitGroupPreset = 'low_0_4' | 'mid_3_6' | 'high_5_9' | 'custom';
 export type PercentageRank =
-    | `most_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`
-    | `least_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`
+    | `most_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10}`
+    | `least_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10}`
     | `top_${2 | 3 | 4 | 5}`
     | `bottom_${2 | 3 | 4 | 5}`;
 export type RankedDigitTest = 'even' | 'odd' | 'above' | 'below' | 'exact' | 'exact_even' | 'exact_odd' | 'within_group';
@@ -369,11 +369,11 @@ export const DIGIT_GROUP_OPTIONS: { value: DigitGroupPreset; label: string }[] =
 ];
 
 export const PERCENTAGE_RANK_OPTIONS: { value: PercentageRank; label: string }[] = [
-    ...Array.from({ length: 9 }, (_, index) => ({
+    ...Array.from({ length: 10 }, (_, index) => ({
         value: `most_${index + 1}` as PercentageRank,
         label: `${index + 1}${index === 0 ? 'st' : index === 1 ? 'nd' : index === 2 ? 'rd' : 'th'} Most Appearing`,
     })),
-    ...Array.from({ length: 9 }, (_, index) => ({
+    ...Array.from({ length: 10 }, (_, index) => ({
         value: `least_${index + 1}` as PercentageRank,
         label: `${index + 1}${index === 0 ? 'st' : index === 1 ? 'nd' : index === 2 ? 'rd' : 'th'} Least Appearing`,
     })),
@@ -680,32 +680,6 @@ function normalizeChainedRoute(raw: unknown): ChainedActionRoute {
     return 'return_to_primary';
 }
 
-function normalizeChainedAction(raw: unknown, index: number): ChainedAction {
-    const r = raw as Record<string, unknown>;
-    const fallback = createDefaultChainedAction(index);
-    const action = optionIncludes(STRATEGY_ACTION_OPTIONS, r.action) ? r.action as PredictionSide : fallback.action;
-    const requestedUnit = ['t', 's', 'm', 'h', 'd'].includes(String(r.actionDurationUnit))
-        ? r.actionDurationUnit as DurationUnit : fallback.actionDurationUnit;
-    const actionDurationUnit = (action === 'rise' || action === 'fall') ? requestedUnit : 't';
-    const durationLimits = getStrategyDurationLimits(action, actionDurationUnit);
-    return {
-        id: typeof r.id === 'string' ? r.id : fallback.id,
-        activateAfterAction: typeof r.activateAfterAction === 'number' ? Math.max(0, Math.round(r.activateAfterAction)) : fallback.activateAfterAction,
-        activateOnResult: r.activateOnResult === 'win' || r.activateOnResult === 'loss' || r.activateOnResult === 'any' ? r.activateOnResult : 'loss',
-        activateOnCount: typeof r.activateOnCount === 'number' ? Math.max(0, Math.min(999, Math.round(r.activateOnCount))) : 1,
-        executionMode: r.executionMode === 'conditional' ? 'conditional' : 'immediate',
-        action,
-        actionValue: typeof r.actionValue === 'number' ? clampInteger(r.actionValue, 0, 9, fallback.actionValue) : fallback.actionValue,
-        actionBarrierMode: r.actionBarrierMode === 'ranked' ? 'ranked' : 'manual',
-        actionBarrierRank: optionIncludes(PERCENTAGE_RANK_OPTIONS, r.actionBarrierRank as any) ? r.actionBarrierRank as PercentageRank : fallback.actionBarrierRank,
-        actionBarrierLookback: typeof r.actionBarrierLookback === 'number' ? clampInteger(r.actionBarrierLookback, 10, 20000, 1000) : 1000,
-        actionDuration: typeof r.actionDuration === 'number' ? clampInteger(r.actionDuration, durationLimits.min, durationLimits.max, durationLimits.min) : durationLimits.min,
-        actionDurationUnit,
-        onWinRoute: normalizeChainedRoute(r.onWinRoute),
-        onLossRoute: normalizeChainedRoute(r.onLossRoute),
-    };
-}
-
 export function stringifyChainedRoute(route: ChainedActionRoute): string {
     if (typeof route === 'object') return `goto:${route.goto}`;
     return route;
@@ -1000,6 +974,12 @@ export interface StrategyTradeAction {
     actionBarrierLookback?: number;
     actionDuration: number;
     actionDurationUnit: DurationUnit;
+    activateAfterAction?: number;
+    activateOnResult?: 'win' | 'loss' | 'any';
+    activateOnCount?: number;
+    executionMode?: ChainedActionExecutionMode;
+    onWinRoute?: ChainedActionRoute;
+    onLossRoute?: ChainedActionRoute;
 }
 
 const legacyCondition = (rule: StrategyRuleInput): StrategyCondition => {
@@ -1054,6 +1034,16 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
             actionBarrierLookback: clampInteger(input?.actionBarrierLookback, 10, 20000, 1000),
             actionDuration: clampInteger(input?.actionDuration, limits.min, limits.max, limits.min),
             actionDurationUnit: nextUnit,
+            activateAfterAction: index === 0
+                ? 0
+                : clampInteger(input?.activateAfterAction, 0, 9, Math.max(0, index - 1)),
+            activateOnResult: input?.activateOnResult === 'win' || input?.activateOnResult === 'any'
+                ? input.activateOnResult
+                : 'loss',
+            activateOnCount: clampInteger(input?.activateOnCount, 1, 999, 1),
+            executionMode: input?.executionMode === 'conditional' ? 'conditional' : 'immediate',
+            onWinRoute: normalizeChainedRoute(input?.onWinRoute),
+            onLossRoute: normalizeChainedRoute(input?.onLossRoute),
         };
     };
     const conditions = Array.isArray(rule.conditions) && rule.conditions.length
@@ -1168,9 +1158,25 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
                 actionDuration: rule.actionDuration,
                 actionDurationUnit,
             };
-        const tradeActions = (storedActions.length ? storedActions : [legacyAction])
+        const legacyPathActions = groupIndex === 0 && storedActions.length <= 1 && Array.isArray(rule.chainedActions)
+            ? rule.chainedActions.map(chainedAction => ({ ...chainedAction }))
+            : [];
+        const tradeActions = (storedActions.length
+            ? [...storedActions, ...legacyPathActions]
+            : [legacyAction, ...legacyPathActions])
             .slice(0, 10)
             .map((storedAction, actionIndex) => normalizeTradeAction(storedAction, actionIndex));
+        tradeActions.forEach((tradeAction, actionIndex) => {
+            tradeAction.activateAfterAction = actionIndex === 0
+                ? 0
+                : Math.min(tradeActions.length - 1, tradeAction.activateAfterAction ?? Math.max(0, actionIndex - 1));
+            const normalizeRouteIndex = (route: ChainedActionRoute | undefined): ChainedActionRoute =>
+                typeof route === 'object' && route !== null
+                    ? { goto: Math.min(tradeActions.length - 1, Math.max(0, route.goto)) }
+                    : route || 'return_to_primary';
+            tradeAction.onWinRoute = normalizeRouteIndex(tradeAction.onWinRoute);
+            tradeAction.onLossRoute = normalizeRouteIndex(tradeAction.onLossRoute);
+        });
         const primaryAction = tradeActions[0];
         return {
             ...group,
@@ -1295,9 +1301,8 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
         actionDurationUnit,
         cooldownValue: clampInteger(rule.cooldownValue, 0, 10000, 0),
         cooldownUnit: (rule.cooldownUnit === 'seconds' || rule.cooldownUnit === 'minutes') ? rule.cooldownUnit : 'ticks' as const,
-        chainedActions: Array.isArray(rule.chainedActions)
-            ? rule.chainedActions.slice(0, 20).map((ca: unknown, i: number) => normalizeChainedAction(ca, i))
-            : [],
+        // Legacy global actions are migrated into the first IF path above.
+        chainedActions: [],
     };
 }
 
@@ -1456,8 +1461,8 @@ const rankDigitsFromWindow = (digits: number[], sampleSize: number, rank: Percen
     // Step 5: Resolve the requested rank
     const [kind, rawPosition] = rank.split('_');
     const position = Number(rawPosition);
-    if (kind === 'most') return position >= 1 && position <= 9 ? [most[position - 1]] : [];
-    if (kind === 'least') return position >= 1 && position <= 9 ? [least[position - 1]] : [];
+    if (kind === 'most') return position >= 1 && position <= 10 ? [most[position - 1]] : [];
+    if (kind === 'least') return position >= 1 && position <= 10 ? [least[position - 1]] : [];
     if (kind === 'top') return most.slice(0, position);
     return least.slice(0, position);
 };

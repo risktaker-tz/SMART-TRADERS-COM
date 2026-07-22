@@ -1414,6 +1414,14 @@
     &__strategy-trade-block-header {
         display: flex;
         align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+    }
+
+    &__strategy-trade-block-title {
+        display: flex;
+        min-width: 0;
+        align-items: center;
         gap: 0.5rem;
     }
 

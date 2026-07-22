@@ -16,8 +16,8 @@ export type FixedDigitTrigger =
     | 'exact'
     | 'even'
     | 'odd'
-    | `most_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`
-    | `least_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`
+    | `most_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10}`
+    | `least_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10}`
     | `top_${2 | 3 | 4 | 5}`
     | `bottom_${2 | 3 | 4 | 5}`;
 
@@ -27,6 +27,7 @@ export interface FixedEntryPointConfig {
     source: FixedEntryPointSource;
     digitTrigger: FixedDigitTrigger;
     digitValue: number;
+    digitCount: number;
     lookback: number;
     movementDirection: 'rise' | 'fall';
     movementCount: number;
@@ -114,6 +115,7 @@ export const DEFAULT_ENTRY_POINT: FixedEntryPointConfig = {
     source: 'digits',
     digitTrigger: 'exact',
     digitValue: 5,
+    digitCount: 1,
     lookback: 1000,
     movementDirection: 'rise',
     movementCount: 2,

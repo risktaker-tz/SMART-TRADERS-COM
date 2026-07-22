@@ -15,6 +15,7 @@ import {
     getCandleTimeframeSeconds,
     getClosedCandles,
     getRankedDigits,
+    getRankedDigitsFromDigits,
     getStrategyRequiredTickHistory,
     loadStrategies,
     MAX_PERCENTAGE_LOOKBACK,
@@ -198,6 +199,53 @@ describe('Trading Lab Strategy Builder normalization', () => {
             ['saved-original', 'odd'],
             ['saved-copy', 'odd'],
         ]);
+    });
+
+    it('migrates legacy global after-trade actions into the first numbered IF path', () => {
+        const draft = createDefaultStrategyDraft();
+        const normalized = strategy({
+            chainedActions: [{
+                id: 'legacy-action',
+                activateAfterAction: 0,
+                activateOnResult: 'loss',
+                activateOnCount: 2,
+                executionMode: 'conditional',
+                action: 'odd',
+                actionValue: 5,
+                actionDuration: 1,
+                actionDurationUnit: 't',
+                onWinRoute: 'return_to_primary',
+                onLossRoute: 'stay_here',
+            }],
+            conditionGroups: [{
+                ...draft.conditionGroups[0],
+                tradeActions: [{
+                    id: 'primary-action',
+                    action: 'even',
+                    actionValue: 5,
+                    actionDuration: 1,
+                    actionDurationUnit: 't',
+                }],
+            }],
+        });
+
+        expect(normalized.chainedActions).toEqual([]);
+        expect(normalized.conditionGroups[0].tradeActions).toHaveLength(2);
+        expect(normalized.conditionGroups[0].tradeActions?.[1]).toMatchObject({
+            id: 'legacy-action',
+            activateAfterAction: 0,
+            activateOnResult: 'loss',
+            activateOnCount: 2,
+            executionMode: 'conditional',
+            onLossRoute: 'stay_here',
+        });
+    });
+
+    it('supports all ten most and least appearing digit ranks', () => {
+        const digits = [0, 0, 0, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+
+        expect(getRankedDigitsFromDigits(digits, 20, 'most_10')).toHaveLength(1);
+        expect(getRankedDigitsFromDigits(digits, 20, 'least_10')).toHaveLength(1);
     });
 });
 
