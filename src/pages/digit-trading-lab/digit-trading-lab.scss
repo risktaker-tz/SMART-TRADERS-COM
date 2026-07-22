@@ -1150,6 +1150,39 @@
         gap: 0.3rem;
     }
 
+    &__strategy-condition-add,
+    &__strategy-condition-remove {
+        display: inline-flex;
+        flex: 0 0 2.4rem;
+        align-items: center;
+        justify-content: center;
+        width: 2.4rem;
+        height: 2.4rem;
+        padding: 0;
+        border: 1px solid var(--border-normal);
+        border-radius: 4px;
+        background: var(--general-main-1);
+        color: var(--text-prominent);
+        cursor: pointer;
+        line-height: 1;
+
+        &:hover {
+            border-color: #0f9f91;
+            background: rgba(20, 184, 166, 0.08);
+        }
+    }
+
+    &__strategy-condition-add {
+        color: #0f9f91;
+        font-size: 1.3rem;
+        font-weight: 800;
+    }
+
+    &__strategy-condition-remove svg {
+        width: 1.4rem;
+        height: 1.4rem;
+    }
+
     &__strategy-block-confirmation {
         grid-column: 2;
         min-width: 0;
