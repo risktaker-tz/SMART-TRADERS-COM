@@ -90,33 +90,65 @@ export function shouldResetPrimaryStrategyAnalysis(
     return previousActionIndex > 0 && nextActionIndex === 0 && executionMode === 'conditions';
 }
 
-const setupFingerprint = (strategy: StrategyRule): string => JSON.stringify({
-    logic: strategy.logic,
-    conditions: strategy.conditions.map(({ id, ...condition }) => {
-        void id;
-        return condition;
-    }),
-    breakout: strategy.breakout.enabled ? strategy.breakout : { enabled: false },
-    confirmation: strategy.confirmation.mode === 'none'
-        ? { mode: 'none' }
-        : {
-            ...strategy.confirmation,
-            landing: strategy.confirmation.landingEnabled ? strategy.confirmation.landing : undefined,
-        },
-    actionDuration: strategy.actionDuration,
-    actionDurationUnit: strategy.actionDurationUnit,
-});
+const getHedgeAction = (strategy: StrategyRule) => {
+    const group = strategy.conditionGroups[0];
+    const action = group?.tradeActions?.[0] || group?.actionOverride;
+    return {
+        action: action?.action || strategy.action,
+        actionValue: action?.actionValue ?? strategy.actionValue,
+        actionDuration: action?.actionDuration || strategy.actionDuration,
+        actionDurationUnit: action?.actionDurationUnit || strategy.actionDurationUnit,
+    };
+};
+
+const setupFingerprint = (strategy: StrategyRule): string => {
+    const group = strategy.conditionGroups[0];
+    const conditions = group?.conditions || strategy.conditions;
+    const blockIndexes = new Map(conditions.map((condition, index) => [condition.id, index]));
+    const setupChain = group?.setupChain;
+    const action = getHedgeAction(strategy);
+
+    return JSON.stringify({
+        logic: strategy.logic,
+        conditions: conditions.map(({ id, ...condition }) => {
+            void id;
+            return condition;
+        }),
+        chain: setupChain ? {
+            mode: setupChain.mode,
+            startBlock: blockIndexes.get(setupChain.startBlockId) ?? 0,
+            routes: setupChain.routes.map(route => ({
+                fromBlock: blockIndexes.get(route.fromBlockId) ?? 0,
+                event: route.event,
+                to: typeof route.to === 'string' && blockIndexes.has(route.to)
+                    ? blockIndexes.get(route.to)
+                    : route.to,
+            })),
+        } : undefined,
+        actionDuration: action.actionDuration,
+        actionDurationUnit: action.actionDurationUnit,
+    });
+};
 
 export function getHedgeCompatibilityError(strategies: StrategyRule[]): string | null {
     if (strategies.length < 2) return 'Select at least two enabled saved strategies for hedging.';
+    if (strategies.some(strategy => strategy.conditionGroups.length !== 1)) {
+        return 'Hedging requires one IF path per selected strategy. Use separate saved strategies for alternate hedge legs.';
+    }
+    if (strategies.some(strategy => (strategy.conditionGroups[0]?.tradeActions?.length || 1) !== 1)) {
+        return 'Hedging requires exactly one trade action per selected strategy. Use the + Trade Action control outside Hedging mode.';
+    }
     const referenceSetup = setupFingerprint(strategies[0]);
     if (strategies.some(strategy => setupFingerprint(strategy) !== referenceSetup)) {
         return 'Hedging requires identical setup conditions, confirmations, and duration for every selected strategy.';
     }
     const barrierActions = new Set(['over', 'under', 'matches', 'differs']);
-    const predictions = new Set(strategies.map(strategy => barrierActions.has(strategy.action)
-        ? `${strategy.action}:${strategy.actionValue}`
-        : strategy.action));
+    const predictions = new Set(strategies.map(strategy => {
+        const action = getHedgeAction(strategy);
+        return barrierActions.has(action.action)
+            ? `${action.action}:${action.actionValue}`
+            : action.action;
+    }));
     if (predictions.size < 2) {
         return 'Hedging requires at least two different trade predictions.';
     }

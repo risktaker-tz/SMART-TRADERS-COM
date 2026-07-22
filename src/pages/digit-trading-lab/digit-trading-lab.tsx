@@ -33,6 +33,8 @@ import {
     ENTRY_CONDITION_OPTIONS,
     EntryCondition,
     ExecutionMode,
+    FixedEntryPointMode,
+    FixedEntryPointSource,
     formatCountdown,
     getDerivContractType,
     getDigitMarkets,
@@ -133,6 +135,7 @@ import {
     StrategySignal,
     StrategySignalCandidate,
     StrategyEntryPoint,
+    StrategyTradeAction,
     SetupChain,
 } from './strategy-builder-engine';
 import {
@@ -376,6 +379,21 @@ type StrategyJournalEntry = {
     profit: number | null;
 };
 
+type PendingPathTradeAction = {
+    generation: number;
+    strategy: StrategyRule;
+    signalKey: string;
+    symbol: string;
+    action: StrategyTradeAction;
+};
+
+type FixedEntrySmartState = {
+    startedAt: number;
+    lastRevision: number;
+    matches: number;
+    armed: boolean;
+};
+
 // --------------- Drawer integration helpers ---------------
 // These emit the same observer events that XML bots use, so the RunPanel drawer
 // (Summary, Transactions, Journal tabs) shows lab trades just like a real bot.
@@ -486,8 +504,10 @@ const DigitTradingLabInner = () => {
         only_ups_downs: -1,
         strategy_builder: -1,
     });
+    const fixedEntrySmartStateRef = useRef<Partial<Record<DigitContractType, FixedEntrySmartState>>>({});
     const lastStrategySignalRef = useRef<Record<string, string>>({});
     const pendingStrategySignalsRef = useRef<StrategySignalCandidate[]>([]);
+    const pendingPathTradeActionsRef = useRef<PendingPathTradeAction[]>([]);
     const strategyRuntimeRef = useRef<Record<string, StrategyChainRuntimeState>>({});
     const strategyChainedStateRef = useRef<Record<string, { activeIndex: number; consecutiveWins: number; consecutiveLosses: number }>>({});
     const chainImmCounterRef = useRef(0);
@@ -699,6 +719,7 @@ const DigitTradingLabInner = () => {
             strategyChainedStateRef.current = {};
             lastStrategySignalRef.current = {};
             pendingStrategySignalsRef.current = [];
+            pendingPathTradeActionsRef.current = [];
             autoStrategyResultsRef.current = [];
             activeStrategyIdsRef.current.clear();
             executedStrategySignalsRef.current.clear();
@@ -896,8 +917,16 @@ const DigitTradingLabInner = () => {
             }
             const entrySignal = groupEntrySignals[strategy.conditionGroups[0]?.id]
                 || { matched: false, signalKey: '' };
+            const strategyWithoutEntryPoint: StrategyRule = {
+                ...strategy,
+                entryPoint: { ...strategy.entryPoint, enabled: false },
+                conditionGroups: strategy.conditionGroups.map(group => ({
+                    ...group,
+                    entryPoint: group.entryPoint ? { ...group.entryPoint, enabled: false } : undefined,
+                })),
+            };
             const runtimeResult = advanceStrategyChainRuntime(
-                strategy,
+                strategyWithoutEntryPoint,
                 conditionSignals,
                 quotesRef.current,
                 decimalPlacesRef.current,
@@ -975,13 +1004,15 @@ const DigitTradingLabInner = () => {
         }
         const params = selectedStrategies.map(strategy => {
             const chainOverrides = getChainedActionOverrides(strategy);
-            const effectiveAction = chainOverrides?.action ?? strategy.action;
-            const effectiveBarrier = chainOverrides?.actionValue ?? strategy.actionValue;
-            const effectiveBarrierMode = chainOverrides?.actionBarrierMode ?? strategy.actionBarrierMode;
-            const effectiveBarrierRank = chainOverrides?.actionBarrierRank ?? strategy.actionBarrierRank;
-            const effectiveBarrierLookback = chainOverrides?.actionBarrierLookback ?? strategy.actionBarrierLookback;
-            const effectiveDuration = chainOverrides?.actionDuration ?? strategy.actionDuration;
-            const effectiveDurationUnit = chainOverrides?.actionDurationUnit ?? strategy.actionDurationUnit;
+            const pathAction = strategy.conditionGroups[0]?.tradeActions?.[0]
+                || strategy.conditionGroups[0]?.actionOverride;
+            const effectiveAction = chainOverrides?.action ?? pathAction?.action ?? strategy.action;
+            const effectiveBarrier = chainOverrides?.actionValue ?? pathAction?.actionValue ?? strategy.actionValue;
+            const effectiveBarrierMode = chainOverrides?.actionBarrierMode ?? pathAction?.actionBarrierMode ?? strategy.actionBarrierMode;
+            const effectiveBarrierRank = chainOverrides?.actionBarrierRank ?? pathAction?.actionBarrierRank ?? strategy.actionBarrierRank;
+            const effectiveBarrierLookback = chainOverrides?.actionBarrierLookback ?? pathAction?.actionBarrierLookback ?? strategy.actionBarrierLookback;
+            const effectiveDuration = chainOverrides?.actionDuration ?? pathAction?.actionDuration ?? strategy.actionDuration;
+            const effectiveDurationUnit = chainOverrides?.actionDurationUnit ?? pathAction?.actionDurationUnit ?? strategy.actionDurationUnit;
             const contractType = getDerivContractType(effectiveAction);
             const legSession = strategyLegSessionsRef.current[strategy.id] || DEFAULT_SESSION;
             const stake = config.stakeMode === 'percentage' && config.mmType === 'none'
@@ -1101,7 +1132,6 @@ const DigitTradingLabInner = () => {
                 currency: currentCurrency,
                 transaction_ids: { buy: result.transaction_ids?.buy ?? 0 },
             });
-            emitContractStatus({ id: result.contract_id, data: 1 });
         });
 
         const settledProfits: Record<string, number> = {};
@@ -1314,6 +1344,101 @@ const DigitTradingLabInner = () => {
     }, []);
 
     // ── Fire a single trade (uses refs to avoid stale closures) ──
+    const evaluateFixedEntryPoint = useCallback(async (
+        ct: DigitContractType,
+        symbol: string,
+        config: ContractTypeConfig,
+    ): Promise<boolean> => {
+        if (ct === 'strategy_builder' || !config.entryPoint.enabled) return true;
+        const entry = config.entryPoint;
+        const numericQuotes = quotesRef.current.map(Number).filter(Number.isFinite);
+        const latestQuote = numericQuotes[numericQuotes.length - 1];
+        const latestDigit = Number.isFinite(latestQuote)
+            ? extractRawDigit(latestQuote, decimalPlacesRef.current ?? 2)
+            : null;
+        let matched = false;
+
+        if (entry.source === 'digits' || entry.source === 'percentage') {
+            if (latestDigit !== null) {
+                if (entry.mode === 'smart') {
+                    const selected = config.prediction;
+                    matched = selected === 'over' ? latestDigit <= barrierRef.current
+                        : selected === 'under' ? latestDigit >= barrierRef.current
+                            : selected === 'even' ? latestDigit % 2 !== 0
+                                : selected === 'odd' ? latestDigit % 2 === 0
+                                    : selected === 'matches' ? latestDigit !== barrierRef.current
+                                        : selected === 'differs' ? latestDigit === barrierRef.current
+                                            : false;
+                } else if (entry.source === 'percentage' || entry.digitTrigger.startsWith('most_') || entry.digitTrigger.startsWith('least_')) {
+                    const rank = entry.source === 'percentage' && !entry.digitTrigger.includes('_') ? 'most_1' : entry.digitTrigger;
+                    const ranked = getRankedDigitsFromDigits(digitsRef.current, entry.lookback, rank as PercentageRank);
+                    matched = ranked?.[0] === latestDigit;
+                } else {
+                    matched = entry.digitTrigger === 'exact' ? latestDigit === entry.digitValue
+                        : entry.digitTrigger === 'even' ? latestDigit % 2 === 0
+                            : entry.digitTrigger === 'odd' ? latestDigit % 2 !== 0
+                                : false;
+                }
+            }
+        } else if (entry.source === 'movements') {
+            const count = Math.max(1, entry.movementCount);
+            const sample = numericQuotes.slice(-(count + 1));
+            const direction = entry.mode === 'smart'
+                ? (config.prediction === 'rise' || config.prediction === 'only_ups' ? 'fall' : 'rise')
+                : entry.movementDirection;
+            matched = sample.length === count + 1 && sample.slice(1).every((quote, index) =>
+                direction === 'rise' ? quote > sample[index] : quote < sample[index],
+            );
+        } else if (entry.source === 'candles' && api_base?.api) {
+            const granularity = getCandleTimeframeSeconds(entry.candleTimeframe, entry.candleTimeframeUnit);
+            try {
+                const response: any = await api_base.api.send({
+                    ticks_history: symbol,
+                    end: 'latest',
+                    style: 'candles',
+                    count: Math.max(2, entry.candleCount + 1),
+                    granularity,
+                    adjust_start_time: 1,
+                });
+                const now = common?.server_time?.unix() ?? Math.floor(Date.now() / 1000);
+                const closed = (Array.isArray(response?.candles) ? response.candles : [])
+                    .filter((candle: any) => Number(candle.epoch) + granularity <= now)
+                    .slice(-Math.max(1, entry.candleCount));
+                const direction = entry.mode === 'smart'
+                    ? (config.prediction === 'rise' || config.prediction === 'only_ups' ? 'bearish' : 'bullish')
+                    : entry.candleDirection;
+                matched = closed.length === Math.max(1, entry.candleCount) && closed.every((candle: any) =>
+                    direction === 'bullish' ? Number(candle.close) > Number(candle.open) : Number(candle.close) < Number(candle.open),
+                );
+            } catch { matched = false; }
+        }
+
+        if (entry.mode === 'manual') return matched;
+        const now = common?.server_time?.unix() ?? Math.floor(Date.now() / 1000);
+        const revision = quoteRevisionRef.current;
+        const state = fixedEntrySmartStateRef.current[ct] || {
+            startedAt: now,
+            lastRevision: -1,
+            matches: 0,
+            armed: false,
+        };
+        if (state.armed && matched && state.lastRevision !== revision) {
+            delete fixedEntrySmartStateRef.current[ct];
+            return true;
+        }
+        if (state.lastRevision !== revision) {
+            state.lastRevision = revision;
+            if (matched) state.matches += 1;
+        }
+        if (now - state.startedAt >= Math.max(5, entry.analysisWindowSeconds)) {
+            state.armed = state.matches >= 2;
+            state.startedAt = now;
+            state.matches = 0;
+        }
+        fixedEntrySmartStateRef.current[ct] = state;
+        return false;
+    }, [common]);
+
     const fireTrade = useCallback(async (ct: DigitContractType, generation = runGenerationRef.current[ct]) => {
         const config = configsRef.current[ct];
         const session = sessionsRef.current[ct];
@@ -1379,9 +1504,40 @@ const DigitTradingLabInner = () => {
 
         if (ct === 'strategy_builder') {
             const continuousStrategy = isContinuous ? continuousStrategyExecutionRef.current : null;
+            const queuedPathAction = pendingPathTradeActionsRef.current.find(item => item.generation === generation) || null;
+            if (queuedPathAction) {
+                pendingPathTradeActionsRef.current = pendingPathTradeActionsRef.current.filter(item => item !== queuedPathAction);
+                triggeredStrategy = queuedPathAction.strategy;
+                triggeredStrategySignalKey = queuedPathAction.signalKey;
+                tradeSymbol = queuedPathAction.symbol;
+                prediction = queuedPathAction.action.action;
+                currentBarrier = queuedPathAction.action.actionValue;
+                tradeDuration = queuedPathAction.action.actionDuration;
+                tradeDurationUnit = queuedPathAction.action.actionDurationUnit;
+                activeStrategyIdsRef.current.add(triggeredStrategy.id);
+                if (queuedPathAction.action.actionBarrierMode === 'ranked') {
+                    try {
+                        const ranked = getRankedDigitsFromDigits(
+                            digitsRef.current,
+                            queuedPathAction.action.actionBarrierLookback || 1000,
+                            queuedPathAction.action.actionBarrierRank || 'most_1',
+                        );
+                        if (ranked?.length && typeof ranked[0] === 'number') {
+                            currentBarrier = ranked[0];
+                            rankedBarrierResolved = true;
+                        }
+                    } catch { /* the normal ranked-barrier guard below will reject the action */ }
+                    if (!rankedBarrierResolved) {
+                        pendingPathTradeActionsRef.current.unshift(queuedPathAction);
+                        activeStrategyIdsRef.current.delete(triggeredStrategy.id);
+                        if (!isFast) scheduleTrade(ct, generation, 250);
+                        return;
+                    }
+                }
+            }
 
             // ── Immediate chain bypass: skip condition evaluation ──
-            if (!continuousStrategy && !strategyResolutionInFlightRef.current) {
+            if (!continuousStrategy && !triggeredStrategy && !strategyResolutionInFlightRef.current) {
                 for (const s of strategiesRef.current) {
                     if (!s.enabled || !s.chainedActions?.length) continue;
                     const cs = strategyChainedStateRef.current[s.id];
@@ -1486,7 +1642,21 @@ const DigitTradingLabInner = () => {
                 // Apply per-OR-IF-group action override if the triggered group has one
                 const triggeredGroupIdx2 = strategyTriggeredGroupRef.current[triggeredStrategy.id] ?? 0;
                 const triggeredGroup = triggeredStrategy.conditionGroups[triggeredGroupIdx2];
-                const groupOverride = triggeredGroup?.actionOverride;
+                const groupActions = triggeredGroup?.tradeActions?.length
+                    ? triggeredGroup.tradeActions
+                    : triggeredGroup?.actionOverride
+                        ? [{ id: `legacy-${triggeredGroup.id}`, ...triggeredGroup.actionOverride } as StrategyTradeAction]
+                        : [];
+                const groupOverride = groupActions[0] || triggeredGroup?.actionOverride;
+                if (groupActions.length > 1) {
+                    pendingPathTradeActionsRef.current.push(...groupActions.slice(1).map(action => ({
+                        generation,
+                        strategy: triggeredStrategy!,
+                        signalKey: `${triggeredStrategySignalKey}:action:${action.id}`,
+                        symbol: tradeSymbol,
+                        action,
+                    })));
+                }
                 if (groupOverride) {
                     prediction = groupOverride.action;
                     currentBarrier = groupOverride.actionValue ?? triggeredStrategy.actionValue;
@@ -1600,6 +1770,16 @@ const DigitTradingLabInner = () => {
                 currentBarrier = checkResult.barrier;
                 tradeSymbol = config.entryConditionMarket; // trade on the condition market, not chart market
             }
+        }
+
+        if (
+            ct !== 'strategy_builder' &&
+            config.entryPoint.enabled &&
+            !(isContinuous && continuousExecutionReadyRef.current[ct]) &&
+            !(await evaluateFixedEntryPoint(ct, tradeSymbol, config))
+        ) {
+            if (!isFast) scheduleTrade(ct, generation, 250);
+            return;
         }
 
         // Normal execution is result-serial. Medium and Fast keep their own
@@ -1940,9 +2120,6 @@ const DigitTradingLabInner = () => {
             }
         }
 
-        // Emit contract.status: purchase_sent
-        emitContractStatus({ id: result.contract_id, data: 1 });
-
         // Medium mode advances on a controlled timer after buy ACK.
         // Multiple Strategies uses the same timer to evaluate another selected
         // strategy while independent open legs settle. Fast is quote-driven.
@@ -2153,7 +2330,7 @@ const DigitTradingLabInner = () => {
 
         if (isMultipleStrategies) strategySettlementUnsubsRef.current.add(unsubscribe);
         else unsubRefs.current[ct] = unsubscribe;
-    }, [currentCurrency, client.balance, client.loginid, executeHedgeTrade, requestStrategyScannerRestart, resolveStrategySignal, run_panel, scheduleTrade, tickCount, updateSession]);
+    }, [currentCurrency, client.balance, client.loginid, evaluateFixedEntryPoint, executeHedgeTrade, requestStrategyScannerRestart, resolveStrategySignal, run_panel, scheduleTrade, tickCount, updateSession]);
 
     fireTradeRef.current = fireTrade;
 
@@ -2190,10 +2367,12 @@ const DigitTradingLabInner = () => {
         if (ct === 'strategy_builder') continuousDigitStreamRef.current.cleanup?.();
         continuousDigitStreamRef.current = { digits: [], decimalPlaces: null, subscriptionId: null, messageSubscription: null, cleanup: null };
         conditionSnapshotRef.current[ct] = null;
+        delete fixedEntrySmartStateRef.current[ct];
         if (ct === 'matches_differs') autoConditionResultRef.current = null;
         if (ct === 'strategy_builder') {
             lastStrategySignalRef.current = {};
             pendingStrategySignalsRef.current = [];
+            pendingPathTradeActionsRef.current = [];
             strategyRuntimeRef.current = {};
             candleCacheRef.current = {};
             autoStrategyResultsRef.current = [];
@@ -2283,10 +2462,12 @@ const DigitTradingLabInner = () => {
         if (pendingTimer) clearTimeout(pendingTimer);
         nextTradeTimerRef.current[ct] = null;
         conditionSnapshotRef.current[ct] = null;
+        delete fixedEntrySmartStateRef.current[ct];
         if (ct === 'matches_differs') autoConditionResultRef.current = null;
         if (ct === 'strategy_builder') {
             lastStrategySignalRef.current = {};
             pendingStrategySignalsRef.current = [];
+            pendingPathTradeActionsRef.current = [];
             strategyRuntimeRef.current = {};
             candleCacheRef.current = {};
             autoStrategyResultsRef.current = [];
@@ -2832,8 +3013,16 @@ const DigitTradingLabInner = () => {
                             }
                             const entrySignal = groupEntrySignals[strategy.conditionGroups[0]?.id]
                                 || { matched: false, signalKey: '' };
+                            const strategyWithoutEntryPoint: StrategyRule = {
+                                ...strategy,
+                                entryPoint: { ...strategy.entryPoint, enabled: false },
+                                conditionGroups: strategy.conditionGroups.map(group => ({
+                                    ...group,
+                                    entryPoint: group.entryPoint ? { ...group.entryPoint, enabled: false } : undefined,
+                                })),
+                            };
                             const runtimeResult = advanceStrategyChainRuntime(
-                                strategy,
+                                strategyWithoutEntryPoint,
                                 conditionSignals,
                                 quoteSnapshot,
                                 state.decimalPlaces,
@@ -2877,7 +3066,8 @@ const DigitTradingLabInner = () => {
                                 // Pre-compute ranked barrier at signal time from the market's live digit buffer.
                                 let rankedBarrierDigit: number | null = null;
                                 const triggeredGroupIndex = state.triggeredGroups[strategy.id] ?? 0;
-                                const actionOverride = strategy.conditionGroups[triggeredGroupIndex]?.actionOverride;
+                                const triggeredGroup = strategy.conditionGroups[triggeredGroupIndex];
+                                const actionOverride = triggeredGroup?.tradeActions?.[0] || triggeredGroup?.actionOverride;
                                 const effectiveBarrierMode = actionOverride?.actionBarrierMode || strategy.actionBarrierMode;
                                 const effectiveBarrierLookback = actionOverride?.actionBarrierLookback || strategy.actionBarrierLookback;
                                 const effectiveBarrierRank = actionOverride?.actionBarrierRank || strategy.actionBarrierRank;
@@ -2923,13 +3113,18 @@ const DigitTradingLabInner = () => {
             if (!active || !api_base?.api) return;
             if (
                 executionSettings.mode === 'hedging' &&
-                !selectedStrategies.every(strategy => market.contractTypes.includes(getDerivContractType(strategy.action)))
+                !selectedStrategies.every(strategy => [
+                    strategy.action,
+                    ...strategy.conditionGroups.flatMap(group => group.tradeActions?.map(action => action.action)
+                        || (group.actionOverride ? [group.actionOverride.action] : [])),
+                ].every(action => market.contractTypes.includes(getDerivContractType(action))))
             ) return;
             const marketStrategies = enabledStrategies.filter(strategy => [
                 strategy.action,
-                ...strategy.conditionGroups.flatMap(group => group.actionOverride ? [group.actionOverride.action] : []),
+                ...strategy.conditionGroups.flatMap(group => group.tradeActions?.map(action => action.action)
+                    || (group.actionOverride ? [group.actionOverride.action] : [])),
                 ...(strategy.chainedActions || []).map(action => action.action),
-            ].some(action => market.contractTypes.includes(getDerivContractType(action))));
+            ].every(action => market.contractTypes.includes(getDerivContractType(action))));
             if (!marketStrategies.length) return;
 
             try {
@@ -3025,7 +3220,8 @@ const DigitTradingLabInner = () => {
         const startScanner = async () => {
             const requestedActions = Array.from(new Set(selectedStrategies.flatMap(strategy => [
                 strategy.action,
-                ...strategy.conditionGroups.flatMap(group => group.actionOverride ? [group.actionOverride.action] : []),
+                ...strategy.conditionGroups.flatMap(group => group.tradeActions?.map(action => action.action)
+                    || (group.actionOverride ? [group.actionOverride.action] : [])),
                 ...(strategy.chainedActions || []).map(action => action.action),
             ])));
             const markets = await discoverStrategyMarkets(requestedActions);
@@ -3958,6 +4154,7 @@ const toStrategyDraft = (strategy: StrategyRule): StrategyDraft => ({
                 },
             }
             : undefined,
+        tradeActions: group.tradeActions?.map(action => ({ ...action })),
         actionOverride: group.actionOverride ? { ...group.actionOverride } : undefined,
     })),
     breakout: { ...strategy.breakout, landing: { ...strategy.breakout.landing } },
@@ -4878,6 +5075,8 @@ const BranchChainEditor: React.FC<{
     );
 };
 
+// Retained while legacy entry-point records remain schema-compatible; it is no longer rendered.
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
 const EntryPointEditor: React.FC<{
     entryPoint: StrategyEntryPoint;
     onChange: (entryPoint: StrategyEntryPoint) => void;
@@ -5004,23 +5203,16 @@ const EntryPointEditor: React.FC<{
     );
 };
 
-type BranchActionConfig = {
-    action: PredictionSide;
-    actionValue: number;
-    actionBarrierMode?: BarrierMode;
-    actionBarrierRank?: PercentageRank;
-    actionBarrierLookback?: number;
-    actionDuration: number;
-    actionDurationUnit: DurationUnit;
-};
+type BranchActionConfig = StrategyTradeAction;
 
 const BranchTradeActionEditor: React.FC<{
     label: string;
     actionConfig: BranchActionConfig;
-    entryPoint: StrategyEntryPoint;
     onActionChange: (action: BranchActionConfig) => void;
-    onEntryPointChange: (entryPoint: StrategyEntryPoint) => void;
-}> = ({ label, actionConfig, entryPoint, onActionChange, onEntryPointChange }) => {
+    onAdd: () => void;
+    onRemove: () => void;
+    canRemove: boolean;
+}> = ({ label, actionConfig, onActionChange, onAdd, onRemove, canRemove }) => {
     const actionLimits = getStrategyDurationLimits(actionConfig.action, actionConfig.actionDurationUnit);
     const durationOptions = DURATION_UNIT_OPTIONS.map(option => ({
         value: option.value,
@@ -5044,6 +5236,14 @@ const BranchTradeActionEditor: React.FC<{
         <section className='dtl__strategy-trade-block dtl__strategy-trade-block--branch'>
             <div className='dtl__strategy-trade-block-header'>
                 <Text size='xs' weight='bold' color='less-prominent'>{label}</Text>
+                <div className='dtl__strategy-condition-actions'>
+                    <button type='button' className='dtl__strategy-condition-add' onClick={onAdd} title='Add another trade action' aria-label='Add trade action'>+</button>
+                    {canRemove && (
+                        <button type='button' className='dtl__strategy-condition-remove' onClick={onRemove} title='Remove trade action' aria-label='Remove trade action'>
+                            <Icon icon='IcTrash' aria-hidden='true' />
+                        </button>
+                    )}
+                </div>
             </div>
             <div className='dtl__strategy-composer dtl__strategy-composer--trade'>
                 <span className='dtl__strategy-keyword'>THEN TRADE</span>
@@ -5142,7 +5342,6 @@ const BranchTradeActionEditor: React.FC<{
                     <span className='dtl__strategy-unit-value'>{actionConfig.actionDuration === 1 ? 'Tick' : 'Ticks'}</span>
                 )}
             </div>
-            <EntryPointEditor entryPoint={entryPoint} onChange={onEntryPointChange} />
         </section>
     );
 };
@@ -5289,25 +5488,99 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
         });
     };
 
-    const updateBranchEntryPoint = (groupId: string, entryPoint: StrategyEntryPoint) => {
+    const updateBranchAction = (groupId: string, actionId: string, actionConfig: BranchActionConfig) => {
         const groupIndex = draft.conditionGroups.findIndex(group => group.id === groupId);
-        const nextGroups = draft.conditionGroups.map(group => group.id === groupId ? { ...group, entryPoint } : group);
+        const nextGroups = draft.conditionGroups.map(group => {
+            if (group.id !== groupId) return group;
+            const tradeActions = group.tradeActions?.length
+                ? group.tradeActions.map(action => action.id === actionId ? actionConfig : action)
+                : [actionConfig];
+            const primary = tradeActions[0];
+            return {
+                ...group,
+                tradeActions,
+                actionOverride: groupIndex === 0 || !primary ? group.actionOverride : {
+                    action: primary.action,
+                    actionValue: primary.actionValue,
+                    actionBarrierMode: primary.actionBarrierMode,
+                    actionBarrierRank: primary.actionBarrierRank,
+                    actionBarrierLookback: primary.actionBarrierLookback,
+                    actionDuration: primary.actionDuration,
+                    actionDurationUnit: primary.actionDurationUnit,
+                },
+            };
+        });
+        const primary = nextGroups[groupIndex]?.tradeActions?.[0];
         updateDraft({
             conditionGroups: nextGroups,
-            ...(groupIndex === 0 ? { entryPoint } : {}),
+            ...(groupIndex === 0 && primary ? {
+                action: primary.action,
+                actionValue: primary.actionValue,
+                actionBarrierMode: primary.actionBarrierMode,
+                actionBarrierRank: primary.actionBarrierRank,
+                actionBarrierLookback: primary.actionBarrierLookback,
+                actionDuration: primary.actionDuration,
+                actionDurationUnit: primary.actionDurationUnit,
+            } : {}),
         });
     };
 
-    const updateBranchAction = (groupId: string, actionConfig: BranchActionConfig) => {
-        const groupIndex = draft.conditionGroups.findIndex(group => group.id === groupId);
-        if (groupIndex === 0) {
-            updateDraft(actionConfig);
-            return;
-        }
-        const nextGroups = draft.conditionGroups.map(group => group.id === groupId
-            ? { ...group, actionOverride: { ...actionConfig } }
-            : group);
+    const addBranchAction = (groupId: string) => {
+        const nextGroups = draft.conditionGroups.map(group => {
+            if (group.id !== groupId || (group.tradeActions?.length || 0) >= 10) return group;
+            const source: StrategyTradeAction = group.tradeActions?.[group.tradeActions.length - 1] || {
+                id: `trade-action-primary-${group.id}`,
+                action: draft.action,
+                actionValue: draft.actionValue,
+                actionBarrierMode: draft.actionBarrierMode,
+                actionBarrierRank: draft.actionBarrierRank,
+                actionBarrierLookback: draft.actionBarrierLookback,
+                actionDuration: draft.actionDuration,
+                actionDurationUnit: draft.actionDurationUnit,
+            };
+            const nextAction: StrategyTradeAction = {
+                ...source,
+                id: `trade-action-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            };
+            const existing = group.tradeActions?.length ? group.tradeActions : [source];
+            return { ...group, tradeActions: [...existing, nextAction] };
+        });
         updateDraft({ conditionGroups: nextGroups });
+    };
+
+    const removeBranchAction = (groupId: string, actionId: string) => {
+        const groupIndex = draft.conditionGroups.findIndex(group => group.id === groupId);
+        const nextGroups = draft.conditionGroups.map(group => {
+            if (group.id !== groupId) return group;
+            const tradeActions = (group.tradeActions || []).filter(action => action.id !== actionId);
+            const primary = tradeActions[0];
+            return {
+                ...group,
+                tradeActions,
+                actionOverride: groupIndex === 0 || !primary ? group.actionOverride : {
+                    action: primary.action,
+                    actionValue: primary.actionValue,
+                    actionBarrierMode: primary.actionBarrierMode,
+                    actionBarrierRank: primary.actionBarrierRank,
+                    actionBarrierLookback: primary.actionBarrierLookback,
+                    actionDuration: primary.actionDuration,
+                    actionDurationUnit: primary.actionDurationUnit,
+                },
+            };
+        });
+        const primary = nextGroups[groupIndex]?.tradeActions?.[0];
+        updateDraft({
+            conditionGroups: nextGroups,
+            ...(groupIndex === 0 && primary ? {
+                action: primary.action,
+                actionValue: primary.actionValue,
+                actionBarrierMode: primary.actionBarrierMode,
+                actionBarrierRank: primary.actionBarrierRank,
+                actionBarrierLookback: primary.actionBarrierLookback,
+                actionDuration: primary.actionDuration,
+                actionDurationUnit: primary.actionDurationUnit,
+            } : {}),
+        });
     };
 
     const deleteCondition = (groupId: string, conditionId: string) => {
@@ -5335,22 +5608,37 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
     };
 
     const addOrIfGroup = () => {
-        if (draft.conditionGroups.length >= 10) return;
-        const newGroup = {
-            ...createDefaultConditionGroup(),
-            actionOverride: {
-                action: draft.action,
-                actionValue: draft.actionValue,
-                actionBarrierMode: draft.actionBarrierMode,
-                actionBarrierRank: draft.actionBarrierRank,
-                actionBarrierLookback: draft.actionBarrierLookback,
-                actionDuration: draft.actionDuration,
-                actionDurationUnit: draft.actionDurationUnit,
-            },
-        };
-        const nextGroups = [...draft.conditionGroups, newGroup];
-        const nextConditions = nextGroups.flatMap(group => group.conditions);
-        updateDraft({ conditionGroups: nextGroups, conditions: nextConditions });
+        setDraft(current => {
+            if (current.conditionGroups.length >= 10) return current;
+            const newGroup = {
+                ...createDefaultConditionGroup(),
+                tradeActions: [{
+                    id: `trade-action-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                    action: current.action,
+                    actionValue: current.actionValue,
+                    actionBarrierMode: current.actionBarrierMode,
+                    actionBarrierRank: current.actionBarrierRank,
+                    actionBarrierLookback: current.actionBarrierLookback,
+                    actionDuration: current.actionDuration,
+                    actionDurationUnit: current.actionDurationUnit,
+                }],
+                actionOverride: {
+                    action: current.action,
+                    actionValue: current.actionValue,
+                    actionBarrierMode: current.actionBarrierMode,
+                    actionBarrierRank: current.actionBarrierRank,
+                    actionBarrierLookback: current.actionBarrierLookback,
+                    actionDuration: current.actionDuration,
+                    actionDurationUnit: current.actionDurationUnit,
+                },
+            };
+            const conditionGroups = [...current.conditionGroups, newGroup];
+            return {
+                ...current,
+                conditionGroups,
+                conditions: conditionGroups.flatMap(group => group.conditions),
+            };
+        });
     };
 
     const deleteGroup = (groupId: string) => {
@@ -5479,8 +5767,8 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
             </div>
 
             {draft.conditionGroups.map((group, groupIndex) => {
-                const branchAction: BranchActionConfig = groupIndex === 0
-                    ? {
+                const fallbackAction: BranchActionConfig = {
+                        id: `primary-${group.id}`,
                         action: draft.action,
                         actionValue: draft.actionValue,
                         actionBarrierMode: draft.actionBarrierMode,
@@ -5488,17 +5776,8 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                         actionBarrierLookback: draft.actionBarrierLookback,
                         actionDuration: draft.actionDuration,
                         actionDurationUnit: draft.actionDurationUnit,
-                    }
-                    : {
-                        action: group.actionOverride?.action || draft.action,
-                        actionValue: group.actionOverride?.actionValue ?? draft.actionValue,
-                        actionBarrierMode: group.actionOverride?.actionBarrierMode || draft.actionBarrierMode,
-                        actionBarrierRank: group.actionOverride?.actionBarrierRank || draft.actionBarrierRank,
-                        actionBarrierLookback: group.actionOverride?.actionBarrierLookback || draft.actionBarrierLookback,
-                        actionDuration: group.actionOverride?.actionDuration || draft.actionDuration,
-                        actionDurationUnit: group.actionOverride?.actionDurationUnit || draft.actionDurationUnit,
                     };
-                const branchEntryPoint = group.entryPoint || (groupIndex === 0 ? draft.entryPoint : createDefaultStrategyDraft().entryPoint);
+                const branchActions = group.tradeActions?.length ? group.tradeActions : [fallbackAction];
                 const branchChain = group.setupChain || (groupIndex === 0
                     ? draft.setupChain
                     : { mode: 'sequential' as const, startBlockId: group.conditions[0]?.id || '', routes: [] });
@@ -5536,18 +5815,23 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                         conditions={group.conditions}
                         onChange={setupChain => updateBranchChain(group.id, setupChain)}
                     />
-                    <BranchTradeActionEditor
-                        label={groupIndex === 0 ? 'IF PATH TRADE ACTION' : `OR IF PATH ${groupIndex + 1} TRADE ACTION`}
-                        actionConfig={branchAction}
-                        entryPoint={branchEntryPoint}
-                        onActionChange={actionConfig => updateBranchAction(group.id, actionConfig)}
-                        onEntryPointChange={entryPoint => updateBranchEntryPoint(group.id, entryPoint)}
-                    />
+                    {branchActions.map((branchAction, actionIndex) => (
+                        <BranchTradeActionEditor
+                            key={branchAction.id}
+                            label={`${groupIndex === 0 ? 'IF PATH' : `OR IF PATH ${groupIndex + 1}`} TRADE ACTION ${actionIndex + 1}`}
+                            actionConfig={branchAction}
+                            onActionChange={actionConfig => updateBranchAction(group.id, branchAction.id, actionConfig)}
+                            onAdd={() => addBranchAction(group.id)}
+                            onRemove={() => removeBranchAction(group.id, branchAction.id)}
+                            canRemove={branchActions.length > 1}
+                        />
+                    ))}
                 </div>
                 );
             })}
 
             <button
+                type='button'
                 className='dtl__strategy-secondary-action dtl__strategy-secondary-action--or-if'
                 onClick={addOrIfGroup}
                 disabled={draft.conditionGroups.length >= 10}
@@ -6348,6 +6632,115 @@ interface TradingPanelProps {
     lockExecutionMode?: boolean;
 }
 
+const FixedEntryPointEditor: React.FC<{
+    contractType: DigitContractType;
+    config: ContractTypeConfig;
+    onChange: (entryPoint: ContractTypeConfig['entryPoint']) => void;
+}> = ({ contractType, config, onChange }) => {
+    const entry = config.entryPoint;
+    const directionalContract = contractType === 'rise_fall' || contractType === 'only_ups_downs';
+    const compatibleSource: FixedEntryPointSource = directionalContract && (entry.source === 'digits' || entry.source === 'percentage')
+        ? 'movements'
+        : entry.source;
+    const sources = directionalContract
+        ? [
+            { value: 'movements', label: 'Ticks / Movements' },
+            { value: 'candles', label: 'Closed Candles' },
+        ]
+        : [
+            { value: 'digits', label: 'Digits' },
+            { value: 'percentage', label: 'Digit Percentage' },
+            { value: 'movements', label: 'Ticks / Movements' },
+            { value: 'candles', label: 'Closed Candles' },
+        ];
+    const update = (patch: Partial<ContractTypeConfig['entryPoint']>) => onChange({ ...entry, ...patch });
+
+    return (
+        <section className='dtl__fixed-entry'>
+            <div className='dtl__fixed-entry-heading'>
+                <div>
+                    <Text size='s' weight='bold' color='prominent'>Entry Point</Text>
+                    <Text size='xxs' color='less-prominent'>Optional</Text>
+                </div>
+                <ToggleSwitch
+                    id={`dtl-entry-point-${contractType}`}
+                    name='Entry Point'
+                    is_enabled={entry.enabled}
+                    handleToggle={() => update({ enabled: !entry.enabled, source: compatibleSource })}
+                />
+            </div>
+            {entry.enabled && (
+                <div className='dtl__fixed-entry-controls'>
+                    <DropdownField
+                        label='Trigger mode'
+                        value={entry.mode}
+                        options={[{ value: 'manual', label: 'Manual Trigger' }, { value: 'smart', label: 'Smart Trigger' }]}
+                        onChange={value => update({ mode: value as FixedEntryPointMode })}
+                    />
+                    <DropdownField
+                        label='Trigger source'
+                        value={compatibleSource}
+                        options={sources}
+                        onChange={value => update({ source: value as FixedEntryPointSource })}
+                    />
+                    {entry.mode === 'smart' && (
+                        <NumberField label='Analysis Window' value={entry.analysisWindowSeconds} onChange={value => update({ analysisWindowSeconds: Math.max(5, Math.round(value)) })} min={5} max={3600} step={1} suffix='seconds' />
+                    )}
+                    {entry.mode === 'manual' && compatibleSource === 'digits' && (
+                        <>
+                            <DropdownField
+                                label='Digit trigger'
+                                value={entry.digitTrigger}
+                                options={[
+                                    { value: 'exact', label: 'Exact Digit' },
+                                    { value: 'even', label: 'Any Even Digit' },
+                                    { value: 'odd', label: 'Any Odd Digit' },
+                                    { value: 'most_1', label: '1st Most Appearing' },
+                                    { value: 'most_2', label: '2nd Most Appearing' },
+                                    { value: 'least_1', label: '1st Least Appearing' },
+                                    { value: 'least_2', label: '2nd Least Appearing' },
+                                ]}
+                                onChange={value => update({ digitTrigger: value as ContractTypeConfig['entryPoint']['digitTrigger'] })}
+                            />
+                            {entry.digitTrigger === 'exact' && (
+                                <NumberField label='Trigger Digit' value={entry.digitValue} onChange={value => update({ digitValue: Math.round(value) })} min={0} max={9} step={1} />
+                            )}
+                            {(entry.digitTrigger.includes('_')) && (
+                                <NumberField label='Distribution Ticks' value={entry.lookback} onChange={value => update({ lookback: Math.max(10, Math.min(20000, Math.round(value))) })} min={10} max={20000} step={1} />
+                            )}
+                        </>
+                    )}
+                    {entry.mode === 'manual' && compatibleSource === 'percentage' && (
+                        <>
+                            <DropdownField
+                                label='Ranked digit'
+                                value={entry.digitTrigger.includes('_') ? entry.digitTrigger : 'most_1'}
+                                options={PERCENTAGE_RANK_OPTIONS}
+                                onChange={value => update({ digitTrigger: value as ContractTypeConfig['entryPoint']['digitTrigger'] })}
+                            />
+                            <NumberField label='Distribution Ticks' value={entry.lookback} onChange={value => update({ lookback: Math.max(10, Math.min(20000, Math.round(value))) })} min={10} max={20000} step={1} />
+                        </>
+                    )}
+                    {entry.mode === 'manual' && compatibleSource === 'movements' && (
+                        <>
+                            <NumberField label='Movement Count' value={entry.movementCount} onChange={value => update({ movementCount: Math.max(1, Math.round(value)) })} min={1} max={100} step={1} />
+                            <DropdownField label='Movement Direction' value={entry.movementDirection} options={[{ value: 'rise', label: 'Rise' }, { value: 'fall', label: 'Fall' }]} onChange={value => update({ movementDirection: value as 'rise' | 'fall' })} />
+                        </>
+                    )}
+                    {entry.mode === 'manual' && compatibleSource === 'candles' && (
+                        <>
+                            <NumberField label='Closed Candles' value={entry.candleCount} onChange={value => update({ candleCount: Math.max(1, Math.round(value)) })} min={1} max={100} step={1} />
+                            <NumberField label='Candle Timeframe' value={entry.candleTimeframe} onChange={value => update({ candleTimeframe: Math.max(1, Math.round(value)) })} min={1} max={1440} step={1} />
+                            <DropdownField label='Timeframe Unit' value={entry.candleTimeframeUnit} options={[{ value: 's', label: 'Seconds' }, { value: 'm', label: 'Minutes' }, { value: 'h', label: 'Hours' }, { value: 'd', label: 'Days' }]} onChange={value => update({ candleTimeframeUnit: value as 's' | 'm' | 'h' | 'd' })} />
+                            <DropdownField label='Candle Direction' value={entry.candleDirection} options={[{ value: 'bullish', label: 'Bullish' }, { value: 'bearish', label: 'Bearish' }]} onChange={value => update({ candleDirection: value as 'bullish' | 'bearish' })} />
+                        </>
+                    )}
+                </div>
+            )}
+        </section>
+    );
+};
+
 const TradingPanel: React.FC<TradingPanelProps> = ({
     contractType, config, session, updateConfig,
     startTrading, stopTrading, resetSession,
@@ -6405,6 +6798,14 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                     )}
                 </div>
             </div>
+
+            {contractType !== 'strategy_builder' && (
+                <FixedEntryPointEditor
+                    contractType={contractType}
+                    config={config}
+                    onChange={entryPoint => updateConfig(contractType, { entryPoint })}
+                />
+            )}
 
             {/* ── Row 2: Session Stats Bar ── */}
             {session.totalTrades > 0 && (

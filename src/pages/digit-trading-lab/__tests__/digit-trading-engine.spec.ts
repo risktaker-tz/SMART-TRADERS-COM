@@ -82,6 +82,8 @@ describe('Trading Lab purchase serialization', () => {
         expect(DEFAULT_CONFIG.resetStakeEnabled).toBe(true);
         expect(DEFAULT_CONFIG.resetStakeTrigger).toBe('win');
         expect(DEFAULT_CONFIG.resetStakeCount).toBe(1);
+        expect(DEFAULT_CONFIG.entryPoint.enabled).toBe(false);
+        expect(DEFAULT_CONFIG.entryPoint.mode).toBe('manual');
     });
 
     it.each(['normal', 'medium', 'fast'] as const)('blocks a second in-flight purchase in %s mode', speed => {

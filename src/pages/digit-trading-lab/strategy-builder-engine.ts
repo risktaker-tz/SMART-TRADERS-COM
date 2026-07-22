@@ -179,6 +179,7 @@ export interface ConditionGroup {
     conditions: StrategyCondition[];
     setupChain?: SetupChain;
     entryPoint?: StrategyEntryPoint;
+    tradeActions?: StrategyTradeAction[];
     actionOverride?: {
         action: PredictionSide;
         actionValue?: number;
@@ -990,6 +991,17 @@ export function normalizeStrategyCondition(input: Partial<StrategyCondition>, fa
     };
 }
 
+export interface StrategyTradeAction {
+    id: string;
+    action: PredictionSide;
+    actionValue: number;
+    actionBarrierMode?: BarrierMode;
+    actionBarrierRank?: PercentageRank;
+    actionBarrierLookback?: number;
+    actionDuration: number;
+    actionDurationUnit: DurationUnit;
+}
+
 const legacyCondition = (rule: StrategyRuleInput): StrategyCondition => {
     const storedSource = String(rule.source || 'digits');
     const storedCondition = String(rule.condition || 'even');
@@ -1021,6 +1033,29 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
         : fallback.actionDurationUnit;
     const actionDurationUnit = action === 'rise' || action === 'fall' ? requestedUnit : 't';
     const durationLimits = getStrategyDurationLimits(action, actionDurationUnit);
+    const normalizeTradeAction = (
+        input: Partial<StrategyTradeAction> | undefined,
+        index: number,
+    ): StrategyTradeAction => {
+        const nextAction = optionIncludes(STRATEGY_ACTION_OPTIONS, input?.action) ? input!.action! : action;
+        const requestedActionUnit = ['t', 's', 'm', 'h', 'd'].includes(String(input?.actionDurationUnit))
+            ? input!.actionDurationUnit as DurationUnit
+            : actionDurationUnit;
+        const nextUnit = nextAction === 'rise' || nextAction === 'fall' ? requestedActionUnit : 't';
+        const limits = getStrategyDurationLimits(nextAction, nextUnit);
+        return {
+            id: String(input?.id || createId(`trade-action-${index}`)),
+            action: nextAction,
+            actionValue: clampInteger(input?.actionValue, 0, 9, clampInteger(rule.actionValue, 0, 9, fallback.actionValue)),
+            actionBarrierMode: input?.actionBarrierMode === 'ranked' ? 'ranked' : 'manual',
+            actionBarrierRank: optionIncludes(PERCENTAGE_RANK_OPTIONS, input?.actionBarrierRank as any)
+                ? input?.actionBarrierRank as PercentageRank
+                : 'most_1' as PercentageRank,
+            actionBarrierLookback: clampInteger(input?.actionBarrierLookback, 10, 20000, 1000),
+            actionDuration: clampInteger(input?.actionDuration, limits.min, limits.max, limits.min),
+            actionDurationUnit: nextUnit,
+        };
+    };
     const conditions = Array.isArray(rule.conditions) && rule.conditions.length
         ? rule.conditions.slice(0, 20).map((condition, index) => normalizeStrategyCondition(condition, `condition-${index}`))
         : [legacyCondition(rule)];
@@ -1114,6 +1149,45 @@ export function normalizeStrategyRule(rule: StrategyRuleInput, fallbackId?: stri
                 : condition),
         }));
     }
+
+    conditionGroups = conditionGroups.map((group, groupIndex) => {
+        const rawGroup = Array.isArray(rule.conditionGroups)
+            ? rule.conditionGroups[groupIndex] as unknown as Record<string, unknown> | undefined
+            : undefined;
+        const storedActions = Array.isArray(rawGroup?.tradeActions)
+            ? rawGroup.tradeActions as Partial<StrategyTradeAction>[]
+            : [];
+        const legacyAction = group.actionOverride
+            ? group.actionOverride
+            : {
+                action,
+                actionValue: rule.actionValue,
+                actionBarrierMode: rule.actionBarrierMode,
+                actionBarrierRank: rule.actionBarrierRank,
+                actionBarrierLookback: rule.actionBarrierLookback,
+                actionDuration: rule.actionDuration,
+                actionDurationUnit,
+            };
+        const tradeActions = (storedActions.length ? storedActions : [legacyAction])
+            .slice(0, 10)
+            .map((storedAction, actionIndex) => normalizeTradeAction(storedAction, actionIndex));
+        const primaryAction = tradeActions[0];
+        return {
+            ...group,
+            tradeActions,
+            actionOverride: groupIndex === 0 && !group.actionOverride
+                ? undefined
+                : {
+                    action: primaryAction.action,
+                    actionValue: primaryAction.actionValue,
+                    actionBarrierMode: primaryAction.actionBarrierMode,
+                    actionBarrierRank: primaryAction.actionBarrierRank,
+                    actionBarrierLookback: primaryAction.actionBarrierLookback,
+                    actionDuration: primaryAction.actionDuration,
+                    actionDurationUnit: primaryAction.actionDurationUnit,
+                },
+        };
+    });
 
     const blockIds = conditionGroups.flatMap(group => group.conditions.map(condition => condition.id));
     const setupChain = normalizeSetupChain(rule.setupChain as Partial<SetupChain> | undefined, blockIds);
@@ -1300,6 +1374,11 @@ export function getStrategyRequiredTickHistory(strategies: StrategyRule[]): numb
         if (strategy.actionBarrierMode === 'ranked') {
             required = Math.max(required, strategy.actionBarrierLookback);
         }
+        strategy.conditionGroups.forEach(group => group.tradeActions?.forEach(action => {
+            if (action.actionBarrierMode === 'ranked') {
+                required = Math.max(required, action.actionBarrierLookback || DEFAULT_PERCENTAGE_LOOKBACK);
+            }
+        }));
     });
 
     return Math.min(MAX_PERCENTAGE_LOOKBACK, Math.max(2, required));
@@ -2061,7 +2140,8 @@ const getGroupEntryPoint = (strategy: StrategyRule, groupIndex: number): Strateg
     strategy.conditionGroups[groupIndex]?.entryPoint || strategy.entryPoint;
 
 const getGroupAction = (strategy: StrategyRule, groupIndex: number): { action: PredictionSide; barrier: number } => {
-    const override = strategy.conditionGroups[groupIndex]?.actionOverride;
+    const group = strategy.conditionGroups[groupIndex];
+    const override = group?.tradeActions?.[0] || group?.actionOverride;
     return {
         action: override?.action || strategy.action,
         barrier: override?.actionValue ?? strategy.actionValue,
@@ -2467,20 +2547,6 @@ const describeStrategyPaths = (strategy: StrategyRule): string => {
                     : durationUnit === 'h' ? 'hour' : 'day';
         return `trade ${title(action)}${barrier} for ${pluralize(duration, unit)}`;
     };
-    const describeEntryPoint = (entryPoint: StrategyEntryPoint): string => {
-        if (!entryPoint.enabled) return '';
-        if (entryPoint.mode === 'smart') {
-            return `, then use a fresh ${entryPoint.analysisWindowSeconds}-second Smart Entry Point on ${title(entryPoint.source)}`;
-        }
-        if (entryPoint.source === 'strike') {
-            return `, then wait until price is ${entryPoint.strikeOperator} ${entryPoint.strikeValue}`;
-        }
-        return `, then wait until ${describeCondition(entryPoint.condition)}${describeConfirmationStage(
-            entryPoint.breakout,
-            entryPoint.confirmation,
-        )}`;
-    };
-
     return strategy.conditionGroups.map((group, groupIndex) => {
         const conditions = group.conditions.map((condition, conditionIndex) => {
             const isFinalTimedEntry = conditionIndex === group.conditions.length - 1
@@ -2495,14 +2561,16 @@ const describeStrategyPaths = (strategy: StrategyRule): string => {
         const chain = group.setupChain?.mode === 'custom'
             ? `, follow ${group.setupChain.routes.length} custom route${group.setupChain.routes.length === 1 ? '' : 's'} from ${group.setupChain.startBlockId || 'Block 1'}`
             : '';
-        const entryPoint = group.entryPoint || createDefaultEntryPoint();
-        const action = group.actionOverride?.action || strategy.action;
-        const actionValue = group.actionOverride?.actionValue ?? strategy.actionValue;
-        const barrierMode = group.actionOverride?.actionBarrierMode || strategy.actionBarrierMode;
-        const barrierRank = group.actionOverride?.actionBarrierRank || strategy.actionBarrierRank;
-        const barrierLookback = group.actionOverride?.actionBarrierLookback || strategy.actionBarrierLookback;
-        const duration = group.actionOverride?.actionDuration || strategy.actionDuration;
-        const durationUnit = group.actionOverride?.actionDurationUnit || strategy.actionDurationUnit;
+        const actions = group.tradeActions?.length ? group.tradeActions : [{
+            id: `legacy-${group.id}`,
+            action: group.actionOverride?.action || strategy.action,
+            actionValue: group.actionOverride?.actionValue ?? strategy.actionValue,
+            actionBarrierMode: group.actionOverride?.actionBarrierMode || strategy.actionBarrierMode,
+            actionBarrierRank: group.actionOverride?.actionBarrierRank || strategy.actionBarrierRank,
+            actionBarrierLookback: group.actionOverride?.actionBarrierLookback || strategy.actionBarrierLookback,
+            actionDuration: group.actionOverride?.actionDuration || strategy.actionDuration,
+            actionDurationUnit: group.actionOverride?.actionDurationUnit || strategy.actionDurationUnit,
+        }];
         const finalConfirmation = group.conditions[group.conditions.length - 1]?.confirmation;
         const timedEntry = finalConfirmation?.mode === 'candle_timing'
             ? `in the ${finalConfirmation.timingSegment === 'beginning' ? 'first' : 'last'} ${pluralize(
@@ -2514,15 +2582,16 @@ const describeStrategyPaths = (strategy: StrategyRule): string => {
                         : finalConfirmation.timingWindowUnit === 'h' ? 'hour' : 'day',
             )} of the live ${finalConfirmation.timingTimeframe}${finalConfirmation.timingTimeframeUnit} candle, `
             : '';
-        return `${groupIndex === 0 ? 'IF' : 'OR IF'} ${conditions}${chain}${describeEntryPoint(entryPoint)}, THEN ${timedEntry}${describeAction(
-            action,
-            actionValue,
-            barrierMode,
-            barrierRank,
-            barrierLookback,
-            duration,
-            durationUnit,
-        )}`;
+        const actionSummary = actions.map((tradeAction, actionIndex) => `${actionIndex > 0 ? 'then ' : ''}${describeAction(
+            tradeAction.action,
+            tradeAction.actionValue,
+            tradeAction.actionBarrierMode || 'manual',
+            tradeAction.actionBarrierRank || 'most_1',
+            tradeAction.actionBarrierLookback || 1000,
+            tradeAction.actionDuration,
+            tradeAction.actionDurationUnit,
+        )}`).join(', ');
+        return `${groupIndex === 0 ? 'IF' : 'OR IF'} ${conditions}${chain}, THEN ${timedEntry}${actionSummary}`;
     }).join('. ');
 };
 

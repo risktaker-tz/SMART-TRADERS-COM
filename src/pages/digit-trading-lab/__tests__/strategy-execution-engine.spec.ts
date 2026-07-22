@@ -64,7 +64,9 @@ describe('Trading Lab saved-strategy execution', () => {
 
     it('rejects hedge legs whose setup timing differs', () => {
         const first = strategy('under', 'under', 4);
-        const second = { ...strategy('over', 'over', 5), actionDuration: 2 };
+        const second = strategy('over', 'over', 5);
+        second.actionDuration = 2;
+        second.conditionGroups[0].tradeActions![0].actionDuration = 2;
         expect(getHedgeCompatibilityError([first, second])).toContain('identical setup conditions');
     });
 
@@ -73,6 +75,27 @@ describe('Trading Lab saved-strategy execution', () => {
             strategy('even-2', 'even', 2),
             strategy('even-4', 'even', 4),
         ])).toContain('different trade predictions');
+    });
+
+    it('rejects multiple path actions in hedging mode', () => {
+        const first = strategy('under', 'under', 4);
+        const second = strategy('over', 'over', 5);
+        first.conditionGroups[0].tradeActions = [
+            first.conditionGroups[0].tradeActions![0],
+            { ...first.conditionGroups[0].tradeActions![0], id: 'extra', action: 'over', actionValue: 5 },
+        ];
+        expect(getHedgeCompatibilityError([first, second])).toContain('exactly one trade action');
+    });
+
+    it('rejects alternate IF paths in hedging mode', () => {
+        const first = strategy('under', 'under', 4);
+        const second = strategy('over', 'over', 5);
+        first.conditionGroups.push({
+            ...first.conditionGroups[0],
+            id: 'alternate',
+            conditions: first.conditionGroups[0].conditions.map(condition => ({ ...condition, id: `${condition.id}-alternate` })),
+        });
+        expect(getHedgeCompatibilityError([first, second])).toContain('one IF path');
     });
 
     it('ignores inactive breakout details when comparing hedge setups', () => {

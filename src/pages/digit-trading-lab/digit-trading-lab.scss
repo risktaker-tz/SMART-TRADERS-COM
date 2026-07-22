@@ -2184,6 +2184,35 @@
 // Strategy paths use progressive disclosure: each numbered IF block owns its
 // confirmation, while route and entry controls stay hidden until requested.
 .dtl {
+    &__fixed-entry {
+        margin: 0.75rem 1rem 0;
+        padding: 0.8rem;
+        border: 1px solid var(--border-disabled);
+        border-radius: 6px;
+        background: var(--general-main-1);
+    }
+
+    &__fixed-entry-heading {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+
+        > div {
+            display: grid;
+            gap: 0.1rem;
+        }
+    }
+
+    &__fixed-entry-controls {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+        gap: 0.75rem;
+        margin-top: 0.75rem;
+        padding-top: 0.75rem;
+        border-top: 1px solid var(--border-disabled);
+    }
+
     &__strategy-legacy-editor {
         display: none;
     }
@@ -2296,6 +2325,7 @@
         }
 
         &__strategy-branch-chain,
+        &__fixed-entry-controls,
         &__strategy-trade-block--branch {
             padding: 0.65rem;
         }

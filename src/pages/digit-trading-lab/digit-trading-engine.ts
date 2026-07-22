@@ -10,6 +10,32 @@ export type DigitContractType = 'over_under' | 'even_odd' | 'matches_differs' | 
 export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'compound_win' | 'compound_loss';
 export type TickSpeed = 'normal' | 'medium' | 'fast';
 export type ExecutionMode = 'conditions' | 'continuous';
+export type FixedEntryPointMode = 'manual' | 'smart';
+export type FixedEntryPointSource = 'digits' | 'percentage' | 'movements' | 'candles';
+export type FixedDigitTrigger =
+    | 'exact'
+    | 'even'
+    | 'odd'
+    | `most_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`
+    | `least_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`
+    | `top_${2 | 3 | 4 | 5}`
+    | `bottom_${2 | 3 | 4 | 5}`;
+
+export interface FixedEntryPointConfig {
+    enabled: boolean;
+    mode: FixedEntryPointMode;
+    source: FixedEntryPointSource;
+    digitTrigger: FixedDigitTrigger;
+    digitValue: number;
+    lookback: number;
+    movementDirection: 'rise' | 'fall';
+    movementCount: number;
+    candleDirection: 'bullish' | 'bearish';
+    candleCount: number;
+    candleTimeframe: number;
+    candleTimeframeUnit: 's' | 'm' | 'h' | 'd';
+    analysisWindowSeconds: number;
+}
 export type DurationUnit = 't' | 's' | 'm' | 'h' | 'd';
 export type ActivationTrigger = 'loss' | 'win' | 'recovery_win' | 'drawdown' | 'total_trades' | 'profit_target';
 export type ResetStakeTrigger = 'win' | 'loss';
@@ -49,6 +75,7 @@ export interface ContractTypeConfig {
     entryConditionMarket: EntryConditionMarket; // '__auto__' for all markets, or specific symbol
     strategyAutoMarkets: boolean; // strategy builder only
     stayOnWinningMarket: boolean; // lock to winning market, switch on loss
+    entryPoint: FixedEntryPointConfig;
 }
 
 export interface StrategyMarketSupport {
@@ -81,6 +108,22 @@ export interface SessionState {
 }
 
 // ───────────── Defaults ─────────────
+export const DEFAULT_ENTRY_POINT: FixedEntryPointConfig = {
+    enabled: false,
+    mode: 'manual',
+    source: 'digits',
+    digitTrigger: 'exact',
+    digitValue: 5,
+    lookback: 1000,
+    movementDirection: 'rise',
+    movementCount: 2,
+    candleDirection: 'bullish',
+    candleCount: 1,
+    candleTimeframe: 1,
+    candleTimeframeUnit: 'm',
+    analysisWindowSeconds: 15,
+};
+
 export const DEFAULT_CONFIG: ContractTypeConfig = {
     baseStake: 0.35,
     stakeMode: 'fixed',
@@ -104,6 +147,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     entryConditionMarket: '__auto__',
     strategyAutoMarkets: false,
     stayOnWinningMarket: false,
+    entryPoint: { ...DEFAULT_ENTRY_POINT },
 };
 
 export const DEFAULT_SESSION: SessionState = {
@@ -1080,34 +1124,44 @@ interface StoredConfig {
     [key: string]: ContractTypeConfig;
 }
 
+const mergeStoredConfig = (
+    stored?: Partial<ContractTypeConfig>,
+    defaults: Partial<ContractTypeConfig> = {},
+): ContractTypeConfig => ({
+    ...DEFAULT_CONFIG,
+    ...defaults,
+    ...stored,
+    entryPoint: { ...DEFAULT_ENTRY_POINT, ...stored?.entryPoint },
+});
+
 export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> {
     try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return {
-            over_under: { ...DEFAULT_CONFIG },
-            even_odd: { ...DEFAULT_CONFIG },
-            matches_differs: { ...DEFAULT_CONFIG },
-            rise_fall: { ...DEFAULT_CONFIG, purchaseDuration: 3 },
-            only_ups_downs: { ...DEFAULT_CONFIG, purchaseDuration: 2 },
-            strategy_builder: { ...DEFAULT_CONFIG },
+            over_under: mergeStoredConfig(),
+            even_odd: mergeStoredConfig(),
+            matches_differs: mergeStoredConfig(),
+            rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 3 }),
+            only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
+            strategy_builder: mergeStoredConfig(),
         };
         const parsed = JSON.parse(raw) as StoredConfig;
         return {
-            over_under: { ...DEFAULT_CONFIG, ...parsed.over_under },
-            even_odd: { ...DEFAULT_CONFIG, ...parsed.even_odd },
-            matches_differs: { ...DEFAULT_CONFIG, ...parsed.matches_differs },
-            rise_fall: { ...DEFAULT_CONFIG, purchaseDuration: 3, ...parsed.rise_fall },
-            only_ups_downs: { ...DEFAULT_CONFIG, purchaseDuration: 2, ...parsed.only_ups_downs },
-            strategy_builder: { ...DEFAULT_CONFIG, ...parsed.strategy_builder },
+            over_under: mergeStoredConfig(parsed.over_under),
+            even_odd: mergeStoredConfig(parsed.even_odd),
+            matches_differs: mergeStoredConfig(parsed.matches_differs),
+            rise_fall: mergeStoredConfig(parsed.rise_fall, { purchaseDuration: 3 }),
+            only_ups_downs: mergeStoredConfig(parsed.only_ups_downs, { purchaseDuration: 2 }),
+            strategy_builder: mergeStoredConfig(parsed.strategy_builder),
         };
     } catch {
         return {
-            over_under: { ...DEFAULT_CONFIG },
-            even_odd: { ...DEFAULT_CONFIG },
-            matches_differs: { ...DEFAULT_CONFIG },
-            rise_fall: { ...DEFAULT_CONFIG, purchaseDuration: 3 },
-            only_ups_downs: { ...DEFAULT_CONFIG, purchaseDuration: 2 },
-            strategy_builder: { ...DEFAULT_CONFIG },
+            over_under: mergeStoredConfig(),
+            even_odd: mergeStoredConfig(),
+            matches_differs: mergeStoredConfig(),
+            rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 3 }),
+            only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
+            strategy_builder: mergeStoredConfig(),
         };
     }
 }

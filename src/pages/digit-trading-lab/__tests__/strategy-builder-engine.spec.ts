@@ -854,6 +854,40 @@ describe('Trading Lab Strategy Builder breakout and confirmation runtime', () =>
 });
 
 describe('Trading Lab Strategy Builder summaries and serialization', () => {
+    it('preserves multiple explicit trade actions inside one setup path', () => {
+        const base = createDefaultStrategyDraft();
+        const rule = strategy({
+            conditionGroups: [{
+                ...base.conditionGroups[0],
+                tradeActions: [
+                    {
+                        id: 'rise-action',
+                        action: 'rise',
+                        actionValue: 5,
+                        actionBarrierMode: 'manual',
+                        actionBarrierRank: 'most_1',
+                        actionBarrierLookback: 1000,
+                        actionDuration: 1,
+                        actionDurationUnit: 't',
+                    },
+                    {
+                        id: 'fall-action',
+                        action: 'fall',
+                        actionValue: 5,
+                        actionBarrierMode: 'manual',
+                        actionBarrierRank: 'most_1',
+                        actionBarrierLookback: 1000,
+                        actionDuration: 2,
+                        actionDurationUnit: 't',
+                    },
+                ],
+            }],
+        });
+
+        expect(rule.conditionGroups[0].tradeActions?.map(action => action.id)).toEqual(['rise-action', 'fall-action']);
+        expect(describeStrategy(rule)).toContain('trade Rise for 1 tick, then trade Fall for 2 ticks');
+    });
+
     it('produces a readable multi-stage strategy summary', () => {
         const conditions = [
             { ...createDefaultCondition('digits'), digitOperator: 'within_group' as const, groupPreset: 'low_0_4' as const },
