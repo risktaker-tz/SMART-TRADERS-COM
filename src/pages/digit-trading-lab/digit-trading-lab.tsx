@@ -17,6 +17,7 @@ import {
     consumeRecommendedStrategy,
     fetchAdminGuides,
     getPublishedStrategyRecommendations,
+    hasQueuedRecommendedStrategy,
     RECOMMENDED_STRATEGY_QUEUED_EVENT,
     TAdminGuide,
 } from '@/utils/supabase/adminGuides';
@@ -478,6 +479,14 @@ const DigitTradingLabInner = () => {
     const [strategyScannerMarketCount, setStrategyScannerMarketCount] = useState(0);
     const [strategyScannerReady, setStrategyScannerReady] = useState(false);
     const [strategyJournal, setStrategyJournal] = useState<StrategyJournalEntry[]>([]);
+
+    useEffect(() => {
+        const openStrategyBuilder = () => setContractType('strategy_builder');
+
+        if (hasQueuedRecommendedStrategy()) openStrategyBuilder();
+        window.addEventListener(RECOMMENDED_STRATEGY_QUEUED_EVENT, openStrategyBuilder);
+        return () => window.removeEventListener(RECOMMENDED_STRATEGY_QUEUED_EVENT, openStrategyBuilder);
+    }, []);
 
     // Per-contract-type configs and sessions
     const [configs, setConfigs] = useState<Record<DigitContractType, ContractTypeConfig>>(loadAllConfigs);

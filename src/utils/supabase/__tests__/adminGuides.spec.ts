@@ -8,6 +8,7 @@ import {
     consumeRecommendedStrategy,
     getFeaturedStrategyRecommendations,
     getPublishedStrategyRecommendations,
+    hasQueuedRecommendedStrategy,
     queueRecommendedStrategy,
     RECOMMENDED_STRATEGY_QUEUED_EVENT,
     TAdminGuide,
@@ -49,8 +50,10 @@ describe('recommended Trading Lab strategies', () => {
         window.addEventListener(RECOMMENDED_STRATEGY_QUEUED_EVENT, listener);
 
         expect(queueRecommendedStrategy(recommendation)).toBe(true);
+        expect(hasQueuedRecommendedStrategy()).toBe(true);
         expect(listener).toHaveBeenCalledTimes(1);
         expect(consumeRecommendedStrategy()).toEqual(recommendation);
+        expect(hasQueuedRecommendedStrategy()).toBe(false);
         expect(consumeRecommendedStrategy()).toBeNull();
 
         window.removeEventListener(RECOMMENDED_STRATEGY_QUEUED_EVENT, listener);

@@ -57,6 +57,14 @@ export const queueRecommendedStrategy = (recommendation: TAdminGuide): boolean =
     }
 };
 
+export const hasQueuedRecommendedStrategy = (): boolean => {
+    try {
+        return Boolean(sessionStorage.getItem(PENDING_RECOMMENDED_STRATEGY_KEY));
+    } catch {
+        return false;
+    }
+};
+
 export const consumeRecommendedStrategy = (): TAdminGuide | null => {
     try {
         const raw = sessionStorage.getItem(PENDING_RECOMMENDED_STRATEGY_KEY);
