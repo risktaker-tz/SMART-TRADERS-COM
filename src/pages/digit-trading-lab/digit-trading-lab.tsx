@@ -13,7 +13,13 @@ import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import { observer } from '@/external/bot-skeleton/utils';
 import { useOnClickOutside } from '@/hooks/useOnClickOutside';
 import { useStore } from '@/hooks/useStore';
-import { consumeRecommendedStrategy, fetchAdminGuides, getPublishedStrategyRecommendations, TAdminGuide } from '@/utils/supabase/adminGuides';
+import {
+    consumeRecommendedStrategy,
+    fetchAdminGuides,
+    getPublishedStrategyRecommendations,
+    RECOMMENDED_STRATEGY_QUEUED_EVENT,
+    TAdminGuide,
+} from '@/utils/supabase/adminGuides';
 import {
     ACTIVATION_OPTIONS,
     ActivationTrigger,
@@ -5547,20 +5553,24 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
         setEditingId(null);
     };
 
-    const loadRecommendedStrategy = (recommendation: TAdminGuide) => {
+    const loadRecommendedStrategy = useCallback((recommendation: TAdminGuide) => {
         if (!recommendation.strategy_json) return;
         const normalized = normalizeStrategyRule(recommendation.strategy_json as unknown as Partial<StrategyRule>);
         onAdd(toStrategyDraft(normalized));
         if (recommendationsRef.current) recommendationsRef.current.open = false;
         botNotification(`"${recommendation.title}" is saved and ready in your strategies.`, undefined, { className: 'success-toast' });
-    };
+    }, [onAdd]);
 
     useEffect(() => {
-        const queued = consumeRecommendedStrategy();
-        if (queued) loadRecommendedStrategy(queued);
-        // The queue is consumed once on arrival from Smart Trader Pro.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+        const consumeQueuedStrategy = () => {
+            const queued = consumeRecommendedStrategy();
+            if (queued) loadRecommendedStrategy(queued);
+        };
+
+        consumeQueuedStrategy();
+        window.addEventListener(RECOMMENDED_STRATEGY_QUEUED_EVENT, consumeQueuedStrategy);
+        return () => window.removeEventListener(RECOMMENDED_STRATEGY_QUEUED_EVENT, consumeQueuedStrategy);
+    }, [loadRecommendedStrategy]);
 
     const updateCondition = (groupId: string, conditionId: string, nextCondition: StrategyCondition) => {
         const nextGroups = draft.conditionGroups.map(group =>

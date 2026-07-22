@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import { observer } from 'mobx-react-lite';
-import { useDevice } from '@deriv-com/ui';
 import { localize } from '@deriv-com/translations';
 import Tabs from '@/components/shared_ui/tabs/tabs';
 import AdminLogin from './components/admin-login';
@@ -8,12 +7,12 @@ import BotForm from './components/bot-form';
 import BotManagement from './components/bot-management';
 import AdminGuidesManagement from './components/admin-guides-management';
 import CompetitionManagement from './components/competition-management';
+import RecommendedStrategiesManagement from './components/recommended-strategies-management';
 import { TBotData } from '@/types/bot';
 import { clearAdminSession, validateAdminSession } from '@/utils/supabase/adminSession';
 import './admin.scss';
 
 const Admin = observer(() => {
-    const { isDesktop } = useDevice();
     const [isLoggedIn, setIsLoggedIn] = useState(false);
     const [activeTab, setActiveTab] = useState(0);
     const [editingBot, setEditingBot] = useState<TBotData | null>(null);
@@ -63,6 +62,10 @@ const Admin = observer(() => {
         {
             label: localize('Admin Posts'),
             content: <AdminGuidesManagement />,
+        },
+        {
+            label: localize('Recommended Strategies'),
+            content: <RecommendedStrategiesManagement />,
         },
         {
             label: localize('Competitions'),

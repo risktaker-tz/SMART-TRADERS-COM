@@ -137,6 +137,10 @@ const RecommendedStrategiesManagement: React.FC = () => {
     };
 
     const updatePost = async (post: TAdminGuide, patch: Partial<TAdminGuide>, successMessage: string) => {
+        if (patch.is_featured === true && !post.strategy_json) {
+            botNotification(localize('Add a valid strategy configuration before starring this recommendation.'), undefined, { className: 'error-toast' });
+            return;
+        }
         setIsSaving(true);
         try {
             const nextPosts = posts.map(current => current.id === post.id ? { ...current, ...patch, updated_at: new Date().toISOString() } : current);
@@ -218,6 +222,7 @@ const RecommendedStrategiesManagement: React.FC = () => {
                                 <div className='admin-guides__item-copy'>
                                     <div className='admin-guides__meta-row'>
                                         <span className='admin-guides__pill'>{post.is_published ? localize('Published') : localize('Hidden')}</span>
+                                        {!post.strategy_json && <span className='admin-guides__pill admin-guides__pill--urgent'>{localize('Configuration required')}</span>}
                                         {post.is_featured && <span className='admin-guides__pill admin-guides__pill--important'>{localize('Smart Trader Pro')}</span>}
                                         {post.is_archived && <span className='admin-guides__pill'>{localize('Archived')}</span>}
                                     </div>
@@ -226,7 +231,7 @@ const RecommendedStrategiesManagement: React.FC = () => {
                                 </div>
                                 <div className='admin-management__actions'>
                                     <Button text={localize('Edit')} onClick={() => edit(post)} primary small has_effect />
-                                    <Button text={post.is_featured ? localize('Unstar') : localize('Star')} onClick={() => void updatePost(post, { is_featured: !post.is_featured }, post.is_featured ? 'Strategy removed from Smart Trader Pro.' : 'Strategy added to Smart Trader Pro.')} secondary small has_effect />
+                                    <Button text={post.is_featured ? localize('Unstar') : localize('Star')} onClick={() => void updatePost(post, { is_featured: !post.is_featured }, post.is_featured ? 'Strategy removed from Smart Trader Pro.' : 'Strategy added to Smart Trader Pro.')} secondary small has_effect disabled={!post.strategy_json && !post.is_featured} />
                                     <Button text={post.is_archived ? localize('Restore') : localize('Archive')} onClick={() => void updatePost(post, { is_archived: !post.is_archived, is_published: post.is_archived ? post.is_published : false }, post.is_archived ? 'Strategy restored.' : 'Strategy archived.')} secondary small has_effect />
                                     <Button text={localize('Delete')} onClick={() => void remove(post)} transparent small has_effect className='admin-management__delete-button' />
                                 </div>

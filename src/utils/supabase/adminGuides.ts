@@ -44,11 +44,13 @@ export const getFeaturedStrategyRecommendations = (posts: TAdminGuide[]): TAdmin
     getPublishedStrategyRecommendations(posts).filter(post => post.is_featured === true);
 
 export const PENDING_RECOMMENDED_STRATEGY_KEY = 'smart-traders.pending-recommended-strategy';
+export const RECOMMENDED_STRATEGY_QUEUED_EVENT = 'smart-traders:recommended-strategy-queued';
 
 export const queueRecommendedStrategy = (recommendation: TAdminGuide): boolean => {
     if (!recommendation.strategy_json) return false;
     try {
         sessionStorage.setItem(PENDING_RECOMMENDED_STRATEGY_KEY, JSON.stringify(recommendation));
+        window.dispatchEvent(new CustomEvent(RECOMMENDED_STRATEGY_QUEUED_EVENT, { detail: { id: recommendation.id } }));
         return true;
     } catch {
         return false;
