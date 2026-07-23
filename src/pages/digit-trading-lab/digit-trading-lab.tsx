@@ -1814,6 +1814,28 @@ const DigitTradingLabInner = () => {
             return;
         }
 
+        // ── continuous_recovery_analysis: gate for types without conditions ──
+        // After an MM cycle reset (mmCycleJustReset or recoveryJustCompleted),
+        // the settlement handler sets continuousExecutionReadyRef[ct] = false.
+        // Types with entry conditions (matches/differs) or fixed entry points
+        // have their own gates below that check this flag and re-evaluate conditions.
+        // Types WITHOUT any conditions (over_under, even_odd, rise_fall,
+        // only_ups_downs with no entry point) have no such gate — without this
+        // check they would fire immediately without pausing, defeating the purpose
+        // of continuous_recovery_analysis mode.
+        // The pause is one tick/quote cycle: set ready=true and reschedule.
+        if (
+            ct !== 'strategy_builder' &&
+            config.executionMode === 'continuous_recovery_analysis' &&
+            !continuousExecutionReadyRef.current[ct] &&
+            !(ct === 'matches_differs' && config.entryCondition !== 'none') &&
+            !config.entryPoint.enabled
+        ) {
+            continuousExecutionReadyRef.current[ct] = true;
+            if (!isFast) scheduleTrade(ct, generation, getTickDelay(config.tickSpeed));
+            return;
+        }
+
         // ── Entry condition gate for matches/differs ──
         if (
             ct === 'matches_differs' &&
