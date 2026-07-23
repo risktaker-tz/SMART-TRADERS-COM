@@ -2207,12 +2207,13 @@ const DigitTradingLabInner = () => {
             }
         }
 
-        // Medium mode advances on a controlled timer after buy ACK.
-        // Multiple Strategies uses the same timer to evaluate another selected
-        // strategy while independent open legs settle. Fast is quote-driven.
+        // Continuous / overlapping modes advance on a controlled timer after buy ACK.
+        // Fast is quote-driven. Normal speed with canOverlapContracts=true (strategy_builder
+        // continuous modes) also needs pre-settlement scheduling; otherwise the bot appears
+        // stalled between purchase and the next settlement-driven schedule.
         if (
             runningLoopRef.current[ct] &&
-            config.tickSpeed === 'medium' &&
+            config.tickSpeed !== 'fast' &&
             (canOverlapContracts || isMultipleStrategies)
         ) {
             scheduleTrade(ct, generation, getTickDelay(config.tickSpeed));
