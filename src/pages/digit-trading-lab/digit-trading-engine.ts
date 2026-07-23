@@ -7,7 +7,8 @@ import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 
 // ───────────── Types ─────────────
 export type DigitContractType = 'over_under' | 'even_odd' | 'matches_differs' | 'rise_fall' | 'only_ups_downs' | 'strategy_builder';
-export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'compound_win' | 'compound_loss';
+export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'compound_win' | 'compound_loss' | 'compound_win_recovery';
+export type CompoundWinRecoveryMode = 'none' | 'martingale' | 'add_fixed' | 'percentage_balance';
 export type TickSpeed = 'normal' | 'medium' | 'fast';
 export type ExecutionMode = 'conditions' | 'continuous';
 export type FixedEntryPointMode = 'manual' | 'smart';
@@ -77,6 +78,8 @@ export interface ContractTypeConfig {
     strategyAutoMarkets: boolean; // strategy builder only
     stayOnWinningMarket: boolean; // lock to winning market, switch on loss
     entryPoint: FixedEntryPointConfig;
+    compoundWinRecoveryMode: CompoundWinRecoveryMode; // recovery sub-strategy for compound_win_recovery
+    compoundWinRecoveryParam: number; // parameter for the recovery sub-strategy
 }
 
 export interface StrategyMarketSupport {
@@ -106,6 +109,7 @@ export interface SessionState {
     mmResetLosses: number;
     mmCycleStartPnl: number;
     mmCycleStartTrades: number;
+    cwrCompoundedStake: number; // tracks the compounded stake for compound_win_recovery during normal compounding phase
 }
 
 // ───────────── Defaults ─────────────
@@ -150,6 +154,8 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     strategyAutoMarkets: false,
     stayOnWinningMarket: false,
     entryPoint: { ...DEFAULT_ENTRY_POINT },
+    compoundWinRecoveryMode: 'none' as CompoundWinRecoveryMode,
+    compoundWinRecoveryParam: 2,
 };
 
 export const DEFAULT_SESSION: SessionState = {
@@ -173,6 +179,7 @@ export const DEFAULT_SESSION: SessionState = {
     mmResetLosses: 0,
     mmCycleStartPnl: 0,
     mmCycleStartTrades: 0,
+    cwrCompoundedStake: 0,
 };
 
 // ───────────── Mapping: prediction → Deriv contract_type ─────────────
@@ -199,6 +206,14 @@ export const MM_TYPE_OPTIONS: { value: MmType; label: string; description: strin
     { value: 'percentage', label: '% of Balance', description: 'Use X% of current account balance as next stake' },
     { value: 'compound_win', label: 'Compound Win+Stake', description: 'Add qualifying accumulated wins to the base stake' },
     { value: 'compound_loss', label: 'Compound Loss+Stake', description: 'Add the active loss streak to the base stake, then reset after a win' },
+    { value: 'compound_win_recovery', label: 'Compound Win+Recovery Reset', description: 'Compound wins until a loss triggers recovery mode, then use base stake with a chosen recovery strategy to recover losses' },
+];
+
+export const COMPOUND_WIN_RECOVERY_OPTIONS: { value: CompoundWinRecoveryMode; label: string; description: string }[] = [
+    { value: 'none', label: 'None', description: 'No recovery adjustment — pure compounding continues' },
+    { value: 'martingale', label: 'Martingale', description: 'Multiply the base stake by X for recovery trades' },
+    { value: 'add_fixed', label: 'Add Fixed', description: 'Add a fixed amount to the base stake for recovery trades' },
+    { value: 'percentage_balance', label: '% of Balance', description: 'Use X% of available balance as recovery stake' },
 ];
 
 export const ACTIVATION_OPTIONS: { value: ActivationTrigger; label: string }[] = [
@@ -217,7 +232,62 @@ export function getMmParamLabel(mmType: MmType): string {
         case 'percentage': return '% of Balance (X)';
         case 'compound_win': return 'Mode';
         case 'compound_loss': return 'Mode';
+        case 'compound_win_recovery': return 'Mode';
         default: return 'Value';
+    }
+}
+
+export function getCwrParamLabel(mode: CompoundWinRecoveryMode): string {
+    switch (mode) {
+        case 'martingale': return 'Recovery Multiplier (X)';
+        case 'add_fixed': return 'Recovery Add Amount ($)';
+        case 'percentage_balance': return 'Recovery % of Balance (%)';
+        default: return 'Value';
+    }
+}
+
+export function getCwrParamHint(mode: CompoundWinRecoveryMode): string {
+    switch (mode) {
+        case 'martingale': return 'e.g. 2 means double the base stake for recovery';
+        case 'add_fixed': return 'e.g. 1 adds $1.00 to the base stake for recovery';
+        case 'percentage_balance': return 'e.g. 0.1 uses 0.1% of balance as recovery stake';
+        default: return '';
+    }
+}
+
+export function getCwrParamMin(mode: CompoundWinRecoveryMode): number {
+    switch (mode) {
+        case 'martingale': return 1.01;
+        case 'add_fixed': return 0.01;
+        case 'percentage_balance': return 0.01;
+        default: return 0.01;
+    }
+}
+
+export function getCwrParamMax(mode: CompoundWinRecoveryMode): number | undefined {
+    switch (mode) {
+        case 'martingale': return undefined;
+        case 'add_fixed': return undefined;
+        case 'percentage_balance': return 100;
+        default: return undefined;
+    }
+}
+
+export function getCwrParamStep(mode: CompoundWinRecoveryMode): number {
+    switch (mode) {
+        case 'martingale': return 0.1;
+        case 'add_fixed': return 0.1;
+        case 'percentage_balance': return 0.01;
+        default: return 0.1;
+    }
+}
+
+export function getCwrDefaultParam(mode: CompoundWinRecoveryMode): number {
+    switch (mode) {
+        case 'martingale': return 2;
+        case 'add_fixed': return 1;
+        case 'percentage_balance': return 0.1;
+        default: return 1;
     }
 }
 
@@ -239,6 +309,7 @@ export function getMmDefaultParam(mmType: MmType): number {
         case 'martingale': return 2;
         case 'add': return 1;
         case 'percentage': return 10;
+        case 'compound_win_recovery': return 2;
         default: return 1;
     }
 }
@@ -328,16 +399,29 @@ export function calculateNextStake(
     session: SessionState,
     currentBalance: number,
 ): number {
-    const { mmType, mmParam, activationTrigger, activationCount, baseStake, stakeMode, percentageStake } = config;
+    const { mmType, mmParam, activationTrigger, activationCount, baseStake, stakeMode, percentageStake,
+            compoundWinRecoveryMode, compoundWinRecoveryParam } = config;
     const {
         consecutiveLosses, consecutiveWins, consecutiveWinProfit,
         isRecoveryMode, recoveryWins, lossStreakAccumulatedLoss,
+        cwrCompoundedStake,
     } = session;
 
     // Compute the effective base stake (before MM)
     const effectiveBase = stakeMode === 'percentage'
         ? Math.max(0.35, (currentBalance * Math.min(100, Math.max(0.01, percentageStake))) / 100)
         : baseStake;
+
+    // ── compound_win_recovery: self-contained two-phase logic ──
+    if (mmType === 'compound_win_recovery') {
+        return calculateCwrNextStake(
+            config,
+            session,
+            effectiveBase,
+            currentBalance,
+            cwrCompoundedStake,
+        );
+    }
 
     // Check activation: only apply MM if activation condition is met
     const activationLevel = getActivationLevel(
@@ -374,6 +458,103 @@ export function calculateNextStake(
         );
 
     return roundStake(Math.max(0.35, nextStake));
+}
+
+/**
+ * Compound Win Plus Recovery Reset — standalone stake calculator.
+ *
+ * Phase 1 (Normal Compounding): Each win adds its profit to the running compounded
+ * stake. Losses during this phase just don't compound — the stake stays where it is.
+ *
+ * Phase 2 (Recovery): Triggered by the configured activation condition (e.g. after N
+ * consecutive losses). The stake is computed from the ORIGINAL base stake (not the
+ * compounded amount) using the selected recovery sub-strategy:
+ *   - none:        stays at effectiveBase (pure compounding — no recovery adjustment)
+ *   - martingale:  effectiveBase * recoveryParam ^ recoveryLevel
+ *   - add_fixed:    effectiveBase + recoveryParam * recoveryLevel
+ *   - percentage_balance: balance * recoveryParam / 100
+ *
+ * After successful recovery (per user's reset rule), all counters reset and Phase 1
+ * starts fresh from base stake.
+ */
+function calculateCwrNextStake(
+    config: ContractTypeConfig,
+    session: SessionState,
+    effectiveBase: number,
+    currentBalance: number,
+    cwrCompoundedStake: number,
+): number {
+    const { activationTrigger, activationCount, compoundWinRecoveryMode, compoundWinRecoveryParam } = config;
+
+    // In recovery mode, compute stake from base using recovery sub-strategy
+    if (session.isRecoveryMode) {
+        const recoveryLevel = Math.max(1, session.recoveryWins);
+
+        switch (compoundWinRecoveryMode) {
+            case 'none':
+                // No recovery adjustment — just use effective base stake
+                return roundStake(Math.max(0.35, effectiveBase));
+
+            case 'martingale':
+                // Base stake * multiplier ^ recoveryLevel
+                return roundStake(Math.max(0.35, effectiveBase * Math.pow(Math.max(1.01, compoundWinRecoveryParam), recoveryLevel)));
+
+            case 'add_fixed':
+                // Base stake + fixed amount * recoveryLevel
+                return roundStake(Math.max(0.35, effectiveBase + Math.max(0.01, compoundWinRecoveryParam) * recoveryLevel));
+
+            case 'percentage_balance': {
+                // Balance * percent / 100, minimum 0.35
+                const pctStake = (currentBalance * Math.min(100, Math.max(0.01, compoundWinRecoveryParam))) / 100;
+                return roundStake(Math.max(0.35, pctStake));
+            }
+
+            default:
+                return roundStake(Math.max(0.35, effectiveBase));
+        }
+    }
+
+    // Not yet in recovery mode — check if activation condition triggers recovery
+    // Use the same getActivationLevel but for the compound_win_recovery context
+    const activationLevel = getActivationLevel(
+        activationTrigger,
+        activationCount,
+        session.consecutiveLosses,
+        session.consecutiveWins,
+        session.isRecoveryMode,
+        session.recoveryWins,
+        session.sessionPnl,
+        session.totalTrades,
+        session.mmActiveTrades,
+    );
+
+    if (activationLevel > 0) {
+        // Activation triggered but recovery mode not yet entered in processTradeResult.
+        // Still use effective base for the recovery trade.
+        // The recovery mode flag is set by processTradeResult, so on the NEXT trade
+        // calculation, isRecoveryMode will be true.
+        // For now, use the effective base (first recovery stake).
+        switch (compoundWinRecoveryMode) {
+            case 'none':
+                return roundStake(Math.max(0.35, effectiveBase));
+            case 'martingale':
+                return roundStake(Math.max(0.35, effectiveBase * Math.max(1.01, compoundWinRecoveryParam)));
+            case 'add_fixed':
+                return roundStake(Math.max(0.35, effectiveBase + Math.max(0.01, compoundWinRecoveryParam)));
+            case 'percentage_balance': {
+                const pctStake = (currentBalance * Math.min(100, Math.max(0.01, compoundWinRecoveryParam))) / 100;
+                return roundStake(Math.max(0.35, pctStake));
+            }
+            default:
+                return roundStake(Math.max(0.35, effectiveBase));
+        }
+    }
+
+    // Normal compounding phase: add last win profit to the compounded stake
+    const compounded = cwrCompoundedStake > 0
+        ? Math.max(cwrCompoundedStake + (session.lastProfit > 0 ? session.lastProfit : 0), 0.35)
+        : effectiveBase;
+    return roundStake(Math.max(0.35, compounded));
 }
 
 /**
@@ -471,6 +652,11 @@ function applyMmFormula(
             return Math.max(currentStake + lastProfit, 0.35);
         case 'compound_loss':
             return Math.max(currentStake + accumulatedLoss, 0.35);
+        case 'compound_win_recovery':
+            // In compound_win_recovery mode, the applyMmFormula is NOT called directly.
+            // Instead, calculateNextStake handles this type specially before calling applyMmFormula.
+            // This case is a safety fallback.
+            return currentStake;
         default:
             return currentStake;
     }
@@ -514,6 +700,14 @@ export function processTradeResult(
             newSession.recoveryWins += 1;
         }
 
+        // ── compound_win_recovery: update compounded stake during Phase 1 ──
+        if (config.mmType === 'compound_win_recovery' && !newSession.isRecoveryMode) {
+            // Normal compounding phase: add win profit to compounded stake
+            newSession.cwrCompoundedStake = roundStake(
+                Math.max(0.35, (newSession.cwrCompoundedStake || newSession.currentStake) + profit)
+            );
+        }
+
         // Enter recovery mode: after any loss streak, the FIRST win triggers recovery.
         // MM MUST be applied at least once regardless of whether PnL is already positive.
         // BUT: do NOT re-enter if recovery already completed for this loss cycle.
@@ -529,6 +723,28 @@ export function processTradeResult(
             justEnteredRecovery = true;
         }
 
+        // ── compound_win_recovery: enter recovery on activation trigger (e.g. after N consecutive losses) ──
+        if (
+            config.mmType === 'compound_win_recovery' &&
+            !newSession.isRecoveryMode &&
+            !newSession.recoveryCompleted &&
+            config.activationTrigger && config.activationTrigger !== 'recovery_win'
+        ) {
+            const cwrActivationLevel = getActivationLevel(
+                config.activationTrigger,
+                config.activationCount,
+                newSession.consecutiveLosses,
+                newSession.consecutiveWins,
+                newSession.isRecoveryMode,
+                newSession.recoveryWins,
+                newSession.sessionPnl,
+                newSession.totalTrades,
+                newSession.mmActiveTrades,
+            );
+            // Note: after a win, consecutiveLosses is 0, so loss-based triggers won't fire here.
+            // Recovery entry for compound_win_recovery happens on the LOSS path below.
+        }
+
         // Recovery complete: PnL turned positive → full reset to base.
         // BUT: skip this check on the activation trade itself — MM must apply at least once.
         // On subsequent recovery trades, if PnL is positive, recovery is done.
@@ -542,6 +758,10 @@ export function processTradeResult(
             newSession.consecutiveLosses = 0;
             newSession.consecutiveWins = 0;
             newSession.consecutiveWinProfit = 0;
+            // ── compound_win_recovery: reset compounded stake back to base on recovery complete ──
+            if (config.mmType === 'compound_win_recovery') {
+                newSession.cwrCompoundedStake = 0;
+            }
         }
 
         if (config.mmType === 'compound_loss' && config.activationTrigger !== 'recovery_win') {
@@ -553,6 +773,30 @@ export function processTradeResult(
         newSession.consecutiveWins = 0;
         newSession.consecutiveWinProfit = 0;
         newSession.lossStreakAccumulatedLoss = Math.round((newSession.lossStreakAccumulatedLoss + Math.abs(profit)) * 100) / 100;
+
+        // ── compound_win_recovery: enter recovery on activation trigger (loss-based) ──
+        if (
+            config.mmType === 'compound_win_recovery' &&
+            !newSession.isRecoveryMode &&
+            !newSession.recoveryCompleted &&
+            config.activationTrigger && config.activationTrigger !== 'recovery_win'
+        ) {
+            const cwrActivationLevel = getActivationLevel(
+                config.activationTrigger,
+                config.activationCount,
+                newSession.consecutiveLosses,
+                newSession.consecutiveWins,
+                newSession.isRecoveryMode,
+                newSession.recoveryWins,
+                newSession.sessionPnl,
+                newSession.totalTrades,
+                newSession.mmActiveTrades,
+            );
+            if (cwrActivationLevel > 0) {
+                newSession.isRecoveryMode = true;
+                newSession.recoveryWins = 0; // No wins yet in recovery
+            }
+        }
 
         // New loss after recovery completed → allow a fresh recovery cycle
         if (newSession.recoveryCompleted) {

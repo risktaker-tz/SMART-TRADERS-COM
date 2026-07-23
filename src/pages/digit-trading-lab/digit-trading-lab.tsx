@@ -28,6 +28,8 @@ import {
     canOpenBeforeSettlement,
     calculateNextStake,
     checkSecondLeastToLeastCondition,
+    COMPOUND_WIN_RECOVERY_OPTIONS,
+    CompoundWinRecoveryMode,
     computeExpiryEpoch,
     ContractTypeConfig,
     DEFAULT_SESSION,
@@ -51,6 +53,12 @@ import {
     getMmDescription,
     getMmParamHint,
     getMmParamLabel,
+    getCwrDefaultParam,
+    getCwrParamHint,
+    getCwrParamLabel,
+    getCwrParamMin,
+    getCwrParamMax,
+    getCwrParamStep,
     getSettlementPollInterval,
     getTickDelay,
     isPurchaseBlocked,
@@ -7055,7 +7063,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 <Text size='xxs' color='less-prominent'>{mmDesc}</Text>
                             </div>
                         )}
-                        {!['none', 'compound_win', 'compound_loss'].includes(config.mmType) && (
+                        {!['none', 'compound_win', 'compound_loss', 'compound_win_recovery'].includes(config.mmType) && (
                             <NumberField
                                 label={getMmParamLabel(config.mmType)}
                                 hint={getMmParamHint(config.mmType)}
@@ -7066,19 +7074,58 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 step={config.mmType === 'percentage' ? 0.01 : 0.1}
                             />
                         )}
-                        {['compound_win', 'compound_loss'].includes(config.mmType) && (
+                        {['compound_win', 'compound_loss', 'compound_win_recovery'].includes(config.mmType) && (
                             <div className='dtl__mm-field'>
                                 <Text size='xs' color='less-prominent'>Mode</Text>
                                 <div className='dtl__mm-mode-badge'>
                                     <Text size='xs' color='prominent'>
-                                        {config.mmType === 'compound_win' ? 'Accumulated Wins + Base Stake' : 'Loss Streak + Base Stake'}
+                                        {config.mmType === 'compound_win'
+                                            ? 'Accumulated Wins + Base Stake'
+                                            : config.mmType === 'compound_loss'
+                                                ? 'Loss Streak + Base Stake'
+                                                : 'Compound Wins + Recovery Reset'}
                                     </Text>
                                 </div>
                                 <Text size='xxs' color='less-prominent' className='dtl__mm-mode-hint'>
                                     {config.mmType === 'compound_win'
                                         ? 'Next stake = base stake + qualifying accumulated win profit.'
-                                        : 'Next stake = base stake + the active loss streak. Resets after a win.'}
+                                        : config.mmType === 'compound_loss'
+                                            ? 'Next stake = base stake + the active loss streak. Resets after a win.'
+                                            : 'Normal compounding until a loss triggers recovery mode using base stake.'}
                                 </Text>
+                            </div>
+                        )}
+
+                        {/* Compound Win Recovery: Recovery Mode Dropdown + Param */}
+                        {config.mmType === 'compound_win_recovery' && (
+                            <div className='dtl__mm-field'>
+                                <Text size='xs' color='less-prominent'>Recovery Strategy</Text>
+                                <DropdownField
+                                    label=''
+                                    hint='How stake is computed during recovery mode'
+                                    value={config.compoundWinRecoveryMode}
+                                    options={COMPOUND_WIN_RECOVERY_OPTIONS.map(o => ({ value: o.value, label: o.label }))}
+                                    onChange={v => {
+                                        const newMode = v as CompoundWinRecoveryMode;
+                                        updateConfig(contractType, {
+                                            compoundWinRecoveryMode: newMode,
+                                            compoundWinRecoveryParam: getCwrDefaultParam(newMode),
+                                        });
+                                    }}
+                                    noLabel
+                                />
+                                {config.compoundWinRecoveryMode !== 'none' && (
+                                    <NumberField
+                                        label={getCwrParamLabel(config.compoundWinRecoveryMode)}
+                                        hint={getCwrParamHint(config.compoundWinRecoveryMode)}
+                                        value={config.compoundWinRecoveryParam}
+                                        onChange={v => updateConfig(contractType, { compoundWinRecoveryParam: v })}
+                                        min={getCwrParamMin(config.compoundWinRecoveryMode)}
+                                        max={getCwrParamMax(config.compoundWinRecoveryMode)}
+                                        step={getCwrParamStep(config.compoundWinRecoveryMode)}
+                                        suffix={config.compoundWinRecoveryMode === 'percentage_balance' ? '%' : config.compoundWinRecoveryMode === 'martingale' ? 'x' : '$'}
+                                    />
+                                )}
                             </div>
                         )}
                     </div>
