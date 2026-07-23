@@ -1353,7 +1353,14 @@ const DigitTradingLabInner = () => {
             state.consecutiveLosses = 0;
         }
         strategyPathActionStateRef.current[stateKey] = state;
-        if (state.activeIndex === 0 || actions[state.activeIndex]?.executionMode === 'conditional') {
+        if (state.activeIndex === 0) {
+            // Preserve the continuous execution lock when routing back to
+            // primary inside a continuous session — only reset analysis when
+            // the strategy is NOT actively running in continuous mode.
+            if (continuousStrategyExecutionRef.current?.strategy.id !== strategyId) {
+                resetPrimaryStrategyAnalysis(strategyId);
+            }
+        } else if (actions[state.activeIndex]?.executionMode === 'conditional') {
             resetPrimaryStrategyAnalysis(strategyId);
         }
     }, [resetPrimaryStrategyAnalysis]);
@@ -1594,7 +1601,7 @@ const DigitTradingLabInner = () => {
             const continuousStrategy = isContinuous ? continuousStrategyExecutionRef.current : null;
             // Result-routed immediate actions intentionally bypass setup conditions.
             // Conditional actions fall through to normal path evaluation below.
-            if (!continuousStrategy && !triggeredStrategy && !strategyResolutionInFlightRef.current) {
+            if (!triggeredStrategy && !strategyResolutionInFlightRef.current) {
                 const selectedIds = new Set(getSelectedExecutionStrategies(
                     strategiesRef.current,
                     strategyExecutionSettingsRef.current,
@@ -1634,15 +1641,18 @@ const DigitTradingLabInner = () => {
                 }
             }
 
-            if (continuousStrategy) {
+            if (continuousStrategy && !triggeredStrategy) {
                 triggeredStrategy = continuousStrategy.strategy;
                 triggeredStrategySignalKey = continuousStrategy.signalKey;
                 tradeSymbol = continuousStrategy.symbol;
                 const continuousGroupIndex = strategyTriggeredGroupRef.current[triggeredStrategy.id] ?? 0;
                 const continuousGroup = triggeredStrategy.conditionGroups[continuousGroupIndex];
-                const continuousAction = continuousGroup?.tradeActions?.[0];
                 triggeredGroupId = continuousGroup?.id || '';
-                triggeredActionIndex = 0;
+                const continuousPathState = strategyPathActionStateRef.current[`${triggeredStrategy.id}:${triggeredGroupId}`];
+                const continuousActiveIdx = continuousPathState?.activeIndex ?? 0;
+                const continuousTradeActions = continuousGroup?.tradeActions || [];
+                const continuousAction = continuousTradeActions[continuousActiveIdx] || continuousTradeActions[0];
+                triggeredActionIndex = continuousActiveIdx;
                 prediction = continuousAction?.action || triggeredStrategy.action;
                 currentBarrier = continuousAction?.actionValue ?? triggeredStrategy.actionValue;
                 const continuousBarrierMode = continuousAction?.actionBarrierMode || triggeredStrategy.actionBarrierMode;
