@@ -768,8 +768,11 @@ export function processTradeResult(
         // are fully recovered — making every cycle behave identically to cycle 1.
         // BUT: skip this check on the activation trade itself — MM must apply at least once.
         // On subsequent recovery trades, if cycle PnL is positive, recovery is done.
-        const recoveryActivationCount = Math.max(1, Math.floor(config.activationCount || 1));
-        const recoveryMmWasActive = session.isRecoveryMode && session.recoveryWins >= recoveryActivationCount;
+        // Use newSession.recoveryWins (post-update) to check if at least one recovery
+        // win has occurred. The old code incorrectly compared pre-update recoveryWins
+        // against activationCount (the loss threshold), which prevented recovery from
+        // ever completing when activationCount > 1.
+        const recoveryMmWasActive = session.isRecoveryMode && newSession.recoveryWins >= 1;
         const recoveryCyclePnl = newSession.sessionPnl - (newSession.mmCycleStartPnl ?? 0);
         if (newSession.isRecoveryMode && !justEnteredRecovery && recoveryMmWasActive && recoveryCyclePnl > 0) {
             newSession.isRecoveryMode = false;
@@ -792,6 +795,11 @@ export function processTradeResult(
             // tracking starts from zero (cyclePnl is now 0 after the mmCycleStartPnl update,
             // so this is effectively already reset, but explicit is safer).
             newSession.mmActiveTrades = 0;
+            // Reset mmReset counters so the new cycle's reachedReset tracking
+            // starts from zero. Without this, stale recovery-phase counters leak
+            // into the new cycle, causing premature reachedReset firing.
+            newSession.mmResetWins = 0;
+            newSession.mmResetLosses = 0;
         }
 
         if (config.mmType === 'compound_loss' && config.activationTrigger !== 'recovery_win') {
@@ -890,24 +898,38 @@ export function processTradeResult(
             ? newSession.mmResetLosses >= resetCount
             : newSession.mmResetWins >= resetCount;
         if (reachedReset) {
-            newSession.consecutiveLosses = 0;
-            newSession.consecutiveWins = 0;
-            newSession.consecutiveWinProfit = 0;
-            newSession.isRecoveryMode = false;
-            newSession.recoveryWins = 0;
-            newSession.recoveryCompleted = false;
-            newSession.lossStreakAccumulatedLoss = 0;
-            newSession.mmActiveTrades = 0;
-            newSession.mmResetWins = 0;
-            newSession.mmResetLosses = 0;
-            newSession.mmCycleStartPnl = newSession.sessionPnl;
-            newSession.mmCycleStartTrades = newSession.totalTrades;
-            // ── compound_win_recovery: also reset compounded stake on MM cycle reset ──
-            if (config.mmType === 'compound_win_recovery') {
-                newSession.cwrCompoundedStake = 0;
+            // CRITICAL: do NOT fire reachedReset during active recovery.
+            // Recovery completion (above) handles its own cycle reset. If we reset here
+            // during recovery, we abort the recovery mid-way, causing:
+            //   - isRecoveryMode cleared prematurely → next trade skips recovery formula
+            //   - recoveryWins reset to 0 → recovery can never complete
+            //   - cwrCompoundedStake reset to 0 → next cycle starts from scratch incorrectly
+            //   - recoveryCompleted cleared → breaks the lifecycle flag
+            // Only allow reachedReset to fire when NOT in active recovery mode.
+            // Note: newSession.isRecoveryMode here reflects post-recovery-completion state
+            // (recovery completion sets it to false), so this guard also correctly allows
+            // reachedReset when recovery just completed in this same trade.
+            if (!newSession.isRecoveryMode) {
+                newSession.consecutiveLosses = 0;
+                newSession.consecutiveWins = 0;
+                newSession.consecutiveWinProfit = 0;
+                newSession.recoveryWins = 0;
+                // Do NOT clear recoveryCompleted here — it is a lifecycle flag managed
+                // exclusively by recovery completion (line above) and new loss (line 835).
+                // Clearing it here caused cycle 2+ to re-enter recovery prematurely.
+                newSession.lossStreakAccumulatedLoss = 0;
+                newSession.mmActiveTrades = 0;
+                newSession.mmResetWins = 0;
+                newSession.mmResetLosses = 0;
+                newSession.mmCycleStartPnl = newSession.sessionPnl;
+                newSession.mmCycleStartTrades = newSession.totalTrades;
+                // ── compound_win_recovery: also reset compounded stake on MM cycle reset ──
+                if (config.mmType === 'compound_win_recovery') {
+                    newSession.cwrCompoundedStake = 0;
+                }
+                newSession.lastProfit = 0;
+                mmCycleJustReset = true; // Set directly — reliable for any resetStakeCount
             }
-            newSession.lastProfit = 0;
-            mmCycleJustReset = true; // Set directly — reliable for any resetStakeCount
         }
     } else if (!wasMoneyManagementActive) {
         newSession.mmResetWins = 0;
