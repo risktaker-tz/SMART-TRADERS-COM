@@ -2401,9 +2401,10 @@ const DigitTradingLabInner = () => {
                 sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
                 setSessions(prev => ({ ...prev, [ct]: newSession }));
 
-                // Auto-fire after settlement unless fixed-stake fast mode already pre-scheduled.
+                // Auto-fire after settlement. Fast mode is driven by websocket quotes
+                // (scheduled separately via useEffect), so only schedule for normal/medium.
                 const latestSpeed = configsRef.current[ct].tickSpeed;
-                if (!shouldStop && runningLoopRef.current[ct] && !canOverlapContracts && latestSpeed !== 'fast') {
+                if (!shouldStop && runningLoopRef.current[ct] && latestSpeed !== 'fast') {
                     const tickDelay = getTickDelay(latestSpeed);
                     scheduleTrade(ct, generation, tickDelay);
                 }
