@@ -514,6 +514,20 @@ function calculateCwrNextStake(
         }
     }
 
+    // ── Post-recovery fresh start: ignore activation until a new loss resets recoveryCompleted ──
+    // After a successful recovery cycle, the bot must return to base stake and start
+    // compounding from scratch. Without this guard, triggers like 'total_trades' or
+    // 'drawdown' would still be active and the recovery sub-strategy formula would
+    // leak into the new cycle's stake.
+    if (session.recoveryCompleted && !session.isRecoveryMode) {
+        // cwrCompoundedStake was reset to 0 by processTradeResult, so the normal
+        // compounding path below returns effectiveBase — a clean fresh start.
+        const compounded = cwrCompoundedStake > 0
+            ? Math.max(cwrCompoundedStake + (session.lastProfit > 0 ? session.lastProfit : 0), 0.35)
+            : effectiveBase;
+        return roundStake(Math.max(0.35, compounded));
+    }
+
     // Not yet in recovery mode — check if activation condition triggers recovery
     // Use the same getActivationLevel but for the compound_win_recovery context
     const activationLevel = getActivationLevel(
