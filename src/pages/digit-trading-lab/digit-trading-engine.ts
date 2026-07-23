@@ -516,13 +516,10 @@ function calculateCwrNextStake(
 
     // ── Post-recovery fresh start: ignore activation until a new loss resets recoveryCompleted ──
     // After a successful recovery cycle, the bot must return to base stake and start
-    // compounding from scratch. Without this guard, triggers like 'total_trades' or
-    // 'drawdown' would still be active and the recovery sub-strategy formula would
-    // leak into the new cycle's stake.
+    // compounding from scratch. Unconditionally use effectiveBase — do NOT reference
+    // cwrCompoundedStake or lastProfit, which may leak from the recovery phase.
     if (session.recoveryCompleted && !session.isRecoveryMode) {
-        // cwrCompoundedStake was reset to 0 by processTradeResult, so this returns
-        // effectiveBase — a clean fresh start.
-        return roundStake(Math.max(0.35, cwrCompoundedStake > 0 ? cwrCompoundedStake : effectiveBase));
+        return roundStake(Math.max(0.35, effectiveBase));
     }
 
     // Not yet in recovery mode — check if activation condition triggers recovery
@@ -677,7 +674,7 @@ export function processTradeResult(
     profit: number,
     config: ContractTypeConfig,
     session: SessionState,
-): { session: SessionState; shouldStop: boolean; stopReason: string | null; nextStake: number } {
+): { session: SessionState; shouldStop: boolean; stopReason: string | null; nextStake: number; mmCycleJustReset: boolean } {
     const newSession = { ...session };
     const isWin = profit > 0;
     const wasMoneyManagementActive = config.mmType !== 'none' && getActivationLevel(
@@ -772,6 +769,11 @@ export function processTradeResult(
             if (config.mmType === 'compound_win_recovery') {
                 newSession.cwrCompoundedStake = 0;
             }
+            // Zero lastProfit so it cannot leak into the next cycle's stake calculation
+            newSession.lastProfit = 0;
+            // Reset cycle PnL tracking so the new cycle starts from scratch
+            newSession.mmCycleStartPnl = newSession.sessionPnl;
+            newSession.mmCycleStartTrades = newSession.totalTrades;
         }
 
         if (config.mmType === 'compound_loss' && config.activationTrigger !== 'recovery_win') {
@@ -881,10 +883,24 @@ export function processTradeResult(
         newSession.mmResetLosses = 0;
     }
 
+    // Track whether the MM reset condition just fired (for continuous_recovery_analysis mode)
+    let mmCycleJustReset = false;
+    if (
+        config.resetStakeEnabled &&
+        wasMoneyManagementActive &&
+        newSession.mmResetWins === 0 &&
+        newSession.mmResetLosses === 0 &&
+        newSession.mmCycleStartPnl === newSession.sessionPnl &&
+        newSession.mmCycleStartTrades === newSession.totalTrades &&
+        (session.mmResetWins > 0 || session.mmResetLosses > 0)
+    ) {
+        mmCycleJustReset = true;
+    }
+
     const nextStake = calculateNextStake(config, newSession, 0); // balance passed from caller
     newSession.currentStake = nextStake;
 
-    return { session: newSession, shouldStop: false, stopReason: null, nextStake };
+    return { session: newSession, shouldStop: false, stopReason: null, nextStake, mmCycleJustReset };
 }
 
 // ───────────── Entry Condition: Digit Distribution Analysis ─────────────

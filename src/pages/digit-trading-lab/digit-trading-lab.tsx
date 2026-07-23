@@ -2237,19 +2237,22 @@ const DigitTradingLabInner = () => {
                     }
                 }
 
-                const { session: newSession, shouldStop, stopReason } = processTradeResult(profit, latestConfig, latestSession);
+                const { session: newSession, shouldStop, stopReason, mmCycleJustReset } = processTradeResult(profit, latestConfig, latestSession);
 
-                // ── continuous_recovery_analysis: break the back-to-back chain on recovery complete ──
-                // When the user's 'When to Apply' and 'Reset back to base stake' conditions are
-                // satisfied and recovery just completed, stop continuous execution and return to
-                // analysis mode. The bot will wait for fresh signals before resuming back-to-back.
+                // ── continuous_recovery_analysis: break back-to-back when MM cycle resets ──
+                // This mode merges 'continuous' with 'conditions': execute back-to-back after
+                // the first signal, but when the user-defined 'Reset back to base stake' condition
+                // fires (or CWR recovery completes), STOP continuous execution and return to
+                // signal analysis. Back-to-back only resumes when fresh entry conditions are met.
+                const isRecoveryJustCompleted =
+                    latestSession.isRecoveryMode &&
+                    !newSession.isRecoveryMode &&
+                    newSession.recoveryCompleted;
                 if (
                     !shouldStop &&
                     latestConfig.executionMode === 'continuous_recovery_analysis' &&
                     ct === 'strategy_builder' &&
-                    latestSession.isRecoveryMode &&
-                    !newSession.isRecoveryMode &&
-                    newSession.recoveryCompleted
+                    (mmCycleJustReset || isRecoveryJustCompleted)
                 ) {
                     continuousStrategyExecutionRef.current = null;
                     continuousDigitStreamRef.current.cleanup?.();
