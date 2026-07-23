@@ -1353,14 +1353,7 @@ const DigitTradingLabInner = () => {
             state.consecutiveLosses = 0;
         }
         strategyPathActionStateRef.current[stateKey] = state;
-        if (state.activeIndex === 0) {
-            // Preserve the continuous execution lock when routing back to
-            // primary inside a continuous session — only reset analysis when
-            // the strategy is NOT actively running in continuous mode.
-            if (continuousStrategyExecutionRef.current?.strategy.id !== strategyId) {
-                resetPrimaryStrategyAnalysis(strategyId);
-            }
-        } else if (actions[state.activeIndex]?.executionMode === 'conditional') {
+        if (state.activeIndex === 0 || actions[state.activeIndex]?.executionMode === 'conditional') {
             resetPrimaryStrategyAnalysis(strategyId);
         }
     }, [resetPrimaryStrategyAnalysis]);
@@ -1601,7 +1594,7 @@ const DigitTradingLabInner = () => {
             const continuousStrategy = isContinuous ? continuousStrategyExecutionRef.current : null;
             // Result-routed immediate actions intentionally bypass setup conditions.
             // Conditional actions fall through to normal path evaluation below.
-            if (!triggeredStrategy && !strategyResolutionInFlightRef.current) {
+            if (!continuousStrategy && !triggeredStrategy && !strategyResolutionInFlightRef.current) {
                 const selectedIds = new Set(getSelectedExecutionStrategies(
                     strategiesRef.current,
                     strategyExecutionSettingsRef.current,
@@ -1641,18 +1634,15 @@ const DigitTradingLabInner = () => {
                 }
             }
 
-            if (continuousStrategy && !triggeredStrategy) {
+            if (continuousStrategy) {
                 triggeredStrategy = continuousStrategy.strategy;
                 triggeredStrategySignalKey = continuousStrategy.signalKey;
                 tradeSymbol = continuousStrategy.symbol;
                 const continuousGroupIndex = strategyTriggeredGroupRef.current[triggeredStrategy.id] ?? 0;
                 const continuousGroup = triggeredStrategy.conditionGroups[continuousGroupIndex];
+                const continuousAction = continuousGroup?.tradeActions?.[0];
                 triggeredGroupId = continuousGroup?.id || '';
-                const continuousPathState = strategyPathActionStateRef.current[`${triggeredStrategy.id}:${triggeredGroupId}`];
-                const continuousActiveIdx = continuousPathState?.activeIndex ?? 0;
-                const continuousTradeActions = continuousGroup?.tradeActions || [];
-                const continuousAction = continuousTradeActions[continuousActiveIdx] || continuousTradeActions[0];
-                triggeredActionIndex = continuousActiveIdx;
+                triggeredActionIndex = 0;
                 prediction = continuousAction?.action || triggeredStrategy.action;
                 currentBarrier = continuousAction?.actionValue ?? triggeredStrategy.actionValue;
                 const continuousBarrierMode = continuousAction?.actionBarrierMode || triggeredStrategy.actionBarrierMode;
@@ -1811,28 +1801,6 @@ const DigitTradingLabInner = () => {
             strategyResolutionInFlightRef.current = false;
             strategyResolutionReserved = false;
             await executeHedgeTrade(tradeSymbol, triggeredStrategySignalKey, generation);
-            return;
-        }
-
-        // ── continuous_recovery_analysis: gate for types without conditions ──
-        // After an MM cycle reset (mmCycleJustReset or recoveryJustCompleted),
-        // the settlement handler sets continuousExecutionReadyRef[ct] = false.
-        // Types with entry conditions (matches/differs) or fixed entry points
-        // have their own gates below that check this flag and re-evaluate conditions.
-        // Types WITHOUT any conditions (over_under, even_odd, rise_fall,
-        // only_ups_downs with no entry point) have no such gate — without this
-        // check they would fire immediately without pausing, defeating the purpose
-        // of continuous_recovery_analysis mode.
-        // The pause is one tick/quote cycle: set ready=true and reschedule.
-        if (
-            ct !== 'strategy_builder' &&
-            config.executionMode === 'continuous_recovery_analysis' &&
-            !continuousExecutionReadyRef.current[ct] &&
-            !(ct === 'matches_differs' && config.entryCondition !== 'none') &&
-            !config.entryPoint.enabled
-        ) {
-            continuousExecutionReadyRef.current[ct] = true;
-            if (!isFast) scheduleTrade(ct, generation, getTickDelay(config.tickSpeed));
             return;
         }
 
