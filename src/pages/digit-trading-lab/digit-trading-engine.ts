@@ -40,7 +40,8 @@ export interface FixedEntryPointConfig {
 }
 export type DurationUnit = 't' | 's' | 'm' | 'h' | 'd';
 export type ActivationTrigger = 'loss' | 'win' | 'recovery_win' | 'drawdown' | 'total_trades' | 'profit_target';
-export type ResetStakeTrigger = 'win' | 'loss';
+export type ResetStakeTrigger = 'win' | 'loss' | 'profit_gte';
+export type ResetStakeProfitMode = 'base_stake' | 'custom';
 export type PredictionSide = 'over' | 'under' | 'even' | 'odd' | 'matches' | 'differs' | 'rise' | 'fall' | 'only_ups' | 'only_downs';
 export type StakeMode = 'fixed' | 'percentage';
 export type EntryCondition = 'none' | 'second_least_to_least';
@@ -70,6 +71,8 @@ export interface ContractTypeConfig {
     resetStakeEnabled: boolean;
     resetStakeTrigger: ResetStakeTrigger;
     resetStakeCount: number;
+    resetStakeProfitMode: ResetStakeProfitMode; // 'base_stake' = use baseStake as threshold, 'custom' = use resetStakeProfitThreshold
+    resetStakeProfitThreshold: number; // custom profit threshold when resetStakeProfitMode === 'custom'
     tickSpeed: TickSpeed;
     executionMode: ExecutionMode;
     prediction: PredictionSide | null;
@@ -145,6 +148,8 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     resetStakeEnabled: true,
     resetStakeTrigger: 'win',
     resetStakeCount: 1,
+    resetStakeProfitMode: 'base_stake',
+    resetStakeProfitThreshold: 0.35,
     tickSpeed: 'normal',
     executionMode: 'conditions',
     durationUnit: 't',
@@ -939,6 +944,37 @@ export function processTradeResult(
     } else if (!wasMoneyManagementActive) {
         newSession.mmResetWins = 0;
         newSession.mmResetLosses = 0;
+    }
+
+    // ── profit_gte reset: completely separate from win/loss counting above ──
+    // This handles the "Profit ≥ X" reset trigger. It checks cycle-relative PnL
+    // INDEPENDENTLY of wasMoneyManagementActive — so it works during CWR Phase 1
+    // compounding (before activation) and during any MM state. The threshold is
+    // either the user's base stake (default) or a custom value they set.
+    // The recovery guard (!newSession.isRecoveryMode) still applies — we never
+    // reset mid-recovery. This block does NOT touch the existing win/loss logic.
+    if (config.resetStakeEnabled && config.resetStakeTrigger === 'profit_gte' && !newSession.isRecoveryMode) {
+        const profitThreshold = config.resetStakeProfitMode === 'custom'
+            ? Math.max(0.01, Math.abs(config.resetStakeProfitThreshold || 0.35))
+            : Math.max(0.01, config.baseStake);
+        const resetCyclePnl = newSession.sessionPnl - (newSession.mmCycleStartPnl ?? 0);
+        if (resetCyclePnl >= profitThreshold && !mmCycleJustReset) {
+            newSession.consecutiveLosses = 0;
+            newSession.consecutiveWins = 0;
+            newSession.consecutiveWinProfit = 0;
+            newSession.recoveryWins = 0;
+            newSession.lossStreakAccumulatedLoss = 0;
+            newSession.mmActiveTrades = 0;
+            newSession.mmResetWins = 0;
+            newSession.mmResetLosses = 0;
+            newSession.mmCycleStartPnl = newSession.sessionPnl;
+            newSession.mmCycleStartTrades = newSession.totalTrades;
+            if (config.mmType === 'compound_win_recovery') {
+                newSession.cwrCompoundedStake = 0;
+            }
+            newSession.lastProfit = 0;
+            mmCycleJustReset = true;
+        }
     }
 
     const nextStake = calculateNextStake(config, newSession, 0); // balance passed from caller
