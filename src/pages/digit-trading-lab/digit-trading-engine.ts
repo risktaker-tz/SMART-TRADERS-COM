@@ -542,25 +542,15 @@ function calculateCwrNextStake(
     );
 
     if (activationLevel > 0) {
-        // Activation triggered but recovery mode not yet entered in processTradeResult.
-        // Still use effective base for the recovery trade.
-        // The recovery mode flag is set by processTradeResult, so on the NEXT trade
-        // calculation, isRecoveryMode will be true.
-        // For now, use the effective base (first recovery stake).
-        switch (compoundWinRecoveryMode) {
-            case 'none':
-                return roundStake(Math.max(0.35, effectiveBase));
-            case 'martingale':
-                return roundStake(Math.max(0.35, effectiveBase * Math.max(1.01, compoundWinRecoveryParam)));
-            case 'add_fixed':
-                return roundStake(Math.max(0.35, effectiveBase + Math.max(0.01, compoundWinRecoveryParam)));
-            case 'percentage_balance': {
-                const pctStake = (currentBalance * Math.min(100, Math.max(0.01, compoundWinRecoveryParam))) / 100;
-                return roundStake(Math.max(0.35, pctStake));
-            }
-            default:
-                return roundStake(Math.max(0.35, effectiveBase));
-        }
+        // Activation condition is met but isRecoveryMode is not yet true.
+        // This can happen transiently when processTradeResult hasn't set the flag yet,
+        // OR when recoveryCompleted prevents recovery entry (Bug A, now fixed).
+        // In either case, do NOT apply the recovery formula here — that would corrupt
+        // the stake by mixing recovery math with normal compounding.
+        // processTradeResult will set isRecoveryMode=true on the next qualifying trade,
+        // and the isRecoveryMode branch above will handle the recovery formula.
+        // For now, continue normal compounding.
+        return roundStake(Math.max(0.35, cwrCompoundedStake > 0 ? cwrCompoundedStake : effectiveBase));
     }
 
     // Normal compounding phase: use the compounded stake directly.
@@ -681,6 +671,7 @@ export function processTradeResult(
     session: SessionState,
 ): { session: SessionState; shouldStop: boolean; stopReason: string | null; nextStake: number; mmCycleJustReset: boolean } {
     const newSession = { ...session };
+    let mmCycleJustReset = false;
     const isWin = profit > 0;
     const wasMoneyManagementActive = config.mmType !== 'none' && getActivationLevel(
         config.activationTrigger,
@@ -755,8 +746,15 @@ export function processTradeResult(
                 cwrCycleTrades,
                 newSession.mmActiveTrades,
             );
-            // Note: after a win, consecutiveLosses is 0, so loss-based triggers won't fire here.
-            // Recovery entry for compound_win_recovery happens on the LOSS path below.
+            // Enter recovery on win when activation is met (for non-loss triggers
+            // like drawdown, total_trades, profit_target). Loss-based triggers won't
+            // fire here because consecutiveLosses is 0 after a win.
+            // Also set justEnteredRecovery so recovery completion is skipped on this trade.
+            if (cwrActivationLevel > 0) {
+                newSession.isRecoveryMode = true;
+                newSession.recoveryWins = 1; // This win counts as the first recovery win
+                justEnteredRecovery = true;
+            }
         }
 
         // Recovery complete: CYCLE-RELATIVE PnL turned positive → full reset to base.
@@ -800,6 +798,12 @@ export function processTradeResult(
             // into the new cycle, causing premature reachedReset firing.
             newSession.mmResetWins = 0;
             newSession.mmResetLosses = 0;
+            // Signal cycle reset for continuous_recovery_analysis mode.
+            // Set here as well as in reachedReset below — recovery completion IS a
+            // cycle reset. This ensures the signal fires even when wasMoneyManagementActive
+            // is false (e.g., second recovery win for loss triggers where pre-state
+            // consecutiveLosses was already reset to 0 by the previous win).
+            mmCycleJustReset = true;
         }
 
         if (config.mmType === 'compound_loss' && config.activationTrigger !== 'recovery_win') {
@@ -811,6 +815,17 @@ export function processTradeResult(
         newSession.consecutiveWins = 0;
         newSession.consecutiveWinProfit = 0;
         newSession.lossStreakAccumulatedLoss = Math.round((newSession.lossStreakAccumulatedLoss + Math.abs(profit)) * 100) / 100;
+
+        // CRITICAL: Clear recoveryCompleted BEFORE the CWR activation check below.
+        // The old code cleared it AFTER the check, which meant the first loss after
+        // recovery completion had recoveryCompleted=true, causing the activation
+        // check to skip. That loss was wasted — it didn't count toward the activation
+        // threshold. Moving the clear before the check ensures every loss counts.
+        // This must happen ONLY on losses (not wins), because recoveryCompleted
+        // prevents re-entering recovery on a win right after recovery completed.
+        if (newSession.recoveryCompleted) {
+            newSession.recoveryCompleted = false;
+        }
 
         // ── compound_win_recovery: enter recovery on activation trigger (loss-based) ──
         if (
@@ -836,11 +851,6 @@ export function processTradeResult(
                 newSession.isRecoveryMode = true;
                 newSession.recoveryWins = 0; // No wins yet in recovery
             }
-        }
-
-        // New loss after recovery completed → allow a fresh recovery cycle
-        if (newSession.recoveryCompleted) {
-            newSession.recoveryCompleted = false;
         }
 
         if (newSession.isRecoveryMode) {
@@ -878,11 +888,6 @@ export function processTradeResult(
         // For consecutive-based triggers, mmActiveTrades is unused — keep at 0
         newSession.mmActiveTrades = 0;
     }
-
-    // Track whether the MM reset condition just fired (for continuous_recovery_analysis mode).
-    // Set directly inside the reset block below (reachedReset) — much more reliable
-    // than post-hoc inference which fails when resetStakeCount = 1 (old counters were 0).
-    let mmCycleJustReset = false;
 
     if (config.resetStakeEnabled && wasMoneyManagementActive) {
         if (isWin) {
