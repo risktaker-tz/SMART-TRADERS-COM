@@ -524,7 +524,11 @@ function calculateCwrNextStake(
     }
 
     // Not yet in recovery mode — check if activation condition triggers recovery
-    // Use the same getActivationLevel but for the compound_win_recovery context
+    // Use CYCLE-RELATIVE PnL and trade counts (consistent with processTradeResult's
+    // wasMoneyManagementActive check). Using raw sessionPnl/totalTrades breaks in
+    // cycle 2+ because raw values include prior-cycle results.
+    const cyclePnl = session.sessionPnl - (session.mmCycleStartPnl ?? 0);
+    const cycleTrades = session.totalTrades - (session.mmCycleStartTrades ?? 0);
     const activationLevel = getActivationLevel(
         activationTrigger,
         activationCount,
@@ -532,8 +536,8 @@ function calculateCwrNextStake(
         session.consecutiveWins,
         session.isRecoveryMode,
         session.recoveryWins,
-        session.sessionPnl,
-        session.totalTrades,
+        cyclePnl,
+        cycleTrades,
         session.mmActiveTrades,
     );
 
@@ -738,6 +742,8 @@ export function processTradeResult(
             !newSession.recoveryCompleted &&
             config.activationTrigger && config.activationTrigger !== 'recovery_win'
         ) {
+            const cwrCyclePnl = newSession.sessionPnl - (newSession.mmCycleStartPnl ?? 0);
+            const cwrCycleTrades = newSession.totalTrades - (newSession.mmCycleStartTrades ?? 0);
             const cwrActivationLevel = getActivationLevel(
                 config.activationTrigger,
                 config.activationCount,
@@ -745,8 +751,8 @@ export function processTradeResult(
                 newSession.consecutiveWins,
                 newSession.isRecoveryMode,
                 newSession.recoveryWins,
-                newSession.sessionPnl,
-                newSession.totalTrades,
+                cwrCyclePnl,
+                cwrCycleTrades,
                 newSession.mmActiveTrades,
             );
             // Note: after a win, consecutiveLosses is 0, so loss-based triggers won't fire here.
@@ -794,6 +800,8 @@ export function processTradeResult(
             !newSession.recoveryCompleted &&
             config.activationTrigger && config.activationTrigger !== 'recovery_win'
         ) {
+            const cwrCyclePnl = newSession.sessionPnl - (newSession.mmCycleStartPnl ?? 0);
+            const cwrCycleTrades = newSession.totalTrades - (newSession.mmCycleStartTrades ?? 0);
             const cwrActivationLevel = getActivationLevel(
                 config.activationTrigger,
                 config.activationCount,
@@ -801,8 +809,8 @@ export function processTradeResult(
                 newSession.consecutiveWins,
                 newSession.isRecoveryMode,
                 newSession.recoveryWins,
-                newSession.sessionPnl,
-                newSession.totalTrades,
+                cwrCyclePnl,
+                cwrCycleTrades,
                 newSession.mmActiveTrades,
             );
             if (cwrActivationLevel > 0) {

@@ -2251,9 +2251,9 @@ const DigitTradingLabInner = () => {
                 if (
                     !shouldStop &&
                     latestConfig.executionMode === 'continuous_recovery_analysis' &&
-                    ct === 'strategy_builder' &&
                     (mmCycleJustReset || isRecoveryJustCompleted)
                 ) {
+                    // Clear continuous execution state for ALL contract types
                     continuousStrategyExecutionRef.current = null;
                     continuousDigitStreamRef.current.cleanup?.();
                     continuousDigitStreamRef.current = { digits: [], decimalPlaces: null, subscriptionId: null, messageSubscription: null, cleanup: null };
