@@ -759,12 +759,19 @@ export function processTradeResult(
             // Recovery entry for compound_win_recovery happens on the LOSS path below.
         }
 
-        // Recovery complete: PnL turned positive → full reset to base.
+        // Recovery complete: CYCLE-RELATIVE PnL turned positive → full reset to base.
+        // CRITICAL: use cycle-relative PnL (sessionPnl - mmCycleStartPnl), NOT raw sessionPnl.
+        // Raw sessionPnl > 0 can be true from prior-cycle profits even when the current
+        // cycle is still in deficit. Using raw PnL causes premature recovery completion
+        // in cycle 3+, corrupting the state machine and producing unpredictable stakes.
+        // Cycle-relative PnL ensures recovery only completes when THIS cycle's losses
+        // are fully recovered — making every cycle behave identically to cycle 1.
         // BUT: skip this check on the activation trade itself — MM must apply at least once.
-        // On subsequent recovery trades, if PnL is positive, recovery is done.
+        // On subsequent recovery trades, if cycle PnL is positive, recovery is done.
         const recoveryActivationCount = Math.max(1, Math.floor(config.activationCount || 1));
         const recoveryMmWasActive = session.isRecoveryMode && session.recoveryWins >= recoveryActivationCount;
-        if (newSession.isRecoveryMode && !justEnteredRecovery && recoveryMmWasActive && newSession.sessionPnl > 0) {
+        const recoveryCyclePnl = newSession.sessionPnl - (newSession.mmCycleStartPnl ?? 0);
+        if (newSession.isRecoveryMode && !justEnteredRecovery && recoveryMmWasActive && recoveryCyclePnl > 0) {
             newSession.isRecoveryMode = false;
             newSession.recoveryWins = 0;
             newSession.recoveryCompleted = true; // Mark cycle done — won't re-enter until a NEW loss streak
@@ -781,6 +788,10 @@ export function processTradeResult(
             // Reset cycle PnL tracking so the new cycle starts from scratch
             newSession.mmCycleStartPnl = newSession.sessionPnl;
             newSession.mmCycleStartTrades = newSession.totalTrades;
+            // Reset mmActiveTrades so the new cycle's drawdown/profit_target
+            // tracking starts from zero (cyclePnl is now 0 after the mmCycleStartPnl update,
+            // so this is effectively already reset, but explicit is safer).
+            newSession.mmActiveTrades = 0;
         }
 
         if (config.mmType === 'compound_loss' && config.activationTrigger !== 'recovery_win') {
