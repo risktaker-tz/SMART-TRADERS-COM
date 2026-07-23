@@ -514,12 +514,13 @@ function calculateCwrNextStake(
         }
     }
 
-    // ── Post-recovery fresh start: ignore activation until a new loss resets recoveryCompleted ──
-    // After a successful recovery cycle, the bot must return to base stake and start
-    // compounding from scratch. Unconditionally use effectiveBase — do NOT reference
-    // cwrCompoundedStake or lastProfit, which may leak from the recovery phase.
+    // ── Post-recovery fresh start: skip activation check but allow normal compounding ──
+    // After recovery completes, cwrCompoundedStake is reset to 0 by processTradeResult.
+    // The first trade uses effectiveBase. On subsequent wins, processTradeResult updates
+    // cwrCompoundedStake (base + winnings), so this guard naturally progresses into
+    // normal compounding. The key purpose is to skip re-activation, NOT to block compounding.
     if (session.recoveryCompleted && !session.isRecoveryMode) {
-        return roundStake(Math.max(0.35, effectiveBase));
+        return roundStake(Math.max(0.35, cwrCompoundedStake > 0 ? cwrCompoundedStake : effectiveBase));
     }
 
     // Not yet in recovery mode — check if activation condition triggers recovery
@@ -851,6 +852,11 @@ export function processTradeResult(
         newSession.mmActiveTrades = 0;
     }
 
+    // Track whether the MM reset condition just fired (for continuous_recovery_analysis mode).
+    // Set directly inside the reset block below (reachedReset) — much more reliable
+    // than post-hoc inference which fails when resetStakeCount = 1 (old counters were 0).
+    let mmCycleJustReset = false;
+
     if (config.resetStakeEnabled && wasMoneyManagementActive) {
         if (isWin) {
             newSession.mmResetWins = (newSession.mmResetWins ?? 0) + 1;
@@ -877,24 +883,16 @@ export function processTradeResult(
             newSession.mmResetLosses = 0;
             newSession.mmCycleStartPnl = newSession.sessionPnl;
             newSession.mmCycleStartTrades = newSession.totalTrades;
+            // ── compound_win_recovery: also reset compounded stake on MM cycle reset ──
+            if (config.mmType === 'compound_win_recovery') {
+                newSession.cwrCompoundedStake = 0;
+            }
+            newSession.lastProfit = 0;
+            mmCycleJustReset = true; // Set directly — reliable for any resetStakeCount
         }
     } else if (!wasMoneyManagementActive) {
         newSession.mmResetWins = 0;
         newSession.mmResetLosses = 0;
-    }
-
-    // Track whether the MM reset condition just fired (for continuous_recovery_analysis mode)
-    let mmCycleJustReset = false;
-    if (
-        config.resetStakeEnabled &&
-        wasMoneyManagementActive &&
-        newSession.mmResetWins === 0 &&
-        newSession.mmResetLosses === 0 &&
-        newSession.mmCycleStartPnl === newSession.sessionPnl &&
-        newSession.mmCycleStartTrades === newSession.totalTrades &&
-        (session.mmResetWins > 0 || session.mmResetLosses > 0)
-    ) {
-        mmCycleJustReset = true;
     }
 
     const nextStake = calculateNextStake(config, newSession, 0); // balance passed from caller
