@@ -1541,7 +1541,7 @@ const DigitTradingLabInner = () => {
         let triggeredGroupId = '';
         let triggeredActionIndex = 0;
         const isFast = config.tickSpeed === 'fast';
-        const isContinuous = config.executionMode === 'continuous';
+        const isContinuous = config.executionMode === 'continuous' || config.executionMode === 'continuous_recovery_analysis';
         const isMultipleStrategies = ct === 'strategy_builder' && strategyExecutionSettingsRef.current.mode === 'multiple';
         const canOverlapContracts = ct === 'strategy_builder'
             ? isMultipleStrategies || isContinuous
@@ -2238,6 +2238,26 @@ const DigitTradingLabInner = () => {
                 }
 
                 const { session: newSession, shouldStop, stopReason } = processTradeResult(profit, latestConfig, latestSession);
+
+                // ── continuous_recovery_analysis: break the back-to-back chain on recovery complete ──
+                // When the user's 'When to Apply' and 'Reset back to base stake' conditions are
+                // satisfied and recovery just completed, stop continuous execution and return to
+                // analysis mode. The bot will wait for fresh signals before resuming back-to-back.
+                if (
+                    !shouldStop &&
+                    latestConfig.executionMode === 'continuous_recovery_analysis' &&
+                    ct === 'strategy_builder' &&
+                    latestSession.isRecoveryMode &&
+                    !newSession.isRecoveryMode &&
+                    newSession.recoveryCompleted
+                ) {
+                    continuousStrategyExecutionRef.current = null;
+                    continuousDigitStreamRef.current.cleanup?.();
+                    continuousDigitStreamRef.current = { digits: [], decimalPlaces: null, subscriptionId: null, messageSubscription: null, cleanup: null };
+                    continuousExecutionReadyRef.current[ct] = false;
+                    // Clear dedup set so analysis can re-trigger on fresh signals
+                    executedStrategySignalsRef.current.clear();
+                }
 
                 // ── Feed into drawer: Transactions + Summary via bot.contract ──
                 if (settledContract) {
@@ -6916,6 +6936,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                             options={[
                                 { value: 'conditions', label: 'Check conditions each trade' },
                                 { value: 'continuous', label: 'Back to back after first signal' },
+                                { value: 'continuous_recovery_analysis', label: 'Back to back + analysis after recovery' },
                             ]}
                             onChange={value => updateConfig(contractType, { executionMode: value as ExecutionMode })}
                             disabled={session.isRunning || lockExecutionMode}

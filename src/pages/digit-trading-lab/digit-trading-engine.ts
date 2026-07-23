@@ -10,7 +10,7 @@ export type DigitContractType = 'over_under' | 'even_odd' | 'matches_differs' | 
 export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'compound_win' | 'compound_loss' | 'compound_win_recovery';
 export type CompoundWinRecoveryMode = 'none' | 'martingale' | 'add_fixed' | 'percentage_balance';
 export type TickSpeed = 'normal' | 'medium' | 'fast';
-export type ExecutionMode = 'conditions' | 'continuous';
+export type ExecutionMode = 'conditions' | 'continuous' | 'continuous_recovery_analysis';
 export type FixedEntryPointMode = 'manual' | 'smart';
 export type FixedEntryPointSource = 'digits' | 'percentage' | 'movements' | 'candles';
 export type FixedDigitTrigger =
@@ -520,12 +520,9 @@ function calculateCwrNextStake(
     // 'drawdown' would still be active and the recovery sub-strategy formula would
     // leak into the new cycle's stake.
     if (session.recoveryCompleted && !session.isRecoveryMode) {
-        // cwrCompoundedStake was reset to 0 by processTradeResult, so the normal
-        // compounding path below returns effectiveBase — a clean fresh start.
-        const compounded = cwrCompoundedStake > 0
-            ? Math.max(cwrCompoundedStake + (session.lastProfit > 0 ? session.lastProfit : 0), 0.35)
-            : effectiveBase;
-        return roundStake(Math.max(0.35, compounded));
+        // cwrCompoundedStake was reset to 0 by processTradeResult, so this returns
+        // effectiveBase — a clean fresh start.
+        return roundStake(Math.max(0.35, cwrCompoundedStake > 0 ? cwrCompoundedStake : effectiveBase));
     }
 
     // Not yet in recovery mode — check if activation condition triggers recovery
@@ -564,11 +561,10 @@ function calculateCwrNextStake(
         }
     }
 
-    // Normal compounding phase: add last win profit to the compounded stake
-    const compounded = cwrCompoundedStake > 0
-        ? Math.max(cwrCompoundedStake + (session.lastProfit > 0 ? session.lastProfit : 0), 0.35)
-        : effectiveBase;
-    return roundStake(Math.max(0.35, compounded));
+    // Normal compounding phase: use the compounded stake directly.
+    // cwrCompoundedStake is maintained by processTradeResult which adds win profits
+    // to the running total. Do NOT add lastProfit here — it is already included.
+    return roundStake(Math.max(0.35, cwrCompoundedStake > 0 ? cwrCompoundedStake : effectiveBase));
 }
 
 /**
