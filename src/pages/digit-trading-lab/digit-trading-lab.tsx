@@ -2272,6 +2272,12 @@ const DigitTradingLabInner = () => {
                     continuousExecutionReadyRef.current[ct] = false;
                     // Clear dedup set so analysis can re-trigger on fresh signals
                     executedStrategySignalsRef.current.clear();
+                    // Release stay-on-winner lock and restart the auto-scanner
+                    // so the bot can find the next qualifying signal across all markets.
+                    stayOnWinnerMarketRef.current = null;
+                    if (latestConfig.strategyAutoMarkets) {
+                        requestStrategyScannerRestart();
+                    }
                 }
 
                 // ── Feed into drawer: Transactions + Summary via bot.contract ──
