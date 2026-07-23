@@ -28,8 +28,6 @@ import {
     canOpenBeforeSettlement,
     calculateNextStake,
     checkSecondLeastToLeastCondition,
-    COMPOUND_WIN_RECOVERY_OPTIONS,
-    CompoundWinRecoveryMode,
     computeExpiryEpoch,
     ContractTypeConfig,
     DEFAULT_SESSION,
@@ -53,12 +51,6 @@ import {
     getMmDescription,
     getMmParamHint,
     getMmParamLabel,
-    getCwrDefaultParam,
-    getCwrParamHint,
-    getCwrParamLabel,
-    getCwrParamMin,
-    getCwrParamMax,
-    getCwrParamStep,
     getSettlementPollInterval,
     getTickDelay,
     isPurchaseBlocked,
@@ -70,7 +62,6 @@ import {
     purchaseDigitContract,
     purchaseDigitContractsBatch,
     ResetStakeTrigger,
-    ResetStakeProfitMode,
     saveAnalysisPrefs,
     saveConfig,
     SessionState,
@@ -1353,14 +1344,7 @@ const DigitTradingLabInner = () => {
             state.consecutiveLosses = 0;
         }
         strategyPathActionStateRef.current[stateKey] = state;
-        if (state.activeIndex === 0) {
-            // Preserve the continuous execution lock when routing back to
-            // primary inside a continuous session — only reset analysis when
-            // the strategy is NOT actively running in continuous mode.
-            if (continuousStrategyExecutionRef.current?.strategy.id !== strategyId) {
-                resetPrimaryStrategyAnalysis(strategyId);
-            }
-        } else if (actions[state.activeIndex]?.executionMode === 'conditional') {
+        if (state.activeIndex === 0 || actions[state.activeIndex]?.executionMode === 'conditional') {
             resetPrimaryStrategyAnalysis(strategyId);
         }
     }, [resetPrimaryStrategyAnalysis]);
@@ -1549,7 +1533,7 @@ const DigitTradingLabInner = () => {
         let triggeredGroupId = '';
         let triggeredActionIndex = 0;
         const isFast = config.tickSpeed === 'fast';
-        const isContinuous = config.executionMode === 'continuous' || config.executionMode === 'continuous_recovery_analysis';
+        const isContinuous = config.executionMode === 'continuous';
         const isMultipleStrategies = ct === 'strategy_builder' && strategyExecutionSettingsRef.current.mode === 'multiple';
         const canOverlapContracts = ct === 'strategy_builder'
             ? isMultipleStrategies || isContinuous
@@ -1601,7 +1585,7 @@ const DigitTradingLabInner = () => {
             const continuousStrategy = isContinuous ? continuousStrategyExecutionRef.current : null;
             // Result-routed immediate actions intentionally bypass setup conditions.
             // Conditional actions fall through to normal path evaluation below.
-            if (!triggeredStrategy && !strategyResolutionInFlightRef.current) {
+            if (!continuousStrategy && !triggeredStrategy && !strategyResolutionInFlightRef.current) {
                 const selectedIds = new Set(getSelectedExecutionStrategies(
                     strategiesRef.current,
                     strategyExecutionSettingsRef.current,
@@ -1641,18 +1625,15 @@ const DigitTradingLabInner = () => {
                 }
             }
 
-            if (continuousStrategy && !triggeredStrategy) {
+            if (continuousStrategy) {
                 triggeredStrategy = continuousStrategy.strategy;
                 triggeredStrategySignalKey = continuousStrategy.signalKey;
                 tradeSymbol = continuousStrategy.symbol;
                 const continuousGroupIndex = strategyTriggeredGroupRef.current[triggeredStrategy.id] ?? 0;
                 const continuousGroup = triggeredStrategy.conditionGroups[continuousGroupIndex];
+                const continuousAction = continuousGroup?.tradeActions?.[0];
                 triggeredGroupId = continuousGroup?.id || '';
-                const continuousPathState = strategyPathActionStateRef.current[`${triggeredStrategy.id}:${triggeredGroupId}`];
-                const continuousActiveIdx = continuousPathState?.activeIndex ?? 0;
-                const continuousTradeActions = continuousGroup?.tradeActions || [];
-                const continuousAction = continuousTradeActions[continuousActiveIdx] || continuousTradeActions[0];
-                triggeredActionIndex = continuousActiveIdx;
+                triggeredActionIndex = 0;
                 prediction = continuousAction?.action || triggeredStrategy.action;
                 currentBarrier = continuousAction?.actionValue ?? triggeredStrategy.actionValue;
                 const continuousBarrierMode = continuousAction?.actionBarrierMode || triggeredStrategy.actionBarrierMode;
@@ -2207,13 +2188,12 @@ const DigitTradingLabInner = () => {
             }
         }
 
-        // Continuous / overlapping modes advance on a controlled timer after buy ACK.
-        // Fast is quote-driven. Normal speed with canOverlapContracts=true (strategy_builder
-        // continuous modes) also needs pre-settlement scheduling; otherwise the bot appears
-        // stalled between purchase and the next settlement-driven schedule.
+        // Medium mode advances on a controlled timer after buy ACK.
+        // Multiple Strategies uses the same timer to evaluate another selected
+        // strategy while independent open legs settle. Fast is quote-driven.
         if (
             runningLoopRef.current[ct] &&
-            config.tickSpeed !== 'fast' &&
+            config.tickSpeed === 'medium' &&
             (canOverlapContracts || isMultipleStrategies)
         ) {
             scheduleTrade(ct, generation, getTickDelay(config.tickSpeed));
@@ -2249,36 +2229,7 @@ const DigitTradingLabInner = () => {
                     }
                 }
 
-                const { session: newSession, shouldStop, stopReason, mmCycleJustReset } = processTradeResult(profit, latestConfig, latestSession);
-
-                // ── continuous_recovery_analysis: break back-to-back when MM cycle resets ──
-                // This mode merges 'continuous' with 'conditions': execute back-to-back after
-                // the first signal, but when the user-defined 'Reset back to base stake' condition
-                // fires (or CWR recovery completes), STOP continuous execution and return to
-                // signal analysis. Back-to-back only resumes when fresh entry conditions are met.
-                const isRecoveryJustCompleted =
-                    latestSession.isRecoveryMode &&
-                    !newSession.isRecoveryMode &&
-                    newSession.recoveryCompleted;
-                if (
-                    !shouldStop &&
-                    latestConfig.executionMode === 'continuous_recovery_analysis' &&
-                    (mmCycleJustReset || isRecoveryJustCompleted)
-                ) {
-                    // Clear continuous execution state for ALL contract types
-                    continuousStrategyExecutionRef.current = null;
-                    continuousDigitStreamRef.current.cleanup?.();
-                    continuousDigitStreamRef.current = { digits: [], decimalPlaces: null, subscriptionId: null, messageSubscription: null, cleanup: null };
-                    continuousExecutionReadyRef.current[ct] = false;
-                    // Clear dedup set so analysis can re-trigger on fresh signals
-                    executedStrategySignalsRef.current.clear();
-                    // Release stay-on-winner lock and restart the auto-scanner
-                    // so the bot can find the next qualifying signal across all markets.
-                    stayOnWinnerMarketRef.current = null;
-                    if (latestConfig.strategyAutoMarkets) {
-                        requestStrategyScannerRestart();
-                    }
-                }
+                const { session: newSession, shouldStop, stopReason } = processTradeResult(profit, latestConfig, latestSession);
 
                 // ── Feed into drawer: Transactions + Summary via bot.contract ──
                 if (settledContract) {
@@ -2408,10 +2359,9 @@ const DigitTradingLabInner = () => {
                 sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
                 setSessions(prev => ({ ...prev, [ct]: newSession }));
 
-                // Auto-fire after settlement. Fast mode is driven by websocket quotes
-                // (scheduled separately via useEffect), so only schedule for normal/medium.
+                // Auto-fire after settlement unless fixed-stake fast mode already pre-scheduled.
                 const latestSpeed = configsRef.current[ct].tickSpeed;
-                if (!shouldStop && runningLoopRef.current[ct] && latestSpeed !== 'fast') {
+                if (!shouldStop && runningLoopRef.current[ct] && !canOverlapContracts && latestSpeed !== 'fast') {
                     const tickDelay = getTickDelay(latestSpeed);
                     scheduleTrade(ct, generation, tickDelay);
                 }
@@ -6958,7 +6908,6 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                             options={[
                                 { value: 'conditions', label: 'Check conditions each trade' },
                                 { value: 'continuous', label: 'Back to back after first signal' },
-                                { value: 'continuous_recovery_analysis', label: 'Back to back + analysis after recovery' },
                             ]}
                             onChange={value => updateConfig(contractType, { executionMode: value as ExecutionMode })}
                             disabled={session.isRunning || lockExecutionMode}
@@ -7106,7 +7055,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 <Text size='xxs' color='less-prominent'>{mmDesc}</Text>
                             </div>
                         )}
-                        {!['none', 'compound_win', 'compound_loss', 'compound_win_recovery'].includes(config.mmType) && (
+                        {!['none', 'compound_win', 'compound_loss'].includes(config.mmType) && (
                             <NumberField
                                 label={getMmParamLabel(config.mmType)}
                                 hint={getMmParamHint(config.mmType)}
@@ -7117,58 +7066,19 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 step={config.mmType === 'percentage' ? 0.01 : 0.1}
                             />
                         )}
-                        {['compound_win', 'compound_loss', 'compound_win_recovery'].includes(config.mmType) && (
+                        {['compound_win', 'compound_loss'].includes(config.mmType) && (
                             <div className='dtl__mm-field'>
                                 <Text size='xs' color='less-prominent'>Mode</Text>
                                 <div className='dtl__mm-mode-badge'>
                                     <Text size='xs' color='prominent'>
-                                        {config.mmType === 'compound_win'
-                                            ? 'Accumulated Wins + Base Stake'
-                                            : config.mmType === 'compound_loss'
-                                                ? 'Loss Streak + Base Stake'
-                                                : 'Compound Wins + Recovery Reset'}
+                                        {config.mmType === 'compound_win' ? 'Accumulated Wins + Base Stake' : 'Loss Streak + Base Stake'}
                                     </Text>
                                 </div>
                                 <Text size='xxs' color='less-prominent' className='dtl__mm-mode-hint'>
                                     {config.mmType === 'compound_win'
                                         ? 'Next stake = base stake + qualifying accumulated win profit.'
-                                        : config.mmType === 'compound_loss'
-                                            ? 'Next stake = base stake + the active loss streak. Resets after a win.'
-                                            : 'Normal compounding until a loss triggers recovery mode using base stake.'}
+                                        : 'Next stake = base stake + the active loss streak. Resets after a win.'}
                                 </Text>
-                            </div>
-                        )}
-
-                        {/* Compound Win Recovery: Recovery Mode Dropdown + Param */}
-                        {config.mmType === 'compound_win_recovery' && (
-                            <div className='dtl__mm-field'>
-                                <Text size='xs' color='less-prominent'>Recovery Strategy</Text>
-                                <DropdownField
-                                    label=''
-                                    hint='How stake is computed during recovery mode'
-                                    value={config.compoundWinRecoveryMode}
-                                    options={COMPOUND_WIN_RECOVERY_OPTIONS.map(o => ({ value: o.value, label: o.label }))}
-                                    onChange={v => {
-                                        const newMode = v as CompoundWinRecoveryMode;
-                                        updateConfig(contractType, {
-                                            compoundWinRecoveryMode: newMode,
-                                            compoundWinRecoveryParam: getCwrDefaultParam(newMode),
-                                        });
-                                    }}
-                                    noLabel
-                                />
-                                {config.compoundWinRecoveryMode !== 'none' && (
-                                    <NumberField
-                                        label={getCwrParamLabel(config.compoundWinRecoveryMode)}
-                                        hint={getCwrParamHint(config.compoundWinRecoveryMode)}
-                                        value={config.compoundWinRecoveryParam}
-                                        onChange={v => updateConfig(contractType, { compoundWinRecoveryParam: v })}
-                                        min={getCwrParamMin(config.compoundWinRecoveryMode)}
-                                        max={getCwrParamMax(config.compoundWinRecoveryMode)}
-                                        step={getCwrParamStep(config.compoundWinRecoveryMode)}
-                                        suffix={config.compoundWinRecoveryMode === 'percentage_balance' ? '%' : config.compoundWinRecoveryMode === 'martingale' ? 'x' : '$'}
-                                    />
-                                )}
                             </div>
                         )}
                     </div>
@@ -7240,66 +7150,26 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 </div>
                                 {config.resetStakeEnabled && (
                                     <div className='dtl__mm-reset-controls'>
-                                        {config.resetStakeTrigger !== 'profit_gte' ? (
-                                            <>
-                                                <Text size='xs' color='less-prominent'>After</Text>
-                                                <NumberField
-                                                    label=''
-                                                    hint='Settled result count before resetting'
-                                                    value={config.resetStakeCount}
-                                                    onChange={value => updateConfig(contractType, { resetStakeCount: Math.max(1, Math.round(value)) })}
-                                                    min={1}
-                                                    step={1}
-                                                    noLabel
-                                                />
-                                                <DropdownField
-                                                    label=''
-                                                    value={config.resetStakeTrigger}
-                                                    options={[
-                                                        { value: 'win', label: 'Win(s)' },
-                                                        { value: 'loss', label: 'Loss(es)' },
-                                                        { value: 'profit_gte', label: 'Profit ≥ X' },
-                                                    ]}
-                                                    onChange={value => updateConfig(contractType, { resetStakeTrigger: value as ResetStakeTrigger })}
-                                                    noLabel
-                                                />
-                                            </>
-                                        ) : (
-                                            <>
-                                                <DropdownField
-                                                    label=''
-                                                    value={config.resetStakeTrigger}
-                                                    options={[
-                                                        { value: 'win', label: 'After X Win(s)' },
-                                                        { value: 'loss', label: 'After X Loss(es)' },
-                                                        { value: 'profit_gte', label: 'Profit ≥ X' },
-                                                    ]}
-                                                    onChange={value => updateConfig(contractType, { resetStakeTrigger: value as ResetStakeTrigger })}
-                                                    noLabel
-                                                />
-                                                <DropdownField
-                                                    label=''
-                                                    value={config.resetStakeProfitMode}
-                                                    options={[
-                                                        { value: 'base_stake', label: 'Base Stake' },
-                                                        { value: 'custom', label: 'Custom' },
-                                                    ]}
-                                                    onChange={value => updateConfig(contractType, { resetStakeProfitMode: value as ResetStakeProfitMode })}
-                                                    noLabel
-                                                />
-                                                {config.resetStakeProfitMode === 'custom' && (
-                                                    <NumberField
-                                                        label=''
-                                                        hint='Custom profit threshold for cycle reset'
-                                                        value={config.resetStakeProfitThreshold}
-                                                        onChange={value => updateConfig(contractType, { resetStakeProfitThreshold: Math.max(0.01, Math.round(value * 100) / 100) })}
-                                                        min={0.01}
-                                                        step={0.01}
-                                                        noLabel
-                                                    />
-                                                )}
-                                            </>
-                                        )}
+                                        <Text size='xs' color='less-prominent'>After</Text>
+                                        <NumberField
+                                            label=''
+                                            hint='Settled result count before resetting'
+                                            value={config.resetStakeCount}
+                                            onChange={value => updateConfig(contractType, { resetStakeCount: Math.max(1, Math.round(value)) })}
+                                            min={1}
+                                            step={1}
+                                            noLabel
+                                        />
+                                        <DropdownField
+                                            label=''
+                                            value={config.resetStakeTrigger}
+                                            options={[
+                                                { value: 'win', label: 'Win(s)' },
+                                                { value: 'loss', label: 'Loss(es)' },
+                                            ]}
+                                            onChange={value => updateConfig(contractType, { resetStakeTrigger: value as ResetStakeTrigger })}
+                                            noLabel
+                                        />
                                     </div>
                                 )}
                             </div>
