@@ -12,11 +12,13 @@ import {
     discoverStrategyMarkets,
     getLastDigitForSymbol,
     getTickDelay,
+    isContinuousExecutionMode,
     isPurchaseBlocked,
     processTradeResult,
     purchaseDigitContract,
     purchaseDigitContractsBatch,
     shouldRetryPurchaseAttempt,
+    shouldResumeAnalysisAfterCycleReset,
 } from '../digit-trading-engine';
 
 const digitsFromCounts = (counts: number[]) => counts.flatMap((count, digit) => Array(count).fill(digit));
@@ -120,6 +122,16 @@ describe('Trading Lab purchase serialization', () => {
 });
 
 describe('Trading Lab money management', () => {
+    const cwrConfig: ContractTypeConfig = {
+        ...DEFAULT_CONFIG,
+        mmType: 'cwr',
+        mmParam: 2,
+        cwrCompoundingPercent: 10,
+        cwrRecoveryMultiplier: 2,
+        cwrProfitTarget: 1,
+        resetStakeEnabled: false,
+    };
+
     it('anchors martingale to base stake and advances after every qualifying result once activated', () => {
         const config = {
             ...DEFAULT_CONFIG,
@@ -208,6 +220,38 @@ describe('Trading Lab money management', () => {
         expect(calculateNextStake(config, { ...recovery, recoveryWins: 3 }, 100)).toBe(1.4);
     });
 
+    it('classifies both back-to-back execution modes without changing condition mode', () => {
+        expect(isContinuousExecutionMode('conditions')).toBe(false);
+        expect(isContinuousExecutionMode('continuous')).toBe(true);
+        expect(isContinuousExecutionMode('continuous_recovery_analysis')).toBe(true);
+    });
+
+    it('releases continuous execution only when a configured cycle actually resets', () => {
+        expect(shouldResumeAnalysisAfterCycleReset('continuous_recovery_analysis', true)).toBe(true);
+        expect(shouldResumeAnalysisAfterCycleReset('continuous_recovery_analysis', false)).toBe(false);
+        expect(shouldResumeAnalysisAfterCycleReset('continuous', true)).toBe(false);
+    });
+
+    it('reports a cycle reset when cycle-relative profit reaches the configured reset target', () => {
+        const result = processTradeResult(0.5, {
+            ...DEFAULT_CONFIG,
+            mmType: 'martingale',
+            takeProfit: 0,
+            resetStakeEnabled: true,
+            resetStakeTrigger: 'profit_target',
+            resetStakeCount: 0.5,
+        }, {
+            ...DEFAULT_SESSION,
+            sessionPnl: 10,
+            mmCycleStartPnl: 10,
+            currentStake: 0.7,
+        }, 100);
+
+        expect(result.mmCycleJustReset).toBe(true);
+        expect(result.session.currentStake).toBe(0.35);
+        expect(result.session.mmCycleStartPnl).toBe(10.5);
+    });
+
     it('keeps martingale progressing after losses and resets after the default managed win', () => {
         const config = {
             ...DEFAULT_CONFIG,
@@ -265,6 +309,66 @@ describe('Trading Lab money management', () => {
         const secondLoss = processTradeResult(-0.7, config, firstLoss).session;
 
         expect(calculateNextStake(config, secondLoss, 100)).toBe(1.4);
+    });
+
+    it('compounds CWR wins from the current stake using a percentage of base stake', () => {
+        const firstWin = processTradeResult(0.2, cwrConfig, DEFAULT_SESSION, 100);
+        const secondWin = processTradeResult(0.2, cwrConfig, firstWin.session, 100);
+
+        expect(firstWin.session.currentStake).toBe(0.39);
+        expect(secondWin.session.currentStake).toBe(0.43);
+        expect(firstWin.mmCycleJustReset).toBe(false);
+    });
+
+    it('enters CWR recovery from the cycle profit peak and escalates later losses', () => {
+        const afterWin = processTradeResult(0.4, cwrConfig, DEFAULT_SESSION, 100).session;
+        const firstLoss = processTradeResult(-0.39, cwrConfig, afterWin, 100);
+        const secondLoss = processTradeResult(-0.8, cwrConfig, firstLoss.session, 100);
+
+        expect(firstLoss.session.isRecoveryMode).toBe(true);
+        expect(firstLoss.session.currentStake).toBe(0.8);
+        expect(secondLoss.session.currentStake).toBe(1.6);
+    });
+
+    it('resets CWR unconditionally after a recovery win', () => {
+        const afterWin = processTradeResult(0.4, cwrConfig, DEFAULT_SESSION, 100).session;
+        const afterLoss = processTradeResult(-0.39, cwrConfig, afterWin, 100).session;
+        const recovered = processTradeResult(0.1, cwrConfig, afterLoss, 100);
+
+        expect(recovered.mmCycleJustReset).toBe(true);
+        expect(recovered.session.currentStake).toBe(0.35);
+        expect(recovered.session.isRecoveryMode).toBe(false);
+        expect(recovered.session.mmCycleStartPnl).toBe(recovered.session.sessionPnl);
+    });
+
+    it('uses cycle-relative PnL for the CWR profit target', () => {
+        const existingSession = {
+            ...DEFAULT_SESSION,
+            currentStake: 0.35,
+            sessionPnl: 10,
+            mmCycleStartPnl: 10,
+        };
+        const firstWin = processTradeResult(0.4, { ...cwrConfig, cwrProfitTarget: 0.5 }, existingSession, 100);
+        const targetWin = processTradeResult(0.1, { ...cwrConfig, cwrProfitTarget: 0.5 }, firstWin.session, 100);
+
+        expect(firstWin.mmCycleJustReset).toBe(false);
+        expect(targetWin.mmCycleJustReset).toBe(true);
+        expect(targetWin.session.currentStake).toBe(0.35);
+        expect(targetWin.session.mmCycleStartPnl).toBe(10.5);
+    });
+
+    it('starts every completed CWR cycle with identical stake progression', () => {
+        const firstCycleWin = processTradeResult(0.2, { ...cwrConfig, cwrProfitTarget: 0.2 }, DEFAULT_SESSION, 100);
+        const secondCycleWin = processTradeResult(
+            0.2,
+            { ...cwrConfig, cwrProfitTarget: 1 },
+            firstCycleWin.session,
+            100
+        );
+
+        expect(firstCycleWin.mmCycleJustReset).toBe(true);
+        expect(secondCycleWin.session.currentStake).toBe(0.39);
+        expect(secondCycleWin.session.consecutiveWins).toBe(1);
     });
 });
 

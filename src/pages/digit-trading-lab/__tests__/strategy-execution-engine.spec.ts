@@ -3,6 +3,7 @@ jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: {}
 import { DEFAULT_CONFIG, DEFAULT_SESSION } from '../digit-trading-engine';
 import { createDefaultStrategyDraft, normalizeStrategyRule } from '../strategy-builder-engine';
 import {
+    advanceStrategyPathAction,
     applyHedgeBatchResults,
     applyIndependentStrategyResult,
     getHedgeCompatibilityError,
@@ -53,6 +54,72 @@ describe('Trading Lab saved-strategy execution', () => {
         expect(shouldResetPrimaryStrategyAnalysis(2, 0, 'continuous')).toBe(false);
         expect(shouldResetPrimaryStrategyAnalysis(1, 1, 'conditions')).toBe(false);
         expect(shouldResetPrimaryStrategyAnalysis(0, 0, 'conditions')).toBe(false);
+    });
+
+    it('arms the configured immediate action after the primary result', () => {
+        const actions = [
+            { ...strategy('primary', 'under', 4).conditionGroups[0].tradeActions![0], id: 'primary' },
+            {
+                ...strategy('secondary', 'over', 5).conditionGroups[0].tradeActions![0],
+                id: 'secondary',
+                activateAfterAction: 0,
+                activateOnResult: 'loss' as const,
+                activateOnCount: 1,
+                executionMode: 'immediate' as const,
+            },
+        ];
+
+        const result = advanceStrategyPathAction(actions, undefined, 0, false, 'R_50', 'continuous');
+
+        expect(result.state.activeIndex).toBe(1);
+        expect(result.state.symbol).toBe('R_50');
+        expect(result.transitioned).toBe(true);
+        expect(result.requiresConditionCheck).toBe(false);
+    });
+
+    it('arms a conditional action only after its configured result count', () => {
+        const actions = [
+            { ...strategy('primary', 'under', 4).conditionGroups[0].tradeActions![0], id: 'primary' },
+            {
+                ...strategy('secondary', 'over', 5).conditionGroups[0].tradeActions![0],
+                id: 'secondary',
+                activateAfterAction: 0,
+                activateOnResult: 'win' as const,
+                activateOnCount: 2,
+                executionMode: 'conditional' as const,
+            },
+        ];
+        const first = advanceStrategyPathAction(actions, undefined, 0, true, 'R_100', 'conditions');
+        const second = advanceStrategyPathAction(actions, first.state, 0, true, 'R_100', 'conditions');
+
+        expect(first.state.activeIndex).toBe(0);
+        expect(second.state.activeIndex).toBe(1);
+        expect(second.requiresConditionCheck).toBe(true);
+    });
+
+    it('routes a secondary action back to primary with fresh condition analysis', () => {
+        const actions = [
+            { ...strategy('primary', 'under', 4).conditionGroups[0].tradeActions![0], id: 'primary' },
+            {
+                ...strategy('secondary', 'over', 5).conditionGroups[0].tradeActions![0],
+                id: 'secondary',
+                onWinRoute: 'return_to_primary' as const,
+                onLossRoute: 'stay_here' as const,
+            },
+        ];
+        const state = {
+            groupId: 'group',
+            activeIndex: 1,
+            consecutiveWins: 0,
+            consecutiveLosses: 0,
+            symbol: 'R_100',
+        };
+
+        const result = advanceStrategyPathAction(actions, state, 1, true, 'R_100', 'conditions');
+
+        expect(result.state.activeIndex).toBe(0);
+        expect(result.state.consecutiveWins).toBe(0);
+        expect(result.requiresConditionCheck).toBe(true);
     });
 
     it('accepts hedge legs with the same setup and different predictions', () => {

@@ -53,6 +53,7 @@ import {
     getMmParamLabel,
     getSettlementPollInterval,
     getTickDelay,
+    isContinuousExecutionMode,
     isPurchaseBlocked,
     loadAllConfigs,
     MM_TYPE_OPTIONS,
@@ -66,6 +67,7 @@ import {
     saveConfig,
     SessionState,
     shouldRetryPurchaseAttempt,
+    shouldResumeAnalysisAfterCycleReset,
     STAKE_MODE_OPTIONS,
     StakeMode,
     subscribeToContractSettlement,
@@ -160,6 +162,7 @@ import {
     MovingAverageMethod,
 } from './strategy-market-analysis';
 import {
+    advanceStrategyPathAction,
     applyHedgeBatchResults,
     applyIndependentStrategyResult,
     createStrategyLegSessions,
@@ -169,6 +172,7 @@ import {
     saveStrategyExecutionSettings,
     resolveStrategySignalLatch,
     StrategyExecutionSettings,
+    StrategyPathActionState,
     StrategyPortfolioMode,
 } from './strategy-execution-engine';
 import './digit-trading-lab.scss';
@@ -352,6 +356,7 @@ type StrategyAutoMarketState = {
     candles: Record<string, StrategyAutoCandleCache>;
     evaluating: boolean;
     pendingEvaluation: boolean;
+    hasFreshRecoveryTick: boolean;
     subscriptionId: string | null;
     messageSubscription: { unsubscribe?: () => void } | null;
 };
@@ -383,14 +388,6 @@ type StrategyJournalEntry = {
     stake: number;
     status: 'open' | 'won' | 'lost';
     profit: number | null;
-};
-
-type StrategyPathActionState = {
-    groupId: string;
-    activeIndex: number;
-    consecutiveWins: number;
-    consecutiveLosses: number;
-    symbol: string;
 };
 
 type FixedEntrySmartState = {
@@ -541,6 +538,22 @@ const DigitTradingLabInner = () => {
         rise_fall: false,
         only_ups_downs: false,
         strategy_builder: false,
+    });
+    const continuousRecoveryAnalysisPendingRef = useRef<Record<DigitContractType, boolean>>({
+        over_under: false,
+        even_odd: false,
+        matches_differs: false,
+        rise_fall: false,
+        only_ups_downs: false,
+        strategy_builder: false,
+    });
+    const continuousRecoveryAnalysisRevisionRef = useRef<Record<DigitContractType, number>>({
+        over_under: -1,
+        even_odd: -1,
+        matches_differs: -1,
+        rise_fall: -1,
+        only_ups_downs: -1,
+        strategy_builder: -1,
     });
     const continuousStrategyExecutionRef = useRef<ContinuousStrategyExecution | null>(null);
     // Incremented on stay-on-winner loss to force the scanner useEffect to restart
@@ -789,7 +802,11 @@ const DigitTradingLabInner = () => {
                 }
             }
             const openContracts = strategyOpenContractCountRef.current[strategy.id] || 0;
-            return openContracts === 0 || (strategyConfig.tickSpeed === 'fast' && strategyConfig.mmType === 'none');
+            const hasRoutedActions = strategy.conditionGroups.some(group => (group.tradeActions?.length || 0) > 1);
+            return (
+                openContracts === 0 ||
+                (!hasRoutedActions && strategyConfig.tickSpeed === 'fast' && strategyConfig.mmType === 'none')
+            );
         });
         if (!enabledStrategies.length) return null;
         const candidates: StrategySignalCandidate[] = [];
@@ -1292,61 +1309,20 @@ const DigitTradingLabInner = () => {
         if (!strategy || !group || !actions.length) return;
 
         const stateKey = `${strategyId}:${groupId}`;
-        const state = strategyPathActionStateRef.current[stateKey] || {
-            groupId,
-            activeIndex: actionIndex,
-            consecutiveWins: 0,
-            consecutiveLosses: 0,
+        const transition = advanceStrategyPathAction(
+            actions,
+            strategyPathActionStateRef.current[stateKey],
+            actionIndex,
+            isWin,
             symbol,
-        };
-        state.symbol = symbol || state.symbol;
-        if (isWin) {
-            state.consecutiveWins += 1;
-            state.consecutiveLosses = 0;
-        } else {
-            state.consecutiveLosses += 1;
-            state.consecutiveWins = 0;
-        }
-
-        const nextIndex = actions.findIndex((candidate, index) => {
-            if (index === 0 || (candidate.activateAfterAction ?? index - 1) !== actionIndex) return false;
-            const result = candidate.activateOnResult || 'loss';
-            const resultMatches = result === 'any' || (result === 'win' ? isWin : !isWin);
-            const count = isWin ? state.consecutiveWins : state.consecutiveLosses;
-            return resultMatches && count >= Math.max(1, candidate.activateOnCount || 1);
-        });
-        if (nextIndex > 0) {
-            state.activeIndex = nextIndex;
-            state.consecutiveWins = 0;
-            state.consecutiveLosses = 0;
-            strategyPathActionStateRef.current[stateKey] = state;
-            if (actions[nextIndex].executionMode === 'conditional') resetPrimaryStrategyAnalysis(strategyId);
-            return;
-        }
-
-        if (actionIndex === 0) {
-            state.activeIndex = 0;
-            strategyPathActionStateRef.current[stateKey] = state;
-            return;
-        }
-
-        const settledAction = actions[actionIndex];
-        if (!settledAction) return;
-        const route = isWin ? settledAction.onWinRoute : settledAction.onLossRoute;
-        const previousIndex = actionIndex;
-        state.activeIndex = route === 'stay_here'
-            ? actionIndex
-            : typeof route === 'object' && route !== null
-                ? Math.min(actions.length - 1, Math.max(0, route.goto))
-                : 0;
-        if (state.activeIndex !== previousIndex) {
-            state.consecutiveWins = 0;
-            state.consecutiveLosses = 0;
-        }
-        strategyPathActionStateRef.current[stateKey] = state;
-        if (state.activeIndex === 0 || actions[state.activeIndex]?.executionMode === 'conditional') {
+            configsRef.current.strategy_builder.executionMode,
+        );
+        transition.state.groupId = groupId;
+        strategyPathActionStateRef.current[stateKey] = transition.state;
+        if (transition.requiresConditionCheck) {
             resetPrimaryStrategyAnalysis(strategyId);
         }
+        return transition;
     }, [resetPrimaryStrategyAnalysis]);
 
     // ── Fire a single trade (uses refs to avoid stale closures) ──
@@ -1533,10 +1509,19 @@ const DigitTradingLabInner = () => {
         let triggeredGroupId = '';
         let triggeredActionIndex = 0;
         const isFast = config.tickSpeed === 'fast';
-        const isContinuous = config.executionMode === 'continuous';
+        const isContinuous = isContinuousExecutionMode(config.executionMode);
+        const isRecoveryAnalysis = config.executionMode === 'continuous_recovery_analysis';
         const isMultipleStrategies = ct === 'strategy_builder' && strategyExecutionSettingsRef.current.mode === 'multiple';
+        const hasRoutedStrategyActions = ct === 'strategy_builder' && getSelectedExecutionStrategies(
+            strategiesRef.current,
+            strategyExecutionSettingsRef.current,
+        ).some(strategy => strategy.conditionGroups.some(group => (group.tradeActions?.length || 0) > 1));
         const canOverlapContracts = ct === 'strategy_builder'
-            ? isMultipleStrategies || isContinuous
+            ? isMultipleStrategies || (
+                isContinuous &&
+                !hasRoutedStrategyActions &&
+                canOpenBeforeSettlement(config.tickSpeed, config.mmType)
+            )
             : canOpenBeforeSettlement(config.tickSpeed, config.mmType);
         let strategyResolutionReserved = false;
 
@@ -1556,6 +1541,16 @@ const DigitTradingLabInner = () => {
 
         if (!tradeSymbol && !(ct === 'strategy_builder' && config.strategyAutoMarkets)) {
             emitError('Trading Lab is waiting for a selected market. Choose a market and start again.');
+            if (!isFast) scheduleTrade(ct, generation, 250);
+            return;
+        }
+
+        if (
+            isRecoveryAnalysis &&
+            continuousRecoveryAnalysisPendingRef.current[ct] &&
+            !(ct === 'strategy_builder' && config.strategyAutoMarkets) &&
+            quoteRevisionRef.current <= continuousRecoveryAnalysisRevisionRef.current[ct]
+        ) {
             if (!isFast) scheduleTrade(ct, generation, 250);
             return;
         }
@@ -1585,7 +1580,7 @@ const DigitTradingLabInner = () => {
             const continuousStrategy = isContinuous ? continuousStrategyExecutionRef.current : null;
             // Result-routed immediate actions intentionally bypass setup conditions.
             // Conditional actions fall through to normal path evaluation below.
-            if (!continuousStrategy && !triggeredStrategy && !strategyResolutionInFlightRef.current) {
+            if (!triggeredStrategy && !strategyResolutionInFlightRef.current) {
                 const selectedIds = new Set(getSelectedExecutionStrategies(
                     strategiesRef.current,
                     strategyExecutionSettingsRef.current,
@@ -1625,7 +1620,7 @@ const DigitTradingLabInner = () => {
                 }
             }
 
-            if (continuousStrategy) {
+            if (continuousStrategy && !triggeredStrategy) {
                 triggeredStrategy = continuousStrategy.strategy;
                 triggeredStrategySignalKey = continuousStrategy.signalKey;
                 tradeSymbol = continuousStrategy.symbol;
@@ -1962,10 +1957,16 @@ const DigitTradingLabInner = () => {
 
         try { run_panel?.setHasOpenContract(true); } catch { /* non-critical */ }
         openContractCountRef.current[ct] += 1;
+        continuousRecoveryAnalysisPendingRef.current[ct] = false;
 
         if (isContinuous) {
             continuousExecutionReadyRef.current[ct] = true;
-            if (ct === 'strategy_builder' && triggeredStrategy && !continuousStrategyExecutionRef.current) {
+            if (
+                ct === 'strategy_builder' &&
+                triggeredStrategy &&
+                triggeredActionIndex === 0 &&
+                !continuousStrategyExecutionRef.current
+            ) {
                 const needsLiveRankedStream = triggeredStrategy.actionBarrierMode === 'ranked';
                 const dp = needsLiveRankedStream
                     ? (lastResolvedDigitsRef.current.length
@@ -1984,7 +1985,7 @@ const DigitTradingLabInner = () => {
                 autoStrategyResultsRef.current = [];
                 // Stay On Winning Market: keep the scanner alive so it can resume
                 // scanning after a loss. Only kill when stayOnWinner is OFF.
-                if (!configsRef.current.strategy_builder.stayOnWinningMarket) {
+                if (isRecoveryAnalysis || !configsRef.current.strategy_builder.stayOnWinningMarket) {
                     strategyAutoScannerCleanupRef.current();
                 }
 
@@ -2213,14 +2214,48 @@ const DigitTradingLabInner = () => {
                 const latestSession = sessionsRef.current[ct];
                 const isWin = profit > 0;
 
-                // ── Stay On Winning Market: win keeps lock, loss unlocks ──
-                if (latestConfig.strategyAutoMarkets && latestConfig.stayOnWinningMarket && tradeSymbol) {
+                // Process the settled result before changing continuous state or scheduling.
+                const settlementBalance = parseFloat(client.balance) || 0;
+                const {
+                    session: newSession,
+                    shouldStop,
+                    stopReason,
+                    mmCycleJustReset,
+                } = processTradeResult(profit, latestConfig, latestSession, settlementBalance);
+
+                if (shouldResumeAnalysisAfterCycleReset(latestConfig.executionMode, mmCycleJustReset)) {
+                    continuousExecutionReadyRef.current[ct] = false;
+                    continuousRecoveryAnalysisPendingRef.current[ct] = true;
+                    continuousRecoveryAnalysisRevisionRef.current[ct] = quoteRevisionRef.current;
+                    conditionSnapshotRef.current[ct] = null;
+                    delete fixedEntrySmartStateRef.current[ct];
+                    delete fixedEntryManualRevisionRef.current[ct];
+                    stayOnWinnerMarketRef.current = null;
+                    continuousStrategyExecutionRef.current = null;
+                    continuousDigitStreamRef.current.cleanup?.();
+                    continuousDigitStreamRef.current = {
+                        digits: [],
+                        decimalPlaces: null,
+                        subscriptionId: null,
+                        messageSubscription: null,
+                        cleanup: null,
+                    };
+                    if (ct === 'matches_differs') autoConditionResultRef.current = null;
+                    if (ct === 'strategy_builder') {
+                        lastStrategySignalRef.current = {};
+                        pendingStrategySignalsRef.current = [];
+                        strategyRuntimeRef.current = {};
+                        autoStrategyResultsRef.current = [];
+                        activeStrategyIdsRef.current.clear();
+                        executedStrategySignalsRef.current.clear();
+                        strategySignalLatchesRef.current = {};
+                        strategyResolutionInFlightRef.current = false;
+                        if (latestConfig.strategyAutoMarkets) requestStrategyScannerRestart();
+                    }
+                } else if (latestConfig.strategyAutoMarkets && latestConfig.stayOnWinningMarket && tradeSymbol) {
                     if (isWin) {
-                        // (Re-)lock to this winning market
                         stayOnWinnerMarketRef.current = tradeSymbol;
                     } else {
-                        // Loss — unlock + release the continuous lock so fireTrade()
-                        // falls through to the scanner queue and picks the next winner.
                         stayOnWinnerMarketRef.current = null;
                         continuousStrategyExecutionRef.current = null;
                         continuousDigitStreamRef.current.cleanup?.();
@@ -2228,8 +2263,6 @@ const DigitTradingLabInner = () => {
                         requestStrategyScannerRestart();
                     }
                 }
-
-                const { session: newSession, shouldStop, stopReason } = processTradeResult(profit, latestConfig, latestSession);
 
                 // ── Feed into drawer: Transactions + Summary via bot.contract ──
                 if (settledContract) {
@@ -2272,15 +2305,17 @@ const DigitTradingLabInner = () => {
                 // ── Emit contract.sold status ──
                 emitContractStatus({ id: result.contract_id, data: 3 });
 
+                let routedActionArmed = false;
                 if (ct === 'strategy_builder' && triggeredStrategy && triggeredGroupId) {
                     if (pathActionInFlightKey) pathActionInFlightRef.current.delete(pathActionInFlightKey);
-                    resolvePathActionResult(
+                    const transition = resolvePathActionResult(
                         triggeredStrategy.id,
                         triggeredGroupId,
                         triggeredActionIndex,
                         isWin,
                         tradeSymbol,
                     );
+                    routedActionArmed = Boolean(transition && transition.state.activeIndex > 0);
                 }
 
                 if (isMultipleStrategies && triggeredStrategy) {
@@ -2289,7 +2324,7 @@ const DigitTradingLabInner = () => {
                         0,
                         (strategyOpenContractCountRef.current[strategyId] || 1) - 1,
                     );
-                    const balance = parseFloat(client.balance) || 0;
+                    const balance = settlementBalance;
                     const previousLeg = strategyLegSessionsRef.current[strategyId] || DEFAULT_SESSION;
                     strategyLegSessionsRef.current[strategyId] = applyIndependentStrategyResult(
                         profit,
@@ -2344,7 +2379,7 @@ const DigitTradingLabInner = () => {
                 }
 
                 // Calculate next stake using latest balance
-                const bal = parseFloat(client.balance) || 0;
+                const bal = settlementBalance;
                 if (!shouldStop && runningLoopRef.current[ct]) {
                     const actualNext = calculateNextStake(latestConfig, newSession, bal);
                     newSession.currentStake = actualNext;
@@ -2361,7 +2396,16 @@ const DigitTradingLabInner = () => {
 
                 // Auto-fire after settlement unless fixed-stake fast mode already pre-scheduled.
                 const latestSpeed = configsRef.current[ct].tickSpeed;
-                if (!shouldStop && runningLoopRef.current[ct] && !canOverlapContracts && latestSpeed !== 'fast') {
+                if (
+                    !shouldStop &&
+                    runningLoopRef.current[ct] &&
+                    (
+                        !canOverlapContracts ||
+                        routedActionArmed ||
+                        latestConfig.executionMode === 'continuous_recovery_analysis'
+                    ) &&
+                    latestSpeed !== 'fast'
+                ) {
                     const tickDelay = getTickDelay(latestSpeed);
                     scheduleTrade(ct, generation, tickDelay);
                 }
@@ -2432,6 +2476,8 @@ const DigitTradingLabInner = () => {
         runningLoopRef.current[ct] = true;
         openContractCountRef.current[ct] = 0;
         continuousExecutionReadyRef.current[ct] = false;
+        continuousRecoveryAnalysisPendingRef.current[ct] = false;
+        continuousRecoveryAnalysisRevisionRef.current[ct] = quoteRevisionRef.current;
         if (ct === 'strategy_builder') continuousStrategyExecutionRef.current = null;
         if (ct === 'strategy_builder') continuousDigitStreamRef.current.cleanup?.();
         continuousDigitStreamRef.current = { digits: [], decimalPlaces: null, subscriptionId: null, messageSubscription: null, cleanup: null };
@@ -2513,6 +2559,8 @@ const DigitTradingLabInner = () => {
         runningLoopRef.current[ct] = false;
         openContractCountRef.current[ct] = 0;
         continuousExecutionReadyRef.current[ct] = false;
+        continuousRecoveryAnalysisPendingRef.current[ct] = false;
+        continuousRecoveryAnalysisRevisionRef.current[ct] = -1;
         if (ct === 'strategy_builder') {
             continuousStrategyExecutionRef.current = null;
             stayOnWinnerMarketRef.current = null;
@@ -3001,6 +3049,11 @@ const DigitTradingLabInner = () => {
                         const quoteSnapshot = [...state.quotes];
                         const revision = state.revision;
                         for (const strategy of state.strategies) {
+                            if (
+                                continuousRecoveryAnalysisPendingRef.current.strategy_builder &&
+                                !state.hasFreshRecoveryTick
+                            )
+                                continue;
                             if (activeStrategyIdsRef.current.has(strategy.id)) continue;
                             const conditionSignals: StrategySignal[] = strategy.conditionGroups.flatMap(group =>
                                 group.conditions.map(condition => {
@@ -3227,6 +3280,7 @@ const DigitTradingLabInner = () => {
                     candles: {},
                     evaluating: false,
                     pendingEvaluation: false,
+                    hasFreshRecoveryTick: !continuousRecoveryAnalysisPendingRef.current.strategy_builder,
                     subscriptionId: null,
                     messageSubscription: null,
                 };
@@ -3254,6 +3308,7 @@ const DigitTradingLabInner = () => {
                         }
                         if (Number.isFinite(tickEpoch)) state.lastTickEpoch = tickEpoch;
                         state.revision += 1;
+                        state.hasFreshRecoveryTick = true;
                     }
                 }
 
@@ -3273,6 +3328,7 @@ const DigitTradingLabInner = () => {
                     }
                     if (Number.isFinite(tickEpoch)) state.lastTickEpoch = tickEpoch;
                     state.revision += 1;
+                        state.hasFreshRecoveryTick = true;
                     queueMarketEvaluation(state);
                 }) ?? null;
 
@@ -6908,6 +6964,10 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                             options={[
                                 { value: 'conditions', label: 'Check conditions each trade' },
                                 { value: 'continuous', label: 'Back to back after first signal' },
+                                {
+                                    value: 'continuous_recovery_analysis',
+                                    label: 'Back to back + analysis after recovery',
+                                },
                             ]}
                             onChange={value => updateConfig(contractType, { executionMode: value as ExecutionMode })}
                             disabled={session.isRunning || lockExecutionMode}
@@ -7045,8 +7105,10 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 updateConfig(contractType, {
                                     mmType: newMm,
                                     mmParam: getMmDefaultParam(newMm),
-                                    activationTrigger: newMm === 'none' ? null : config.activationTrigger || 'loss',
+                                    activationTrigger:
+                                        newMm === 'none' || newMm === 'cwr' ? null : config.activationTrigger || 'loss',
                                     activationCount: Math.max(1, Math.round(config.activationCount || 1)),
+                                    resetStakeEnabled: newMm === 'cwr' ? false : config.resetStakeEnabled,
                                 });
                             }}
                         />
@@ -7061,7 +7123,13 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 hint={getMmParamHint(config.mmType)}
                                 value={config.mmParam}
                                 onChange={v => updateConfig(contractType, { mmParam: v })}
-                                min={config.mmType === 'percentage' ? 0.01 : config.mmType === 'martingale' ? 1.1 : 0.01}
+                                min={
+                                    config.mmType === 'percentage'
+                                        ? 0.01
+                                        : config.mmType === 'martingale' || config.mmType === 'cwr'
+                                            ? 1.1
+                                            : 0.01
+                                }
                                 max={config.mmType === 'percentage' ? 100 : undefined}
                                 step={config.mmType === 'percentage' ? 0.01 : 0.1}
                             />
@@ -7081,10 +7149,46 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 </Text>
                             </div>
                         )}
+                        {config.mmType === 'cwr' && (
+                            <>
+                                <NumberField
+                                    label='Win Compounding'
+                                    hint='Add this percentage of base stake after each cycle win'
+                                    value={config.cwrCompoundingPercent}
+                                    onChange={value => updateConfig(contractType, {
+                                        cwrCompoundingPercent: Math.max(0, value),
+                                    })}
+                                    min={0}
+                                    max={100}
+                                    step={0.1}
+                                    suffix='%'
+                                />
+                                <NumberField
+                                    label='Recovery Multiplier'
+                                    hint='Multiply the cycle profit peak when the first recovery loss occurs'
+                                    value={config.cwrRecoveryMultiplier}
+                                    onChange={value => updateConfig(contractType, {
+                                        cwrRecoveryMultiplier: Math.max(1, value),
+                                    })}
+                                    min={1}
+                                    step={0.1}
+                                />
+                                <NumberField
+                                    label='Cycle Profit Target ($)'
+                                    hint='Reset to base stake when cycle-relative profit reaches this amount'
+                                    value={config.cwrProfitTarget}
+                                    onChange={value => updateConfig(contractType, {
+                                        cwrProfitTarget: Math.max(0.01, value),
+                                    })}
+                                    min={0.01}
+                                    step={0.1}
+                                />
+                            </>
+                        )}
                     </div>
 
                     {/* Activation levels (shown when MM is not None) */}
-                    {config.mmType !== 'none' && (
+                    {config.mmType !== 'none' && config.mmType !== 'cwr' && (
                         <div className='dtl__mm-row dtl__mm-row--activation'>
                             <div className='dtl__mm-field dtl__mm-field--full'>
                                 <Text size='s' color='less-prominent'>When to Apply Money Management</Text>
@@ -7153,11 +7257,17 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                         <Text size='xs' color='less-prominent'>After</Text>
                                         <NumberField
                                             label=''
-                                            hint='Settled result count before resetting'
+                                            hint={config.resetStakeTrigger === 'profit_target'
+                                                ? 'Cycle profit amount before resetting'
+                                                : 'Settled result count before resetting'}
                                             value={config.resetStakeCount}
-                                            onChange={value => updateConfig(contractType, { resetStakeCount: Math.max(1, Math.round(value)) })}
-                                            min={1}
-                                            step={1}
+                                            onChange={value => updateConfig(contractType, {
+                                                resetStakeCount: config.resetStakeTrigger === 'profit_target'
+                                                    ? Math.max(0.01, Math.round(value * 100) / 100)
+                                                    : Math.max(1, Math.round(value)),
+                                            })}
+                                            min={config.resetStakeTrigger === 'profit_target' ? 0.01 : 1}
+                                            step={config.resetStakeTrigger === 'profit_target' ? 0.1 : 1}
                                             noLabel
                                         />
                                         <DropdownField
@@ -7166,6 +7276,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                             options={[
                                                 { value: 'win', label: 'Win(s)' },
                                                 { value: 'loss', label: 'Loss(es)' },
+                                                { value: 'profit_target', label: 'Profit ≥ X' },
                                             ]}
                                             onChange={value => updateConfig(contractType, { resetStakeTrigger: value as ResetStakeTrigger })}
                                             noLabel

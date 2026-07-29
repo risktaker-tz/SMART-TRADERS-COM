@@ -7,9 +7,9 @@ import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 
 // ───────────── Types ─────────────
 export type DigitContractType = 'over_under' | 'even_odd' | 'matches_differs' | 'rise_fall' | 'only_ups_downs' | 'strategy_builder';
-export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'compound_win' | 'compound_loss';
+export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'compound_win' | 'compound_loss' | 'cwr';
 export type TickSpeed = 'normal' | 'medium' | 'fast';
-export type ExecutionMode = 'conditions' | 'continuous';
+export type ExecutionMode = 'conditions' | 'continuous' | 'continuous_recovery_analysis';
 export type FixedEntryPointMode = 'manual' | 'smart';
 export type FixedEntryPointSource = 'digits' | 'percentage' | 'movements' | 'candles';
 export type FixedDigitTrigger =
@@ -39,7 +39,7 @@ export interface FixedEntryPointConfig {
 }
 export type DurationUnit = 't' | 's' | 'm' | 'h' | 'd';
 export type ActivationTrigger = 'loss' | 'win' | 'recovery_win' | 'drawdown' | 'total_trades' | 'profit_target';
-export type ResetStakeTrigger = 'win' | 'loss';
+export type ResetStakeTrigger = 'win' | 'loss' | 'profit_target';
 export type PredictionSide = 'over' | 'under' | 'even' | 'odd' | 'matches' | 'differs' | 'rise' | 'fall' | 'only_ups' | 'only_downs';
 export type StakeMode = 'fixed' | 'percentage';
 export type EntryCondition = 'none' | 'second_least_to_least';
@@ -64,6 +64,9 @@ export interface ContractTypeConfig {
     durationUnit: DurationUnit;
     mmType: MmType;
     mmParam: number;
+    cwrCompoundingPercent: number;
+    cwrRecoveryMultiplier: number;
+    cwrProfitTarget: number;
     activationTrigger: ActivationTrigger | null;
     activationCount: number;
     resetStakeEnabled: boolean;
@@ -106,6 +109,7 @@ export interface SessionState {
     mmResetLosses: number;
     mmCycleStartPnl: number;
     mmCycleStartTrades: number;
+    cwrCyclePeakPnl: number;
 }
 
 // ───────────── Defaults ─────────────
@@ -136,6 +140,9 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     purchaseDuration: 1,
     mmType: 'none',
     mmParam: 2,
+    cwrCompoundingPercent: 10,
+    cwrRecoveryMultiplier: 2,
+    cwrProfitTarget: 1,
     activationTrigger: null,
     activationCount: 1,
     resetStakeEnabled: true,
@@ -173,6 +180,7 @@ export const DEFAULT_SESSION: SessionState = {
     mmResetLosses: 0,
     mmCycleStartPnl: 0,
     mmCycleStartTrades: 0,
+    cwrCyclePeakPnl: 0,
 };
 
 // ───────────── Mapping: prediction → Deriv contract_type ─────────────
@@ -199,6 +207,7 @@ export const MM_TYPE_OPTIONS: { value: MmType; label: string; description: strin
     { value: 'percentage', label: '% of Balance', description: 'Use X% of current account balance as next stake' },
     { value: 'compound_win', label: 'Compound Win+Stake', description: 'Add qualifying accumulated wins to the base stake' },
     { value: 'compound_loss', label: 'Compound Loss+Stake', description: 'Add the active loss streak to the base stake, then reset after a win' },
+    { value: 'cwr', label: 'Compound Win + Recovery Reset', description: 'Compound winning cycles, recover after a loss, then reset cleanly to base stake' },
 ];
 
 export const ACTIVATION_OPTIONS: { value: ActivationTrigger; label: string }[] = [
@@ -215,6 +224,7 @@ export function getMmParamLabel(mmType: MmType): string {
         case 'martingale': return 'Multiplier (X)';
         case 'add': return 'Add Amount (X)';
         case 'percentage': return '% of Balance (X)';
+        case 'cwr': return 'Recovery Martingale (X)';
         case 'compound_win': return 'Mode';
         case 'compound_loss': return 'Mode';
         default: return 'Value';
@@ -226,6 +236,7 @@ export function getMmParamHint(mmType: MmType): string {
         case 'martingale': return 'e.g. 2 means double the stake';
         case 'add': return 'e.g. 0.35 adds $0.35 to stake';
         case 'percentage': return 'e.g. 2 means 2% of balance';
+        case 'cwr': return 'Applied only after consecutive recovery losses';
         default: return '';
     }
 }
@@ -239,6 +250,7 @@ export function getMmDefaultParam(mmType: MmType): number {
         case 'martingale': return 2;
         case 'add': return 1;
         case 'percentage': return 10;
+        case 'cwr': return 2;
         default: return 1;
     }
 }
@@ -323,21 +335,63 @@ export function formatCountdown(remainingSeconds: number): string {
 }
 
 // ───────────── Core: Calculate next stake ─────────────
+function getEffectiveBaseStake(config: ContractTypeConfig, currentBalance: number): number {
+    return config.stakeMode === 'percentage'
+        ? Math.max(0.35, (currentBalance * Math.min(100, Math.max(0.01, config.percentageStake))) / 100)
+        : config.baseStake;
+}
+
+export type CwrStakeEvent = 'compound_win' | 'enter_recovery' | 'escalate_recovery' | 'reset';
+
+export function calculateCwrNextStake(
+    config: ContractTypeConfig,
+    session: SessionState,
+    event: CwrStakeEvent,
+    currentBalance = 0,
+): number {
+    const effectiveBase = getEffectiveBaseStake(config, currentBalance);
+    let nextStake = effectiveBase;
+
+    switch (event) {
+        case 'compound_win':
+            nextStake = session.currentStake
+                + effectiveBase * (Math.max(0, config.cwrCompoundingPercent) / 100);
+            break;
+        case 'enter_recovery':
+            nextStake = session.cwrCyclePeakPnl > 0
+                ? session.cwrCyclePeakPnl * Math.max(1, config.cwrRecoveryMultiplier)
+                : session.currentStake * Math.max(1, config.mmParam);
+            break;
+        case 'escalate_recovery':
+            nextStake = session.currentStake * Math.max(1, config.mmParam);
+            break;
+        case 'reset':
+            nextStake = effectiveBase;
+            break;
+    }
+
+    return roundStake(Math.max(0.35, nextStake));
+}
+
 export function calculateNextStake(
     config: ContractTypeConfig,
     session: SessionState,
     currentBalance: number,
 ): number {
-    const { mmType, mmParam, activationTrigger, activationCount, baseStake, stakeMode, percentageStake } = config;
+    const { mmType, mmParam, activationTrigger, activationCount } = config;
     const {
         consecutiveLosses, consecutiveWins, consecutiveWinProfit,
         isRecoveryMode, recoveryWins, lossStreakAccumulatedLoss,
     } = session;
 
     // Compute the effective base stake (before MM)
-    const effectiveBase = stakeMode === 'percentage'
-        ? Math.max(0.35, (currentBalance * Math.min(100, Math.max(0.01, percentageStake))) / 100)
-        : baseStake;
+    const effectiveBase = getEffectiveBaseStake(config, currentBalance);
+
+    if (mmType === 'cwr') {
+        return session.totalTrades === 0
+            ? roundStake(effectiveBase)
+            : roundStake(Math.max(0.35, session.currentStake));
+    }
 
     // Check activation: only apply MM if activation condition is met
     const activationLevel = getActivationLevel(
@@ -383,6 +437,14 @@ export function calculateNextStake(
  */
 export function canOpenBeforeSettlement(speed: TickSpeed, mmType: MmType): boolean {
     return speed !== 'normal' && mmType === 'none';
+}
+
+export function isContinuousExecutionMode(mode: ExecutionMode): boolean {
+    return mode === 'continuous' || mode === 'continuous_recovery_analysis';
+}
+
+export function shouldResumeAnalysisAfterCycleReset(mode: ExecutionMode, mmCycleJustReset: boolean): boolean {
+    return mode === 'continuous_recovery_analysis' && mmCycleJustReset;
 }
 
 function getActivationLevel(
@@ -477,13 +539,147 @@ function applyMmFormula(
 }
 
 // ───────────── Core: Process trade result → update session ─────────────
+export interface TradeResultUpdate {
+    session: SessionState;
+    shouldStop: boolean;
+    stopReason: string | null;
+    nextStake: number;
+    mmCycleJustReset: boolean;
+}
+
+function resetMoneyManagementCycle(
+    session: SessionState,
+    config: ContractTypeConfig,
+    currentBalance: number,
+): void {
+    session.consecutiveLosses = 0;
+    session.consecutiveWins = 0;
+    session.consecutiveWinProfit = 0;
+    session.isRecoveryMode = false;
+    session.recoveryWins = 0;
+    session.recoveryCompleted = false;
+    session.lossStreakAccumulatedLoss = 0;
+    session.mmActiveTrades = 0;
+    session.mmResetWins = 0;
+    session.mmResetLosses = 0;
+    session.mmCycleStartPnl = session.sessionPnl;
+    session.mmCycleStartTrades = session.totalTrades;
+    session.cwrCyclePeakPnl = 0;
+    session.currentStake = roundStake(getEffectiveBaseStake(config, currentBalance));
+}
+
+function processCwrTradeResult(
+    profit: number,
+    config: ContractTypeConfig,
+    session: SessionState,
+    currentBalance: number,
+): TradeResultUpdate {
+    const newSession = { ...session };
+    const isWin = profit > 0;
+    const previousCyclePnl = session.sessionPnl - (session.mmCycleStartPnl ?? 0);
+    const previousPeak = Math.max(0, session.cwrCyclePeakPnl ?? 0, previousCyclePnl);
+    let mmCycleJustReset = false;
+
+    newSession.totalTrades += 1;
+    newSession.sessionPnl = Math.round((newSession.sessionPnl + profit) * 100) / 100;
+    newSession.lastProfit = profit;
+    newSession.isWaitingForSettlement = false;
+
+    if (isWin) {
+        newSession.wins += 1;
+        newSession.consecutiveWins += 1;
+        newSession.consecutiveLosses = 0;
+        newSession.consecutiveWinProfit = roundStake(newSession.consecutiveWinProfit + profit);
+
+        if (session.isRecoveryMode) {
+            newSession.recoveryWins += 1;
+            resetMoneyManagementCycle(newSession, config, currentBalance);
+            mmCycleJustReset = true;
+        } else {
+            const cyclePnl = newSession.sessionPnl - (newSession.mmCycleStartPnl ?? 0);
+            newSession.cwrCyclePeakPnl = Math.max(previousPeak, cyclePnl);
+            if (cyclePnl >= Math.max(0.01, config.cwrProfitTarget)) {
+                resetMoneyManagementCycle(newSession, config, currentBalance);
+                mmCycleJustReset = true;
+            } else {
+                newSession.currentStake = calculateCwrNextStake(config, newSession, 'compound_win', currentBalance);
+            }
+        }
+    } else {
+        newSession.losses += 1;
+        newSession.consecutiveLosses += 1;
+        newSession.consecutiveWins = 0;
+        newSession.consecutiveWinProfit = 0;
+        newSession.lossStreakAccumulatedLoss = roundStake(
+            newSession.lossStreakAccumulatedLoss + Math.abs(profit),
+        );
+        newSession.recoveryWins = 0;
+
+        if (session.isRecoveryMode) {
+            newSession.isRecoveryMode = true;
+            newSession.currentStake = calculateCwrNextStake(config, newSession, 'escalate_recovery', currentBalance);
+        } else {
+            newSession.isRecoveryMode = true;
+            newSession.cwrCyclePeakPnl = previousPeak;
+            newSession.currentStake = calculateCwrNextStake(config, newSession, 'enter_recovery', currentBalance);
+        }
+    }
+
+    if (config.resetStakeEnabled && !mmCycleJustReset) {
+        const cyclePnl = newSession.sessionPnl - (newSession.mmCycleStartPnl ?? 0);
+        if (config.resetStakeTrigger !== 'profit_target') {
+            if (isWin) {
+                newSession.mmResetWins += 1;
+                newSession.mmResetLosses = 0;
+            } else {
+                newSession.mmResetLosses += 1;
+                newSession.mmResetWins = 0;
+            }
+        }
+        const resetCount = Math.max(1, Math.floor(config.resetStakeCount || 1));
+        const reachedReset = config.resetStakeTrigger === 'profit_target'
+            ? cyclePnl >= Math.max(0.01, config.resetStakeCount || 1)
+            : config.resetStakeTrigger === 'loss'
+                ? newSession.mmResetLosses >= resetCount
+                : newSession.mmResetWins >= resetCount;
+        if (reachedReset) {
+            resetMoneyManagementCycle(newSession, config, currentBalance);
+            mmCycleJustReset = true;
+        }
+    }
+
+    if (config.takeProfit > 0 && newSession.sessionPnl >= config.takeProfit) {
+        return { session: newSession, shouldStop: true, stopReason: 'Take Profit reached', nextStake: config.baseStake, mmCycleJustReset };
+    }
+    if (config.stopLoss > 0 && newSession.sessionPnl <= -config.stopLoss) {
+        return { session: newSession, shouldStop: true, stopReason: 'Stop Loss reached', nextStake: config.baseStake, mmCycleJustReset };
+    }
+    if (config.tradeLimit > 0 && newSession.totalTrades >= config.tradeLimit) {
+        return { session: newSession, shouldStop: true, stopReason: 'Trade limit reached', nextStake: config.baseStake, mmCycleJustReset };
+    }
+
+    return {
+        session: newSession,
+        shouldStop: false,
+        stopReason: null,
+        nextStake: newSession.currentStake,
+        mmCycleJustReset,
+    };
+}
+
 export function processTradeResult(
     profit: number,
     config: ContractTypeConfig,
     session: SessionState,
-): { session: SessionState; shouldStop: boolean; stopReason: string | null; nextStake: number } {
+    currentBalance = 0,
+): TradeResultUpdate {
+    if (config.mmType === 'cwr') {
+        return processCwrTradeResult(profit, config, session, currentBalance);
+    }
+
     const newSession = { ...session };
     const isWin = profit > 0;
+    let mmCycleJustReset = false;
     const wasMoneyManagementActive = config.mmType !== 'none' && getActivationLevel(
         config.activationTrigger,
         config.activationCount,
@@ -507,43 +703,31 @@ export function processTradeResult(
         newSession.consecutiveWinProfit = roundStake(newSession.consecutiveWinProfit + profit);
         newSession.consecutiveLosses = 0;
 
-        // Track whether we just entered recovery this trade
         let justEnteredRecovery = false;
-
-        if (newSession.isRecoveryMode) {
-            newSession.recoveryWins += 1;
-        }
-
-        // Enter recovery mode: after any loss streak, the FIRST win triggers recovery.
-        // MM MUST be applied at least once regardless of whether PnL is already positive.
-        // BUT: do NOT re-enter if recovery already completed for this loss cycle.
+        if (newSession.isRecoveryMode) newSession.recoveryWins += 1;
         if (
             !newSession.isRecoveryMode &&
             !newSession.recoveryCompleted &&
             config.activationTrigger === 'recovery_win' &&
             newSession.consecutiveLosses === 0 &&
-            (newSession.losses > 0) // only if there was at least one loss previously in session
+            newSession.losses > 0
         ) {
             newSession.isRecoveryMode = true;
             newSession.recoveryWins = 1;
             justEnteredRecovery = true;
         }
 
-        // Recovery complete: PnL turned positive → full reset to base.
-        // BUT: skip this check on the activation trade itself — MM must apply at least once.
-        // On subsequent recovery trades, if PnL is positive, recovery is done.
         const recoveryActivationCount = Math.max(1, Math.floor(config.activationCount || 1));
         const recoveryMmWasActive = session.isRecoveryMode && session.recoveryWins >= recoveryActivationCount;
         if (newSession.isRecoveryMode && !justEnteredRecovery && recoveryMmWasActive && newSession.sessionPnl > 0) {
             newSession.isRecoveryMode = false;
             newSession.recoveryWins = 0;
-            newSession.recoveryCompleted = true; // Mark cycle done — won't re-enter until a NEW loss streak
+            newSession.recoveryCompleted = true;
             newSession.lossStreakAccumulatedLoss = 0;
             newSession.consecutiveLosses = 0;
             newSession.consecutiveWins = 0;
             newSession.consecutiveWinProfit = 0;
         }
-
         if (config.mmType === 'compound_loss' && config.activationTrigger !== 'recovery_win') {
             newSession.lossStreakAccumulatedLoss = 0;
         }
@@ -552,85 +736,66 @@ export function processTradeResult(
         newSession.consecutiveLosses += 1;
         newSession.consecutiveWins = 0;
         newSession.consecutiveWinProfit = 0;
-        newSession.lossStreakAccumulatedLoss = Math.round((newSession.lossStreakAccumulatedLoss + Math.abs(profit)) * 100) / 100;
-
-        // New loss after recovery completed → allow a fresh recovery cycle
-        if (newSession.recoveryCompleted) {
-            newSession.recoveryCompleted = false;
-        }
-
-        if (newSession.isRecoveryMode) {
-            // Loss during recovery: reset recovery win count but stay in recovery mode
-            // MM will restart from base stake on next activation
-            newSession.recoveryWins = 0;
-        }
+        newSession.lossStreakAccumulatedLoss = Math.round(
+            (newSession.lossStreakAccumulatedLoss + Math.abs(profit)) * 100,
+        ) / 100;
+        if (newSession.recoveryCompleted) newSession.recoveryCompleted = false;
+        if (newSession.isRecoveryMode) newSession.recoveryWins = 0;
     }
 
-    // Check TP/SL
     if (config.takeProfit > 0 && newSession.sessionPnl >= config.takeProfit) {
-        return { session: newSession, shouldStop: true, stopReason: 'Take Profit reached', nextStake: config.baseStake };
+        return { session: newSession, shouldStop: true, stopReason: 'Take Profit reached', nextStake: config.baseStake, mmCycleJustReset };
     }
     if (config.stopLoss > 0 && newSession.sessionPnl <= -config.stopLoss) {
-        return { session: newSession, shouldStop: true, stopReason: 'Stop Loss reached', nextStake: config.baseStake };
+        return { session: newSession, shouldStop: true, stopReason: 'Stop Loss reached', nextStake: config.baseStake, mmCycleJustReset };
     }
     if (config.tradeLimit > 0 && newSession.totalTrades >= config.tradeLimit) {
-        return { session: newSession, shouldStop: true, stopReason: 'Trade limit reached', nextStake: config.baseStake };
+        return { session: newSession, shouldStop: true, stopReason: 'Trade limit reached', nextStake: config.baseStake, mmCycleJustReset };
     }
 
-    // Update mmActiveTrades: increment if activation condition is met, reset if not.
-    // This drives evolving MM levels for drawdown/profit_target triggers.
     const cyclePnl = newSession.sessionPnl - (newSession.mmCycleStartPnl ?? 0);
     if (config.activationTrigger === 'drawdown') {
         const threshold = Math.max(0.01, Math.abs(config.activationCount || 1));
-        newSession.mmActiveTrades = cyclePnl <= -threshold
-            ? newSession.mmActiveTrades + 1
-            : 0;
+        newSession.mmActiveTrades = cyclePnl <= -threshold ? newSession.mmActiveTrades + 1 : 0;
     } else if (config.activationTrigger === 'profit_target') {
         const threshold = Math.max(0.01, Math.abs(config.activationCount || 1));
-        newSession.mmActiveTrades = cyclePnl >= threshold
-            ? newSession.mmActiveTrades + 1
-            : 0;
+        newSession.mmActiveTrades = cyclePnl >= threshold ? newSession.mmActiveTrades + 1 : 0;
     } else {
-        // For consecutive-based triggers, mmActiveTrades is unused — keep at 0
         newSession.mmActiveTrades = 0;
     }
 
-    if (config.resetStakeEnabled && wasMoneyManagementActive) {
-        if (isWin) {
-            newSession.mmResetWins = (newSession.mmResetWins ?? 0) + 1;
-            newSession.mmResetLosses = 0;
-        } else {
-            newSession.mmResetLosses = (newSession.mmResetLosses ?? 0) + 1;
-            newSession.mmResetWins = 0;
+    const profitResetReached = config.resetStakeEnabled
+        && config.resetStakeTrigger === 'profit_target'
+        && cyclePnl >= Math.max(0.01, config.resetStakeCount || 1);
+    if (config.resetStakeEnabled && (wasMoneyManagementActive || profitResetReached)) {
+        if (config.resetStakeTrigger !== 'profit_target') {
+            if (isWin) {
+                newSession.mmResetWins = (newSession.mmResetWins ?? 0) + 1;
+                newSession.mmResetLosses = 0;
+            } else {
+                newSession.mmResetLosses = (newSession.mmResetLosses ?? 0) + 1;
+                newSession.mmResetWins = 0;
+            }
         }
-
         const resetCount = Math.max(1, Math.floor(config.resetStakeCount || 1));
-        const reachedReset = config.resetStakeTrigger === 'loss'
-            ? newSession.mmResetLosses >= resetCount
-            : newSession.mmResetWins >= resetCount;
+        const reachedReset = profitResetReached || (
+            config.resetStakeTrigger === 'loss'
+                ? newSession.mmResetLosses >= resetCount
+                : newSession.mmResetWins >= resetCount
+        );
         if (reachedReset) {
-            newSession.consecutiveLosses = 0;
-            newSession.consecutiveWins = 0;
-            newSession.consecutiveWinProfit = 0;
-            newSession.isRecoveryMode = false;
-            newSession.recoveryWins = 0;
-            newSession.recoveryCompleted = false;
-            newSession.lossStreakAccumulatedLoss = 0;
-            newSession.mmActiveTrades = 0;
-            newSession.mmResetWins = 0;
-            newSession.mmResetLosses = 0;
-            newSession.mmCycleStartPnl = newSession.sessionPnl;
-            newSession.mmCycleStartTrades = newSession.totalTrades;
+            resetMoneyManagementCycle(newSession, config, currentBalance);
+            mmCycleJustReset = true;
         }
     } else if (!wasMoneyManagementActive) {
         newSession.mmResetWins = 0;
         newSession.mmResetLosses = 0;
     }
 
-    const nextStake = calculateNextStake(config, newSession, 0); // balance passed from caller
+    const nextStake = calculateNextStake(config, newSession, 0);
     newSession.currentStake = nextStake;
 
-    return { session: newSession, shouldStop: false, stopReason: null, nextStake };
+    return { session: newSession, shouldStop: false, stopReason: null, nextStake, mmCycleJustReset };
 }
 
 // ───────────── Entry Condition: Digit Distribution Analysis ─────────────

@@ -5,7 +5,7 @@ import {
     processTradeResult,
     SessionState,
 } from './digit-trading-engine';
-import { StrategyRule } from './strategy-builder-engine';
+import { StrategyRule, StrategyTradeAction } from './strategy-builder-engine';
 
 export type StrategyPortfolioMode = 'disabled' | 'hedging' | 'multiple';
 
@@ -88,6 +88,89 @@ export function shouldResetPrimaryStrategyAnalysis(
     executionMode: ContractTypeConfig['executionMode'],
 ): boolean {
     return previousActionIndex > 0 && nextActionIndex === 0 && executionMode === 'conditions';
+}
+
+export interface StrategyPathActionState {
+    groupId: string;
+    activeIndex: number;
+    consecutiveWins: number;
+    consecutiveLosses: number;
+    symbol: string;
+}
+
+export interface StrategyPathActionTransition {
+    state: StrategyPathActionState;
+    transitioned: boolean;
+    requiresConditionCheck: boolean;
+}
+
+export function advanceStrategyPathAction(
+    actions: StrategyTradeAction[],
+    currentState: StrategyPathActionState | undefined,
+    actionIndex: number,
+    isWin: boolean,
+    symbol: string,
+    executionMode: ContractTypeConfig['executionMode']
+): StrategyPathActionTransition {
+    const state: StrategyPathActionState = {
+        ...(currentState || {
+            groupId: '',
+            activeIndex: actionIndex,
+            consecutiveWins: 0,
+            consecutiveLosses: 0,
+            symbol,
+        }),
+        symbol: symbol || currentState?.symbol || '',
+    };
+    const previousIndex = state.activeIndex;
+
+    if (isWin) {
+        state.consecutiveWins += 1;
+        state.consecutiveLosses = 0;
+    } else {
+        state.consecutiveLosses += 1;
+        state.consecutiveWins = 0;
+    }
+
+    const nextIndex = actions.findIndex((candidate, index) => {
+        if (index === 0 || (candidate.activateAfterAction ?? index - 1) !== actionIndex) return false;
+        const result = candidate.activateOnResult || 'loss';
+        const resultMatches = result === 'any' || (result === 'win' ? isWin : !isWin);
+        const count = isWin ? state.consecutiveWins : state.consecutiveLosses;
+        return resultMatches && count >= Math.max(1, candidate.activateOnCount || 1);
+    });
+
+    if (nextIndex > 0) {
+        state.activeIndex = nextIndex;
+        state.consecutiveWins = 0;
+        state.consecutiveLosses = 0;
+    } else if (actionIndex === 0) {
+        state.activeIndex = 0;
+    } else {
+        const settledAction = actions[actionIndex];
+        const route = isWin ? settledAction?.onWinRoute : settledAction?.onLossRoute;
+        state.activeIndex =
+            route === 'stay_here'
+                ? actionIndex
+                : typeof route === 'object' && route !== null
+                  ? Math.min(actions.length - 1, Math.max(0, route.goto))
+                  : 0;
+        if (state.activeIndex !== previousIndex) {
+            state.consecutiveWins = 0;
+            state.consecutiveLosses = 0;
+        }
+    }
+
+    const requiresConditionCheck =
+        state.activeIndex === 0
+            ? shouldResetPrimaryStrategyAnalysis(actionIndex, state.activeIndex, executionMode)
+            : actions[state.activeIndex]?.executionMode === 'conditional';
+
+    return {
+        state,
+        transitioned: state.activeIndex !== previousIndex,
+        requiresConditionCheck,
+    };
 }
 
 const getHedgeAction = (strategy: StrategyRule) => {
@@ -176,7 +259,7 @@ export function applyIndependentStrategyResult(
     previousSession: SessionState,
     currentBalance: number,
 ): SessionState {
-    const processed = processTradeResult(profit, config, previousSession);
+    const processed = processTradeResult(profit, config, previousSession, currentBalance);
     const next = processed.session;
     next.isRunning = !processed.shouldStop;
     next.isWaitingForSettlement = false;
