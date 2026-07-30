@@ -179,7 +179,15 @@ describe('prediction hedge runtime configuration', () => {
 
     it('changes every settled losing hedge leg and preserves winning legs', () => {
         const change = resolveLosingHedgeDirectionChange(
-            { contracts: ['DIGITDIFF', 'DIGITEVEN', 'DIGITOVER'] },
+            {
+                contracts: ['DIGITDIFF', 'DIGITEVEN', 'DIGITOVER'],
+                predictions: [0, 0, 2],
+                predictionSources: [
+                    { target: 'custom', lookback: 1000 },
+                    { target: 'custom', lookback: 1000 },
+                    { target: 'custom', lookback: 1000 },
+                ],
+            },
             {
                 completed: true,
                 legs: {
@@ -192,10 +200,70 @@ describe('prediction hedge runtime configuration', () => {
         );
 
         expect(change.changes).toEqual([
-            { index: 1, from: 'DIGITEVEN', to: 'DIGITODD', profit: -0.35 },
-            { index: 2, from: 'DIGITOVER', to: 'DIGITUNDER', profit: -0.1 },
+            {
+                index: 1,
+                from: 'DIGITEVEN',
+                to: 'DIGITODD',
+                profit: -0.35,
+                prediction: 0,
+                mirroredBarrier: false,
+            },
+            {
+                index: 2,
+                from: 'DIGITOVER',
+                to: 'DIGITUNDER',
+                profit: -0.1,
+                prediction: 7,
+                mirroredBarrier: true,
+            },
         ]);
         expect(change.contracts).toEqual(['DIGITDIFF', 'DIGITODD', 'DIGITUNDER']);
+        expect(change.predictions).toEqual([0, 0, 7]);
+        expect(change.predictionSources[2].target).toBe('custom');
+    });
+
+    it.each([
+        [0, 9],
+        [1, 8],
+        [2, 7],
+        [8, 1],
+        [9, 0],
+    ])('mirrors Over and Under barrier %s to %s when reversing', (prediction, expected) => {
+        const change = resolveLosingHedgeDirectionChange(
+            { contracts: ['DIGITOVER'], predictions: [prediction] },
+            {
+                completed: true,
+                legs: {
+                    DIGITOVER_0: { result: 'loss', profit: -0.35 },
+                },
+            },
+            contract => (contract === 'DIGITOVER' ? 'DIGITUNDER' : contract)
+        );
+
+        expect(change.contracts).toEqual(['DIGITUNDER']);
+        expect(change.predictions).toEqual([expected]);
+    });
+
+    it('does not force barrier mirroring for ranked Over and Under predictions', () => {
+        const change = resolveLosingHedgeDirectionChange(
+            {
+                contracts: ['DIGITOVER'],
+                predictions: [2],
+                predictionSources: [{ target: 'most_1', lookback: 1000 }],
+            },
+            {
+                completed: true,
+                legs: {
+                    DIGITOVER_0: { result: 'loss', profit: -0.35 },
+                },
+            },
+            contract => (contract === 'DIGITOVER' ? 'DIGITUNDER' : contract)
+        );
+
+        expect(change.contracts).toEqual(['DIGITUNDER']);
+        expect(change.predictions).toEqual([2]);
+        expect(change.predictionSources).toEqual([{ target: 'most_1', lookback: 1000 }]);
+        expect(change.changes[0].mirroredBarrier).toBe(false);
     });
 
     it('does not change hedge direction before a losing leg has settled', () => {

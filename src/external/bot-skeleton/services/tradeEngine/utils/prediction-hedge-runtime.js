@@ -67,6 +67,10 @@ export const applyCustomHedgeLegTradeOptions = (baseOptions, contractType, legOp
 
 export const resolveLosingHedgeDirectionChange = (config = {}, hedgeResult = {}, getOppositeContractType) => {
     const contracts = Array.isArray(config.contracts) ? [...config.contracts] : [];
+    const predictions = Array.isArray(config.predictions) ? [...config.predictions] : [];
+    const predictionSources = Array.isArray(config.predictionSources)
+        ? config.predictionSources.map(source => ({ ...source }))
+        : [];
     const settledLegs = Object.values(hedgeResult?.legs || {});
     const losingLegs = settledLegs
         .map((leg, index) => ({ ...leg, index, profit: Number(leg?.profit || 0) }))
@@ -88,11 +92,19 @@ export const resolveLosingHedgeDirectionChange = (config = {}, hedgeResult = {},
         }
 
         contracts[losingLeg.index] = oppositeContract;
+        const usesManualBarrier =
+            !predictionSources[losingLeg.index] || predictionSources[losingLeg.index].target === 'custom';
+        if (usesManualBarrier && (currentContract === 'DIGITOVER' || currentContract === 'DIGITUNDER')) {
+            const currentPrediction = Math.max(0, Math.min(9, Math.floor(Number(predictions[losingLeg.index]) || 0)));
+            predictions[losingLeg.index] = 9 - currentPrediction;
+        }
         resolvedChanges.push({
             index: losingLeg.index,
             from: currentContract,
             to: oppositeContract,
             profit: losingLeg.profit,
+            prediction: predictions[losingLeg.index],
+            mirroredBarrier: usesManualBarrier && (currentContract === 'DIGITOVER' || currentContract === 'DIGITUNDER'),
         });
         return resolvedChanges;
     }, []);
@@ -103,6 +115,8 @@ export const resolveLosingHedgeDirectionChange = (config = {}, hedgeResult = {},
 
     return {
         contracts,
+        predictions,
+        predictionSources,
         changes,
     };
 };

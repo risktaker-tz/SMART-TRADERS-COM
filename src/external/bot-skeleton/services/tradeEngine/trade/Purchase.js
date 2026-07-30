@@ -2479,7 +2479,20 @@ export default Engine =>
                         this.predictionHedgeConfig.contracts = [...originalContracts];
                         this.options.contractTypes = [...originalContracts];
                         window.BinaryBotPrivateContractTypes = [...originalContracts];
+                        if (Array.isArray(this.predictionHedgeDirectionOriginalPredictions)) {
+                            this.predictionHedgeConfig.predictions = [
+                                ...this.predictionHedgeDirectionOriginalPredictions,
+                            ];
+                        }
+                        if (Array.isArray(this.predictionHedgeDirectionOriginalPredictionSources)) {
+                            this.predictionHedgeConfig.predictionSources =
+                                this.predictionHedgeDirectionOriginalPredictionSources.map(source => ({
+                                    ...source,
+                                }));
+                        }
                         this.predictionHedgeDirectionOriginalContracts = null;
+                        this.predictionHedgeDirectionOriginalPredictions = null;
+                        this.predictionHedgeDirectionOriginalPredictionSources = null;
                         notify('journal__text--info', 'Hedge direction restored to the original configured contracts.');
                     }
                 } else {
@@ -2493,11 +2506,27 @@ export default Engine =>
                         this.lastHandledHedgeDirectionChangeRequest = directionChangeRequest;
                         this.predictionHedgeDirectionOriginalContracts = this
                             .predictionHedgeDirectionOriginalContracts || [...this.predictionHedgeConfig.contracts];
+                        this.predictionHedgeDirectionOriginalPredictions = this
+                            .predictionHedgeDirectionOriginalPredictions || [
+                            ...(this.predictionHedgeConfig.predictions || []),
+                        ];
+                        this.predictionHedgeDirectionOriginalPredictionSources =
+                            this.predictionHedgeDirectionOriginalPredictionSources ||
+                            (this.predictionHedgeConfig.predictionSources || []).map(source => ({
+                                ...source,
+                            }));
                         this.predictionHedgeConfig.contracts = directionChange.contracts;
+                        this.predictionHedgeConfig.predictions = directionChange.predictions;
+                        this.predictionHedgeConfig.predictionSources = directionChange.predictionSources;
                         this.options.contractTypes = [...directionChange.contracts];
                         window.BinaryBotPrivateContractTypes = [...directionChange.contracts];
                         const changedLegs = directionChange.changes
-                            .map(change => `leg ${change.index + 1} from ${change.from} to ${change.to}`)
+                            .map(
+                                change =>
+                                    `leg ${change.index + 1} from ${change.from} to ${change.to}${
+                                        change.mirroredBarrier ? ` with mirrored barrier ${change.prediction}` : ''
+                                    }`
+                            )
                             .join(', ');
                         notify(
                             'journal__text--info',
