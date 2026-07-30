@@ -328,14 +328,16 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             signature,
             state: createManagedMoneyState(normalized, baseStake),
         };
+        const currentStake = this.applyManagedStake(this.managedMoneyPolicy.state.currentStake);
         window.BinaryBotManagedVariables = {
             ...(window.BinaryBotManagedVariables || {}),
             moneyManagement: normalized.system,
             trigger: normalized.trigger,
             triggerCount: normalized.count,
             parameter: normalized.parameter,
+            currentStake,
         };
-        return this.getManagedStake();
+        return currentStake;
     }
 
     applyManagedMoneyManagementResult(profit) {
@@ -833,29 +835,41 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const enabled = Boolean(config.enabled);
         const baseStakeValue = Number(config.baseStake);
         const fallbackStake = Number(this.tradeOptions?.amount || this.getManagedStake() || 1);
-        const baseStake = Number.isFinite(baseStakeValue) && baseStakeValue > 0 ? baseStakeValue : fallbackStake;
+        const baseStake = roundStake(
+            Number.isFinite(baseStakeValue) && baseStakeValue > 0 ? baseStakeValue : fallbackStake
+        );
         const factorValue = Number(config.factor);
         const factor = Number.isFinite(factorValue) && factorValue > 0 ? factorValue : 2;
-
-        this.configuredHedgeLegRecovery = {
+        const legConfigs = Array.isArray(config.legConfigs)
+            ? config.legConfigs.map(item => ({
+                  system: item?.system || 'martingale',
+                  parameter: ['compound_win', 'compound_loss'].includes(item?.system)
+                      ? 1
+                      : Math.max(0.01, Number(item?.parameter) || 2),
+                  recoveryMode: ['martingale', 'add', 'percentage'].includes(item?.recoveryMode)
+                      ? item.recoveryMode
+                      : 'martingale',
+              }))
+            : this.configuredHedgeLegRecovery?.legConfigs || [];
+        const signature = JSON.stringify({
             enabled,
             baseStake,
             factor,
             recoverWinningLeg: Boolean(config.recoverWinningLeg),
-            legStakes: enabled ? this.configuredHedgeLegRecovery?.legStakes || {} : {},
-            legConfigs: Array.isArray(config.legConfigs)
-                ? config.legConfigs.map(item => ({
-                      system: item?.system || 'martingale',
-                      parameter: ['compound_win', 'compound_loss'].includes(item?.system)
-                          ? 1
-                          : Math.max(0.01, Number(item?.parameter) || 2),
-                      recoveryMode: ['martingale', 'add', 'percentage'].includes(item?.recoveryMode)
-                          ? item.recoveryMode
-                          : 'martingale',
-                  }))
-                : this.configuredHedgeLegRecovery?.legConfigs || [],
-            lossCounts: enabled ? this.configuredHedgeLegRecovery?.lossCounts || {} : {},
-            accumulatedLosses: enabled ? this.configuredHedgeLegRecovery?.accumulatedLosses || {} : {},
+            legConfigs,
+        });
+        const preserveProgress = enabled && this.configuredHedgeLegRecovery?.signature === signature;
+
+        this.configuredHedgeLegRecovery = {
+            enabled,
+            signature,
+            baseStake,
+            factor,
+            recoverWinningLeg: Boolean(config.recoverWinningLeg),
+            legStakes: preserveProgress ? this.configuredHedgeLegRecovery.legStakes || {} : {},
+            legConfigs,
+            lossCounts: preserveProgress ? this.configuredHedgeLegRecovery.lossCounts || {} : {},
+            accumulatedLosses: preserveProgress ? this.configuredHedgeLegRecovery.accumulatedLosses || {} : {},
         };
 
         return this.configuredHedgeLegRecovery;

@@ -558,11 +558,15 @@ export default class RunPanelStore {
                 active: this.external_mm_active,
             }),
             ({ mode, value, active }) => {
+                const isActive = active && mode !== 'default';
+                const signature = `${mode}:${value}:${isActive}`;
+                const previous = (window as any).BinaryBotExternalMM;
                 (window as any).BinaryBotExternalMM = {
                     mode,
                     value,
-                    active: active && mode !== 'default',
-                    currentStake: (window as any).BinaryBotExternalMM?.currentStake || null,
+                    active: isActive,
+                    signature,
+                    currentStake: previous?.signature === signature ? previous.currentStake || null : null,
                 };
             },
             { fireImmediately: true }
@@ -882,6 +886,7 @@ export default class RunPanelStore {
             mode: 'default',
             value: 2,
             active: false,
+            signature: 'default:2:false',
             currentStake: null,
         };
     };
