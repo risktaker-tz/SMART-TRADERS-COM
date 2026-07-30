@@ -13,6 +13,28 @@ import {
     setCurrency,
 } from '../../../utils';
 
+const predictionContractOptions = () => {
+    const seen = new Set();
+    return Object.values(config().opposites)
+        .flat()
+        .flatMap(contract => Object.entries(contract))
+        .filter(([value]) => {
+            if (seen.has(value)) return false;
+            seen.add(value);
+            return true;
+        })
+        .map(([value, label]) => [label, value]);
+};
+
+const hedgeMoneyManagementOptions = () => [
+    [localize('Martingale X'), 'martingale'],
+    [localize('Percentage X'), 'percentage'],
+    [localize('Add X'), 'add'],
+    [localize('Compound win'), 'compound_win'],
+    [localize('Compound loss'), 'compound_loss'],
+    [localize('Compound recovery set'), 'cwr'],
+];
+
 window.Blockly.Blocks.trade_definition_tradeoptions = {
     durations: [],
     init() {
@@ -195,8 +217,21 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             if (prediction_range.length === 0) {
                 this.removeInput('PREDICTION_LABEL', true);
                 this.removeInput('PREDICTION', true);
+                this.removePredictionHedgeInputs();
             } else if (!this.getInput('PREDICTION')) {
-                this.appendDummyInput('PREDICTION_LABEL').appendField(localize('Prediction:'));
+                this.appendDummyInput('PREDICTION_LABEL').appendField(
+                    new window.Blockly.FieldDropdown(
+                        [
+                            [localize('Normal Prediction'), 'normal'],
+                            [localize('Hedging Prediction'), 'hedging'],
+                        ],
+                        value => {
+                            this.updatePredictionMode(value, this.getFieldValue('HEDGE_MODE') || 'standard');
+                            return value;
+                        }
+                    ),
+                    'PREDICTION_MODE'
+                );
 
                 const prediction_input = this.appendValueInput('PREDICTION');
                 const shadow_block = this.workspace.newBlock('math_number_positive');
@@ -207,8 +242,130 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                 shadow_block.outputConnection.connect(prediction_input.connection);
                 shadow_block.initSvg();
                 shadow_block.renderEfficiently();
+                this.createPredictionHedgeInputs();
+                this.updatePredictionMode('normal', 'standard');
             }
         });
+    },
+    createPredictionHedgeInputs() {
+        if (this.getInput('HEDGE_CONFIGURATION')) return;
+
+        this.appendDummyInput('HEDGE_CONFIGURATION')
+            .appendField(localize('Hedge type'))
+            .appendField(
+                new window.Blockly.FieldDropdown(
+                    [
+                        [localize('Standard hedge'), 'standard'],
+                        [localize('Mirror hedge'), 'mirror'],
+                        [localize('Custom hedge'), 'custom'],
+                    ],
+                    value => {
+                        this.updatePredictionMode(this.getFieldValue('PREDICTION_MODE') || 'normal', value);
+                        return value;
+                    }
+                ),
+                'HEDGE_MODE'
+            );
+        this.appendDummyInput('HEDGE_LEG_A')
+            .appendField(localize('First leg'))
+            .appendField(new window.Blockly.FieldDropdown(predictionContractOptions()), 'HEDGE_LEG_A_CONTRACT')
+            .appendField(localize('prediction'))
+            .appendField(new window.Blockly.FieldNumber(5, 0, 9, 1), 'HEDGE_LEG_A_PREDICTION');
+        this.appendDummyInput('HEDGE_LEG_B')
+            .appendField(localize('Second leg'))
+            .appendField(new window.Blockly.FieldDropdown(predictionContractOptions()), 'HEDGE_LEG_B_CONTRACT')
+            .appendField(localize('prediction'))
+            .appendField(new window.Blockly.FieldNumber(4, 0, 9, 1), 'HEDGE_LEG_B_PREDICTION');
+        this.appendDummyInput('HEDGE_LEG_A_MM')
+            .appendField(localize('First leg money management'))
+            .appendField(new window.Blockly.FieldDropdown(hedgeMoneyManagementOptions()), 'HEDGE_LEG_A_MM')
+            .appendField(localize('X'))
+            .appendField(new window.Blockly.FieldNumber(2, 0.01, Infinity, 0.01), 'HEDGE_LEG_A_MM_VALUE');
+        this.appendDummyInput('HEDGE_LEG_B_MM')
+            .appendField(localize('Second leg money management'))
+            .appendField(new window.Blockly.FieldDropdown(hedgeMoneyManagementOptions()), 'HEDGE_LEG_B_MM')
+            .appendField(localize('X'))
+            .appendField(new window.Blockly.FieldNumber(2, 0.01, Infinity, 0.01), 'HEDGE_LEG_B_MM_VALUE');
+        this.appendDummyInput('HEDGE_ENTRY_TRIGGER')
+            .appendField(localize('Entry trigger'))
+            .appendField(
+                new window.Blockly.FieldDropdown(
+                    [
+                        [localize('None'), 'none'],
+                        [localize('Last digit equals X'), 'last_digit_equals'],
+                        [localize('Most / least appearing digit'), 'distribution_rank'],
+                        [localize('Ranked top / bottom group'), 'ranked_group'],
+                    ],
+                    value => {
+                        this.updateEntryTriggerFields(value);
+                        return value;
+                    }
+                ),
+                'HEDGE_ENTRY_TRIGGER_MODE'
+            );
+        this.appendDummyInput('HEDGE_ENTRY_DIGIT')
+            .appendField(localize('Trigger digit'))
+            .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), 'HEDGE_ENTRY_DIGIT_VALUE');
+        this.appendDummyInput('HEDGE_ENTRY_RANK')
+            .appendField(localize('Use last'))
+            .appendField(new window.Blockly.FieldNumber(1000, 1, 20000, 1), 'HEDGE_ENTRY_RANK_LOOKBACK')
+            .appendField(localize('ticks'))
+            .appendField(
+                new window.Blockly.FieldDropdown([
+                    [localize('Most'), 'most'],
+                    [localize('Least'), 'least'],
+                ]),
+                'HEDGE_ENTRY_RANK_ORDER'
+            )
+            .appendField(localize('rank'))
+            .appendField(new window.Blockly.FieldNumber(1, 1, 10, 1), 'HEDGE_ENTRY_RANK_INDEX');
+        this.appendDummyInput('HEDGE_ENTRY_GROUP')
+            .appendField(localize('Use last'))
+            .appendField(new window.Blockly.FieldNumber(1000, 1, 20000, 1), 'HEDGE_ENTRY_GROUP_LOOKBACK')
+            .appendField(localize('ticks'))
+            .appendField(
+                new window.Blockly.FieldDropdown([
+                    [localize('Top'), 'top'],
+                    [localize('Bottom'), 'bottom'],
+                ]),
+                'HEDGE_ENTRY_GROUP_ORDER'
+            )
+            .appendField(localize('group size'))
+            .appendField(new window.Blockly.FieldNumber(2, 2, 10, 1), 'HEDGE_ENTRY_GROUP_SIZE');
+    },
+    removePredictionHedgeInputs() {
+        [
+            'HEDGE_CONFIGURATION',
+            'HEDGE_LEG_A',
+            'HEDGE_LEG_B',
+            'HEDGE_LEG_A_MM',
+            'HEDGE_LEG_B_MM',
+            'HEDGE_ENTRY_TRIGGER',
+            'HEDGE_ENTRY_DIGIT',
+            'HEDGE_ENTRY_RANK',
+            'HEDGE_ENTRY_GROUP',
+        ].forEach(name => this.removeInput(name, true));
+    },
+    updatePredictionMode(predictionMode, hedgeMode) {
+        const hedging = predictionMode === 'hedging';
+        const custom = hedging && hedgeMode === 'custom';
+
+        this.getInput('PREDICTION')?.setVisible(!custom);
+        this.getInput('HEDGE_CONFIGURATION')?.setVisible(hedging);
+        this.getInput('HEDGE_LEG_A')?.setVisible(custom);
+        this.getInput('HEDGE_LEG_B')?.setVisible(custom);
+        this.getInput('HEDGE_LEG_A_MM')?.setVisible(hedging);
+        this.getInput('HEDGE_LEG_B_MM')?.setVisible(hedging);
+        this.getInput('HEDGE_ENTRY_TRIGGER')?.setVisible(hedging);
+        this.updateEntryTriggerFields(hedging ? this.getFieldValue('HEDGE_ENTRY_TRIGGER_MODE') || 'none' : 'none');
+        if (this.rendered) this.render();
+    },
+    updateEntryTriggerFields(mode) {
+        const hedging = (this.getFieldValue('PREDICTION_MODE') || 'normal') === 'hedging';
+        this.getInput('HEDGE_ENTRY_DIGIT')?.setVisible(hedging && mode === 'last_digit_equals');
+        this.getInput('HEDGE_ENTRY_RANK')?.setVisible(hedging && mode === 'distribution_rank');
+        this.getInput('HEDGE_ENTRY_GROUP')?.setVisible(hedging && mode === 'ranked_group');
+        if (this.rendered) this.render();
     },
     createBarrierInputs(barriers) {
         runIrreversibleEvents(() => {
@@ -544,6 +701,8 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         const has_first_barrier = xmlElement.getAttribute('has_first_barrier') === 'true';
         const has_second_barrier = xmlElement.getAttribute('has_second_barrier') === 'true';
         const has_prediction = xmlElement.getAttribute('has_prediction') === 'true';
+        const prediction_mode = xmlElement.getAttribute('prediction_mode') || 'normal';
+        const hedge_mode = xmlElement.getAttribute('hedge_mode') || 'standard';
 
         if (has_first_barrier && has_second_barrier) {
             this.createBarrierInputs({ values: [1, -1] }); // These values are overwritten with XML values.
@@ -551,6 +710,9 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             this.createBarrierInputs({ values: [1] });
         } else if (has_prediction) {
             this.createPredictionInput([1]);
+            this.setFieldValue(prediction_mode, 'PREDICTION_MODE');
+            this.setFieldValue(hedge_mode, 'HEDGE_MODE');
+            this.updatePredictionMode(prediction_mode, hedge_mode);
         }
     },
     mutationToDom() {
@@ -559,6 +721,8 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         container.setAttribute('has_first_barrier', !!this.getInput('BARRIEROFFSET'));
         container.setAttribute('has_second_barrier', !!this.getInput('SECONDBARRIEROFFSET'));
         container.setAttribute('has_prediction', !!this.getInput('PREDICTION'));
+        container.setAttribute('prediction_mode', this.getFieldValue('PREDICTION_MODE') || 'normal');
+        container.setAttribute('hedge_mode', this.getFieldValue('HEDGE_MODE') || 'standard');
 
         return container;
     },
@@ -682,6 +846,79 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
         second_barrier_offset_value = getBarrierValue(barrier_offset_type, value);
     }
 
+    const prediction_mode = block.getFieldValue('PREDICTION_MODE') || 'normal';
+    const hedge_mode = block.getFieldValue('HEDGE_MODE') || 'standard';
+    const hedge_enabled = prediction_mode === 'hedging';
+    const trade_definition_block = block.workspace?.getTradeDefinitionBlock?.();
+    const trade_type_block = trade_definition_block?.getChildByType?.('trade_definition_tradetype');
+    const contract_type_block = trade_definition_block?.getChildByType?.('trade_definition_contracttype');
+    const trade_type = trade_type_block?.getFieldValue?.('TRADETYPE_LIST') || 'risefall';
+    const selected_contract = contract_type_block?.getFieldValue?.('TYPE_LIST') || 'both';
+    const opposite_contracts = (config().opposites[trade_type.toUpperCase()] || config().opposites.CALLPUT || []).map(
+        contract => Object.keys(contract)[0]
+    );
+    const standard_hedge_contracts =
+        selected_contract === 'both'
+            ? opposite_contracts.slice(0, 2)
+            : [
+                  selected_contract,
+                  opposite_contracts.find(contract => contract !== selected_contract) || opposite_contracts[0],
+              ].filter(Boolean);
+    const shared_prediction = prediction_value || '0';
+    const hedge_contracts =
+        hedge_mode === 'custom'
+            ? [
+                  block.getFieldValue('HEDGE_LEG_A_CONTRACT') || 'DIGITOVER',
+                  block.getFieldValue('HEDGE_LEG_B_CONTRACT') || 'DIGITUNDER',
+              ]
+            : standard_hedge_contracts;
+    const hedge_predictions =
+        hedge_mode === 'custom'
+            ? [
+                  Math.max(0, Math.min(9, Number(block.getFieldValue('HEDGE_LEG_A_PREDICTION')) || 0)),
+                  Math.max(0, Math.min(9, Number(block.getFieldValue('HEDGE_LEG_B_PREDICTION')) || 0)),
+              ]
+            : null;
+    const integrated_hedge_config = {
+        enabled: hedge_enabled && hedge_contracts.length === 2,
+        mode: hedge_mode,
+        contracts: hedge_contracts,
+        legConfigs: [
+            {
+                system: block.getFieldValue('HEDGE_LEG_A_MM') || 'martingale',
+                parameter: Math.max(0.01, Number(block.getFieldValue('HEDGE_LEG_A_MM_VALUE')) || 2),
+            },
+            {
+                system: block.getFieldValue('HEDGE_LEG_B_MM') || 'martingale',
+                parameter: Math.max(0.01, Number(block.getFieldValue('HEDGE_LEG_B_MM_VALUE')) || 2),
+            },
+        ],
+    };
+    const trigger_mode = block.getFieldValue('HEDGE_ENTRY_TRIGGER_MODE') || 'none';
+    const integrated_entry_trigger = {
+        mode: hedge_enabled ? trigger_mode : 'none',
+        digit: Math.max(0, Math.min(9, Number(block.getFieldValue('HEDGE_ENTRY_DIGIT_VALUE')) || 0)),
+        lookback: Math.max(
+            1,
+            Math.min(
+                20000,
+                Number(
+                    block.getFieldValue(
+                        trigger_mode === 'ranked_group'
+                            ? 'HEDGE_ENTRY_GROUP_LOOKBACK'
+                            : 'HEDGE_ENTRY_RANK_LOOKBACK'
+                    )
+                ) || 1000
+            )
+        ),
+        order:
+            trigger_mode === 'ranked_group'
+                ? block.getFieldValue('HEDGE_ENTRY_GROUP_ORDER') || 'top'
+                : block.getFieldValue('HEDGE_ENTRY_RANK_ORDER') || 'most',
+        rank: Math.max(1, Math.min(10, Number(block.getFieldValue('HEDGE_ENTRY_RANK_INDEX')) || 1)),
+        groupSize: Math.max(2, Math.min(10, Number(block.getFieldValue('HEDGE_ENTRY_GROUP_SIZE')) || 2)),
+    };
+
     const code = `
         // Check for symbol override before starting the trade
         if (typeof window.BinaryBotOverrideSymbol !== 'undefined' && window.BinaryBotOverrideSymbol) {
@@ -690,6 +927,16 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
             }
             window.BinaryBotOverrideSymbol = undefined;
         }
+
+        window.BinaryBotPredictionHedgeConfig = ${JSON.stringify(integrated_hedge_config)};
+        ${
+            hedge_predictions
+                ? `window.BinaryBotPredictionHedgeConfig.predictions = ${JSON.stringify(hedge_predictions)};`
+                : `window.BinaryBotPredictionHedgeConfig.predictions = [${shared_prediction}, ${shared_prediction}];`
+        }
+        window.BinaryBotUniversalEntryTrigger = ${JSON.stringify(integrated_entry_trigger)};
+        window.BinaryBotPurchaseAllConfiguredContracts = ${integrated_hedge_config.enabled};
+        Bot.configurePredictionHedge(window.BinaryBotPredictionHedgeConfig);
 
         var BinaryBotPrivateTradeOptions = {
             limitations        : BinaryBotPrivateLimitations,

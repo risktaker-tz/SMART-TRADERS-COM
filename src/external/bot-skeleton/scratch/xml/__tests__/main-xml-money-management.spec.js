@@ -35,10 +35,9 @@ describe('default XML bot compatibility', () => {
         expect(findBlock('money_stake_module')).toBeFalsy();
     });
 
-    it('keeps prediction and entry extensions disabled by default', () => {
-        const predictionMode = findBlock('trade_definition_prediction_mode');
-        const entryTrigger = findBlock('trade_definition_entry_trigger');
+    it('keeps prediction extensions inside adaptive trade options', () => {
         const tradeDefinition = findBlock('trade_definition');
+        const tradeOptions = findBlock('trade_definition_tradeoptions');
         const tradeParameters = Array.from(tradeDefinition.getElementsByTagName('statement')).find(
             statement => statement.getAttribute('name') === 'TRADE_OPTIONS'
         );
@@ -52,11 +51,10 @@ describe('default XML bot compatibility', () => {
             block.getAttribute('type')
         );
 
-        expect(predictionMode).toBeTruthy();
-        expect(predictionMode.getElementsByTagName('field')[0].textContent).toBe('standard');
-        expect(predictionMode.getElementsByTagName('field')[1].textContent).toBe('none');
-        expect(entryTrigger).toBeTruthy();
-        expect(entryTrigger.getElementsByTagName('field')[0].textContent).toBe('none');
+        expect(findBlock('trade_definition_prediction_mode')).toBeFalsy();
+        expect(findBlock('trade_definition_entry_trigger')).toBeFalsy();
+        expect(tradeOptions.getElementsByTagName('mutation')[0].getAttribute('prediction_mode')).toBe('normal');
+        expect(tradeOptions.getElementsByTagName('mutation')[0].getAttribute('hedge_mode')).toBe('standard');
         expect(tradeParameterTypes).toEqual([
             'trade_definition_market',
             'trade_definition_tradetype',
@@ -68,8 +66,6 @@ describe('default XML bot compatibility', () => {
         expect(initializationTypes).toEqual([
             'trade_definition_stake',
             'money_management_config',
-            'trade_definition_prediction_mode',
-            'trade_definition_entry_trigger',
         ]);
     });
 

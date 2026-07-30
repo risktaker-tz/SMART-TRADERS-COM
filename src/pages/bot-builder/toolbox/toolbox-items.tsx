@@ -140,24 +140,11 @@ export const ToolboxItems = () =>
                                     <Field name='TRIGGER_COUNT'>1</Field>
                                     <Field name='TRIGGER'>loss</Field>
                                     <Field name='PARAMETER'>2</Field>
-                                    <Next>
-                                        <Block type='trade_definition_prediction_mode'>
-                                            <Field name='PREDICTION_MODE'>standard</Field>
-                                            <Field name='HEDGE_MODE'>none</Field>
-                                            <Next>
-                                                <Block type='trade_definition_entry_trigger'>
-                                                    <Field name='MODE'>none</Field>
-                                                </Block>
-                                            </Next>
-                                        </Block>
-                                    </Next>
                                 </Block>
                             </Next>
                         </Block>
                     </Statement>
                 </Block>
-                <Block type='trade_definition_prediction_mode' />
-                <Block type='trade_definition_entry_trigger' />
                 <Block type='stop_loss_level'>
                     <Value name='STOP_LOSS_AMOUNT'>
                         <Shadow type='math_number'>
@@ -173,7 +160,13 @@ export const ToolboxItems = () =>
                     </Value>
                 </Block>
                 <Block type='trade_definition_tradeoptions'>
-                    <Mutation has_first_barrier='false' has_second_barrier='false' has_prediction='false' />
+                    <Mutation
+                        has_first_barrier='false'
+                        has_second_barrier='false'
+                        has_prediction='false'
+                        prediction_mode='normal'
+                        hedge_mode='standard'
+                    />
                     <Field name='DURATIONTYPE_LIST' />
                     <Field name='CURRENCY_LIST'>USD</Field>
                     <Value name='DURATION'>

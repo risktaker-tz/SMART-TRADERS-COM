@@ -59,39 +59,13 @@
             <field name="PARAMETER">2</field>
             <field name="RECOVERY_MODE">martingale</field>
             <field name="RECOVERY_PARAMETER">2</field>
-            <next>
-              <block type="trade_definition_prediction_mode">
-                <field name="PREDICTION_MODE">standard</field>
-                <field name="HEDGE_MODE">none</field>
-                <field name="LEG_A_CONTRACT">CALL</field>
-                <field name="LEG_A_PREDICTION">5</field>
-                <field name="LEG_B_CONTRACT">PUT</field>
-                <field name="LEG_B_PREDICTION">4</field>
-                <field name="LEG_A_MM">martingale</field>
-                <field name="LEG_A_MM_VALUE">2</field>
-                <field name="LEG_B_MM">martingale</field>
-                <field name="LEG_B_MM_VALUE">2</field>
-                <next>
-                  <block type="trade_definition_entry_trigger">
-                    <field name="MODE">none</field>
-                    <field name="DIGIT">0</field>
-                    <field name="RANK_LOOKBACK">1000</field>
-                    <field name="RANK_ORDER">most</field>
-                    <field name="RANK_INDEX">1</field>
-                    <field name="GROUP_LOOKBACK">1000</field>
-                    <field name="GROUP_ORDER">top</field>
-                    <field name="GROUP_SIZE">2</field>
-                  </block>
-                </next>
-              </block>
-            </next>
           </block>
         </next>
       </block>
     </statement>
     <statement name="SUBMARKET">
       <block type="trade_definition_tradeoptions">
-        <mutation has_first_barrier="false" has_second_barrier="false" has_prediction="false"></mutation>
+        <mutation has_first_barrier="false" has_second_barrier="false" has_prediction="false" prediction_mode="normal" hedge_mode="standard"></mutation>
         <field name="DURATIONTYPE_LIST">t</field>
         <field name="CURRENCY_LIST">USD</field>
         <value name="DURATION">
