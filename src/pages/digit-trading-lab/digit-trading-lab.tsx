@@ -28,6 +28,7 @@ import {
     canOpenBeforeSettlement,
     calculateNextStake,
     checkSecondLeastToLeastCondition,
+    clearHotProposalSubscriptions,
     computeExpiryEpoch,
     ContractTypeConfig,
     CWR_RECOVERY_OPTIONS,
@@ -74,6 +75,7 @@ import {
     saveConfig,
     SessionState,
     rotateAutoMarketsAfterSymbol,
+    shouldConsumeFastTrigger,
     shouldReplaceScheduledTrade,
     shouldRetryPurchaseAttempt,
     shouldResumeAnalysisAfterCycleReset,
@@ -527,6 +529,14 @@ const DigitTradingLabInner = () => {
         only_ups_downs: -1,
         strategy_builder: -1,
     });
+    const fastTriggerRevisionRef = useRef<Record<DigitContractType, number>>({
+        over_under: 0,
+        even_odd: 0,
+        matches_differs: 0,
+        rise_fall: 0,
+        only_ups_downs: 0,
+        strategy_builder: 0,
+    });
     const fixedEntrySmartStateRef = useRef<Partial<Record<DigitContractType, FixedEntrySmartState>>>({});
     const fixedEntryManualRevisionRef = useRef<Partial<Record<DigitContractType, number>>>({});
     const lastStrategySignalRef = useRef<Record<string, string>>({});
@@ -674,6 +684,10 @@ const DigitTradingLabInner = () => {
             fireTradeRef.current(ct, generation);
         }, Math.max(0, requestedDueAt - Date.now()));
     }, []);
+    const scheduleFastTrade = useCallback((ct: DigitContractType, generation: number) => {
+        fastTriggerRevisionRef.current[ct] += 1;
+        scheduleTrade(ct, generation, 0);
+    }, [scheduleTrade]);
 
     // Purchase-in-flight guard per contract type (serializes proposal/buy at every speed)
     const purchaseInFlightRef = useRef<Record<DigitContractType, boolean>>({
@@ -700,9 +714,9 @@ const DigitTradingLabInner = () => {
             const isIndependentPortfolio = ct === 'strategy_builder' && strategyExecutionSettingsRef.current.mode === 'multiple';
             if (!isIndependentPortfolio && !canOpenBeforeSettlement(config.tickSpeed, config.mmType) && session.isWaitingForSettlement) return;
             if (config.tradeLimit > 0 && session.totalTrades + openContractCountRef.current[ct] >= config.tradeLimit) return;
-            scheduleTrade(ct, runGenerationRef.current[ct], 0);
+            scheduleFastTrade(ct, runGenerationRef.current[ct]);
         });
-    }, [quotes, scheduleTrade]);
+    }, [quotes, scheduleFastTrade]);
 
     // ── Entry condition refs for matches/differs ──
     // Tracks the previous digit count snapshot to detect changes
@@ -1602,8 +1616,8 @@ const DigitTradingLabInner = () => {
         }
 
         if (isFast && canOverlapContracts) {
-            const revision = quoteRevisionRef.current;
-            if (fastTradeRevisionRef.current[ct] >= revision) return;
+            const revision = fastTriggerRevisionRef.current[ct];
+            if (!shouldConsumeFastTrigger(fastTradeRevisionRef.current[ct], revision)) return;
             fastTradeRevisionRef.current[ct] = revision;
         }
 
@@ -1956,6 +1970,7 @@ const DigitTradingLabInner = () => {
                 durationUnit: tradeDurationUnit,
             }, {
                 shouldContinue: () => runGenerationRef.current[ct] === generation && runningLoopRef.current[ct],
+                useHotProposal: isFast,
             });
             if (result && !result.error) break; // success
             lastError = result?.error || 'Unknown error';
@@ -2063,7 +2078,7 @@ const DigitTradingLabInner = () => {
                                     !purchaseInFlightRef.current.strategy_builder &&
                                     (canOverlap || !liveSession.isWaitingForSettlement)
                                 ) {
-                                    scheduleTrade('strategy_builder', runGenerationRef.current.strategy_builder, 0);
+                                    scheduleFastTrade('strategy_builder', runGenerationRef.current.strategy_builder);
                                 }
                             };
 
@@ -2263,7 +2278,7 @@ const DigitTradingLabInner = () => {
         const { unsubscribe } = subscribeToContractSettlement(
             result.contract_id,
             (profit: number, settledContract: Record<string, unknown> | null) => {
-                if (isMultipleStrategies) strategySettlementUnsubsRef.current.delete(settlementUnsubscribe);
+                strategySettlementUnsubsRef.current.delete(settlementUnsubscribe);
                 if (runGenerationRef.current[ct] !== generation) return;
                 openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
                 // Read LATEST config/session from refs
@@ -2482,7 +2497,7 @@ const DigitTradingLabInner = () => {
             },
             tradeDurationUnit !== 't' ? 5000 : getSettlementPollInterval(config.tickSpeed),
             // onLiveUpdate: forward real-time contract updates to summary card's ProgressSlider
-            (liveContract: Record<string, unknown>) => {
+            isTicks ? undefined : (liveContract: Record<string, unknown>) => {
                 if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) return;
                 emitContract({
                     ...liveContract,
@@ -2514,9 +2529,9 @@ const DigitTradingLabInner = () => {
         );
         settlementUnsubscribe = unsubscribe;
 
-        if (isMultipleStrategies) strategySettlementUnsubsRef.current.add(unsubscribe);
-        else unsubRefs.current[ct] = unsubscribe;
-    }, [currentCurrency, client.balance, client.loginid, evaluateFixedEntryPoint, executeHedgeTrade, requestStrategyScannerRestart, resolvePathActionResult, resolveStrategySignal, run_panel, scheduleTrade, tickCount, updateSession]);
+        strategySettlementUnsubsRef.current.add(unsubscribe);
+        if (!canOverlapContracts && !isMultipleStrategies) unsubRefs.current[ct] = unsubscribe;
+    }, [currentCurrency, client.balance, client.loginid, evaluateFixedEntryPoint, executeHedgeTrade, requestStrategyScannerRestart, resolvePathActionResult, resolveStrategySignal, run_panel, scheduleFastTrade, scheduleTrade, tickCount, updateSession]);
 
     fireTradeRef.current = fireTrade;
 
@@ -2545,7 +2560,9 @@ const DigitTradingLabInner = () => {
 
         const generation = runGenerationRef.current[ct] + 1;
         runGenerationRef.current[ct] = generation;
-        fastTradeRevisionRef.current[ct] = quoteRevisionRef.current;
+        fastTradeRevisionRef.current[ct] = 0;
+        fastTriggerRevisionRef.current[ct] = 0;
+        clearHotProposalSubscriptions();
         runningLoopRef.current[ct] = true;
         openContractCountRef.current[ct] = 0;
         continuousExecutionReadyRef.current[ct] = false;
@@ -2631,6 +2648,9 @@ const DigitTradingLabInner = () => {
     const stopTrading = useCallback((ct: DigitContractType, fromDrawer = false) => {
         runGenerationRef.current[ct] += 1;
         runningLoopRef.current[ct] = false;
+        clearHotProposalSubscriptions();
+        strategySettlementUnsubsRef.current.forEach(unsubscribe => unsubscribe());
+        strategySettlementUnsubsRef.current.clear();
         openContractCountRef.current[ct] = 0;
         continuousExecutionReadyRef.current[ct] = false;
         continuousRecoveryAnalysisPendingRef.current[ct] = false;
@@ -2665,8 +2685,6 @@ const DigitTradingLabInner = () => {
             strategySignalLatchesRef.current = {};
             strategyResolutionInFlightRef.current = false;
             strategyAutoScannerCleanupRef.current();
-            strategySettlementUnsubsRef.current.forEach(unsubscribe => unsubscribe());
-            strategySettlementUnsubsRef.current.clear();
             strategyLegSessionsRef.current = {};
             strategyOpenContractCountRef.current = {};
             strategyNextEligibleAtRef.current = {};
@@ -2764,6 +2782,7 @@ const DigitTradingLabInner = () => {
             Object.values(unsubRefs.current).forEach(unsub => unsub?.());
             strategySettlementUnsubsRef.current.forEach(unsubscribe => unsubscribe());
             strategySettlementUnsubsRef.current.clear();
+            clearHotProposalSubscriptions();
             try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
             try {
                 observer.unregister('bot.contract', summary_card?.onBotContractEvent);
@@ -3293,7 +3312,7 @@ const DigitTradingLabInner = () => {
                                     triggeredGroupIndex,
                                 });
                                 if (configsRef.current.strategy_builder.tickSpeed === 'fast') {
-                                    scheduleTrade('strategy_builder', runGenerationRef.current.strategy_builder, 0);
+                                    scheduleFastTrade('strategy_builder', runGenerationRef.current.strategy_builder);
                                 }
                             }
                         }
@@ -3463,7 +3482,7 @@ const DigitTradingLabInner = () => {
         sessions.strategy_builder.isRunning,
         strategies,
         strategyExecutionSettings,
-        scheduleTrade,
+        scheduleFastTrade,
         strategyScannerGeneration,
     ]);
 

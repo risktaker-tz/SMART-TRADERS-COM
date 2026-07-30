@@ -297,9 +297,9 @@ export function getMmDefaultParam(mmType: MmType): number {
 
 // ───────────── Tick Speed helpers ─────────────
 export const TICK_SPEED_OPTIONS: { value: TickSpeed; label: string; description: string }[] = [
-    { value: 'normal', label: 'Normal', description: 'Standard result-serial execution with a 1.2 second pause' },
-    { value: 'medium', label: 'Medium', description: 'Controlled execution every 0.35 seconds while results settle in the background' },
-    { value: 'fast', label: 'Fast Tick', description: 'One eligible execution on every fresh websocket tick' },
+    { value: 'normal', label: 'Normal', description: 'Wait for settlement, then pause 1.2 seconds before the next execution' },
+    { value: 'medium', label: 'Medium', description: 'Use a controlled 0.35 second execution cadence' },
+    { value: 'fast', label: 'Fast Tick', description: 'Use a hot proposal for one purchase attempt on every fresh websocket tick' },
 ];
 
 export function getTickDelay(speed: TickSpeed): number {
@@ -312,6 +312,10 @@ export function getTickDelay(speed: TickSpeed): number {
 
 export function shouldReplaceScheduledTrade(existingDueAt: number | null, requestedDueAt: number): boolean {
     return existingDueAt === null || requestedDueAt < existingDueAt;
+}
+
+export function shouldConsumeFastTrigger(lastConsumedRevision: number, triggerRevision: number): boolean {
+    return triggerRevision > lastConsumedRevision;
 }
 
 export function shouldUseChartFastTickDriver(
@@ -559,12 +563,13 @@ export function calculateNextStake(
 }
 
 /**
- * Only result-independent fixed-stake trades may safely overlap settlement.
- * Result-dependent stake modes stay serial so every next stake uses the latest
- * settled outcome; medium and fast resume at their selected pace afterwards.
+ * Medium overlaps only result-independent trades. Fast Tick mirrors the XML
+ * engine: it keeps executing from the latest settled stake while earlier
+ * contracts remain open, then applies each result in settlement order.
  */
 export function canOpenBeforeSettlement(speed: TickSpeed, mmType: MmType): boolean {
-    return speed !== 'normal' && mmType === 'none';
+    if (speed === 'fast') return true;
+    return speed === 'medium' && mmType === 'none';
 }
 
 export function isContinuousExecutionMode(mode: ExecutionMode): boolean {
@@ -1200,6 +1205,139 @@ export interface DigitContractPurchaseResult {
 
 export interface PurchaseExecutionControl {
     shouldContinue?: () => boolean;
+    useHotProposal?: boolean;
+}
+
+type HotProposal = {
+    id: string;
+    askPrice: number;
+};
+
+type HotProposalStream = {
+    latest: HotProposal | null;
+    lastConsumedId: string | null;
+    subscriptionId: string | null;
+    messageSubscription: { unsubscribe?: () => void } | null;
+    initializing: Promise<HotProposal | null> | null;
+    waiters: Set<(proposal: HotProposal | null) => void>;
+};
+
+const hotProposalStreams = new Map<string, HotProposalStream>();
+
+export function getHotProposalKey(params: DigitContractPurchaseParams): string {
+    return [
+        params.symbol,
+        params.currency,
+        params.stake.toFixed(2),
+        params.contractType,
+        params.barrier ?? '',
+        params.duration,
+        params.durationUnit || 't',
+    ].join('|');
+}
+
+function makeProposalRequest(params: DigitContractPurchaseParams, subscribe = false): Record<string, unknown> {
+    const proposalReq: Record<string, unknown> = {
+        proposal: 1,
+        amount: params.stake,
+        basis: 'stake',
+        contract_type: params.contractType,
+        currency: params.currency,
+        duration: params.duration,
+        duration_unit: params.durationUnit || 't',
+        symbol: params.symbol,
+    };
+    if (NEEDS_BARRIER.has(params.contractType) && params.barrier !== undefined) {
+        proposalReq.barrier = String(params.barrier);
+    }
+    if (subscribe) proposalReq.subscribe = 1;
+    return proposalReq;
+}
+
+function normalizeProposal(response: any, fallbackStake: number): HotProposal | null {
+    const id = String(response?.proposal?.id || '');
+    if (!id) return null;
+    return {
+        id,
+        askPrice: parseFloat(response?.proposal?.ask_price) || fallbackStake,
+    };
+}
+
+function publishHotProposal(stream: HotProposalStream, proposal: HotProposal | null) {
+    if (proposal) stream.latest = proposal;
+    if (!proposal || proposal.id === stream.lastConsumedId) return;
+    const waiters = [...stream.waiters];
+    stream.waiters.clear();
+    waiters.forEach(resolve => resolve(proposal));
+}
+
+async function initializeHotProposalStream(
+    params: DigitContractPurchaseParams,
+    stream: HotProposalStream,
+): Promise<HotProposal | null> {
+    if (!api_base?.api) return null;
+    const response: any = await api_base.api.send(makeProposalRequest(params, true));
+    if (response?.error) return null;
+    stream.subscriptionId = response?.subscription?.id ?? null;
+    const initial = normalizeProposal(response, params.stake);
+    publishHotProposal(stream, initial);
+    stream.messageSubscription = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
+        if (data?.msg_type !== 'proposal' || !data?.proposal) return;
+        if (stream.subscriptionId && data?.subscription?.id !== stream.subscriptionId) return;
+        publishHotProposal(stream, normalizeProposal(data, params.stake));
+    }) ?? null;
+    return initial;
+}
+
+async function takeHotProposal(params: DigitContractPurchaseParams): Promise<HotProposal | null> {
+    const key = getHotProposalKey(params);
+    let stream = hotProposalStreams.get(key);
+    if (!stream) {
+        stream = {
+            latest: null,
+            lastConsumedId: null,
+            subscriptionId: null,
+            messageSubscription: null,
+            initializing: null,
+            waiters: new Set(),
+        };
+        hotProposalStreams.set(key, stream);
+    }
+    if (!stream.initializing && !stream.subscriptionId) {
+        stream.initializing = initializeHotProposalStream(params, stream).finally(() => {
+            if (stream) stream.initializing = null;
+        });
+    }
+    if (stream.initializing) await stream.initializing;
+    if (stream.latest && stream.latest.id !== stream.lastConsumedId) {
+        stream.lastConsumedId = stream.latest.id;
+        return stream.latest;
+    }
+    const proposal = await new Promise<HotProposal | null>(resolve => {
+        const onProposal = (next: HotProposal | null) => {
+            clearTimeout(timeout);
+            resolve(next);
+        };
+        const timeout = setTimeout(() => {
+            stream?.waiters.delete(onProposal);
+            resolve(null);
+        }, 350);
+        stream?.waiters.add(onProposal);
+    });
+    if (proposal && stream) stream.lastConsumedId = proposal.id;
+    return proposal;
+}
+
+export function clearHotProposalSubscriptions(): void {
+    hotProposalStreams.forEach(stream => {
+        stream.waiters.forEach(resolve => resolve(null));
+        stream.waiters.clear();
+        stream.messageSubscription?.unsubscribe?.();
+        if (stream.subscriptionId && api_base?.api) {
+            try { api_base.api.send({ forget: stream.subscriptionId }); } catch { /* best-effort */ }
+        }
+    });
+    hotProposalStreams.clear();
 }
 
 export async function purchaseDigitContract(
@@ -1208,29 +1346,17 @@ export async function purchaseDigitContract(
 ): Promise<DigitContractPurchaseResult | null> {
     if (!api_base?.api) return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'API not connected' };
 
-    const durationUnit = params.durationUnit || 't';
-
     // ── Step 1: Get a proposal (validates availability + gets price) ──
-    const proposalReq: Record<string, unknown> = {
-        proposal: 1,
-        amount: params.stake,
-        basis: 'stake',
-        contract_type: params.contractType,
-        currency: params.currency,
-        duration: params.duration,
-        duration_unit: durationUnit,
-        symbol: params.symbol,
-    };
-
-    if (NEEDS_BARRIER.has(params.contractType) && params.barrier !== undefined) {
-        proposalReq.barrier = String(params.barrier);
-    }
+    const proposalReq = makeProposalRequest(params);
 
     let proposalId: string | undefined;
     let askPrice: number = params.stake;
 
     try {
-        const proposalResp: any = await api_base.api.send(proposalReq);
+        const hotProposal = control.useHotProposal ? await takeHotProposal(params) : null;
+        const proposalResp: any = hotProposal
+            ? { proposal: { id: hotProposal.id, ask_price: hotProposal.askPrice } }
+            : await api_base.api.send(proposalReq);
         if (proposalResp?.error) {
             const errMsg = proposalResp.error.message || proposalResp.error.code || 'Proposal rejected';
             return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: `Proposal rejected: ${String(errMsg)}` };

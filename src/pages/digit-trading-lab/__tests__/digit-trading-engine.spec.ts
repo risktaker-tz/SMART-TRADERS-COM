@@ -5,12 +5,14 @@ import {
     canOpenBeforeSettlement,
     calculateNextStake,
     checkSecondLeastToLeastCondition,
+    clearHotProposalSubscriptions,
     ContractTypeConfig,
     DEFAULT_CONFIG,
     DEFAULT_SESSION,
     discoverDigitMarkets,
     discoverStrategyMarkets,
     getLastDigitForSymbol,
+    getHotProposalKey,
     getPreferredAutoMarketCandidateIndex,
     getTickDelay,
     isContinuousExecutionMode,
@@ -19,6 +21,7 @@ import {
     purchaseDigitContract,
     purchaseDigitContractsBatch,
     rotateAutoMarketsAfterSymbol,
+    shouldConsumeFastTrigger,
     shouldReplaceScheduledTrade,
     shouldRetryPurchaseAttempt,
     shouldResumeAnalysisAfterCycleReset,
@@ -118,6 +121,12 @@ describe('Trading Lab purchase serialization', () => {
         expect(shouldReplaceScheduledTrade(1350, 1000)).toBe(true);
     });
 
+    it('consumes each authoritative fast tick revision exactly once', () => {
+        expect(shouldConsumeFastTrigger(4, 5)).toBe(true);
+        expect(shouldConsumeFastTrigger(5, 5)).toBe(false);
+        expect(shouldConsumeFastTrigger(6, 5)).toBe(false);
+    });
+
     it('uses exactly one fast tick driver for every strategy phase', () => {
         expect(shouldUseChartFastTickDriver('over_under', false, false, false)).toBe(true);
         expect(shouldUseChartFastTickDriver('strategy_builder', false, false, false)).toBe(true);
@@ -153,15 +162,15 @@ describe('Trading Lab purchase serialization', () => {
         expect(markets.map(market => market.symbol)).toEqual(['1HZ10V', 'R_25', 'R_50']);
     });
 
-    it('only overlaps result-independent trades so money management follows settlement order', () => {
+    it('keeps Medium settlement-safe for money management while Fast mirrors XML overlap', () => {
         expect(canOpenBeforeSettlement('normal', 'none')).toBe(false);
         expect(canOpenBeforeSettlement('medium', 'none')).toBe(true);
         expect(canOpenBeforeSettlement('fast', 'none')).toBe(true);
         expect(canOpenBeforeSettlement('medium', 'martingale')).toBe(false);
-        expect(canOpenBeforeSettlement('fast', 'percentage')).toBe(false);
+        expect(canOpenBeforeSettlement('fast', 'percentage')).toBe(true);
         expect(canOpenBeforeSettlement('normal', 'cwr')).toBe(false);
         expect(canOpenBeforeSettlement('medium', 'cwr')).toBe(false);
-        expect(canOpenBeforeSettlement('fast', 'cwr')).toBe(false);
+        expect(canOpenBeforeSettlement('fast', 'cwr')).toBe(true);
     });
 
     it('retries proposal failures but never retries an ambiguous submitted buy', () => {
@@ -584,6 +593,55 @@ describe('Trading Lab risk limits', () => {
 });
 
 describe('Trading Lab proposal payloads', () => {
+    it('keys hot proposals by every field that changes contract pricing', () => {
+        const base = {
+            symbol: 'R_100',
+            currency: 'USD',
+            stake: 0.35,
+            contractType: 'DIGITOVER',
+            barrier: 5,
+            duration: 1,
+            durationUnit: 't' as const,
+        };
+
+        expect(getHotProposalKey(base)).not.toBe(getHotProposalKey({ ...base, symbol: 'R_50' }));
+        expect(getHotProposalKey(base)).not.toBe(getHotProposalKey({ ...base, stake: 0.7 }));
+        expect(getHotProposalKey(base)).not.toBe(getHotProposalKey({ ...base, barrier: 4 }));
+    });
+
+    it('opens a subscribed hot proposal stream for Fast Tick purchases', async () => {
+        const unsubscribe = jest.fn();
+        const send = jest.fn()
+            .mockResolvedValueOnce({
+                proposal: { id: 'hot-proposal-1', ask_price: '0.35' },
+                subscription: { id: 'hot-sub-1' },
+            })
+            .mockResolvedValueOnce({ buy: { contract_id: 'hot-contract-1', buy_price: '0.35' } });
+        (api_base as unknown as {
+            api: {
+                send: jest.Mock;
+                onMessage: jest.Mock;
+            };
+        }).api = {
+            send,
+            onMessage: jest.fn(() => ({ subscribe: jest.fn(() => ({ unsubscribe })) })),
+        };
+
+        await purchaseDigitContract({
+            symbol: 'R_100',
+            currency: 'USD',
+            stake: 0.35,
+            contractType: 'DIGITEVEN',
+            duration: 1,
+            durationUnit: 't',
+        }, { useHotProposal: true });
+
+        expect(send.mock.calls[0][0]).toMatchObject({ proposal: 1, subscribe: 1 });
+        expect(send.mock.calls[1][0]).toEqual({ buy: 'hot-proposal-1', price: 0.35 });
+        clearHotProposalSubscriptions();
+        expect(unsubscribe).toHaveBeenCalledTimes(1);
+    });
+
     it('omits barrier for contracts that do not accept one', async () => {
         const send = jest.fn()
             .mockResolvedValueOnce({ proposal: { id: 'proposal-1', ask_price: '0.35' } })
