@@ -7123,10 +7123,8 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 updateConfig(contractType, {
                                     mmType: newMm,
                                     mmParam: getMmDefaultParam(newMm),
-                                    activationTrigger:
-                                        newMm === 'none' || newMm === 'cwr' ? null : config.activationTrigger || 'loss',
+                                    activationTrigger: newMm === 'none' ? null : config.activationTrigger || 'loss',
                                     activationCount: Math.max(1, Math.round(config.activationCount || 1)),
-                                    resetStakeEnabled: newMm === 'cwr' ? false : config.resetStakeEnabled,
                                 });
                             }}
                         />
@@ -7152,38 +7150,32 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 step={config.mmType === 'percentage' ? 0.01 : 0.1}
                             />
                         )}
-                        {['compound_win', 'compound_loss'].includes(config.mmType) && (
+                        {['compound_win', 'compound_loss', 'cwr'].includes(config.mmType) && (
                             <div className='dtl__mm-field'>
                                 <Text size='xs' color='less-prominent'>Mode</Text>
                                 <div className='dtl__mm-mode-badge'>
                                     <Text size='xs' color='prominent'>
-                                        {config.mmType === 'compound_win' ? 'Accumulated Wins + Base Stake' : 'Loss Streak + Base Stake'}
+                                        {config.mmType === 'compound_win'
+                                            ? 'Accumulated Wins + Base Stake'
+                                            : config.mmType === 'compound_loss'
+                                                ? 'Loss Streak + Base Stake'
+                                                : 'Compound Wins + Recovery Reset'}
                                     </Text>
                                 </div>
                                 <Text size='xxs' color='less-prominent' className='dtl__mm-mode-hint'>
                                     {config.mmType === 'compound_win'
                                         ? 'Next stake = base stake + qualifying accumulated win profit.'
-                                        : 'Next stake = base stake + the active loss streak. Resets after a win.'}
+                                        : config.mmType === 'compound_loss'
+                                            ? 'Next stake = base stake + the active loss streak. Resets after a win.'
+                                            : 'Each settled win is added to the active stake. Recovery begins only when your activation rule is met.'}
                                 </Text>
                             </div>
                         )}
                         {config.mmType === 'cwr' && (
                             <>
-                                <NumberField
-                                    label='Win Compounding'
-                                    hint='Add this percentage of base stake after each cycle win'
-                                    value={config.cwrCompoundingPercent}
-                                    onChange={value => updateConfig(contractType, {
-                                        cwrCompoundingPercent: Math.max(0, value),
-                                    })}
-                                    min={0}
-                                    max={100}
-                                    step={0.1}
-                                    suffix='%'
-                                />
                                 <DropdownField
                                     label='Recovery Strategy'
-                                    hint='Choose how stakes behave during recovery'
+                                    hint='How stake is calculated after the activation rule starts recovery'
                                     value={config.cwrRecoveryMode}
                                     options={CWR_RECOVERY_OPTIONS.map(option => ({
                                         value: option.value,
@@ -7211,22 +7203,12 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                         suffix={config.cwrRecoveryMode === 'percentage_balance' ? '%' : undefined}
                                     />
                                 )}
-                                <NumberField
-                                    label='Cycle Profit Target ($)'
-                                    hint='Reset to base stake when cycle-relative profit reaches this amount'
-                                    value={config.cwrProfitTarget}
-                                    onChange={value => updateConfig(contractType, {
-                                        cwrProfitTarget: Math.max(0.01, value),
-                                    })}
-                                    min={0.01}
-                                    step={0.1}
-                                />
                             </>
                         )}
                     </div>
 
                     {/* Activation levels (shown when MM is not None) */}
-                    {config.mmType !== 'none' && config.mmType !== 'cwr' && (
+                    {config.mmType !== 'none' && (
                         <div className='dtl__mm-row dtl__mm-row--activation'>
                             <div className='dtl__mm-field dtl__mm-field--full'>
                                 <Text size='s' color='less-prominent'>When to Apply Money Management</Text>
