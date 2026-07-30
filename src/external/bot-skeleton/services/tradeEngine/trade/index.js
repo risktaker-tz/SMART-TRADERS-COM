@@ -16,6 +16,7 @@ import {
     createManagedMoneyState,
     normalizeManagedMoneyConfig,
     resolveBalancePercentageStake,
+    roundStake,
 } from '../utils/managed-money-management';
 import { normalizePredictionHedgeConfig, syncPredictionHedgeContractTypes } from '../utils/prediction-hedge-runtime';
 import Balance from './Balance';
@@ -227,7 +228,11 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
     applyManagedStake(amount) {
         // External MM guard: if external MM is active, skip Blockly-managed stake
         if (window.BinaryBotExternalMM && window.BinaryBotExternalMM.active) {
-            return this.tradeOptions?.amount || amount;
+            const externalStake = roundStake(this.tradeOptions?.amount || amount);
+            if (this.tradeOptions) {
+                this.tradeOptions.amount = externalStake;
+            }
+            return externalStake;
         }
         const state = this.ensureManagedStakeState();
         const numericAmount = Number(amount);
@@ -235,7 +240,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             return this.getManagedStake();
         }
         const cappedAmount = state.maxStake ? Math.min(numericAmount, state.maxStake) : numericAmount;
-        state.currentStake = Number(cappedAmount.toFixed(8));
+        state.currentStake = roundStake(cappedAmount);
         if (this.tradeOptions) {
             this.tradeOptions.amount = state.currentStake;
         }
@@ -248,8 +253,8 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
             return this.getManagedStake();
         }
-        state.baseStake = numericAmount;
-        return this.applyManagedStake(numericAmount);
+        state.baseStake = roundStake(numericAmount);
+        return this.applyManagedStake(state.baseStake);
     }
 
     applyManagedMartingale(factor = 2) {
@@ -285,7 +290,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
 
     getManagedStake() {
         const state = this.ensureManagedStakeState();
-        return Number(state.currentStake || this.tradeOptions?.amount || 1);
+        return roundStake(state.currentStake || this.tradeOptions?.amount || 1);
     }
 
     configureManagedStakeModule(mode = 'fixed', fixedStake = 1, percentage = 10) {
@@ -434,7 +439,9 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const enabled = Boolean(config.enabled);
         const baseStakeValue = Number(config.baseStake);
         const fallbackStake = Number(this.tradeOptions?.amount || this.getManagedStake() || 1);
-        const baseStake = Number.isFinite(baseStakeValue) && baseStakeValue > 0 ? baseStakeValue : fallbackStake;
+        const baseStake = roundStake(
+            Number.isFinite(baseStakeValue) && baseStakeValue > 0 ? baseStakeValue : fallbackStake
+        );
         const factorValue = Number(config.factor);
         const factor = Number.isFinite(factorValue) && factorValue > 0 ? factorValue : 2;
         const cycleTargetValue = Number(config.cycleTarget);
@@ -461,7 +468,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
     getIndependentPositionStake(contractType, index = 0, symbol = '') {
         const recovery = this.independentPositionRecovery;
         if (!recovery?.enabled) {
-            return Number(this.tradeOptions?.amount || this.getManagedStake() || 1);
+            return roundStake(this.tradeOptions?.amount || this.getManagedStake() || 1);
         }
 
         const key = this.normalizeIndependentPositionKey(contractType, index, symbol);
@@ -477,7 +484,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             recovery.martingaleSteps[key] = 0;
         }
 
-        return Number(recovery.positionStakes[key]);
+        return roundStake(recovery.positionStakes[key]);
     }
 
     updateIndependentPositionRecovery(hedgeResult) {
@@ -486,7 +493,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             return recovery;
         }
 
-        const baseStake = Number(recovery.baseStake || this.tradeOptions?.amount || 1);
+        const baseStake = roundStake(recovery.baseStake || this.tradeOptions?.amount || 1);
         const legs = hedgeResult.legs || {};
         const recoveryMessages = [];
 
@@ -509,7 +516,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                     Number.isFinite(configuredFactor) && configuredFactor > 0
                         ? configuredFactor
                         : Number(recovery.factor || 2);
-                const nextStake = Number((currentStake * factor).toFixed(8));
+                const nextStake = roundStake(currentStake * factor);
                 const nextStep = Math.max(0, Number(recovery.martingaleSteps[key]) || 0) + 1;
                 recovery.positionStakes[key] = nextStake;
                 recovery.positionResults[key] = 'loss';
@@ -865,7 +872,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             recovery.legStakes[key] = recovery.baseStake;
         }
 
-        return Number(recovery.legStakes[key]);
+        return roundStake(recovery.legStakes[key]);
     }
 
     updateConfiguredHedgeLegRecovery(hedgeResult) {
@@ -874,7 +881,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             return recovery;
         }
 
-        const baseStake = Number(recovery.baseStake || this.tradeOptions?.amount || 1);
+        const baseStake = roundStake(recovery.baseStake || this.tradeOptions?.amount || 1);
         const factor = Number(recovery.factor || 2);
         const legs = hedgeResult.legs || {};
         const legEntries = Object.entries(legs);
@@ -953,10 +960,10 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                         );
                         break;
                     case 'add':
-                        recovery.legStakes[key] = Number((baseStake + parameter * lossCount).toFixed(8));
+                        recovery.legStakes[key] = roundStake(baseStake + parameter * lossCount);
                         break;
                     case 'compound_loss':
-                        recovery.legStakes[key] = Number((baseStake + accumulatedLoss).toFixed(8));
+                        recovery.legStakes[key] = roundStake(baseStake + accumulatedLoss);
                         break;
                     case 'compound_win':
                         recovery.legStakes[key] = baseStake;
@@ -969,17 +976,17 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                                 baseStake
                             );
                         } else if (policy.recoveryMode === 'add') {
-                            recovery.legStakes[key] = Number((baseStake + parameter * lossCount).toFixed(8));
+                            recovery.legStakes[key] = roundStake(baseStake + parameter * lossCount);
                         } else {
-                            recovery.legStakes[key] = Number(
-                                (baseStake * Math.pow(Math.max(1, parameter), lossCount)).toFixed(8)
+                            recovery.legStakes[key] = roundStake(
+                                baseStake * Math.pow(Math.max(1, parameter), lossCount)
                             );
                         }
                         break;
                     case 'martingale':
                     default:
-                        recovery.legStakes[key] = Number(
-                            (baseStake * Math.pow(Math.max(1, parameter), lossCount)).toFixed(8)
+                        recovery.legStakes[key] = roundStake(
+                            baseStake * Math.pow(Math.max(1, parameter), lossCount)
                         );
                         break;
                 }
@@ -1126,7 +1133,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
     async prepareAccumulatorLiveRange(config = {}) {
         const state = this.ensureAccumulatorRuntime();
         const growthRate = this.normalizeAccumulatorGrowthRate(config.growthRate ?? this.tradeOptions?.growth_rate);
-        const stake = Number(config.stake || this.tradeOptions?.amount || 1);
+        const stake = roundStake(config.stake || this.tradeOptions?.amount || 1);
         const symbol = config.symbol || this.tradeOptions?.symbol || this.options?.symbol;
         const currency =
             this.tradeOptions?.currency || this.accountInfo?.currency || api_base.account_info?.currency || 'USD';

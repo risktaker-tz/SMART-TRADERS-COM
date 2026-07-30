@@ -1,4 +1,4 @@
-const roundStake = value => Number(Math.max(0.35, Number(value) || 0.35).toFixed(8));
+export const roundStake = value => Number(Math.max(0.35, Number(value) || 0.35).toFixed(2));
 
 export const normalizeManagedMoneyConfig = config => ({
     system: String(config?.system || 'none'),
@@ -27,7 +27,9 @@ export const resolveBalancePercentageStake = (balance, percentage, fallback = 0.
     if (!Number.isFinite(numericBalance) || numericBalance <= 0) return roundStake(fallback);
     const calculatedStake = (numericBalance * Math.min(100, Math.max(0.01, percentage))) / 100;
     if (calculatedStake >= 0.35) return roundStake(calculatedStake);
-    if (numericBalance >= 0.35 && numericBalance < 0.7) return Number(numericBalance.toFixed(8));
+    if (numericBalance >= 0.35 && numericBalance < 0.7) {
+        return Math.max(0.35, Math.floor(numericBalance * 100) / 100);
+    }
     return 0.35;
 };
 

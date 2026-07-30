@@ -3,6 +3,7 @@ import {
     applyManagedMoneyResult,
     createManagedMoneyState,
     resolveBalancePercentageStake,
+    roundStake,
 } from '../managed-money-management';
 
 describe('XML bot managed money management', () => {
@@ -53,6 +54,15 @@ describe('XML bot managed money management', () => {
 
     it('keeps the configured percentage when its result is tradeable', () => {
         expect(resolveBalancePercentageStake(10, 5)).toBe(0.5);
+    });
+
+    it('limits fixed and percentage stakes to two decimal places', () => {
+        expect(roundStake(1.23456)).toBe(1.23);
+        expect(resolveBalancePercentageStake(123.456, 3.33)).toBe(4.11);
+    });
+
+    it('does not round a low full-margin stake above the available balance', () => {
+        expect(resolveBalancePercentageStake(0.6789, 10)).toBe(0.67);
     });
 
     it('compounds wins and resets CWR after the first recovery win', () => {
