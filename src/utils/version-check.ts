@@ -14,6 +14,8 @@ const AUTH_STORAGE_KEYS = new Set([
     'session_token',
     'account_type',
     'client.email',
+    'deriv_oauth_state',
+    'deriv_oauth_code_verifier',
 ]);
 
 const AUTH_COOKIE_KEYS = new Set(['logged_state', 'session_token']);

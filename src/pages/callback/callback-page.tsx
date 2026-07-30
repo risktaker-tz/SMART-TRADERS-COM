@@ -1,6 +1,4 @@
-import { useEffect, useState } from 'react';
-import { generateDerivApiInstance } from '@/external/bot-skeleton/services/api/appId';
-import { observer as globalObserver } from '@/external/bot-skeleton/utils/observer';
+import { useEffect, useRef, useState } from 'react';
 import { clearAuthData, setLoggedInCookie } from '@/utils/auth-utils';
 import {
     clearStoredOauthState,
@@ -9,15 +7,31 @@ import {
     getStoredOauthCodeVerifier,
     getStoredOauthState,
 } from '@/utils/deriv-oauth';
-import { clearInvalidTokenParams } from '@/utils/url-utils';
 import { Button } from '@deriv-com/ui';
 import { Localize } from '@deriv-com/translations';
+
+const AUTH_REQUEST_TIMEOUT_MS = 15000;
+
+const fetchWithTimeout = async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), AUTH_REQUEST_TIMEOUT_MS);
+
+    try {
+        return await fetch(input, { ...init, signal: controller.signal });
+    } finally {
+        window.clearTimeout(timeoutId);
+    }
+};
 
 const CallbackPage = () => {
     const [isProcessing, setIsProcessing] = useState(true);
     const [error, setError] = useState<string | null>(null);
+    const hasProcessedCallback = useRef(false);
 
     useEffect(() => {
+        if (hasProcessedCallback.current) return;
+        hasProcessedCallback.current = true;
+
         const normalizeAccount = (account: Record<string, any>, token: string, fallbackCurrency = 'USD') => {
             const loginid = getAccountLoginId(account);
             if (!loginid) return null;
@@ -171,7 +185,7 @@ const CallbackPage = () => {
                 throw new Error('OAuth login session expired. Please try logging in again.');
             }
 
-            const response = await fetch('/api/deriv-token', {
+            const response = await fetchWithTimeout('/api/deriv-token', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -188,20 +202,27 @@ const CallbackPage = () => {
             }
 
             clearStoredOauthState();
+            window.history.replaceState({}, document.title, '/callback');
 
-            const api = await generateDerivApiInstance();
-            if (!api) {
-                throw new Error('Failed to create API instance');
+            const accountsResponse = await fetchWithTimeout('https://api.derivws.com/trading/v1/options/accounts', {
+                method: 'GET',
+                headers: {
+                    Authorization: `Bearer ${tokenPayload.access_token}`,
+                    'Deriv-App-ID': clientId,
+                    'Content-Type': 'application/json',
+                },
+            });
+            const accountsPayload = await accountsResponse.json().catch(() => ({}));
+            if (!accountsResponse.ok) {
+                const accountError = accountsPayload?.errors?.[0];
+                throw new Error(accountError?.message || 'Unable to load your Deriv trading accounts.');
             }
 
-            const { authorize, error } = await api.authorize(tokenPayload.access_token);
-            api.disconnect();
-
-            if (error) {
-                throw new Error(`Authorization failed: ${error.message}`);
-            }
-
-            const rawAccounts = Array.isArray(authorize?.account_list) ? authorize.account_list : [authorize];
+            const rawAccounts = Array.isArray(accountsPayload?.data)
+                ? accountsPayload.data
+                : Array.isArray(accountsPayload?.accounts)
+                  ? accountsPayload.accounts
+                  : [];
             const user_accounts = rawAccounts
                 .map(account => normalizeAccount(account, tokenPayload.access_token))
                 .filter(Boolean)
@@ -224,6 +245,7 @@ const CallbackPage = () => {
 
                 const oauthError = urlParams.get('error_description') || urlParams.get('error');
                 if (oauthError) {
+                    window.history.replaceState({}, document.title, '/callback');
                     throw new Error(oauthError);
                 }
 
@@ -234,7 +256,13 @@ const CallbackPage = () => {
 
                 throw new Error('This login link is no longer supported. Please start a fresh Deriv login.');
             } catch (err) {
-                setError(err instanceof Error ? err.message : 'Unknown error');
+                const message =
+                    err instanceof DOMException && err.name === 'AbortError'
+                        ? 'Deriv login timed out. Please return and try again.'
+                        : err instanceof Error
+                          ? err.message
+                          : 'Unknown error';
+                setError(message);
                 setIsProcessing(false);
             }
         };
