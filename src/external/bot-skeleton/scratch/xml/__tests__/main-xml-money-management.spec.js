@@ -38,12 +38,39 @@ describe('default XML bot compatibility', () => {
     it('keeps prediction and entry extensions disabled by default', () => {
         const predictionMode = findBlock('trade_definition_prediction_mode');
         const entryTrigger = findBlock('trade_definition_entry_trigger');
+        const tradeDefinition = findBlock('trade_definition');
+        const tradeParameters = Array.from(tradeDefinition.getElementsByTagName('statement')).find(
+            statement => statement.getAttribute('name') === 'TRADE_OPTIONS'
+        );
+        const initialization = Array.from(tradeDefinition.getElementsByTagName('statement')).find(
+            statement => statement.getAttribute('name') === 'INITIALIZATION'
+        );
+        const tradeParameterTypes = Array.from(tradeParameters.getElementsByTagName('block')).map(block =>
+            block.getAttribute('type')
+        );
+        const initializationTypes = Array.from(initialization.getElementsByTagName('block')).map(block =>
+            block.getAttribute('type')
+        );
 
         expect(predictionMode).toBeTruthy();
         expect(predictionMode.getElementsByTagName('field')[0].textContent).toBe('standard');
         expect(predictionMode.getElementsByTagName('field')[1].textContent).toBe('none');
         expect(entryTrigger).toBeTruthy();
         expect(entryTrigger.getElementsByTagName('field')[0].textContent).toBe('none');
+        expect(tradeParameterTypes).toEqual([
+            'trade_definition_market',
+            'trade_definition_tradetype',
+            'trade_definition_contracttype',
+            'trade_definition_candleinterval',
+            'trade_definition_restartbuysell',
+            'trade_definition_restartonerror',
+        ]);
+        expect(initializationTypes).toEqual([
+            'trade_definition_stake',
+            'money_management_config',
+            'trade_definition_prediction_mode',
+            'trade_definition_entry_trigger',
+        ]);
     });
 
     it('declares the managed stake configuration variables globally', () => {

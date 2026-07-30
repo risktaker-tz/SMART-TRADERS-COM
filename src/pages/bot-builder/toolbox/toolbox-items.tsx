@@ -98,39 +98,26 @@ export const ToolboxItems = () =>
                                         <Block type='trade_definition_contracttype' deletable='false' movable='false'>
                                             <Field name='TYPE_LIST' />
                                             <Next>
-                                                <Block type='trade_definition_prediction_mode'>
-                                                    <Field name='PREDICTION_MODE'>standard</Field>
-                                                    <Field name='HEDGE_MODE'>none</Field>
+                                                <Block
+                                                    type='trade_definition_candleinterval'
+                                                    deletable='false'
+                                                    movable='false'
+                                                >
+                                                    <Field name='CANDLEINTERVAL_LIST'>60</Field>
                                                     <Next>
-                                                        <Block type='trade_definition_entry_trigger'>
-                                                            <Field name='MODE'>none</Field>
+                                                        <Block
+                                                            type='trade_definition_restartbuysell'
+                                                            deletable='false'
+                                                            movable='false'
+                                                        >
+                                                            <Field name='TIME_MACHINE_ENABLED'>FALSE</Field>
                                                             <Next>
                                                                 <Block
-                                                                    type='trade_definition_candleinterval'
+                                                                    type='trade_definition_restartonerror'
                                                                     deletable='false'
                                                                     movable='false'
                                                                 >
-                                                                    <Field name='CANDLEINTERVAL_LIST'>60</Field>
-                                                                    <Next>
-                                                                        <Block
-                                                                            type='trade_definition_restartbuysell'
-                                                                            deletable='false'
-                                                                            movable='false'
-                                                                        >
-                                                                            <Field name='TIME_MACHINE_ENABLED'>FALSE</Field>
-                                                                            <Next>
-                                                                                <Block
-                                                                                    type='trade_definition_restartonerror'
-                                                                                    deletable='false'
-                                                                                    movable='false'
-                                                                                >
-                                                                                    <Field name='RESTARTONERROR'>
-                                                                                        TRUE
-                                                                                    </Field>
-                                                                                </Block>
-                                                                            </Next>
-                                                                        </Block>
-                                                                    </Next>
+                                                                    <Field name='RESTARTONERROR'>TRUE</Field>
                                                                 </Block>
                                                             </Next>
                                                         </Block>
@@ -153,6 +140,17 @@ export const ToolboxItems = () =>
                                     <Field name='TRIGGER_COUNT'>1</Field>
                                     <Field name='TRIGGER'>loss</Field>
                                     <Field name='PARAMETER'>2</Field>
+                                    <Next>
+                                        <Block type='trade_definition_prediction_mode'>
+                                            <Field name='PREDICTION_MODE'>standard</Field>
+                                            <Field name='HEDGE_MODE'>none</Field>
+                                            <Next>
+                                                <Block type='trade_definition_entry_trigger'>
+                                                    <Field name='MODE'>none</Field>
+                                                </Block>
+                                            </Next>
+                                        </Block>
+                                    </Next>
                                 </Block>
                             </Next>
                         </Block>
