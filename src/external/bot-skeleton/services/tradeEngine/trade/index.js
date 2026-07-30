@@ -10,6 +10,12 @@ import { proposalsReady, start } from './state/actions';
 import * as constants from './state/constants';
 import rootReducer from './state/reducers';
 import { notify } from '../utils/broadcast';
+import {
+    applyManagedMoneyResult,
+    createManagedMoneyState,
+    normalizeManagedMoneyConfig,
+    resolveBalancePercentageStake,
+} from '../utils/managed-money-management';
 import Balance from './Balance';
 import OpenContract from './OpenContract';
 import Proposal from './Proposal';
@@ -98,6 +104,9 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
 
         this.initArgs = args;
         this.options = options;
+        this.moneyManagement = null;
+        this.managedStakeModule = null;
+        this.managedMoneyPolicy = null;
         
         // CRITICAL: Always update to latest account info before any operation
         // This ensures we use the currently selected account, not the account from block generation
@@ -269,6 +278,68 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
     getManagedStake() {
         const state = this.ensureManagedStakeState();
         return Number(state.currentStake || this.tradeOptions?.amount || 1);
+    }
+
+    configureManagedStakeModule(mode = 'fixed', fixedStake = 1, percentage = 10) {
+        const normalizedMode = mode === 'percentage' ? 'percentage' : 'fixed';
+        const signature = `${normalizedMode}:${Number(fixedStake)}:${Number(percentage)}`;
+        if (this.managedStakeModule?.signature === signature) return this.getManagedStake();
+
+        const balance = Number(this.getBalance('NUM') || 0);
+        const resolvedStake = normalizedMode === 'percentage'
+            ? resolveBalancePercentageStake(balance, Number(percentage) || 10, Number(fixedStake) || 1)
+            : Number(fixedStake) || 1;
+        this.managedStakeModule = { signature, mode: normalizedMode, fixedStake, percentage };
+        const currentStake = this.setManagedBaseStake(resolvedStake);
+        if (this.managedMoneyPolicy) {
+            this.managedMoneyPolicy.state = createManagedMoneyState(
+                this.managedMoneyPolicy.state.config,
+                currentStake
+            );
+        }
+        window.BinaryBotManagedVariables = {
+            ...(window.BinaryBotManagedVariables || {}),
+            stakeMode: normalizedMode,
+            baseStake: currentStake,
+            balancePercentage: Number(percentage) || 10,
+            currentStake,
+        };
+        return currentStake;
+    }
+
+    configureManagedMoneyManagement(config = {}) {
+        const normalized = normalizeManagedMoneyConfig(config);
+        const signature = JSON.stringify(normalized);
+        if (this.managedMoneyPolicy?.signature === signature) return this.getManagedStake();
+
+        const baseStake = this.ensureManagedStakeState().baseStake || this.getManagedStake();
+        this.managedMoneyPolicy = {
+            signature,
+            state: createManagedMoneyState(normalized, baseStake),
+        };
+        window.BinaryBotManagedVariables = {
+            ...(window.BinaryBotManagedVariables || {}),
+            moneyManagement: normalized.system,
+            trigger: normalized.trigger,
+            triggerCount: normalized.count,
+            parameter: normalized.parameter,
+        };
+        return this.getManagedStake();
+    }
+
+    applyManagedMoneyManagementResult(profit) {
+        if (!this.managedMoneyPolicy || this.managedMoneyPolicy.state.config.system === 'none') {
+            return this.getManagedStake();
+        }
+        const balance = Number(this.getBalance('NUM') || 0);
+        const nextState = applyManagedMoneyResult(this.managedMoneyPolicy.state, profit, balance);
+        this.managedMoneyPolicy.state = nextState;
+        const currentStake = this.applyManagedStake(nextState.currentStake);
+        window.BinaryBotManagedVariables = {
+            ...(window.BinaryBotManagedVariables || {}),
+            currentStake,
+        };
+        return currentStake;
     }
 
     /**

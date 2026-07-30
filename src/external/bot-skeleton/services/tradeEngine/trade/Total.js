@@ -50,6 +50,7 @@ export default Engine =>
             accountStat.totalLosses += !win ? 1 : 0;
 
             this.sessionProfit = getRoundedNumber(Number(this.sessionProfit) + Number(profit), currency);
+            this.applyManagedMoneyManagementResult?.(profit);
 
             accountStat.totalProfit = getRoundedNumber(Number(accountStat.totalProfit) + Number(profit), currency);
 

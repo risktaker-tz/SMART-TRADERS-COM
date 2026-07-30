@@ -258,6 +258,16 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'configureManagedStakeModule',
+            js_interpreter.nativeToPseudo(bot_interface.configureManagedStakeModule)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'configureManagedMoneyManagement',
+            js_interpreter.nativeToPseudo(bot_interface.configureManagedMoneyManagement)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'configureConfiguredHedgeLegRecovery',
             js_interpreter.nativeToPseudo(bot_interface.configureConfiguredHedgeLegRecovery)
         );

@@ -735,6 +735,19 @@ export const ToolboxItems = () =>
             )}
             <Category id='advanced_market' name={localize('Advanced')}>
                 <Category id='advanced_money_management' name={localize('Money management')}>
+                    <Block type='money_stake_module'>
+                        <Field name='MODE'>fixed</Field>
+                        <Field name='FIXED_STAKE'>1</Field>
+                        <Field name='BALANCE_PERCENT'>10</Field>
+                    </Block>
+                    <Block type='money_management_config'>
+                        <Field name='SYSTEM'>none</Field>
+                        <Field name='TRIGGER_COUNT'>1</Field>
+                        <Field name='TRIGGER'>loss</Field>
+                        <Field name='PARAMETER'>2</Field>
+                        <Field name='RECOVERY_MODE'>martingale</Field>
+                        <Field name='RECOVERY_PARAMETER'>2</Field>
+                    </Block>
                     <Block type='money_set_stake_variable'>
                         <Field name='VAR'>stake</Field>
                         <Value name='AMOUNT'>

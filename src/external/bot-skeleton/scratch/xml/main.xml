@@ -1,5 +1,14 @@
 ﻿<xml xmlns="http://www.w3.org/1999/xhtml" collection="false" is_dbot="true">
-  <variables></variables>
+  <variables>
+    <variable id="smart_stake_mode">Smart Traders: Stake Mode</variable>
+    <variable id="smart_base_stake">Smart Traders: Base Stake</variable>
+    <variable id="smart_balance_percent">Smart Traders: Balance Percentage</variable>
+    <variable id="smart_current_stake">Smart Traders: Current Stake</variable>
+    <variable id="smart_mm_system">Smart Traders: Money Management</variable>
+    <variable id="smart_mm_trigger">Smart Traders: MM Trigger</variable>
+    <variable id="smart_mm_trigger_count">Smart Traders: MM Trigger Count</variable>
+    <variable id="smart_mm_parameter">Smart Traders: MM Parameter</variable>
+  </variables>
   <block type="trade_definition" x="0" y="0">
     <statement name="TRADE_OPTIONS">
       <block type="trade_definition_market" deletable="false" movable="false">
@@ -34,6 +43,16 @@
         </next>
       </block>
     </statement>
+    <statement name="INITIALIZATION">
+      <block type="money_management_config" collapsed="true">
+        <field name="SYSTEM">none</field>
+        <field name="TRIGGER_COUNT">1</field>
+        <field name="TRIGGER">loss</field>
+        <field name="PARAMETER">2</field>
+        <field name="RECOVERY_MODE">martingale</field>
+        <field name="RECOVERY_PARAMETER">2</field>
+      </block>
+    </statement>
     <statement name="SUBMARKET">
       <block type="trade_definition_tradeoptions">
         <mutation has_first_barrier="false" has_second_barrier="false" has_prediction="false"></mutation>
@@ -45,9 +64,11 @@
           </shadow>
         </value>
         <value name="AMOUNT">
-          <shadow type="math_number_positive">
-            <field name="NUM">1</field>
-          </shadow>
+          <block type="money_stake_module">
+            <field name="MODE">fixed</field>
+            <field name="FIXED_STAKE">1</field>
+            <field name="BALANCE_PERCENT">10</field>
+          </block>
         </value>
         <field name="AMOUNT_LIMITS"></field>
       </block>

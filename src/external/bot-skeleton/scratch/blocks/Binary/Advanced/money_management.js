@@ -28,6 +28,153 @@ const moneyBlockColours = {
     colourTertiary: window.Blockly.Colours.Special2.colourTertiary,
 };
 
+window.Blockly.Blocks.money_stake_module = {
+    init() {
+        this.jsonInit({
+            message0: localize('Stake %1'),
+            message1: localize('Fixed stake %1'),
+            message2: localize('Balance percentage %1'),
+            args0: [{
+                type: 'field_dropdown',
+                name: 'MODE',
+                options: [
+                    [localize('Fixed stake'), 'fixed'],
+                    [localize('Percentage of balance'), 'percentage'],
+                ],
+            }],
+            args1: [{ type: 'field_number', name: 'FIXED_STAKE', value: 1, min: 0.01, precision: 0.01 }],
+            args2: [{ type: 'field_number', name: 'BALANCE_PERCENT', value: 10, min: 0.01, max: 100, precision: 0.01 }],
+            output: 'Number',
+            outputShape: window.Blockly.OUTPUT_SHAPE_ROUND,
+            ...moneyBlockColours,
+            tooltip: localize('Caches either a fixed stake or a percentage of the current balance for trade execution.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+        this.getField('MODE').setValidator(value => {
+            this.updateVisibleFields(value);
+            return value;
+        });
+        this.updateVisibleFields('fixed');
+    },
+    updateVisibleFields(mode) {
+        this.getField('FIXED_STAKE')?.setVisible(mode !== 'percentage');
+        this.getField('BALANCE_PERCENT')?.setVisible(mode === 'percentage');
+        if (this.rendered) this.render();
+    },
+    onchange(event) {
+        if (event.type === window.Blockly.Events.BLOCK_CREATE && event.ids?.includes(this.id)) {
+            this.updateVisibleFields(this.getFieldValue('MODE'));
+        }
+    },
+    meta: makeMoneyMeta(
+        'Stake module',
+        'Select a fixed stake or a percentage of account balance. The resolved stake is cached for trade blocks.',
+        'stake, fixed, percentage, balance'
+    ),
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.money_stake_module = block => [
+    `Bot.configureManagedStakeModule('${block.getFieldValue('MODE') || 'fixed'}', ${
+        Number(block.getFieldValue('FIXED_STAKE')) || 1
+    }, ${Number(block.getFieldValue('BALANCE_PERCENT')) || 10})`,
+    window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC,
+];
+
+window.Blockly.Blocks.money_management_config = {
+    init() {
+        this.jsonInit({
+            message0: localize('Money management %1'),
+            message1: localize('Apply after %1 consecutive %2'),
+            message2: localize('Multiplier / addition / percentage %1'),
+            message3: localize('Recovery method %1 value %2'),
+            args0: [{
+                type: 'field_dropdown',
+                name: 'SYSTEM',
+                options: [
+                    [localize('None'), 'none'],
+                    [localize('Martingale X'), 'martingale'],
+                    [localize('Percentage X'), 'percentage'],
+                    [localize('Add X'), 'add'],
+                    [localize('Compound win'), 'compound_win'],
+                    [localize('Compound loss'), 'compound_loss'],
+                    [localize('Compound win + recovery reset'), 'cwr'],
+                ],
+            }],
+            args1: [
+                { type: 'field_number', name: 'TRIGGER_COUNT', value: 1, min: 1, precision: 1 },
+                {
+                    type: 'field_dropdown',
+                    name: 'TRIGGER',
+                    options: [
+                        [localize('win(s)'), 'win'],
+                        [localize('loss(es)'), 'loss'],
+                    ],
+                },
+            ],
+            args2: [{ type: 'field_number', name: 'PARAMETER', value: 2, min: 0.01, precision: 0.01 }],
+            args3: [
+                {
+                    type: 'field_dropdown',
+                    name: 'RECOVERY_MODE',
+                    options: [
+                        [localize('Martingale from base'), 'martingale'],
+                        [localize('Add from base'), 'add'],
+                        [localize('Percentage of balance'), 'percentage'],
+                    ],
+                },
+                { type: 'field_number', name: 'RECOVERY_PARAMETER', value: 2, min: 0.01, precision: 0.01 },
+            ],
+            previousStatement: null,
+            nextStatement: null,
+            ...moneyBlockColours,
+            tooltip: localize('Optional managed stake policy. None preserves the original fixed-stake behavior.'),
+            category: window.Blockly.Categories.Advanced_Market,
+        });
+        this.getField('SYSTEM').setValidator(value => {
+            this.updateVisibleFields(value);
+            return value;
+        });
+        this.updateVisibleFields('none');
+    },
+    updateVisibleFields(system) {
+        const enabled = system !== 'none';
+        this.getField('TRIGGER_COUNT')?.setVisible(enabled);
+        this.getField('TRIGGER')?.setVisible(enabled);
+        this.getField('PARAMETER')?.setVisible(enabled && !['compound_win', 'compound_loss', 'cwr'].includes(system));
+        this.getField('RECOVERY_MODE')?.setVisible(system === 'cwr');
+        this.getField('RECOVERY_PARAMETER')?.setVisible(system === 'cwr');
+        if (this.rendered) this.render();
+    },
+    onchange(event) {
+        if (event.type === window.Blockly.Events.BLOCK_CREATE && event.ids?.includes(this.id)) {
+            this.updateVisibleFields(this.getFieldValue('SYSTEM'));
+        }
+    },
+    meta: makeMoneyMeta(
+        'Money management setup',
+        'Configure optional managed stake behavior and its win/loss activation trigger.',
+        'money, martingale, percentage, compound, recovery, trigger'
+    ),
+    customContextMenu(menu) {
+        modifyContextMenu(menu);
+    },
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.money_management_config = block => {
+    const config = {
+        system: block.getFieldValue('SYSTEM') || 'none',
+        trigger: block.getFieldValue('TRIGGER') || 'loss',
+        count: Math.max(1, Number(block.getFieldValue('TRIGGER_COUNT')) || 1),
+        parameter: Math.max(0.01, Number(block.getFieldValue('PARAMETER')) || 2),
+        recoveryMode: block.getFieldValue('RECOVERY_MODE') || 'martingale',
+        recoveryParameter: Math.max(0.01, Number(block.getFieldValue('RECOVERY_PARAMETER')) || 2),
+    };
+    return `Bot.configureManagedMoneyManagement(${JSON.stringify(config)});\n`;
+};
+
 window.Blockly.Blocks.money_set_base_stake = {
     init() {
         this.jsonInit({

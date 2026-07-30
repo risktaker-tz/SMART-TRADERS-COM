@@ -95,6 +95,9 @@ const getBotInterface = tradeEngine => {
         resetManagedStake: () => tradeEngine.resetManagedStake(),
         limitManagedStake: maxStake => tradeEngine.limitManagedStake(maxStake),
         getManagedStake: () => tradeEngine.getManagedStake(),
+        configureManagedStakeModule: (mode, fixedStake, percentage) =>
+            tradeEngine.configureManagedStakeModule(mode, fixedStake, percentage),
+        configureManagedMoneyManagement: config => tradeEngine.configureManagedMoneyManagement(config),
         configureConfiguredHedgeLegRecovery: config => tradeEngine.configureConfiguredHedgeLegRecovery(config),
         configureIndependentPositionRecovery: config => tradeEngine.configureIndependentPositionRecovery(config),
         configureMultiMarketSynchronizedEntry: config => tradeEngine.configureMultiMarketSynchronizedEntry(config),
