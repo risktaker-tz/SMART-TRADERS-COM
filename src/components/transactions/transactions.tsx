@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useCallback, useState } from 'react';
 import classnames from 'classnames';
 import { observer } from 'mobx-react-lite';
 import Download from '@/components/download';
@@ -6,10 +6,11 @@ import Button from '@/components/shared_ui/button';
 import DataList from '@/components/shared_ui/data-list';
 import Text from '@/components/shared_ui/text';
 import { TContractInfo } from '@/components/summary/summary-card.types';
-import type { TExternalMMMode } from '@/stores/run-panel-store';
 import { contract_stages } from '@/constants/contract-stage';
 import { transaction_elements } from '@/constants/transactions';
 import { useStore } from '@/hooks/useStore';
+import type { TExternalMMMode } from '@/stores/run-panel-store';
+import { getTransactionIdentity } from '@/stores/transaction-identity';
 import { DerivLightEmptyCardboardBoxIcon } from '@deriv/quill-icons/Illustration';
 import { Localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
@@ -29,8 +30,6 @@ const ExternalMMControls = observer(() => {
         is_running, external_mm_mode, external_mm_value, external_mm_active,
         cycleExternalMM, setExternalMMValue, activateExternalMM, deactivateExternalMM,
     } = run_panel;
-    const { isDesktop } = useDevice();
-
     const [draft, setDraft] = useState(String(external_mm_value));
 
     // Keep draft in sync when mode changes (auto-fills default value)
@@ -282,7 +281,7 @@ const Transactions = observer(({ is_drawer_open }: TTransactions) => {
                             keyMapper={row => {
                                 switch (row.type) {
                                     case transaction_elements.CONTRACT: {
-                                        return row.data?.transaction_ids?.buy ?? row.data?.id;
+                                        return getTransactionIdentity(row.data) ?? row.data?.id;
                                     }
                                     case transaction_elements.DIVIDER: {
                                         return row.data;
