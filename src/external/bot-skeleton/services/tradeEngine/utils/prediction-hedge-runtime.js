@@ -2,6 +2,7 @@ const HEDGE_MONEY_MANAGEMENT_SYSTEMS = ['martingale', 'percentage', 'add', 'comp
 const SELECTED_TICK_CONTRACTS = new Set(['TICKHIGH', 'TICKLOW']);
 const DIGIT_PREDICTION_CONTRACTS = new Set(['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF']);
 const TICK_DURATION_CONTRACTS = new Set(['TICKHIGH', 'TICKLOW', 'RUNHIGH', 'RUNLOW']);
+const ONLY_RUNS_CONTRACTS = new Set(['RUNHIGH', 'RUNLOW']);
 const SINGLE_BARRIER_CONTRACTS = new Set(['HIGHER', 'LOWER', 'ONETOUCH', 'NOTOUCH']);
 const DOUBLE_BARRIER_CONTRACTS = new Set(['EXPIRYRANGE', 'EXPIRYMISS', 'RANGE', 'UPORDOWN']);
 
@@ -41,11 +42,14 @@ export const applyCustomHedgeLegTradeOptions = (baseOptions, contractType, legOp
     const options = { ...baseOptions };
 
     options.prediction =
-        DIGIT_PREDICTION_CONTRACTS.has(contract) || SELECTED_TICK_CONTRACTS.has(contract)
-            ? prediction
-            : undefined;
+        DIGIT_PREDICTION_CONTRACTS.has(contract) || SELECTED_TICK_CONTRACTS.has(contract) ? prediction : undefined;
     if (TICK_DURATION_CONTRACTS.has(contract)) {
-        options.duration = Math.max(1, Math.min(10, Math.floor(Number(legOptions.duration) || 2)));
+        const minimumDuration = ONLY_RUNS_CONTRACTS.has(contract) ? 2 : 1;
+        const maximumDuration = ONLY_RUNS_CONTRACTS.has(contract) ? 5 : 10;
+        options.duration = Math.max(
+            minimumDuration,
+            Math.min(maximumDuration, Math.floor(Number(legOptions.duration) || 2))
+        );
         options.duration_unit = 't';
     }
     if (SINGLE_BARRIER_CONTRACTS.has(contract)) {
@@ -59,6 +63,36 @@ export const applyCustomHedgeLegTradeOptions = (baseOptions, contractType, legOp
         options.secondBarrierOffset = undefined;
     }
     return options;
+};
+
+export const resolveLosingHedgeDirectionChange = (config = {}, hedgeResult = {}, getOppositeContractType) => {
+    const contracts = Array.isArray(config.contracts) ? [...config.contracts] : [];
+    const settledLegs = Object.values(hedgeResult?.legs || {});
+    const losingLegs = settledLegs
+        .map((leg, index) => ({ ...leg, index, profit: Number(leg?.profit || 0) }))
+        .filter(leg => leg.result === 'loss' || leg.profit < 0)
+        .sort((left, right) => left.profit - right.profit);
+    const losingLeg = losingLegs[0];
+
+    if (!losingLeg || losingLeg.index >= contracts.length || typeof getOppositeContractType !== 'function') {
+        return null;
+    }
+
+    const currentContract = String(contracts[losingLeg.index] || '').toUpperCase();
+    const oppositeContract = getOppositeContractType(currentContract);
+
+    if (!oppositeContract || oppositeContract === currentContract) {
+        return null;
+    }
+
+    contracts[losingLeg.index] = oppositeContract;
+    return {
+        contracts,
+        index: losingLeg.index,
+        from: currentContract,
+        to: oppositeContract,
+        profit: losingLeg.profit,
+    };
 };
 
 export const normalizePredictionHedgeConfig = (config = {}) => {
@@ -79,31 +113,37 @@ export const normalizePredictionHedgeConfig = (config = {}) => {
           )
         : [];
     const predictionSources = Array.isArray(config.predictionSources)
-        ? activeLegIndexes.map(sourceIndex => config.predictionSources[sourceIndex]).map(item => ({
-              target: /^(?:custom|most_(?:10|[1-9])|least_(?:10|[1-9]))$/.test(String(item?.target))
-                  ? String(item.target)
-                  : 'custom',
-              lookback: Math.max(10, Math.min(20000, Math.floor(Number(item?.lookback) || 1000))),
-          }))
+        ? activeLegIndexes
+              .map(sourceIndex => config.predictionSources[sourceIndex])
+              .map(item => ({
+                  target: /^(?:custom|most_(?:10|[1-9])|least_(?:10|[1-9]))$/.test(String(item?.target))
+                      ? String(item.target)
+                      : 'custom',
+                  lookback: Math.max(10, Math.min(20000, Math.floor(Number(item?.lookback) || 1000))),
+              }))
         : [];
     const legTradeOptions = Array.isArray(config.legTradeOptions)
-        ? activeLegIndexes.map(sourceIndex => config.legTradeOptions[sourceIndex]).map(item => ({
-              duration: Math.max(1, Math.min(10, Math.floor(Number(item?.duration) || 2))),
-              duration_unit: 't',
-              barrierOffset: normalizeBarrier(item?.barrierOffset),
-              secondBarrierOffset: normalizeBarrier(item?.secondBarrierOffset),
-          }))
+        ? activeLegIndexes
+              .map(sourceIndex => config.legTradeOptions[sourceIndex])
+              .map(item => ({
+                  duration: Math.max(1, Math.min(10, Math.floor(Number(item?.duration) || 2))),
+                  duration_unit: 't',
+                  barrierOffset: normalizeBarrier(item?.barrierOffset),
+                  secondBarrierOffset: normalizeBarrier(item?.secondBarrierOffset),
+              }))
         : [];
     const legConfigs = Array.isArray(config.legConfigs)
-        ? activeLegIndexes.map(sourceIndex => config.legConfigs[sourceIndex]).map(item => ({
-              system: HEDGE_MONEY_MANAGEMENT_SYSTEMS.includes(item?.system) ? item.system : 'martingale',
-              parameter: ['compound_win', 'compound_loss'].includes(item?.system)
-                  ? 1
-                  : Math.max(0.01, Number(item?.parameter) || 2),
-              recoveryMode: ['martingale', 'add', 'percentage'].includes(item?.recoveryMode)
-                  ? item.recoveryMode
-                  : 'martingale',
-          }))
+        ? activeLegIndexes
+              .map(sourceIndex => config.legConfigs[sourceIndex])
+              .map(item => ({
+                  system: HEDGE_MONEY_MANAGEMENT_SYSTEMS.includes(item?.system) ? item.system : 'martingale',
+                  parameter: ['compound_win', 'compound_loss'].includes(item?.system)
+                      ? 1
+                      : Math.max(0.01, Number(item?.parameter) || 2),
+                  recoveryMode: ['martingale', 'add', 'percentage'].includes(item?.recoveryMode)
+                      ? item.recoveryMode
+                      : 'martingale',
+              }))
         : [];
     const enabled = Boolean(config.enabled && contracts.length >= 1);
 

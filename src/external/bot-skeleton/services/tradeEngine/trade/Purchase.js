@@ -4,7 +4,11 @@ import { observer as globalObserver } from '../../../utils/observer';
 import { contractStatus, info, log, notify } from '../utils/broadcast';
 import { getAdvancedMarketGroupSymbols } from '../utils/advanced-market-scanner';
 import { doUntilDone, getUUID, recoverFromError, tradeOptionToBuy, getOppositeContractType } from '../utils/helpers';
-import { applyCustomHedgeLegTradeOptions, resolveRankedDigitMatch } from '../utils/prediction-hedge-runtime';
+import {
+    applyCustomHedgeLegTradeOptions,
+    resolveLosingHedgeDirectionChange,
+    resolveRankedDigitMatch,
+} from '../utils/prediction-hedge-runtime';
 import { purchaseSuccessful } from './state/actions';
 import { BEFORE_PURCHASE } from './state/constants';
 
@@ -2461,6 +2465,37 @@ export default Engine =>
                 return Promise.resolve();
             }
 
+            const directionChangeRequest = Number(window.BinaryBotHedgeDirectionChangeRequest || 0);
+            if (
+                this.predictionHedgeConfig?.enabled &&
+                directionChangeRequest &&
+                directionChangeRequest !== this.lastHandledHedgeDirectionChangeRequest
+            ) {
+                this.lastHandledHedgeDirectionChangeRequest = directionChangeRequest;
+                const directionChange = resolveLosingHedgeDirectionChange(
+                    this.predictionHedgeConfig,
+                    this.lastHedgeResult,
+                    getOppositeContractType
+                );
+
+                if (directionChange) {
+                    this.predictionHedgeConfig.contracts = directionChange.contracts;
+                    this.options.contractTypes = [...directionChange.contracts];
+                    window.BinaryBotPrivateContractTypes = [...directionChange.contracts];
+                    notify(
+                        'journal__text--info',
+                        `Hedge direction changed: losing leg ${directionChange.index + 1} changed from ${
+                            directionChange.from
+                        } to ${directionChange.to}. Other hedge legs remain unchanged.`
+                    );
+                } else {
+                    notify(
+                        'journal__text--info',
+                        'Hedge direction was not changed because no settled losing leg with an opposite contract is available.'
+                    );
+                }
+            }
+
             const configuredContractTypes = Array.isArray(this.options?.contractTypes)
                 ? this.options.contractTypes
                 : [];
@@ -2478,6 +2513,57 @@ export default Engine =>
                 id: 'contract.purchase_sent',
                 data: this.tradeOptions.amount,
             });
+
+            const createCoordinatedTradeOption = (contract_type, index) => {
+                const coordinatedTradeOptions = {
+                    ...this.tradeOptions,
+                    amount: this.getConfiguredHedgeLegStake?.(contract_type, index) || this.tradeOptions.amount,
+                    date_start: coordinatedStartEpoch,
+                };
+                if (this.predictionHedgeConfig?.enabled) {
+                    const normalizedContractType = String(contract_type).toUpperCase();
+                    const predictionContracts = [
+                        'DIGITOVER',
+                        'DIGITUNDER',
+                        'DIGITMATCH',
+                        'DIGITDIFF',
+                        'TICKHIGH',
+                        'TICKLOW',
+                    ];
+                    if (predictionContracts.includes(normalizedContractType)) {
+                        const predictionSource = this.predictionHedgeConfig.predictionSources?.[index];
+                        const rankedPrediction =
+                            predictionSource?.target && predictionSource.target !== 'custom'
+                                ? resolveRankedDigitMatch(
+                                      this.getCachedLastDigitList().slice(-predictionSource.lookback).map(String),
+                                      predictionSource.target
+                                  )[0]
+                                : undefined;
+                        coordinatedTradeOptions.prediction =
+                            rankedPrediction ??
+                            this.predictionHedgeConfig.predictions?.[index] ??
+                            coordinatedTradeOptions.prediction;
+                    } else {
+                        coordinatedTradeOptions.prediction = undefined;
+                    }
+
+                    if (this.predictionHedgeConfig.mode === 'custom') {
+                        const legTradeOptions = this.predictionHedgeConfig.legTradeOptions?.[index] || {};
+                        Object.assign(
+                            coordinatedTradeOptions,
+                            applyCustomHedgeLegTradeOptions(
+                                coordinatedTradeOptions,
+                                normalizedContractType,
+                                legTradeOptions,
+                                coordinatedTradeOptions.prediction
+                            )
+                        );
+                    }
+                }
+
+                return tradeOptionToBuy(contract_type, coordinatedTradeOptions);
+            };
+            const coordinatedTradeOptions = contractTypes.map(createCoordinatedTradeOption);
 
             const createPurchasePromise = (contract_type, index) =>
                 new Promise((resolve, reject) => {
@@ -2514,129 +2600,92 @@ export default Engine =>
 
                     const onError = error => reject(error);
 
-                    const coordinatedTradeOptions = {
-                        ...this.tradeOptions,
-                        amount: this.getConfiguredHedgeLegStake?.(contract_type, index) || this.tradeOptions.amount,
-                        date_start: coordinatedStartEpoch,
-                    };
-                    if (this.predictionHedgeConfig?.enabled) {
-                        const normalizedContractType = String(contract_type).toUpperCase();
-                        const predictionContracts = [
-                            'DIGITOVER',
-                            'DIGITUNDER',
-                            'DIGITMATCH',
-                            'DIGITDIFF',
-                            'TICKHIGH',
-                            'TICKLOW',
-                        ];
-                        if (predictionContracts.includes(normalizedContractType)) {
-                            const predictionSource = this.predictionHedgeConfig.predictionSources?.[index];
-                            const rankedPrediction =
-                                predictionSource?.target && predictionSource.target !== 'custom'
-                                    ? resolveRankedDigitMatch(
-                                          this.getCachedLastDigitList()
-                                              .slice(-predictionSource.lookback)
-                                              .map(String),
-                                          predictionSource.target
-                                      )[0]
-                                    : undefined;
-                            coordinatedTradeOptions.prediction =
-                                rankedPrediction ??
-                                this.predictionHedgeConfig.predictions?.[index] ??
-                                coordinatedTradeOptions.prediction;
-                        } else {
-                            coordinatedTradeOptions.prediction = undefined;
-                        }
-
-                        if (this.predictionHedgeConfig.mode === 'custom') {
-                            const legTradeOptions = this.predictionHedgeConfig.legTradeOptions?.[index] || {};
-                            Object.assign(
-                                coordinatedTradeOptions,
-                                applyCustomHedgeLegTradeOptions(
-                                    coordinatedTradeOptions,
-                                    normalizedContractType,
-                                    legTradeOptions,
-                                    coordinatedTradeOptions.prediction
-                                )
-                            );
-                        }
-                    }
-                    const trade_option = tradeOptionToBuy(contract_type, coordinatedTradeOptions);
-                    const action = () => this.buyWithFastContractStream(trade_option);
-
-                    if (!this.options.timeMachineEnabled) {
-                        doUntilDone(action).then(onSuccess).catch(onError);
-                    } else {
-                        recoverFromError(
-                            action,
-                            (errorCode, makeDelay) => {
-                                if (errorCode === 'DisconnectError') {
-                                    this.clearProposals();
-                                }
-                                const unsubscribe = this.store.subscribe(() => {
-                                    const { scope } = this.store.getState();
-                                    if (scope === BEFORE_PURCHASE) {
-                                        makeDelay().then(() => this.observer.emit('REVERT', 'before'));
-                                        unsubscribe();
-                                    }
-                                });
-                            },
-                            ['PriceMoved', 'InvalidContractProposal'],
-                            delayIndex++
-                        )
-                            .then(onSuccess)
-                            .catch(onError);
-                    }
+                    // A hedge leg must never retry after its siblings have entered. A delayed
+                    // single-leg retry creates a different entry tick and an unmanaged hedge.
+                    this.buyWithFastContractStream(coordinatedTradeOptions[index]).then(onSuccess).catch(onError);
                 });
 
-            return Promise.all(contractTypes.map((contractType, index) => createPurchasePromise(contractType, index)))
-                .then(responses => {
-                    delayIndex = 0;
-                    const legs = {};
-                    const legsByContractId = {};
-                    const contractIds = responses.map((response, index) => {
-                        const contract_type = contractTypes[index];
-                        const contractId = response.buy.contract_id;
-                        const legKey =
-                            this.normalizeConfiguredHedgeLegKey?.(contract_type, index) || `${contract_type}_${index}`;
+            return Promise.allSettled(
+                contractTypes.map((contractType, index) => createPurchasePromise(contractType, index))
+            ).then(results => {
+                const successfulResults = results
+                    .map((result, index) => ({ result, index }))
+                    .filter(({ result }) => result.status === 'fulfilled');
+                const failedResults = results
+                    .map((result, index) => ({ result, index }))
+                    .filter(({ result }) => result.status === 'rejected');
+                const responses = successfulResults.map(({ result }) => result.value);
+                const purchasedContractTypes = successfulResults.map(({ index }) => contractTypes[index]);
 
-                        legs[legKey] = {
-                            contractType: contract_type,
-                            label: contract_type,
-                            stake: Number(response.buy.buy_price || this.tradeOptions.amount || 0),
-                            result: '',
-                            profit: 0,
-                            contractId,
-                        };
-                        legsByContractId[contractId] = legKey;
+                if (!responses.length) {
+                    const firstError =
+                        failedResults[0]?.result?.reason || new Error('All synchronized hedge legs failed.');
+                    this.stopAfterFailedHedge();
+                    throw firstError;
+                }
 
-                        return contractId;
-                    });
+                delayIndex = 0;
+                const legs = {};
+                const legsByContractId = {};
+                const contractIds = responses.map((response, index) => {
+                    const originalIndex = successfulResults[index].index;
+                    const contract_type = purchasedContractTypes[index];
+                    const contractId = response.buy.contract_id;
+                    const legKey =
+                        this.normalizeConfiguredHedgeLegKey?.(contract_type, originalIndex) ||
+                        `${contract_type}_${originalIndex}`;
 
-                    this.activeHedgePair = {
-                        type: 'configured_contracts',
-                        startedAt: Date.now(),
-                        coordinatedStartEpoch,
-                        contractIds,
-                        soldContracts: {},
+                    legs[legKey] = {
+                        contractType: contract_type,
+                        label: contract_type,
+                        stake: Number(response.buy.buy_price || this.tradeOptions.amount || 0),
+                        result: '',
+                        profit: 0,
+                        contractId,
+                    };
+                    legsByContractId[contractId] = legKey;
+
+                    return contractId;
+                });
+
+                this.activeHedgePair = {
+                    type: 'configured_contracts',
+                    startedAt: Date.now(),
+                    coordinatedStartEpoch,
+                    contractIds,
+                    soldContracts: {},
+                    legs,
+                    legsByContractId,
+                    partial: failedResults.length > 0,
+                };
+                this.bulkContractIds = contractIds;
+                const lastResponse = responses[responses.length - 1];
+                this.contractId = lastResponse.buy.contract_id;
+                this.scheduleHedgePairSettlementRecovery?.(
+                    durationToMilliseconds(this.tradeOptions?.duration, this.tradeOptions?.duration_unit, 15000) +
+                        (coordinatedStartEpoch ? Math.max(0, coordinatedStartEpoch * 1000 - Date.now()) : 0) +
+                        8000
+                );
+                this.store.dispatch(purchaseSuccessful());
+
+                if (failedResults.length) {
+                    this.lastHedgeResult = {
+                        completed: false,
+                        partial: true,
+                        result: 'partial',
+                        profit: 0,
+                        contractIds: [...contractIds],
                         legs,
-                        legsByContractId,
                     };
-                    this.bulkContractIds = contractIds;
-                    const lastResponse = responses[responses.length - 1];
-                    this.contractId = lastResponse.buy.contract_id;
-                    this.scheduleHedgePairSettlementRecovery?.(
-                        durationToMilliseconds(this.tradeOptions?.duration, this.tradeOptions?.duration_unit, 15000) +
-                            (coordinatedStartEpoch ? Math.max(0, coordinatedStartEpoch * 1000 - Date.now()) : 0) +
-                            8000
+                    notify(
+                        'journal__text--error',
+                        `${failedResults.length} hedge leg(s) failed before the coordinated entry. Successful legs are being tracked and no late retry will be placed.`
                     );
-                    this.store.dispatch(purchaseSuccessful());
+                    this.stopAfterFailedHedge();
+                }
 
-                    return responses;
-                })
-                .catch(error => {
-                    throw error;
-                });
+                return responses;
+            });
         }
 
         async purchaseMultiMarketSynchronizedEntry(fallback_contract_type) {

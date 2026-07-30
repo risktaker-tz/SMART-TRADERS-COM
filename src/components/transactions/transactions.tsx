@@ -27,8 +27,14 @@ const MM_MODE_LABELS: Record<TExternalMMMode, string> = {
 const ExternalMMControls = observer(() => {
     const { run_panel } = useStore();
     const {
-        is_running, external_mm_mode, external_mm_value, external_mm_active,
-        cycleExternalMM, setExternalMMValue, activateExternalMM, deactivateExternalMM,
+        is_running,
+        external_mm_mode,
+        external_mm_value,
+        external_mm_active,
+        cycleExternalMM,
+        setExternalMMValue,
+        activateExternalMM,
+        deactivateExternalMM,
     } = run_panel;
     const [draft, setDraft] = useState(String(external_mm_value));
 
@@ -97,9 +103,7 @@ const ExternalMMControls = observer(() => {
                 })}
                 onClick={handleLabelClick}
             >
-                {is_active
-                    ? `ACTIVE: ${MM_MODE_LABELS[external_mm_mode]}`
-                    : MM_MODE_LABELS[external_mm_mode]}
+                {is_active ? `ACTIVE: ${MM_MODE_LABELS[external_mm_mode]}` : MM_MODE_LABELS[external_mm_mode]}
             </button>
             {has_value && (
                 <input
@@ -110,7 +114,13 @@ const ExternalMMControls = observer(() => {
                     onBlur={handleInputBlur}
                     step='any'
                     min={external_mm_mode === 'martingale' ? '1.01' : '0.01'}
-                    max={external_mm_mode === 'martingale' ? '1000' : external_mm_mode === 'percentage' ? '100' : undefined}
+                    max={
+                        external_mm_mode === 'martingale'
+                            ? '1000'
+                            : external_mm_mode === 'percentage'
+                              ? '100'
+                              : undefined
+                    }
                     readOnly={external_mm_active}
                 />
             )}
@@ -239,13 +249,13 @@ const Transactions = observer(({ is_drawer_open }: TTransactions) => {
                     onClick={() => {
                         const next = !isDirectionReversed;
                         window.BinaryBotDirectionReversed = next;
+                        window.BinaryBotHedgeDirectionChangeRequest =
+                            Number(window.BinaryBotHedgeDirectionChangeRequest || 0) + 1;
                         setIsDirectionReversed(next);
                     }}
                     secondary
                 >
-                    <Localize
-                        i18n_default_text={isDirectionReversed ? 'Reversing' : 'Change Direction'}
-                    />
+                    <Localize i18n_default_text={isDirectionReversed ? 'Reversing' : 'Change Direction'} />
                 </Button>
             </div>
             <ExternalMMControls />

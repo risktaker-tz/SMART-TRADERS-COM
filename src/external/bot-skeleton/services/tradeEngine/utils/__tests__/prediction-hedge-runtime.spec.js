@@ -1,6 +1,7 @@
 import {
     applyCustomHedgeLegTradeOptions,
     normalizePredictionHedgeConfig,
+    resolveLosingHedgeDirectionChange,
     resolveRankedDigitMatch,
     syncPredictionHedgeContractTypes,
 } from '../prediction-hedge-runtime';
@@ -170,17 +171,48 @@ describe('prediction hedge runtime configuration', () => {
         expect(options.secondBarrierOffset).toBeUndefined();
     });
 
+    it('restricts Only Ups and Only Downs hedge legs to two through five ticks', () => {
+        expect(applyCustomHedgeLegTradeOptions({}, 'RUNHIGH', { duration: 1 }).duration).toBe(2);
+        expect(applyCustomHedgeLegTradeOptions({}, 'RUNLOW', { duration: 9 }).duration).toBe(5);
+        expect(applyCustomHedgeLegTradeOptions({}, 'RUNHIGH', { duration: 4 }).duration).toBe(4);
+    });
+
+    it('changes only the worst settled losing hedge leg direction', () => {
+        const change = resolveLosingHedgeDirectionChange(
+            { contracts: ['DIGITDIFF', 'DIGITEVEN', 'DIGITOVER'] },
+            {
+                legs: {
+                    DIGITDIFF_0: { result: 'win', profit: 0.2 },
+                    DIGITEVEN_1: { result: 'loss', profit: -0.35 },
+                    DIGITOVER_2: { result: 'loss', profit: -0.1 },
+                },
+            },
+            contract => ({ DIGITEVEN: 'DIGITODD', DIGITOVER: 'DIGITUNDER' })[contract] || contract
+        );
+
+        expect(change).toMatchObject({ index: 1, from: 'DIGITEVEN', to: 'DIGITODD' });
+        expect(change.contracts).toEqual(['DIGITDIFF', 'DIGITODD', 'DIGITOVER']);
+    });
+
+    it('does not change hedge direction before a losing leg has settled', () => {
+        expect(
+            resolveLosingHedgeDirectionChange(
+                { contracts: ['DIGITEVEN', 'DIGITODD'] },
+                { legs: {} },
+                contract => contract
+            )
+        ).toBeNull();
+    });
+
     it('applies one or two barriers only to contracts that require them', () => {
-        const touch = applyCustomHedgeLegTradeOptions(
-            { duration: 5, duration_unit: 'm' },
-            'ONETOUCH',
-            { barrierOffset: '+0.5', secondBarrierOffset: '-0.5' }
-        );
-        const range = applyCustomHedgeLegTradeOptions(
-            { duration: 5, duration_unit: 'm' },
-            'RANGE',
-            { barrierOffset: '+0.5', secondBarrierOffset: '-0.5' }
-        );
+        const touch = applyCustomHedgeLegTradeOptions({ duration: 5, duration_unit: 'm' }, 'ONETOUCH', {
+            barrierOffset: '+0.5',
+            secondBarrierOffset: '-0.5',
+        });
+        const range = applyCustomHedgeLegTradeOptions({ duration: 5, duration_unit: 'm' }, 'RANGE', {
+            barrierOffset: '+0.5',
+            secondBarrierOffset: '-0.5',
+        });
 
         expect(touch.barrierOffset).toBe('+0.5');
         expect(touch.secondBarrierOffset).toBeUndefined();
