@@ -724,18 +724,7 @@ function processCwrTradeResult(
         newSession.consecutiveLosses = 0;
         newSession.consecutiveWinProfit = roundStake(newSession.consecutiveWinProfit + profit);
 
-        if (wasRecoveryMode) {
-            newSession.recoveryWins += 1;
-            newSession.currentStake = calculateCwrNextStake(
-                config,
-                newSession,
-                'escalate_recovery',
-                currentBalance,
-            );
-        } else {
-            newSession.currentStake = calculateCwrNextStake(config, newSession, 'compound_win', currentBalance);
-            newSession.cwrCompoundedStake = newSession.currentStake;
-        }
+        if (wasRecoveryMode) newSession.recoveryWins += 1;
     } else {
         newSession.losses += 1;
         newSession.consecutiveLosses += 1;
@@ -747,20 +736,15 @@ function processCwrTradeResult(
         newSession.recoveryWins = 0;
 
         if (wasRecoveryMode) {
-            newSession.cwrRecoveryLevel = Math.max(1, session.cwrRecoveryLevel || 1) + 1;
-            newSession.currentStake = calculateCwrNextStake(config, newSession, 'escalate_recovery', currentBalance);
-        } else {
-            newSession.currentStake = newSession.cwrCompoundedStake
-                || session.currentStake
-                || getEffectiveBaseStake(config, currentBalance);
+            newSession.cwrRecoveryLevel = Math.max(1, Math.floor(session.cwrRecoveryLevel || 1)) + 1;
         }
     }
 
-    if (!wasRecoveryMode && isCwrRecoveryActivationReached(config, newSession)) {
+    const enteredRecovery = !wasRecoveryMode && isCwrRecoveryActivationReached(config, newSession);
+    if (enteredRecovery) {
         newSession.isRecoveryMode = true;
         newSession.recoveryWins = 0;
         newSession.cwrRecoveryLevel = 1;
-        newSession.currentStake = calculateCwrNextStake(config, newSession, 'enter_recovery', currentBalance);
     }
 
     if (config.takeProfit > 0 && newSession.sessionPnl >= config.takeProfit) {
@@ -794,6 +778,21 @@ function processCwrTradeResult(
         if (reachedReset) {
             resetMoneyManagementCycle(newSession, config, currentBalance);
             mmCycleJustReset = true;
+        }
+    }
+
+    if (!mmCycleJustReset) {
+        if (enteredRecovery) {
+            newSession.currentStake = calculateCwrNextStake(config, newSession, 'enter_recovery', currentBalance);
+        } else if (wasRecoveryMode) {
+            newSession.currentStake = calculateCwrNextStake(config, newSession, 'escalate_recovery', currentBalance);
+        } else if (isWin) {
+            newSession.currentStake = calculateCwrNextStake(config, newSession, 'compound_win', currentBalance);
+            newSession.cwrCompoundedStake = newSession.currentStake;
+        } else {
+            newSession.currentStake = newSession.cwrCompoundedStake
+                || session.currentStake
+                || getEffectiveBaseStake(config, currentBalance);
         }
     }
 

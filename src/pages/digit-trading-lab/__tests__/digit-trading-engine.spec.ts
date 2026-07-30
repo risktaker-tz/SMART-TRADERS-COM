@@ -477,6 +477,45 @@ describe('Trading Lab money management', () => {
         expect(secondLoss.session.currentStake).toBe(secondStake);
     });
 
+    it.each([
+        ['martingale', 1.4],
+        ['add_fixed', 2.35],
+    ] as const)('anchors %s recovery to base stake even when prior stake state is stale', (mode, expectedStake) => {
+        const config = {
+            ...cwrConfig,
+            cwrRecoveryMode: mode,
+            cwrRecoveryMultiplier: mode === 'martingale' ? 2 : 1,
+        };
+        const staleRecoverySession = {
+            ...DEFAULT_SESSION,
+            isRecoveryMode: true,
+            currentStake: 99,
+            cwrCompoundedStake: 88,
+            cwrRecoveryLevel: 1,
+        };
+        const result = processTradeResult(-1, config, staleRecoverySession, 100);
+
+        expect(result.session.cwrRecoveryLevel).toBe(2);
+        expect(result.session.currentStake).toBe(expectedStake);
+    });
+
+    it('derives percentage recovery only from the current account balance', () => {
+        const config = {
+            ...cwrConfig,
+            cwrRecoveryMode: 'percentage_balance' as const,
+            cwrRecoveryMultiplier: 2,
+        };
+        const staleRecoverySession = {
+            ...DEFAULT_SESSION,
+            isRecoveryMode: true,
+            currentStake: 99,
+            cwrCompoundedStake: 88,
+            cwrRecoveryLevel: 4,
+        };
+
+        expect(processTradeResult(-1, config, staleRecoverySession, 250).session.currentStake).toBe(5);
+    });
+
     it('keeps CWR recovery active after a win when no reset rule is enabled', () => {
         const afterWin = processTradeResult(0.4, cwrConfig, DEFAULT_SESSION, 100).session;
         const afterLoss = processTradeResult(-0.39, cwrConfig, afterWin, 100).session;
