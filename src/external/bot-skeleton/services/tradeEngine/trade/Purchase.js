@@ -2471,28 +2471,51 @@ export default Engine =>
                 directionChangeRequest &&
                 directionChangeRequest !== this.lastHandledHedgeDirectionChangeRequest
             ) {
-                this.lastHandledHedgeDirectionChangeRequest = directionChangeRequest;
-                const directionChange = resolveLosingHedgeDirectionChange(
-                    this.predictionHedgeConfig,
-                    this.lastHedgeResult,
-                    getOppositeContractType
-                );
-
-                if (directionChange) {
-                    this.predictionHedgeConfig.contracts = directionChange.contracts;
-                    this.options.contractTypes = [...directionChange.contracts];
-                    window.BinaryBotPrivateContractTypes = [...directionChange.contracts];
-                    notify(
-                        'journal__text--info',
-                        `Hedge direction changed: losing leg ${directionChange.index + 1} changed from ${
-                            directionChange.from
-                        } to ${directionChange.to}. Other hedge legs remain unchanged.`
-                    );
+                const reversingDirection = Boolean(window.BinaryBotDirectionReversed);
+                if (!reversingDirection) {
+                    this.lastHandledHedgeDirectionChangeRequest = directionChangeRequest;
+                    const originalContracts = this.predictionHedgeDirectionOriginalContracts;
+                    if (Array.isArray(originalContracts) && originalContracts.length) {
+                        this.predictionHedgeConfig.contracts = [...originalContracts];
+                        this.options.contractTypes = [...originalContracts];
+                        window.BinaryBotPrivateContractTypes = [...originalContracts];
+                        this.predictionHedgeDirectionOriginalContracts = null;
+                        notify('journal__text--info', 'Hedge direction restored to the original configured contracts.');
+                    }
                 } else {
-                    notify(
-                        'journal__text--info',
-                        'Hedge direction was not changed because no settled losing leg with an opposite contract is available.'
+                    const directionChange = resolveLosingHedgeDirectionChange(
+                        this.predictionHedgeConfig,
+                        this.lastHedgeResult,
+                        getOppositeContractType
                     );
+
+                    if (directionChange) {
+                        this.lastHandledHedgeDirectionChangeRequest = directionChangeRequest;
+                        this.predictionHedgeDirectionOriginalContracts = this
+                            .predictionHedgeDirectionOriginalContracts || [...this.predictionHedgeConfig.contracts];
+                        this.predictionHedgeConfig.contracts = directionChange.contracts;
+                        this.options.contractTypes = [...directionChange.contracts];
+                        window.BinaryBotPrivateContractTypes = [...directionChange.contracts];
+                        const changedLegs = directionChange.changes
+                            .map(change => `leg ${change.index + 1} from ${change.from} to ${change.to}`)
+                            .join(', ');
+                        notify(
+                            'journal__text--info',
+                            `Hedge direction changed for ${changedLegs}. Winning hedge legs remain unchanged.`
+                        );
+                    } else if (this.lastHedgeResult?.completed) {
+                        this.lastHandledHedgeDirectionChangeRequest = directionChangeRequest;
+                        notify(
+                            'journal__text--info',
+                            'Hedge direction was not changed because no settled losing leg with an opposite contract is available.'
+                        );
+                    } else {
+                        notify(
+                            'journal__text--info',
+                            'Change Direction queued. Losing hedge legs will reverse after the active contracts settle.',
+                            { replace_key: 'hedge-direction-change-queued' }
+                        );
+                    }
                 }
             }
 

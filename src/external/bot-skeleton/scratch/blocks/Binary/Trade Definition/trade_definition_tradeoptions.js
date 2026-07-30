@@ -1722,7 +1722,10 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
                     parameter: ['compound_win', 'compound_loss'].includes(block.getFieldValue(names.money))
                         ? 1
                         : Math.max(0.01, Number(block.getFieldValue(names.moneyValue)) || 2),
-                    recoveryMode: block.getFieldValue(names.recoveryMode) || 'martingale',
+                    recoveryMode:
+                        block.getFieldValue(names.money) === 'cwr'
+                            ? block.getFieldValue(names.recoveryMode) || 'martingale'
+                            : 'martingale',
                 },
             };
         }
@@ -1785,14 +1788,20 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
                           parameter: ['compound_win', 'compound_loss'].includes(block.getFieldValue('HEDGE_LEG_A_MM'))
                               ? 1
                               : Math.max(0.01, Number(block.getFieldValue('HEDGE_LEG_A_MM_VALUE')) || 2),
-                          recoveryMode: block.getFieldValue('HEDGE_LEG_A_RECOVERY_MODE') || 'martingale',
+                          recoveryMode:
+                              block.getFieldValue('HEDGE_LEG_A_MM') === 'cwr'
+                                  ? block.getFieldValue('HEDGE_LEG_A_RECOVERY_MODE') || 'martingale'
+                                  : 'martingale',
                       },
                       {
                           system: block.getFieldValue('HEDGE_LEG_B_MM') || 'martingale',
                           parameter: ['compound_win', 'compound_loss'].includes(block.getFieldValue('HEDGE_LEG_B_MM'))
                               ? 1
                               : Math.max(0.01, Number(block.getFieldValue('HEDGE_LEG_B_MM_VALUE')) || 2),
-                          recoveryMode: block.getFieldValue('HEDGE_LEG_B_RECOVERY_MODE') || 'martingale',
+                          recoveryMode:
+                              block.getFieldValue('HEDGE_LEG_B_MM') === 'cwr'
+                                  ? block.getFieldValue('HEDGE_LEG_B_RECOVERY_MODE') || 'martingale'
+                                  : 'martingale',
                       },
                   ],
         checkConditionsEachTrade: block.getFieldValue('HEDGE_CHECK_CONDITIONS_EACH_TRADE') !== 'FALSE',

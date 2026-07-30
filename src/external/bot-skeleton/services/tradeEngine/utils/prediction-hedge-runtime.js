@@ -70,28 +70,40 @@ export const resolveLosingHedgeDirectionChange = (config = {}, hedgeResult = {},
     const settledLegs = Object.values(hedgeResult?.legs || {});
     const losingLegs = settledLegs
         .map((leg, index) => ({ ...leg, index, profit: Number(leg?.profit || 0) }))
-        .filter(leg => leg.result === 'loss' || leg.profit < 0)
-        .sort((left, right) => left.profit - right.profit);
-    const losingLeg = losingLegs[0];
+        .filter(leg => leg.result === 'loss' || leg.profit < 0);
 
-    if (!losingLeg || losingLeg.index >= contracts.length || typeof getOppositeContractType !== 'function') {
+    if (!hedgeResult?.completed || !losingLegs.length || typeof getOppositeContractType !== 'function') {
         return null;
     }
 
-    const currentContract = String(contracts[losingLeg.index] || '').toUpperCase();
-    const oppositeContract = getOppositeContractType(currentContract);
+    const changes = losingLegs.reduce((resolvedChanges, losingLeg) => {
+        if (losingLeg.index >= contracts.length) {
+            return resolvedChanges;
+        }
 
-    if (!oppositeContract || oppositeContract === currentContract) {
+        const currentContract = String(contracts[losingLeg.index] || '').toUpperCase();
+        const oppositeContract = getOppositeContractType(currentContract);
+        if (!oppositeContract || oppositeContract === currentContract) {
+            return resolvedChanges;
+        }
+
+        contracts[losingLeg.index] = oppositeContract;
+        resolvedChanges.push({
+            index: losingLeg.index,
+            from: currentContract,
+            to: oppositeContract,
+            profit: losingLeg.profit,
+        });
+        return resolvedChanges;
+    }, []);
+
+    if (!changes.length) {
         return null;
     }
 
-    contracts[losingLeg.index] = oppositeContract;
     return {
         contracts,
-        index: losingLeg.index,
-        from: currentContract,
-        to: oppositeContract,
-        profit: losingLeg.profit,
+        changes,
     };
 };
 
@@ -140,9 +152,10 @@ export const normalizePredictionHedgeConfig = (config = {}) => {
                   parameter: ['compound_win', 'compound_loss'].includes(item?.system)
                       ? 1
                       : Math.max(0.01, Number(item?.parameter) || 2),
-                  recoveryMode: ['martingale', 'add', 'percentage'].includes(item?.recoveryMode)
-                      ? item.recoveryMode
-                      : 'martingale',
+                  recoveryMode:
+                      item?.system === 'cwr' && ['martingale', 'add', 'percentage'].includes(item?.recoveryMode)
+                          ? item.recoveryMode
+                          : 'martingale',
               }))
         : [];
     const enabled = Boolean(config.enabled && contracts.length >= 1);

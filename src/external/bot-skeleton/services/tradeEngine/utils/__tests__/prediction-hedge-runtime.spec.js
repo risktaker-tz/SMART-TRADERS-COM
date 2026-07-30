@@ -177,10 +177,11 @@ describe('prediction hedge runtime configuration', () => {
         expect(applyCustomHedgeLegTradeOptions({}, 'RUNHIGH', { duration: 4 }).duration).toBe(4);
     });
 
-    it('changes only the worst settled losing hedge leg direction', () => {
+    it('changes every settled losing hedge leg and preserves winning legs', () => {
         const change = resolveLosingHedgeDirectionChange(
             { contracts: ['DIGITDIFF', 'DIGITEVEN', 'DIGITOVER'] },
             {
+                completed: true,
                 legs: {
                     DIGITDIFF_0: { result: 'win', profit: 0.2 },
                     DIGITEVEN_1: { result: 'loss', profit: -0.35 },
@@ -190,18 +191,38 @@ describe('prediction hedge runtime configuration', () => {
             contract => ({ DIGITEVEN: 'DIGITODD', DIGITOVER: 'DIGITUNDER' })[contract] || contract
         );
 
-        expect(change).toMatchObject({ index: 1, from: 'DIGITEVEN', to: 'DIGITODD' });
-        expect(change.contracts).toEqual(['DIGITDIFF', 'DIGITODD', 'DIGITOVER']);
+        expect(change.changes).toEqual([
+            { index: 1, from: 'DIGITEVEN', to: 'DIGITODD', profit: -0.35 },
+            { index: 2, from: 'DIGITOVER', to: 'DIGITUNDER', profit: -0.1 },
+        ]);
+        expect(change.contracts).toEqual(['DIGITDIFF', 'DIGITODD', 'DIGITUNDER']);
     });
 
     it('does not change hedge direction before a losing leg has settled', () => {
         expect(
             resolveLosingHedgeDirectionChange(
                 { contracts: ['DIGITEVEN', 'DIGITODD'] },
-                { legs: {} },
+                { completed: false, legs: {} },
                 contract => contract
             )
         ).toBeNull();
+    });
+
+    it('keeps simple hedge money management systems free of CWR recovery settings', () => {
+        const config = normalizePredictionHedgeConfig({
+            enabled: true,
+            mode: 'custom',
+            contracts: ['DIGITOVER', 'DIGITUNDER'],
+            legConfigs: [
+                { system: 'martingale', parameter: 3, recoveryMode: 'percentage' },
+                { system: 'add', parameter: 1, recoveryMode: 'add' },
+            ],
+        });
+
+        expect(config.legConfigs).toEqual([
+            { system: 'martingale', parameter: 3, recoveryMode: 'martingale' },
+            { system: 'add', parameter: 1, recoveryMode: 'martingale' },
+        ]);
     });
 
     it('applies one or two barriers only to contracts that require them', () => {
