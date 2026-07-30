@@ -84,6 +84,8 @@ describe('Trading Lab purchase serialization', () => {
         expect(DEFAULT_CONFIG.resetStakeEnabled).toBe(true);
         expect(DEFAULT_CONFIG.resetStakeTrigger).toBe('win');
         expect(DEFAULT_CONFIG.resetStakeCount).toBe(1);
+        expect(DEFAULT_CONFIG.resetStakeProfitMode).toBe('base_stake');
+        expect(DEFAULT_CONFIG.cwrRecoveryMode).toBe('none');
         expect(DEFAULT_CONFIG.entryPoint.enabled).toBe(false);
         expect(DEFAULT_CONFIG.entryPoint.mode).toBe('manual');
         expect(DEFAULT_CONFIG.entryPoint.digitCount).toBe(1);
@@ -127,6 +129,7 @@ describe('Trading Lab money management', () => {
         mmType: 'cwr',
         mmParam: 2,
         cwrCompoundingPercent: 10,
+        cwrRecoveryMode: 'martingale',
         cwrRecoveryMultiplier: 2,
         cwrProfitTarget: 1,
         resetStakeEnabled: false,
@@ -238,8 +241,9 @@ describe('Trading Lab money management', () => {
             mmType: 'martingale',
             takeProfit: 0,
             resetStakeEnabled: true,
-            resetStakeTrigger: 'profit_target',
-            resetStakeCount: 0.5,
+            resetStakeTrigger: 'profit_gte',
+            resetStakeProfitMode: 'custom',
+            resetStakeProfitThreshold: 0.5,
         }, {
             ...DEFAULT_SESSION,
             sessionPnl: 10,
@@ -250,6 +254,70 @@ describe('Trading Lab money management', () => {
         expect(result.mmCycleJustReset).toBe(true);
         expect(result.session.currentStake).toBe(0.35);
         expect(result.session.mmCycleStartPnl).toBe(10.5);
+    });
+
+    it.each([
+        ['martingale', 0.7],
+        ['add', 0.7],
+        ['percentage', 0.7],
+        ['compound_win', 0.7],
+        ['compound_loss', 0.7],
+    ] as const)('uses base stake as the Profit >= X reset threshold for %s', (mmType, currentStake) => {
+        const result = processTradeResult(0.35, {
+            ...DEFAULT_CONFIG,
+            mmType,
+            activationTrigger: 'loss',
+            resetStakeEnabled: true,
+            resetStakeTrigger: 'profit_gte',
+            resetStakeProfitMode: 'base_stake',
+        }, {
+            ...DEFAULT_SESSION,
+            currentStake,
+            sessionPnl: 4,
+            mmCycleStartPnl: 4,
+        }, 100);
+
+        expect(result.mmCycleJustReset).toBe(true);
+        expect(result.session.currentStake).toBe(0.35);
+        expect(result.session.mmCycleStartPnl).toBe(4.35);
+    });
+
+    it('waits for the manual Profit >= X threshold and never resets mid-recovery', () => {
+        const config = {
+            ...DEFAULT_CONFIG,
+            mmType: 'martingale' as const,
+            resetStakeEnabled: true,
+            resetStakeTrigger: 'profit_gte' as const,
+            resetStakeProfitMode: 'custom' as const,
+            resetStakeProfitThreshold: 1,
+        };
+        const belowThreshold = processTradeResult(0.99, config, DEFAULT_SESSION, 100);
+        const recoverySession = {
+            ...DEFAULT_SESSION,
+            isRecoveryMode: true,
+            sessionPnl: 1,
+            currentStake: 0.7,
+        };
+        const inRecovery = processTradeResult(0.2, config, recoverySession, 100);
+
+        expect(belowThreshold.mmCycleJustReset).toBe(false);
+        expect(inRecovery.mmCycleJustReset).toBe(false);
+    });
+
+    it('uses the effective percentage base stake for the Profit >= X threshold', () => {
+        const config = {
+            ...DEFAULT_CONFIG,
+            mmType: 'add' as const,
+            stakeMode: 'percentage' as const,
+            percentageStake: 10,
+            takeProfit: 0,
+            resetStakeEnabled: true,
+            resetStakeTrigger: 'profit_gte' as const,
+            resetStakeProfitMode: 'base_stake' as const,
+        };
+
+        expect(processTradeResult(9.99, config, DEFAULT_SESSION, 100).mmCycleJustReset).toBe(false);
+        expect(processTradeResult(10, config, DEFAULT_SESSION, 100).mmCycleJustReset).toBe(true);
     });
 
     it('keeps martingale progressing after losses and resets after the default managed win', () => {
@@ -330,6 +398,24 @@ describe('Trading Lab money management', () => {
         expect(secondLoss.session.currentStake).toBe(1.6);
     });
 
+    it.each([
+        ['none', 0.35, 0.35],
+        ['add_fixed', 1.4, 2.4],
+        ['percentage_balance', 2, 2],
+    ] as const)('supports %s as the CWR recovery strategy', (mode, firstStake, secondStake) => {
+        const config = {
+            ...cwrConfig,
+            cwrRecoveryMode: mode,
+            cwrRecoveryMultiplier: mode === 'percentage_balance' ? 2 : 1,
+        };
+        const afterWin = processTradeResult(0.4, config, DEFAULT_SESSION, 100).session;
+        const firstLoss = processTradeResult(-0.39, config, afterWin, 100);
+        const secondLoss = processTradeResult(-0.8, config, firstLoss.session, 100);
+
+        expect(firstLoss.session.currentStake).toBe(firstStake);
+        expect(secondLoss.session.currentStake).toBe(secondStake);
+    });
+
     it('resets CWR unconditionally after a recovery win', () => {
         const afterWin = processTradeResult(0.4, cwrConfig, DEFAULT_SESSION, 100).session;
         const afterLoss = processTradeResult(-0.39, cwrConfig, afterWin, 100).session;
@@ -355,6 +441,20 @@ describe('Trading Lab money management', () => {
         expect(targetWin.mmCycleJustReset).toBe(true);
         expect(targetWin.session.currentStake).toBe(0.35);
         expect(targetWin.session.mmCycleStartPnl).toBe(10.5);
+    });
+
+    it('combines CWR with the generic base-stake profit reset', () => {
+        const result = processTradeResult(0.35, {
+            ...cwrConfig,
+            cwrProfitTarget: 10,
+            resetStakeEnabled: true,
+            resetStakeTrigger: 'profit_gte',
+            resetStakeProfitMode: 'base_stake',
+        }, DEFAULT_SESSION, 100);
+
+        expect(result.mmCycleJustReset).toBe(true);
+        expect(result.session.currentStake).toBe(0.35);
+        expect(result.session.mmCycleStartPnl).toBe(0.35);
     });
 
     it('starts every completed CWR cycle with identical stake progression', () => {

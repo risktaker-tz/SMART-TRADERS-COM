@@ -30,6 +30,8 @@ import {
     checkSecondLeastToLeastCondition,
     computeExpiryEpoch,
     ContractTypeConfig,
+    CWR_RECOVERY_OPTIONS,
+    CwrRecoveryMode,
     DEFAULT_SESSION,
     DigitContractType,
     DigitDistributionSnapshot,
@@ -43,6 +45,9 @@ import {
     FixedEntryPointMode,
     FixedEntryPointSource,
     formatCountdown,
+    getCwrRecoveryDefaultParam,
+    getCwrRecoveryParamHint,
+    getCwrRecoveryParamLabel,
     getDerivContractType,
     getDigitMarkets,
     getDurationLimits,
@@ -62,6 +67,7 @@ import {
     processTradeResult,
     purchaseDigitContract,
     purchaseDigitContractsBatch,
+    ResetStakeProfitMode,
     ResetStakeTrigger,
     saveAnalysisPrefs,
     saveConfig,
@@ -7129,7 +7135,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 <Text size='xxs' color='less-prominent'>{mmDesc}</Text>
                             </div>
                         )}
-                        {!['none', 'compound_win', 'compound_loss'].includes(config.mmType) && (
+                        {!['none', 'compound_win', 'compound_loss', 'cwr'].includes(config.mmType) && (
                             <NumberField
                                 label={getMmParamLabel(config.mmType)}
                                 hint={getMmParamHint(config.mmType)}
@@ -7175,16 +7181,36 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                     step={0.1}
                                     suffix='%'
                                 />
-                                <NumberField
-                                    label='Recovery Multiplier'
-                                    hint='Multiply the cycle profit peak when the first recovery loss occurs'
-                                    value={config.cwrRecoveryMultiplier}
-                                    onChange={value => updateConfig(contractType, {
-                                        cwrRecoveryMultiplier: Math.max(1, value),
-                                    })}
-                                    min={1}
-                                    step={0.1}
+                                <DropdownField
+                                    label='Recovery Strategy'
+                                    hint='Choose how stakes behave during recovery'
+                                    value={config.cwrRecoveryMode}
+                                    options={CWR_RECOVERY_OPTIONS.map(option => ({
+                                        value: option.value,
+                                        label: option.label,
+                                    }))}
+                                    onChange={value => {
+                                        const recoveryMode = value as CwrRecoveryMode;
+                                        updateConfig(contractType, {
+                                            cwrRecoveryMode: recoveryMode,
+                                            cwrRecoveryMultiplier: getCwrRecoveryDefaultParam(recoveryMode),
+                                        });
+                                    }}
                                 />
+                                {config.cwrRecoveryMode !== 'none' && (
+                                    <NumberField
+                                        label={getCwrRecoveryParamLabel(config.cwrRecoveryMode)}
+                                        hint={getCwrRecoveryParamHint(config.cwrRecoveryMode)}
+                                        value={config.cwrRecoveryMultiplier}
+                                        onChange={value => updateConfig(contractType, {
+                                            cwrRecoveryMultiplier: value,
+                                        })}
+                                        min={config.cwrRecoveryMode === 'martingale' ? 1.01 : 0.01}
+                                        max={config.cwrRecoveryMode === 'percentage_balance' ? 100 : undefined}
+                                        step={config.cwrRecoveryMode === 'percentage_balance' ? 0.01 : 0.1}
+                                        suffix={config.cwrRecoveryMode === 'percentage_balance' ? '%' : undefined}
+                                    />
+                                )}
                                 <NumberField
                                     label='Cycle Profit Target ($)'
                                     hint='Reset to base stake when cycle-relative profit reaches this amount'
@@ -7255,7 +7281,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 <div className='dtl__mm-reset-heading'>
                                     <div>
                                         <Text size='s' color='prominent'>Reset back to base stake</Text>
-                                        <Text size='xxs' color='less-prominent'>Start a fresh money-management cycle after the selected settled result count.</Text>
+                                        <Text size='xxs' color='less-prominent'>Start a fresh money-management cycle when the selected reset rule is met.</Text>
                                     </div>
                                     <ToggleSwitch
                                         id={`dtl-mm-reset-${contractType}`}
@@ -7266,33 +7292,72 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 </div>
                                 {config.resetStakeEnabled && (
                                     <div className='dtl__mm-reset-controls'>
-                                        <Text size='xs' color='less-prominent'>After</Text>
-                                        <NumberField
-                                            label=''
-                                            hint={config.resetStakeTrigger === 'profit_target'
-                                                ? 'Cycle profit amount before resetting'
-                                                : 'Settled result count before resetting'}
-                                            value={config.resetStakeCount}
-                                            onChange={value => updateConfig(contractType, {
-                                                resetStakeCount: config.resetStakeTrigger === 'profit_target'
-                                                    ? Math.max(0.01, Math.round(value * 100) / 100)
-                                                    : Math.max(1, Math.round(value)),
-                                            })}
-                                            min={config.resetStakeTrigger === 'profit_target' ? 0.01 : 1}
-                                            step={config.resetStakeTrigger === 'profit_target' ? 0.1 : 1}
-                                            noLabel
-                                        />
-                                        <DropdownField
-                                            label=''
-                                            value={config.resetStakeTrigger}
-                                            options={[
-                                                { value: 'win', label: 'Win(s)' },
-                                                { value: 'loss', label: 'Loss(es)' },
-                                                { value: 'profit_target', label: 'Profit ≥ X' },
-                                            ]}
-                                            onChange={value => updateConfig(contractType, { resetStakeTrigger: value as ResetStakeTrigger })}
-                                            noLabel
-                                        />
+                                        {config.resetStakeTrigger !== 'profit_gte' ? (
+                                            <>
+                                                <Text size='xs' color='less-prominent'>After</Text>
+                                                <NumberField
+                                                    label=''
+                                                    hint='Settled result count before resetting'
+                                                    value={config.resetStakeCount}
+                                                    onChange={value => updateConfig(contractType, {
+                                                        resetStakeCount: Math.max(1, Math.round(value)),
+                                                    })}
+                                                    min={1}
+                                                    step={1}
+                                                    noLabel
+                                                />
+                                                <DropdownField
+                                                    label=''
+                                                    value={config.resetStakeTrigger}
+                                                    options={[
+                                                        { value: 'win', label: 'Win(s)' },
+                                                        { value: 'loss', label: 'Loss(es)' },
+                                                        { value: 'profit_gte', label: 'Profit is greater than or equal to' },
+                                                    ]}
+                                                    onChange={value => updateConfig(contractType, { resetStakeTrigger: value as ResetStakeTrigger })}
+                                                    noLabel
+                                                />
+                                            </>
+                                        ) : (
+                                            <>
+                                                <DropdownField
+                                                    label=''
+                                                    value={config.resetStakeTrigger}
+                                                    options={[
+                                                        { value: 'win', label: 'After X Win(s)' },
+                                                        { value: 'loss', label: 'After X Loss(es)' },
+                                                        { value: 'profit_gte', label: 'Profit is greater than or equal to' },
+                                                    ]}
+                                                    onChange={value => updateConfig(contractType, { resetStakeTrigger: value as ResetStakeTrigger })}
+                                                    noLabel
+                                                />
+                                                <DropdownField
+                                                    label=''
+                                                    value={config.resetStakeProfitMode}
+                                                    options={[
+                                                        { value: 'base_stake', label: 'Base Stake' },
+                                                        { value: 'custom', label: 'Manual Amount' },
+                                                    ]}
+                                                    onChange={value => updateConfig(contractType, {
+                                                        resetStakeProfitMode: value as ResetStakeProfitMode,
+                                                    })}
+                                                    noLabel
+                                                />
+                                                {config.resetStakeProfitMode === 'custom' && (
+                                                    <NumberField
+                                                        label=''
+                                                        hint='Cycle profit threshold before resetting'
+                                                        value={config.resetStakeProfitThreshold}
+                                                        onChange={value => updateConfig(contractType, {
+                                                            resetStakeProfitThreshold: Math.max(0.01, Math.round(value * 100) / 100),
+                                                        })}
+                                                        min={0.01}
+                                                        step={0.01}
+                                                        noLabel
+                                                    />
+                                                )}
+                                            </>
+                                        )}
                                     </div>
                                 )}
                             </div>
