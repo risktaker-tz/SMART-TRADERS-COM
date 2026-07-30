@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { botNotification } from '@/components/bot-notification/bot-notification';
 import { useStore } from '@/hooks/useStore';
-import { generateDerivOAuthUrl } from '@/utils/deriv-oauth';
+import { generateDerivOAuthUrl, getOAuthScopes } from '@/utils/deriv-oauth';
 import {
     fetchPaymentAgentDetails,
     fetchPaymentAgents,
@@ -150,7 +150,7 @@ const Payments = () => {
     };
 
     const reconnectWithPaymentPermission = async () => {
-        const oauthUrl = await generateDerivOAuthUrl();
+        const oauthUrl = await generateDerivOAuthUrl(getOAuthScopes());
         window.location.assign(oauthUrl);
     };
 
