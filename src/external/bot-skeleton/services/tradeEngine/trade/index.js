@@ -778,8 +778,8 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
 
     configurePredictionHedge(config = {}) {
         const normalizedConfig = normalizePredictionHedgeConfig(config);
-        const { contracts, predictions, legConfigs, enabled, entryTrigger } = normalizedConfig;
-        const entryTriggerSignature = JSON.stringify({ contracts, predictions, entryTrigger });
+        const { contracts, predictions, legConfigs, legTradeOptions, enabled, entryTrigger } = normalizedConfig;
+        const entryTriggerSignature = JSON.stringify({ contracts, predictions, legTradeOptions, entryTrigger });
         const entryTriggerSatisfied = Boolean(
             enabled &&
                 config.checkConditionsEachTrade === false &&

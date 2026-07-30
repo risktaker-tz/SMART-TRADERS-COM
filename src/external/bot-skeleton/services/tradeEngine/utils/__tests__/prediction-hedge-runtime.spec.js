@@ -1,4 +1,8 @@
-import { normalizePredictionHedgeConfig, syncPredictionHedgeContractTypes } from '../prediction-hedge-runtime';
+import {
+    applyCustomHedgeLegTradeOptions,
+    normalizePredictionHedgeConfig,
+    syncPredictionHedgeContractTypes,
+} from '../prediction-hedge-runtime';
 
 describe('prediction hedge runtime configuration', () => {
     const createEngine = () => ({
@@ -74,5 +78,54 @@ describe('prediction hedge runtime configuration', () => {
         expect(config.predictions).toHaveLength(10);
         expect(config.contracts[0]).toBe('DIGITUNDER');
         expect(config.contracts[9]).toBe('DIGITOVER');
+    });
+
+    it('keeps selected tick and tick-only duration specific to High/Low Tick legs', () => {
+        const options = applyCustomHedgeLegTradeOptions(
+            { duration: 1, duration_unit: 'm', barrierOffset: '+5' },
+            'TICKHIGH',
+            { duration: 5 },
+            4
+        );
+
+        expect(options).toMatchObject({
+            duration: 5,
+            duration_unit: 't',
+            prediction: 4,
+        });
+        expect(options.barrierOffset).toBeUndefined();
+        expect(options.secondBarrierOffset).toBeUndefined();
+    });
+
+    it('applies one or two barriers only to contracts that require them', () => {
+        const touch = applyCustomHedgeLegTradeOptions(
+            { duration: 5, duration_unit: 'm' },
+            'ONETOUCH',
+            { barrierOffset: '+0.5', secondBarrierOffset: '-0.5' }
+        );
+        const range = applyCustomHedgeLegTradeOptions(
+            { duration: 5, duration_unit: 'm' },
+            'RANGE',
+            { barrierOffset: '+0.5', secondBarrierOffset: '-0.5' }
+        );
+
+        expect(touch.barrierOffset).toBe('+0.5');
+        expect(touch.secondBarrierOffset).toBeUndefined();
+        expect(range.barrierOffset).toBe('+0.5');
+        expect(range.secondBarrierOffset).toBe('-0.5');
+    });
+
+    it('preserves the shared duration for ordinary duration-only contracts', () => {
+        const rise = applyCustomHedgeLegTradeOptions(
+            { duration: 3, duration_unit: 'm', barrierOffset: '+1' },
+            'CALL',
+            { duration: 8 },
+            7
+        );
+
+        expect(rise.duration).toBe(3);
+        expect(rise.duration_unit).toBe('m');
+        expect(rise.prediction).toBeUndefined();
+        expect(rise.barrierOffset).toBeUndefined();
     });
 });

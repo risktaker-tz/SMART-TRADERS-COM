@@ -16,10 +16,20 @@ import { minusIconDark, plusIconDark } from '../../images';
 
 const MIN_CUSTOM_HEDGE_LEGS = 2;
 const MAX_CUSTOM_HEDGE_LEGS = 10;
+const DIGIT_PREDICTION_CONTRACTS = new Set(['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF']);
+const SELECTED_TICK_CONTRACTS = new Set(['TICKHIGH', 'TICKLOW']);
+const TICK_DURATION_CONTRACTS = new Set(['TICKHIGH', 'TICKLOW', 'RUNHIGH', 'RUNLOW']);
+const SINGLE_BARRIER_CONTRACTS = new Set(['HIGHER', 'LOWER', 'ONETOUCH', 'NOTOUCH']);
+const DOUBLE_BARRIER_CONTRACTS = new Set(['EXPIRYRANGE', 'EXPIRYMISS', 'RANGE', 'UPORDOWN']);
+const BARRIER_VALUE_TYPES = [
+    [localize('Offset +'), '+'],
+    [localize('Offset -'), '-'],
+    [localize('Absolute'), 'absolute'],
+];
 
 const predictionContractOptions = () => {
     const seen = new Set();
-    return Object.values(config().opposites)
+    const options = Object.values(config().opposites)
         .flat()
         .flatMap(contract => Object.entries(contract))
         .filter(([value]) => {
@@ -28,6 +38,9 @@ const predictionContractOptions = () => {
             return true;
         })
         .map(([value, label]) => [label, value]);
+    if (!seen.has('HIGHER')) options.push([localize('Higher'), 'HIGHER']);
+    if (!seen.has('LOWER')) options.push([localize('Lower'), 'LOWER']);
+    return options;
 };
 
 const hedgeMoneyManagementOptions = () => [
@@ -39,14 +52,7 @@ const hedgeMoneyManagementOptions = () => [
     [localize('Compound recovery set'), 'cwr'],
 ];
 
-const contractsRequiringPrediction = new Set([
-    'DIGITOVER',
-    'DIGITUNDER',
-    'DIGITMATCH',
-    'DIGITDIFF',
-    'TICKHIGH',
-    'TICKLOW',
-]);
+const contractsRequiringPrediction = new Set([...DIGIT_PREDICTION_CONTRACTS, ...SELECTED_TICK_CONTRACTS]);
 
 const getMirrorContract = contractType => {
     const group = Object.values(config().opposites)
@@ -56,6 +62,11 @@ const getMirrorContract = contractType => {
     return group?.find(contract => contract !== contractType) || contractType;
 };
 
+const formatHedgeBarrierValue = (type, value) => {
+    const numericValue = Math.max(0, Number(value) || 0);
+    return type === 'absolute' ? String(numericValue) : `${type === '-' ? '-' : '+'}${numericValue}`;
+};
+
 const getCustomHedgeLegFieldNames = index => {
     if (index === 0) {
         return {
@@ -63,6 +74,16 @@ const getCustomHedgeLegFieldNames = index => {
             contract: 'HEDGE_LEG_A_CONTRACT',
             predictionLabel: 'HEDGE_LEG_A_PREDICTION_LABEL',
             prediction: 'HEDGE_LEG_A_PREDICTION',
+            optionsInput: 'HEDGE_LEG_A_OPTIONS',
+            durationLabel: 'HEDGE_LEG_A_DURATION_LABEL',
+            duration: 'HEDGE_LEG_A_DURATION',
+            durationUnit: 'HEDGE_LEG_A_DURATION_UNIT',
+            barrierLabel: 'HEDGE_LEG_A_BARRIER_LABEL',
+            barrierType: 'HEDGE_LEG_A_BARRIER_TYPE',
+            barrier: 'HEDGE_LEG_A_BARRIER',
+            secondBarrierLabel: 'HEDGE_LEG_A_SECOND_BARRIER_LABEL',
+            secondBarrierType: 'HEDGE_LEG_A_SECOND_BARRIER_TYPE',
+            secondBarrier: 'HEDGE_LEG_A_SECOND_BARRIER',
             moneyInput: 'HEDGE_LEG_A_MM',
             money: 'HEDGE_LEG_A_MM',
             moneyValue: 'HEDGE_LEG_A_MM_VALUE',
@@ -74,6 +95,16 @@ const getCustomHedgeLegFieldNames = index => {
             contract: 'HEDGE_LEG_B_CONTRACT',
             predictionLabel: 'HEDGE_LEG_B_PREDICTION_LABEL',
             prediction: 'HEDGE_LEG_B_PREDICTION',
+            optionsInput: 'HEDGE_LEG_B_OPTIONS',
+            durationLabel: 'HEDGE_LEG_B_DURATION_LABEL',
+            duration: 'HEDGE_LEG_B_DURATION',
+            durationUnit: 'HEDGE_LEG_B_DURATION_UNIT',
+            barrierLabel: 'HEDGE_LEG_B_BARRIER_LABEL',
+            barrierType: 'HEDGE_LEG_B_BARRIER_TYPE',
+            barrier: 'HEDGE_LEG_B_BARRIER',
+            secondBarrierLabel: 'HEDGE_LEG_B_SECOND_BARRIER_LABEL',
+            secondBarrierType: 'HEDGE_LEG_B_SECOND_BARRIER_TYPE',
+            secondBarrier: 'HEDGE_LEG_B_SECOND_BARRIER',
             moneyInput: 'HEDGE_LEG_B_MM',
             money: 'HEDGE_LEG_B_MM',
             moneyValue: 'HEDGE_LEG_B_MM_VALUE',
@@ -84,9 +115,19 @@ const getCustomHedgeLegFieldNames = index => {
         contract: `HEDGE_LEG_${index}_CONTRACT`,
         predictionLabel: `HEDGE_LEG_${index}_PREDICTION_LABEL`,
         prediction: `HEDGE_LEG_${index}_PREDICTION`,
+        optionsInput: `HEDGE_LEG_${index}_OPTIONS`,
         moneyInput: `HEDGE_LEG_${index}_MM_INPUT`,
         money: `HEDGE_LEG_${index}_MM`,
         moneyValue: `HEDGE_LEG_${index}_MM_VALUE`,
+        durationLabel: `HEDGE_LEG_${index}_DURATION_LABEL`,
+        duration: `HEDGE_LEG_${index}_DURATION`,
+        durationUnit: `HEDGE_LEG_${index}_DURATION_UNIT`,
+        barrierLabel: `HEDGE_LEG_${index}_BARRIER_LABEL`,
+        barrierType: `HEDGE_LEG_${index}_BARRIER_TYPE`,
+        barrier: `HEDGE_LEG_${index}_BARRIER`,
+        secondBarrierLabel: `HEDGE_LEG_${index}_SECOND_BARRIER_LABEL`,
+        secondBarrierType: `HEDGE_LEG_${index}_SECOND_BARRIER_TYPE`,
+        secondBarrier: `HEDGE_LEG_${index}_SECOND_BARRIER`,
     };
 };
 
@@ -349,7 +390,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                     if ((this.getFieldValue('HEDGE_MODE') || 'standard') === 'mirror') {
                         this.setFieldValue(getMirrorContract(value), 'HEDGE_LEG_B_CONTRACT');
                     }
-                    this.updateHedgeLegPredictionFields(value, this.getFieldValue('HEDGE_LEG_B_CONTRACT'));
+                    window.setTimeout(() => this.updateAllHedgeLegPredictionFields(), 0);
                     return value;
                 }),
                 'HEDGE_LEG_A_CONTRACT'
@@ -360,7 +401,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             .appendField(localize('Second leg'))
             .appendField(
                 new window.Blockly.FieldDropdown(predictionContractOptions(), value => {
-                    this.updateHedgeLegPredictionFields(this.getFieldValue('HEDGE_LEG_A_CONTRACT'), value);
+                    window.setTimeout(() => this.updateAllHedgeLegPredictionFields(), 0);
                     return value;
                 }),
                 'HEDGE_LEG_B_CONTRACT'
@@ -371,6 +412,8 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                 new window.Blockly.FieldImage(plusIconDark, 25, 25, '+', this.addCustomHedgeLeg.bind(this)),
                 'HEDGE_LEG_B_ADD'
             );
+        this.createCustomHedgeLegOptions(0);
+        this.createCustomHedgeLegOptions(1);
         this.appendDummyInput('HEDGE_LEG_A_MM')
             .appendField(localize('First leg money management'))
             .appendField(new window.Blockly.FieldDropdown(hedgeMoneyManagementOptions()), 'HEDGE_LEG_A_MM')
@@ -527,6 +570,38 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             this.appendCustomHedgeLeg(index);
         }
     },
+    createCustomHedgeLegOptions(index, values = {}) {
+        const names = getCustomHedgeLegFieldNames(index);
+        if (this.getInput(names.optionsInput)) return;
+
+        const optionsInput = this.appendDummyInput(names.optionsInput)
+            .appendField(localize('Duration'), names.durationLabel)
+            .appendField(new window.Blockly.FieldNumber(2, 1, 10, 1), names.duration)
+            .appendField(
+                new window.Blockly.FieldDropdown([[localize('ticks'), 't']]),
+                names.durationUnit
+            )
+            .appendField(localize('Barrier'), names.barrierLabel)
+            .appendField(new window.Blockly.FieldDropdown(BARRIER_VALUE_TYPES), names.barrierType)
+            .appendField(new window.Blockly.FieldNumber(0.1, 0, Infinity, 0.01), names.barrier)
+            .appendField(localize('Low barrier'), names.secondBarrierLabel)
+            .appendField(new window.Blockly.FieldDropdown(BARRIER_VALUE_TYPES), names.secondBarrierType)
+            .appendField(new window.Blockly.FieldNumber(0.1, 0, Infinity, 0.01), names.secondBarrier);
+
+        if (this.getInput(names.moneyInput)) {
+            this.moveInputBefore(names.optionsInput, names.moneyInput);
+        } else if (this.getInput('HEDGE_ENTRY_TRIGGER')) {
+            this.moveInputBefore(names.optionsInput, 'HEDGE_ENTRY_TRIGGER');
+        }
+
+        if (values.duration !== undefined) this.setFieldValue(String(values.duration), names.duration);
+        if (values.durationUnit) this.setFieldValue(values.durationUnit, names.durationUnit);
+        if (values.barrierType) this.setFieldValue(values.barrierType, names.barrierType);
+        if (values.barrier !== undefined) this.setFieldValue(String(values.barrier), names.barrier);
+        if (values.secondBarrierType) this.setFieldValue(values.secondBarrierType, names.secondBarrierType);
+        if (values.secondBarrier !== undefined) this.setFieldValue(String(values.secondBarrier), names.secondBarrier);
+        optionsInput.setVisible(false);
+    },
     appendCustomHedgeLeg(index, values = {}) {
         const names = getCustomHedgeLegFieldNames(index);
         if (this.getInput(names.input)) return;
@@ -535,7 +610,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             .appendField(localize('Leg {{number}}', { number: index + 1 }))
             .appendField(
                 new window.Blockly.FieldDropdown(predictionContractOptions(), value => {
-                    this.updateAllHedgeLegPredictionFields();
+                    window.setTimeout(() => this.updateAllHedgeLegPredictionFields(), 0);
                     return value;
                 }),
                 names.contract
@@ -555,9 +630,11 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             .appendField(new window.Blockly.FieldDropdown(hedgeMoneyManagementOptions()), names.money)
             .appendField(localize('X'))
             .appendField(new window.Blockly.FieldNumber(2, 0.01, Infinity, 0.01), names.moneyValue);
+        this.createCustomHedgeLegOptions(index, values);
 
         if (this.getInput('HEDGE_ENTRY_TRIGGER')) {
             this.moveInputBefore(names.input, 'HEDGE_ENTRY_TRIGGER');
+            this.moveInputBefore(names.optionsInput, 'HEDGE_ENTRY_TRIGGER');
             this.moveInputBefore(names.moneyInput, 'HEDGE_ENTRY_TRIGGER');
         }
 
@@ -605,9 +682,16 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                         prediction: this.getFieldValue(names.prediction),
                         money: this.getFieldValue(names.money),
                         moneyValue: this.getFieldValue(names.moneyValue),
+                        duration: this.getFieldValue(names.duration),
+                        durationUnit: this.getFieldValue(names.durationUnit),
+                        barrierType: this.getFieldValue(names.barrierType),
+                        barrier: this.getFieldValue(names.barrier),
+                        secondBarrierType: this.getFieldValue(names.secondBarrierType),
+                        secondBarrier: this.getFieldValue(names.secondBarrier),
                     });
                 }
                 this.removeInput(names.input, true);
+                this.removeInput(names.optionsInput, true);
                 this.removeInput(names.moneyInput, true);
             }
 
@@ -625,6 +709,8 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             'HEDGE_STANDARD_PREDICTION',
             'HEDGE_LEG_A',
             'HEDGE_LEG_B',
+            'HEDGE_LEG_A_OPTIONS',
+            'HEDGE_LEG_B_OPTIONS',
             'HEDGE_LEG_A_MM',
             'HEDGE_LEG_B_MM',
             'HEDGE_ENTRY_TRIGGER',
@@ -640,7 +726,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         ];
         for (let index = MIN_CUSTOM_HEDGE_LEGS; index < (this.customHedgeLegCount_ || 2); index++) {
             const names = getCustomHedgeLegFieldNames(index);
-            inputNames.push(names.input, names.moneyInput);
+            inputNames.push(names.input, names.optionsInput, names.moneyInput);
         }
         inputNames.forEach(name => this.removeInput(name, true));
     },
@@ -662,6 +748,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         for (let index = MIN_CUSTOM_HEDGE_LEGS; index < (this.customHedgeLegCount_ || 2); index++) {
             const names = getCustomHedgeLegFieldNames(index);
             this.getInput(names.input)?.setVisible(custom);
+            this.getInput(names.optionsInput)?.setVisible(custom);
             this.getInput(names.moneyInput)?.setVisible(custom);
         }
         this.getInput('HEDGE_ENTRY_TRIGGER')?.setVisible(hedging);
@@ -690,9 +777,39 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
     updateAllHedgeLegPredictionFields() {
         for (let index = 0; index < (this.customHedgeLegCount_ || 2); index++) {
             const names = getCustomHedgeLegFieldNames(index);
-            const needsPrediction = contractsRequiringPrediction.has(this.getFieldValue(names.contract));
+            const contract = this.getFieldValue(names.contract);
+            const needsPrediction = contractsRequiringPrediction.has(contract);
+            const needsTickDuration = TICK_DURATION_CONTRACTS.has(contract);
+            const needsSingleBarrier = SINGLE_BARRIER_CONTRACTS.has(contract);
+            const needsDoubleBarrier = DOUBLE_BARRIER_CONTRACTS.has(contract);
+            const needsOptions = needsTickDuration || needsSingleBarrier || needsDoubleBarrier;
+            const predictionField = this.getField(names.prediction);
+
             this.getField(names.predictionLabel)?.setVisible(needsPrediction);
-            this.getField(names.prediction)?.setVisible(needsPrediction);
+            predictionField?.setVisible(needsPrediction);
+            this.getField(names.predictionLabel)?.setValue(
+                SELECTED_TICK_CONTRACTS.has(contract) ? localize('selected tick') : localize('prediction')
+            );
+            if (predictionField?.setConstraints) {
+                predictionField.setConstraints(
+                    SELECTED_TICK_CONTRACTS.has(contract) ? 1 : 0,
+                    SELECTED_TICK_CONTRACTS.has(contract) ? 10 : 9,
+                    1
+                );
+            }
+
+            this.getInput(names.optionsInput)?.setVisible(
+                (this.getFieldValue('HEDGE_MODE') || 'standard') === 'custom' && needsOptions
+            );
+            this.getField(names.durationLabel)?.setVisible(needsTickDuration);
+            this.getField(names.duration)?.setVisible(needsTickDuration);
+            this.getField(names.durationUnit)?.setVisible(needsTickDuration);
+            this.getField(names.barrierLabel)?.setVisible(needsSingleBarrier || needsDoubleBarrier);
+            this.getField(names.barrierType)?.setVisible(needsSingleBarrier || needsDoubleBarrier);
+            this.getField(names.barrier)?.setVisible(needsSingleBarrier || needsDoubleBarrier);
+            this.getField(names.secondBarrierLabel)?.setVisible(needsDoubleBarrier);
+            this.getField(names.secondBarrierType)?.setVisible(needsDoubleBarrier);
+            this.getField(names.secondBarrier)?.setVisible(needsDoubleBarrier);
         }
         if (this.rendered) this.render();
     },
@@ -1241,9 +1358,25 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
         { length: Math.max(MIN_CUSTOM_HEDGE_LEGS, Number(block.customHedgeLegCount_) || 2) },
         (_, index) => {
             const names = getCustomHedgeLegFieldNames(index);
+            const contract = block.getFieldValue(names.contract) || (index === 0 ? 'DIGITOVER' : 'DIGITUNDER');
+            const rawPrediction = Number(block.getFieldValue(names.prediction));
             return {
-                contract: block.getFieldValue(names.contract) || (index === 0 ? 'DIGITOVER' : 'DIGITUNDER'),
-                prediction: Math.max(0, Math.min(9, Number(block.getFieldValue(names.prediction)) || 0)),
+                contract,
+                prediction: SELECTED_TICK_CONTRACTS.has(contract)
+                    ? Math.max(1, Math.min(10, rawPrediction || 1))
+                    : Math.max(0, Math.min(9, rawPrediction || 0)),
+                tradeOptions: {
+                    duration: Math.max(1, Math.min(10, Number(block.getFieldValue(names.duration)) || 2)),
+                    duration_unit: 't',
+                    barrierOffset: formatHedgeBarrierValue(
+                        block.getFieldValue(names.barrierType) || '+',
+                        block.getFieldValue(names.barrier)
+                    ),
+                    secondBarrierOffset: formatHedgeBarrierValue(
+                        block.getFieldValue(names.secondBarrierType) || '+',
+                        block.getFieldValue(names.secondBarrier)
+                    ),
+                },
                 legConfig: {
                     system: block.getFieldValue(names.money) || 'martingale',
                     parameter: Math.max(0.01, Number(block.getFieldValue(names.moneyValue)) || 2),
@@ -1273,6 +1406,10 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
         enabled: hedge_enabled && hedge_contracts.length >= 2,
         mode: hedge_mode,
         contracts: hedge_contracts,
+        legTradeOptions:
+            hedge_mode === 'custom'
+                ? custom_hedge_legs.map(leg => leg.tradeOptions)
+                : [],
         legConfigs:
             hedge_mode === 'custom'
                 ? custom_hedge_legs.map(leg => leg.legConfig)

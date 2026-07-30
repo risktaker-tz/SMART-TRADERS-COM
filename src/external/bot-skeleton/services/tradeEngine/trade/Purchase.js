@@ -4,6 +4,7 @@ import { observer as globalObserver } from '../../../utils/observer';
 import { contractStatus, info, log, notify } from '../utils/broadcast';
 import { getAdvancedMarketGroupSymbols } from '../utils/advanced-market-scanner';
 import { doUntilDone, getUUID, recoverFromError, tradeOptionToBuy, getOppositeContractType } from '../utils/helpers';
+import { applyCustomHedgeLegTradeOptions } from '../utils/prediction-hedge-runtime';
 import { purchaseSuccessful } from './state/actions';
 import { BEFORE_PURCHASE } from './state/constants';
 
@@ -2519,6 +2520,7 @@ export default Engine =>
                         date_start: coordinatedStartEpoch,
                     };
                     if (this.predictionHedgeConfig?.enabled) {
+                        const normalizedContractType = String(contract_type).toUpperCase();
                         const predictionContracts = [
                             'DIGITOVER',
                             'DIGITUNDER',
@@ -2527,11 +2529,24 @@ export default Engine =>
                             'TICKHIGH',
                             'TICKLOW',
                         ];
-                        if (predictionContracts.includes(String(contract_type).toUpperCase())) {
+                        if (predictionContracts.includes(normalizedContractType)) {
                             coordinatedTradeOptions.prediction =
                                 this.predictionHedgeConfig.predictions?.[index] ?? coordinatedTradeOptions.prediction;
                         } else {
                             coordinatedTradeOptions.prediction = undefined;
+                        }
+
+                        if (this.predictionHedgeConfig.mode === 'custom') {
+                            const legTradeOptions = this.predictionHedgeConfig.legTradeOptions?.[index] || {};
+                            Object.assign(
+                                coordinatedTradeOptions,
+                                applyCustomHedgeLegTradeOptions(
+                                    coordinatedTradeOptions,
+                                    normalizedContractType,
+                                    legTradeOptions,
+                                    this.predictionHedgeConfig.predictions?.[index]
+                                )
+                            );
                         }
                     }
                     const trade_option = tradeOptionToBuy(contract_type, coordinatedTradeOptions);
