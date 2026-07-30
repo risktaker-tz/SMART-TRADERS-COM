@@ -569,6 +569,17 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         for (let index = MIN_CUSTOM_HEDGE_LEGS; index < this.customHedgeLegCount_; index++) {
             this.appendCustomHedgeLeg(index);
         }
+        this.alignCustomHedgeLegInputs();
+    },
+    alignCustomHedgeLegInputs() {
+        if (!this.getInput('HEDGE_ENTRY_TRIGGER')) return;
+
+        for (let index = 0; index < (this.customHedgeLegCount_ || MIN_CUSTOM_HEDGE_LEGS); index++) {
+            const names = getCustomHedgeLegFieldNames(index);
+            [names.input, names.optionsInput, names.moneyInput].forEach(inputName => {
+                if (this.getInput(inputName)) this.moveInputBefore(inputName, 'HEDGE_ENTRY_TRIGGER');
+            });
+        }
     },
     createCustomHedgeLegOptions(index, values = {}) {
         const names = getCustomHedgeLegFieldNames(index);
@@ -632,12 +643,6 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             .appendField(new window.Blockly.FieldNumber(2, 0.01, Infinity, 0.01), names.moneyValue);
         this.createCustomHedgeLegOptions(index, values);
 
-        if (this.getInput('HEDGE_ENTRY_TRIGGER')) {
-            this.moveInputBefore(names.input, 'HEDGE_ENTRY_TRIGGER');
-            this.moveInputBefore(names.optionsInput, 'HEDGE_ENTRY_TRIGGER');
-            this.moveInputBefore(names.moneyInput, 'HEDGE_ENTRY_TRIGGER');
-        }
-
         if (values.contract) this.setFieldValue(values.contract, names.contract);
         if (values.prediction !== undefined) this.setFieldValue(String(values.prediction), names.prediction);
         if (values.money) this.setFieldValue(values.money, names.money);
@@ -647,17 +652,22 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         this.updateAllHedgeLegPredictionFields();
     },
     addCustomHedgeLeg() {
+        const now = Date.now();
         if (
             this.workspace.options.readOnly ||
             window.Blockly.derivWorkspace.isFlyoutVisible ||
-            this.customHedgeLegCount_ >= MAX_CUSTOM_HEDGE_LEGS
+            this.customHedgeLegCount_ >= MAX_CUSTOM_HEDGE_LEGS ||
+            (this.lastCustomHedgeAddAt_ && now - this.lastCustomHedgeAddAt_ < 300)
         ) {
             return;
         }
+        this.lastCustomHedgeAddAt_ = now;
 
         runGroupedEvents(false, () => {
-            this.appendCustomHedgeLeg(this.customHedgeLegCount_);
+            const newLegIndex = this.customHedgeLegCount_;
             this.customHedgeLegCount_ += 1;
+            this.appendCustomHedgeLeg(newLegIndex);
+            this.alignCustomHedgeLegInputs();
             this.updatePredictionMode('hedging', 'custom');
             this.renderEfficiently();
         });
@@ -699,6 +709,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             remainingValues.forEach((values, offset) =>
                 this.appendCustomHedgeLeg(MIN_CUSTOM_HEDGE_LEGS + offset, values)
             );
+            this.alignCustomHedgeLegInputs();
             this.updatePredictionMode('hedging', 'custom');
             this.renderEfficiently();
         });
