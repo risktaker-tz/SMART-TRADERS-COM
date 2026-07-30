@@ -1251,6 +1251,9 @@ const DigitTradingLabInner = () => {
                             buy_price: result.buy_price,
                             payout: result.payout,
                             profit,
+                            transaction_ids: result.transaction_ids
+                                ? { ...(settledContract as any).transaction_ids, buy: result.transaction_ids.buy }
+                                : (settledContract as any).transaction_ids,
                         });
                     }
                     emitToJournal(isWin ? LogTypes.PROFIT : LogTypes.LOST, { currency: currentCurrency, profit });
@@ -2280,7 +2283,9 @@ const DigitTradingLabInner = () => {
                         buy_price: result?.buy_price,
                         payout: result?.payout,
                         profit,
-                        transaction_ids: (settledContract as any).transaction_ids || (result?.transaction_ids ? { buy: result.transaction_ids.buy } : undefined),
+                        transaction_ids: result?.transaction_ids
+                            ? { ...(settledContract as any).transaction_ids, buy: result.transaction_ids.buy }
+                            : (settledContract as any).transaction_ids,
                     });
                 }
 
@@ -2429,6 +2434,9 @@ const DigitTradingLabInner = () => {
                     buy_price: result?.buy_price,
                     payout: result?.payout,
                     profit: 0,
+                    transaction_ids: result?.transaction_ids
+                        ? { ...(liveContract as any).transaction_ids, buy: result.transaction_ids.buy }
+                        : (liveContract as any).transaction_ids,
                     // Preserve time-based fields for ProgressSlider (seconds/minutes/hours)
                     purchase_time: liveContract.purchase_time || result.buy_time,
                     date_start: liveContract.date_start || result.buy_time,

@@ -7,6 +7,7 @@ import { TContractInfo } from '../components/summary/summary-card.types';
 import { transaction_elements } from '../constants/transactions';
 import { getStoredItemsByKey, getStoredItemsByUser, setStoredItemsByKey } from '../utils/session-storage';
 import RootStore from './root-store';
+import { getTransactionIdentity } from './transaction-identity';
 
 type TTransaction = {
     type: string;
@@ -153,8 +154,8 @@ export default class TransactionsStore {
             if (typeof c.data === 'string') return false;
             return (
                 c.type === transaction_elements.CONTRACT &&
-                c.data?.transaction_ids &&
-                c.data.transaction_ids.buy === data.transaction_ids?.buy
+                getTransactionIdentity(c.data) !== null &&
+                getTransactionIdentity(c.data) === getTransactionIdentity(data)
             );
         });
 
