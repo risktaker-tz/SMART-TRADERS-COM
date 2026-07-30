@@ -16,6 +16,7 @@ import {
     normalizeManagedMoneyConfig,
     resolveBalancePercentageStake,
 } from '../utils/managed-money-management';
+import { syncPredictionHedgeContractTypes } from '../utils/prediction-hedge-runtime';
 import Balance from './Balance';
 import OpenContract from './OpenContract';
 import Proposal from './Proposal';
@@ -776,6 +777,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
               }))
             : [];
         const enabled = Boolean(config.enabled && contracts.length === 2);
+        syncPredictionHedgeContractTypes(this, contracts, enabled);
 
         this.predictionHedgeConfig = {
             enabled,
