@@ -7,6 +7,8 @@ type TContractIdentity = {
 };
 
 export const getTransactionIdentity = (contract?: TContractIdentity | null): string | null => {
-    const identity = contract?.transaction_ids?.buy ?? contract?.contract_id ?? contract?.id;
+    // Contract ID is present from purchase through settlement, while the buy
+    // transaction ID may only arrive in a later open-contract update.
+    const identity = contract?.contract_id ?? contract?.id ?? contract?.transaction_ids?.buy;
     return identity === undefined || identity === null || identity === '' ? null : String(identity);
 };

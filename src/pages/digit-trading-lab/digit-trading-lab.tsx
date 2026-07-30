@@ -1163,7 +1163,9 @@ const DigitTradingLabInner = () => {
                 payout: result.payout,
                 profit: 0,
                 currency: currentCurrency,
-                transaction_ids: { buy: result.transaction_ids?.buy ?? 0 },
+                transaction_ids: result.transaction_ids
+                    ? { buy: result.transaction_ids.buy }
+                    : undefined,
             });
         });
 
@@ -2150,7 +2152,9 @@ const DigitTradingLabInner = () => {
             profit: 0,
             currency: currentCurrency,
             sell_price: 0,
-            transaction_ids: { buy: buyTxId ?? 0 },
+            transaction_ids: buyTxId === undefined
+                ? undefined
+                : { buy: buyTxId },
             entry_spot: undefined,
             exit_spot: undefined,
             current_spot: undefined,
