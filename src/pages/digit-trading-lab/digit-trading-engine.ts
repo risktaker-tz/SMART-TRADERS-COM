@@ -310,6 +310,22 @@ export function getTickDelay(speed: TickSpeed): number {
     }
 }
 
+export function shouldReplaceScheduledTrade(existingDueAt: number | null, requestedDueAt: number): boolean {
+    return existingDueAt === null || requestedDueAt < existingDueAt;
+}
+
+export function shouldUseChartFastTickDriver(
+    contractType: DigitContractType,
+    strategyAutoMarkets: boolean,
+    hasLockedStrategyMarket: boolean,
+    hasDedicatedStrategyStream: boolean,
+): boolean {
+    if (contractType !== 'strategy_builder') return true;
+    if (hasDedicatedStrategyStream) return false;
+    if (hasLockedStrategyMarket) return true;
+    return !strategyAutoMarkets;
+}
+
 export function getPreferredAutoMarketCandidateIndex<T extends { symbol: string }>(
     candidates: T[],
     previousSymbol: string | null,

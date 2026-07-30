@@ -19,8 +19,10 @@ import {
     purchaseDigitContract,
     purchaseDigitContractsBatch,
     rotateAutoMarketsAfterSymbol,
+    shouldReplaceScheduledTrade,
     shouldRetryPurchaseAttempt,
     shouldResumeAnalysisAfterCycleReset,
+    shouldUseChartFastTickDriver,
 } from '../digit-trading-engine';
 
 const digitsFromCounts = (counts: number[]) => counts.flatMap((count, digit) => Array(count).fill(digit));
@@ -107,6 +109,22 @@ describe('Trading Lab purchase serialization', () => {
         expect(getTickDelay('normal')).toBe(1200);
         expect(getTickDelay('medium')).toBe(350);
         expect(getTickDelay('fast')).toBe(0);
+    });
+
+    it('keeps the earliest scheduled execution instead of flickering between timers', () => {
+        expect(shouldReplaceScheduledTrade(null, 1000)).toBe(true);
+        expect(shouldReplaceScheduledTrade(1000, 1350)).toBe(false);
+        expect(shouldReplaceScheduledTrade(1000, 1000)).toBe(false);
+        expect(shouldReplaceScheduledTrade(1350, 1000)).toBe(true);
+    });
+
+    it('uses exactly one fast tick driver for every strategy phase', () => {
+        expect(shouldUseChartFastTickDriver('over_under', false, false, false)).toBe(true);
+        expect(shouldUseChartFastTickDriver('strategy_builder', false, false, false)).toBe(true);
+        expect(shouldUseChartFastTickDriver('strategy_builder', true, false, false)).toBe(false);
+        expect(shouldUseChartFastTickDriver('strategy_builder', true, true, false)).toBe(true);
+        expect(shouldUseChartFastTickDriver('strategy_builder', false, true, true)).toBe(false);
+        expect(shouldUseChartFastTickDriver('strategy_builder', true, true, true)).toBe(false);
     });
 
     it('prefers another qualified auto market after a completed cycle', () => {

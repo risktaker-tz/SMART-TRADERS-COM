@@ -74,8 +74,10 @@ import {
     saveConfig,
     SessionState,
     rotateAutoMarketsAfterSymbol,
+    shouldReplaceScheduledTrade,
     shouldRetryPurchaseAttempt,
     shouldResumeAnalysisAfterCycleReset,
+    shouldUseChartFastTickDriver,
     STAKE_MODE_OPTIONS,
     StakeMode,
     subscribeToContractSettlement,
@@ -652,16 +654,25 @@ const DigitTradingLabInner = () => {
         over_under: null, even_odd: null, matches_differs: null, rise_fall: null, only_ups_downs: null,
         strategy_builder: null,
     });
+    const nextTradeDueAtRef = useRef<Record<DigitContractType, number | null>>({
+        over_under: null, even_odd: null, matches_differs: null, rise_fall: null, only_ups_downs: null,
+        strategy_builder: null,
+    });
 
     const fireTradeRef = useRef<(ct: DigitContractType, generation: number) => void>(() => {});
     const scheduleTrade = useCallback((ct: DigitContractType, generation: number, delay: number) => {
+        const requestedDueAt = Date.now() + Math.max(0, delay);
         const currentTimer = nextTradeTimerRef.current[ct];
+        const currentDueAt = nextTradeDueAtRef.current[ct];
+        if (currentTimer && !shouldReplaceScheduledTrade(currentDueAt, requestedDueAt)) return;
         if (currentTimer) clearTimeout(currentTimer);
+        nextTradeDueAtRef.current[ct] = requestedDueAt;
         nextTradeTimerRef.current[ct] = setTimeout(() => {
             nextTradeTimerRef.current[ct] = null;
+            nextTradeDueAtRef.current[ct] = null;
             if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) return;
             fireTradeRef.current(ct, generation);
-        }, delay);
+        }, Math.max(0, requestedDueAt - Date.now()));
     }, []);
 
     // Purchase-in-flight guard per contract type (serializes proposal/buy at every speed)
@@ -678,6 +689,12 @@ const DigitTradingLabInner = () => {
             const config = configsRef.current[ct];
             const session = sessionsRef.current[ct];
             if (config.tickSpeed !== 'fast' || !runningLoopRef.current[ct] || !session.isRunning) return;
+            if (!shouldUseChartFastTickDriver(
+                ct,
+                config.strategyAutoMarkets,
+                Boolean(continuousStrategyExecutionRef.current),
+                Boolean(continuousDigitStreamRef.current.subscriptionId),
+            )) return;
             if (purchaseInFlightRef.current[ct]) return;
             if (ct === 'strategy_builder' && hedgeBatchInFlightRef.current) return;
             const isIndependentPortfolio = ct === 'strategy_builder' && strategyExecutionSettingsRef.current.mode === 'multiple';
@@ -1989,6 +2006,7 @@ const DigitTradingLabInner = () => {
                 !continuousStrategyExecutionRef.current
             ) {
                 const needsLiveRankedStream = triggeredStrategy.actionBarrierMode === 'ranked';
+                const needsContinuousMarketStream = needsLiveRankedStream || config.tickSpeed === 'fast';
                 const dp = needsLiveRankedStream
                     ? (lastResolvedDigitsRef.current.length
                         // Derive decimalPlaces from the auto-scan result's pre-computed barrier context
@@ -2011,21 +2029,23 @@ const DigitTradingLabInner = () => {
                 }
 
                 // Set up a dedicated live tick stream for the locked market so ranked barriers stay fresh.
-                if (needsLiveRankedStream && api_base?.api) {
+                if (needsContinuousMarketStream && api_base?.api) {
                     continuousDigitStreamRef.current.cleanup?.();
                     continuousDigitStreamRef.current = { digits: [], decimalPlaces: null, subscriptionId: null, messageSubscription: null, cleanup: null };
                     const streamRef = continuousDigitStreamRef.current;
                     const initStream = async () => {
                         try {
-                            // Fetch history to seed the digit buffer.
-                            const histResp: any = await api_base.api?.send({
-                                ticks_history: tradeSymbol,
-                                end: 'latest',
-                                style: 'ticks',
-                                count: Math.max(1000, triggeredStrategy.actionBarrierLookback || 1000),
-                                adjust_start_time: 1,
-                            });
-                            if (histResp?.error) return;
+                            let histResp: any = null;
+                            if (needsLiveRankedStream) {
+                                histResp = await api_base.api?.send({
+                                    ticks_history: tradeSymbol,
+                                    end: 'latest',
+                                    style: 'ticks',
+                                    count: Math.max(1000, triggeredStrategy.actionBarrierLookback || 1000),
+                                    adjust_start_time: 1,
+                                });
+                                if (histResp?.error) return;
+                            }
                             const rawPip = histResp?.pip_size
                                 ?? histResp?.history?.pip_size
                                 ?? (api_base?.pip_sizes as Record<string, number>)?.[tradeSymbol];
@@ -2034,6 +2054,18 @@ const DigitTradingLabInner = () => {
                             streamRef.decimalPlaces = streamDp;
                             const prices: number[] = histResp?.history?.prices ?? [];
                             streamRef.digits = prices.map(q => extractRawDigit(q, streamDp)).filter((d): d is number => d !== null);
+                            const scheduleLockedFastTrade = () => {
+                                const liveConfig = configsRef.current.strategy_builder;
+                                const liveSession = sessionsRef.current.strategy_builder;
+                                const canOverlap = canOpenBeforeSettlement('fast', liveConfig.mmType);
+                                if (
+                                    liveConfig.tickSpeed === 'fast' &&
+                                    !purchaseInFlightRef.current.strategy_builder &&
+                                    (canOverlap || !liveSession.isWaitingForSettlement)
+                                ) {
+                                    scheduleTrade('strategy_builder', runGenerationRef.current.strategy_builder, 0);
+                                }
+                            };
 
                             // Subscribe to live ticks.
                             const subResp: any = await api_base.api?.send({ ticks: tradeSymbol, subscribe: 1 });
@@ -2045,6 +2077,7 @@ const DigitTradingLabInner = () => {
                             if (subResp?.tick?.quote !== undefined) {
                                 const d = extractRawDigit(subResp.tick.quote, streamDp);
                                 if (d !== null) streamRef.digits.push(d);
+                                scheduleLockedFastTrade();
                             }
 
                             // Listen for subsequent ticks.
@@ -2055,6 +2088,7 @@ const DigitTradingLabInner = () => {
                                 if (data?.tick?.quote === undefined) return;
                                 const d = extractRawDigit(data.tick.quote, streamDp);
                                 if (d !== null) streamRef.digits.push(d);
+                                scheduleLockedFastTrade();
                                 // Cap the buffer to avoid unbounded growth.
                                 const maxLen = Math.max(1000, triggeredStrategy.actionBarrierLookback || 1000) + 500;
                                 if (streamRef.digits.length > maxLen) {
@@ -2613,6 +2647,7 @@ const DigitTradingLabInner = () => {
         const pendingTimer = nextTradeTimerRef.current[ct];
         if (pendingTimer) clearTimeout(pendingTimer);
         nextTradeTimerRef.current[ct] = null;
+        nextTradeDueAtRef.current[ct] = null;
         conditionSnapshotRef.current[ct] = null;
         delete fixedEntrySmartStateRef.current[ct];
         delete fixedEntryManualRevisionRef.current[ct];
@@ -2724,6 +2759,7 @@ const DigitTradingLabInner = () => {
                 const pendingTimer = nextTradeTimerRef.current[k];
                 if (pendingTimer) clearTimeout(pendingTimer);
                 nextTradeTimerRef.current[k] = null;
+                nextTradeDueAtRef.current[k] = null;
             });
             Object.values(unsubRefs.current).forEach(unsub => unsub?.());
             strategySettlementUnsubsRef.current.forEach(unsubscribe => unsubscribe());
