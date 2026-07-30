@@ -58,11 +58,47 @@ describe('prediction hedge runtime configuration', () => {
         expect(config.contracts).toEqual(['DIGITDIFF', 'DIGITDIFF']);
         expect(config.predictions).toEqual([0, 9]);
         expect(config.legConfigs).toEqual([
-            { system: 'martingale', parameter: 2 },
-            { system: 'add', parameter: 1 },
+            { system: 'martingale', parameter: 2, recoveryMode: 'martingale' },
+            { system: 'add', parameter: 1, recoveryMode: 'martingale' },
         ]);
         expect(config.enabled).toBe(true);
         expect(config.mode).toBe('custom');
+    });
+
+    it('removes unrelated numeric parameters from compound win and loss policies', () => {
+        const config = normalizePredictionHedgeConfig({
+            enabled: true,
+            mode: 'custom',
+            contracts: ['DIGITOVER', 'DIGITUNDER'],
+            predictions: [5, 5],
+            legConfigs: [
+                { system: 'compound_win', parameter: 99 },
+                { system: 'compound_loss', parameter: 0.25 },
+            ],
+        });
+
+        expect(config.legConfigs).toEqual([
+            { system: 'compound_win', parameter: 1, recoveryMode: 'martingale' },
+            { system: 'compound_loss', parameter: 1, recoveryMode: 'martingale' },
+        ]);
+    });
+
+    it('keeps the selected CWR recovery method and value', () => {
+        const config = normalizePredictionHedgeConfig({
+            enabled: true,
+            mode: 'custom',
+            contracts: ['DIGITOVER', 'DIGITUNDER'],
+            predictions: [5, 5],
+            legConfigs: [
+                { system: 'cwr', parameter: 0.5, recoveryMode: 'add' },
+                { system: 'cwr', parameter: 10, recoveryMode: 'percentage' },
+            ],
+        });
+
+        expect(config.legConfigs).toEqual([
+            { system: 'cwr', parameter: 0.5, recoveryMode: 'add' },
+            { system: 'cwr', parameter: 10, recoveryMode: 'percentage' },
+        ]);
     });
 
     it('keeps every configured custom leg up to the supported synchronized limit', () => {

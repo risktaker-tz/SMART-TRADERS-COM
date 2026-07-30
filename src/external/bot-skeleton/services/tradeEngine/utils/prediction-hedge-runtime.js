@@ -60,7 +60,12 @@ export const normalizePredictionHedgeConfig = (config = {}) => {
     const legConfigs = Array.isArray(config.legConfigs)
         ? config.legConfigs.slice(0, 10).map(item => ({
               system: HEDGE_MONEY_MANAGEMENT_SYSTEMS.includes(item?.system) ? item.system : 'martingale',
-              parameter: Math.max(0.01, Number(item?.parameter) || 2),
+              parameter: ['compound_win', 'compound_loss'].includes(item?.system)
+                  ? 1
+                  : Math.max(0.01, Number(item?.parameter) || 2),
+              recoveryMode: ['martingale', 'add', 'percentage'].includes(item?.recoveryMode)
+                  ? item.recoveryMode
+                  : 'martingale',
           }))
         : [];
     const enabled = Boolean(config.enabled && contracts.length >= 2);

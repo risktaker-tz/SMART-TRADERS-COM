@@ -831,7 +831,12 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             legConfigs: Array.isArray(config.legConfigs)
                 ? config.legConfigs.map(item => ({
                       system: item?.system || 'martingale',
-                      parameter: Math.max(0.01, Number(item?.parameter) || 2),
+                      parameter: ['compound_win', 'compound_loss'].includes(item?.system)
+                          ? 1
+                          : Math.max(0.01, Number(item?.parameter) || 2),
+                      recoveryMode: ['martingale', 'add', 'percentage'].includes(item?.recoveryMode)
+                          ? item.recoveryMode
+                          : 'martingale',
                   }))
                 : this.configuredHedgeLegRecovery?.legConfigs || [],
             lossCounts: enabled ? this.configuredHedgeLegRecovery?.lossCounts || {} : {},
@@ -918,6 +923,20 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                         recovery.legStakes[key] = baseStake;
                         break;
                     case 'cwr':
+                        if (policy.recoveryMode === 'percentage') {
+                            recovery.legStakes[key] = resolveBalancePercentageStake(
+                                Number(this.getBalance('NUM') || 0),
+                                parameter,
+                                baseStake
+                            );
+                        } else if (policy.recoveryMode === 'add') {
+                            recovery.legStakes[key] = Number((baseStake + parameter * lossCount).toFixed(8));
+                        } else {
+                            recovery.legStakes[key] = Number(
+                                (baseStake * Math.pow(Math.max(1, parameter), lossCount)).toFixed(8)
+                            );
+                        }
+                        break;
                     case 'martingale':
                     default:
                         recovery.legStakes[key] = Number(

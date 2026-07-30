@@ -86,7 +86,10 @@ const getCustomHedgeLegFieldNames = index => {
             secondBarrier: 'HEDGE_LEG_A_SECOND_BARRIER',
             moneyInput: 'HEDGE_LEG_A_MM',
             money: 'HEDGE_LEG_A_MM',
+            moneyValueLabel: 'HEDGE_LEG_A_MM_VALUE_LABEL',
             moneyValue: 'HEDGE_LEG_A_MM_VALUE',
+            recoveryModeLabel: 'HEDGE_LEG_A_RECOVERY_MODE_LABEL',
+            recoveryMode: 'HEDGE_LEG_A_RECOVERY_MODE',
         };
     }
     if (index === 1) {
@@ -107,7 +110,10 @@ const getCustomHedgeLegFieldNames = index => {
             secondBarrier: 'HEDGE_LEG_B_SECOND_BARRIER',
             moneyInput: 'HEDGE_LEG_B_MM',
             money: 'HEDGE_LEG_B_MM',
+            moneyValueLabel: 'HEDGE_LEG_B_MM_VALUE_LABEL',
             moneyValue: 'HEDGE_LEG_B_MM_VALUE',
+            recoveryModeLabel: 'HEDGE_LEG_B_RECOVERY_MODE_LABEL',
+            recoveryMode: 'HEDGE_LEG_B_RECOVERY_MODE',
         };
     }
     return {
@@ -118,7 +124,10 @@ const getCustomHedgeLegFieldNames = index => {
         optionsInput: `HEDGE_LEG_${index}_OPTIONS`,
         moneyInput: `HEDGE_LEG_${index}_MM_INPUT`,
         money: `HEDGE_LEG_${index}_MM`,
+        moneyValueLabel: `HEDGE_LEG_${index}_MM_VALUE_LABEL`,
         moneyValue: `HEDGE_LEG_${index}_MM_VALUE`,
+        recoveryModeLabel: `HEDGE_LEG_${index}_RECOVERY_MODE_LABEL`,
+        recoveryMode: `HEDGE_LEG_${index}_RECOVERY_MODE`,
         durationLabel: `HEDGE_LEG_${index}_DURATION_LABEL`,
         duration: `HEDGE_LEG_${index}_DURATION`,
         durationUnit: `HEDGE_LEG_${index}_DURATION_UNIT`,
@@ -416,14 +425,46 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         this.createCustomHedgeLegOptions(1);
         this.appendDummyInput('HEDGE_LEG_A_MM')
             .appendField(localize('First leg money management'))
-            .appendField(new window.Blockly.FieldDropdown(hedgeMoneyManagementOptions()), 'HEDGE_LEG_A_MM')
-            .appendField(localize('X'))
+            .appendField(
+                new window.Blockly.FieldDropdown(hedgeMoneyManagementOptions(), value => {
+                    window.setTimeout(() => this.updateAllHedgeLegMoneyManagementFields(), 0);
+                    return value;
+                }),
+                'HEDGE_LEG_A_MM'
+            )
+            .appendField(localize('Multiplier X'), 'HEDGE_LEG_A_MM_VALUE_LABEL')
             .appendField(new window.Blockly.FieldNumber(2, 0.01, Infinity, 0.01), 'HEDGE_LEG_A_MM_VALUE');
+        this.getInput('HEDGE_LEG_A_MM')
+            .appendField(localize('Recovery method'), 'HEDGE_LEG_A_RECOVERY_MODE_LABEL')
+            .appendField(
+                new window.Blockly.FieldDropdown([
+                    [localize('Martingale from base'), 'martingale'],
+                    [localize('Add from base'), 'add'],
+                    [localize('Percentage of balance'), 'percentage'],
+                ]),
+                'HEDGE_LEG_A_RECOVERY_MODE'
+            );
         this.appendDummyInput('HEDGE_LEG_B_MM')
             .appendField(localize('Second leg money management'))
-            .appendField(new window.Blockly.FieldDropdown(hedgeMoneyManagementOptions()), 'HEDGE_LEG_B_MM')
-            .appendField(localize('X'))
+            .appendField(
+                new window.Blockly.FieldDropdown(hedgeMoneyManagementOptions(), value => {
+                    window.setTimeout(() => this.updateAllHedgeLegMoneyManagementFields(), 0);
+                    return value;
+                }),
+                'HEDGE_LEG_B_MM'
+            )
+            .appendField(localize('Multiplier X'), 'HEDGE_LEG_B_MM_VALUE_LABEL')
             .appendField(new window.Blockly.FieldNumber(2, 0.01, Infinity, 0.01), 'HEDGE_LEG_B_MM_VALUE');
+        this.getInput('HEDGE_LEG_B_MM')
+            .appendField(localize('Recovery method'), 'HEDGE_LEG_B_RECOVERY_MODE_LABEL')
+            .appendField(
+                new window.Blockly.FieldDropdown([
+                    [localize('Martingale from base'), 'martingale'],
+                    [localize('Add from base'), 'add'],
+                    [localize('Percentage of balance'), 'percentage'],
+                ]),
+                'HEDGE_LEG_B_RECOVERY_MODE'
+            );
         this.appendDummyInput('HEDGE_ENTRY_TRIGGER')
             .appendField(localize('Entry trigger'))
             .appendField(
@@ -570,6 +611,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             this.appendCustomHedgeLeg(index);
         }
         this.alignCustomHedgeLegInputs();
+        this.updateAllHedgeLegMoneyManagementFields();
     },
     alignCustomHedgeLegInputs() {
         if (!this.getInput('HEDGE_ENTRY_TRIGGER')) return;
@@ -638,18 +680,35 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             );
         const moneyInput = this.appendDummyInput(names.moneyInput)
             .appendField(localize('Leg {{number}} money management', { number: index + 1 }))
-            .appendField(new window.Blockly.FieldDropdown(hedgeMoneyManagementOptions()), names.money)
-            .appendField(localize('X'))
-            .appendField(new window.Blockly.FieldNumber(2, 0.01, Infinity, 0.01), names.moneyValue);
+            .appendField(
+                new window.Blockly.FieldDropdown(hedgeMoneyManagementOptions(), value => {
+                    window.setTimeout(() => this.updateAllHedgeLegMoneyManagementFields(), 0);
+                    return value;
+                }),
+                names.money
+            )
+            .appendField(localize('Multiplier X'), names.moneyValueLabel)
+            .appendField(new window.Blockly.FieldNumber(2, 0.01, Infinity, 0.01), names.moneyValue)
+            .appendField(localize('Recovery method'), names.recoveryModeLabel)
+            .appendField(
+                new window.Blockly.FieldDropdown([
+                    [localize('Martingale from base'), 'martingale'],
+                    [localize('Add from base'), 'add'],
+                    [localize('Percentage of balance'), 'percentage'],
+                ]),
+                names.recoveryMode
+            );
         this.createCustomHedgeLegOptions(index, values);
 
         if (values.contract) this.setFieldValue(values.contract, names.contract);
         if (values.prediction !== undefined) this.setFieldValue(String(values.prediction), names.prediction);
         if (values.money) this.setFieldValue(values.money, names.money);
         if (values.moneyValue !== undefined) this.setFieldValue(String(values.moneyValue), names.moneyValue);
+        if (values.recoveryMode) this.setFieldValue(values.recoveryMode, names.recoveryMode);
         legInput.setVisible((this.getFieldValue('HEDGE_MODE') || 'standard') === 'custom');
         moneyInput.setVisible((this.getFieldValue('HEDGE_MODE') || 'standard') === 'custom');
         this.updateAllHedgeLegPredictionFields();
+        this.updateAllHedgeLegMoneyManagementFields();
     },
     addCustomHedgeLeg() {
         const now = Date.now();
@@ -692,6 +751,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                         prediction: this.getFieldValue(names.prediction),
                         money: this.getFieldValue(names.money),
                         moneyValue: this.getFieldValue(names.moneyValue),
+                        recoveryMode: this.getFieldValue(names.recoveryMode),
                         duration: this.getFieldValue(names.duration),
                         durationUnit: this.getFieldValue(names.durationUnit),
                         barrierType: this.getFieldValue(names.barrierType),
@@ -821,6 +881,28 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             this.getField(names.secondBarrierLabel)?.setVisible(needsDoubleBarrier);
             this.getField(names.secondBarrierType)?.setVisible(needsDoubleBarrier);
             this.getField(names.secondBarrier)?.setVisible(needsDoubleBarrier);
+        }
+        if (this.rendered) this.render();
+    },
+    updateAllHedgeLegMoneyManagementFields() {
+        const valueLabels = {
+            martingale: localize('Multiplier X'),
+            percentage: localize('Balance percentage X'),
+            add: localize('Addition X'),
+            cwr: localize('Recovery value X'),
+        };
+
+        for (let index = 0; index < (this.customHedgeLegCount_ || 2); index++) {
+            const names = getCustomHedgeLegFieldNames(index);
+            const system = this.getFieldValue(names.money) || 'martingale';
+            const showValue = Object.prototype.hasOwnProperty.call(valueLabels, system);
+            const showRecoveryMode = system === 'cwr';
+
+            this.getField(names.moneyValueLabel)?.setValue(valueLabels[system] || '');
+            this.getField(names.moneyValueLabel)?.setVisible(showValue);
+            this.getField(names.moneyValue)?.setVisible(showValue);
+            this.getField(names.recoveryModeLabel)?.setVisible(showRecoveryMode);
+            this.getField(names.recoveryMode)?.setVisible(showRecoveryMode);
         }
         if (this.rendered) this.render();
     },
@@ -1390,7 +1472,10 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
                 },
                 legConfig: {
                     system: block.getFieldValue(names.money) || 'martingale',
-                    parameter: Math.max(0.01, Number(block.getFieldValue(names.moneyValue)) || 2),
+                    parameter: ['compound_win', 'compound_loss'].includes(block.getFieldValue(names.money))
+                        ? 1
+                        : Math.max(0.01, Number(block.getFieldValue(names.moneyValue)) || 2),
+                    recoveryMode: block.getFieldValue(names.recoveryMode) || 'martingale',
                 },
             };
         }
@@ -1427,11 +1512,21 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
                 : [
                       {
                           system: block.getFieldValue('HEDGE_LEG_A_MM') || 'martingale',
-                          parameter: Math.max(0.01, Number(block.getFieldValue('HEDGE_LEG_A_MM_VALUE')) || 2),
+                          parameter: ['compound_win', 'compound_loss'].includes(
+                              block.getFieldValue('HEDGE_LEG_A_MM')
+                          )
+                              ? 1
+                              : Math.max(0.01, Number(block.getFieldValue('HEDGE_LEG_A_MM_VALUE')) || 2),
+                          recoveryMode: block.getFieldValue('HEDGE_LEG_A_RECOVERY_MODE') || 'martingale',
                       },
                       {
                           system: block.getFieldValue('HEDGE_LEG_B_MM') || 'martingale',
-                          parameter: Math.max(0.01, Number(block.getFieldValue('HEDGE_LEG_B_MM_VALUE')) || 2),
+                          parameter: ['compound_win', 'compound_loss'].includes(
+                              block.getFieldValue('HEDGE_LEG_B_MM')
+                          )
+                              ? 1
+                              : Math.max(0.01, Number(block.getFieldValue('HEDGE_LEG_B_MM_VALUE')) || 2),
+                          recoveryMode: block.getFieldValue('HEDGE_LEG_B_RECOVERY_MODE') || 'martingale',
                       },
                   ],
         checkConditionsEachTrade: block.getFieldValue('HEDGE_CHECK_CONDITIONS_EACH_TRADE') !== 'FALSE',
