@@ -6,6 +6,7 @@ import { observer as globalObserver } from '../../../utils/observer';
 import { api_base } from '../../api/api-base';
 import { getDirection, getLastDigit } from '../utils/helpers';
 import { notify } from '../utils/broadcast';
+import { resolveRankedDigitMatch } from '../utils/prediction-hedge-runtime';
 import { expectPositiveInteger } from '../utils/sanitize';
 import * as constants from './state/constants';
 
@@ -307,10 +308,23 @@ export default Engine =>
 
             if (mode === 'strategy_condition') {
                 const condition = config?.condition || {};
+                const matchLookback = Math.max(
+                    10,
+                    Math.min(20000, Math.floor(Number(condition.matchLookback) || 1000))
+                );
+                const matchDigits = this.getCachedLastDigitList().slice(-matchLookback).map(String);
                 const matchesDigit = (digit, operator, value) => {
                     const numericDigit = Number(digit);
                     const numericValue = Math.max(0, Math.min(9, Math.floor(Number(value) || 0)));
                     if (!Number.isFinite(numericDigit)) return false;
+                    if (operator === 'match') {
+                        return resolveRankedDigitMatch(
+                            matchDigits,
+                            condition.matchTarget,
+                            condition.matchGroupSize,
+                            condition.matchDigit
+                        ).includes(String(numericDigit));
+                    }
                     if (operator === 'not_equal') return numericDigit !== numericValue;
                     if (operator === 'even') return numericDigit % 2 === 0;
                     if (operator === 'odd') return numericDigit % 2 !== 0;
@@ -360,6 +374,10 @@ export default Engine =>
                     countMode: condition.countMode,
                     operator: condition.operator,
                     value: condition.value,
+                    matchTarget: condition.matchTarget,
+                    matchDigit: condition.matchDigit,
+                    matchLookback: condition.matchLookback,
+                    matchGroupSize: condition.matchGroupSize,
                     percentageLookback: condition.percentageLookback,
                     percentageOrder: condition.percentageOrder,
                     percentageRank: condition.percentageRank,

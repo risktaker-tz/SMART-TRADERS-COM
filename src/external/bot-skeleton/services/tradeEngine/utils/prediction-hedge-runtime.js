@@ -10,6 +10,32 @@ const normalizeBarrier = value => {
     return /^[+-]?\d+(?:\.\d+)?$/.test(barrier) ? barrier : undefined;
 };
 
+export const resolveRankedDigitMatch = (digits, target = 'custom', groupSize = 2, customDigit = 0) => {
+    if (target === 'custom') {
+        return [String(Math.max(0, Math.min(9, Math.floor(Number(customDigit) || 0))))];
+    }
+
+    const normalizedDigits = Array.isArray(digits) ? digits.map(String) : [];
+    const frequency = Array.from({ length: 10 }, (_, digit) => ({
+        digit: String(digit),
+        count: normalizedDigits.filter(item => item === String(digit)).length,
+    }));
+    const leastFirst = target.startsWith('least_') || target === 'bottom_group';
+    const ranked = frequency.sort((left, right) => {
+        const countSort = leastFirst ? left.count - right.count : right.count - left.count;
+        return countSort || Number(left.digit) - Number(right.digit);
+    });
+
+    if (target === 'top_group' || target === 'bottom_group') {
+        const size = Math.max(1, Math.min(10, Math.floor(Number(groupSize) || 2)));
+        return ranked.slice(0, size).map(item => item.digit);
+    }
+
+    const rankMatch = /^(?:most|least)_(10|[1-9])$/.exec(String(target));
+    const rank = rankMatch ? Number(rankMatch[1]) : 1;
+    return ranked[rank - 1] ? [ranked[rank - 1].digit] : [];
+};
+
 export const applyCustomHedgeLegTradeOptions = (baseOptions, contractType, legOptions = {}, prediction) => {
     const contract = String(contractType || '').toUpperCase();
     const options = { ...baseOptions };

@@ -1,6 +1,7 @@
 import {
     applyCustomHedgeLegTradeOptions,
     normalizePredictionHedgeConfig,
+    resolveRankedDigitMatch,
     syncPredictionHedgeContractTypes,
 } from '../prediction-hedge-runtime';
 
@@ -163,5 +164,17 @@ describe('prediction hedge runtime configuration', () => {
         expect(rise.duration_unit).toBe('m');
         expect(rise.prediction).toBeUndefined();
         expect(rise.barrierOffset).toBeUndefined();
+    });
+
+    it('resolves custom and all ranked digit match targets deterministically', () => {
+        const digits = ['9', '9', '9', '4', '4', '2'];
+
+        expect(resolveRankedDigitMatch(digits, 'custom', 2, 7)).toEqual(['7']);
+        expect(resolveRankedDigitMatch(digits, 'most_1')).toEqual(['9']);
+        expect(resolveRankedDigitMatch(digits, 'most_2')).toEqual(['4']);
+        expect(resolveRankedDigitMatch(digits, 'least_1')).toEqual(['0']);
+        expect(resolveRankedDigitMatch(digits, 'least_10')).toEqual(['9']);
+        expect(resolveRankedDigitMatch(digits, 'top_group', 2)).toEqual(['9', '4']);
+        expect(resolveRankedDigitMatch(digits, 'bottom_group', 3)).toEqual(['0', '1', '3']);
     });
 });

@@ -52,6 +52,20 @@ const hedgeMoneyManagementOptions = () => [
     [localize('Compound recovery set'), 'cwr'],
 ];
 
+const rankedDigitMatchOptions = () => [
+    [localize('Custom digit'), 'custom'],
+    ...Array.from({ length: 10 }, (_, index) => [
+        localize('Most appearing {{rank}}', { rank: index + 1 }),
+        `most_${index + 1}`,
+    ]),
+    ...Array.from({ length: 10 }, (_, index) => [
+        localize('Least appearing {{rank}}', { rank: index + 1 }),
+        `least_${index + 1}`,
+    ]),
+    [localize('Top X group'), 'top_group'],
+    [localize('Bottom X group'), 'bottom_group'],
+];
+
 const contractsRequiringPrediction = new Set([...DIGIT_PREDICTION_CONTRACTS, ...SELECTED_TICK_CONTRACTS]);
 
 const getMirrorContract = contractType => {
@@ -546,11 +560,31 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                     [localize('Odd'), 'odd'],
                     [localize('Over'), 'over'],
                     [localize('Under'), 'under'],
-                ]),
+                    [localize('Match'), 'match'],
+                ], value => {
+                    window.setTimeout(() => this.updateEntryConditionFields(value), 0);
+                    return value;
+                }),
                 'HEDGE_ENTRY_CONDITION_OPERATOR'
             )
-            .appendField(localize('X'))
+            .appendField(localize('X'), 'HEDGE_ENTRY_CONDITION_VALUE_LABEL')
             .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), 'HEDGE_ENTRY_CONDITION_VALUE');
+        this.appendDummyInput('HEDGE_ENTRY_MATCH_TARGET')
+            .appendField(localize('Match'))
+            .appendField(
+                new window.Blockly.FieldDropdown(rankedDigitMatchOptions(), value => {
+                    window.setTimeout(() => this.updateEntryConditionFields('match', value), 0);
+                    return value;
+                }),
+                'HEDGE_ENTRY_MATCH_TARGET_VALUE'
+            )
+            .appendField(localize('digit'), 'HEDGE_ENTRY_MATCH_DIGIT_LABEL')
+            .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), 'HEDGE_ENTRY_MATCH_DIGIT')
+            .appendField(localize('using last'), 'HEDGE_ENTRY_MATCH_LOOKBACK_LABEL')
+            .appendField(new window.Blockly.FieldNumber(1000, 10, 20000, 1), 'HEDGE_ENTRY_MATCH_LOOKBACK')
+            .appendField(localize('ticks'), 'HEDGE_ENTRY_MATCH_TICKS_LABEL')
+            .appendField(localize('group size'), 'HEDGE_ENTRY_MATCH_GROUP_LABEL')
+            .appendField(new window.Blockly.FieldNumber(2, 1, 10, 1), 'HEDGE_ENTRY_MATCH_GROUP_SIZE');
         this.appendDummyInput('HEDGE_ENTRY_PERCENTAGE_CONDITION')
             .appendField(localize('IF in last'))
             .appendField(new window.Blockly.FieldNumber(1000, 10, 20000, 1), 'HEDGE_ENTRY_PERCENTAGE_LOOKBACK')
@@ -790,6 +824,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             'HEDGE_ENTRY_GROUP',
             'HEDGE_ENTRY_CONDITION_SOURCE',
             'HEDGE_ENTRY_DIGIT_CONDITION',
+            'HEDGE_ENTRY_MATCH_TARGET',
             'HEDGE_ENTRY_PERCENTAGE_CONDITION',
             'HEDGE_ENTRY_CONFIRMATION',
             'HEDGE_ENTRY_CONFIRMATION_LIMITS',
@@ -915,6 +950,10 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         this.getInput('HEDGE_ENTRY_DIGIT_CONDITION')?.setVisible(
             hedging && mode === 'strategy_condition' && source === 'digits'
         );
+        this.updateEntryConditionFields(
+            this.getFieldValue('HEDGE_ENTRY_CONDITION_OPERATOR') || 'equal',
+            this.getFieldValue('HEDGE_ENTRY_MATCH_TARGET_VALUE') || 'custom'
+        );
         this.getInput('HEDGE_ENTRY_PERCENTAGE_CONDITION')?.setVisible(
             hedging && mode === 'strategy_condition' && source === 'percentage'
         );
@@ -924,6 +963,31 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                 ? this.getFieldValue('HEDGE_ENTRY_CONFIRMATION_MODE') || 'none'
                 : 'none'
         );
+        if (this.rendered) this.render();
+    },
+    updateEntryConditionFields(
+        operator,
+        matchTarget = this.getFieldValue('HEDGE_ENTRY_MATCH_TARGET_VALUE') || 'custom'
+    ) {
+        const digitsConditionVisible =
+            (this.getFieldValue('PREDICTION_MODE') || 'normal') === 'hedging' &&
+            (this.getFieldValue('HEDGE_ENTRY_TRIGGER_MODE') || 'none') === 'strategy_condition' &&
+            (this.getFieldValue('HEDGE_ENTRY_CONDITION_SOURCE_VALUE') || 'digits') === 'digits';
+        const usesValue = ['equal', 'not_equal', 'over', 'under'].includes(operator);
+        const isMatch = operator === 'match';
+        const customTarget = matchTarget === 'custom';
+        const groupTarget = matchTarget === 'top_group' || matchTarget === 'bottom_group';
+
+        this.getField('HEDGE_ENTRY_CONDITION_VALUE_LABEL')?.setVisible(digitsConditionVisible && usesValue);
+        this.getField('HEDGE_ENTRY_CONDITION_VALUE')?.setVisible(digitsConditionVisible && usesValue);
+        this.getInput('HEDGE_ENTRY_MATCH_TARGET')?.setVisible(digitsConditionVisible && isMatch);
+        this.getField('HEDGE_ENTRY_MATCH_DIGIT_LABEL')?.setVisible(customTarget);
+        this.getField('HEDGE_ENTRY_MATCH_DIGIT')?.setVisible(customTarget);
+        this.getField('HEDGE_ENTRY_MATCH_LOOKBACK_LABEL')?.setVisible(!customTarget);
+        this.getField('HEDGE_ENTRY_MATCH_LOOKBACK')?.setVisible(!customTarget);
+        this.getField('HEDGE_ENTRY_MATCH_TICKS_LABEL')?.setVisible(!customTarget);
+        this.getField('HEDGE_ENTRY_MATCH_GROUP_LABEL')?.setVisible(groupTarget);
+        this.getField('HEDGE_ENTRY_MATCH_GROUP_SIZE')?.setVisible(groupTarget);
         if (this.rendered) this.render();
     },
     updateEntryConfirmationFields(mode) {
@@ -1559,6 +1623,16 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
             countMode: block.getFieldValue('HEDGE_ENTRY_CONDITION_COUNT_MODE') || 'exact',
             operator: block.getFieldValue('HEDGE_ENTRY_CONDITION_OPERATOR') || 'equal',
             value: Math.max(0, Math.min(9, Number(block.getFieldValue('HEDGE_ENTRY_CONDITION_VALUE')) || 0)),
+            matchTarget: block.getFieldValue('HEDGE_ENTRY_MATCH_TARGET_VALUE') || 'custom',
+            matchDigit: Math.max(0, Math.min(9, Number(block.getFieldValue('HEDGE_ENTRY_MATCH_DIGIT')) || 0)),
+            matchLookback: Math.max(
+                10,
+                Math.min(20000, Number(block.getFieldValue('HEDGE_ENTRY_MATCH_LOOKBACK')) || 1000)
+            ),
+            matchGroupSize: Math.max(
+                1,
+                Math.min(10, Number(block.getFieldValue('HEDGE_ENTRY_MATCH_GROUP_SIZE')) || 2)
+            ),
             percentageLookback: Math.max(
                 10,
                 Math.min(20000, Number(block.getFieldValue('HEDGE_ENTRY_PERCENTAGE_LOOKBACK')) || 1000)
