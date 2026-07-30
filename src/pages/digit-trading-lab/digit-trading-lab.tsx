@@ -56,6 +56,7 @@ import {
     getMmDescription,
     getMmParamHint,
     getMmParamLabel,
+    getPreferredAutoMarketCandidateIndex,
     getSettlementPollInterval,
     getTickDelay,
     isContinuousExecutionMode,
@@ -72,6 +73,7 @@ import {
     saveAnalysisPrefs,
     saveConfig,
     SessionState,
+    rotateAutoMarketsAfterSymbol,
     shouldRetryPurchaseAttempt,
     shouldResumeAnalysisAfterCycleReset,
     STAKE_MODE_OPTIONS,
@@ -595,6 +597,7 @@ const DigitTradingLabInner = () => {
     // Stay On Winning Market: when enabled + auto markets, locks to the market that
     // just won. On a loss, unlocks so the next winner from the scanner queue takes over.
     const stayOnWinnerMarketRef = useRef<string | null>(null);
+    const lastAutoStrategyMarketRef = useRef<string | null>(null);
     const selectedMarketSymbolRef = useRef<string>('');
     const [, setSelectedMarketSymbol] = useState('');
     // Symbol snapshot ref: insulates manual-mode trades from the updateSymbol() clobber.
@@ -1689,12 +1692,19 @@ const DigitTradingLabInner = () => {
                             resolved = null;
                         }
                     } else {
-                        resolved = autoStrategyResultsRef.current.shift() || null;
+                        const candidateIndex = getPreferredAutoMarketCandidateIndex(
+                            autoStrategyResultsRef.current,
+                            lastAutoStrategyMarketRef.current,
+                        );
+                        resolved = candidateIndex >= 0
+                            ? autoStrategyResultsRef.current.splice(candidateIndex, 1)[0]
+                            : null;
                     }
                     // Lock the market on first signal when no winner yet
                     if (stayOnWinner && resolved && !lockedSymbol) {
                         stayOnWinnerMarketRef.current = resolved.symbol;
                     }
+                    if (resolved) lastAutoStrategyMarketRef.current = resolved.symbol;
                 } else {
                     resolved = await resolveStrategySignal();
                 }
@@ -2523,6 +2533,7 @@ const DigitTradingLabInner = () => {
             candleCacheRef.current = {};
             autoStrategyResultsRef.current = [];
             stayOnWinnerMarketRef.current = null;
+            lastAutoStrategyMarketRef.current = null;
             activeStrategyIdsRef.current.clear();
             executedStrategySignalsRef.current.clear();
             strategySignalLatchesRef.current = {};
@@ -2593,6 +2604,7 @@ const DigitTradingLabInner = () => {
         if (ct === 'strategy_builder') {
             continuousStrategyExecutionRef.current = null;
             stayOnWinnerMarketRef.current = null;
+            lastAutoStrategyMarketRef.current = null;
             continuousDigitStreamRef.current.cleanup?.();
             strategyScannerGenerationRef.current = 0;
             setStrategyScannerGeneration(0);
@@ -3374,8 +3386,12 @@ const DigitTradingLabInner = () => {
                     || (group.actionOverride ? [group.actionOverride.action] : [])),
                 ...(strategy.chainedActions || []).map(action => action.action),
             ])));
-            const markets = await discoverStrategyMarkets(requestedActions);
+            const discoveredMarkets = await discoverStrategyMarkets(requestedActions);
             if (!active) return;
+            const markets = rotateAutoMarketsAfterSymbol(
+                discoveredMarkets,
+                lastAutoStrategyMarketRef.current,
+            );
             const concurrency = 4;
             for (let index = 0; index < markets.length && active; index += concurrency) {
                 await Promise.all(markets.slice(index, index + concurrency).map(subscribeMarket));

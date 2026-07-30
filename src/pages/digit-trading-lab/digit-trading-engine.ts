@@ -310,6 +310,27 @@ export function getTickDelay(speed: TickSpeed): number {
     }
 }
 
+export function getPreferredAutoMarketCandidateIndex<T extends { symbol: string }>(
+    candidates: T[],
+    previousSymbol: string | null,
+): number {
+    if (!candidates.length) return -1;
+    if (!previousSymbol) return 0;
+    const differentMarketIndex = candidates.findIndex(candidate => candidate.symbol !== previousSymbol);
+    return differentMarketIndex >= 0 ? differentMarketIndex : 0;
+}
+
+export function rotateAutoMarketsAfterSymbol<T extends { symbol: string }>(
+    markets: T[],
+    previousSymbol: string | null,
+): T[] {
+    if (markets.length < 2 || !previousSymbol) return [...markets];
+    const previousIndex = markets.findIndex(market => market.symbol === previousSymbol);
+    if (previousIndex < 0) return [...markets];
+    const nextIndex = (previousIndex + 1) % markets.length;
+    return [...markets.slice(nextIndex), ...markets.slice(0, nextIndex)];
+}
+
 export function getSettlementPollInterval(speed: TickSpeed): number {
     switch (speed) {
         case 'fast': return 200;   // Fast polling for fast tick mode

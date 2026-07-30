@@ -11,12 +11,14 @@ import {
     discoverDigitMarkets,
     discoverStrategyMarkets,
     getLastDigitForSymbol,
+    getPreferredAutoMarketCandidateIndex,
     getTickDelay,
     isContinuousExecutionMode,
     isPurchaseBlocked,
     processTradeResult,
     purchaseDigitContract,
     purchaseDigitContractsBatch,
+    rotateAutoMarketsAfterSymbol,
     shouldRetryPurchaseAttempt,
     shouldResumeAnalysisAfterCycleReset,
 } from '../digit-trading-engine';
@@ -107,12 +109,41 @@ describe('Trading Lab purchase serialization', () => {
         expect(getTickDelay('fast')).toBe(0);
     });
 
+    it('prefers another qualified auto market after a completed cycle', () => {
+        const candidates = [
+            { symbol: '1HZ10V' },
+            { symbol: 'R_25' },
+            { symbol: 'R_50' },
+        ];
+
+        expect(getPreferredAutoMarketCandidateIndex(candidates, null)).toBe(0);
+        expect(getPreferredAutoMarketCandidateIndex(candidates, '1HZ10V')).toBe(1);
+        expect(getPreferredAutoMarketCandidateIndex([{ symbol: '1HZ10V' }], '1HZ10V')).toBe(0);
+    });
+
+    it('rotates fresh auto-market scanning after the previous cycle market', () => {
+        const markets = [
+            { symbol: '1HZ10V' },
+            { symbol: 'R_25' },
+            { symbol: 'R_50' },
+        ];
+
+        expect(rotateAutoMarketsAfterSymbol(markets, '1HZ10V').map(market => market.symbol))
+            .toEqual(['R_25', 'R_50', '1HZ10V']);
+        expect(rotateAutoMarketsAfterSymbol(markets, 'R_50').map(market => market.symbol))
+            .toEqual(['1HZ10V', 'R_25', 'R_50']);
+        expect(markets.map(market => market.symbol)).toEqual(['1HZ10V', 'R_25', 'R_50']);
+    });
+
     it('only overlaps result-independent trades so money management follows settlement order', () => {
         expect(canOpenBeforeSettlement('normal', 'none')).toBe(false);
         expect(canOpenBeforeSettlement('medium', 'none')).toBe(true);
         expect(canOpenBeforeSettlement('fast', 'none')).toBe(true);
         expect(canOpenBeforeSettlement('medium', 'martingale')).toBe(false);
         expect(canOpenBeforeSettlement('fast', 'percentage')).toBe(false);
+        expect(canOpenBeforeSettlement('normal', 'cwr')).toBe(false);
+        expect(canOpenBeforeSettlement('medium', 'cwr')).toBe(false);
+        expect(canOpenBeforeSettlement('fast', 'cwr')).toBe(false);
     });
 
     it('retries proposal failures but never retries an ambiguous submitted buy', () => {
