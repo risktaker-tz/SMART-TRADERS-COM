@@ -44,6 +44,14 @@ const contractsRequiringPrediction = new Set([
     'TICKLOW',
 ]);
 
+const getMirrorContract = contractType => {
+    const group = Object.values(config().opposites)
+        .map(contracts => contracts.map(contract => Object.keys(contract)[0]))
+        .find(contracts => contracts.includes(contractType));
+
+    return group?.find(contract => contract !== contractType) || contractType;
+};
+
 window.Blockly.Blocks.trade_definition_tradeoptions = {
     durations: [],
     init() {
@@ -292,10 +300,16 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                 ),
                 'HEDGE_MODE'
             );
+        this.appendDummyInput('HEDGE_STANDARD_PREDICTION')
+            .appendField(localize('Shared hedge prediction'))
+            .appendField(new window.Blockly.FieldNumber(5, 0, 9, 1), 'HEDGE_STANDARD_PREDICTION_VALUE');
         this.appendDummyInput('HEDGE_LEG_A')
             .appendField(localize('First leg'))
             .appendField(
                 new window.Blockly.FieldDropdown(predictionContractOptions(), value => {
+                    if ((this.getFieldValue('HEDGE_MODE') || 'standard') === 'mirror') {
+                        this.setFieldValue(getMirrorContract(value), 'HEDGE_LEG_B_CONTRACT');
+                    }
                     this.updateHedgeLegPredictionFields(value, this.getFieldValue('HEDGE_LEG_B_CONTRACT'));
                     return value;
                 }),
@@ -374,6 +388,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
     removePredictionHedgeInputs() {
         [
             'HEDGE_CONFIGURATION',
+            'HEDGE_STANDARD_PREDICTION',
             'HEDGE_LEG_A',
             'HEDGE_LEG_B',
             'HEDGE_LEG_A_MM',
@@ -391,10 +406,11 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         const mirror = hedging && hedgeMode === 'mirror';
 
         this.setInputsInline(!hedging);
-        this.getInput('PREDICTION')?.setVisible(!hedging || standard);
+        this.getInput('PREDICTION')?.setVisible(!hedging);
         this.getInput('HEDGE_CONFIGURATION')?.setVisible(hedging);
+        this.getInput('HEDGE_STANDARD_PREDICTION')?.setVisible(standard && Boolean(this.getInput('PREDICTION')));
         this.getInput('HEDGE_LEG_A')?.setVisible(custom || mirror);
-        this.getInput('HEDGE_LEG_B')?.setVisible(custom);
+        this.getInput('HEDGE_LEG_B')?.setVisible(custom || mirror);
         this.getInput('HEDGE_LEG_A_MM')?.setVisible(hedging);
         this.getInput('HEDGE_LEG_B_MM')?.setVisible(hedging);
         this.getInput('HEDGE_ENTRY_TRIGGER')?.setVisible(hedging);
@@ -402,6 +418,13 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             this.getFieldValue('HEDGE_LEG_A_CONTRACT'),
             this.getFieldValue('HEDGE_LEG_B_CONTRACT')
         );
+        if (mirror) {
+            const firstContract = this.getFieldValue('HEDGE_LEG_A_CONTRACT');
+            const mirrorContract = getMirrorContract(firstContract);
+            if (mirrorContract && this.getFieldValue('HEDGE_LEG_B_CONTRACT') !== mirrorContract) {
+                this.setFieldValue(mirrorContract, 'HEDGE_LEG_B_CONTRACT');
+            }
+        }
         this.updateEntryTriggerFields(hedging ? this.getFieldValue('HEDGE_ENTRY_TRIGGER_MODE') || 'none' : 'none');
         if (this.rendered) this.render();
     },
@@ -944,9 +967,12 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
             : hedge_mode === 'mirror'
               ? [
                     Math.max(0, Math.min(9, Number(block.getFieldValue('HEDGE_LEG_A_PREDICTION')) || 0)),
-                    Math.max(0, Math.min(9, Number(block.getFieldValue('HEDGE_LEG_A_PREDICTION')) || 0)),
+                    Math.max(0, Math.min(9, Number(block.getFieldValue('HEDGE_LEG_B_PREDICTION')) || 0)),
                 ]
-            : null;
+              : [
+                    Math.max(0, Math.min(9, Number(block.getFieldValue('HEDGE_STANDARD_PREDICTION_VALUE')) || 0)),
+                    Math.max(0, Math.min(9, Number(block.getFieldValue('HEDGE_STANDARD_PREDICTION_VALUE')) || 0)),
+                ];
     const integrated_hedge_config = {
         enabled: hedge_enabled && hedge_contracts.length === 2,
         mode: hedge_mode,
@@ -997,11 +1023,9 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
         }
 
         window.BinaryBotPredictionHedgeConfig = ${JSON.stringify(integrated_hedge_config)};
-        ${
-            hedge_predictions
-                ? `window.BinaryBotPredictionHedgeConfig.predictions = ${JSON.stringify(hedge_predictions)};`
-                : `window.BinaryBotPredictionHedgeConfig.predictions = [${shared_prediction}, ${shared_prediction}];`
-        }
+        window.BinaryBotPredictionHedgeConfig.predictions = ${
+            hedge_enabled ? JSON.stringify(hedge_predictions) : `[${shared_prediction}, ${shared_prediction}]`
+        };
         window.BinaryBotUniversalEntryTrigger = ${JSON.stringify(integrated_entry_trigger)};
         window.BinaryBotPurchaseAllConfiguredContracts = ${integrated_hedge_config.enabled};
         Bot.configurePredictionHedge(window.BinaryBotPredictionHedgeConfig);
