@@ -98,6 +98,8 @@ const getBotInterface = tradeEngine => {
         configureManagedStakeModule: (mode, fixedStake, percentage) =>
             tradeEngine.configureManagedStakeModule(mode, fixedStake, percentage),
         configureManagedMoneyManagement: config => tradeEngine.configureManagedMoneyManagement(config),
+        configurePredictionHedge: config => tradeEngine.configurePredictionHedge(config),
+        isUniversalEntryTrigger: config => tradeEngine.isUniversalEntryTrigger(config),
         configureConfiguredHedgeLegRecovery: config => tradeEngine.configureConfiguredHedgeLegRecovery(config),
         configureIndependentPositionRecovery: config => tradeEngine.configureIndependentPositionRecovery(config),
         configureMultiMarketSynchronizedEntry: config => tradeEngine.configureMultiMarketSynchronizedEntry(config),

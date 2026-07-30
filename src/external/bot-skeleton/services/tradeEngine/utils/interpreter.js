@@ -268,6 +268,16 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'configurePredictionHedge',
+            js_interpreter.nativeToPseudo(bot_interface.configurePredictionHedge)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'isUniversalEntryTrigger',
+            js_interpreter.nativeToPseudo(bot_interface.isUniversalEntryTrigger)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'configureConfiguredHedgeLegRecovery',
             js_interpreter.nativeToPseudo(bot_interface.configureConfiguredHedgeLegRecovery)
         );

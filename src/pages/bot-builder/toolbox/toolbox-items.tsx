@@ -98,34 +98,37 @@ export const ToolboxItems = () =>
                                         <Block type='trade_definition_contracttype' deletable='false' movable='false'>
                                             <Field name='TYPE_LIST' />
                                             <Next>
-                                                <Block
-                                                    type='trade_definition_stake'
-                                                    deletable='false'
-                                                    movable='false'
-                                                >
-                                                    <Field name='MODE'>fixed</Field>
-                                                    <Field name='VALUE'>1</Field>
+                                                <Block type='trade_definition_prediction_mode'>
+                                                    <Field name='PREDICTION_MODE'>standard</Field>
+                                                    <Field name='HEDGE_MODE'>none</Field>
                                                     <Next>
-                                                        <Block
-                                                            type='trade_definition_candleinterval'
-                                                            deletable='false'
-                                                            movable='false'
-                                                        >
-                                                            <Field name='CANDLEINTERVAL_LIST'>60</Field>
+                                                        <Block type='trade_definition_entry_trigger'>
+                                                            <Field name='MODE'>none</Field>
                                                             <Next>
                                                                 <Block
-                                                                    type='trade_definition_restartbuysell'
+                                                                    type='trade_definition_candleinterval'
                                                                     deletable='false'
                                                                     movable='false'
                                                                 >
-                                                                    <Field name='TIME_MACHINE_ENABLED'>FALSE</Field>
+                                                                    <Field name='CANDLEINTERVAL_LIST'>60</Field>
                                                                     <Next>
                                                                         <Block
-                                                                            type='trade_definition_restartonerror'
+                                                                            type='trade_definition_restartbuysell'
                                                                             deletable='false'
                                                                             movable='false'
                                                                         >
-                                                                            <Field name='RESTARTONERROR'>TRUE</Field>
+                                                                            <Field name='TIME_MACHINE_ENABLED'>FALSE</Field>
+                                                                            <Next>
+                                                                                <Block
+                                                                                    type='trade_definition_restartonerror'
+                                                                                    deletable='false'
+                                                                                    movable='false'
+                                                                                >
+                                                                                    <Field name='RESTARTONERROR'>
+                                                                                        TRUE
+                                                                                    </Field>
+                                                                                </Block>
+                                                                            </Next>
                                                                         </Block>
                                                                     </Next>
                                                                 </Block>
@@ -140,7 +143,23 @@ export const ToolboxItems = () =>
                             </Next>
                         </Block>
                     </Statement>
+                    <Statement name='INITIALIZATION'>
+                        <Block type='trade_definition_stake'>
+                            <Field name='MODE'>fixed</Field>
+                            <Field name='VALUE'>1</Field>
+                            <Next>
+                                <Block type='money_management_config'>
+                                    <Field name='SYSTEM'>none</Field>
+                                    <Field name='TRIGGER_COUNT'>1</Field>
+                                    <Field name='TRIGGER'>loss</Field>
+                                    <Field name='PARAMETER'>2</Field>
+                                </Block>
+                            </Next>
+                        </Block>
+                    </Statement>
                 </Block>
+                <Block type='trade_definition_prediction_mode' />
+                <Block type='trade_definition_entry_trigger' />
                 <Block type='stop_loss_level'>
                     <Value name='STOP_LOSS_AMOUNT'>
                         <Shadow type='math_number'>
@@ -752,6 +771,10 @@ export const ToolboxItems = () =>
                         <Field name='PARAMETER'>2</Field>
                         <Field name='RECOVERY_MODE'>martingale</Field>
                         <Field name='RECOVERY_PARAMETER'>2</Field>
+                    </Block>
+                    <Block type='trade_definition_stake'>
+                        <Field name='MODE'>fixed</Field>
+                        <Field name='VALUE'>1</Field>
                     </Block>
                     <Block type='money_set_stake_variable'>
                         <Field name='VAR'>stake</Field>

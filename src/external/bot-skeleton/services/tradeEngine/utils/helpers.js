@@ -5,7 +5,10 @@ import { observer as globalObserver } from '../../../utils/observer';
 import { error as logError } from './broadcast';
 
 export const tradeOptionToProposal = (trade_option, purchase_reference) =>
-    trade_option.contractTypes.map(type => {
+    trade_option.contractTypes.map((type, index) => {
+        const prediction = Array.isArray(trade_option.predictionsByContract)
+            ? trade_option.predictionsByContract[index]
+            : trade_option.prediction;
         const proposal = {
             amount: trade_option.amount,
             basis: trade_option.basis,
@@ -29,11 +32,11 @@ export const tradeOptionToProposal = (trade_option, purchase_reference) =>
         if (['MULTUP', 'MULTDOWN'].includes(type) && trade_option.multiplier !== undefined) {
             proposal.multiplier = trade_option.multiplier;
         }
-        if (trade_option.prediction !== undefined) {
-            proposal.selected_tick = trade_option.prediction;
+        if (['TICKLOW', 'TICKHIGH'].includes(type) && prediction !== undefined) {
+            proposal.selected_tick = prediction;
         }
-        if (!['TICKLOW', 'TICKHIGH'].includes(type) && trade_option.prediction !== undefined) {
-            proposal.barrier = trade_option.prediction;
+        if (['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF'].includes(type) && prediction !== undefined) {
+            proposal.barrier = prediction;
         } else if (trade_option.barrierOffset !== undefined) {
             proposal.barrier = trade_option.barrierOffset;
         }

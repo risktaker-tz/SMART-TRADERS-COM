@@ -8,6 +8,10 @@
     <variable id="smart_mm_trigger">Smart Traders: MM Trigger</variable>
     <variable id="smart_mm_trigger_count">Smart Traders: MM Trigger Count</variable>
     <variable id="smart_mm_parameter">Smart Traders: MM Parameter</variable>
+    <variable id="smart_hedge_leg_a_stake">Smart Traders: Hedge Leg A Stake</variable>
+    <variable id="smart_hedge_leg_b_stake">Smart Traders: Hedge Leg B Stake</variable>
+    <variable id="smart_hedge_leg_a_mm">Smart Traders: Hedge Leg A Money Management</variable>
+    <variable id="smart_hedge_leg_b_mm">Smart Traders: Hedge Leg B Money Management</variable>
   </variables>
   <block type="trade_definition" x="0" y="0">
     <statement name="TRADE_OPTIONS">
@@ -23,18 +27,38 @@
               <block type="trade_definition_contracttype" deletable="false" movable="false">
                 <field name="TYPE_LIST">both</field>
                 <next>
-                  <block type="trade_definition_stake" deletable="false" movable="false">
-                    <field name="MODE">fixed</field>
-                    <field name="VALUE">1</field>
+                  <block type="trade_definition_prediction_mode">
+                    <field name="PREDICTION_MODE">standard</field>
+                    <field name="HEDGE_MODE">none</field>
+                    <field name="LEG_A_CONTRACT">CALL</field>
+                    <field name="LEG_A_PREDICTION">5</field>
+                    <field name="LEG_B_CONTRACT">PUT</field>
+                    <field name="LEG_B_PREDICTION">4</field>
+                    <field name="LEG_A_MM">martingale</field>
+                    <field name="LEG_A_MM_VALUE">2</field>
+                    <field name="LEG_B_MM">martingale</field>
+                    <field name="LEG_B_MM_VALUE">2</field>
                     <next>
-                      <block type="trade_definition_candleinterval" deletable="false" movable="false">
-                        <field name="CANDLEINTERVAL_LIST">60</field>
+                      <block type="trade_definition_entry_trigger">
+                        <field name="MODE">none</field>
+                        <field name="DIGIT">0</field>
+                        <field name="RANK_LOOKBACK">1000</field>
+                        <field name="RANK_ORDER">most</field>
+                        <field name="RANK_INDEX">1</field>
+                        <field name="GROUP_LOOKBACK">1000</field>
+                        <field name="GROUP_ORDER">top</field>
+                        <field name="GROUP_SIZE">2</field>
                         <next>
-                          <block type="trade_definition_restartbuysell" deletable="false" movable="false">
-                            <field name="TIME_MACHINE_ENABLED">FALSE</field>
+                          <block type="trade_definition_candleinterval" deletable="false" movable="false">
+                            <field name="CANDLEINTERVAL_LIST">60</field>
                             <next>
-                              <block type="trade_definition_restartonerror" deletable="false" movable="false">
-                                <field name="RESTARTONERROR">TRUE</field>
+                              <block type="trade_definition_restartbuysell" deletable="false" movable="false">
+                                <field name="TIME_MACHINE_ENABLED">FALSE</field>
+                                <next>
+                                  <block type="trade_definition_restartonerror" deletable="false" movable="false">
+                                    <field name="RESTARTONERROR">TRUE</field>
+                                  </block>
+                                </next>
                               </block>
                             </next>
                           </block>
@@ -50,13 +74,19 @@
       </block>
     </statement>
     <statement name="INITIALIZATION">
-      <block type="money_management_config">
-        <field name="SYSTEM">none</field>
-        <field name="TRIGGER_COUNT">1</field>
-        <field name="TRIGGER">loss</field>
-        <field name="PARAMETER">2</field>
-        <field name="RECOVERY_MODE">martingale</field>
-        <field name="RECOVERY_PARAMETER">2</field>
+      <block type="trade_definition_stake">
+        <field name="MODE">fixed</field>
+        <field name="VALUE">1</field>
+        <next>
+          <block type="money_management_config">
+            <field name="SYSTEM">none</field>
+            <field name="TRIGGER_COUNT">1</field>
+            <field name="TRIGGER">loss</field>
+            <field name="PARAMETER">2</field>
+            <field name="RECOVERY_MODE">martingale</field>
+            <field name="RECOVERY_PARAMETER">2</field>
+          </block>
+        </next>
       </block>
     </statement>
     <statement name="SUBMARKET">
@@ -70,9 +100,7 @@
           </shadow>
         </value>
         <value name="AMOUNT">
-          <shadow type="math_number_positive">
-            <field name="NUM">1</field>
-          </shadow>
+          <block type="money_current_stake"></block>
         </value>
         <field name="AMOUNT_LIMITS"></field>
       </block>

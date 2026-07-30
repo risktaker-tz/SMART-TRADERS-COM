@@ -2485,6 +2485,22 @@ export default Engine =>
                         amount: this.getConfiguredHedgeLegStake?.(contract_type, index) || this.tradeOptions.amount,
                         date_start: coordinatedStartEpoch,
                     };
+                    if (this.predictionHedgeConfig?.enabled && this.predictionHedgeConfig.mode === 'custom') {
+                        const predictionContracts = [
+                            'DIGITOVER',
+                            'DIGITUNDER',
+                            'DIGITMATCH',
+                            'DIGITDIFF',
+                            'TICKHIGH',
+                            'TICKLOW',
+                        ];
+                        if (predictionContracts.includes(String(contract_type).toUpperCase())) {
+                            coordinatedTradeOptions.prediction =
+                                this.predictionHedgeConfig.predictions?.[index] ?? coordinatedTradeOptions.prediction;
+                        } else {
+                            coordinatedTradeOptions.prediction = undefined;
+                        }
+                    }
                     const trade_option = tradeOptionToBuy(contract_type, coordinatedTradeOptions);
                     const action = () => this.buyWithFastContractStream(trade_option);
 

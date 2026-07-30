@@ -171,6 +171,8 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition = block 
     const trade_type_block = block.getChildByType('trade_definition_tradetype');
     const contract_type_block = block.getChildByType('trade_definition_contracttype');
     const stake_block = block.getChildByType('trade_definition_stake');
+    const prediction_mode_block = block.getChildByType('trade_definition_prediction_mode');
+    const entry_trigger_block = block.getChildByType('trade_definition_entry_trigger');
     const candle_interval_block = block.getChildByType('trade_definition_candleinterval');
     const restart_on_error_block = block.getChildByType('trade_definition_restartonerror');
     const restart_on_buy_sell_block = block.getChildByType('trade_definition_restartbuysell');
@@ -207,8 +209,82 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition = block 
 
     const { opposites } = config();
     const opposite_contracts = opposites[trade_type.toUpperCase()] || opposites.CALLPUT || [];
-    const contract_type_list =
+    let contract_type_list =
         contract_type === 'both' ? opposite_contracts.map(opposite => Object.keys(opposite)[0]) : [contract_type];
+
+    const prediction_mode = getFieldValue(prediction_mode_block, 'PREDICTION_MODE', 'standard');
+    const hedge_mode = prediction_mode === 'hedging'
+        ? getFieldValue(prediction_mode_block, 'HEDGE_MODE', 'none')
+        : 'none';
+    const hedge_enabled = hedge_mode !== 'none';
+    const all_opposite_groups = Object.values(opposites);
+    const find_mirror_contract = selected_contract => {
+        for (const group of all_opposite_groups) {
+            const group_contracts = group.map(item => Object.keys(item)[0]);
+            const selected_index = group_contracts.indexOf(selected_contract);
+            if (selected_index !== -1 && group_contracts.length > 1) {
+                return group_contracts.find((_, index) => index !== selected_index) || selected_contract;
+            }
+        }
+        return selected_contract;
+    };
+    const first_standard_contract = contract_type_list[0] || 'CALL';
+    const mirror_contract = contract_type_list[1] || find_mirror_contract(first_standard_contract);
+    const hedge_contract_types = hedge_mode === 'custom'
+        ? [
+              getFieldValue(prediction_mode_block, 'LEG_A_CONTRACT', 'DIGITOVER'),
+              getFieldValue(prediction_mode_block, 'LEG_B_CONTRACT', 'DIGITUNDER'),
+          ]
+        : [first_standard_contract, mirror_contract];
+    if (hedge_enabled) {
+        contract_type_list = [...new Set(hedge_contract_types.filter(Boolean))];
+    }
+    const hedge_config = {
+        enabled: hedge_enabled && contract_type_list.length > 1,
+        mode: hedge_mode,
+        contracts: contract_type_list,
+        predictions:
+            hedge_mode === 'custom'
+                ? [
+                      Math.max(0, Math.min(9, Number(getFieldValue(prediction_mode_block, 'LEG_A_PREDICTION', 5)) || 0)),
+                      Math.max(0, Math.min(9, Number(getFieldValue(prediction_mode_block, 'LEG_B_PREDICTION', 4)) || 0)),
+                  ]
+                : [],
+        legConfigs: [
+            {
+                system: getFieldValue(prediction_mode_block, 'LEG_A_MM', 'martingale'),
+                parameter: Math.max(0.01, Number(getFieldValue(prediction_mode_block, 'LEG_A_MM_VALUE', 2)) || 2),
+            },
+            {
+                system: getFieldValue(prediction_mode_block, 'LEG_B_MM', 'martingale'),
+                parameter: Math.max(0.01, Number(getFieldValue(prediction_mode_block, 'LEG_B_MM_VALUE', 2)) || 2),
+            },
+        ],
+    };
+    const entry_trigger_mode = getFieldValue(entry_trigger_block, 'MODE', 'none');
+    const entry_trigger_config = {
+        mode: entry_trigger_mode,
+        digit: Math.max(0, Math.min(9, Number(getFieldValue(entry_trigger_block, 'DIGIT', 0)) || 0)),
+        lookback: Math.max(
+            1,
+            Math.min(
+                20000,
+                Number(
+                    getFieldValue(
+                        entry_trigger_block,
+                        entry_trigger_mode === 'ranked_group' ? 'GROUP_LOOKBACK' : 'RANK_LOOKBACK',
+                        1000
+                    )
+                ) || 1000
+            )
+        ),
+        order:
+            entry_trigger_mode === 'ranked_group'
+                ? getFieldValue(entry_trigger_block, 'GROUP_ORDER', 'top')
+                : getFieldValue(entry_trigger_block, 'RANK_ORDER', 'most'),
+        rank: Math.max(1, Math.min(10, Number(getFieldValue(entry_trigger_block, 'RANK_INDEX', 1)) || 1)),
+        groupSize: Math.max(2, Math.min(10, Number(getFieldValue(entry_trigger_block, 'GROUP_SIZE', 2)) || 2)),
+    };
 
     const initialization = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'INITIALIZATION');
     const trade_options_statement = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'SUBMARKET');
@@ -229,9 +305,11 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition = block 
         window.BinaryBotPrivateFastTickExecutionEnabled = ${fast_tick_execution_enabled};
         window.BinaryBotPrivateMarketList = ${JSON.stringify(symbol_list)};
         window.BinaryBotPrivateMarketIndex = 0;
-        window.BinaryBotPurchaseAllConfiguredContracts = false;
+        window.BinaryBotPurchaseAllConfiguredContracts = ${hedge_config.enabled};
         window.BinaryBotDynamicPurchaseContract = '${contract_type}' === 'both' ? undefined : '${contract_type}';
         window.BinaryBotManagedStakeEnabled = ${Boolean(stake_block)};
+        window.BinaryBotPredictionHedgeConfig = ${JSON.stringify(hedge_config)};
+        window.BinaryBotUniversalEntryTrigger = ${JSON.stringify(entry_trigger_config)};
 
         Bot.init(Bot.getCurrentToken(), {
           symbol              : '${symbol}',
@@ -248,6 +326,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition = block 
                   }, ${stake_mode === 'percentage' ? stake_value : 10});`
                 : ''
         }
+        Bot.configurePredictionHedge(window.BinaryBotPredictionHedgeConfig);
         ${initialization.trim()}
     };
       BinaryBotPrivateStart = function BinaryBotPrivateStart() {

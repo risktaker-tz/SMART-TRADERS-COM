@@ -3,6 +3,8 @@ import './trade_definition_market';
 import './trade_definition_tradetype';
 import './trade_definition_contracttype';
 import './trade_definition_stake';
+import './trade_definition_prediction_mode';
+import './trade_definition_entry_trigger';
 import './trade_definition_candleinterval';
 import './trade_definition_restartbuysell';
 import './trade_definition_restartonerror';

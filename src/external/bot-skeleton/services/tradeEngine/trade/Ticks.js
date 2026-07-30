@@ -262,6 +262,35 @@ export default Engine =>
             const chainCount = Math.max(1, Math.min(50, Math.floor(Number(count) || 10)));
             return formatDigitList(this.getCachedLastDigitList().slice(-chainCount));
         }
+        isUniversalEntryTrigger(config = {}) {
+            const mode = String(config?.mode || 'none');
+            if (mode === 'none') return true;
+
+            const lookback = Math.max(1, Math.min(20000, Math.floor(Number(config?.lookback) || 1000)));
+            const digits = this.getCachedLastDigitList().slice(-lookback).map(String);
+            const currentDigit = digits[digits.length - 1];
+            if (currentDigit === undefined) return false;
+
+            if (mode === 'last_digit_equals') {
+                return currentDigit === String(Math.max(0, Math.min(9, Math.floor(Number(config?.digit) || 0))));
+            }
+
+            if (mode === 'distribution_rank') {
+                const order = config?.order === 'least' ? 'least' : 'top';
+                const rank = Math.max(1, Math.min(10, Math.floor(Number(config?.rank) || 1)));
+                return currentDigit === getRankedDigits(digits, order)[rank - 1]?.digit;
+            }
+
+            if (mode === 'ranked_group') {
+                const order = config?.order === 'bottom' ? 'least' : 'top';
+                const groupSize = Math.max(2, Math.min(10, Math.floor(Number(config?.groupSize) || 2)));
+                return getRankedDigits(digits, order)
+                    .slice(0, groupSize)
+                    .some(item => item.digit === currentDigit);
+            }
+
+            return true;
+        }
         getLastDigitsFromList(ticks) {
             const digits = ticks.map(tick => {
                 const quote = typeof tick === 'object' && tick !== null ? tick.quote : tick;

@@ -696,8 +696,12 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
             duration           : ${duration_value},
             duration_unit      : '${duration_type}',
             currency           : '${currency}',
-            amount             : window.BinaryBotManagedStakeEnabled ? Bot.getManagedStake() : ${stake_amount},
+            amount             : ${stake_amount},
             prediction         : ${prediction_value || 'undefined'},
+            predictionsByContract: window.BinaryBotPredictionHedgeConfig &&
+                window.BinaryBotPredictionHedgeConfig.mode === 'custom'
+                ? window.BinaryBotPredictionHedgeConfig.predictions
+                : undefined,
             barrierOffset      : ${barrier_offset_value || 'undefined'},
             secondBarrierOffset: ${second_barrier_offset_value || 'undefined'},
             basis              : '${block.type === 'trade_definition_tradeoptions_payout' ? 'payout' : 'stake'}',
