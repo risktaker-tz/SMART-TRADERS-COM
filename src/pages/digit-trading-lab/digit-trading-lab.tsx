@@ -2235,8 +2235,12 @@ const DigitTradingLabInner = () => {
                     stopReason,
                     mmCycleJustReset,
                 } = processTradeResult(profit, latestConfig, latestSession, settlementBalance);
+                const resumeAnalysisAfterCycleReset = shouldResumeAnalysisAfterCycleReset(
+                    latestConfig.executionMode,
+                    mmCycleJustReset,
+                );
 
-                if (shouldResumeAnalysisAfterCycleReset(latestConfig.executionMode, mmCycleJustReset)) {
+                if (resumeAnalysisAfterCycleReset) {
                     continuousExecutionReadyRef.current[ct] = false;
                     continuousRecoveryAnalysisPendingRef.current[ct] = true;
                     continuousRecoveryAnalysisRevisionRef.current[ct] = quoteRevisionRef.current;
@@ -2262,6 +2266,8 @@ const DigitTradingLabInner = () => {
                         activeStrategyIdsRef.current.clear();
                         executedStrategySignalsRef.current.clear();
                         strategySignalLatchesRef.current = {};
+                        strategyPathActionStateRef.current = {};
+                        pathActionInFlightRef.current.clear();
                         strategyResolutionInFlightRef.current = false;
                         if (latestConfig.strategyAutoMarkets) requestStrategyScannerRestart();
                     }
@@ -2321,7 +2327,12 @@ const DigitTradingLabInner = () => {
                 emitContractStatus({ id: result.contract_id, data: 3 });
 
                 let routedActionArmed = false;
-                if (ct === 'strategy_builder' && triggeredStrategy && triggeredGroupId) {
+                if (
+                    !resumeAnalysisAfterCycleReset &&
+                    ct === 'strategy_builder' &&
+                    triggeredStrategy &&
+                    triggeredGroupId
+                ) {
                     if (pathActionInFlightKey) pathActionInFlightRef.current.delete(pathActionInFlightKey);
                     const transition = resolvePathActionResult(
                         triggeredStrategy.id,

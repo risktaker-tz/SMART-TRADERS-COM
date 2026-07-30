@@ -443,6 +443,33 @@ describe('Trading Lab money management', () => {
         expect(recoveryWin.mmCycleJustReset).toBe(true);
         expect(recoveryWin.session.currentStake).toBe(0.35);
         expect(recoveryWin.session.isRecoveryMode).toBe(false);
+        expect(shouldResumeAnalysisAfterCycleReset(
+            'continuous_recovery_analysis',
+            recoveryWin.mmCycleJustReset,
+        )).toBe(true);
+    });
+
+    it('resets after one configured recovery loss without counting the activation loss', () => {
+        const config = {
+            ...cwrConfig,
+            takeProfit: 0,
+            resetStakeEnabled: true,
+            resetStakeTrigger: 'loss' as const,
+            resetStakeCount: 1,
+        };
+        const activationLoss = processTradeResult(-0.35, config, DEFAULT_SESSION, 100);
+        const recoveryLoss = processTradeResult(-0.7, config, activationLoss.session, 100);
+
+        expect(activationLoss.session.isRecoveryMode).toBe(true);
+        expect(activationLoss.session.currentStake).toBe(0.7);
+        expect(activationLoss.session.mmResetLosses).toBe(0);
+        expect(recoveryLoss.mmCycleJustReset).toBe(true);
+        expect(recoveryLoss.session.currentStake).toBe(0.35);
+        expect(recoveryLoss.session.isRecoveryMode).toBe(false);
+        expect(shouldResumeAnalysisAfterCycleReset(
+            'continuous_recovery_analysis',
+            recoveryLoss.mmCycleJustReset,
+        )).toBe(true);
     });
 
     it('uses the shared cycle-relative profit reset during active CWR recovery', () => {
