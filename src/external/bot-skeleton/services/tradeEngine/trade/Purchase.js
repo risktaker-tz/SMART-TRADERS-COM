@@ -4,7 +4,7 @@ import { observer as globalObserver } from '../../../utils/observer';
 import { contractStatus, info, log, notify } from '../utils/broadcast';
 import { getAdvancedMarketGroupSymbols } from '../utils/advanced-market-scanner';
 import { doUntilDone, getUUID, recoverFromError, tradeOptionToBuy, getOppositeContractType } from '../utils/helpers';
-import { applyCustomHedgeLegTradeOptions } from '../utils/prediction-hedge-runtime';
+import { applyCustomHedgeLegTradeOptions, resolveRankedDigitMatch } from '../utils/prediction-hedge-runtime';
 import { purchaseSuccessful } from './state/actions';
 import { BEFORE_PURCHASE } from './state/constants';
 
@@ -2466,7 +2466,7 @@ export default Engine =>
                 : [];
             const contractTypes = configuredContractTypes.filter(Boolean);
 
-            if (contractTypes.length <= 1) {
+            if (contractTypes.length <= 1 && !this.predictionHedgeConfig?.enabled) {
                 return this.purchase(contractTypes[0] || fallback_contract_type);
             }
 
@@ -2530,8 +2530,20 @@ export default Engine =>
                             'TICKLOW',
                         ];
                         if (predictionContracts.includes(normalizedContractType)) {
+                            const predictionSource = this.predictionHedgeConfig.predictionSources?.[index];
+                            const rankedPrediction =
+                                predictionSource?.target && predictionSource.target !== 'custom'
+                                    ? resolveRankedDigitMatch(
+                                          this.getCachedLastDigitList()
+                                              .slice(-predictionSource.lookback)
+                                              .map(String),
+                                          predictionSource.target
+                                      )[0]
+                                    : undefined;
                             coordinatedTradeOptions.prediction =
-                                this.predictionHedgeConfig.predictions?.[index] ?? coordinatedTradeOptions.prediction;
+                                rankedPrediction ??
+                                this.predictionHedgeConfig.predictions?.[index] ??
+                                coordinatedTradeOptions.prediction;
                         } else {
                             coordinatedTradeOptions.prediction = undefined;
                         }
@@ -2544,7 +2556,7 @@ export default Engine =>
                                     coordinatedTradeOptions,
                                     normalizedContractType,
                                     legTradeOptions,
-                                    this.predictionHedgeConfig.predictions?.[index]
+                                    coordinatedTradeOptions.prediction
                                 )
                             );
                         }

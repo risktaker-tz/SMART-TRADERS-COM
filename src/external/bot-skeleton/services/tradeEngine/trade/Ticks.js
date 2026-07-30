@@ -343,8 +343,54 @@ export default Engine =>
                     const percentageDigits = this.getCachedLastDigitList().slice(-percentageLookback).map(String);
                     const percentageOrder = condition.percentageOrder === 'least' ? 'least' : 'top';
                     const percentageRank = Math.max(1, Math.min(10, Math.floor(Number(condition.percentageRank) || 1)));
-                    const rankedDigit = getRankedDigits(percentageDigits, percentageOrder)[percentageRank - 1]?.digit;
-                    setupMatched = matchesDigit(rankedDigit, condition.percentageOperator, condition.percentageValue);
+                    const rankedDigits = getRankedDigits(percentageDigits, percentageOrder);
+                    const rankedEntry = rankedDigits[percentageRank - 1];
+                    const rankedDigit = rankedEntry?.digit;
+                    const percentageOperator = String(condition.percentageOperator || 'equal');
+
+                    if (percentageOperator === 'match') {
+                        const targets = resolveRankedDigitMatch(
+                            percentageDigits,
+                            condition.percentageTarget,
+                            condition.percentageTargetGroupSize,
+                            condition.percentageTargetDigit
+                        );
+                        setupMatched = targets.includes(String(rankedDigit));
+                    } else if (percentageOperator === 'frequency_within') {
+                        const targets = resolveRankedDigitMatch(
+                            percentageDigits,
+                            condition.percentageTarget,
+                            condition.percentageTargetGroupSize,
+                            condition.percentageTargetDigit
+                        );
+                        const tolerance = Math.max(0, Math.min(100, Number(condition.percentageTolerance) || 0.2));
+                        const rankedPercentage = percentageDigits.length
+                            ? (Number(rankedEntry?.count || 0) * 100) / percentageDigits.length
+                            : 0;
+                        setupMatched = targets.some(targetDigit => {
+                            const targetEntry = rankedDigits.find(item => item.digit === String(targetDigit));
+                            const targetPercentage = percentageDigits.length
+                                ? (Number(targetEntry?.count || 0) * 100) / percentageDigits.length
+                                : 0;
+                            return Math.abs(rankedPercentage - targetPercentage) <= tolerance;
+                        });
+                    } else {
+                        setupMatched = matchesDigit(
+                            rankedDigit,
+                            percentageOperator,
+                            condition.percentageValue
+                        );
+                    }
+
+                    if (condition.percentageLastDigitEnabled) {
+                        const lastDigitTargets = resolveRankedDigitMatch(
+                            percentageDigits,
+                            condition.percentageLastDigitTarget,
+                            condition.percentageLastDigitGroupSize,
+                            condition.percentageLastDigitValue
+                        );
+                        setupMatched = setupMatched && lastDigitTargets.includes(String(currentDigit));
+                    }
                     currentConditionMatched = setupMatched;
                 } else {
                     const requiredCount = Math.max(1, Math.min(20000, Math.floor(Number(condition.count) || 2)));
@@ -383,6 +429,14 @@ export default Engine =>
                     percentageRank: condition.percentageRank,
                     percentageOperator: condition.percentageOperator,
                     percentageValue: condition.percentageValue,
+                    percentageTarget: condition.percentageTarget,
+                    percentageTargetDigit: condition.percentageTargetDigit,
+                    percentageTargetGroupSize: condition.percentageTargetGroupSize,
+                    percentageTolerance: condition.percentageTolerance,
+                    percentageLastDigitEnabled: condition.percentageLastDigitEnabled,
+                    percentageLastDigitTarget: condition.percentageLastDigitTarget,
+                    percentageLastDigitValue: condition.percentageLastDigitValue,
+                    percentageLastDigitGroupSize: condition.percentageLastDigitGroupSize,
                     confirmation,
                     breakoutTicks: condition.breakoutTicks,
                     reappearanceTicks: condition.reappearanceTicks,

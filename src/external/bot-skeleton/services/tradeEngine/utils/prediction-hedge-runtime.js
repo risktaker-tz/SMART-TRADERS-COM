@@ -62,21 +62,32 @@ export const applyCustomHedgeLegTradeOptions = (baseOptions, contractType, legOp
 };
 
 export const normalizePredictionHedgeConfig = (config = {}) => {
-    const contracts = Array.isArray(config.contracts)
-        ? config.contracts
-              .map(value => String(value || '').toUpperCase())
-              .filter(Boolean)
-              .slice(0, 10)
+    const rawContracts = Array.isArray(config.contracts)
+        ? config.contracts.map(value => String(value || '').toUpperCase())
         : [];
+    const activeLegIndexes = rawContracts
+        .map((value, index) => ({ value, index }))
+        .filter(item => Boolean(item.value) && item.value !== 'NONE')
+        .slice(0, 10)
+        .map(item => item.index);
+    const contracts = activeLegIndexes.map(index => rawContracts[index]);
     const predictions = Array.isArray(config.predictions)
-        ? config.predictions.slice(0, 10).map((value, index) =>
+        ? activeLegIndexes.map((sourceIndex, index) =>
               SELECTED_TICK_CONTRACTS.has(contracts[index])
-                  ? Math.max(1, Math.min(10, Math.floor(Number(value) || 1)))
-                  : Math.max(0, Math.min(9, Math.floor(Number(value) || 0)))
+                  ? Math.max(1, Math.min(10, Math.floor(Number(config.predictions[sourceIndex]) || 1)))
+                  : Math.max(0, Math.min(9, Math.floor(Number(config.predictions[sourceIndex]) || 0)))
           )
         : [];
+    const predictionSources = Array.isArray(config.predictionSources)
+        ? activeLegIndexes.map(sourceIndex => config.predictionSources[sourceIndex]).map(item => ({
+              target: /^(?:custom|most_(?:10|[1-9])|least_(?:10|[1-9]))$/.test(String(item?.target))
+                  ? String(item.target)
+                  : 'custom',
+              lookback: Math.max(10, Math.min(20000, Math.floor(Number(item?.lookback) || 1000))),
+          }))
+        : [];
     const legTradeOptions = Array.isArray(config.legTradeOptions)
-        ? config.legTradeOptions.slice(0, 10).map(item => ({
+        ? activeLegIndexes.map(sourceIndex => config.legTradeOptions[sourceIndex]).map(item => ({
               duration: Math.max(1, Math.min(10, Math.floor(Number(item?.duration) || 2))),
               duration_unit: 't',
               barrierOffset: normalizeBarrier(item?.barrierOffset),
@@ -84,7 +95,7 @@ export const normalizePredictionHedgeConfig = (config = {}) => {
           }))
         : [];
     const legConfigs = Array.isArray(config.legConfigs)
-        ? config.legConfigs.slice(0, 10).map(item => ({
+        ? activeLegIndexes.map(sourceIndex => config.legConfigs[sourceIndex]).map(item => ({
               system: HEDGE_MONEY_MANAGEMENT_SYSTEMS.includes(item?.system) ? item.system : 'martingale',
               parameter: ['compound_win', 'compound_loss'].includes(item?.system)
                   ? 1
@@ -94,7 +105,7 @@ export const normalizePredictionHedgeConfig = (config = {}) => {
                   : 'martingale',
           }))
         : [];
-    const enabled = Boolean(config.enabled && contracts.length >= 2);
+    const enabled = Boolean(config.enabled && contracts.length >= 1);
 
     return {
         enabled,
@@ -106,6 +117,7 @@ export const normalizePredictionHedgeConfig = (config = {}) => {
                   : 'none',
         contracts,
         predictions,
+        predictionSources,
         legTradeOptions,
         legConfigs,
         checkConditionsEachTrade: config.checkConditionsEachTrade !== false,

@@ -117,6 +117,42 @@ describe('prediction hedge runtime configuration', () => {
         expect(config.contracts[9]).toBe('DIGITOVER');
     });
 
+    it('filters disabled hedge legs while allowing one active synchronized contract', () => {
+        const config = normalizePredictionHedgeConfig({
+            enabled: true,
+            mode: 'custom',
+            contracts: ['NONE', 'DIGITMATCH'],
+            predictions: [0, 7],
+            predictionSources: [
+                { target: 'custom', lookback: 1000 },
+                { target: 'most_1', lookback: 2000 },
+            ],
+        });
+
+        expect(config.enabled).toBe(true);
+        expect(config.contracts).toEqual(['DIGITMATCH']);
+        expect(config.predictions).toEqual([7]);
+        expect(config.predictionSources).toEqual([{ target: 'most_1', lookback: 2000 }]);
+    });
+
+    it('normalizes ranked prediction sources without changing manual defaults', () => {
+        const config = normalizePredictionHedgeConfig({
+            enabled: true,
+            mode: 'custom',
+            contracts: ['DIGITMATCH', 'DIGITDIFF'],
+            predictions: [5, 4],
+            predictionSources: [
+                { target: 'most_1', lookback: 2000 },
+                { target: 'invalid', lookback: 2 },
+            ],
+        });
+
+        expect(config.predictionSources).toEqual([
+            { target: 'most_1', lookback: 2000 },
+            { target: 'custom', lookback: 10 },
+        ]);
+    });
+
     it('keeps selected tick and tick-only duration specific to High/Low Tick legs', () => {
         const options = applyCustomHedgeLegTradeOptions(
             { duration: 1, duration_unit: 'm', barrierOffset: '+5' },
