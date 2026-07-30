@@ -2672,10 +2672,24 @@ export default Engine =>
                 if (!responses.length) {
                     const firstError =
                         failedResults[0]?.result?.reason || new Error('All synchronized hedge legs failed.');
+                    const retryCount = Math.max(0, Number(this.configuredHedgeBatchRetryCount) || 0);
+                    if (retryCount < 2 && this.store.getState().scope === BEFORE_PURCHASE) {
+                        this.configuredHedgeBatchRetryCount = retryCount + 1;
+                        notify(
+                            'journal__text--info',
+                            `Coordinated hedge entry retry ${this.configuredHedgeBatchRetryCount}/2. No leg was purchased, so the full batch will retry together.`,
+                            { replace_key: 'configured-hedge-batch-retry' }
+                        );
+                        return new Promise(resolve => setTimeout(resolve, 250)).then(() =>
+                            this.purchaseConfiguredContracts(fallback_contract_type)
+                        );
+                    }
+                    this.configuredHedgeBatchRetryCount = 0;
                     this.stopAfterFailedHedge();
                     throw firstError;
                 }
 
+                this.configuredHedgeBatchRetryCount = 0;
                 delayIndex = 0;
                 const legs = {};
                 const legsByContractId = {};
