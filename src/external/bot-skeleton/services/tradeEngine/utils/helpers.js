@@ -72,17 +72,16 @@ export const tradeOptionToBuy = (contract_type, trade_option) => {
     if (['MULTUP', 'MULTDOWN'].includes(contract_type) && trade_option.multiplier !== undefined) {
         buy.parameters.multiplier = trade_option.multiplier;
     }
-    if (trade_option.prediction !== undefined) {
+    if (['TICKLOW', 'TICKHIGH'].includes(contract_type) && trade_option.prediction !== undefined) {
         buy.parameters.selected_tick = trade_option.prediction;
     }
-    // Handle barrier logic correctly for different contract types
-    if (trade_option.barrierOffset !== undefined) {
-        // Higher/Lower contracts use barrierOffset
-        buy.parameters.barrier = trade_option.barrierOffset;
-    } else if (!['TICKLOW', 'TICKHIGH', 'CALL', 'PUT'].includes(contract_type) && trade_option.prediction !== undefined) {
-        // Only non-CALL/PUT contracts (like DIGITOVER, DIGITUNDER) use prediction as barrier
-        // CALL/PUT contracts should NOT have barrier set (defaults to S0P for Rise/Fall)
+    if (
+        ['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF'].includes(contract_type) &&
+        trade_option.prediction !== undefined
+    ) {
         buy.parameters.barrier = trade_option.prediction;
+    } else if (trade_option.barrierOffset !== undefined) {
+        buy.parameters.barrier = trade_option.barrierOffset;
     }
     if (trade_option.secondBarrierOffset !== undefined) {
         buy.parameters.barrier2 = trade_option.secondBarrierOffset;

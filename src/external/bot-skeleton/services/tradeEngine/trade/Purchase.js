@@ -2485,7 +2485,7 @@ export default Engine =>
                         amount: this.getConfiguredHedgeLegStake?.(contract_type, index) || this.tradeOptions.amount,
                         date_start: coordinatedStartEpoch,
                     };
-                    if (this.predictionHedgeConfig?.enabled && this.predictionHedgeConfig.mode === 'custom') {
+                    if (this.predictionHedgeConfig?.enabled) {
                         const predictionContracts = [
                             'DIGITOVER',
                             'DIGITUNDER',

@@ -1,4 +1,4 @@
-import { tradeOptionToProposal } from '../helpers';
+import { tradeOptionToBuy, tradeOptionToProposal } from '../helpers';
 
 describe('hedging prediction proposal options', () => {
     const baseOptions = {
@@ -45,5 +45,18 @@ describe('hedging prediction proposal options', () => {
         expect(proposals[1].selected_tick).toBe(2);
         expect(proposals[0].barrier).toBeUndefined();
         expect(proposals[1].barrier).toBeUndefined();
+    });
+
+    it('keeps mixed hedge buy fields specific to each contract family', () => {
+        const rise = tradeOptionToBuy('CALL', { ...baseOptions, prediction: 7 });
+        const over = tradeOptionToBuy('DIGITOVER', { ...baseOptions, prediction: 7 });
+        const highTick = tradeOptionToBuy('TICKHIGH', { ...baseOptions, prediction: 7 });
+
+        expect(rise.parameters.barrier).toBeUndefined();
+        expect(rise.parameters.selected_tick).toBeUndefined();
+        expect(over.parameters.barrier).toBe(7);
+        expect(over.parameters.selected_tick).toBeUndefined();
+        expect(highTick.parameters.selected_tick).toBe(7);
+        expect(highTick.parameters.barrier).toBeUndefined();
     });
 });
