@@ -281,9 +281,9 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             .appendField(
                 new window.Blockly.FieldDropdown(
                     [
-                        [localize('Standard hedge'), 'standard'],
-                        [localize('Mirror hedge'), 'mirror'],
-                        [localize('Custom hedge'), 'custom'],
+                        [localize('Standard Hedging'), 'standard'],
+                        [localize('Mirror Hedging'), 'mirror'],
+                        [localize('Custom Hedging'), 'custom'],
                     ],
                     value => {
                         this.updatePredictionMode(this.getFieldValue('PREDICTION_MODE') || 'normal', value);
@@ -386,10 +386,12 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
     },
     updatePredictionMode(predictionMode, hedgeMode) {
         const hedging = predictionMode === 'hedging';
+        const standard = hedging && hedgeMode === 'standard';
         const custom = hedging && hedgeMode === 'custom';
         const mirror = hedging && hedgeMode === 'mirror';
 
-        this.getInput('PREDICTION')?.setVisible(!custom);
+        this.setInputsInline(!hedging);
+        this.getInput('PREDICTION')?.setVisible(!hedging || standard);
         this.getInput('HEDGE_CONFIGURATION')?.setVisible(hedging);
         this.getInput('HEDGE_LEG_A')?.setVisible(custom || mirror);
         this.getInput('HEDGE_LEG_B')?.setVisible(custom);
