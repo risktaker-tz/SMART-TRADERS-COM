@@ -121,9 +121,7 @@ const getStableCandleClock = (epoch, granularity) => {
     const currentCandleOpen = candleKey * timeframeSeconds;
     const nextCandleOpen = currentCandleOpen + timeframeSeconds;
     const secondsIntoCandle = tickEpoch ? Math.max(0, tickEpoch - currentCandleOpen) : 0;
-    const secondsToNextCandle = tickEpoch
-        ? Math.max(1, nextCandleOpen - tickEpoch)
-        : timeframeSeconds;
+    const secondsToNextCandle = tickEpoch ? Math.max(1, nextCandleOpen - tickEpoch) : timeframeSeconds;
     const entryWindowSeconds = getCandleEntryWindowSeconds(timeframeSeconds);
 
     return {
@@ -265,6 +263,20 @@ export default Engine =>
         isUniversalEntryTrigger(config = {}) {
             const mode = String(config?.mode || 'none');
             if (mode === 'none') return true;
+            if (
+                config?.checkEachTrade === false &&
+                this.predictionHedgeConfig?.enabled &&
+                this.predictionHedgeConfig.entryTriggerSatisfied
+            ) {
+                return true;
+            }
+
+            const rememberTrigger = matched => {
+                if (matched && config?.checkEachTrade === false && this.predictionHedgeConfig?.enabled) {
+                    this.predictionHedgeConfig.entryTriggerSatisfied = true;
+                }
+                return matched;
+            };
 
             const lookback = Math.max(1, Math.min(20000, Math.floor(Number(config?.lookback) || 1000)));
             const digits = this.getCachedLastDigitList().slice(-lookback).map(String);
@@ -272,21 +284,150 @@ export default Engine =>
             if (currentDigit === undefined) return false;
 
             if (mode === 'last_digit_equals') {
-                return currentDigit === String(Math.max(0, Math.min(9, Math.floor(Number(config?.digit) || 0))));
+                return rememberTrigger(
+                    currentDigit === String(Math.max(0, Math.min(9, Math.floor(Number(config?.digit) || 0))))
+                );
             }
 
             if (mode === 'distribution_rank') {
                 const order = config?.order === 'least' ? 'least' : 'top';
                 const rank = Math.max(1, Math.min(10, Math.floor(Number(config?.rank) || 1)));
-                return currentDigit === getRankedDigits(digits, order)[rank - 1]?.digit;
+                return rememberTrigger(currentDigit === getRankedDigits(digits, order)[rank - 1]?.digit);
             }
 
             if (mode === 'ranked_group') {
                 const order = config?.order === 'bottom' ? 'least' : 'top';
                 const groupSize = Math.max(2, Math.min(10, Math.floor(Number(config?.groupSize) || 2)));
-                return getRankedDigits(digits, order)
-                    .slice(0, groupSize)
-                    .some(item => item.digit === currentDigit);
+                return rememberTrigger(
+                    getRankedDigits(digits, order)
+                        .slice(0, groupSize)
+                        .some(item => item.digit === currentDigit)
+                );
+            }
+
+            if (mode === 'strategy_condition') {
+                const condition = config?.condition || {};
+                const matchesDigit = (digit, operator, value) => {
+                    const numericDigit = Number(digit);
+                    const numericValue = Math.max(0, Math.min(9, Math.floor(Number(value) || 0)));
+                    if (!Number.isFinite(numericDigit)) return false;
+                    if (operator === 'not_equal') return numericDigit !== numericValue;
+                    if (operator === 'even') return numericDigit % 2 === 0;
+                    if (operator === 'odd') return numericDigit % 2 !== 0;
+                    if (operator === 'over') return numericDigit > numericValue;
+                    if (operator === 'under') return numericDigit < numericValue;
+                    return numericDigit === numericValue;
+                };
+                let setupMatched = false;
+                let currentConditionMatched = false;
+
+                if (condition.source === 'percentage') {
+                    const percentageLookback = Math.max(
+                        10,
+                        Math.min(20000, Math.floor(Number(condition.percentageLookback) || 1000))
+                    );
+                    const percentageDigits = this.getCachedLastDigitList().slice(-percentageLookback).map(String);
+                    const percentageOrder = condition.percentageOrder === 'least' ? 'least' : 'top';
+                    const percentageRank = Math.max(1, Math.min(10, Math.floor(Number(condition.percentageRank) || 1)));
+                    const rankedDigit = getRankedDigits(percentageDigits, percentageOrder)[percentageRank - 1]?.digit;
+                    setupMatched = matchesDigit(rankedDigit, condition.percentageOperator, condition.percentageValue);
+                    currentConditionMatched = setupMatched;
+                } else {
+                    const requiredCount = Math.max(1, Math.min(20000, Math.floor(Number(condition.count) || 2)));
+                    const conditionDigits = this.getCachedLastDigitList()
+                        .slice(-Math.max(requiredCount + 1, 2))
+                        .map(String);
+                    let trailingMatches = 0;
+                    for (let index = conditionDigits.length - 1; index >= 0; index--) {
+                        if (!matchesDigit(conditionDigits[index], condition.operator, condition.value)) break;
+                        trailingMatches += 1;
+                    }
+                    setupMatched =
+                        condition.countMode === 'at_least'
+                            ? trailingMatches >= requiredCount
+                            : trailingMatches === requiredCount;
+                    currentConditionMatched = matchesDigit(currentDigit, condition.operator, condition.value);
+                }
+
+                const confirmation = String(condition.confirmation || 'none');
+                if (confirmation === 'none') {
+                    return rememberTrigger(setupMatched);
+                }
+
+                const stateKey = JSON.stringify({
+                    source: condition.source,
+                    count: condition.count,
+                    countMode: condition.countMode,
+                    operator: condition.operator,
+                    value: condition.value,
+                    percentageLookback: condition.percentageLookback,
+                    percentageOrder: condition.percentageOrder,
+                    percentageRank: condition.percentageRank,
+                    percentageOperator: condition.percentageOperator,
+                    percentageValue: condition.percentageValue,
+                    confirmation,
+                    breakoutTicks: condition.breakoutTicks,
+                    reappearanceTicks: condition.reappearanceTicks,
+                });
+                if (!this.universalEntryTriggerState || this.universalEntryTriggerState.key !== stateKey) {
+                    this.universalEntryTriggerState = { key: stateKey, phase: 'setup' };
+                }
+                const triggerState = this.universalEntryTriggerState;
+                const rawTick = this.getCachedLastTickRaw();
+                const tickKey = `${rawTick?.epoch || ''}:${rawTick?.quote ?? currentDigit}`;
+                const breakoutTicks = Math.max(1, Math.min(20, Math.floor(Number(condition.breakoutTicks) || 1)));
+                const reappearanceTicks = Math.max(
+                    1,
+                    Math.min(20, Math.floor(Number(condition.reappearanceTicks) || 1))
+                );
+                const isNewTick = triggerState.lastTickKey !== tickKey;
+
+                if (triggerState.phase === 'setup') {
+                    if (setupMatched) {
+                        triggerState.phase = 'breakout';
+                        triggerState.remaining = breakoutTicks;
+                        triggerState.lastTickKey = tickKey;
+                    }
+                    return false;
+                }
+                if (triggerState.phase === 'breakout') {
+                    const breakoutMatched =
+                        condition.source === 'percentage' ? !setupMatched : !currentConditionMatched;
+                    if (breakoutMatched) {
+                        if (confirmation === 'breakout') {
+                            this.universalEntryTriggerState = null;
+                            return rememberTrigger(true);
+                        }
+                        triggerState.phase = 'reappearance';
+                        triggerState.remaining = reappearanceTicks;
+                        triggerState.lastTickKey = tickKey;
+                        return false;
+                    }
+                    if (isNewTick) {
+                        triggerState.lastTickKey = tickKey;
+                        triggerState.remaining -= 1;
+                        if (triggerState.remaining <= 0) {
+                            this.universalEntryTriggerState = null;
+                        }
+                    }
+                    return false;
+                }
+                if (triggerState.phase === 'reappearance') {
+                    const reappearanceMatched =
+                        condition.source === 'percentage' ? setupMatched : currentConditionMatched;
+                    if (reappearanceMatched) {
+                        this.universalEntryTriggerState = null;
+                        return rememberTrigger(true);
+                    }
+                    if (isNewTick) {
+                        triggerState.lastTickKey = tickKey;
+                        triggerState.remaining -= 1;
+                        if (triggerState.remaining <= 0) {
+                            this.universalEntryTriggerState = null;
+                        }
+                    }
+                }
+                return false;
             }
 
             return true;
@@ -302,7 +443,9 @@ export default Engine =>
         getCachedTickQuotes() {
             const ticks = this.$scope?.ticksService?.ticks?.get?.(this.symbol) || [];
 
-            return ticks.map(tick => Number(typeof tick === 'object' && tick !== null ? tick.quote : tick)).filter(Number.isFinite);
+            return ticks
+                .map(tick => Number(typeof tick === 'object' && tick !== null ? tick.quote : tick))
+                .filter(Number.isFinite);
         }
 
         getCachedLastTickRaw() {
@@ -371,7 +514,11 @@ export default Engine =>
             const multiMarketConfig = this.getMultiMarketSynchronizedEntryConfig?.();
             const bollingerConfig = this.getBollingerSideFilterConfig?.();
 
-            if (!multiMarketConfig?.enabled || !multiMarketConfig?.bollingerFilterEnabled || !bollingerConfig?.enabled) {
+            if (
+                !multiMarketConfig?.enabled ||
+                !multiMarketConfig?.bollingerFilterEnabled ||
+                !bollingerConfig?.enabled
+            ) {
                 return fallbackLabel;
             }
 
@@ -906,7 +1053,9 @@ export default Engine =>
             );
             const epoch = this.getCurrentCountdownEpoch(contractEpoch);
             const secondsToClose = Math.max(0, Math.ceil(Number(countdown.closeEpoch || 0) - epoch));
-            const isClosed = Boolean(contract.is_sold || contract.is_expired || contract.exit_tick || contract.exit_tick_time);
+            const isClosed = Boolean(
+                contract.is_sold || contract.is_expired || contract.exit_tick || contract.exit_tick_time
+            );
 
             if (countdown.lastSecond === secondsToClose) {
                 if (secondsToClose <= 0 && isClosed) {
@@ -1045,16 +1194,19 @@ export default Engine =>
         }
 
         getDigitZoneEvent() {
-            return this.activeDigitZoneEvent || this.lastDigitZoneEvent || {
-                type: '',
-                title: '',
-                details: '',
-                setupDigits: [],
-                latestDigits: [],
-                watchedDigits: [],
-                breakoutDigit: '',
-                allowedBreakoutDigits: [],
-            };
+            return (
+                this.activeDigitZoneEvent ||
+                this.lastDigitZoneEvent || {
+                    type: '',
+                    title: '',
+                    details: '',
+                    setupDigits: [],
+                    latestDigits: [],
+                    watchedDigits: [],
+                    breakoutDigit: '',
+                    allowedBreakoutDigits: [],
+                }
+            );
         }
 
         consumeDigitZoneEvent() {
@@ -1093,15 +1245,18 @@ export default Engine =>
         }
 
         getEvenOddStreakEvent() {
-            return this.activeEvenOddStreakEvent || this.lastEvenOddStreakEvent || {
-                type: '',
-                title: '',
-                details: '',
-                latestDigits: [],
-                latestParity: [],
-                streakParity: '',
-                breakoutParity: '',
-            };
+            return (
+                this.activeEvenOddStreakEvent ||
+                this.lastEvenOddStreakEvent || {
+                    type: '',
+                    title: '',
+                    details: '',
+                    latestDigits: [],
+                    latestParity: [],
+                    streakParity: '',
+                    breakoutParity: '',
+                }
+            );
         }
 
         setEvenOddStreakEvent(event) {
@@ -1283,9 +1438,7 @@ export default Engine =>
                     title: 'Breakout ignored',
                     details: `Breakout ignored | latest digits: ${formatDigitList(
                         latestDigits
-                    )} | breakout ${currentDigit} is not in allowed list: ${formatDigitList(
-                        allowedBreakoutDigits
-                    )}`,
+                    )} | breakout ${currentDigit} is not in allowed list: ${formatDigitList(allowedBreakoutDigits)}`,
                     setupDigits: digits.slice(-(repeatCount + 1), -1).map(String),
                     latestDigits,
                     watchedDigits,
@@ -1414,9 +1567,7 @@ export default Engine =>
                     title: 'Distinct breakout ignored',
                     details: `Breakout ignored | latest digits: ${formatDigitList(
                         latestDigits
-                    )} | breakout ${currentDigit} is not in allowed list: ${formatDigitList(
-                        allowedBreakoutDigits
-                    )}`,
+                    )} | breakout ${currentDigit} is not in allowed list: ${formatDigitList(allowedBreakoutDigits)}`,
                     setupDigits: state.setupDigits || [],
                     latestDigits,
                     watchedDigits,
@@ -1540,7 +1691,8 @@ export default Engine =>
         }
 
         async requestAccumulatorStats() {
-            const { underlying_symbol: _legacyUnderlyingSymbol, ...accumulatorsRequest } = window.Blockly.accumulators_request || {};
+            const { underlying_symbol: _legacyUnderlyingSymbol, ...accumulatorsRequest } =
+                window.Blockly.accumulators_request || {};
             const req_id = Math.floor(Date.now() % 1000000000);
             this.accumulator_stats_req_id = req_id;
             const configuredGrowthRate = accumulatorsRequest.growth_rate ?? this?.tradeOptions?.growth_rate;

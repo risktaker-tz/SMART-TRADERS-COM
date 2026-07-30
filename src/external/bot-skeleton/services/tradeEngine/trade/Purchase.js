@@ -366,7 +366,10 @@ const getRequestedMarketCount = config => {
 const getMinutePhaseContext = scanContext => {
     const granularity = normalizePositiveInt(scanContext?.granularity, 60, 31536000);
     const totalPhases = Math.max(1, Math.ceil(granularity / 60));
-    const phaseRemaining = Math.max(1, Math.min(totalPhases, Math.ceil(Number(scanContext?.secondsToNextCandle || 0) / 60)));
+    const phaseRemaining = Math.max(
+        1,
+        Math.min(totalPhases, Math.ceil(Number(scanContext?.secondsToNextCandle || 0) / 60))
+    );
     const phaseNumber = Math.max(1, Math.min(totalPhases, totalPhases - phaseRemaining + 1));
 
     return {
@@ -391,7 +394,11 @@ const getGranularityFromBollingerConfig = (tradeEngine, config) => {
 
 const getBollingerScanCacheKey = (markets, config, granularity) =>
     [
-        markets.map(market => market.symbol).filter(Boolean).sort().join(','),
+        markets
+            .map(market => market.symbol)
+            .filter(Boolean)
+            .sort()
+            .join(','),
         config.bollingerPeriod,
         config.bollingerDeviation,
         config.bollingerShift,
@@ -460,7 +467,9 @@ const scanBollingerQualifiedMarkets = async (tradeEngine, markets, config) => {
                     const targetHigh = Number(bands.targetCandle?.high);
                     const targetLow = Number(bands.targetCandle?.low);
                     const rawCandleRange =
-                        Number.isFinite(targetHigh) && Number.isFinite(targetLow) ? Math.abs(targetHigh - targetLow) : 0;
+                        Number.isFinite(targetHigh) && Number.isFinite(targetLow)
+                            ? Math.abs(targetHigh - targetLow)
+                            : 0;
                     const candleRange = Math.max(rawCandleRange, bandWidth, Number.EPSILON);
                     const riseMomentum = Number.isFinite(bands.previousClose)
                         ? Math.max(0, bands.price - bands.previousClose)
@@ -607,11 +616,13 @@ const calculateBollingerBands = (candles, config, isRise) => {
 export default Engine =>
     class Purchase extends Engine {
         getHedgePairEvent() {
-            return this.hedgePairEvent || {
-                status: 'idle',
-                title: 'Hedge pair idle',
-                details: '',
-            };
+            return (
+                this.hedgePairEvent || {
+                    status: 'idle',
+                    title: 'Hedge pair idle',
+                    details: '',
+                }
+            );
         }
 
         consumeHedgePairEvent() {
@@ -833,7 +844,10 @@ export default Engine =>
                 const successful = results.filter(result => result.response?.buy);
                 const failed = results.filter(result => result.error || !result.response?.buy);
                 const shouldRetryPair =
-                    attempt < 3 && successful.length === 0 && failed.length === legs.length && failed.every(result => this.isRetryableHedgeBuyError(result));
+                    attempt < 3 &&
+                    successful.length === 0 &&
+                    failed.length === legs.length &&
+                    failed.every(result => this.isRetryableHedgeBuyError(result));
 
                 if (shouldRetryPair) {
                     return this.buyHedgePairTogether(legs, attempt + 1);
@@ -1060,8 +1074,12 @@ export default Engine =>
             this.isHedgePairExecuting = true;
 
             const currency = this.tradeOptions.currency;
-            const riseStake = Number(Math.max(0.35, toNumber(rawConfig.riseStake, this.tradeOptions.amount)).toFixed(2));
-            const fallStake = Number(Math.max(0.35, toNumber(rawConfig.fallStake, this.tradeOptions.amount)).toFixed(2));
+            const riseStake = Number(
+                Math.max(0.35, toNumber(rawConfig.riseStake, this.tradeOptions.amount)).toFixed(2)
+            );
+            const fallStake = Number(
+                Math.max(0.35, toNumber(rawConfig.fallStake, this.tradeOptions.amount)).toFixed(2)
+            );
             const riseDuration = this.normalizeHedgeDuration(rawConfig.riseDuration, 1);
             const fallDuration = this.normalizeHedgeDuration(rawConfig.fallDuration, 1);
             const riseDurationUnit = rawConfig.riseDurationUnit || 't';
@@ -1236,7 +1254,9 @@ export default Engine =>
             this.isHedgePairExecuting = true;
 
             const currency = this.tradeOptions.currency;
-            const evenStake = Number(Math.max(0.35, toNumber(rawConfig.evenStake, this.tradeOptions.amount)).toFixed(2));
+            const evenStake = Number(
+                Math.max(0.35, toNumber(rawConfig.evenStake, this.tradeOptions.amount)).toFixed(2)
+            );
             const oddStake = Number(Math.max(0.35, toNumber(rawConfig.oddStake, this.tradeOptions.amount)).toFixed(2));
             const duration = this.normalizeHedgeDuration(rawConfig.duration, 1);
             const durationUnit = rawConfig.durationUnit || 't';
@@ -1425,8 +1445,10 @@ export default Engine =>
                 'DIGITEVEN'
             );
             const overBarrier = Math.min(9, Math.max(0, Math.floor(toNumber(rawConfig.overBarrier, 0))));
-            const barrierKey = this.normalizeIndependentPositionKey?.(barrierContractType, 0) || `${barrierContractType}_0`;
-            const parityKey = this.normalizeIndependentPositionKey?.(parityContractType, 1) || `${parityContractType}_1`;
+            const barrierKey =
+                this.normalizeIndependentPositionKey?.(barrierContractType, 0) || `${barrierContractType}_0`;
+            const parityKey =
+                this.normalizeIndependentPositionKey?.(parityContractType, 1) || `${parityContractType}_1`;
             const barrierStakeFallback =
                 this.getIndependentPositionStake?.(barrierContractType, 0) || this.tradeOptions.amount;
             const parityStakeFallback =
@@ -1440,7 +1462,8 @@ export default Engine =>
             const effectiveTotalStake = Number((overStake + evenStake).toFixed(2));
 
             if (this.independentPositionRecovery?.enabled) {
-                this.independentPositionRecovery.positionFactors = this.independentPositionRecovery.positionFactors || {};
+                this.independentPositionRecovery.positionFactors =
+                    this.independentPositionRecovery.positionFactors || {};
                 this.independentPositionRecovery.positionFactors[barrierKey] = overFactor;
                 this.independentPositionRecovery.positionFactors[parityKey] = evenFactor;
             }
@@ -1778,7 +1801,10 @@ export default Engine =>
             const requestedContractType = String(rawConfig.contractType || 'DIGITUNDER').toUpperCase();
             const contractType = requestedContractType === 'DIGITOVER' ? 'DIGITOVER' : 'DIGITUNDER';
             const label = contractType === 'DIGITOVER' ? 'OVER' : 'UNDER';
-            const barrier = Math.max(0, Math.min(9, Math.floor(toNumber(rawConfig.barrier, contractType === 'DIGITOVER' ? 2 : 7))));
+            const barrier = Math.max(
+                0,
+                Math.min(9, Math.floor(toNumber(rawConfig.barrier, contractType === 'DIGITOVER' ? 2 : 7)))
+            );
             const amount = Number(Math.max(0.35, toNumber(rawConfig.stake, this.tradeOptions.amount)).toFixed(2));
             const currency = this.tradeOptions.currency;
 
@@ -1863,10 +1889,13 @@ export default Engine =>
                 return Promise.resolve(this.getHedgePairEvent());
             }
 
-            const predictions = [...new Set((rawConfig.predictions || [])
-                .map(prediction => Math.floor(toNumber(prediction, NaN)))
-                .filter(prediction => Number.isFinite(prediction) && prediction >= 0 && prediction <= 9))]
-                .slice(0, 10);
+            const predictions = [
+                ...new Set(
+                    (rawConfig.predictions || [])
+                        .map(prediction => Math.floor(toNumber(prediction, NaN)))
+                        .filter(prediction => Number.isFinite(prediction) && prediction >= 0 && prediction <= 9)
+                ),
+            ].slice(0, 10);
 
             if (!predictions.length) {
                 this.setHedgePairEvent({
@@ -1880,7 +1909,9 @@ export default Engine =>
             this.isHedgePairExecuting = true;
 
             const currency = this.tradeOptions.currency;
-            const legStake = Number(Math.max(0.35, toNumber(rawConfig.stakePerPrediction, this.tradeOptions.amount)).toFixed(2));
+            const legStake = Number(
+                Math.max(0.35, toNumber(rawConfig.stakePerPrediction, this.tradeOptions.amount)).toFixed(2)
+            );
             const duration = this.normalizeHedgeDuration(rawConfig.duration);
             const durationUnit = rawConfig.durationUnit || this.tradeOptions.duration_unit || 't';
             const effectiveTotalStake = Number((legStake * predictions.length).toFixed(2));
@@ -2222,49 +2253,49 @@ export default Engine =>
                 }
 
                 if (proposalInfo) {
-                const { id, askPrice } = proposalInfo;
+                    const { id, askPrice } = proposalInfo;
 
-                const action = () => {
-                // Update accountInfo and token to ensure we use the current active account
-                this.accountInfo = api_base.account_info;
-                this.token = api_base.token;
-                return this.buyWithFastContractStream({ buy: id, price: askPrice });
-            };
+                    const action = () => {
+                        // Update accountInfo and token to ensure we use the current active account
+                        this.accountInfo = api_base.account_info;
+                        this.token = api_base.token;
+                        return this.buyWithFastContractStream({ buy: id, price: askPrice });
+                    };
 
-                this.isSold = false;
+                    this.isSold = false;
 
-                contractStatus({
-                    id: 'contract.purchase_sent',
-                    data: askPrice,
-                });
+                    contractStatus({
+                        id: 'contract.purchase_sent',
+                        data: askPrice,
+                    });
 
-                if (!this.options.timeMachineEnabled) {
-                    return doUntilDone(action).then(onSuccess);
-                }
+                    if (!this.options.timeMachineEnabled) {
+                        return doUntilDone(action).then(onSuccess);
+                    }
 
-                return recoverFromError(
-                    action,
-                    (errorCode, makeDelay) => {
-                        // if disconnected no need to resubscription (handled by live-api)
-                        if (errorCode !== 'DisconnectError') {
-                            this.renewProposalsAfterPurchase();
-                        } else {
-                            this.clearProposals();
-                        }
-
-                        const tryRevert = () => {
-                            const { scope, proposalsReady } = this.store.getState();
-                            if (scope === BEFORE_PURCHASE && proposalsReady) {
-                                makeDelay().then(() => this.observer.emit('REVERT', 'before'));
-                                unsubscribe();
+                    return recoverFromError(
+                        action,
+                        (errorCode, makeDelay) => {
+                            // if disconnected no need to resubscription (handled by live-api)
+                            if (errorCode !== 'DisconnectError') {
+                                this.renewProposalsAfterPurchase();
+                            } else {
+                                this.clearProposals();
                             }
-                        };
-                        tryRevert();
-                        const unsubscribe = this.store.subscribe(tryRevert);
-                    },
-                    ['PriceMoved', 'InvalidContractProposal'],
-                    delayIndex++
-                ).then(onSuccess);
+
+                            const tryRevert = () => {
+                                const { scope, proposalsReady } = this.store.getState();
+                                if (scope === BEFORE_PURCHASE && proposalsReady) {
+                                    makeDelay().then(() => this.observer.emit('REVERT', 'before'));
+                                    unsubscribe();
+                                }
+                            };
+                            tryRevert();
+                            const unsubscribe = this.store.subscribe(tryRevert);
+                        },
+                        ['PriceMoved', 'InvalidContractProposal'],
+                        delayIndex++
+                    ).then(onSuccess);
                 }
             }
             const trade_option = tradeOptionToBuy(contract_type, this.tradeOptions);
@@ -2399,28 +2430,30 @@ export default Engine =>
                 throw lastError || new Error('Bulk buy failed.');
             };
 
-            return Promise.all([...Array(bulkCount)].map((_, index) => buyBulkLeg(index))).then(responses => {
-                const orderedContractIds = responses
-                    .sort((left, right) => left.index - right.index)
-                    .map(response => response.buy.contract_id);
+            return Promise.all([...Array(bulkCount)].map((_, index) => buyBulkLeg(index)))
+                .then(responses => {
+                    const orderedContractIds = responses
+                        .sort((left, right) => left.index - right.index)
+                        .map(response => response.buy.contract_id);
 
-                this.bulkContractIds = orderedContractIds;
-                this.contractId = orderedContractIds[orderedContractIds.length - 1];
+                    this.bulkContractIds = orderedContractIds;
+                    this.contractId = orderedContractIds[orderedContractIds.length - 1];
 
-                this.store.dispatch(purchaseSuccessful());
-                if (this.options?.fastTickExecutionEnabled) {
-                    this.prepareFastTickNextPurchase?.();
-                }
+                    this.store.dispatch(purchaseSuccessful());
+                    if (this.options?.fastTickExecutionEnabled) {
+                        this.prepareFastTickNextPurchase?.();
+                    }
 
-                if (this.is_proposal_subscription_required) {
-                    this.renewProposalsAfterPurchase();
-                }
+                    if (this.is_proposal_subscription_required) {
+                        this.renewProposalsAfterPurchase();
+                    }
 
-                delayIndex = 0;
-                return responses;
-            }).catch(error => {
-                throw error;
-            });
+                    delayIndex = 0;
+                    return responses;
+                })
+                .catch(error => {
+                    throw error;
+                });
         }
         purchaseConfiguredContracts(fallback_contract_type) {
             if (this.store.getState().scope !== BEFORE_PURCHASE) {
@@ -2430,7 +2463,7 @@ export default Engine =>
             const configuredContractTypes = Array.isArray(this.options?.contractTypes)
                 ? this.options.contractTypes
                 : [];
-            const contractTypes = [...new Set(configuredContractTypes.filter(Boolean))];
+            const contractTypes = configuredContractTypes.filter(Boolean);
 
             if (contractTypes.length <= 1) {
                 return this.purchase(contractTypes[0] || fallback_contract_type);
@@ -2537,7 +2570,8 @@ export default Engine =>
                     const contractIds = responses.map((response, index) => {
                         const contract_type = contractTypes[index];
                         const contractId = response.buy.contract_id;
-                        const legKey = this.normalizeConfiguredHedgeLegKey?.(contract_type, index) || `${contract_type}_${index}`;
+                        const legKey =
+                            this.normalizeConfiguredHedgeLegKey?.(contract_type, index) || `${contract_type}_${index}`;
 
                         legs[legKey] = {
                             contractType: contract_type,
@@ -2602,7 +2636,8 @@ export default Engine =>
                 .filter(Boolean);
 
             if (!enabledGroups.length && !scannerLockedExecution) {
-                const details = 'No enabled Rise/Fall market groups are available. Waiting without using the chart symbol.';
+                const details =
+                    'No enabled Rise/Fall market groups are available. Waiting without using the chart symbol.';
                 this.setHedgePairEvent({
                     status: 'multi_market_waiting',
                     title: 'Multi-market entry waiting',
@@ -2861,14 +2896,11 @@ export default Engine =>
                         directionLabel: pendingCountdown.directionLabel,
                         granularity: pendingCountdown.granularity,
                         intervalLabel:
-                            pendingCountdown.intervalLabel ||
-                            formatCandleMonitorInterval(pendingCountdown.granularity),
+                            pendingCountdown.intervalLabel || formatCandleMonitorInterval(pendingCountdown.granularity),
                         keepFutureOpen: true,
                         nextOpenEpoch: pendingCountdown.closeEpoch,
                         replaceKey:
-                            pendingCountdown.monitorReplaceKey ||
-                            pendingCountdown.stateKey ||
-                            'candle-open-entry-held',
+                            pendingCountdown.monitorReplaceKey || pendingCountdown.stateKey || 'candle-open-entry-held',
                     });
                 }
                 if (pendingReplaceKey && details) {
@@ -2955,7 +2987,9 @@ export default Engine =>
                 if (!market?.symbol || selectedSymbols.has(market.symbol)) {
                     return;
                 }
-                const emptyIndex = Array.from({ length: requestedCount }).findIndex((_, index) => !selectedMarkets[index]);
+                const emptyIndex = Array.from({ length: requestedCount }).findIndex(
+                    (_, index) => !selectedMarkets[index]
+                );
                 if (emptyIndex < 0) {
                     return;
                 }
@@ -2980,13 +3014,9 @@ export default Engine =>
             }
 
             if (lockedMarketMessages.length) {
-                notify(
-                    'journal__text--info',
-                    `Recovery market lock active: ${lockedMarketMessages.join(' | ')}.`,
-                    {
-                        replace_key: 'recovery-market-lock-active',
-                    }
-                );
+                notify('journal__text--info', `Recovery market lock active: ${lockedMarketMessages.join(' | ')}.`, {
+                    replace_key: 'recovery-market-lock-active',
+                });
             }
             if (selectedEntries.length < requestedCount) {
                 const selectedSummary = selectedEntries
@@ -3288,146 +3318,150 @@ export default Engine =>
                 const groupMarkets = await Promise.all(
                     enabledGroups.map(group => getAdvancedMarketGroupSymbols(group).catch(() => []))
                 );
-            const uniqueMarkets = [];
-            const seenSymbols = new Set();
+                const uniqueMarkets = [];
+                const seenSymbols = new Set();
 
-            groupMarkets.flat().forEach(market => {
-                const symbol = market?.symbol;
-                if (!symbol || seenSymbols.has(symbol)) {
-                    return;
+                groupMarkets.flat().forEach(market => {
+                    const symbol = market?.symbol;
+                    if (!symbol || seenSymbols.has(symbol)) {
+                        return;
+                    }
+                    seenSymbols.add(symbol);
+                    uniqueMarkets.push(market);
+                });
+
+                if (!uniqueMarkets.length) {
+                    if (this.isRuntimeMonitorStopped?.() || this.pendingMultiMarketScanToken !== scanToken) {
+                        return false;
+                    }
+                    notify(
+                        'journal__text--info',
+                        `Market evaluation ${phaseLabel}: waiting; no open markets are ready yet.`,
+                        {
+                            replace_key: 'multi-market-pre-entry-scan',
+                        }
+                    );
+                    return false;
                 }
-                seenSymbols.add(symbol);
-                uniqueMarkets.push(market);
-            });
 
-            if (!uniqueMarkets.length) {
+                const configuredFilter = this.getBollingerSideFilterConfig?.() || {};
+                const effectiveFilter = {
+                    bollingerPeriod: Number(configuredFilter.period ?? resolvedConfig.bollingerPeriod) || 10,
+                    bollingerDeviation: Number(configuredFilter.deviation ?? resolvedConfig.bollingerDeviation) || 0.9,
+                    bollingerShift: Math.max(
+                        0,
+                        Math.floor(Number(configuredFilter.shift ?? resolvedConfig.bollingerShift) || 0)
+                    ),
+                    bollingerTimeframe: configuredFilter.timeframe || resolvedConfig.bollingerTimeframe || 'default',
+                    bollingerApplyTo: configuredFilter.applyTo || resolvedConfig.bollingerApplyTo || 'close',
+                    topDownEnabled: Boolean(configuredFilter.topDownEnabled),
+                };
+                if (effectiveFilter.topDownEnabled) {
+                    notify('journal__text--info', 'Top-down market alignment is being evaluated.', {
+                        replace_key: 'multi-market-top-down-alignment',
+                    });
+                }
+                const { entries, errors } = await scanBollingerQualifiedMarkets(this, uniqueMarkets, effectiveFilter);
+
                 if (this.isRuntimeMonitorStopped?.() || this.pendingMultiMarketScanToken !== scanToken) {
                     return false;
                 }
-                notify('journal__text--info', `Market evaluation ${phaseLabel}: waiting; no open markets are ready yet.`, {
+
+                const selectedSideFromContract = getRiseFallSideFromContracts(this.options?.contractTypes);
+                const configuredSide =
+                    configuredFilter.enabled && ['auto', 'rise', 'fall'].includes(configuredFilter.mode)
+                        ? configuredFilter.mode
+                        : selectedSideFromContract;
+                const riseMarkets = entries
+                    .filter(market => market.bollingerRiseConfirmed)
+                    .sort((first, second) => second.riseScore - first.riseScore || second.lastEpoch - first.lastEpoch);
+                const fallMarkets = entries
+                    .filter(market => market.bollingerFallConfirmed)
+                    .sort((first, second) => second.fallScore - first.fallScore || second.lastEpoch - first.lastEpoch);
+                const hasHigherTimeframeAlignment =
+                    effectiveFilter.topDownEnabled &&
+                    entries.some(market => market.topDownRiseAligned || market.topDownFallAligned);
+                if (hasHigherTimeframeAlignment) {
+                    notify(
+                        'journal__text--info',
+                        'Qualified higher-timeframe structure found; waiting for execution-window confirmation.',
+                        {
+                            replace_key: 'multi-market-top-down-qualified',
+                        }
+                    );
+                }
+                const recoveryLockedSide = getIndependentRecoveryLockedSide(this.independentPositionRecovery);
+                let effectiveSide = recoveryLockedSide;
+
+                if (!effectiveSide) {
+                    if (configuredSide === 'rise' || configuredSide === 'fall') {
+                        effectiveSide = configuredSide;
+                    } else if (riseMarkets.length || fallMarkets.length) {
+                        const riseStrength = getBollingerSideStrength(riseMarkets, 'rise', requestedCount);
+                        const fallStrength = getBollingerSideStrength(fallMarkets, 'fall', requestedCount);
+                        effectiveSide = riseStrength >= fallStrength ? 'rise' : 'fall';
+                    }
+                }
+
+                const candidateMarkets = effectiveSide === 'fall' ? fallMarkets : riseMarkets;
+                const candidateSummary = getCandidateSummary(candidateMarkets, effectiveSide, requestedCount);
+                const directionTone = getDirectionTone(effectiveSide);
+
+                if (effectiveSide) {
+                    this.multiMarketSynchronizedEntry = {
+                        ...(this.multiMarketSynchronizedEntry || resolvedConfig),
+                        lastEffectiveSide: effectiveSide,
+                    };
+                    notify('journal__text--info', `Direction check: ${effectiveSide === 'fall' ? 'Fall' : 'Rise'}.`, {
+                        replace_key: 'multi-market-direction-check-result',
+                    });
+                }
+
+                if (effectiveSide && candidateMarkets.length >= requestedCount) {
+                    const lockedCandidateMarkets = candidateMarkets.slice(0, requestedCount);
+                    this.multiMarketSynchronizedEntryLocked = {
+                        timestamp: Date.now(),
+                        side: effectiveSide,
+                        candidates: lockedCandidateMarkets,
+                    };
+                    notify(
+                        'journal__text--info',
+                        `Locked watchlist (${requestedCount}/${requestedCount}): ${getCandidateSummary(
+                            lockedCandidateMarkets,
+                            effectiveSide,
+                            requestedCount
+                        )}.`,
+                        {
+                            replace_key: 'multi-market-locked-watchlist',
+                        }
+                    );
+                } else {
+                    this.multiMarketSynchronizedEntryLocked = null;
+                }
+
+                const evaluationMessage = candidateMarkets.length
+                    ? candidateMarkets.length >= requestedCount
+                        ? phaseContext.isFinalMinute
+                            ? `Market evaluation ${phaseLabel}: ready; ${directionTone} side locked on ${candidateSummary}. Candle-open execution is armed.`
+                            : `Market evaluation ${phaseLabel}: locked; ${directionTone} side has ${requestedCount}/${requestedCount} qualified market(s): ${candidateSummary}. Waiting for the candle window.`
+                        : `Market evaluation ${phaseLabel}: ${directionTone} side has ${candidateMarkets.length}/${requestedCount} qualified market(s): ${candidateSummary}. Waiting for full execution count.`
+                    : `Market evaluation ${phaseLabel}: waiting; no qualified market is locked yet. Monitoring continues.`;
+
+                notify('journal__text--info', evaluationMessage, {
                     replace_key: 'multi-market-pre-entry-scan',
                 });
-                return false;
-            }
 
-            const configuredFilter = this.getBollingerSideFilterConfig?.() || {};
-            const effectiveFilter = {
-                bollingerPeriod: Number(configuredFilter.period ?? resolvedConfig.bollingerPeriod) || 10,
-                bollingerDeviation: Number(configuredFilter.deviation ?? resolvedConfig.bollingerDeviation) || 0.9,
-                bollingerShift: Math.max(
-                    0,
-                    Math.floor(Number(configuredFilter.shift ?? resolvedConfig.bollingerShift) || 0)
-                ),
-                bollingerTimeframe: configuredFilter.timeframe || resolvedConfig.bollingerTimeframe || 'default',
-                bollingerApplyTo: configuredFilter.applyTo || resolvedConfig.bollingerApplyTo || 'close',
-                topDownEnabled: Boolean(configuredFilter.topDownEnabled),
-            };
-            if (effectiveFilter.topDownEnabled) {
-                notify('journal__text--info', 'Top-down market alignment is being evaluated.', {
-                    replace_key: 'multi-market-top-down-alignment',
-                });
-            }
-            const { entries, errors } = await scanBollingerQualifiedMarkets(this, uniqueMarkets, effectiveFilter);
-
-            if (this.isRuntimeMonitorStopped?.() || this.pendingMultiMarketScanToken !== scanToken) {
-                return false;
-            }
-
-            const selectedSideFromContract = getRiseFallSideFromContracts(this.options?.contractTypes);
-            const configuredSide =
-                configuredFilter.enabled && ['auto', 'rise', 'fall'].includes(configuredFilter.mode)
-                    ? configuredFilter.mode
-                    : selectedSideFromContract;
-            const riseMarkets = entries
-                .filter(market => market.bollingerRiseConfirmed)
-                .sort((first, second) => second.riseScore - first.riseScore || second.lastEpoch - first.lastEpoch);
-            const fallMarkets = entries
-                .filter(market => market.bollingerFallConfirmed)
-                .sort((first, second) => second.fallScore - first.fallScore || second.lastEpoch - first.lastEpoch);
-            const hasHigherTimeframeAlignment =
-                effectiveFilter.topDownEnabled &&
-                entries.some(market => market.topDownRiseAligned || market.topDownFallAligned);
-            if (hasHigherTimeframeAlignment) {
-                notify(
-                    'journal__text--info',
-                    'Qualified higher-timeframe structure found; waiting for execution-window confirmation.',
-                    {
-                        replace_key: 'multi-market-top-down-qualified',
-                    }
-                );
-            }
-            const recoveryLockedSide = getIndependentRecoveryLockedSide(this.independentPositionRecovery);
-            let effectiveSide = recoveryLockedSide;
-
-            if (!effectiveSide) {
-                if (configuredSide === 'rise' || configuredSide === 'fall') {
-                    effectiveSide = configuredSide;
-                } else if (riseMarkets.length || fallMarkets.length) {
-                    const riseStrength = getBollingerSideStrength(riseMarkets, 'rise', requestedCount);
-                    const fallStrength = getBollingerSideStrength(fallMarkets, 'fall', requestedCount);
-                    effectiveSide = riseStrength >= fallStrength ? 'rise' : 'fall';
+                if (errors.length) {
+                    notify(
+                        'journal__text--info',
+                        `Market evaluation skipped ${Math.min(errors.length, 3)} delayed data request(s).`,
+                        {
+                            replace_key: 'multi-market-pre-entry-errors',
+                        }
+                    );
                 }
-            }
 
-            const candidateMarkets = effectiveSide === 'fall' ? fallMarkets : riseMarkets;
-            const candidateSummary = getCandidateSummary(candidateMarkets, effectiveSide, requestedCount);
-            const directionTone = getDirectionTone(effectiveSide);
-
-            if (effectiveSide) {
-                this.multiMarketSynchronizedEntry = {
-                    ...(this.multiMarketSynchronizedEntry || resolvedConfig),
-                    lastEffectiveSide: effectiveSide,
-                };
-                notify('journal__text--info', `Direction check: ${effectiveSide === 'fall' ? 'Fall' : 'Rise'}.`, {
-                    replace_key: 'multi-market-direction-check-result',
-                });
-            }
-
-            if (effectiveSide && candidateMarkets.length >= requestedCount) {
-                const lockedCandidateMarkets = candidateMarkets.slice(0, requestedCount);
-                this.multiMarketSynchronizedEntryLocked = {
-                    timestamp: Date.now(),
-                    side: effectiveSide,
-                    candidates: lockedCandidateMarkets,
-                };
-                notify(
-                    'journal__text--info',
-                    `Locked watchlist (${requestedCount}/${requestedCount}): ${getCandidateSummary(
-                        lockedCandidateMarkets,
-                        effectiveSide,
-                        requestedCount
-                    )}.`,
-                    {
-                        replace_key: 'multi-market-locked-watchlist',
-                    }
-                );
-            } else {
-                this.multiMarketSynchronizedEntryLocked = null;
-            }
-
-            const evaluationMessage = candidateMarkets.length
-                ? candidateMarkets.length >= requestedCount
-                    ? phaseContext.isFinalMinute
-                        ? `Market evaluation ${phaseLabel}: ready; ${directionTone} side locked on ${candidateSummary}. Candle-open execution is armed.`
-                        : `Market evaluation ${phaseLabel}: locked; ${directionTone} side has ${requestedCount}/${requestedCount} qualified market(s): ${candidateSummary}. Waiting for the candle window.`
-                    : `Market evaluation ${phaseLabel}: ${directionTone} side has ${candidateMarkets.length}/${requestedCount} qualified market(s): ${candidateSummary}. Waiting for full execution count.`
-                : `Market evaluation ${phaseLabel}: waiting; no qualified market is locked yet. Monitoring continues.`;
-
-            notify('journal__text--info', evaluationMessage, {
-                replace_key: 'multi-market-pre-entry-scan',
-            });
-
-            if (errors.length) {
-                notify(
-                    'journal__text--info',
-                    `Market evaluation skipped ${Math.min(errors.length, 3)} delayed data request(s).`,
-                    {
-                        replace_key: 'multi-market-pre-entry-errors',
-                    }
-                );
-            }
-
-            return true;
+                return true;
             } finally {
                 if (this.pendingMultiMarketScanToken === scanToken) {
                     this.multiMarketSynchronizedEntryScanInProgress = false;

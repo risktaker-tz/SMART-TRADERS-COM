@@ -16,7 +16,7 @@ import {
     normalizeManagedMoneyConfig,
     resolveBalancePercentageStake,
 } from '../utils/managed-money-management';
-import { syncPredictionHedgeContractTypes } from '../utils/prediction-hedge-runtime';
+import { normalizePredictionHedgeConfig, syncPredictionHedgeContractTypes } from '../utils/prediction-hedge-runtime';
 import Balance from './Balance';
 import OpenContract from './OpenContract';
 import Proposal from './Proposal';
@@ -108,11 +108,15 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.moneyManagement = null;
         this.managedStakeModule = null;
         this.managedMoneyPolicy = null;
-        
+        this.predictionHedgeConfig = null;
+        this.predictionHedgeOriginalContractTypes = null;
+        this.configuredHedgeLegRecovery = null;
+        this.universalEntryTriggerState = null;
+
         // CRITICAL: Always update to latest account info before any operation
         // This ensures we use the currently selected account, not the account from block generation
         this.updateAccountInfo();
-        
+
         this.startPromise = this.loginAndGetBalance(this.token);
 
         if (!this.checkTicksPromiseExists()) this.watchTicks(symbol);
@@ -251,7 +255,9 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const state = this.ensureManagedStakeState();
         const numericFactor = Number(factor);
         const safeFactor = Number.isFinite(numericFactor) && numericFactor > 0 ? numericFactor : 2;
-        return this.applyManagedStake((state.currentStake || state.baseStake || Number(this.tradeOptions?.amount || 1)) * safeFactor);
+        return this.applyManagedStake(
+            (state.currentStake || state.baseStake || Number(this.tradeOptions?.amount || 1)) * safeFactor
+        );
     }
 
     setManagedStakeFromBalancePercent(percent = 10) {
@@ -287,16 +293,14 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         if (this.managedStakeModule?.signature === signature) return this.getManagedStake();
 
         const balance = Number(this.getBalance('NUM') || 0);
-        const resolvedStake = normalizedMode === 'percentage'
-            ? resolveBalancePercentageStake(balance, Number(percentage) || 10, Number(fixedStake) || 1)
-            : Number(fixedStake) || 1;
+        const resolvedStake =
+            normalizedMode === 'percentage'
+                ? resolveBalancePercentageStake(balance, Number(percentage) || 10, Number(fixedStake) || 1)
+                : Number(fixedStake) || 1;
         this.managedStakeModule = { signature, mode: normalizedMode, fixedStake, percentage };
         const currentStake = this.setManagedBaseStake(resolvedStake);
         if (this.managedMoneyPolicy) {
-            this.managedMoneyPolicy.state = createManagedMoneyState(
-                this.managedMoneyPolicy.state.config,
-                currentStake
-            );
+            this.managedMoneyPolicy.state = createManagedMoneyState(this.managedMoneyPolicy.state.config, currentStake);
         }
         window.BinaryBotManagedVariables = {
             ...(window.BinaryBotManagedVariables || {}),
@@ -383,13 +387,13 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             case 'percentage': {
                 // Percentage mode: completely ignore configured stake, always use X% of account balance
                 const balance = Number(this.getBalance('NUM') || 0);
-                if (!balance) return;  // can't calculate % without balance — skip, let base amount pass
+                if (!balance) return; // can't calculate % without balance — skip, let base amount pass
                 if (balance < 0.35) {
-                    newStake = 0.35;          // balance too low — use hard minimum
-                } else if (balance < 0.70) {
-                    newStake = balance;        // all-in, can't split further
+                    newStake = 0.35; // balance too low — use hard minimum
+                } else if (balance < 0.7) {
+                    newStake = balance; // all-in, can't split further
                 } else {
-                    newStake = (balance * x) / 100;  // x is already validated 0.01–100
+                    newStake = (balance * x) / 100; // x is already validated 0.01–100
                 }
                 // Percentage doesn't compound — always recalculated from balance
                 ext.currentStake = Number(newStake.toFixed(2));
@@ -433,7 +437,8 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const factorValue = Number(config.factor);
         const factor = Number.isFinite(factorValue) && factorValue > 0 ? factorValue : 2;
         const cycleTargetValue = Number(config.cycleTarget);
-        const cycleTarget = Number.isFinite(cycleTargetValue) && cycleTargetValue > 0 ? Math.floor(cycleTargetValue) : 1;
+        const cycleTarget =
+            Number.isFinite(cycleTargetValue) && cycleTargetValue > 0 ? Math.floor(cycleTargetValue) : 1;
 
         this.independentPositionRecovery = {
             enabled,
@@ -499,9 +504,10 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             if (legResult === 'loss') {
                 const currentStake = Number(recovery.positionStakes[key] || leg.stake || baseStake);
                 const configuredFactor = Number(recovery.positionFactors[key]);
-                const factor = Number.isFinite(configuredFactor) && configuredFactor > 0
-                    ? configuredFactor
-                    : Number(recovery.factor || 2);
+                const factor =
+                    Number.isFinite(configuredFactor) && configuredFactor > 0
+                        ? configuredFactor
+                        : Number(recovery.factor || 2);
                 const nextStake = Number((currentStake * factor).toFixed(8));
                 const nextStep = Math.max(0, Number(recovery.martingaleSteps[key]) || 0) + 1;
                 recovery.positionStakes[key] = nextStake;
@@ -544,7 +550,10 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         });
 
         const cycleId = Array.isArray(hedgeResult.contractIds)
-            ? hedgeResult.contractIds.map(contractId => String(contractId)).sort().join('|')
+            ? hedgeResult.contractIds
+                  .map(contractId => String(contractId))
+                  .sort()
+                  .join('|')
             : `${Date.now()}`;
         const cycleIsPositive = hedgeResult.result === 'win' || Number(hedgeResult.profit || 0) > 0;
         const sessionProfit = Number(this.sessionProfit || 0);
@@ -574,9 +583,13 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                 recovery.profitCycles >= cycleTarget
                     ? `Profit cycle ${recovery.profitCycles}/${cycleTarget} completed. Bot stopping cleanly.`
                     : `Profit cycle ${recovery.profitCycles}/${cycleTarget} completed. Continuing analysis.`;
-            notify(recovery.profitCycles >= cycleTarget ? 'journal__text--success' : 'journal__text--info', cycleMessage, {
-                replace_key: 'profit-cycle-status',
-            });
+            notify(
+                recovery.profitCycles >= cycleTarget ? 'journal__text--success' : 'journal__text--info',
+                cycleMessage,
+                {
+                    replace_key: 'profit-cycle-status',
+                }
+            );
         } else if (cycleIsPositive && !sessionIsPositive) {
             notify(
                 'journal__text--info',
@@ -731,28 +744,32 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
     }
 
     getBollingerSideFilterConfig() {
-        return this.bollingerSideFilter || {
-            enabled: false,
-            topDownEnabled: false,
-            mode: 'auto',
-            applyTo: 'close',
-            period: 10,
-            deviation: 0.9,
-            shift: 0,
-            timeframe: 'default',
-        };
+        return (
+            this.bollingerSideFilter || {
+                enabled: false,
+                topDownEnabled: false,
+                mode: 'auto',
+                applyTo: 'close',
+                period: 10,
+                deviation: 0.9,
+                shift: 0,
+                timeframe: 'default',
+            }
+        );
     }
 
     getMultiMarketSynchronizedEntryConfig() {
-        return this.multiMarketSynchronizedEntry || {
-            enabled: false,
-            bollingerFilterEnabled: false,
-            scannerLockedExecution: false,
-            maxMarketCount: 20,
-            marketCount: 2,
-            groups: [],
-            bollingerLockedSide: '',
-        };
+        return (
+            this.multiMarketSynchronizedEntry || {
+                enabled: false,
+                bollingerFilterEnabled: false,
+                scannerLockedExecution: false,
+                maxMarketCount: 20,
+                marketCount: 2,
+                groups: [],
+                bollingerLockedSide: '',
+            }
+        );
     }
 
     isMultiMarketSynchronizedEntryEnabled() {
@@ -760,31 +777,21 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
     }
 
     configurePredictionHedge(config = {}) {
-        const contracts = Array.isArray(config.contracts)
-            ? [...new Set(config.contracts.map(value => String(value || '').toUpperCase()).filter(Boolean))].slice(0, 2)
-            : [];
-        const predictions = Array.isArray(config.predictions)
-            ? config.predictions.slice(0, 2).map(value => Math.max(0, Math.min(9, Math.floor(Number(value) || 0))))
-            : [];
-        const legConfigs = Array.isArray(config.legConfigs)
-            ? config.legConfigs.slice(0, 2).map(item => ({
-                  system: ['martingale', 'percentage', 'add', 'compound_win', 'compound_loss', 'cwr'].includes(
-                      item?.system
-                  )
-                      ? item.system
-                      : 'martingale',
-                  parameter: Math.max(0.01, Number(item?.parameter) || 2),
-              }))
-            : [];
-        const enabled = Boolean(config.enabled && contracts.length === 2);
+        const normalizedConfig = normalizePredictionHedgeConfig(config);
+        const { contracts, predictions, legConfigs, enabled, entryTrigger } = normalizedConfig;
+        const entryTriggerSignature = JSON.stringify({ contracts, predictions, entryTrigger });
+        const entryTriggerSatisfied = Boolean(
+            enabled &&
+                config.checkConditionsEachTrade === false &&
+                this.predictionHedgeConfig?.entryTriggerSatisfied &&
+                this.predictionHedgeConfig?.entryTriggerSignature === entryTriggerSignature
+        );
         syncPredictionHedgeContractTypes(this, contracts, enabled);
 
         this.predictionHedgeConfig = {
-            enabled,
-            mode: enabled && config.mode === 'custom' ? 'custom' : enabled ? 'mirror' : 'none',
-            contracts,
-            predictions,
-            legConfigs,
+            ...normalizedConfig,
+            entryTriggerSignature,
+            entryTriggerSatisfied,
         };
 
         this.configureConfiguredHedgeLegRecovery({
@@ -1063,7 +1070,8 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const growthRate = this.normalizeAccumulatorGrowthRate(config.growthRate ?? this.tradeOptions?.growth_rate);
         const stake = Number(config.stake || this.tradeOptions?.amount || 1);
         const symbol = config.symbol || this.tradeOptions?.symbol || this.options?.symbol;
-        const currency = this.tradeOptions?.currency || this.accountInfo?.currency || api_base.account_info?.currency || 'USD';
+        const currency =
+            this.tradeOptions?.currency || this.accountInfo?.currency || api_base.account_info?.currency || 'USD';
 
         state.growthRate = growthRate;
 
@@ -1097,7 +1105,10 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                     return true;
                 }
             } catch (fallbackError) {
-                notify('journal__text--warn', `Accumulator range unavailable: ${fallbackError?.error?.message || fallbackError?.message || 'proposal failed'}`);
+                notify(
+                    'journal__text--warn',
+                    `Accumulator range unavailable: ${fallbackError?.error?.message || fallbackError?.message || 'proposal failed'}`
+                );
             }
             return false;
         }
@@ -1130,12 +1141,17 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const marketStats = state.marketStats.slice(0, chainCount);
         if (marketStats.length) {
             const liveStat = marketStats[0];
-            const previousStats = marketStats.slice(1).reverse().map(item => String(item));
+            const previousStats = marketStats
+                .slice(1)
+                .reverse()
+                .map(item => String(item));
             return [...previousStats, `LIVE ${liveStat}`].join(' > ');
         }
         const completed = state.history.slice(-(chainCount - 1)).map(item => String(item.ticks));
         const liveLabel = state.currentContractId ? `LIVE ${state.currentTickCount || 0}` : '';
-        const chain = liveLabel ? [...completed, liveLabel] : state.history.slice(-chainCount).map(item => String(item.ticks));
+        const chain = liveLabel
+            ? [...completed, liveLabel]
+            : state.history.slice(-chainCount).map(item => String(item.ticks));
 
         return chain.length ? chain.join(' > ') : 'Waiting for accumulator history';
     }
@@ -1158,13 +1174,26 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const details = proposal.contract_details || {};
         const displayValue = proposal.display_value || details.display_value;
         const lowBarrier =
-            details.low_barrier ?? details.lower_barrier ?? details.barrier_low ?? proposal.low_barrier ?? proposal.lower_barrier;
+            details.low_barrier ??
+            details.lower_barrier ??
+            details.barrier_low ??
+            proposal.low_barrier ??
+            proposal.lower_barrier;
         const highBarrier =
-            details.high_barrier ?? details.upper_barrier ?? details.barrier_high ?? proposal.high_barrier ?? proposal.upper_barrier;
+            details.high_barrier ??
+            details.upper_barrier ??
+            details.barrier_high ??
+            proposal.high_barrier ??
+            proposal.upper_barrier;
         const barrier = details.barrier ?? proposal.barrier;
         const spot = details.spot ?? proposal.spot ?? proposal.current_spot ?? displayValue;
         const growthRate = proposal.growth_rate ?? details.growth_rate ?? state.growthRate;
-        const symbol = proposal.underlying_symbol || details.underlying_symbol || this.tradeOptions?.symbol || this.symbol || this.options?.symbol;
+        const symbol =
+            proposal.underlying_symbol ||
+            details.underlying_symbol ||
+            this.tradeOptions?.symbol ||
+            this.symbol ||
+            this.options?.symbol;
         const growthLabel = Number.isFinite(Number(growthRate))
             ? `${Number(growthRate) > 1 ? Number(growthRate) : Number(growthRate) * 100}%`
             : this.formatAccumulatorValue(growthRate);
@@ -1195,7 +1224,10 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             }
             return state.marketStats;
         } catch (error) {
-            notify('journal__text--warn', `Accumulator stats unavailable: ${error?.message || 'waiting for proposal stats'}`);
+            notify(
+                'journal__text--warn',
+                `Accumulator stats unavailable: ${error?.message || 'waiting for proposal stats'}`
+            );
             return state.marketStats;
         }
     }
