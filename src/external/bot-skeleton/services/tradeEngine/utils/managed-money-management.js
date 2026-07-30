@@ -15,6 +15,8 @@ export const createManagedMoneyState = (config, baseStake) => ({
     currentStake: roundStake(baseStake),
     consecutiveWins: 0,
     consecutiveLosses: 0,
+    recoveryWins: 0,
+    hasLoss: false,
     activationLevel: 0,
     accumulatedLoss: 0,
     inRecovery: false,
@@ -50,9 +52,14 @@ export const applyManagedMoneyResult = (previousState, profit, balance) => {
     const numericProfit = Number(profit) || 0;
     const isWin = numericProfit > 0;
 
+    const wasRecoveringFromLoss = Boolean(state.hasLoss || state.accumulatedLoss > 0 || state.inRecovery);
     state.consecutiveWins = isWin ? state.consecutiveWins + 1 : 0;
     state.consecutiveLosses = isWin ? 0 : state.consecutiveLosses + 1;
-    if (!isWin) state.accumulatedLoss += Math.abs(numericProfit);
+    state.recoveryWins = isWin && wasRecoveringFromLoss ? (state.recoveryWins || 0) + 1 : 0;
+    if (!isWin) {
+        state.accumulatedLoss += Math.abs(numericProfit);
+        state.hasLoss = true;
+    }
 
     if (state.config.system === 'none') {
         state.currentStake = state.baseStake;
@@ -69,11 +76,16 @@ export const applyManagedMoneyResult = (previousState, profit, balance) => {
         }
     }
 
-    const qualifyingCount = state.config.trigger === 'win'
-        ? state.consecutiveWins
-        : state.consecutiveLosses;
+    const qualifyingCount =
+        state.config.trigger === 'win'
+            ? state.consecutiveWins
+            : state.config.trigger === 'recovery_win'
+              ? state.recoveryWins
+              : state.consecutiveLosses;
     if (qualifyingCount < state.config.count) {
-        const triggerMatched = state.config.trigger === (isWin ? 'win' : 'loss');
+        const triggerMatched =
+            state.config.trigger === (isWin ? 'win' : 'loss') ||
+            (state.config.trigger === 'recovery_win' && isWin && wasRecoveringFromLoss);
         if (!triggerMatched && !state.inRecovery) {
             state.currentStake = state.baseStake;
             state.activationLevel = 0;

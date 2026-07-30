@@ -99,25 +99,35 @@ export const ToolboxItems = () =>
                                             <Field name='TYPE_LIST' />
                                             <Next>
                                                 <Block
-                                                    type='trade_definition_candleinterval'
+                                                    type='trade_definition_stake'
                                                     deletable='false'
                                                     movable='false'
                                                 >
-                                                    <Field name='CANDLEINTERVAL_LIST'>60</Field>
+                                                    <Field name='MODE'>fixed</Field>
+                                                    <Field name='VALUE'>1</Field>
                                                     <Next>
                                                         <Block
-                                                            type='trade_definition_restartbuysell'
+                                                            type='trade_definition_candleinterval'
                                                             deletable='false'
                                                             movable='false'
                                                         >
-                                                            <Field name='TIME_MACHINE_ENABLED'>FALSE</Field>
+                                                            <Field name='CANDLEINTERVAL_LIST'>60</Field>
                                                             <Next>
                                                                 <Block
-                                                                    type='trade_definition_restartonerror'
+                                                                    type='trade_definition_restartbuysell'
                                                                     deletable='false'
                                                                     movable='false'
                                                                 >
-                                                                    <Field name='RESTARTONERROR'>TRUE</Field>
+                                                                    <Field name='TIME_MACHINE_ENABLED'>FALSE</Field>
+                                                                    <Next>
+                                                                        <Block
+                                                                            type='trade_definition_restartonerror'
+                                                                            deletable='false'
+                                                                            movable='false'
+                                                                        >
+                                                                            <Field name='RESTARTONERROR'>TRUE</Field>
+                                                                        </Block>
+                                                                    </Next>
                                                                 </Block>
                                                             </Next>
                                                         </Block>
@@ -735,11 +745,6 @@ export const ToolboxItems = () =>
             )}
             <Category id='advanced_market' name={localize('Advanced')}>
                 <Category id='advanced_money_management' name={localize('Money management')}>
-                    <Block type='money_stake_module'>
-                        <Field name='MODE'>fixed</Field>
-                        <Field name='FIXED_STAKE'>1</Field>
-                        <Field name='BALANCE_PERCENT'>10</Field>
-                    </Block>
                     <Block type='money_management_config'>
                         <Field name='SYSTEM'>none</Field>
                         <Field name='TRIGGER_COUNT'>1</Field>

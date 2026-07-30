@@ -696,7 +696,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
             duration           : ${duration_value},
             duration_unit      : '${duration_type}',
             currency           : '${currency}',
-            amount             : ${stake_amount},
+            amount             : window.BinaryBotManagedStakeEnabled ? Bot.getManagedStake() : ${stake_amount},
             prediction         : ${prediction_value || 'undefined'},
             barrierOffset      : ${barrier_offset_value || 'undefined'},
             secondBarrierOffset: ${second_barrier_offset_value || 'undefined'},

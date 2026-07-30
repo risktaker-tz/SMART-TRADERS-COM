@@ -170,6 +170,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition = block 
     const market_block = block.getChildByType('trade_definition_market');
     const trade_type_block = block.getChildByType('trade_definition_tradetype');
     const contract_type_block = block.getChildByType('trade_definition_contracttype');
+    const stake_block = block.getChildByType('trade_definition_stake');
     const candle_interval_block = block.getChildByType('trade_definition_candleinterval');
     const restart_on_error_block = block.getChildByType('trade_definition_restartonerror');
     const restart_on_buy_sell_block = block.getChildByType('trade_definition_restartbuysell');
@@ -183,9 +184,12 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition = block 
     const submarket = getFieldValue(market_block, 'SUBMARKET_LIST', 'random_index');
     const trade_type = getFieldValue(trade_type_block, 'TRADETYPE_LIST', 'callput');
     const contract_type = getFieldValue(contract_type_block, 'TYPE_LIST', 'both');
+    const stake_mode = getFieldValue(stake_block, 'MODE', 'fixed');
+    const stake_value = Math.max(0.01, Number(getFieldValue(stake_block, 'VALUE', 1)) || 1);
     const candle_interval = getFieldValue(candle_interval_block, 'CANDLEINTERVAL_LIST', '60');
     const should_restart_on_error = getFieldValue(restart_on_error_block, 'RESTARTONERROR', 'TRUE') !== 'FALSE';
-    const should_restart_on_buy_sell = getFieldValue(restart_on_buy_sell_block, 'TIME_MACHINE_ENABLED', 'FALSE') !== 'FALSE';
+    const should_restart_on_buy_sell =
+        getFieldValue(restart_on_buy_sell_block, 'TIME_MACHINE_ENABLED', 'FALSE') !== 'FALSE';
 
     // Get market cycling enabled value from the market block checkbox
     const market_cycling_enabled = getFieldValue(market_block, 'MARKET_CYCLING_ENABLED', 'FALSE') !== 'FALSE';
@@ -227,6 +231,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition = block 
         window.BinaryBotPrivateMarketIndex = 0;
         window.BinaryBotPurchaseAllConfiguredContracts = false;
         window.BinaryBotDynamicPurchaseContract = '${contract_type}' === 'both' ? undefined : '${contract_type}';
+        window.BinaryBotManagedStakeEnabled = ${Boolean(stake_block)};
 
         Bot.init(Bot.getCurrentToken(), {
           symbol              : '${symbol}',
@@ -236,6 +241,13 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition = block 
           timeMachineEnabled  : ${should_restart_on_buy_sell},
           fastTickExecutionEnabled: ${fast_tick_execution_enabled},
         });
+        ${
+            stake_block
+                ? `Bot.configureManagedStakeModule('${stake_mode}', ${
+                      stake_mode === 'fixed' ? stake_value : 1
+                  }, ${stake_mode === 'percentage' ? stake_value : 10});`
+                : ''
+        }
         ${initialization.trim()}
     };
       BinaryBotPrivateStart = function BinaryBotPrivateStart() {

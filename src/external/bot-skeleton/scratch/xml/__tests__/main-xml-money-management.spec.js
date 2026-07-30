@@ -9,14 +9,16 @@ describe('default XML bot compatibility', () => {
     const findBlock = type => blocks.find(block => block.getAttribute('type') === type);
 
     it('keeps fixed stake and disabled money management as defaults', () => {
-        const stakeModule = findBlock('money_stake_module');
+        const stakeModule = findBlock('trade_definition_stake');
         const moneyManagement = findBlock('money_management_config');
 
         expect(stakeModule).toBeTruthy();
         expect(stakeModule.getElementsByTagName('field')[0].textContent).toBe('fixed');
+        expect(stakeModule.getElementsByTagName('field')[1].textContent).toBe('1');
         expect(moneyManagement).toBeTruthy();
         expect(moneyManagement.getElementsByTagName('field')[0].textContent).toBe('none');
-        expect(moneyManagement.getAttribute('collapsed')).toBe('true');
+        expect(moneyManagement.getAttribute('collapsed')).toBeNull();
+        expect(findBlock('money_stake_module')).toBeFalsy();
     });
 
     it('declares the managed stake configuration variables globally', () => {

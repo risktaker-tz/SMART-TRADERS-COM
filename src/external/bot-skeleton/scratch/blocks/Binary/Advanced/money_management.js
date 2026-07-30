@@ -88,7 +88,7 @@ window.Blockly.Blocks.money_management_config = {
         this.jsonInit({
             message0: localize('Money management %1'),
             message1: localize('Apply after %1 consecutive %2'),
-            message2: localize('Multiplier / addition / percentage %1'),
+            message2: '%1 %2',
             message3: localize('Recovery method %1 value %2'),
             args0: [{
                 type: 'field_dropdown',
@@ -111,10 +111,14 @@ window.Blockly.Blocks.money_management_config = {
                     options: [
                         [localize('win(s)'), 'win'],
                         [localize('loss(es)'), 'loss'],
+                        [localize('recovery win(s)'), 'recovery_win'],
                     ],
                 },
             ],
-            args2: [{ type: 'field_number', name: 'PARAMETER', value: 2, min: 0.01, precision: 0.01 }],
+            args2: [
+                { type: 'field_label', name: 'PARAMETER_LABEL', text: localize('Value X') },
+                { type: 'field_number', name: 'PARAMETER', value: 2, min: 0.01, precision: 0.01 },
+            ],
             args3: [
                 {
                     type: 'field_dropdown',
@@ -141,9 +145,17 @@ window.Blockly.Blocks.money_management_config = {
     },
     updateVisibleFields(system) {
         const enabled = system !== 'none';
+        const parameterLabels = {
+            martingale: localize('Multiplier X'),
+            percentage: localize('Balance percentage X'),
+            add: localize('Addition X'),
+        };
         this.getField('TRIGGER_COUNT')?.setVisible(enabled);
         this.getField('TRIGGER')?.setVisible(enabled);
-        this.getField('PARAMETER')?.setVisible(enabled && !['compound_win', 'compound_loss', 'cwr'].includes(system));
+        const showParameter = Object.prototype.hasOwnProperty.call(parameterLabels, system);
+        this.getField('PARAMETER_LABEL')?.setValue(parameterLabels[system] || localize('Value X'));
+        this.getField('PARAMETER_LABEL')?.setVisible(showParameter);
+        this.getField('PARAMETER')?.setVisible(showParameter);
         this.getField('RECOVERY_MODE')?.setVisible(system === 'cwr');
         this.getField('RECOVERY_PARAMETER')?.setVisible(system === 'cwr');
         if (this.rendered) this.render();

@@ -81,4 +81,17 @@ describe('XML bot managed money management', () => {
         expect(loss.currentStake).toBe(1.6);
         expect(win.currentStake).toBe(1);
     });
+
+    it('supports recovery-win activation only after a loss and the configured win count', () => {
+        const config = { system: 'add', trigger: 'recovery_win', count: 2, parameter: 0.5 };
+        const initialWin = applyManagedMoneyResult(createManagedMoneyState(config, 1), 0.2, 100);
+        const loss = applyManagedMoneyResult(initialWin, -1, 100);
+        const firstRecoveryWin = applyManagedMoneyResult(loss, 0.2, 100);
+        const secondRecoveryWin = applyManagedMoneyResult(firstRecoveryWin, 0.2, 100);
+
+        expect(initialWin.currentStake).toBe(1);
+        expect(loss.currentStake).toBe(1);
+        expect(firstRecoveryWin.currentStake).toBe(1);
+        expect(secondRecoveryWin.currentStake).toBe(1.5);
+    });
 });
