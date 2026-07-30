@@ -1,4 +1,5 @@
 import {
+    applyHedgeCompoundLegResult,
     applyManagedMoneyResult,
     createManagedMoneyState,
     resolveBalancePercentageStake,
@@ -80,6 +81,55 @@ describe('XML bot managed money management', () => {
 
         expect(loss.currentStake).toBe(1.6);
         expect(win.currentStake).toBe(1);
+    });
+
+    it('compounds each hedge win from that leg current stake', () => {
+        const firstWin = applyHedgeCompoundLegResult({
+            system: 'compound_win',
+            baseStake: 1,
+            currentStake: 1,
+            accumulatedLoss: 0,
+            profit: 0.4,
+        });
+        const secondWin = applyHedgeCompoundLegResult({
+            system: 'compound_win',
+            baseStake: 1,
+            currentStake: firstWin.currentStake,
+            accumulatedLoss: 0,
+            profit: 0.5,
+        });
+
+        expect(firstWin.currentStake).toBe(1.4);
+        expect(secondWin.currentStake).toBe(1.9);
+    });
+
+    it('compounds hedge losses as base stake plus cumulative leg loss', () => {
+        const firstLoss = applyHedgeCompoundLegResult({
+            system: 'compound_loss',
+            baseStake: 1,
+            currentStake: 1,
+            accumulatedLoss: 0,
+            profit: -0.6,
+        });
+        const secondLoss = applyHedgeCompoundLegResult({
+            system: 'compound_loss',
+            baseStake: 1,
+            currentStake: firstLoss.currentStake,
+            accumulatedLoss: firstLoss.accumulatedLoss,
+            profit: -0.4,
+        });
+        const win = applyHedgeCompoundLegResult({
+            system: 'compound_loss',
+            baseStake: 1,
+            currentStake: secondLoss.currentStake,
+            accumulatedLoss: secondLoss.accumulatedLoss,
+            profit: 0.2,
+        });
+
+        expect(firstLoss.currentStake).toBe(1.6);
+        expect(secondLoss.currentStake).toBe(2);
+        expect(win.currentStake).toBe(1);
+        expect(win.accumulatedLoss).toBe(0);
     });
 
     it('supports recovery-win activation only after a loss and the configured win count', () => {

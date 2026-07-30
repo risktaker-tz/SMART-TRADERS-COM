@@ -11,6 +11,7 @@ import * as constants from './state/constants';
 import rootReducer from './state/reducers';
 import { notify } from '../utils/broadcast';
 import {
+    applyHedgeCompoundLegResult,
     applyManagedMoneyResult,
     createManagedMoneyState,
     normalizeManagedMoneyConfig,
@@ -876,9 +877,37 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const baseStake = Number(recovery.baseStake || this.tradeOptions?.amount || 1);
         const factor = Number(recovery.factor || 2);
         const legs = hedgeResult.legs || {};
+        const legEntries = Object.entries(legs);
+        const compoundLegKeys = new Set();
+
+        legEntries.forEach(([key, leg], legIndex) => {
+            const policy = recovery.legConfigs?.[legIndex] || {};
+            const compoundResult = applyHedgeCompoundLegResult({
+                system: policy.system,
+                baseStake,
+                currentStake: recovery.legStakes[key],
+                accumulatedLoss: recovery.accumulatedLosses[key],
+                profit: leg?.profit,
+            });
+
+            if (!compoundResult) {
+                return;
+            }
+
+            compoundLegKeys.add(key);
+            recovery.legStakes[key] = compoundResult.currentStake;
+            recovery.accumulatedLosses[key] = compoundResult.accumulatedLoss;
+            recovery.lossCounts[key] =
+                policy.system === 'compound_loss' && Number(leg?.profit) < 0
+                    ? Math.max(0, Number(recovery.lossCounts[key]) || 0) + 1
+                    : compoundResult.lossCount;
+        });
 
         if (hedgeResult.result === 'win') {
             Object.keys(legs).forEach(key => {
+                if (compoundLegKeys.has(key)) {
+                    return;
+                }
                 recovery.legStakes[key] = baseStake;
                 recovery.lossCounts[key] = 0;
                 recovery.accumulatedLosses[key] = 0;
@@ -896,6 +925,9 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         }
 
         Object.entries(legs).forEach(([key, leg]) => {
+            if (compoundLegKeys.has(key)) {
+                return;
+            }
             const legResult = leg?.result || '';
             const shouldRecover = recovery.recoverWinningLeg ? legResult === 'win' : legResult === 'loss';
 

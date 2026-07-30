@@ -31,6 +31,45 @@ export const resolveBalancePercentageStake = (balance, percentage, fallback = 0.
     return 0.35;
 };
 
+export const applyHedgeCompoundLegResult = ({
+    system,
+    baseStake,
+    currentStake,
+    accumulatedLoss,
+    profit,
+}) => {
+    const normalizedBaseStake = roundStake(baseStake);
+    const numericProfit = Number(profit) || 0;
+
+    if (system === 'compound_win') {
+        return {
+            currentStake:
+                numericProfit > 0
+                    ? roundStake((Number(currentStake) || normalizedBaseStake) + numericProfit)
+                    : normalizedBaseStake,
+            accumulatedLoss: 0,
+            lossCount: 0,
+        };
+    }
+
+    if (system === 'compound_loss') {
+        const nextAccumulatedLoss =
+            numericProfit < 0
+                ? Math.max(0, Number(accumulatedLoss) || 0) + Math.abs(numericProfit)
+                : 0;
+        return {
+            currentStake:
+                numericProfit < 0
+                    ? roundStake(normalizedBaseStake + nextAccumulatedLoss)
+                    : normalizedBaseStake,
+            accumulatedLoss: nextAccumulatedLoss,
+            lossCount: numericProfit < 0 ? 1 : 0,
+        };
+    }
+
+    return null;
+};
+
 const recoveryStake = (state, balance) => {
     const level = Math.max(1, state.activationLevel);
     const parameter = state.config.recoveryParameter;
