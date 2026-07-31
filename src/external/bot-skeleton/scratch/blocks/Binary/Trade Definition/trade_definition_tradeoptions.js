@@ -81,6 +81,18 @@ const rankedPredictionOptions = () => [
     ]),
 ];
 
+const hedgeLandingRuleOptions = () => [
+    [localize('Any digit'), 'any'],
+    [localize('Specific digit'), 'exact'],
+    [localize('Even'), 'even'],
+    [localize('Odd'), 'odd'],
+    [localize('Over X'), 'over'],
+    [localize('Under X'), 'under'],
+    [localize('Matches X'), 'matches'],
+    [localize('Differs from X'), 'differs'],
+    [localize('Most / least appearing rank'), 'ranked'],
+];
+
 const contractsRequiringPrediction = new Set([...DIGIT_PREDICTION_CONTRACTS, ...SELECTED_TICK_CONTRACTS]);
 
 const getMirrorContract = contractType => {
@@ -739,9 +751,95 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             .appendField(localize('reappearance within'), 'HEDGE_ENTRY_REAPPEARANCE_LABEL')
             .appendField(new window.Blockly.FieldNumber(1, 1, 20, 1), 'HEDGE_ENTRY_REAPPEARANCE_TICKS')
             .appendField(localize('tick(s)'), 'HEDGE_ENTRY_REAPPEARANCE_TICKS_LABEL');
+        this.appendDummyInput('HEDGE_ENTRY_BREAKOUT_LANDING_TOGGLE')
+            .appendField(
+                new window.Blockly.FieldCheckbox('FALSE', value => {
+                    window.setTimeout(() => this.updateEntryConfirmationFields(), 0);
+                    return value;
+                }),
+                'HEDGE_ENTRY_BREAKOUT_LANDING_ENABLED'
+            )
+            .appendField(localize('Enable breakout landing confirmation'));
+        this.appendDummyInput('HEDGE_ENTRY_BREAKOUT_LANDING_RULE')
+            .appendField(localize('Breakout lands on'))
+            .appendField(
+                new window.Blockly.FieldDropdown(hedgeLandingRuleOptions(), value => {
+                    window.setTimeout(() => this.updateEntryLandingRuleFields('BREAKOUT', value), 0);
+                    return value;
+                }),
+                'HEDGE_ENTRY_BREAKOUT_LANDING_TYPE'
+            )
+            .appendField(localize('X'), 'HEDGE_ENTRY_BREAKOUT_LANDING_VALUE_LABEL')
+            .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), 'HEDGE_ENTRY_BREAKOUT_LANDING_VALUE')
+            .appendField(localize('rank'), 'HEDGE_ENTRY_BREAKOUT_LANDING_RANK_LABEL')
+            .appendField(
+                new window.Blockly.FieldDropdown(rankedDigitMatchOptions(), value => {
+                    window.setTimeout(
+                        () =>
+                            this.updateEntryLandingRuleFields(
+                                'BREAKOUT',
+                                this.getFieldValue('HEDGE_ENTRY_BREAKOUT_LANDING_TYPE') || 'ranked'
+                            ),
+                        0
+                    );
+                    return value;
+                }),
+                'HEDGE_ENTRY_BREAKOUT_LANDING_RANK'
+            )
+            .appendField(localize('using last'), 'HEDGE_ENTRY_BREAKOUT_LANDING_LOOKBACK_LABEL')
+            .appendField(new window.Blockly.FieldNumber(1000, 10, 20000, 1), 'HEDGE_ENTRY_BREAKOUT_LANDING_LOOKBACK')
+            .appendField(localize('ticks'), 'HEDGE_ENTRY_BREAKOUT_LANDING_TICKS_LABEL')
+            .appendField(localize('group size'), 'HEDGE_ENTRY_BREAKOUT_LANDING_GROUP_LABEL')
+            .appendField(new window.Blockly.FieldNumber(2, 1, 10, 1), 'HEDGE_ENTRY_BREAKOUT_LANDING_GROUP_SIZE');
+        this.appendDummyInput('HEDGE_ENTRY_REAPPEARANCE_LANDING_TOGGLE')
+            .appendField(
+                new window.Blockly.FieldCheckbox('FALSE', value => {
+                    window.setTimeout(() => this.updateEntryConfirmationFields(), 0);
+                    return value;
+                }),
+                'HEDGE_ENTRY_REAPPEARANCE_LANDING_ENABLED'
+            )
+            .appendField(localize('Enable reappearance landing confirmation'));
+        this.appendDummyInput('HEDGE_ENTRY_REAPPEARANCE_LANDING_RULE')
+            .appendField(localize('Reappearance lands on'))
+            .appendField(
+                new window.Blockly.FieldDropdown(hedgeLandingRuleOptions(), value => {
+                    window.setTimeout(() => this.updateEntryLandingRuleFields('REAPPEARANCE', value), 0);
+                    return value;
+                }),
+                'HEDGE_ENTRY_REAPPEARANCE_LANDING_TYPE'
+            )
+            .appendField(localize('X'), 'HEDGE_ENTRY_REAPPEARANCE_LANDING_VALUE_LABEL')
+            .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), 'HEDGE_ENTRY_REAPPEARANCE_LANDING_VALUE')
+            .appendField(localize('rank'), 'HEDGE_ENTRY_REAPPEARANCE_LANDING_RANK_LABEL')
+            .appendField(
+                new window.Blockly.FieldDropdown(rankedDigitMatchOptions(), value => {
+                    window.setTimeout(
+                        () =>
+                            this.updateEntryLandingRuleFields(
+                                'REAPPEARANCE',
+                                this.getFieldValue('HEDGE_ENTRY_REAPPEARANCE_LANDING_TYPE') || 'ranked'
+                            ),
+                        0
+                    );
+                    return value;
+                }),
+                'HEDGE_ENTRY_REAPPEARANCE_LANDING_RANK'
+            )
+            .appendField(localize('using last'), 'HEDGE_ENTRY_REAPPEARANCE_LANDING_LOOKBACK_LABEL')
+            .appendField(
+                new window.Blockly.FieldNumber(1000, 10, 20000, 1),
+                'HEDGE_ENTRY_REAPPEARANCE_LANDING_LOOKBACK'
+            )
+            .appendField(localize('ticks'), 'HEDGE_ENTRY_REAPPEARANCE_LANDING_TICKS_LABEL')
+            .appendField(localize('group size'), 'HEDGE_ENTRY_REAPPEARANCE_LANDING_GROUP_LABEL')
+            .appendField(new window.Blockly.FieldNumber(2, 1, 10, 1), 'HEDGE_ENTRY_REAPPEARANCE_LANDING_GROUP_SIZE');
         this.appendDummyInput('HEDGE_CHECK_CONDITIONS')
             .appendField(new window.Blockly.FieldCheckbox('TRUE'), 'HEDGE_CHECK_CONDITIONS_EACH_TRADE')
             .appendField(localize('Check entry conditions for each trade'));
+        this.appendDummyInput('HEDGE_AUTO_MARKET_MONITOR')
+            .appendField(new window.Blockly.FieldCheckbox('FALSE'), 'HEDGE_AUTO_MARKET_MONITOR_ENABLED')
+            .appendField(localize('Auto-Market Monitor'));
 
         for (let index = MIN_CUSTOM_HEDGE_LEGS; index < this.customHedgeLegCount_; index++) {
             this.appendCustomHedgeLeg(index);
@@ -949,7 +1047,12 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             'HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT',
             'HEDGE_ENTRY_CONFIRMATION',
             'HEDGE_ENTRY_CONFIRMATION_LIMITS',
+            'HEDGE_ENTRY_BREAKOUT_LANDING_TOGGLE',
+            'HEDGE_ENTRY_BREAKOUT_LANDING_RULE',
+            'HEDGE_ENTRY_REAPPEARANCE_LANDING_TOGGLE',
+            'HEDGE_ENTRY_REAPPEARANCE_LANDING_RULE',
             'HEDGE_CHECK_CONDITIONS',
+            'HEDGE_AUTO_MARKET_MONITOR',
         ];
         for (let index = MIN_CUSTOM_HEDGE_LEGS; index < (this.customHedgeLegCount_ || 2); index++) {
             const names = getCustomHedgeLegFieldNames(index);
@@ -981,6 +1084,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         }
         this.getInput('HEDGE_ENTRY_TRIGGER')?.setVisible(hedging);
         this.getInput('HEDGE_CHECK_CONDITIONS')?.setVisible(hedging);
+        this.getInput('HEDGE_AUTO_MARKET_MONITOR')?.setVisible(custom);
         this.updateAllHedgeLegPredictionFields();
         if (mirror) {
             const firstContract = this.getFieldValue('HEDGE_LEG_A_CONTRACT');
@@ -1178,6 +1282,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         if (this.rendered) this.render();
     },
     updateEntryConfirmationFields(mode) {
+        mode = mode || this.getFieldValue('HEDGE_ENTRY_CONFIRMATION_MODE') || 'none';
         const strategyConditionVisible =
             (this.getFieldValue('PREDICTION_MODE') || 'normal') === 'hedging' &&
             (this.getFieldValue('HEDGE_ENTRY_TRIGGER_MODE') || 'none') === 'strategy_condition';
@@ -1187,6 +1292,49 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         this.getField('HEDGE_ENTRY_REAPPEARANCE_LABEL')?.setVisible(hasReappearance);
         this.getField('HEDGE_ENTRY_REAPPEARANCE_TICKS')?.setVisible(hasReappearance);
         this.getField('HEDGE_ENTRY_REAPPEARANCE_TICKS_LABEL')?.setVisible(hasReappearance);
+        const breakoutLandingEnabled =
+            this.getFieldValue('HEDGE_ENTRY_BREAKOUT_LANDING_ENABLED') === 'TRUE';
+        const reappearanceLandingEnabled =
+            this.getFieldValue('HEDGE_ENTRY_REAPPEARANCE_LANDING_ENABLED') === 'TRUE';
+        this.getInput('HEDGE_ENTRY_BREAKOUT_LANDING_TOGGLE')?.setVisible(
+            strategyConditionVisible && hasBreakout
+        );
+        this.getInput('HEDGE_ENTRY_REAPPEARANCE_LANDING_TOGGLE')?.setVisible(
+            strategyConditionVisible && hasReappearance
+        );
+        this.getInput('HEDGE_ENTRY_BREAKOUT_LANDING_RULE')?.setVisible(
+            strategyConditionVisible && hasBreakout && breakoutLandingEnabled
+        );
+        this.getInput('HEDGE_ENTRY_REAPPEARANCE_LANDING_RULE')?.setVisible(
+            strategyConditionVisible && hasReappearance && reappearanceLandingEnabled
+        );
+        this.updateEntryLandingRuleFields(
+            'BREAKOUT',
+            this.getFieldValue('HEDGE_ENTRY_BREAKOUT_LANDING_TYPE') || 'any'
+        );
+        this.updateEntryLandingRuleFields(
+            'REAPPEARANCE',
+            this.getFieldValue('HEDGE_ENTRY_REAPPEARANCE_LANDING_TYPE') || 'any'
+        );
+        if (this.rendered) this.render();
+    },
+    updateEntryLandingRuleFields(stage, type) {
+        const prefix = `HEDGE_ENTRY_${stage}_LANDING`;
+        const ruleVisible = Boolean(this.getInput(`${prefix}_RULE`)?.isVisible());
+        const usesValue = ['exact', 'over', 'under', 'matches', 'differs'].includes(type);
+        const usesRank = type === 'ranked';
+        const rankTarget = this.getFieldValue(`${prefix}_RANK`) || 'most_1';
+        const usesGroupSize = usesRank && ['top_group', 'bottom_group'].includes(rankTarget);
+
+        this.getField(`${prefix}_VALUE_LABEL`)?.setVisible(ruleVisible && usesValue);
+        this.getField(`${prefix}_VALUE`)?.setVisible(ruleVisible && usesValue);
+        this.getField(`${prefix}_RANK_LABEL`)?.setVisible(ruleVisible && usesRank);
+        this.getField(`${prefix}_RANK`)?.setVisible(ruleVisible && usesRank);
+        this.getField(`${prefix}_LOOKBACK_LABEL`)?.setVisible(ruleVisible && usesRank);
+        this.getField(`${prefix}_LOOKBACK`)?.setVisible(ruleVisible && usesRank);
+        this.getField(`${prefix}_TICKS_LABEL`)?.setVisible(ruleVisible && usesRank);
+        this.getField(`${prefix}_GROUP_LABEL`)?.setVisible(ruleVisible && usesGroupSize);
+        this.getField(`${prefix}_GROUP_SIZE`)?.setVisible(ruleVisible && usesGroupSize);
         if (this.rendered) this.render();
     },
     createBarrierInputs(barriers) {
@@ -1890,7 +2038,53 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
                 1,
                 Math.min(20, Number(block.getFieldValue('HEDGE_ENTRY_REAPPEARANCE_TICKS')) || 1)
             ),
+            breakoutLandingEnabled:
+                block.getFieldValue('HEDGE_ENTRY_BREAKOUT_LANDING_ENABLED') === 'TRUE',
+            breakoutLanding: {
+                type: block.getFieldValue('HEDGE_ENTRY_BREAKOUT_LANDING_TYPE') || 'any',
+                value: Math.max(
+                    0,
+                    Math.min(9, Number(block.getFieldValue('HEDGE_ENTRY_BREAKOUT_LANDING_VALUE')) || 0)
+                ),
+                rank: block.getFieldValue('HEDGE_ENTRY_BREAKOUT_LANDING_RANK') || 'most_1',
+                lookback: Math.max(
+                    10,
+                    Math.min(
+                        20000,
+                        Number(block.getFieldValue('HEDGE_ENTRY_BREAKOUT_LANDING_LOOKBACK')) || 1000
+                    )
+                ),
+                groupSize: Math.max(
+                    1,
+                    Math.min(10, Number(block.getFieldValue('HEDGE_ENTRY_BREAKOUT_LANDING_GROUP_SIZE')) || 2)
+                ),
+            },
+            reappearanceLandingEnabled:
+                block.getFieldValue('HEDGE_ENTRY_REAPPEARANCE_LANDING_ENABLED') === 'TRUE',
+            reappearanceLanding: {
+                type: block.getFieldValue('HEDGE_ENTRY_REAPPEARANCE_LANDING_TYPE') || 'any',
+                value: Math.max(
+                    0,
+                    Math.min(9, Number(block.getFieldValue('HEDGE_ENTRY_REAPPEARANCE_LANDING_VALUE')) || 0)
+                ),
+                rank: block.getFieldValue('HEDGE_ENTRY_REAPPEARANCE_LANDING_RANK') || 'most_1',
+                lookback: Math.max(
+                    10,
+                    Math.min(
+                        20000,
+                        Number(block.getFieldValue('HEDGE_ENTRY_REAPPEARANCE_LANDING_LOOKBACK')) || 1000
+                    )
+                ),
+                groupSize: Math.max(
+                    1,
+                    Math.min(10, Number(block.getFieldValue('HEDGE_ENTRY_REAPPEARANCE_LANDING_GROUP_SIZE')) || 2)
+                ),
+            },
         },
+        autoMarketMonitor:
+            hedge_enabled &&
+            hedge_mode === 'custom' &&
+            block.getFieldValue('HEDGE_AUTO_MARKET_MONITOR_ENABLED') === 'TRUE',
     };
 
     const code = `

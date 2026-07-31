@@ -37,6 +37,31 @@ export const resolveRankedDigitMatch = (digits, target = 'custom', groupSize = 2
     return ranked[rank - 1] ? [ranked[rank - 1].digit] : [];
 };
 
+export const matchesPredictionHedgeLandingRule = (rule = {}, digits = []) => {
+    const normalizedDigits = Array.isArray(digits) ? digits.map(String) : [];
+    const currentDigit = Number(normalizedDigits[normalizedDigits.length - 1]);
+    if (!Number.isInteger(currentDigit)) return false;
+
+    const type = String(rule.type || 'any');
+    const value = Math.max(0, Math.min(9, Math.floor(Number(rule.value) || 0)));
+    if (type === 'any') return true;
+    if (type === 'even') return currentDigit % 2 === 0;
+    if (type === 'odd') return currentDigit % 2 !== 0;
+    if (type === 'over') return currentDigit > value;
+    if (type === 'under') return currentDigit < value;
+    if (type === 'differs') return currentDigit !== value;
+    if (type === 'ranked') {
+        const lookback = Math.max(10, Math.min(20000, Math.floor(Number(rule.lookback) || 1000)));
+        return resolveRankedDigitMatch(
+            normalizedDigits.slice(-lookback),
+            rule.rank || 'most_1',
+            rule.groupSize,
+            value
+        ).includes(String(currentDigit));
+    }
+    return currentDigit === value;
+};
+
 export const applyCustomHedgeLegTradeOptions = (baseOptions, contractType, legOptions = {}, prediction) => {
     const contract = String(contractType || '').toUpperCase();
     const options = { ...baseOptions };

@@ -6,7 +6,10 @@ import { observer as globalObserver } from '../../../utils/observer';
 import { api_base } from '../../api/api-base';
 import { getDirection, getLastDigit } from '../utils/helpers';
 import { notify } from '../utils/broadcast';
-import { resolveRankedDigitMatch } from '../utils/prediction-hedge-runtime';
+import {
+    matchesPredictionHedgeLandingRule,
+    resolveRankedDigitMatch,
+} from '../utils/prediction-hedge-runtime';
 import { expectPositiveInteger } from '../utils/sanitize';
 import * as constants from './state/constants';
 
@@ -261,8 +264,24 @@ export default Engine =>
             const chainCount = Math.max(1, Math.min(50, Math.floor(Number(count) || 10)));
             return formatDigitList(this.getCachedLastDigitList().slice(-chainCount));
         }
-        isUniversalEntryTrigger(config = {}) {
+        isUniversalEntryTrigger(config = {}, runtime = {}) {
             const mode = String(config?.mode || 'none');
+            if (config?.autoMarketMonitor && !runtime.internalEvaluation) {
+                const candidate = this.predictionHedgeAutoMarketCandidate;
+                if (!candidate || candidate.consumed) return false;
+
+                candidate.consumed = true;
+                this.symbol = candidate.symbol;
+                if (this.options) this.options.symbol = candidate.symbol;
+                if (this.tradeOptions) this.tradeOptions.symbol = candidate.symbol;
+                window.BinaryBotOverrideSymbol = candidate.symbol;
+                notify(
+                    'journal__text--info',
+                    `${candidate.displayName || candidate.symbol}: confirmed custom hedge entry selected for synchronized execution.`,
+                    { replace_key: 'prediction-hedge-auto-market-selected' }
+                );
+                return true;
+            }
             if (mode === 'none') return true;
             if (
                 config?.checkEachTrade === false &&
@@ -273,14 +292,22 @@ export default Engine =>
             }
 
             const rememberTrigger = matched => {
-                if (matched && config?.checkEachTrade === false && this.predictionHedgeConfig?.enabled) {
+                if (
+                    matched &&
+                    runtime.remember !== false &&
+                    config?.checkEachTrade === false &&
+                    this.predictionHedgeConfig?.enabled
+                ) {
                     this.predictionHedgeConfig.entryTriggerSatisfied = true;
                 }
                 return matched;
             };
 
             const lookback = Math.max(1, Math.min(20000, Math.floor(Number(config?.lookback) || 1000)));
-            const digits = this.getCachedLastDigitList().slice(-lookback).map(String);
+            const sourceDigits = Array.isArray(runtime.digits)
+                ? runtime.digits.map(String)
+                : this.getCachedLastDigitList().map(String);
+            const digits = sourceDigits.slice(-lookback);
             const currentDigit = digits[digits.length - 1];
             if (currentDigit === undefined) return false;
 
@@ -312,7 +339,7 @@ export default Engine =>
                     10,
                     Math.min(20000, Math.floor(Number(condition.matchLookback) || 1000))
                 );
-                const matchDigits = this.getCachedLastDigitList().slice(-matchLookback).map(String);
+                const matchDigits = sourceDigits.slice(-matchLookback);
                 const matchesDigit = (digit, operator, value) => {
                     const numericDigit = Number(digit);
                     const numericValue = Math.max(0, Math.min(9, Math.floor(Number(value) || 0)));
@@ -340,7 +367,7 @@ export default Engine =>
                         10,
                         Math.min(20000, Math.floor(Number(condition.percentageLookback) || 1000))
                     );
-                    const percentageDigits = this.getCachedLastDigitList().slice(-percentageLookback).map(String);
+                    const percentageDigits = sourceDigits.slice(-percentageLookback);
                     const percentageOrder = condition.percentageOrder === 'least' ? 'least' : 'top';
                     const percentageRank = Math.max(1, Math.min(10, Math.floor(Number(condition.percentageRank) || 1)));
                     const rankedDigits = getRankedDigits(percentageDigits, percentageOrder);
@@ -394,7 +421,7 @@ export default Engine =>
                     currentConditionMatched = setupMatched;
                 } else {
                     const requiredCount = Math.max(1, Math.min(20000, Math.floor(Number(condition.count) || 2)));
-                    const conditionDigits = this.getCachedLastDigitList()
+                    const conditionDigits = sourceDigits
                         .slice(-Math.max(requiredCount + 1, 2))
                         .map(String);
                     let trailingMatches = 0;
@@ -440,13 +467,23 @@ export default Engine =>
                     confirmation,
                     breakoutTicks: condition.breakoutTicks,
                     reappearanceTicks: condition.reappearanceTicks,
+                    breakoutLandingEnabled: condition.breakoutLandingEnabled,
+                    breakoutLanding: condition.breakoutLanding,
+                    reappearanceLandingEnabled: condition.reappearanceLandingEnabled,
+                    reappearanceLanding: condition.reappearanceLanding,
                 });
-                if (!this.universalEntryTriggerState || this.universalEntryTriggerState.key !== stateKey) {
-                    this.universalEntryTriggerState = { key: stateKey, phase: 'setup' };
+                const stateContainer = runtime.stateContainer || this;
+                const stateProperty = runtime.stateContainer ? 'state' : 'universalEntryTriggerState';
+                if (!stateContainer[stateProperty] || stateContainer[stateProperty].key !== stateKey) {
+                    stateContainer[stateProperty] = { key: stateKey, phase: 'setup' };
                 }
-                const triggerState = this.universalEntryTriggerState;
+                const triggerState = stateContainer[stateProperty];
                 const rawTick = this.getCachedLastTickRaw();
-                const tickKey = `${rawTick?.epoch || ''}:${rawTick?.quote ?? currentDigit}`;
+                const tickKey =
+                    runtime.tickKey || `${rawTick?.epoch || ''}:${rawTick?.quote ?? currentDigit}`;
+                const resetTriggerState = () => {
+                    stateContainer[stateProperty] = null;
+                };
                 const breakoutTicks = Math.max(1, Math.min(20, Math.floor(Number(condition.breakoutTicks) || 1)));
                 const reappearanceTicks = Math.max(
                     1,
@@ -466,8 +503,20 @@ export default Engine =>
                     const breakoutMatched =
                         condition.source === 'percentage' ? !setupMatched : !currentConditionMatched;
                     if (breakoutMatched) {
+                        if (
+                            condition.breakoutLandingEnabled &&
+                            !matchesPredictionHedgeLandingRule(condition.breakoutLanding, sourceDigits)
+                        ) {
+                            notify(
+                                'journal__text--info',
+                                `${runtime.symbol || this.symbol}: breakout landing ${currentDigit} rejected by the configured landing rule.`,
+                                { replace_key: `hedge-breakout-landing:${runtime.symbol || this.symbol}` }
+                            );
+                            resetTriggerState();
+                            return false;
+                        }
                         if (confirmation === 'breakout') {
-                            this.universalEntryTriggerState = null;
+                            resetTriggerState();
                             return rememberTrigger(true);
                         }
                         triggerState.phase = 'reappearance';
@@ -479,7 +528,7 @@ export default Engine =>
                         triggerState.lastTickKey = tickKey;
                         triggerState.remaining -= 1;
                         if (triggerState.remaining <= 0) {
-                            this.universalEntryTriggerState = null;
+                            resetTriggerState();
                         }
                     }
                     return false;
@@ -488,14 +537,26 @@ export default Engine =>
                     const reappearanceMatched =
                         condition.source === 'percentage' ? setupMatched : currentConditionMatched;
                     if (reappearanceMatched) {
-                        this.universalEntryTriggerState = null;
+                        if (
+                            condition.reappearanceLandingEnabled &&
+                            !matchesPredictionHedgeLandingRule(condition.reappearanceLanding, sourceDigits)
+                        ) {
+                            notify(
+                                'journal__text--info',
+                                `${runtime.symbol || this.symbol}: reappearance landing ${currentDigit} rejected by the configured landing rule.`,
+                                { replace_key: `hedge-reappearance-landing:${runtime.symbol || this.symbol}` }
+                            );
+                            resetTriggerState();
+                            return false;
+                        }
+                        resetTriggerState();
                         return rememberTrigger(true);
                     }
                     if (isNewTick) {
                         triggerState.lastTickKey = tickKey;
                         triggerState.remaining -= 1;
                         if (triggerState.remaining <= 0) {
-                            this.universalEntryTriggerState = null;
+                            resetTriggerState();
                         }
                     }
                 }

@@ -1,10 +1,40 @@
 import {
     applyCustomHedgeLegTradeOptions,
+    matchesPredictionHedgeLandingRule,
     normalizePredictionHedgeConfig,
     resolveLosingHedgeDirectionChange,
     resolveRankedDigitMatch,
     syncPredictionHedgeContractTypes,
 } from '../prediction-hedge-runtime';
+
+describe('prediction hedge landing confirmation', () => {
+    const digits = ['1', '3', '3', '4', '7'];
+
+    it('supports optional direct digit landing rules', () => {
+        expect(matchesPredictionHedgeLandingRule({ type: 'any' }, digits)).toBe(true);
+        expect(matchesPredictionHedgeLandingRule({ type: 'odd' }, digits)).toBe(true);
+        expect(matchesPredictionHedgeLandingRule({ type: 'even' }, digits)).toBe(false);
+        expect(matchesPredictionHedgeLandingRule({ type: 'over', value: 5 }, digits)).toBe(true);
+        expect(matchesPredictionHedgeLandingRule({ type: 'under', value: 5 }, digits)).toBe(false);
+        expect(matchesPredictionHedgeLandingRule({ type: 'matches', value: 7 }, digits)).toBe(true);
+        expect(matchesPredictionHedgeLandingRule({ type: 'differs', value: 7 }, digits)).toBe(false);
+    });
+
+    it('supports ranked and grouped landing rules from the same market buffer', () => {
+        expect(
+            matchesPredictionHedgeLandingRule(
+                { type: 'ranked', rank: 'most_1', lookback: 10, groupSize: 2 },
+                ['3', '3', '7']
+            )
+        ).toBe(false);
+        expect(
+            matchesPredictionHedgeLandingRule(
+                { type: 'ranked', rank: 'top_group', lookback: 10, groupSize: 2 },
+                ['3', '3', '7']
+            )
+        ).toBe(true);
+    });
+});
 
 describe('prediction hedge runtime configuration', () => {
     const createEngine = () => ({

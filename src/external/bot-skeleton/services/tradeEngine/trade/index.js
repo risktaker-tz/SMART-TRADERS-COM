@@ -10,6 +10,7 @@ import { proposalsReady, start } from './state/actions';
 import * as constants from './state/constants';
 import rootReducer from './state/reducers';
 import { notify } from '../utils/broadcast';
+import { getAdvancedMarketGroupSymbols } from '../utils/advanced-market-scanner';
 import {
     applyHedgeCompoundLegResult,
     applyManagedMoneyResult,
@@ -105,6 +106,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const [token, options] = expectInitArg(args);
         const { symbol } = options;
 
+        this.stopPredictionHedgeAutoMarketMonitor();
         this.initArgs = args;
         this.options = options;
         this.moneyManagement = null;
@@ -112,6 +114,8 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.managedMoneyPolicy = null;
         this.predictionHedgeConfig = null;
         this.predictionHedgeOriginalContractTypes = null;
+        this.predictionHedgeAutoMarketMonitor = null;
+        this.predictionHedgeAutoMarketCandidate = null;
         this.configuredHedgeLegRecovery = null;
         this.universalEntryTriggerState = null;
 
@@ -177,6 +181,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             Boolean(this.pendingMultiMarketScanToken && !`${this.pendingMultiMarketScanToken}`.startsWith('stopped:'));
 
         this.runtimeMonitorsStopped = true;
+        this.stopPredictionHedgeAutoMarketMonitor();
         this.clearCandleOpenRuntimeMonitors?.();
         this.activeCandleOpenMonitorCountdown = null;
         this.activeCandleOpenTradeCountdown = null;
@@ -818,6 +823,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             recoverWinningLeg: false,
             legConfigs,
         });
+        this.configurePredictionHedgeAutoMarketMonitor(this.predictionHedgeConfig);
 
         window.BinaryBotManagedVariables = {
             ...(window.BinaryBotManagedVariables || {}),
@@ -829,6 +835,223 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         };
 
         return this.predictionHedgeConfig;
+    }
+
+    stopPredictionHedgeAutoMarketMonitor() {
+        const monitor = this.predictionHedgeAutoMarketMonitor;
+        if (!monitor) return;
+
+        monitor.active = false;
+        (monitor.marketStates || []).forEach(state => {
+            state.messageSubscription?.unsubscribe?.();
+            if (state.subscriptionId && api_base.api) {
+                Promise.resolve(api_base.api.send({ forget: state.subscriptionId })).catch(() => {});
+            }
+            state.digits = [];
+            state.runtime = { state: null };
+        });
+        monitor.marketStates = [];
+        this.predictionHedgeAutoMarketMonitor = null;
+        this.predictionHedgeAutoMarketCandidate = null;
+    }
+
+    configurePredictionHedgeAutoMarketMonitor(config = {}) {
+        const entryTrigger = config.entryTrigger || { mode: 'none' };
+        const enabled = Boolean(config.enabled && config.mode === 'custom' && entryTrigger.autoMarketMonitor);
+        if (!enabled || !api_base.api) {
+            this.stopPredictionHedgeAutoMarketMonitor();
+            return;
+        }
+
+        const signature = JSON.stringify({
+            contracts: config.contracts,
+            entryTrigger,
+        });
+        const existing = this.predictionHedgeAutoMarketMonitor;
+        if (existing?.signature === signature && existing.active) {
+            if (
+                this.predictionHedgeAutoMarketCandidate?.consumed &&
+                this.store.getState().scope === constants.BEFORE_PURCHASE
+            ) {
+                this.predictionHedgeAutoMarketCandidate = null;
+                existing.marketStates.forEach(state => {
+                    state.runtime = { state: null };
+                });
+            }
+            return;
+        }
+
+        this.stopPredictionHedgeAutoMarketMonitor();
+        const monitor = {
+            active: true,
+            signature,
+            marketStates: [],
+        };
+        this.predictionHedgeAutoMarketMonitor = monitor;
+
+        const condition = entryTrigger.condition || {};
+        const historyCount = Math.max(
+            10,
+            Math.min(
+                20000,
+                Math.max(
+                Number(entryTrigger.lookback) || 0,
+                Number(condition.count) + 2 || 0,
+                Number(condition.matchLookback) || 0,
+                Number(condition.percentageLookback) || 0,
+                Number(condition.breakoutLanding?.lookback) || 0,
+                Number(condition.reappearanceLanding?.lookback) || 0,
+                1000
+                )
+            )
+        );
+        const requiredContracts = new Set((config.contracts || []).map(contract => String(contract).toUpperCase()));
+
+        const evaluateMarket = state => {
+            if (
+                !monitor.active ||
+                this.predictionHedgeAutoMarketCandidate ||
+                this.store.getState().scope !== constants.BEFORE_PURCHASE ||
+                this.isRuntimeMonitorStopped()
+            ) {
+                return;
+            }
+
+            const matched = this.isUniversalEntryTrigger(
+                { ...entryTrigger, autoMarketMonitor: false },
+                {
+                    digits: state.digits,
+                    internalEvaluation: true,
+                    remember: false,
+                    stateContainer: state.runtime,
+                    symbol: state.symbol,
+                    tickKey: state.lastTickKey,
+                }
+            );
+            if (!matched || this.predictionHedgeAutoMarketCandidate) return;
+
+            this.predictionHedgeAutoMarketCandidate = {
+                symbol: state.symbol,
+                displayName: state.displayName,
+                tickKey: state.lastTickKey,
+                consumed: false,
+            };
+            notify(
+                'journal__text--info',
+                `${state.displayName}: custom hedge conditions and landing confirmations passed. Entry is armed on this market.`,
+                { replace_key: 'prediction-hedge-auto-market-signal' }
+            );
+            const signalEpoch = Number(String(state.lastTickKey || '').split(':')[0]);
+            this.store.dispatch({
+                type: constants.NEW_TICK,
+                payload: Number.isFinite(signalEpoch) && signalEpoch > 0 ? signalEpoch : Math.floor(Date.now() / 1000),
+            });
+        };
+
+        const subscribeMarket = async market => {
+            if (!monitor.active) return;
+            try {
+                const contractsResponse = await api_base.api.send({
+                    contracts_for: market.symbol,
+                    currency: this.tradeOptions?.currency || this.accountInfo?.currency || 'USD',
+                });
+                if (!monitor.active || contractsResponse?.error) return;
+                const availableContracts = new Set(
+                    (contractsResponse?.contracts_for?.available || []).map(item =>
+                        String(item.contract_type || '').toUpperCase()
+                    )
+                );
+                if ([...requiredContracts].some(contract => !availableContracts.has(contract))) return;
+
+                const historyResponse = await api_base.api.send({
+                    ticks_history: market.symbol,
+                    end: 'latest',
+                    style: 'ticks',
+                    count: historyCount,
+                    adjust_start_time: 1,
+                });
+                if (!monitor.active || historyResponse?.error) return;
+
+                const pipSize = Number(
+                    historyResponse?.pip_size ??
+                        historyResponse?.history?.pip_size ??
+                        market.pipSize ??
+                        2
+                );
+                const decimalPlaces = Number.isInteger(pipSize) && pipSize >= 0 ? pipSize : 2;
+                const prices = historyResponse?.history?.prices || [];
+                const times = historyResponse?.history?.times || [];
+                const state = {
+                    symbol: market.symbol,
+                    displayName: market.displayName || market.symbol,
+                    decimalPlaces,
+                    digits: prices
+                        .map(price => String(Number(price).toFixed(decimalPlaces)).slice(-1))
+                        .slice(-historyCount),
+                    lastTickKey: `${times[times.length - 1] || ''}:${prices[prices.length - 1] ?? ''}`,
+                    runtime: { state: null },
+                    subscriptionId: null,
+                    messageSubscription: null,
+                };
+                monitor.marketStates.push(state);
+
+                const subscriptionResponse = await api_base.api.send({ ticks: market.symbol, subscribe: 1 });
+                if (!monitor.active || subscriptionResponse?.error) {
+                    if (subscriptionResponse?.subscription?.id) {
+                        Promise.resolve(
+                            api_base.api.send({ forget: subscriptionResponse.subscription.id })
+                        ).catch(() => {});
+                    }
+                    return;
+                }
+                state.subscriptionId = subscriptionResponse?.subscription?.id || null;
+                state.messageSubscription = api_base.api.onMessage?.()?.subscribe(({ data }) => {
+                    if (
+                        !monitor.active ||
+                        data?.msg_type !== 'tick' ||
+                        data?.tick?.symbol !== state.symbol ||
+                        (state.subscriptionId && data?.subscription?.id !== state.subscriptionId)
+                    ) {
+                        return;
+                    }
+                    const quote = data?.tick?.quote;
+                    const tickKey = `${data?.tick?.epoch || ''}:${quote ?? ''}`;
+                    if (quote === undefined || tickKey === state.lastTickKey) return;
+                    state.lastTickKey = tickKey;
+                    state.digits.push(String(Number(quote).toFixed(state.decimalPlaces)).slice(-1));
+                    if (state.digits.length > historyCount) {
+                        state.digits.splice(0, state.digits.length - historyCount);
+                    }
+                    evaluateMarket(state);
+                });
+                evaluateMarket(state);
+            } catch {
+                // Unsupported markets are isolated and do not stop the remaining monitor.
+            }
+        };
+
+        void (async () => {
+            const markets = await getAdvancedMarketGroupSymbols('all');
+            const concurrency = 4;
+            for (let index = 0; index < markets.length && monitor.active; index += concurrency) {
+                await Promise.all(markets.slice(index, index + concurrency).map(subscribeMarket));
+            }
+            if (monitor.active) {
+                notify(
+                    'journal__text--info',
+                    `Auto-Market Monitor active on ${monitor.marketStates.length} compatible market(s). Each market has isolated digit and confirmation state.`,
+                    { replace_key: 'prediction-hedge-auto-market-status' }
+                );
+            }
+        })().catch(() => {
+            if (monitor.active) {
+                notify(
+                    'journal__text--warn',
+                    'Auto-Market Monitor is waiting for compatible market data.',
+                    { replace_key: 'prediction-hedge-auto-market-status' }
+                );
+            }
+        });
     }
 
     configureConfiguredHedgeLegRecovery(config = {}) {
