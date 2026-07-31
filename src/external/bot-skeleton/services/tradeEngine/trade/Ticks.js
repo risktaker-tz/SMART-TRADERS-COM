@@ -777,6 +777,19 @@ export default Engine =>
             return Boolean(this.candleOpenWaitingForEntry);
         }
 
+        isSynchronizedEntry(rawConfig = {}, selectedContract = 'CALL') {
+            if (!rawConfig?.enabled) {
+                return true;
+            }
+
+            return this.isCandleOpenEntry({
+                mode: rawConfig.mode || 'DEFAULT',
+                customInterval: rawConfig.customInterval || 60,
+                blockId: rawConfig.blockId || 'default-synchronized-entry',
+                direction: selectedContract || 'CALL',
+            });
+        }
+
         getStrictCandleOpenResolvedDirection(direction = 'CALL') {
             return direction === 'PUT' ? 'PUT' : 'CALL';
         }
@@ -1011,7 +1024,7 @@ export default Engine =>
         }
 
         isCandleOpenEntry(rawConfig = {}) {
-            const direction = rawConfig.direction === 'PUT' ? 'PUT' : 'CALL';
+            const direction = String(rawConfig.direction || 'CALL').toUpperCase();
             if (this.isRuntimeMonitorStopped?.()) {
                 this.clearCandleOpenRuntimeMonitors();
                 return false;

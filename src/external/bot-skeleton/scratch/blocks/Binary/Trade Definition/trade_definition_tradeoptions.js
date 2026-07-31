@@ -26,6 +26,31 @@ const BARRIER_VALUE_TYPES = [
     [localize('Offset -'), '-'],
     [localize('Absolute'), 'absolute'],
 ];
+const SYNCHRONIZED_ENTRY_TIMEFRAMES = [
+    [localize('Use default candle interval'), 'DEFAULT'],
+    [localize('1 minute'), '60'],
+    [localize('2 minutes'), '120'],
+    [localize('3 minutes'), '180'],
+    [localize('5 minutes'), '300'],
+    [localize('10 minutes'), '600'],
+    [localize('15 minutes'), '900'],
+    [localize('20 minutes'), '1200'],
+    [localize('30 minutes'), '1800'],
+    [localize('45 minutes'), '2700'],
+    [localize('1 hour'), '3600'],
+    [localize('2 hours'), '7200'],
+    [localize('3 hours'), '10800'],
+    [localize('4 hours'), '14400'],
+    [localize('6 hours'), '21600'],
+    [localize('10 hours'), '36000'],
+    [localize('12 hours'), '43200'],
+    [localize('18 hours'), '64800'],
+    [localize('1 day'), '86400'],
+    [localize('1 week'), '604800'],
+    [localize('1 month'), '2592000'],
+    [localize('1 year'), '31536000'],
+    [localize('Custom seconds'), 'CUSTOM'],
+];
 
 const predictionContractOptions = () => {
     const seen = new Set();
@@ -379,6 +404,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                         [
                             [localize('Normal Trade'), 'normal'],
                             [localize('Hedging Trade'), 'hedging'],
+                            [localize('Synchronized Entry'), 'synchronized'],
                         ],
                         value => {
                             this.updatePredictionMode(value, this.getFieldValue('HEDGE_MODE') || 'standard');
@@ -393,12 +419,14 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                     ? [
                           [localize('Normal Prediction'), 'normal'],
                           [localize('Hedging Prediction'), 'hedging'],
+                          [localize('Synchronized Entry'), 'synchronized'],
                       ]
                     : [
                           [localize('Normal Trade'), 'normal'],
                           [localize('Hedging Trade'), 'hedging'],
+                          [localize('Synchronized Entry'), 'synchronized'],
                       ],
-                { default_value: this.getFieldValue('PREDICTION_MODE') || 'normal' }
+                { default_value: this.pendingPredictionMode_ || this.getFieldValue('PREDICTION_MODE') || 'normal' }
             );
 
             if (has_prediction && !this.getInput('PREDICTION')) {
@@ -416,11 +444,36 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             }
 
             this.createPredictionHedgeInputs();
+            this.createSynchronizedEntryInputs();
+            if (this.pendingPredictionMode_) {
+                this.setFieldValue(this.pendingPredictionMode_, 'PREDICTION_MODE');
+                this.setFieldValue(this.pendingHedgeMode_ || 'standard', 'HEDGE_MODE');
+                this.pendingPredictionMode_ = null;
+                this.pendingHedgeMode_ = null;
+            }
             this.updatePredictionMode(
                 this.getFieldValue('PREDICTION_MODE') || 'normal',
                 this.getFieldValue('HEDGE_MODE') || 'standard'
             );
         });
+    },
+    createSynchronizedEntryInputs() {
+        if (this.getInput('SYNCHRONIZED_ENTRY_CONFIGURATION')) return;
+
+        this.appendDummyInput('SYNCHRONIZED_ENTRY_CONFIGURATION')
+            .appendField(localize('Synchronized entry timeframe'))
+            .appendField(
+                new window.Blockly.FieldDropdown(SYNCHRONIZED_ENTRY_TIMEFRAMES, value => {
+                    window.setTimeout(() => this.updateSynchronizedEntryFields(value), 0);
+                    return value;
+                }),
+                'SYNCHRONIZED_ENTRY_TIMEFRAME'
+            )
+            .appendField(localize('custom seconds'), 'SYNCHRONIZED_ENTRY_CUSTOM_SECONDS_LABEL')
+            .appendField(
+                new window.Blockly.FieldNumber(60, 1, 31536000, 1),
+                'SYNCHRONIZED_ENTRY_CUSTOM_SECONDS'
+            );
     },
     createPredictionHedgeInputs() {
         if (this.getInput('HEDGE_CONFIGURATION')) return;
@@ -1062,11 +1115,12 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
     },
     updatePredictionMode(predictionMode, hedgeMode) {
         const hedging = predictionMode === 'hedging';
+        const synchronized = predictionMode === 'synchronized';
         const standard = hedging && hedgeMode === 'standard';
         const custom = hedging && hedgeMode === 'custom';
         const mirror = hedging && hedgeMode === 'mirror';
 
-        this.setInputsInline(!hedging);
+        this.setInputsInline(!hedging && !synchronized);
         this.getInput('PREDICTION')?.setVisible(!hedging);
         this.getInput('HEDGE_CONFIGURATION')?.setVisible(hedging);
         this.getInput('HEDGE_STANDARD_PREDICTION')?.setVisible(standard && Boolean(this.getInput('PREDICTION')));
@@ -1085,6 +1139,10 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         this.getInput('HEDGE_ENTRY_TRIGGER')?.setVisible(hedging);
         this.getInput('HEDGE_CHECK_CONDITIONS')?.setVisible(hedging);
         this.getInput('HEDGE_AUTO_MARKET_MONITOR')?.setVisible(custom);
+        this.getInput('SYNCHRONIZED_ENTRY_CONFIGURATION')?.setVisible(synchronized);
+        this.updateSynchronizedEntryFields(
+            synchronized ? this.getFieldValue('SYNCHRONIZED_ENTRY_TIMEFRAME') || 'DEFAULT' : 'DEFAULT'
+        );
         this.updateAllHedgeLegPredictionFields();
         if (mirror) {
             const firstContract = this.getFieldValue('HEDGE_LEG_A_CONTRACT');
@@ -1094,6 +1152,14 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             }
         }
         this.updateEntryTriggerFields(hedging ? this.getFieldValue('HEDGE_ENTRY_TRIGGER_MODE') || 'none' : 'none');
+        if (this.rendered) this.render();
+    },
+    updateSynchronizedEntryFields(timeframeMode) {
+        const synchronized = (this.getFieldValue('PREDICTION_MODE') || 'normal') === 'synchronized';
+        const custom = synchronized && timeframeMode === 'CUSTOM';
+
+        this.getField('SYNCHRONIZED_ENTRY_CUSTOM_SECONDS_LABEL')?.setVisible(custom);
+        this.getField('SYNCHRONIZED_ENTRY_CUSTOM_SECONDS')?.setVisible(custom);
         if (this.rendered) this.render();
     },
     updateHedgeLegPredictionFields(firstContract, secondContract) {
@@ -1673,6 +1739,8 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         const has_prediction = xmlElement.getAttribute('has_prediction') === 'true';
         const prediction_mode = xmlElement.getAttribute('prediction_mode') || 'normal';
         const hedge_mode = xmlElement.getAttribute('hedge_mode') || 'standard';
+        this.pendingPredictionMode_ = prediction_mode;
+        this.pendingHedgeMode_ = hedge_mode;
         this.customHedgeLegCount_ = Math.min(
             MAX_CUSTOM_HEDGE_LEGS,
             Math.max(MIN_CUSTOM_HEDGE_LEGS, Number(xmlElement.getAttribute('custom_hedge_legs')) || 2)
@@ -1824,6 +1892,18 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
     const prediction_mode = block.getFieldValue('PREDICTION_MODE') || 'normal';
     const hedge_mode = block.getFieldValue('HEDGE_MODE') || 'standard';
     const hedge_enabled = prediction_mode === 'hedging';
+    const synchronized_entry_config = {
+        enabled: prediction_mode === 'synchronized',
+        mode: block.getFieldValue('SYNCHRONIZED_ENTRY_TIMEFRAME') || 'DEFAULT',
+        customInterval: Math.max(
+            1,
+            Math.min(
+                31536000,
+                Number(block.getFieldValue('SYNCHRONIZED_ENTRY_CUSTOM_SECONDS')) || 60
+            )
+        ),
+        blockId: block.id,
+    };
     const trade_definition_block = block.workspace?.getTradeDefinitionBlock?.();
     const trade_type_block = trade_definition_block?.getChildByType?.('trade_definition_tradetype');
     const contract_type_block = trade_definition_block?.getChildByType?.('trade_definition_contracttype');
@@ -2103,6 +2183,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
         window.BinaryBotUniversalEntryTrigger = ${JSON.stringify(integrated_entry_trigger)};
         window.BinaryBotPredictionHedgeConfig.entryTrigger = window.BinaryBotUniversalEntryTrigger;
         window.BinaryBotPurchaseAllConfiguredContracts = ${integrated_hedge_config.enabled};
+        window.BinaryBotSynchronizedEntryConfig = ${JSON.stringify(synchronized_entry_config)};
         Bot.configurePredictionHedge(window.BinaryBotPredictionHedgeConfig);
 
         var BinaryBotPrivateTradeOptions = {

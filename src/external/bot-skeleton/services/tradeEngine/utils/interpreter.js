@@ -278,6 +278,11 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'isSynchronizedEntry',
+            js_interpreter.nativeToPseudo(bot_interface.isSynchronizedEntry)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'configureConfiguredHedgeLegRecovery',
             js_interpreter.nativeToPseudo(bot_interface.configureConfiguredHedgeLegRecovery)
         );

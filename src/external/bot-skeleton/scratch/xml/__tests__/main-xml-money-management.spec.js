@@ -55,6 +55,11 @@ describe('default XML bot compatibility', () => {
         expect(findBlock('trade_definition_entry_trigger')).toBeFalsy();
         expect(tradeOptions.getElementsByTagName('mutation')[0].getAttribute('prediction_mode')).toBe('normal');
         expect(tradeOptions.getElementsByTagName('mutation')[0].getAttribute('hedge_mode')).toBe('standard');
+        expect(
+            Array.from(tradeOptions.getElementsByTagName('field')).some(
+                field => field.getAttribute('name') === 'SYNCHRONIZED_ENTRY_TIMEFRAME'
+            )
+        ).toBe(false);
         expect(tradeParameterTypes).toEqual([
             'trade_definition_market',
             'trade_definition_tradetype',
