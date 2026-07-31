@@ -80,30 +80,57 @@ const hedgeMoneyManagementOptions = () => [
     [localize('Compound recovery set'), 'cwr'],
 ];
 
+const DIGIT_RANK_ORDINALS = [
+    localize('First'),
+    localize('Second'),
+    localize('Third'),
+    localize('Fourth'),
+    localize('Fifth'),
+    localize('Sixth'),
+    localize('Seventh'),
+    localize('Eighth'),
+    localize('Ninth'),
+    localize('10th'),
+];
+const MOST_APPEARING_RANK_LABELS = [
+    localize('First most appearing'),
+    localize('Second most appearing'),
+    localize('Third most appearing'),
+    localize('Fourth most appearing'),
+    localize('Fifth most appearing'),
+    localize('Sixth most appearing'),
+    localize('Seventh most appearing'),
+    localize('Eighth most appearing'),
+    localize('Ninth most appearing'),
+    localize('10th most appearing'),
+];
+const LEAST_APPEARING_RANK_LABELS = [
+    localize('First least appearing'),
+    localize('Second least appearing'),
+    localize('Third least appearing'),
+    localize('Fourth least appearing'),
+    localize('Fifth least appearing'),
+    localize('Sixth least appearing'),
+    localize('Seventh least appearing'),
+    localize('Eighth least appearing'),
+    localize('Ninth least appearing'),
+    localize('10th least appearing'),
+];
+
+const digitRankOrdinalOptions = () => DIGIT_RANK_ORDINALS.map((label, index) => [label, String(index + 1)]);
+
 const rankedDigitMatchOptions = () => [
     [localize('Custom digit'), 'custom'],
-    ...Array.from({ length: 10 }, (_, index) => [
-        localize('Most appearing {{rank}}', { rank: index + 1 }),
-        `most_${index + 1}`,
-    ]),
-    ...Array.from({ length: 10 }, (_, index) => [
-        localize('Least appearing {{rank}}', { rank: index + 1 }),
-        `least_${index + 1}`,
-    ]),
+    ...MOST_APPEARING_RANK_LABELS.map((label, index) => [label, `most_${index + 1}`]),
+    ...LEAST_APPEARING_RANK_LABELS.map((label, index) => [label, `least_${index + 1}`]),
     [localize('Top X group'), 'top_group'],
     [localize('Bottom X group'), 'bottom_group'],
 ];
 
 const rankedPredictionOptions = () => [
     [localize('Custom digit'), 'custom'],
-    ...Array.from({ length: 10 }, (_, index) => [
-        localize('Most appearing {{rank}}', { rank: index + 1 }),
-        `most_${index + 1}`,
-    ]),
-    ...Array.from({ length: 10 }, (_, index) => [
-        localize('Least appearing {{rank}}', { rank: index + 1 }),
-        `least_${index + 1}`,
-    ]),
+    ...MOST_APPEARING_RANK_LABELS.map((label, index) => [label, `most_${index + 1}`]),
+    ...LEAST_APPEARING_RANK_LABELS.map((label, index) => [label, `least_${index + 1}`]),
 ];
 
 const hedgeLandingRuleOptions = () => [
@@ -698,19 +725,25 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             .appendField(localize('ticks'), 'HEDGE_ENTRY_MATCH_TICKS_LABEL')
             .appendField(localize('group size'), 'HEDGE_ENTRY_MATCH_GROUP_LABEL')
             .appendField(new window.Blockly.FieldNumber(2, 1, 10, 1), 'HEDGE_ENTRY_MATCH_GROUP_SIZE');
-        this.appendDummyInput('HEDGE_ENTRY_PERCENTAGE_CONDITION')
+        this.appendDummyInput('HEDGE_ENTRY_PERCENTAGE_WINDOW')
             .appendField(localize('IF in last'))
             .appendField(new window.Blockly.FieldNumber(1000, 10, 20000, 1), 'HEDGE_ENTRY_PERCENTAGE_LOOKBACK')
-            .appendField(localize('ticks'))
+            .appendField(localize('ticks'));
+        this.appendDummyInput('HEDGE_ENTRY_PERCENTAGE_SUBJECT')
+            .appendField(localize('Track'))
+            .appendField(
+                new window.Blockly.FieldDropdown(digitRankOrdinalOptions()),
+                'HEDGE_ENTRY_PERCENTAGE_RANK'
+            )
             .appendField(
                 new window.Blockly.FieldDropdown([
-                    [localize('Most appearing'), 'most'],
-                    [localize('Least appearing'), 'least'],
+                    [localize('most appearing'), 'most'],
+                    [localize('least appearing'), 'least'],
                 ]),
                 'HEDGE_ENTRY_PERCENTAGE_ORDER'
-            )
-            .appendField(localize('rank'))
-            .appendField(new window.Blockly.FieldNumber(1, 1, 10, 1), 'HEDGE_ENTRY_PERCENTAGE_RANK')
+            );
+        this.appendDummyInput('HEDGE_ENTRY_PERCENTAGE_CONDITION')
+            .appendField(localize('Condition'))
             .appendField(
                 new window.Blockly.FieldDropdown(
                     [
@@ -747,7 +780,8 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                     return value;
                 }),
                 'HEDGE_ENTRY_PERCENTAGE_TARGET_VALUE'
-            )
+            );
+        this.appendDummyInput('HEDGE_ENTRY_PERCENTAGE_TARGET_OPTIONS')
             .appendField(localize('digit'), 'HEDGE_ENTRY_PERCENTAGE_TARGET_DIGIT_LABEL')
             .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), 'HEDGE_ENTRY_PERCENTAGE_TARGET_DIGIT')
             .appendField(localize('group size'), 'HEDGE_ENTRY_PERCENTAGE_TARGET_GROUP_LABEL')
@@ -762,7 +796,9 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                 }),
                 'HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_ENABLED'
             )
-            .appendField(localize('and last digit matches'))
+            .appendField(localize('Require a last-digit match'));
+        this.appendDummyInput('HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_RULE')
+            .appendField(localize('Last digit matches'))
             .appendField(
                 new window.Blockly.FieldDropdown(rankedDigitMatchOptions(), value => {
                     window.setTimeout(
@@ -776,7 +812,8 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                     return value;
                 }),
                 'HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_TARGET'
-            )
+            );
+        this.appendDummyInput('HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_OPTIONS')
             .appendField(localize('custom digit'), 'HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_VALUE_LABEL')
             .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), 'HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_VALUE')
             .appendField(localize('group size'), 'HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_GROUP_LABEL')
@@ -1095,9 +1132,14 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             'HEDGE_ENTRY_CONDITION_SOURCE',
             'HEDGE_ENTRY_DIGIT_CONDITION',
             'HEDGE_ENTRY_MATCH_TARGET',
+            'HEDGE_ENTRY_PERCENTAGE_WINDOW',
+            'HEDGE_ENTRY_PERCENTAGE_SUBJECT',
             'HEDGE_ENTRY_PERCENTAGE_CONDITION',
             'HEDGE_ENTRY_PERCENTAGE_TARGET',
+            'HEDGE_ENTRY_PERCENTAGE_TARGET_OPTIONS',
             'HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT',
+            'HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_RULE',
+            'HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_OPTIONS',
             'HEDGE_ENTRY_CONFIRMATION',
             'HEDGE_ENTRY_CONFIRMATION_LIMITS',
             'HEDGE_ENTRY_BREAKOUT_LANDING_TOGGLE',
@@ -1263,9 +1305,6 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             this.getFieldValue('HEDGE_ENTRY_CONDITION_OPERATOR') || 'equal',
             this.getFieldValue('HEDGE_ENTRY_MATCH_TARGET_VALUE') || 'custom'
         );
-        this.getInput('HEDGE_ENTRY_PERCENTAGE_CONDITION')?.setVisible(
-            hedging && mode === 'strategy_condition' && source === 'percentage'
-        );
         this.updatePercentageConditionFields(
             this.getFieldValue('HEDGE_ENTRY_PERCENTAGE_OPERATOR') || 'equal',
             this.getFieldValue('HEDGE_ENTRY_PERCENTAGE_TARGET_VALUE') || 'custom'
@@ -1290,16 +1329,35 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         const usesTarget = operator === 'match' || operator === 'frequency_within';
         const customTarget = target === 'custom';
         const groupTarget = target === 'top_group' || target === 'bottom_group';
+        const targetOptionsVisible =
+            visible &&
+            ((operator === 'match' && (customTarget || groupTarget)) || operator === 'frequency_within');
 
+        this.getInput('HEDGE_ENTRY_PERCENTAGE_WINDOW')?.setVisible(visible);
+        this.getInput('HEDGE_ENTRY_PERCENTAGE_SUBJECT')?.setVisible(visible);
+        this.getInput('HEDGE_ENTRY_PERCENTAGE_CONDITION')?.setVisible(visible);
         this.getField('HEDGE_ENTRY_PERCENTAGE_VALUE_LABEL')?.setVisible(visible && usesDigitValue);
         this.getField('HEDGE_ENTRY_PERCENTAGE_VALUE')?.setVisible(visible && usesDigitValue);
         this.getInput('HEDGE_ENTRY_PERCENTAGE_TARGET')?.setVisible(visible && usesTarget);
-        this.getField('HEDGE_ENTRY_PERCENTAGE_TARGET_DIGIT_LABEL')?.setVisible(operator === 'match' && customTarget);
-        this.getField('HEDGE_ENTRY_PERCENTAGE_TARGET_DIGIT')?.setVisible(operator === 'match' && customTarget);
-        this.getField('HEDGE_ENTRY_PERCENTAGE_TARGET_GROUP_LABEL')?.setVisible(operator === 'match' && groupTarget);
-        this.getField('HEDGE_ENTRY_PERCENTAGE_TARGET_GROUP_SIZE')?.setVisible(operator === 'match' && groupTarget);
-        this.getField('HEDGE_ENTRY_PERCENTAGE_TOLERANCE_LABEL')?.setVisible(operator === 'frequency_within');
-        this.getField('HEDGE_ENTRY_PERCENTAGE_TOLERANCE')?.setVisible(operator === 'frequency_within');
+        this.getInput('HEDGE_ENTRY_PERCENTAGE_TARGET_OPTIONS')?.setVisible(targetOptionsVisible);
+        this.getField('HEDGE_ENTRY_PERCENTAGE_TARGET_DIGIT_LABEL')?.setVisible(
+            visible && operator === 'match' && customTarget
+        );
+        this.getField('HEDGE_ENTRY_PERCENTAGE_TARGET_DIGIT')?.setVisible(
+            visible && operator === 'match' && customTarget
+        );
+        this.getField('HEDGE_ENTRY_PERCENTAGE_TARGET_GROUP_LABEL')?.setVisible(
+            visible && operator === 'match' && groupTarget
+        );
+        this.getField('HEDGE_ENTRY_PERCENTAGE_TARGET_GROUP_SIZE')?.setVisible(
+            visible && operator === 'match' && groupTarget
+        );
+        this.getField('HEDGE_ENTRY_PERCENTAGE_TOLERANCE_LABEL')?.setVisible(
+            visible && operator === 'frequency_within'
+        );
+        this.getField('HEDGE_ENTRY_PERCENTAGE_TOLERANCE')?.setVisible(
+            visible && operator === 'frequency_within'
+        );
         this.getInput('HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT')?.setVisible(visible);
         this.updatePercentageLastDigitFields(
             this.getFieldValue('HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_ENABLED') || 'FALSE',
@@ -1311,10 +1369,18 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         enabled,
         target = this.getFieldValue('HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_TARGET') || 'custom'
     ) {
-        const active = enabled === 'TRUE';
+        const visible =
+            (this.getFieldValue('PREDICTION_MODE') || 'normal') === 'hedging' &&
+            (this.getFieldValue('HEDGE_ENTRY_TRIGGER_MODE') || 'none') === 'strategy_condition' &&
+            (this.getFieldValue('HEDGE_ENTRY_CONDITION_SOURCE_VALUE') || 'digits') === 'percentage';
+        const active = visible && enabled === 'TRUE';
         const customTarget = target === 'custom';
         const groupTarget = target === 'top_group' || target === 'bottom_group';
 
+        this.getInput('HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_RULE')?.setVisible(active);
+        this.getInput('HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_OPTIONS')?.setVisible(
+            active && (customTarget || groupTarget)
+        );
         this.getField('HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_TARGET')?.setVisible(active);
         this.getField('HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_VALUE_LABEL')?.setVisible(active && customTarget);
         this.getField('HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_VALUE')?.setVisible(active && customTarget);
