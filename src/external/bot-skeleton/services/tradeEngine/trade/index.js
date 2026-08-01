@@ -20,6 +20,14 @@ import {
     roundStake,
 } from '../utils/managed-money-management';
 import { normalizePredictionHedgeConfig, syncPredictionHedgeContractTypes } from '../utils/prediction-hedge-runtime';
+import {
+    acceptPredictionHedgeSignal,
+    applyPredictionHedgeExecutionResult,
+    createPredictionHedgeExecutionState,
+    PREDICTION_HEDGE_EXECUTION_STATES,
+    shouldBypassPredictionHedgeSignal,
+    shouldEvaluatePredictionHedgeSignal,
+} from '../utils/prediction-hedge-recovery-state';
 import Balance from './Balance';
 import OpenContract from './OpenContract';
 import Proposal from './Proposal';
@@ -53,6 +61,11 @@ const AUTO_MARKET_CANDIDATE_TIMEOUT_MS = 3000;
 const debugPredictionHedgeAutoMarket = (event, details = {}) => {
     if (typeof console !== 'undefined' && typeof console.debug === 'function') {
         console.debug('[PredictionHedgeAutoMarket]', event, details);
+    }
+};
+const debugPredictionHedgeRecovery = (event, details = {}) => {
+    if (typeof console !== 'undefined' && typeof console.debug === 'function') {
+        console.debug('[PredictionHedgeRecovery]', event, details);
     }
 };
 const watchScope = ({ store, stopScope, passScope, passFlag }) => {
@@ -123,6 +136,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.predictionHedgeAutoMarketMonitor = null;
         this.predictionHedgeAutoMarketCandidate = null;
         this.predictionHedgeAutoMarketPurchaseContext = null;
+        this.predictionHedgeRecoveryController = null;
         this.configuredHedgePurchasePending = false;
         this.configuredHedgeLegRecovery = null;
         this.universalEntryTriggerState = null;
@@ -196,6 +210,11 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
 
         this.runtimeMonitorsStopped = true;
         this.stopPredictionHedgeAutoMarketMonitor();
+        if (this.predictionHedgeRecoveryController) {
+            this.predictionHedgeRecoveryController.activeSymbol = '';
+            this.predictionHedgeRecoveryController.marketStates.clear();
+        }
+        if (this.predictionHedgeConfig) this.predictionHedgeConfig.entryTriggerSatisfied = false;
         this.clearCandleOpenRuntimeMonitors?.();
         this.activeCandleOpenMonitorCountdown = null;
         this.activeCandleOpenTradeCountdown = null;
@@ -359,12 +378,52 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return currentStake;
     }
 
-    applyManagedMoneyManagementResult(profit) {
+    resolveManagedBaseStakeForReset() {
+        const stakeModule = this.managedStakeModule;
+        if (stakeModule?.mode === 'percentage') {
+            return resolveBalancePercentageStake(
+                Number(this.getBalance('NUM') || 0),
+                Number(stakeModule.percentage) || 10,
+                Number(stakeModule.fixedStake) || 1
+            );
+        }
+        if (stakeModule?.mode === 'fixed') {
+            return roundStake(Number(stakeModule.fixedStake) || 1);
+        }
+        return roundStake(this.managedMoneyPolicy?.state?.baseStake || this.ensureManagedStakeState().baseStake || 1);
+    }
+
+    hardResetManagedMoneyManagementAfterRecovery() {
+        if (!this.managedMoneyPolicy) return this.getManagedStake();
+
+        const baseStake = this.resolveManagedBaseStakeForReset();
+        const managedStake = this.ensureManagedStakeState();
+        managedStake.baseStake = baseStake;
+        managedStake.currentStake = baseStake;
+        this.managedMoneyPolicy.state = createManagedMoneyState(this.managedMoneyPolicy.state.config, baseStake);
+        const currentStake = this.applyManagedStake(baseStake);
+        window.BinaryBotManagedVariables = {
+            ...(window.BinaryBotManagedVariables || {}),
+            baseStake,
+            currentStake,
+            recoveryActive: false,
+        };
+        notify('journal__text--success', `Recovery completed. Next trade reset to base stake ${currentStake}.`, {
+            replace_key: 'managed-money-recovery-reset',
+        });
+        return currentStake;
+    }
+
+    applyManagedMoneyManagementResult(profit, context = {}) {
+        this.recordPredictionHedgeRecoveryResult?.(profit, context);
         if (!this.managedMoneyPolicy || this.managedMoneyPolicy.state.config.system === 'none') {
             return this.getManagedStake();
         }
         const balance = Number(this.getBalance('NUM') || 0);
         const nextState = applyManagedMoneyResult(this.managedMoneyPolicy.state, profit, balance);
+        if (nextState.justRecovered) {
+            return this.hardResetManagedMoneyManagementAfterRecovery();
+        }
         this.managedMoneyPolicy.state = nextState;
         const currentStake = this.applyManagedStake(nextState.currentStake);
         window.BinaryBotManagedVariables = {
@@ -805,6 +864,149 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return Boolean(this.getMultiMarketSynchronizedEntryConfig()?.enabled);
     }
 
+    getPredictionHedgeRecoveryMarketKey(symbol = '') {
+        return String(
+            symbol || this.tradeOptions?.symbol || this.options?.symbol || this.symbol || '__single_market__'
+        );
+    }
+
+    configurePredictionHedgeRecoveryController(config = {}) {
+        const enabled = config.recoverFirstBeforeRecheckingEntry === true;
+        const checkEachTrade = config.checkConditionsEachTrade !== false;
+        const signature = JSON.stringify({
+            enabled,
+            checkEachTrade,
+            entryTrigger: config.entryTrigger || {},
+        });
+        if (this.predictionHedgeRecoveryController?.signature === signature) {
+            return this.predictionHedgeRecoveryController;
+        }
+
+        this.predictionHedgeRecoveryController = {
+            enabled,
+            checkEachTrade,
+            signature,
+            activeSymbol: '',
+            marketStates: new Map(),
+        };
+        return this.predictionHedgeRecoveryController;
+    }
+
+    getPredictionHedgeRecoveryState(symbol = '') {
+        const controller = this.predictionHedgeRecoveryController;
+        if (!controller?.enabled) return null;
+        const key = this.getPredictionHedgeRecoveryMarketKey(symbol);
+        if (!controller.marketStates.has(key)) {
+            controller.marketStates.set(
+                key,
+                createPredictionHedgeExecutionState({
+                    enabled: controller.enabled,
+                    checkEachTrade: controller.checkEachTrade,
+                })
+            );
+        }
+        return controller.marketStates.get(key);
+    }
+
+    canEvaluatePredictionHedgeSignal(symbol = '') {
+        const controller = this.predictionHedgeRecoveryController;
+        if (!controller?.enabled) return true;
+        if (controller.activeSymbol && controller.activeSymbol !== this.getPredictionHedgeRecoveryMarketKey(symbol)) {
+            const activeState = this.getPredictionHedgeRecoveryState(controller.activeSymbol);
+            if (shouldBypassPredictionHedgeSignal(activeState)) return false;
+        }
+        return shouldEvaluatePredictionHedgeSignal(this.getPredictionHedgeRecoveryState(symbol));
+    }
+
+    shouldBypassPredictionHedgeEntry(symbol = '') {
+        return shouldBypassPredictionHedgeSignal(this.getPredictionHedgeRecoveryState(symbol));
+    }
+
+    acceptPredictionHedgeEntrySignal(symbol = '') {
+        const controller = this.predictionHedgeRecoveryController;
+        if (!controller?.enabled) return;
+        const key = this.getPredictionHedgeRecoveryMarketKey(symbol);
+        const previousState = this.getPredictionHedgeRecoveryState(key);
+        const nextState = acceptPredictionHedgeSignal(previousState);
+        controller.marketStates.set(key, nextState);
+        controller.activeSymbol = key;
+        debugPredictionHedgeRecovery('signal-accepted', { symbol: key, state: nextState.phase });
+        notify('journal__text--info', `${key}: entry signal accepted. Execution state is normal.`, {
+            replace_key: `prediction-hedge-recovery-${key}`,
+        });
+    }
+
+    stagePredictionHedgeRecoveryAutoMarketPurchase() {
+        const controller = this.predictionHedgeRecoveryController;
+        const monitor = this.predictionHedgeAutoMarketMonitor;
+        const symbol = controller?.activeSymbol;
+        if (!controller?.enabled || !monitor?.active || !symbol || monitor.purchasePending) return false;
+        const marketState = monitor.marketStatesBySymbol?.get(symbol);
+        if (!marketState) return false;
+
+        this.predictionHedgeAutoMarketPurchaseContext = {
+            symbol,
+            displayName: marketState.displayName,
+            tickKey: marketState.lastTickKey,
+            digits: [...marketState.digits],
+            recoveryContinuation: true,
+        };
+        return true;
+    }
+
+    recordPredictionHedgeRecoveryResult(profit, context = {}) {
+        const controller = this.predictionHedgeRecoveryController;
+        if (!controller?.enabled) return null;
+        const key = this.getPredictionHedgeRecoveryMarketKey(context.symbol || controller.activeSymbol);
+        const previousState = this.getPredictionHedgeRecoveryState(key);
+        const transition = applyPredictionHedgeExecutionResult(previousState, profit);
+        controller.marketStates.set(key, transition.state);
+
+        if (transition.state.phase === PREDICTION_HEDGE_EXECUTION_STATES.RECOVERY) {
+            controller.activeSymbol = key;
+        } else if (controller.checkEachTrade || transition.recovered) {
+            controller.activeSymbol = '';
+        }
+
+        if (transition.recovered && !controller.checkEachTrade && this.predictionHedgeConfig) {
+            this.predictionHedgeConfig.entryTriggerSatisfied = false;
+        }
+        if (transition.recovered) {
+            this.predictionHedgeAutoMarketCandidate = null;
+            this.predictionHedgeAutoMarketPurchaseContext = null;
+            if (this.configuredHedgeLegRecovery?.enabled) {
+                this.configuredHedgeLegRecovery.legStakes = {};
+                this.configuredHedgeLegRecovery.lossCounts = {};
+                this.configuredHedgeLegRecovery.accumulatedLosses = {};
+            }
+        }
+
+        const transitionChanged = transition.previousPhase !== transition.state.phase;
+        debugPredictionHedgeRecovery('pnl-updated', {
+            symbol: key,
+            profit: Number(profit) || 0,
+            cyclePnl: transition.state.cyclePnl,
+            from: transition.previousPhase,
+            to: transition.state.phase,
+            hedge: context.hedge === true,
+        });
+        notify(
+            transition.state.phase === PREDICTION_HEDGE_EXECUTION_STATES.RECOVERY
+                ? 'journal__text--warn'
+                : 'journal__text--info',
+            `${key}: ${transition.state.phase.replace(/_/g, ' ')}; cycle P/L ${transition.state.cyclePnl.toFixed(2)}.`,
+            { replace_key: `prediction-hedge-recovery-${key}` }
+        );
+        if (transitionChanged) {
+            debugPredictionHedgeRecovery('state-transition', {
+                symbol: key,
+                from: transition.previousPhase,
+                to: transition.state.phase,
+            });
+        }
+        return transition;
+    }
+
     configurePredictionHedge(config = {}) {
         const normalizedConfig = normalizePredictionHedgeConfig(config);
         const { contracts, predictions, predictionSources, legConfigs, legTradeOptions, enabled, entryTrigger } =
@@ -829,6 +1031,8 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             entryTriggerSignature,
             entryTriggerSatisfied,
         };
+
+        this.configurePredictionHedgeRecoveryController(this.predictionHedgeConfig);
 
         this.configureConfiguredHedgeLegRecovery({
             enabled,
@@ -974,7 +1178,8 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                 this.predictionHedgeAutoMarketCandidate ||
                 monitor.purchasePending ||
                 this.store.getState().scope !== constants.BEFORE_PURCHASE ||
-                this.isRuntimeMonitorStopped()
+                this.isRuntimeMonitorStopped() ||
+                this.canEvaluatePredictionHedgeSignal(state.symbol) === false
             ) {
                 return;
             }

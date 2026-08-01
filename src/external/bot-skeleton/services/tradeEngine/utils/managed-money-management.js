@@ -20,6 +20,9 @@ export const createManagedMoneyState = (config, baseStake) => ({
     activationLevel: 0,
     accumulatedLoss: 0,
     inRecovery: false,
+    recoveryCyclePnl: 0,
+    recoveryActive: false,
+    justRecovered: false,
 });
 
 export const resolveBalancePercentageStake = (balance, percentage, fallback = 0.35) => {
@@ -33,13 +36,7 @@ export const resolveBalancePercentageStake = (balance, percentage, fallback = 0.
     return 0.35;
 };
 
-export const applyHedgeCompoundLegResult = ({
-    system,
-    baseStake,
-    currentStake,
-    accumulatedLoss,
-    profit,
-}) => {
+export const applyHedgeCompoundLegResult = ({ system, baseStake, currentStake, accumulatedLoss, profit }) => {
     const normalizedBaseStake = roundStake(baseStake);
     const numericProfit = Number(profit) || 0;
 
@@ -56,14 +53,10 @@ export const applyHedgeCompoundLegResult = ({
 
     if (system === 'compound_loss') {
         const nextAccumulatedLoss =
-            numericProfit < 0
-                ? Math.max(0, Number(accumulatedLoss) || 0) + Math.abs(numericProfit)
-                : 0;
+            numericProfit < 0 ? Math.max(0, Number(accumulatedLoss) || 0) + Math.abs(numericProfit) : 0;
         return {
             currentStake:
-                numericProfit < 0
-                    ? roundStake(normalizedBaseStake + nextAccumulatedLoss)
-                    : normalizedBaseStake,
+                numericProfit < 0 ? roundStake(normalizedBaseStake + nextAccumulatedLoss) : normalizedBaseStake,
             accumulatedLoss: nextAccumulatedLoss,
             lossCount: numericProfit < 0 ? 1 : 0,
         };
@@ -89,11 +82,24 @@ export const applyManagedMoneyResult = (previousState, profit, balance) => {
     const state = {
         ...previousState,
         config: normalizeManagedMoneyConfig(previousState?.config),
+        justRecovered: false,
     };
     const numericProfit = Number(profit) || 0;
     const isWin = numericProfit > 0;
 
     const wasRecoveringFromLoss = Boolean(state.hasLoss || state.accumulatedLoss > 0 || state.inRecovery);
+    if (numericProfit < 0) {
+        state.recoveryActive = true;
+        state.recoveryCyclePnl = Number((Number(state.recoveryCyclePnl || 0) + numericProfit).toFixed(2));
+    } else if (state.recoveryActive && numericProfit > 0) {
+        state.recoveryCyclePnl = Number((Number(state.recoveryCyclePnl || 0) + numericProfit).toFixed(2));
+        if (state.config.trigger === 'recovery_win' && state.recoveryCyclePnl > 0) {
+            return {
+                ...createManagedMoneyState(state.config, state.baseStake),
+                justRecovered: true,
+            };
+        }
+    }
     state.consecutiveWins = isWin ? state.consecutiveWins + 1 : 0;
     state.consecutiveLosses = isWin ? 0 : state.consecutiveLosses + 1;
     state.recoveryWins = isWin && wasRecoveringFromLoss ? (state.recoveryWins || 0) + 1 : 0;

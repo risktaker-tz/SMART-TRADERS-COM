@@ -9,7 +9,7 @@ export default Engine =>
     class OpenContract extends Engine {
         observeOpenContract() {
             if (!api_base.api) return;
-            
+
             const subscription = api_base.api.onMessage().subscribe(({ data }) => {
                 if (data.msg_type === 'proposal_open_contract') {
                     this.handleOpenContract(data.proposal_open_contract);
@@ -50,7 +50,7 @@ export default Engine =>
 
                     this.activeHedgePair.soldContracts[contract.contract_id] = contract;
                     clearTimeout(this.transaction_recovery_timeout);
-                    this.updateTotals(contract);
+                    this.updateTotals(contract, { skipManagedMoneyManagement: true });
                     contractStatus({
                         id: 'contract.sold',
                         data: contract.transaction_ids.sell,
@@ -97,8 +97,7 @@ export default Engine =>
                             ...legResults[legKey],
                             contractId: item.contract_id,
                             profit: roundedLegProfit,
-                            result:
-                                numericLegProfit > 0 ? 'win' : numericLegProfit < 0 ? 'loss' : 'break_even',
+                            result: numericLegProfit > 0 ? 'win' : numericLegProfit < 0 ? 'loss' : 'break_even',
                         };
                     });
 
@@ -132,6 +131,14 @@ export default Engine =>
                     } else {
                         this.updateConfiguredHedgeLegRecovery?.(this.lastHedgeResult);
                     }
+                    this.applyManagedMoneyManagementResult?.(rounded_profit, {
+                        symbol:
+                            this.activeHedgePair.symbol ||
+                            contracts[0]?.underlying ||
+                            this.tradeOptions?.symbol ||
+                            this.symbol,
+                        hedge: true,
+                    });
                     this.clearCandleOpenTradeCountdown?.();
 
                     this.activeHedgePair = null;
@@ -174,9 +181,12 @@ export default Engine =>
 
         scheduleHedgePairSettlementRecovery(delayMs = 10000) {
             clearTimeout(this.hedge_pair_settlement_recovery_timeout);
-            this.hedge_pair_settlement_recovery_timeout = setTimeout(() => {
-                this.recoverActiveHedgePairSettlement?.();
-            }, Math.max(1000, Number(delayMs) || 10000));
+            this.hedge_pair_settlement_recovery_timeout = setTimeout(
+                () => {
+                    this.recoverActiveHedgePairSettlement?.();
+                },
+                Math.max(1000, Number(delayMs) || 10000)
+            );
         }
 
         async recoverActiveHedgePairSettlement() {

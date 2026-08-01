@@ -41,3 +41,9 @@ confirmation and landing fields
 ## Debug events
 
 Browser debug output uses the `[PredictionHedgeAutoMarket]` prefix. Significant events include market compatibility, subscription success/failure, signal arming, purchase start/release, candidate expiry, and final monitor readiness. The journal remains concise and reports only status, selected signals, and actionable failures.
+
+## Recover-first extension
+
+The existing hedge flow is extended, not replaced. When explicitly enabled, `Recover First Before Rechecking Entry` adds three execution states: `normal`, `recovery`, and `waiting_for_fresh_signal`. A negative combined hedge result starts recovery on the triggering market; positive or break-even combined results do not. Recovery bypasses entry rechecks only until cumulative cycle P/L becomes positive, then fixed or percentage base stake is restored before the next proposal. Auto-market monitoring retains isolated execution and P/L state per symbol. Legacy configurations migrate with the feature disabled.
+
+Custom digit and percentage condition controls keep their existing field names and serialized values. Overloaded rows are split into content-aware Blockly inputs so older XML remains compatible while labels, dropdowns, digit values, and group inputs can expand without overlap.

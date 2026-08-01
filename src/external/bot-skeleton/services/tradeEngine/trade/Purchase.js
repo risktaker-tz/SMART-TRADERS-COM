@@ -2742,6 +2742,7 @@ export default Engine =>
 
                     this.activeHedgePair = {
                         type: 'configured_contracts',
+                        symbol: executionSymbol,
                         startedAt: Date.now(),
                         coordinatedStartEpoch,
                         contractIds,

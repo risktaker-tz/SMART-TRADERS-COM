@@ -268,6 +268,15 @@ export default Engine =>
         }
         isUniversalEntryTrigger(config = {}, runtime = {}) {
             const mode = String(config?.mode || 'none');
+            const runtimeSymbol = runtime.symbol || this.predictionHedgeRecoveryController?.activeSymbol || '';
+            if (this.shouldBypassPredictionHedgeEntry?.(runtimeSymbol)) {
+                if (runtime.internalEvaluation) return false;
+                if (config?.autoMarketMonitor) {
+                    return this.stagePredictionHedgeRecoveryAutoMarketPurchase?.() === true;
+                }
+                return true;
+            }
+            if (this.canEvaluatePredictionHedgeSignal?.(runtimeSymbol) === false) return false;
             if (config?.autoMarketMonitor && !runtime.internalEvaluation) {
                 const candidate = this.predictionHedgeAutoMarketCandidate;
                 const monitor = this.predictionHedgeAutoMarketMonitor;
@@ -281,6 +290,7 @@ export default Engine =>
                     tickKey: candidate.tickKey,
                     digits: Array.isArray(candidate.digits) ? [...candidate.digits] : [],
                 };
+                this.acceptPredictionHedgeEntrySignal?.(candidate.symbol);
                 notify(
                     'journal__text--info',
                     `${candidate.displayName || candidate.symbol}: confirmed custom hedge entry selected for synchronized execution.`,
@@ -288,7 +298,10 @@ export default Engine =>
                 );
                 return true;
             }
-            if (mode === 'none') return true;
+            if (mode === 'none') {
+                this.acceptPredictionHedgeEntrySignal?.(runtimeSymbol);
+                return true;
+            }
             if (
                 config?.checkEachTrade === false &&
                 this.predictionHedgeConfig?.enabled &&
@@ -298,6 +311,9 @@ export default Engine =>
             }
 
             const rememberTrigger = matched => {
+                if (matched && runtime.remember !== false) {
+                    this.acceptPredictionHedgeEntrySignal?.(runtimeSymbol);
+                }
                 if (
                     matched &&
                     runtime.remember !== false &&

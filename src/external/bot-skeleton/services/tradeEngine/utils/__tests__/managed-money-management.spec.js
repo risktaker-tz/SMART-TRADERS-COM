@@ -154,4 +154,25 @@ describe('XML bot managed money management', () => {
         expect(firstRecoveryWin.currentStake).toBe(1);
         expect(secondRecoveryWin.currentStake).toBe(1.5);
     });
+
+    it.each([
+        ['martingale', 2],
+        ['percentage', 10],
+        ['add', 0.5],
+        ['compound_win', 1],
+        ['compound_loss', 1],
+    ])('hard-resets %s to base once recovery P/L becomes positive', (system, parameter) => {
+        const config = { system, trigger: 'recovery_win', count: 1, parameter };
+        const loss = applyManagedMoneyResult(createManagedMoneyState(config, 1), -0.8, 100);
+        const partialRecovery = applyManagedMoneyResult(loss, 0.3, 100);
+        const recovered = applyManagedMoneyResult(partialRecovery, 0.6, 100);
+        const nextTrade = applyManagedMoneyResult(recovered, 0, 100);
+
+        expect(partialRecovery.recoveryCyclePnl).toBe(-0.5);
+        expect(recovered.justRecovered).toBe(true);
+        expect(recovered.currentStake).toBe(1);
+        expect(recovered.recoveryActive).toBe(false);
+        expect(recovered.recoveryCyclePnl).toBe(0);
+        expect(nextTrade.currentStake).toBe(1);
+    });
 });

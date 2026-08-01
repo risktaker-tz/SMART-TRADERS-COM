@@ -723,9 +723,11 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                     }
                 ),
                 'HEDGE_ENTRY_CONDITION_OPERATOR'
-            )
+            );
+        this.appendDummyInput('HEDGE_ENTRY_DIGIT_VALUE')
             .appendField(localize('X'), 'HEDGE_ENTRY_CONDITION_VALUE_LABEL')
-            .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), 'HEDGE_ENTRY_CONDITION_VALUE')
+            .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), 'HEDGE_ENTRY_CONDITION_VALUE');
+        this.appendDummyInput('HEDGE_ENTRY_DIGIT_GROUP')
             .appendField(localize('digits'), 'HEDGE_ENTRY_CONDITION_GROUP_LABEL')
             .appendField(
                 new window.Blockly.FieldTextInput(DEFAULT_HEDGE_ENTRY_DIGIT_GROUP, validateCustomDigitGroup),
@@ -777,7 +779,8 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                     }
                 ),
                 'HEDGE_ENTRY_PERCENTAGE_OPERATOR'
-            )
+            );
+        this.appendDummyInput('HEDGE_ENTRY_PERCENTAGE_VALUE')
             .appendField(localize('digit'), 'HEDGE_ENTRY_PERCENTAGE_VALUE_LABEL')
             .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), 'HEDGE_ENTRY_PERCENTAGE_VALUE');
         this.appendDummyInput('HEDGE_ENTRY_PERCENTAGE_TARGET')
@@ -810,7 +813,8 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                 }),
                 'HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_ENABLED'
             )
-            .appendField(localize('and last digit matches'))
+            .appendField(localize('and last digit matches'));
+        this.appendDummyInput('HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_RULE')
             .appendField(
                 new window.Blockly.FieldDropdown(rankedDigitMatchOptions(), value => {
                     window.setTimeout(
@@ -938,6 +942,9 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         this.appendDummyInput('HEDGE_CHECK_CONDITIONS')
             .appendField(new window.Blockly.FieldCheckbox('TRUE'), 'HEDGE_CHECK_CONDITIONS_EACH_TRADE')
             .appendField(localize('Check entry conditions for each trade'));
+        this.appendDummyInput('HEDGE_RECOVER_FIRST')
+            .appendField(new window.Blockly.FieldCheckbox('FALSE'), 'HEDGE_RECOVER_FIRST_ENABLED')
+            .appendField(localize('Recover First Before Rechecking Entry'));
         this.appendDummyInput('HEDGE_AUTO_MARKET_MONITOR')
             .appendField(new window.Blockly.FieldCheckbox('FALSE'), 'HEDGE_AUTO_MARKET_MONITOR_ENABLED')
             .appendField(localize('Auto-Market Monitor'));
@@ -1142,10 +1149,14 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             'HEDGE_ENTRY_GROUP',
             'HEDGE_ENTRY_CONDITION_SOURCE',
             'HEDGE_ENTRY_DIGIT_CONDITION',
+            'HEDGE_ENTRY_DIGIT_VALUE',
+            'HEDGE_ENTRY_DIGIT_GROUP',
             'HEDGE_ENTRY_MATCH_TARGET',
             'HEDGE_ENTRY_PERCENTAGE_CONDITION',
+            'HEDGE_ENTRY_PERCENTAGE_VALUE',
             'HEDGE_ENTRY_PERCENTAGE_TARGET',
             'HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT',
+            'HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_RULE',
             'HEDGE_ENTRY_CONFIRMATION',
             'HEDGE_ENTRY_CONFIRMATION_LIMITS',
             'HEDGE_ENTRY_BREAKOUT_LANDING_TOGGLE',
@@ -1153,6 +1164,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             'HEDGE_ENTRY_REAPPEARANCE_LANDING_TOGGLE',
             'HEDGE_ENTRY_REAPPEARANCE_LANDING_RULE',
             'HEDGE_CHECK_CONDITIONS',
+            'HEDGE_RECOVER_FIRST',
             'HEDGE_AUTO_MARKET_MONITOR',
         ];
         for (let index = MIN_CUSTOM_HEDGE_LEGS; index < (this.customHedgeLegCount_ || 2); index++) {
@@ -1186,6 +1198,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         }
         this.getInput('HEDGE_ENTRY_TRIGGER')?.setVisible(hedging);
         this.getInput('HEDGE_CHECK_CONDITIONS')?.setVisible(hedging);
+        this.getInput('HEDGE_RECOVER_FIRST')?.setVisible(hedging);
         this.getInput('HEDGE_AUTO_MARKET_MONITOR')?.setVisible(custom);
         this.getInput('SYNCHRONIZED_ENTRY_CONFIGURATION')?.setVisible(synchronized);
         this.updateSynchronizedEntryFields(
@@ -1338,8 +1351,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         const usesTarget = operator === 'match' || operator === 'frequency_within';
         const customTarget = target === 'custom';
         const groupTarget = target === 'top_group' || target === 'bottom_group';
-        this.getField('HEDGE_ENTRY_PERCENTAGE_VALUE_LABEL')?.setVisible(visible && usesDigitValue);
-        this.getField('HEDGE_ENTRY_PERCENTAGE_VALUE')?.setVisible(visible && usesDigitValue);
+        this.getInput('HEDGE_ENTRY_PERCENTAGE_VALUE')?.setVisible(visible && usesDigitValue);
         this.getInput('HEDGE_ENTRY_PERCENTAGE_TARGET')?.setVisible(visible && usesTarget);
         this.getField('HEDGE_ENTRY_PERCENTAGE_TARGET_DIGIT_LABEL')?.setVisible(operator === 'match' && customTarget);
         this.getField('HEDGE_ENTRY_PERCENTAGE_TARGET_DIGIT')?.setVisible(operator === 'match' && customTarget);
@@ -1358,7 +1370,11 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         enabled,
         target = this.getFieldValue('HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_TARGET') || 'custom'
     ) {
-        const active = enabled === 'TRUE';
+        const percentageConditionVisible =
+            (this.getFieldValue('PREDICTION_MODE') || 'normal') === 'hedging' &&
+            (this.getFieldValue('HEDGE_ENTRY_TRIGGER_MODE') || 'none') === 'strategy_condition' &&
+            (this.getFieldValue('HEDGE_ENTRY_CONDITION_SOURCE_VALUE') || 'digits') === 'percentage';
+        const active = percentageConditionVisible && enabled === 'TRUE';
         const customTarget = target === 'custom';
         const groupTarget = target === 'top_group' || target === 'bottom_group';
 
@@ -1367,6 +1383,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         this.getField('HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_VALUE')?.setVisible(active && customTarget);
         this.getField('HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_GROUP_LABEL')?.setVisible(active && groupTarget);
         this.getField('HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_GROUP_SIZE')?.setVisible(active && groupTarget);
+        this.getInput('HEDGE_ENTRY_PERCENTAGE_LAST_DIGIT_RULE')?.setVisible(active);
         if (this.rendered) this.render();
     },
     updateEntryConditionFields(
@@ -1383,10 +1400,8 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         const customTarget = matchTarget === 'custom';
         const groupTarget = matchTarget === 'top_group' || matchTarget === 'bottom_group';
 
-        this.getField('HEDGE_ENTRY_CONDITION_VALUE_LABEL')?.setVisible(digitsConditionVisible && usesValue);
-        this.getField('HEDGE_ENTRY_CONDITION_VALUE')?.setVisible(digitsConditionVisible && usesValue);
-        this.getField('HEDGE_ENTRY_CONDITION_GROUP_LABEL')?.setVisible(digitsConditionVisible && usesCustomGroup);
-        this.getField('HEDGE_ENTRY_CONDITION_CUSTOM_GROUP')?.setVisible(digitsConditionVisible && usesCustomGroup);
+        this.getInput('HEDGE_ENTRY_DIGIT_VALUE')?.setVisible(digitsConditionVisible && usesValue);
+        this.getInput('HEDGE_ENTRY_DIGIT_GROUP')?.setVisible(digitsConditionVisible && usesCustomGroup);
         this.getInput('HEDGE_ENTRY_MATCH_TARGET')?.setVisible(digitsConditionVisible && isMatch);
         this.getField('HEDGE_ENTRY_MATCH_DIGIT_LABEL')?.setVisible(customTarget);
         this.getField('HEDGE_ENTRY_MATCH_DIGIT')?.setVisible(customTarget);
@@ -2085,11 +2100,13 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
                       },
                   ],
         checkConditionsEachTrade: block.getFieldValue('HEDGE_CHECK_CONDITIONS_EACH_TRADE') !== 'FALSE',
+        recoverFirstBeforeRecheckingEntry: block.getFieldValue('HEDGE_RECOVER_FIRST_ENABLED') === 'TRUE',
     };
     const trigger_mode = block.getFieldValue('HEDGE_ENTRY_TRIGGER_MODE') || 'none';
     const integrated_entry_trigger = {
         mode: hedge_enabled ? trigger_mode : 'none',
         checkEachTrade: integrated_hedge_config.checkConditionsEachTrade,
+        recoverFirstBeforeRecheckingEntry: integrated_hedge_config.recoverFirstBeforeRecheckingEntry,
         digit: Math.max(0, Math.min(9, Number(block.getFieldValue('HEDGE_ENTRY_DIGIT_VALUE')) || 0)),
         lookback: Math.max(
             1,

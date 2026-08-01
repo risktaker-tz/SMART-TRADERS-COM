@@ -84,6 +84,27 @@ describe('prediction hedge custom IF conditions', () => {
             },
         });
     });
+
+    it('migrates recover-first as off and preserves it only when explicitly enabled', () => {
+        const legacy = normalizePredictionHedgeConfig({
+            enabled: true,
+            mode: 'custom',
+            contracts: ['DIGITOVER', 'DIGITUNDER'],
+            entryTrigger: { mode: 'strategy_condition' },
+        });
+        const enabled = normalizePredictionHedgeConfig({
+            enabled: true,
+            mode: 'custom',
+            contracts: ['DIGITOVER', 'DIGITUNDER'],
+            recoverFirstBeforeRecheckingEntry: true,
+            entryTrigger: { mode: 'strategy_condition', recoverFirstBeforeRecheckingEntry: true },
+        });
+
+        expect(legacy.recoverFirstBeforeRecheckingEntry).toBe(false);
+        expect(legacy.entryTrigger.recoverFirstBeforeRecheckingEntry).toBe(false);
+        expect(enabled.recoverFirstBeforeRecheckingEntry).toBe(true);
+        expect(enabled.entryTrigger.recoverFirstBeforeRecheckingEntry).toBe(true);
+    });
 });
 
 describe('prediction hedge landing confirmation', () => {

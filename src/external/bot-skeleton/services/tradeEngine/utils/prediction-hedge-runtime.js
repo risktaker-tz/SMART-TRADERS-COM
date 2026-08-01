@@ -118,6 +118,7 @@ export const normalizePredictionHedgeCondition = (condition = {}) => {
 export const normalizePredictionHedgeEntryTrigger = (entryTrigger = {}) => ({
     mode: ENTRY_TRIGGER_MODES.has(entryTrigger.mode) ? entryTrigger.mode : 'none',
     checkEachTrade: entryTrigger.checkEachTrade !== false,
+    recoverFirstBeforeRecheckingEntry: entryTrigger.recoverFirstBeforeRecheckingEntry === true,
     digit: clampInteger(entryTrigger.digit, 0, 9, 0),
     lookback: clampInteger(entryTrigger.lookback, 1, 20000, 1000),
     order: ['most', 'least', 'top', 'bottom'].includes(entryTrigger.order) ? entryTrigger.order : 'most',
@@ -354,6 +355,7 @@ export const normalizePredictionHedgeConfig = (config = {}) => {
         legTradeOptions,
         legConfigs,
         checkConditionsEachTrade: config.checkConditionsEachTrade !== false,
+        recoverFirstBeforeRecheckingEntry: config.recoverFirstBeforeRecheckingEntry === true,
         entryTrigger: normalizePredictionHedgeEntryTrigger(config.entryTrigger),
     };
 };

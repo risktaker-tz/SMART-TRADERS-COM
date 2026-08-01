@@ -34,7 +34,7 @@ export default Engine =>
             globalStat[accountID] = { ...skeleton };
         }
 
-        updateTotals(contract) {
+        updateTotals(contract, { skipManagedMoneyManagement = false } = {}) {
             const { sell_price: sellPrice, buy_price: buyPrice, currency } = contract;
 
             const profit = getRoundedNumber(Number(sellPrice) - Number(buyPrice), currency);
@@ -50,7 +50,12 @@ export default Engine =>
             accountStat.totalLosses += !win ? 1 : 0;
 
             this.sessionProfit = getRoundedNumber(Number(this.sessionProfit) + Number(profit), currency);
-            this.applyManagedMoneyManagementResult?.(profit);
+            if (!skipManagedMoneyManagement) {
+                this.applyManagedMoneyManagementResult?.(profit, {
+                    symbol: contract.underlying || this.tradeOptions?.symbol || this.symbol,
+                    hedge: false,
+                });
+            }
 
             accountStat.totalProfit = getRoundedNumber(Number(accountStat.totalProfit) + Number(profit), currency);
 
