@@ -165,6 +165,111 @@ const getCandleIntervalFromConfig = (rawConfig, defaultInterval) => {
         : Math.max(1, Math.floor(Number.isFinite(interval) && interval > 0 ? interval : 60));
 };
 
+const SYNCHRONIZED_SNIPER_TIMING_MODES = new Set([
+    'beginning',
+    'beginning_seconds',
+    'beginning_minutes',
+    'beginning_ticks',
+    'end_seconds',
+    'end_minutes',
+    'end_final_tick_window',
+]);
+
+export const normalizeSynchronizedSniperConfig = rawConfig => {
+    const rawSniper = rawConfig?.sniperWindow || {};
+    const rawValue = Number(rawSniper.value);
+
+    return {
+        enabled: Boolean(rawConfig?.enabled && rawSniper.enabled),
+        timing: SYNCHRONIZED_SNIPER_TIMING_MODES.has(rawSniper.timing) ? rawSniper.timing : 'beginning',
+        value: Number.isInteger(rawValue) && rawValue > 0 ? rawValue : null,
+    };
+};
+
+export const evaluateSynchronizedSniperWindow = ({ epoch, granularity, sniper, tickOrdinal = null }) => {
+    const serverEpoch = Math.floor(Number(epoch) || 0);
+    const timeframeSeconds = Math.max(1, Math.floor(Number(granularity) || 1));
+    const normalizedSniper = normalizeSynchronizedSniperConfig({ enabled: true, sniperWindow: sniper });
+    const timing = normalizedSniper.timing;
+    const value = timing === 'beginning' ? 1 : normalizedSniper.value;
+    const candleKey = serverEpoch ? Math.floor(serverEpoch / timeframeSeconds) : 0;
+    const secondsIntoCandle = getSecondsIntoCandle(serverEpoch, timeframeSeconds);
+    const secondsToClose = getSecondsToCandleClose(serverEpoch, timeframeSeconds);
+    const result = {
+        candleKey,
+        open: false,
+        reason: '',
+        secondsIntoCandle,
+        secondsToClose,
+        valid: true,
+        waitingLabel: '',
+        windowKey: `${candleKey}:${timing}`,
+    };
+
+    if (!serverEpoch) {
+        return { ...result, valid: false, reason: 'Waiting for server time.' };
+    }
+    if (!value) {
+        return { ...result, valid: false, reason: 'Sniper window X must be a positive whole number.' };
+    }
+
+    const validateTimeWindow = windowSeconds => {
+        if (windowSeconds > timeframeSeconds) {
+            return {
+                ...result,
+                valid: false,
+                reason: `Sniper window (${windowSeconds}s) cannot exceed its ${timeframeSeconds}s parent timeframe.`,
+            };
+        }
+        return null;
+    };
+
+    if (timing === 'beginning') {
+        const windowSeconds = getCandleEntryWindowSeconds(timeframeSeconds);
+        return {
+            ...result,
+            open: secondsIntoCandle <= windowSeconds,
+            waitingLabel: 'the next candle beginning',
+        };
+    }
+
+    if (timing === 'beginning_ticks') {
+        if (!Number.isInteger(tickOrdinal) || tickOrdinal < 1) {
+            return {
+                ...result,
+                waitingLabel: `the first ${value} server tick${value === 1 ? '' : 's'} of a fully observed candle`,
+            };
+        }
+        return {
+            ...result,
+            open: tickOrdinal <= value,
+            waitingLabel: `the first ${value} server tick${value === 1 ? '' : 's'}`,
+        };
+    }
+
+    const usesMinutes = timing === 'beginning_minutes' || timing === 'end_minutes';
+    const windowSeconds = value * (usesMinutes ? 60 : 1);
+    const validationError = validateTimeWindow(windowSeconds);
+    if (validationError) return validationError;
+
+    if (timing === 'beginning_seconds' || timing === 'beginning_minutes') {
+        return {
+            ...result,
+            open: secondsIntoCandle < windowSeconds,
+            waitingLabel: `the first ${value} ${usesMinutes ? 'minute' : 'second'}${value === 1 ? '' : 's'}`,
+        };
+    }
+
+    const finalTickWindow = timing === 'end_final_tick_window';
+    return {
+        ...result,
+        open: secondsToClose <= windowSeconds,
+        waitingLabel: finalTickWindow
+            ? `the final tick window (${value} second${value === 1 ? '' : 's'})`
+            : `the final ${value} ${usesMinutes ? 'minute' : 'second'}${value === 1 ? '' : 's'}`,
+    };
+};
+
 const toRfTicks = prices =>
     prices.slice(1).map((price, index) => {
         const previous = Number(prices[index]);
@@ -183,6 +288,7 @@ export default Engine =>
             const { ticksService } = this.$scope;
             const previousSymbol = this.symbol;
             const previousKey = tickListenerKey;
+            const runtimeSessionId = this.getRuntimeSessionId?.() ?? this.runtimeSessionId ?? 0;
 
             if (previousSymbol && previousKey) {
                 await ticksService.stopMonitor({
@@ -194,6 +300,7 @@ export default Engine =>
             this.symbol = symbol;
 
             const callback = ticks => {
+                if ((this.getRuntimeSessionId?.() ?? this.runtimeSessionId ?? 0) !== runtimeSessionId) return;
                 if (this.is_proposal_subscription_required) {
                     this.checkProposalReady();
                 }
@@ -204,6 +311,10 @@ export default Engine =>
             };
 
             const key = await ticksService.monitor({ symbol, callback });
+            if ((this.getRuntimeSessionId?.() ?? this.runtimeSessionId ?? 0) !== runtimeSessionId) {
+                await ticksService.stopMonitor({ symbol, key });
+                return;
+            }
             tickListenerKey = key;
         }
 
@@ -777,10 +888,246 @@ export default Engine =>
             return Boolean(this.candleOpenWaitingForEntry);
         }
 
-        isSynchronizedEntry(rawConfig = {}, selectedContract = 'CALL') {
-            if (!rawConfig?.enabled) {
+        clearSynchronizedSniperRuntime() {
+            this.synchronizedSniperStates = new Map();
+        }
+
+        configureSynchronizedEntry(rawConfig = {}) {
+            const normalizedConfig = {
+                enabled: Boolean(rawConfig?.enabled),
+                mode: rawConfig?.mode || 'DEFAULT',
+                customInterval: Math.max(1, Math.floor(Number(rawConfig?.customInterval) || 60)),
+                blockId: rawConfig?.blockId || 'default-synchronized-entry',
+                strategySignature: String(rawConfig?.strategySignature || ''),
+                sniperWindow: normalizeSynchronizedSniperConfig(rawConfig),
+            };
+            const signature = JSON.stringify({
+                ...normalizedConfig,
+                symbol: this.options?.symbol || this.symbol || '',
+            });
+
+            if (signature === this.synchronizedEntryRuntimeSignature) return this.synchronizedEntryConfig;
+
+            if (this.synchronizedEntryRuntimeSignature) {
+                this.beginRuntimeSession?.('synchronized-entry-configuration');
+                if (this.symbol) void this.watchTicks(this.symbol);
+            } else {
+                this.clearSynchronizedSniperRuntime();
+            }
+            this.synchronizedEntryRuntimeSignature = signature;
+            this.synchronizedEntryConfig = normalizedConfig;
+            this.runtimePlan = {
+                ...(this.runtimePlan || {}),
+                synchronizedEntry: normalizedConfig.enabled,
+                synchronizedSniperEntry: normalizedConfig.sniperWindow.enabled,
+            };
+            if (normalizedConfig.sniperWindow.enabled) {
+                notify('journal__text--info', 'Sniper window enabled. Entry timing now follows live server ticks.', {
+                    block_id: normalizedConfig.blockId,
+                    replace_key: `synchronized-sniper-enabled:${normalizedConfig.blockId}`,
+                });
+            }
+            return normalizedConfig;
+        }
+
+        getSynchronizedSniperMarketContext() {
+            const stagedContext = this.predictionHedgeAutoMarketPurchaseContext;
+            const candidate = this.predictionHedgeAutoMarketCandidate;
+            const symbol =
+                stagedContext?.symbol ||
+                candidate?.symbol ||
+                this.predictionHedgeRecoveryController?.activeSymbol ||
+                this.symbol ||
+                this.options?.symbol ||
+                'unknown';
+            const monitorState = this.predictionHedgeAutoMarketMonitor?.marketStatesBySymbol?.get?.(symbol);
+            const cachedTicks = this.$scope?.ticksService?.ticks?.get?.(symbol) || [];
+            const tickKey = monitorState?.lastTickKey || stagedContext?.tickKey || candidate?.tickKey || '';
+            const tickEpoch = Number(String(tickKey).split(':')[0]);
+            const cachedEpoch = Number(cachedTicks[cachedTicks.length - 1]?.epoch || 0);
+            const epoch = Number.isFinite(tickEpoch) && tickEpoch > 0 ? tickEpoch : cachedEpoch;
+            const tickEpochs = Array.isArray(monitorState?.tickEpochs)
+                ? monitorState.tickEpochs
+                : cachedTicks.map(tick => Number(tick?.epoch || 0)).filter(item => item > 0);
+
+            return { epoch, monitorState, symbol, tickEpochs, tickKey: tickKey || `${epoch}:` };
+        }
+
+        getSynchronizedSniperTickOrdinal(context, candleKey, granularity) {
+            const candleOpen = candleKey * granularity;
+            const epochs = (context.tickEpochs || []).map(Number).filter(item => Number.isFinite(item) && item > 0);
+            if (!epochs.length || Math.min(...epochs) > candleOpen) return null;
+            return epochs.filter(epoch => epoch >= candleOpen && epoch <= context.epoch).length || null;
+        }
+
+        logSynchronizedSniperState(state, statusKey, message, rawConfig, level = 'info') {
+            if (state.lastStatusKey === statusKey) return;
+            state.lastStatusKey = statusKey;
+            const statusPhase = String(statusKey).split(':')[0] || 'status';
+            notify(`journal__text--${level}`, message, {
+                block_id: rawConfig.blockId,
+                replace_key: `synchronized-sniper:${rawConfig.blockId || 'default'}:${state.symbol}:${statusPhase}`,
+            });
+        }
+
+        recheckSynchronizedSniperEntry(entryConfig = {}, context = {}) {
+            if (String(entryConfig?.mode || 'none') === 'none') return true;
+            if (entryConfig?.autoMarketMonitor) {
+                const marketState = context.monitorState;
+                if (!marketState) return false;
+                return this.isUniversalEntryTrigger(
+                    { ...entryConfig, autoMarketMonitor: false },
+                    {
+                        digits: marketState.digits,
+                        internalEvaluation: true,
+                        remember: false,
+                        stateContainer: marketState.runtime,
+                        symbol: context.symbol,
+                        tickKey: marketState.lastTickKey,
+                    }
+                );
+            }
+            return this.isUniversalEntryTrigger(entryConfig, { remember: false, symbol: context.symbol });
+        }
+
+        releaseRejectedSynchronizedSniperSignal(context = {}) {
+            const candidate = this.predictionHedgeAutoMarketCandidate;
+            if (candidate?.symbol === context.symbol && !this.predictionHedgeAutoMarketMonitor?.purchasePending) {
+                this.completePredictionHedgeAutoMarketPurchase?.('sniper-window-recheck-failed');
+            }
+        }
+
+        isSynchronizedSniperEntry(
+            rawConfig,
+            entryConfig,
+            entryConditionMatched,
+            marketContext = null,
+            reserveForAutoMarket = false
+        ) {
+            if (this.isRuntimeMonitorStopped?.()) {
+                this.clearSynchronizedSniperRuntime();
+                return false;
+            }
+
+            const defaultInterval = Number(this.options?.candleInterval || window.BinaryBotPrivateCandleInterval || 60);
+            const granularity = getCandleIntervalFromConfig(rawConfig, defaultInterval);
+            const context = marketContext || this.getSynchronizedSniperMarketContext();
+            if (!context.epoch) return false;
+
+            const sessionId = this.getRuntimeSessionId?.() ?? this.runtimeSessionId ?? 0;
+            const stateKey = `${sessionId}|${context.symbol}|${granularity}`;
+            if (!this.synchronizedSniperStates) this.synchronizedSniperStates = new Map();
+            if (!this.synchronizedSniperStates.has(stateKey)) {
+                this.synchronizedSniperStates.set(stateKey, {
+                    lastEntryWindowKey: '',
+                    lastStatusKey: '',
+                    sessionId,
+                    signalHeld: false,
+                    symbol: context.symbol,
+                });
+            }
+            const state = this.synchronizedSniperStates.get(stateKey);
+            const preliminaryWindow = evaluateSynchronizedSniperWindow({
+                epoch: context.epoch,
+                granularity,
+                sniper: rawConfig.sniperWindow,
+            });
+            const tickOrdinal =
+                preliminaryWindow.valid && rawConfig.sniperWindow?.timing === 'beginning_ticks'
+                    ? this.getSynchronizedSniperTickOrdinal(context, preliminaryWindow.candleKey, granularity)
+                    : null;
+            const windowState = evaluateSynchronizedSniperWindow({
+                epoch: context.epoch,
+                granularity,
+                sniper: rawConfig.sniperWindow,
+                tickOrdinal,
+            });
+
+            if (!windowState.valid) {
+                this.candleOpenWaitingForEntry = true;
+                this.logSynchronizedSniperState(
+                    state,
+                    `invalid:${windowState.reason}`,
+                    windowState.reason,
+                    rawConfig,
+                    'warn'
+                );
+                return false;
+            }
+
+            if (entryConditionMatched) state.signalHeld = true;
+            if (!windowState.open) {
+                this.candleOpenWaitingForEntry = true;
+                this.logSynchronizedSniperState(
+                    state,
+                    `waiting:${windowState.windowKey}:${windowState.waitingLabel}`,
+                    `${context.symbol}: waiting for ${windowState.waitingLabel}.`,
+                    rawConfig
+                );
+                return false;
+            }
+
+            if (state.lastEntryWindowKey === windowState.windowKey) return false;
+            if (!entryConditionMatched && !state.signalHeld) return false;
+
+            this.logSynchronizedSniperState(
+                state,
+                `open:${windowState.windowKey}`,
+                `${context.symbol}: sniper window open.`,
+                rawConfig,
+                'success'
+            );
+            const mustRecheck = entryConfig?.checkEachTrade !== false && state.signalHeld && !entryConditionMatched;
+            const recheckMatched =
+                !mustRecheck ||
+                (!context.currentConditionEvaluated && this.recheckSynchronizedSniperEntry(entryConfig, context));
+            if (!recheckMatched) {
+                state.signalHeld = false;
+                this.releaseRejectedSynchronizedSniperSignal(context);
+                this.logSynchronizedSniperState(
+                    state,
+                    `recheck-failed:${windowState.windowKey}:${context.tickKey}`,
+                    `${context.symbol}: window is open, but the entry condition no longer matches. Waiting for a fresh signal.`,
+                    rawConfig,
+                    'warn'
+                );
+                return false;
+            }
+
+            if (reserveForAutoMarket) {
+                this.logSynchronizedSniperState(
+                    state,
+                    `candidate-ready:${windowState.windowKey}`,
+                    `${context.symbol}: sniper window and entry checks passed. Market is ready for synchronized execution.`,
+                    rawConfig,
+                    'success'
+                );
                 return true;
             }
+
+            state.lastEntryWindowKey = windowState.windowKey;
+            state.signalHeld = false;
+            this.candleOpenWaitingForEntry = false;
+            this.logSynchronizedSniperState(
+                state,
+                `executing:${windowState.windowKey}`,
+                `${context.symbol}: sniper timing and entry checks passed. Executing now.`,
+                rawConfig,
+                'success'
+            );
+            return true;
+        }
+
+        isSynchronizedEntry(rawConfig = {}, selectedContract = 'CALL', entryConfig = {}, entryConditionMatched = true) {
+            if (!rawConfig?.enabled) {
+                return Boolean(entryConditionMatched);
+            }
+
+            if (normalizeSynchronizedSniperConfig(rawConfig).enabled) {
+                return this.isSynchronizedSniperEntry(rawConfig, entryConfig, Boolean(entryConditionMatched));
+            }
+
+            if (!entryConditionMatched) return false;
 
             return this.isCandleOpenEntry({
                 mode: rawConfig.mode || 'DEFAULT',

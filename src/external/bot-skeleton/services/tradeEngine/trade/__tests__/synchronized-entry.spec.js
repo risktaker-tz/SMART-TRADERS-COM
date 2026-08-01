@@ -6,7 +6,7 @@ jest.mock(
     { virtual: true }
 );
 
-import Ticks from '../Ticks';
+import Ticks, { evaluateSynchronizedSniperWindow, normalizeSynchronizedSniperConfig } from '../Ticks';
 
 describe('default bot synchronized entry gate', () => {
     const createEngine = () => {
@@ -19,6 +19,7 @@ describe('default bot synchronized entry gate', () => {
         engine.isCandleOpenEntry = jest.fn();
 
         expect(engine.isSynchronizedEntry({ enabled: false }, 'PUT')).toBe(true);
+        expect(engine.isSynchronizedEntry({ enabled: false }, 'PUT', {}, false)).toBe(false);
         expect(engine.isCandleOpenEntry).not.toHaveBeenCalled();
     });
 
@@ -65,6 +66,191 @@ describe('default bot synchronized entry gate', () => {
             blockId: 'default-synchronized-entry',
             direction: 'PUT',
         });
+    });
+
+    it('keeps the proven candle-open gate untouched when the sniper window is off', () => {
+        const engine = createEngine();
+        engine.isCandleOpenEntry = jest.fn(() => true);
+
+        expect(
+            engine.isSynchronizedEntry(
+                {
+                    enabled: true,
+                    mode: '60',
+                    sniperWindow: { enabled: false, timing: 'end_seconds', value: 5 },
+                },
+                'CALL'
+            )
+        ).toBe(true);
+        expect(engine.isCandleOpenEntry).toHaveBeenCalledTimes(1);
+        expect(
+            engine.isSynchronizedEntry(
+                {
+                    enabled: true,
+                    mode: '60',
+                    sniperWindow: { enabled: false, timing: 'end_seconds', value: 5 },
+                },
+                'CALL',
+                {},
+                false
+            )
+        ).toBe(false);
+        expect(engine.isCandleOpenEntry).toHaveBeenCalledTimes(1);
+    });
+
+    it('holds a signal outside the window and releases it in the final server-timed seconds', () => {
+        const engine = createEngine();
+        const ticks = [{ epoch: 150, quote: 100.1 }];
+        engine.symbol = 'R_10';
+        engine.options = { candleInterval: 60 };
+        engine.$scope = { ticksService: { ticks: new Map([['R_10', ticks]]) } };
+        engine.isRuntimeMonitorStopped = jest.fn(() => false);
+        const config = {
+            enabled: true,
+            mode: '60',
+            blockId: 'sniper-test',
+            sniperWindow: { enabled: true, timing: 'end_seconds', value: 5 },
+        };
+
+        expect(engine.isSynchronizedEntry(config, 'CALL', { checkEachTrade: false }, true)).toBe(false);
+        ticks.push({ epoch: 177, quote: 100.2 });
+        expect(engine.isSynchronizedEntry(config, 'CALL', { checkEachTrade: false }, false)).toBe(true);
+    });
+
+    it('rechecks an armed entry condition after the sniper window opens', () => {
+        const engine = createEngine();
+        const ticks = [{ epoch: 150, quote: 100.1 }];
+        engine.symbol = 'R_25';
+        engine.options = { candleInterval: 60 };
+        engine.$scope = { ticksService: { ticks: new Map([['R_25', ticks]]) } };
+        engine.isRuntimeMonitorStopped = jest.fn(() => false);
+        engine.isUniversalEntryTrigger = jest.fn(() => true);
+        const config = {
+            enabled: true,
+            mode: '60',
+            sniperWindow: { enabled: true, timing: 'end_seconds', value: 5 },
+        };
+        const entryConfig = { mode: 'digit', checkEachTrade: true };
+
+        expect(engine.isSynchronizedEntry(config, 'CALL', entryConfig, true)).toBe(false);
+        ticks.push({ epoch: 177, quote: 100.2 });
+        expect(engine.isSynchronizedEntry(config, 'CALL', entryConfig, false)).toBe(true);
+        expect(engine.isUniversalEntryTrigger).toHaveBeenCalledWith(entryConfig, {
+            remember: false,
+            symbol: 'R_25',
+        });
+    });
+
+    it('isolates identical candle windows by market symbol', () => {
+        const engine = createEngine();
+        const ticksBySymbol = new Map([
+            ['R_10', [{ epoch: 122, quote: 100.1 }]],
+            ['R_50', [{ epoch: 122, quote: 200.1 }]],
+        ]);
+        engine.options = { candleInterval: 60 };
+        engine.$scope = { ticksService: { ticks: ticksBySymbol } };
+        engine.isRuntimeMonitorStopped = jest.fn(() => false);
+        const config = {
+            enabled: true,
+            mode: '60',
+            sniperWindow: { enabled: true, timing: 'beginning_seconds', value: 5 },
+        };
+
+        engine.symbol = 'R_10';
+        expect(engine.isSynchronizedEntry(config, 'CALL', {}, true)).toBe(true);
+        engine.symbol = 'R_50';
+        expect(engine.isSynchronizedEntry(config, 'CALL', {}, true)).toBe(true);
+    });
+
+    it('holds auto-market signals per symbol without blocking another market window', () => {
+        const engine = createEngine();
+        engine.options = { candleInterval: 60 };
+        engine.isRuntimeMonitorStopped = jest.fn(() => false);
+        const config = {
+            enabled: true,
+            mode: '60',
+            sniperWindow: { enabled: true, timing: 'end_seconds', value: 5 },
+        };
+        const marketA = {
+            currentConditionEvaluated: true,
+            epoch: 150,
+            monitorState: { digits: ['1'], runtime: {}, lastTickKey: '150:100.1' },
+            symbol: 'R_10',
+            tickEpochs: [119, 150],
+            tickKey: '150:100.1',
+        };
+        const marketB = {
+            currentConditionEvaluated: true,
+            epoch: 177,
+            monitorState: { digits: ['2'], runtime: {}, lastTickKey: '177:200.2' },
+            symbol: 'R_50',
+            tickEpochs: [119, 177],
+            tickKey: '177:200.2',
+        };
+
+        expect(engine.isSynchronizedSniperEntry(config, {}, true, marketA, true)).toBe(false);
+        expect(engine.isSynchronizedSniperEntry(config, {}, true, marketB, true)).toBe(true);
+        expect(
+            Array.from(engine.synchronizedSniperStates.values()).find(state => state.symbol === 'R_10')
+        ).toMatchObject({ signalHeld: true });
+    });
+
+    it('starts no sniper runtime on initial disabled configuration and rotates only after a real change', () => {
+        const engine = createEngine();
+        engine.beginRuntimeSession = jest.fn();
+        engine.clearSynchronizedSniperRuntime = jest.fn();
+
+        engine.configureSynchronizedEntry({ enabled: true, mode: '60', sniperWindow: { enabled: false } });
+        expect(engine.beginRuntimeSession).not.toHaveBeenCalled();
+        expect(engine.runtimePlan.synchronizedSniperEntry).toBe(false);
+
+        engine.configureSynchronizedEntry({
+            enabled: true,
+            mode: '60',
+            sniperWindow: { enabled: true, timing: 'end_seconds', value: 5 },
+        });
+        expect(engine.beginRuntimeSession).toHaveBeenCalledWith('synchronized-entry-configuration');
+        expect(engine.runtimePlan.synchronizedSniperEntry).toBe(true);
+    });
+});
+
+describe('synchronized sniper window calculations', () => {
+    it('requires a positive whole number for X', () => {
+        expect(
+            normalizeSynchronizedSniperConfig({
+                enabled: true,
+                sniperWindow: { enabled: true, timing: 'end_seconds', value: 1.5 },
+            })
+        ).toMatchObject({ enabled: true, value: null });
+    });
+
+    it('rejects time windows larger than their parent timeframe', () => {
+        expect(
+            evaluateSynchronizedSniperWindow({
+                epoch: 150,
+                granularity: 60,
+                sniper: { enabled: true, timing: 'beginning_minutes', value: 2 },
+            })
+        ).toMatchObject({ valid: false });
+    });
+
+    it('opens only within the configured beginning tick count', () => {
+        expect(
+            evaluateSynchronizedSniperWindow({
+                epoch: 122,
+                granularity: 60,
+                sniper: { enabled: true, timing: 'beginning_ticks', value: 2 },
+                tickOrdinal: 2,
+            })
+        ).toMatchObject({ open: true, valid: true });
+        expect(
+            evaluateSynchronizedSniperWindow({
+                epoch: 123,
+                granularity: 60,
+                sniper: { enabled: true, timing: 'beginning_ticks', value: 2 },
+                tickOrdinal: 3,
+            })
+        ).toMatchObject({ open: false, valid: true });
     });
 });
 

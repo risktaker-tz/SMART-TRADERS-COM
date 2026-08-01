@@ -53,6 +53,15 @@ const SYNCHRONIZED_ENTRY_TIMEFRAMES = [
     [localize('1 year'), '31536000'],
     [localize('Custom seconds'), 'CUSTOM'],
 ];
+const SYNCHRONIZED_SNIPER_TIMINGS = [
+    [localize('Beginning'), 'beginning'],
+    [localize('Beginning: first X seconds'), 'beginning_seconds'],
+    [localize('Beginning: first X minutes'), 'beginning_minutes'],
+    [localize('Beginning: first X ticks'), 'beginning_ticks'],
+    [localize('End: last X seconds'), 'end_seconds'],
+    [localize('End: last X minutes'), 'end_minutes'],
+    [localize('End: final tick window (X seconds)'), 'end_final_tick_window'],
+];
 
 const normalizeCustomDigitGroupText = value =>
     Array.from(
@@ -515,6 +524,28 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             )
             .appendField(localize('custom seconds'), 'SYNCHRONIZED_ENTRY_CUSTOM_SECONDS_LABEL')
             .appendField(new window.Blockly.FieldNumber(60, 1, 31536000, 1), 'SYNCHRONIZED_ENTRY_CUSTOM_SECONDS');
+
+        this.appendDummyInput('SYNCHRONIZED_SNIPER_TOGGLE')
+            .appendField(localize('Sniper Entry Window'))
+            .appendField(
+                new window.Blockly.FieldCheckbox('FALSE', value => {
+                    window.setTimeout(() => this.updateSynchronizedSniperFields(value), 0);
+                    return value;
+                }),
+                'SYNCHRONIZED_SNIPER_ENABLED'
+            );
+
+        this.appendDummyInput('SYNCHRONIZED_SNIPER_CONFIGURATION')
+            .appendField(localize('Timing'))
+            .appendField(
+                new window.Blockly.FieldDropdown(SYNCHRONIZED_SNIPER_TIMINGS, value => {
+                    window.setTimeout(() => this.updateSynchronizedSniperFields(undefined, value), 0);
+                    return value;
+                }),
+                'SYNCHRONIZED_SNIPER_TIMING'
+            )
+            .appendField(localize('X'), 'SYNCHRONIZED_SNIPER_VALUE_LABEL')
+            .appendField(new window.Blockly.FieldNumber(5, 1, 31536000, 1), 'SYNCHRONIZED_SNIPER_VALUE');
     },
     createPredictionHedgeInputs() {
         if (this.getInput('HEDGE_CONFIGURATION')) return;
@@ -1201,6 +1232,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         this.getInput('HEDGE_RECOVER_FIRST')?.setVisible(hedging);
         this.getInput('HEDGE_AUTO_MARKET_MONITOR')?.setVisible(custom);
         this.getInput('SYNCHRONIZED_ENTRY_CONFIGURATION')?.setVisible(synchronized);
+        this.getInput('SYNCHRONIZED_SNIPER_TOGGLE')?.setVisible(synchronized);
         this.updateSynchronizedEntryFields(
             synchronized ? this.getFieldValue('SYNCHRONIZED_ENTRY_TIMEFRAME') || 'DEFAULT' : 'DEFAULT'
         );
@@ -1221,6 +1253,18 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
 
         this.getField('SYNCHRONIZED_ENTRY_CUSTOM_SECONDS_LABEL')?.setVisible(custom);
         this.getField('SYNCHRONIZED_ENTRY_CUSTOM_SECONDS')?.setVisible(custom);
+        this.updateSynchronizedSniperFields();
+        if (this.rendered) this.render();
+    },
+    updateSynchronizedSniperFields(enabledValue, timingValue) {
+        const synchronized = (this.getFieldValue('PREDICTION_MODE') || 'normal') === 'synchronized';
+        const enabled = synchronized && (enabledValue || this.getFieldValue('SYNCHRONIZED_SNIPER_ENABLED')) === 'TRUE';
+        const timing = timingValue || this.getFieldValue('SYNCHRONIZED_SNIPER_TIMING') || 'beginning';
+        const needsValue = enabled && timing !== 'beginning';
+
+        this.getInput('SYNCHRONIZED_SNIPER_CONFIGURATION')?.setVisible(enabled);
+        this.getField('SYNCHRONIZED_SNIPER_VALUE_LABEL')?.setVisible(needsValue);
+        this.getField('SYNCHRONIZED_SNIPER_VALUE')?.setVisible(needsValue);
         if (this.rendered) this.render();
     },
     updateHedgeLegPredictionFields(firstContract, secondContract) {
@@ -1958,6 +2002,12 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
             Math.min(31536000, Number(block.getFieldValue('SYNCHRONIZED_ENTRY_CUSTOM_SECONDS')) || 60)
         ),
         blockId: block.id,
+        sniperWindow: {
+            enabled:
+                prediction_mode === 'synchronized' && block.getFieldValue('SYNCHRONIZED_SNIPER_ENABLED') === 'TRUE',
+            timing: block.getFieldValue('SYNCHRONIZED_SNIPER_TIMING') || 'beginning',
+            value: Math.max(1, Math.floor(Number(block.getFieldValue('SYNCHRONIZED_SNIPER_VALUE')) || 5)),
+        },
     };
     const trade_definition_block = block.workspace?.getTradeDefinitionBlock?.();
     const trade_type_block = trade_definition_block?.getChildByType?.('trade_definition_tradetype');
@@ -2216,6 +2266,11 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
             hedge_mode === 'custom' &&
             block.getFieldValue('HEDGE_AUTO_MARKET_MONITOR_ENABLED') === 'TRUE',
     };
+    synchronized_entry_config.strategySignature = JSON.stringify({
+        entryTrigger: integrated_entry_trigger,
+        selectedContract: selected_contract,
+        tradeType: trade_type,
+    });
 
     const code = `
         // Check for symbol override before starting the trade
@@ -2234,6 +2289,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
         window.BinaryBotPredictionHedgeConfig.entryTrigger = window.BinaryBotUniversalEntryTrigger;
         window.BinaryBotPurchaseAllConfiguredContracts = ${integrated_hedge_config.enabled};
         window.BinaryBotSynchronizedEntryConfig = ${JSON.stringify(synchronized_entry_config)};
+        Bot.configureSynchronizedEntry(window.BinaryBotSynchronizedEntryConfig);
         Bot.configurePredictionHedge(window.BinaryBotPredictionHedgeConfig);
 
         var BinaryBotPrivateTradeOptions = {

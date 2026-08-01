@@ -273,6 +273,11 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'configureSynchronizedEntry',
+            js_interpreter.nativeToPseudo(bot_interface.configureSynchronizedEntry)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'isUniversalEntryTrigger',
             js_interpreter.nativeToPseudo(bot_interface.isUniversalEntryTrigger)
         );

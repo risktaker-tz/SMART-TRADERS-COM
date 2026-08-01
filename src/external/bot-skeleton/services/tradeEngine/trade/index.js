@@ -6,7 +6,7 @@ import { observer as globalObserver } from '../../../utils/observer';
 import { api_base } from '../../api/api-base';
 import { checkBlocksForProposalRequest, doUntilDone } from '../utils/helpers';
 import { expectInitArg } from '../utils/sanitize';
-import { proposalsReady, start } from './state/actions';
+import { clearProposals, proposalsReady, start } from './state/actions';
 import * as constants from './state/constants';
 import rootReducer from './state/reducers';
 import { notify } from '../utils/broadcast';
@@ -119,12 +119,18 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.accumulatorRuntime = null;
         this.store = createStore(rootReducer, applyMiddleware(thunk));
         this.accountSwitchListenerRegistered = false;
+        this.runtimeSessionId = 0;
+        this.runtimePlan = {
+            synchronizedEntry: false,
+            synchronizedSniperEntry: false,
+        };
     }
 
     init(...args) {
         const [token, options] = expectInitArg(args);
         const { symbol } = options;
 
+        this.beginRuntimeSession('trade-engine-init');
         this.stopPredictionHedgeAutoMarketMonitor();
         this.initArgs = args;
         this.options = options;
@@ -140,6 +146,8 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.configuredHedgePurchasePending = false;
         this.configuredHedgeLegRecovery = null;
         this.universalEntryTriggerState = null;
+        this.synchronizedEntryConfig = null;
+        this.synchronizedEntryRuntimeSignature = '';
 
         // CRITICAL: Always update to latest account info before any operation
         // This ensures we use the currently selected account, not the account from block generation
@@ -196,6 +204,29 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return Boolean(this.runtimeMonitorsStopped || this.$scope?.stopped || api_base.is_stopping);
     }
 
+    getRuntimeSessionId() {
+        return Number(this.runtimeSessionId) || 0;
+    }
+
+    beginRuntimeSession(reason = 'runtime-change') {
+        this.runtimeSessionId = this.getRuntimeSessionId() + 1;
+        this.runtimeSessionReason = reason;
+        this.clearSynchronizedSniperRuntime?.();
+        this.clearCandleOpenRuntimeMonitors?.();
+        this.universalEntryTriggerState = null;
+        this.pendingMultiMarketScanToken = `session:${this.runtimeSessionId}`;
+        this.multiMarketSynchronizedEntryScanInProgress = false;
+        if (!this.predictionHedgeAutoMarketMonitor?.purchasePending) {
+            this.stopPredictionHedgeAutoMarketMonitor?.();
+            this.predictionHedgeAutoMarketCandidate = null;
+            this.predictionHedgeAutoMarketPurchaseContext = null;
+        }
+        if (this.data) this.data.proposals = [];
+        this.store?.dispatch?.(clearProposals());
+        this.regeneratePurchaseReference?.();
+        return this.runtimeSessionId;
+    }
+
     resetRuntimeMonitors() {
         const monitorReplaceKey = this.activeCandleOpenMonitorCountdown?.replaceKey;
         const monitorBlockId = this.activeCandleOpenMonitorCountdown?.blockId;
@@ -209,6 +240,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             Boolean(this.pendingMultiMarketScanToken && !`${this.pendingMultiMarketScanToken}`.startsWith('stopped:'));
 
         this.runtimeMonitorsStopped = true;
+        this.beginRuntimeSession('bot-stopped');
         this.stopPredictionHedgeAutoMarketMonitor();
         if (this.predictionHedgeRecoveryController) {
             this.predictionHedgeRecoveryController.activeSymbol = '';
@@ -1139,6 +1171,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const monitor = {
             active: true,
             signature,
+            runtimeSessionId: this.getRuntimeSessionId(),
             marketStates: [],
             marketStatesBySymbol: new Map(),
             messageSubscription: null,
@@ -1147,6 +1180,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             failedMarkets: [],
         };
         this.predictionHedgeAutoMarketMonitor = monitor;
+        const isMonitorCurrent = () => monitor.active && monitor.runtimeSessionId === this.getRuntimeSessionId();
 
         const condition = entryTrigger.condition || {};
         const historyCount = Math.max(
@@ -1181,7 +1215,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                 return;
             }
             if (
-                !monitor.active ||
+                !isMonitorCurrent() ||
                 this.predictionHedgeAutoMarketCandidate ||
                 monitor.purchasePending ||
                 this.store.getState().scope !== constants.BEFORE_PURCHASE ||
@@ -1202,7 +1236,24 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                     tickKey: state.lastTickKey,
                 }
             );
-            if (!matched || this.predictionHedgeAutoMarketCandidate) return;
+            const synchronizedSniperEnabled = Boolean(this.synchronizedEntryConfig?.sniperWindow?.enabled);
+            const synchronizedEntryReady = synchronizedSniperEnabled
+                ? this.isSynchronizedSniperEntry(
+                      this.synchronizedEntryConfig,
+                      entryTrigger,
+                      matched,
+                      {
+                          currentConditionEvaluated: true,
+                          epoch: Number(String(state.lastTickKey || '').split(':')[0]),
+                          monitorState: state,
+                          symbol: state.symbol,
+                          tickEpochs: state.tickEpochs,
+                          tickKey: state.lastTickKey,
+                      },
+                      true
+                  )
+                : matched;
+            if (!synchronizedEntryReady || this.predictionHedgeAutoMarketCandidate) return;
 
             this.predictionHedgeAutoMarketCandidate = {
                 symbol: state.symbol,
@@ -1233,7 +1284,14 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         // owns an isolated digit buffer and confirmation state, but live messages
         // are not reprocessed by one browser listener per subscribed market.
         monitor.messageSubscription = api_base.api.onMessage?.()?.subscribe(({ data }) => {
-            if (!monitor.active || data?.msg_type !== 'tick' || !data?.tick?.symbol) return;
+            if (
+                !isMonitorCurrent() ||
+                this.isRuntimeMonitorStopped() ||
+                data?.msg_type !== 'tick' ||
+                !data?.tick?.symbol
+            ) {
+                return;
+            }
             const state = monitor.marketStatesBySymbol.get(data.tick.symbol);
             if (!state || (state.subscriptionId && data?.subscription?.id !== state.subscriptionId)) {
                 return;
@@ -1242,13 +1300,14 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         });
 
         const subscribeMarket = async market => {
-            if (!monitor.active) return;
+            if (!isMonitorCurrent()) return;
             try {
                 const contractsResponse = await api_base.api.send({
                     contracts_for: market.symbol,
                     currency: this.tradeOptions?.currency || this.accountInfo?.currency || 'USD',
                 });
-                if (!monitor.active || contractsResponse?.error) {
+                if (!isMonitorCurrent()) return;
+                if (contractsResponse?.error) {
                     monitor.failedMarkets.push({ symbol: market.symbol, reason: 'contracts-for-failed' });
                     debugPredictionHedgeAutoMarket('market-skipped', {
                         symbol: market.symbol,
@@ -1277,7 +1336,8 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                     count: historyCount,
                     adjust_start_time: 1,
                 });
-                if (!monitor.active || historyResponse?.error) {
+                if (!isMonitorCurrent()) return;
+                if (historyResponse?.error) {
                     monitor.failedMarkets.push({ symbol: market.symbol, reason: 'history-failed' });
                     debugPredictionHedgeAutoMarket('market-skipped', {
                         symbol: market.symbol,
@@ -1299,6 +1359,9 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                     digits: prices
                         .map(price => String(Number(price).toFixed(decimalPlaces)).slice(-1))
                         .slice(-historyCount),
+                    tickEpochs: this.runtimePlan?.synchronizedSniperEntry
+                        ? times.map(Number).filter(Number.isFinite).slice(-historyCount)
+                        : [],
                     lastTickKey: `${times[times.length - 1] || ''}:${prices[prices.length - 1] ?? ''}`,
                     runtime: { state: null },
                     subscriptionId: null,
@@ -1310,15 +1373,21 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                     if (quote === undefined || tickKey === state.lastTickKey) return false;
                     state.lastTickKey = tickKey;
                     state.digits.push(String(Number(quote).toFixed(state.decimalPlaces)).slice(-1));
+                    if (this.runtimePlan?.synchronizedSniperEntry) {
+                        state.tickEpochs.push(Number(tick?.epoch || 0));
+                    }
                     if (state.digits.length > historyCount) {
                         state.digits.splice(0, state.digits.length - historyCount);
+                    }
+                    if (state.tickEpochs.length > historyCount) {
+                        state.tickEpochs.splice(0, state.tickEpochs.length - historyCount);
                     }
                     return true;
                 };
                 state.ingestTick = ingestTick;
 
                 const subscriptionResponse = await api_base.api.send({ ticks: market.symbol, subscribe: 1 });
-                if (!monitor.active || subscriptionResponse?.error) {
+                if (!isMonitorCurrent() || subscriptionResponse?.error) {
                     if (subscriptionResponse?.subscription?.id) {
                         Promise.resolve(api_base.api.send({ forget: subscriptionResponse.subscription.id })).catch(
                             () => {}
@@ -1341,6 +1410,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                 });
                 evaluateMarket(state);
             } catch (error) {
+                if (!isMonitorCurrent()) return;
                 monitor.failedMarkets.push({ symbol: market.symbol, reason: error?.message || 'subscription-error' });
                 debugPredictionHedgeAutoMarket('market-error', {
                     symbol: market.symbol,
@@ -1351,16 +1421,17 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
 
         void (async () => {
             const discoveredMarkets = await getAdvancedMarketGroupSymbols('all');
+            if (!isMonitorCurrent()) return;
             const markets = Array.from(
                 new Map(
                     discoveredMarkets.filter(market => market?.symbol).map(market => [market.symbol, market])
                 ).values()
             );
             const concurrency = 4;
-            for (let index = 0; index < markets.length && monitor.active; index += concurrency) {
+            for (let index = 0; index < markets.length && isMonitorCurrent(); index += concurrency) {
                 await Promise.all(markets.slice(index, index + concurrency).map(subscribeMarket));
             }
-            if (monitor.active) {
+            if (isMonitorCurrent()) {
                 const compatibleMarketCount = monitor.marketStates.length;
                 notify(
                     compatibleMarketCount ? 'journal__text--info' : 'journal__text--warn',
@@ -1376,7 +1447,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                 });
             }
         })().catch(() => {
-            if (monitor.active) {
+            if (isMonitorCurrent()) {
                 notify('journal__text--warn', 'Auto-Market Monitor is waiting for compatible market data.', {
                     replace_key: 'prediction-hedge-auto-market-status',
                 });

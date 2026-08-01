@@ -160,7 +160,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase = block => {
             'BULK_COUNT',
             window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC
         ) || DEFAULT_BULK_COUNT;
-        
+
         purchaseCode = `Bot.purchaseBulk(BinaryBotSelectedPurchaseContract, Math.min(Math.max(1, Math.floor(${bulkCount})), ${MAX_BULK_COUNT}));`;
     } else {
         purchaseCode = `if (window.BinaryBotPurchaseAllConfiguredContracts) {
@@ -170,13 +170,16 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase = block => {
 }`;
     }
     return `var BinaryBotSelectedPurchaseContract = ${purchaseContract};
-if (
-    Bot.isUniversalEntryTrigger(window.BinaryBotUniversalEntryTrigger || { mode: 'none' }) &&
-    Bot.isSynchronizedEntry(
-        window.BinaryBotSynchronizedEntryConfig || { enabled: false },
-        BinaryBotSelectedPurchaseContract
-    )
-) {
+var BinaryBotEntryConditionMatched = Bot.isUniversalEntryTrigger(
+    window.BinaryBotUniversalEntryTrigger || { mode: 'none' }
+);
+var BinaryBotSynchronizedEntryMatched = Bot.isSynchronizedEntry(
+    window.BinaryBotSynchronizedEntryConfig || { enabled: false },
+    BinaryBotSelectedPurchaseContract,
+    window.BinaryBotUniversalEntryTrigger || { mode: 'none' },
+    BinaryBotEntryConditionMatched
+);
+if (BinaryBotSynchronizedEntryMatched) {
     ${purchaseCode}
 } else if (
     window.BinaryBotUniversalEntryTrigger &&
