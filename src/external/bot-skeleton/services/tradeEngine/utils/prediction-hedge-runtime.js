@@ -5,10 +5,151 @@ const TICK_DURATION_CONTRACTS = new Set(['TICKHIGH', 'TICKLOW', 'RUNHIGH', 'RUNL
 const ONLY_RUNS_CONTRACTS = new Set(['RUNHIGH', 'RUNLOW']);
 const SINGLE_BARRIER_CONTRACTS = new Set(['HIGHER', 'LOWER', 'ONETOUCH', 'NOTOUCH']);
 const DOUBLE_BARRIER_CONTRACTS = new Set(['EXPIRYRANGE', 'EXPIRYMISS', 'RANGE', 'UPORDOWN']);
+const ENTRY_TRIGGER_MODES = new Set([
+    'none',
+    'last_digit_equals',
+    'distribution_rank',
+    'ranked_group',
+    'strategy_condition',
+]);
+const DIGIT_CONDITION_OPERATORS = new Set([
+    'equal',
+    'not_equal',
+    'even',
+    'odd',
+    'over',
+    'under',
+    'above_barrier',
+    'below_barrier',
+    'match',
+    'within_group',
+]);
+const RANKED_DIGIT_TARGET_PATTERN = /^(?:custom|most_(?:10|[1-9])|least_(?:10|[1-9])|top_group|bottom_group)$/;
+const DEFAULT_CUSTOM_DIGIT_GROUP = '0,1,2,3,4';
+
+const clampInteger = (value, minimum, maximum, fallback) => {
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.max(minimum, Math.min(maximum, Math.floor(parsed)));
+};
 
 const normalizeBarrier = value => {
     const barrier = String(value ?? '');
     return /^[+-]?\d+(?:\.\d+)?$/.test(barrier) ? barrier : undefined;
+};
+
+// Mirrors Trading Lab's custom digit-group parser: comma/space separated,
+// unique, sorted, and restricted to valid Deriv digits.
+export const parsePredictionHedgeDigitGroup = value =>
+    Array.from(
+        new Set(
+            (Array.isArray(value) ? value : String(value ?? '').split(/[\s,]+/))
+                .filter(item => String(item).trim() !== '')
+                .map(item => Number(item))
+                .filter(item => Number.isInteger(item) && item >= 0 && item <= 9)
+        )
+    ).sort((left, right) => left - right);
+
+const normalizeDigitGroupText = value => parsePredictionHedgeDigitGroup(value).join(',');
+
+const normalizeLandingRule = rule => ({
+    type: ['any', 'even', 'odd', 'over', 'under', 'matches', 'differs', 'ranked'].includes(rule?.type)
+        ? rule.type
+        : 'any',
+    value: clampInteger(rule?.value, 0, 9, 0),
+    rank: RANKED_DIGIT_TARGET_PATTERN.test(String(rule?.rank)) ? String(rule.rank) : 'most_1',
+    lookback: clampInteger(rule?.lookback, 10, 20000, 1000),
+    groupSize: clampInteger(rule?.groupSize, 1, 10, 2),
+});
+
+export const normalizePredictionHedgeCondition = (condition = {}) => {
+    const rawCustomGroup =
+        condition.customGroup ?? condition.groupDigits ?? condition.group ?? DEFAULT_CUSTOM_DIGIT_GROUP;
+    const customGroup = normalizeDigitGroupText(rawCustomGroup) || DEFAULT_CUSTOM_DIGIT_GROUP;
+    const operator = DIGIT_CONDITION_OPERATORS.has(condition.operator) ? condition.operator : 'equal';
+
+    return {
+        source: condition.source === 'percentage' ? 'percentage' : 'digits',
+        count: clampInteger(condition.count, 1, 20000, 2),
+        countMode: condition.countMode === 'at_least' ? 'at_least' : 'exact',
+        operator,
+        value: clampInteger(condition.value, 0, 9, 0),
+        groupPreset: 'custom',
+        customGroup,
+        matchTarget: RANKED_DIGIT_TARGET_PATTERN.test(String(condition.matchTarget))
+            ? String(condition.matchTarget)
+            : 'custom',
+        matchDigit: clampInteger(condition.matchDigit, 0, 9, 0),
+        matchLookback: clampInteger(condition.matchLookback, 10, 20000, 1000),
+        matchGroupSize: clampInteger(condition.matchGroupSize, 1, 10, 2),
+        percentageLookback: clampInteger(condition.percentageLookback, 10, 20000, 1000),
+        percentageOrder: condition.percentageOrder === 'least' ? 'least' : 'most',
+        percentageRank: clampInteger(condition.percentageRank, 1, 10, 1),
+        percentageOperator: DIGIT_CONDITION_OPERATORS.has(condition.percentageOperator)
+            ? condition.percentageOperator
+            : ['frequency_within'].includes(condition.percentageOperator)
+              ? condition.percentageOperator
+              : 'equal',
+        percentageValue: clampInteger(condition.percentageValue, 0, 9, 0),
+        percentageTarget: RANKED_DIGIT_TARGET_PATTERN.test(String(condition.percentageTarget))
+            ? String(condition.percentageTarget)
+            : 'custom',
+        percentageTargetDigit: clampInteger(condition.percentageTargetDigit, 0, 9, 0),
+        percentageTargetGroupSize: clampInteger(condition.percentageTargetGroupSize, 1, 10, 2),
+        percentageTolerance: Math.max(0, Math.min(100, Number(condition.percentageTolerance) || 0.2)),
+        percentageLastDigitEnabled: condition.percentageLastDigitEnabled === true,
+        percentageLastDigitTarget: RANKED_DIGIT_TARGET_PATTERN.test(String(condition.percentageLastDigitTarget))
+            ? String(condition.percentageLastDigitTarget)
+            : 'custom',
+        percentageLastDigitValue: clampInteger(condition.percentageLastDigitValue, 0, 9, 0),
+        percentageLastDigitGroupSize: clampInteger(condition.percentageLastDigitGroupSize, 1, 10, 2),
+        confirmation: ['breakout', 'breakout_reappearance'].includes(condition.confirmation)
+            ? condition.confirmation
+            : 'none',
+        breakoutTicks: clampInteger(condition.breakoutTicks, 1, 20, 1),
+        reappearanceTicks: clampInteger(condition.reappearanceTicks, 1, 20, 1),
+        breakoutLandingEnabled: condition.breakoutLandingEnabled === true,
+        breakoutLanding: normalizeLandingRule(condition.breakoutLanding),
+        reappearanceLandingEnabled: condition.reappearanceLandingEnabled === true,
+        reappearanceLanding: normalizeLandingRule(condition.reappearanceLanding),
+    };
+};
+
+export const normalizePredictionHedgeEntryTrigger = (entryTrigger = {}) => ({
+    mode: ENTRY_TRIGGER_MODES.has(entryTrigger.mode) ? entryTrigger.mode : 'none',
+    checkEachTrade: entryTrigger.checkEachTrade !== false,
+    digit: clampInteger(entryTrigger.digit, 0, 9, 0),
+    lookback: clampInteger(entryTrigger.lookback, 1, 20000, 1000),
+    order: ['most', 'least', 'top', 'bottom'].includes(entryTrigger.order) ? entryTrigger.order : 'most',
+    rank: clampInteger(entryTrigger.rank, 1, 10, 1),
+    groupSize: clampInteger(entryTrigger.groupSize, 2, 10, 2),
+    condition: normalizePredictionHedgeCondition(entryTrigger.condition),
+    autoMarketMonitor: entryTrigger.autoMarketMonitor === true,
+});
+
+export const matchesPredictionHedgeDigitCondition = (digit, condition = {}, sourceDigits = []) => {
+    const numericDigit = Number(digit);
+    if (!Number.isInteger(numericDigit) || numericDigit < 0 || numericDigit > 9) return false;
+
+    const operator = DIGIT_CONDITION_OPERATORS.has(condition.operator) ? condition.operator : 'equal';
+    const value = clampInteger(condition.value, 0, 9, 0);
+    if (operator === 'match') {
+        return resolveRankedDigitMatch(
+            sourceDigits,
+            condition.matchTarget,
+            condition.matchGroupSize,
+            condition.matchDigit
+        ).includes(String(numericDigit));
+    }
+    if (operator === 'within_group') {
+        return parsePredictionHedgeDigitGroup(condition.customGroup).includes(numericDigit);
+    }
+    if (operator === 'not_equal') return numericDigit !== value;
+    if (operator === 'even') return numericDigit % 2 === 0;
+    if (operator === 'odd') return numericDigit % 2 !== 0;
+    if (operator === 'over' || operator === 'above_barrier') return numericDigit > value;
+    if (operator === 'under' || operator === 'below_barrier') return numericDigit < value;
+    return numericDigit === value;
 };
 
 export const resolveRankedDigitMatch = (digits, target = 'custom', groupSize = 2, customDigit = 0) => {
@@ -213,7 +354,7 @@ export const normalizePredictionHedgeConfig = (config = {}) => {
         legTradeOptions,
         legConfigs,
         checkConditionsEachTrade: config.checkConditionsEachTrade !== false,
-        entryTrigger: config.entryTrigger || { mode: 'none' },
+        entryTrigger: normalizePredictionHedgeEntryTrigger(config.entryTrigger),
     };
 };
 

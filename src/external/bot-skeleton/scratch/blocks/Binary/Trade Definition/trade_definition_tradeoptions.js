@@ -21,6 +21,8 @@ const SELECTED_TICK_CONTRACTS = new Set(['TICKHIGH', 'TICKLOW']);
 const TICK_DURATION_CONTRACTS = new Set(['TICKHIGH', 'TICKLOW', 'RUNHIGH', 'RUNLOW']);
 const SINGLE_BARRIER_CONTRACTS = new Set(['HIGHER', 'LOWER', 'ONETOUCH', 'NOTOUCH']);
 const DOUBLE_BARRIER_CONTRACTS = new Set(['EXPIRYRANGE', 'EXPIRYMISS', 'RANGE', 'UPORDOWN']);
+const HEDGE_ENTRY_VALUE_OPERATORS = new Set(['equal', 'not_equal', 'over', 'under', 'above_barrier', 'below_barrier']);
+const DEFAULT_HEDGE_ENTRY_DIGIT_GROUP = '0,1,2,3,4';
 const BARRIER_VALUE_TYPES = [
     [localize('Offset +'), '+'],
     [localize('Offset -'), '-'],
@@ -51,6 +53,21 @@ const SYNCHRONIZED_ENTRY_TIMEFRAMES = [
     [localize('1 year'), '31536000'],
     [localize('Custom seconds'), 'CUSTOM'],
 ];
+
+const normalizeCustomDigitGroupText = value =>
+    Array.from(
+        new Set(
+            String(value ?? '')
+                .split(/[\s,]+/)
+                .filter(item => item.trim() !== '')
+                .map(item => Number(item))
+                .filter(item => Number.isInteger(item) && item >= 0 && item <= 9)
+        )
+    )
+        .sort((left, right) => left - right)
+        .join(',');
+
+const validateCustomDigitGroup = value => normalizeCustomDigitGroupText(value) || null;
 
 const predictionContractOptions = () => {
     const seen = new Set();
@@ -497,10 +514,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                 'SYNCHRONIZED_ENTRY_TIMEFRAME'
             )
             .appendField(localize('custom seconds'), 'SYNCHRONIZED_ENTRY_CUSTOM_SECONDS_LABEL')
-            .appendField(
-                new window.Blockly.FieldNumber(60, 1, 31536000, 1),
-                'SYNCHRONIZED_ENTRY_CUSTOM_SECONDS'
-            );
+            .appendField(new window.Blockly.FieldNumber(60, 1, 31536000, 1), 'SYNCHRONIZED_ENTRY_CUSTOM_SECONDS');
     },
     createPredictionHedgeInputs() {
         if (this.getInput('HEDGE_CONFIGURATION')) return;
@@ -692,13 +706,16 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             .appendField(
                 new window.Blockly.FieldDropdown(
                     [
-                        [localize('Equal to'), 'equal'],
-                        [localize('Not equal to'), 'not_equal'],
+                        [localize('Equal to X'), 'equal'],
+                        [localize('Not equal to X'), 'not_equal'],
                         [localize('Even'), 'even'],
                         [localize('Odd'), 'odd'],
-                        [localize('Over'), 'over'],
-                        [localize('Under'), 'under'],
+                        [localize('Over X'), 'over'],
+                        [localize('Under X'), 'under'],
+                        [localize('Above barrier X'), 'above_barrier'],
+                        [localize('Below barrier X'), 'below_barrier'],
                         [localize('Match'), 'match'],
+                        [localize('Within group'), 'within_group'],
                     ],
                     value => {
                         window.setTimeout(() => this.updateEntryConditionFields(value), 0);
@@ -708,7 +725,12 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                 'HEDGE_ENTRY_CONDITION_OPERATOR'
             )
             .appendField(localize('X'), 'HEDGE_ENTRY_CONDITION_VALUE_LABEL')
-            .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), 'HEDGE_ENTRY_CONDITION_VALUE');
+            .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), 'HEDGE_ENTRY_CONDITION_VALUE')
+            .appendField(localize('digits'), 'HEDGE_ENTRY_CONDITION_GROUP_LABEL')
+            .appendField(
+                new window.Blockly.FieldTextInput(DEFAULT_HEDGE_ENTRY_DIGIT_GROUP, validateCustomDigitGroup),
+                'HEDGE_ENTRY_CONDITION_CUSTOM_GROUP'
+            );
         this.appendDummyInput('HEDGE_ENTRY_MATCH_TARGET')
             .appendField(localize('Match'))
             .appendField(
@@ -729,10 +751,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             .appendField(localize('IF in last'))
             .appendField(new window.Blockly.FieldNumber(1000, 10, 20000, 1), 'HEDGE_ENTRY_PERCENTAGE_LOOKBACK')
             .appendField(localize('ticks'))
-            .appendField(
-                new window.Blockly.FieldDropdown(digitRankOrdinalOptions()),
-                'HEDGE_ENTRY_PERCENTAGE_RANK'
-            )
+            .appendField(new window.Blockly.FieldDropdown(digitRankOrdinalOptions()), 'HEDGE_ENTRY_PERCENTAGE_RANK')
             .appendField(
                 new window.Blockly.FieldDropdown([
                     [localize('most appearing'), 'most'],
@@ -1273,7 +1292,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             this.getField(names.moneyValue)?.setVisible(showValue);
             this.getInput(names.recoveryInput)?.setVisible(
                 showRecoveryMode &&
-                    ((this.getFieldValue('PREDICTION_MODE') || 'normal') === 'hedging') &&
+                    (this.getFieldValue('PREDICTION_MODE') || 'normal') === 'hedging' &&
                     ((this.getFieldValue('HEDGE_MODE') || 'standard') === 'custom' || index < 2)
             );
         }
@@ -1358,13 +1377,16 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             (this.getFieldValue('PREDICTION_MODE') || 'normal') === 'hedging' &&
             (this.getFieldValue('HEDGE_ENTRY_TRIGGER_MODE') || 'none') === 'strategy_condition' &&
             (this.getFieldValue('HEDGE_ENTRY_CONDITION_SOURCE_VALUE') || 'digits') === 'digits';
-        const usesValue = ['equal', 'not_equal', 'over', 'under'].includes(operator);
+        const usesValue = HEDGE_ENTRY_VALUE_OPERATORS.has(operator);
+        const usesCustomGroup = operator === 'within_group';
         const isMatch = operator === 'match';
         const customTarget = matchTarget === 'custom';
         const groupTarget = matchTarget === 'top_group' || matchTarget === 'bottom_group';
 
         this.getField('HEDGE_ENTRY_CONDITION_VALUE_LABEL')?.setVisible(digitsConditionVisible && usesValue);
         this.getField('HEDGE_ENTRY_CONDITION_VALUE')?.setVisible(digitsConditionVisible && usesValue);
+        this.getField('HEDGE_ENTRY_CONDITION_GROUP_LABEL')?.setVisible(digitsConditionVisible && usesCustomGroup);
+        this.getField('HEDGE_ENTRY_CONDITION_CUSTOM_GROUP')?.setVisible(digitsConditionVisible && usesCustomGroup);
         this.getInput('HEDGE_ENTRY_MATCH_TARGET')?.setVisible(digitsConditionVisible && isMatch);
         this.getField('HEDGE_ENTRY_MATCH_DIGIT_LABEL')?.setVisible(customTarget);
         this.getField('HEDGE_ENTRY_MATCH_DIGIT')?.setVisible(customTarget);
@@ -1386,13 +1408,9 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         this.getField('HEDGE_ENTRY_REAPPEARANCE_LABEL')?.setVisible(hasReappearance);
         this.getField('HEDGE_ENTRY_REAPPEARANCE_TICKS')?.setVisible(hasReappearance);
         this.getField('HEDGE_ENTRY_REAPPEARANCE_TICKS_LABEL')?.setVisible(hasReappearance);
-        const breakoutLandingEnabled =
-            this.getFieldValue('HEDGE_ENTRY_BREAKOUT_LANDING_ENABLED') === 'TRUE';
-        const reappearanceLandingEnabled =
-            this.getFieldValue('HEDGE_ENTRY_REAPPEARANCE_LANDING_ENABLED') === 'TRUE';
-        this.getInput('HEDGE_ENTRY_BREAKOUT_LANDING_TOGGLE')?.setVisible(
-            strategyConditionVisible && hasBreakout
-        );
+        const breakoutLandingEnabled = this.getFieldValue('HEDGE_ENTRY_BREAKOUT_LANDING_ENABLED') === 'TRUE';
+        const reappearanceLandingEnabled = this.getFieldValue('HEDGE_ENTRY_REAPPEARANCE_LANDING_ENABLED') === 'TRUE';
+        this.getInput('HEDGE_ENTRY_BREAKOUT_LANDING_TOGGLE')?.setVisible(strategyConditionVisible && hasBreakout);
         this.getInput('HEDGE_ENTRY_REAPPEARANCE_LANDING_TOGGLE')?.setVisible(
             strategyConditionVisible && hasReappearance
         );
@@ -1402,10 +1420,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         this.getInput('HEDGE_ENTRY_REAPPEARANCE_LANDING_RULE')?.setVisible(
             strategyConditionVisible && hasReappearance && reappearanceLandingEnabled
         );
-        this.updateEntryLandingRuleFields(
-            'BREAKOUT',
-            this.getFieldValue('HEDGE_ENTRY_BREAKOUT_LANDING_TYPE') || 'any'
-        );
+        this.updateEntryLandingRuleFields('BREAKOUT', this.getFieldValue('HEDGE_ENTRY_BREAKOUT_LANDING_TYPE') || 'any');
         this.updateEntryLandingRuleFields(
             'REAPPEARANCE',
             this.getFieldValue('HEDGE_ENTRY_REAPPEARANCE_LANDING_TYPE') || 'any'
@@ -1925,10 +1940,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
         mode: block.getFieldValue('SYNCHRONIZED_ENTRY_TIMEFRAME') || 'DEFAULT',
         customInterval: Math.max(
             1,
-            Math.min(
-                31536000,
-                Number(block.getFieldValue('SYNCHRONIZED_ENTRY_CUSTOM_SECONDS')) || 60
-            )
+            Math.min(31536000, Number(block.getFieldValue('SYNCHRONIZED_ENTRY_CUSTOM_SECONDS')) || 60)
         ),
         blockId: block.id,
     };
@@ -2102,6 +2114,10 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
             countMode: block.getFieldValue('HEDGE_ENTRY_CONDITION_COUNT_MODE') || 'exact',
             operator: block.getFieldValue('HEDGE_ENTRY_CONDITION_OPERATOR') || 'equal',
             value: Math.max(0, Math.min(9, Number(block.getFieldValue('HEDGE_ENTRY_CONDITION_VALUE')) || 0)),
+            groupPreset: 'custom',
+            customGroup:
+                normalizeCustomDigitGroupText(block.getFieldValue('HEDGE_ENTRY_CONDITION_CUSTOM_GROUP')) ||
+                DEFAULT_HEDGE_ENTRY_DIGIT_GROUP,
             matchTarget: block.getFieldValue('HEDGE_ENTRY_MATCH_TARGET_VALUE') || 'custom',
             matchDigit: Math.max(0, Math.min(9, Number(block.getFieldValue('HEDGE_ENTRY_MATCH_DIGIT')) || 0)),
             matchLookback: Math.max(
@@ -2146,29 +2162,21 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
                 1,
                 Math.min(20, Number(block.getFieldValue('HEDGE_ENTRY_REAPPEARANCE_TICKS')) || 1)
             ),
-            breakoutLandingEnabled:
-                block.getFieldValue('HEDGE_ENTRY_BREAKOUT_LANDING_ENABLED') === 'TRUE',
+            breakoutLandingEnabled: block.getFieldValue('HEDGE_ENTRY_BREAKOUT_LANDING_ENABLED') === 'TRUE',
             breakoutLanding: {
                 type: block.getFieldValue('HEDGE_ENTRY_BREAKOUT_LANDING_TYPE') || 'any',
-                value: Math.max(
-                    0,
-                    Math.min(9, Number(block.getFieldValue('HEDGE_ENTRY_BREAKOUT_LANDING_VALUE')) || 0)
-                ),
+                value: Math.max(0, Math.min(9, Number(block.getFieldValue('HEDGE_ENTRY_BREAKOUT_LANDING_VALUE')) || 0)),
                 rank: block.getFieldValue('HEDGE_ENTRY_BREAKOUT_LANDING_RANK') || 'most_1',
                 lookback: Math.max(
                     10,
-                    Math.min(
-                        20000,
-                        Number(block.getFieldValue('HEDGE_ENTRY_BREAKOUT_LANDING_LOOKBACK')) || 1000
-                    )
+                    Math.min(20000, Number(block.getFieldValue('HEDGE_ENTRY_BREAKOUT_LANDING_LOOKBACK')) || 1000)
                 ),
                 groupSize: Math.max(
                     1,
                     Math.min(10, Number(block.getFieldValue('HEDGE_ENTRY_BREAKOUT_LANDING_GROUP_SIZE')) || 2)
                 ),
             },
-            reappearanceLandingEnabled:
-                block.getFieldValue('HEDGE_ENTRY_REAPPEARANCE_LANDING_ENABLED') === 'TRUE',
+            reappearanceLandingEnabled: block.getFieldValue('HEDGE_ENTRY_REAPPEARANCE_LANDING_ENABLED') === 'TRUE',
             reappearanceLanding: {
                 type: block.getFieldValue('HEDGE_ENTRY_REAPPEARANCE_LANDING_TYPE') || 'any',
                 value: Math.max(
@@ -2178,10 +2186,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
                 rank: block.getFieldValue('HEDGE_ENTRY_REAPPEARANCE_LANDING_RANK') || 'most_1',
                 lookback: Math.max(
                     10,
-                    Math.min(
-                        20000,
-                        Number(block.getFieldValue('HEDGE_ENTRY_REAPPEARANCE_LANDING_LOOKBACK')) || 1000
-                    )
+                    Math.min(20000, Number(block.getFieldValue('HEDGE_ENTRY_REAPPEARANCE_LANDING_LOOKBACK')) || 1000)
                 ),
                 groupSize: Math.max(
                     1,

@@ -7,7 +7,9 @@ import { api_base } from '../../api/api-base';
 import { getDirection, getLastDigit } from '../utils/helpers';
 import { notify } from '../utils/broadcast';
 import {
+    matchesPredictionHedgeDigitCondition,
     matchesPredictionHedgeLandingRule,
+    normalizePredictionHedgeCondition,
     resolveRankedDigitMatch,
 } from '../utils/prediction-hedge-runtime';
 import { expectPositiveInteger } from '../utils/sanitize';
@@ -268,13 +270,17 @@ export default Engine =>
             const mode = String(config?.mode || 'none');
             if (config?.autoMarketMonitor && !runtime.internalEvaluation) {
                 const candidate = this.predictionHedgeAutoMarketCandidate;
-                if (!candidate || candidate.consumed) return false;
+                const monitor = this.predictionHedgeAutoMarketMonitor;
+                if (!candidate || candidate.consumed || monitor?.purchasePending) return false;
 
                 candidate.consumed = true;
-                this.symbol = candidate.symbol;
-                if (this.options) this.options.symbol = candidate.symbol;
-                if (this.tradeOptions) this.tradeOptions.symbol = candidate.symbol;
-                window.BinaryBotOverrideSymbol = candidate.symbol;
+                candidate.consumedAt = Date.now();
+                this.predictionHedgeAutoMarketPurchaseContext = {
+                    symbol: candidate.symbol,
+                    displayName: candidate.displayName,
+                    tickKey: candidate.tickKey,
+                    digits: Array.isArray(candidate.digits) ? [...candidate.digits] : [],
+                };
                 notify(
                     'journal__text--info',
                     `${candidate.displayName || candidate.symbol}: confirmed custom hedge entry selected for synchronized execution.`,
@@ -334,31 +340,14 @@ export default Engine =>
             }
 
             if (mode === 'strategy_condition') {
-                const condition = config?.condition || {};
+                const condition = normalizePredictionHedgeCondition(config?.condition);
                 const matchLookback = Math.max(
                     10,
                     Math.min(20000, Math.floor(Number(condition.matchLookback) || 1000))
                 );
                 const matchDigits = sourceDigits.slice(-matchLookback);
-                const matchesDigit = (digit, operator, value) => {
-                    const numericDigit = Number(digit);
-                    const numericValue = Math.max(0, Math.min(9, Math.floor(Number(value) || 0)));
-                    if (!Number.isFinite(numericDigit)) return false;
-                    if (operator === 'match') {
-                        return resolveRankedDigitMatch(
-                            matchDigits,
-                            condition.matchTarget,
-                            condition.matchGroupSize,
-                            condition.matchDigit
-                        ).includes(String(numericDigit));
-                    }
-                    if (operator === 'not_equal') return numericDigit !== numericValue;
-                    if (operator === 'even') return numericDigit % 2 === 0;
-                    if (operator === 'odd') return numericDigit % 2 !== 0;
-                    if (operator === 'over') return numericDigit > numericValue;
-                    if (operator === 'under') return numericDigit < numericValue;
-                    return numericDigit === numericValue;
-                };
+                const matchesDigit = (digit, operator, value) =>
+                    matchesPredictionHedgeDigitCondition(digit, { ...condition, operator, value }, matchDigits);
                 let setupMatched = false;
                 let currentConditionMatched = false;
 
@@ -402,11 +391,7 @@ export default Engine =>
                             return Math.abs(rankedPercentage - targetPercentage) <= tolerance;
                         });
                     } else {
-                        setupMatched = matchesDigit(
-                            rankedDigit,
-                            percentageOperator,
-                            condition.percentageValue
-                        );
+                        setupMatched = matchesDigit(rankedDigit, percentageOperator, condition.percentageValue);
                     }
 
                     if (condition.percentageLastDigitEnabled) {
@@ -421,9 +406,7 @@ export default Engine =>
                     currentConditionMatched = setupMatched;
                 } else {
                     const requiredCount = Math.max(1, Math.min(20000, Math.floor(Number(condition.count) || 2)));
-                    const conditionDigits = sourceDigits
-                        .slice(-Math.max(requiredCount + 1, 2))
-                        .map(String);
+                    const conditionDigits = sourceDigits.slice(-Math.max(requiredCount + 1, 2)).map(String);
                     let trailingMatches = 0;
                     for (let index = conditionDigits.length - 1; index >= 0; index--) {
                         if (!matchesDigit(conditionDigits[index], condition.operator, condition.value)) break;
@@ -447,6 +430,8 @@ export default Engine =>
                     countMode: condition.countMode,
                     operator: condition.operator,
                     value: condition.value,
+                    groupPreset: condition.groupPreset,
+                    customGroup: condition.customGroup,
                     matchTarget: condition.matchTarget,
                     matchDigit: condition.matchDigit,
                     matchLookback: condition.matchLookback,
@@ -479,8 +464,7 @@ export default Engine =>
                 }
                 const triggerState = stateContainer[stateProperty];
                 const rawTick = this.getCachedLastTickRaw();
-                const tickKey =
-                    runtime.tickKey || `${rawTick?.epoch || ''}:${rawTick?.quote ?? currentDigit}`;
+                const tickKey = runtime.tickKey || `${rawTick?.epoch || ''}:${rawTick?.quote ?? currentDigit}`;
                 const resetTriggerState = () => {
                     stateContainer[stateProperty] = null;
                 };

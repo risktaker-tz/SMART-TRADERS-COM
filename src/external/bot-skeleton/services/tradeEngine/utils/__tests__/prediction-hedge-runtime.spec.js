@@ -1,11 +1,90 @@
 import {
     applyCustomHedgeLegTradeOptions,
+    matchesPredictionHedgeDigitCondition,
     matchesPredictionHedgeLandingRule,
+    normalizePredictionHedgeCondition,
     normalizePredictionHedgeConfig,
+    parsePredictionHedgeDigitGroup,
     resolveLosingHedgeDirectionChange,
     resolveRankedDigitMatch,
     syncPredictionHedgeContractTypes,
 } from '../prediction-hedge-runtime';
+
+describe('prediction hedge custom IF conditions', () => {
+    it('parses the same comma-separated digit groups as Trading Lab', () => {
+        expect(parsePredictionHedgeDigitGroup('4, 0, 2, 4, 9, invalid, 12')).toEqual([0, 2, 4, 9]);
+        expect(parsePredictionHedgeDigitGroup('')).toEqual([]);
+    });
+
+    it('normalizes legacy and new condition values into one runtime shape', () => {
+        expect(
+            normalizePredictionHedgeCondition({
+                count: 3,
+                countMode: 'at_least',
+                operator: 'within_group',
+                customGroup: '4,0,2,4',
+            })
+        ).toMatchObject({
+            source: 'digits',
+            count: 3,
+            countMode: 'at_least',
+            operator: 'within_group',
+            value: 0,
+            groupPreset: 'custom',
+            customGroup: '0,2,4',
+        });
+        expect(normalizePredictionHedgeCondition({ operator: 'within_group', customGroup: '' })).toMatchObject({
+            operator: 'within_group',
+            customGroup: '0,1,2,3,4',
+        });
+    });
+
+    it('evaluates equal, barrier, and within-group filters using required user values', () => {
+        expect(matchesPredictionHedgeDigitCondition('5', { operator: 'equal', value: 5 })).toBe(true);
+        expect(matchesPredictionHedgeDigitCondition('5', { operator: 'equal', value: 4 })).toBe(false);
+        expect(matchesPredictionHedgeDigitCondition('7', { operator: 'above_barrier', value: 5 })).toBe(true);
+        expect(matchesPredictionHedgeDigitCondition('3', { operator: 'below_barrier', value: 5 })).toBe(true);
+        expect(
+            matchesPredictionHedgeDigitCondition('3', {
+                operator: 'within_group',
+                customGroup: '0,1,2,3,4',
+            })
+        ).toBe(true);
+        expect(
+            matchesPredictionHedgeDigitCondition('8', {
+                operator: 'within_group',
+                customGroup: '0,1,2,3,4',
+            })
+        ).toBe(false);
+    });
+
+    it('keeps auto-market and condition fields in normalized saved configuration', () => {
+        const config = normalizePredictionHedgeConfig({
+            enabled: true,
+            mode: 'custom',
+            contracts: ['DIGITOVER', 'DIGITUNDER'],
+            entryTrigger: {
+                mode: 'strategy_condition',
+                autoMarketMonitor: true,
+                condition: {
+                    operator: 'within_group',
+                    customGroup: '0,1,2,3,4',
+                    count: 4,
+                },
+            },
+        });
+
+        expect(config.entryTrigger).toMatchObject({
+            mode: 'strategy_condition',
+            autoMarketMonitor: true,
+            condition: {
+                operator: 'within_group',
+                customGroup: '0,1,2,3,4',
+                count: 4,
+            },
+        });
+    });
+});
 
 describe('prediction hedge landing confirmation', () => {
     const digits = ['1', '3', '3', '4', '7'];
@@ -22,16 +101,18 @@ describe('prediction hedge landing confirmation', () => {
 
     it('supports ranked and grouped landing rules from the same market buffer', () => {
         expect(
-            matchesPredictionHedgeLandingRule(
-                { type: 'ranked', rank: 'most_1', lookback: 10, groupSize: 2 },
-                ['3', '3', '7']
-            )
+            matchesPredictionHedgeLandingRule({ type: 'ranked', rank: 'most_1', lookback: 10, groupSize: 2 }, [
+                '3',
+                '3',
+                '7',
+            ])
         ).toBe(false);
         expect(
-            matchesPredictionHedgeLandingRule(
-                { type: 'ranked', rank: 'top_group', lookback: 10, groupSize: 2 },
-                ['3', '3', '7']
-            )
+            matchesPredictionHedgeLandingRule({ type: 'ranked', rank: 'top_group', lookback: 10, groupSize: 2 }, [
+                '3',
+                '3',
+                '7',
+            ])
         ).toBe(true);
     });
 });
