@@ -922,6 +922,12 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return shouldBypassPredictionHedgeSignal(this.getPredictionHedgeRecoveryState(symbol));
     }
 
+    isPredictionHedgeExecutionMarketLocked() {
+        const controller = this.predictionHedgeRecoveryController;
+        if (!controller?.enabled || !controller.activeSymbol) return false;
+        return shouldBypassPredictionHedgeSignal(this.getPredictionHedgeRecoveryState(controller.activeSymbol));
+    }
+
     acceptPredictionHedgeEntrySignal(symbol = '') {
         const controller = this.predictionHedgeRecoveryController;
         if (!controller?.enabled) return;
@@ -1090,6 +1096,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         debugPredictionHedgeAutoMarket('purchase-started', {
             symbol: context.symbol,
             tickKey: context.tickKey,
+            recoveryLocked: this.isPredictionHedgeExecutionMarketLocked(),
         });
         return { ...context, digits: Array.isArray(context.digits) ? [...context.digits] : [] };
     }

@@ -81,7 +81,7 @@ window.Blockly.Blocks.purchase = {
             }
             this.ensureShadowBlock();
         }
-        
+
         // Also validate on move events (when blocks are connected)
         if (event.type === window.Blockly.Events.BLOCK_MOVE && event.newParentId === this.id) {
             this.validateBulkCount(event);
@@ -152,7 +152,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase = block => {
     const purchaseContract =
         `(window.BinaryBotDynamicPurchaseContract || '${purchaseList}' || ` +
         `(window.BinaryBotPrivateContractTypes && window.BinaryBotPrivateContractTypes[0]) || 'CALL')`;
-    
+
     let purchaseCode;
     if (bulkEnabled) {
         const bulkCount = window.Blockly.JavaScript.javascriptGenerator.valueToCode(
@@ -178,6 +178,14 @@ if (
     )
 ) {
     ${purchaseCode}
+} else if (
+    window.BinaryBotUniversalEntryTrigger &&
+    window.BinaryBotUniversalEntryTrigger.autoMarketMonitor
+) {
+    // Yield while the parallel market workers are waiting for a confirmed
+    // candidate. Without this pause the before-purchase loop can starve the
+    // WebSocket messages that feed those workers.
+    sleep(window.BinaryBotPrivateFastTickExecutionEnabled ? 0.01 : 0.05);
 } else if (
     window.BinaryBotSynchronizedEntryConfig &&
     window.BinaryBotSynchronizedEntryConfig.enabled &&

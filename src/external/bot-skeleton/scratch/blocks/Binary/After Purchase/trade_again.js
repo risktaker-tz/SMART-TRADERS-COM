@@ -48,8 +48,12 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_again = () => {
             return false;
         }
         else {
+            var BinaryBotRecoveryMarketLocked =
+                typeof Bot.isPredictionHedgeExecutionMarketLocked === 'function' &&
+                Bot.isPredictionHedgeExecutionMarketLocked();
+
             // Auto market cycling - switch to next symbol if enabled
-            if (window.BinaryBotPrivateMarketCyclingEnabled && 
+            if (!BinaryBotRecoveryMarketLocked && window.BinaryBotPrivateMarketCyclingEnabled &&
                 window.BinaryBotPrivateMarketList && 
                 window.BinaryBotPrivateMarketList.length > 1) {
                 
