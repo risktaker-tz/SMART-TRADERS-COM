@@ -5,6 +5,7 @@ import { save_types } from '@/external/bot-skeleton/constants/save-type';
 import { addDynamicBlockToDOM } from '@/utils/xml-dom-quick-strategy';
 import { STRATEGIES } from '../pages/bot-builder/quick-strategy/config';
 import { TFormData } from '../pages/bot-builder/quick-strategy/types';
+import { formDataToConfirmation, generateConfirmationCode } from '../pages/bot-builder/quick-strategy/confirmation';
 import RootStore from './root-store';
 
 export type TActiveSymbol = {
@@ -228,8 +229,22 @@ export default class QuickStrategyStore implements IQuickStrategyStore {
 
         const block_string = window.Blockly.Xml.domToText(strategy_dom);
 
+        // ── Inject confirmation engine into before_purchase if enabled ──
+        const confirmationConfig = formDataToConfirmation(data);
+        const confirmationCode = generateConfirmationCode(confirmationConfig);
+        let final_block_string = block_string;
+        if (confirmationCode) {
+            final_block_string = block_string.replace(
+                /(BinaryBotPrivateBeforePurchase\s*=\s*function\s*BinaryBotPrivateBeforePurchase\(\)\s*\{)/,
+                `$1\n${confirmationCode}`
+            );
+        }
+
+        // Reset confirmation runtime state when loading new strategy
+        try { delete (window as any).__qsConfirmation; } catch(_e) {}
+
         if (silent) {
-            const xml = window.Blockly.utils.xml.textToDom(block_string);
+            const xml = window.Blockly.utils.xml.textToDom(final_block_string);
             const event_group = `analysis-load${Date.now()}`;
             if (workspace) {
                 try {
@@ -244,7 +259,7 @@ export default class QuickStrategyStore implements IQuickStrategyStore {
             }
         } else {
             await load({
-                block_string,
+                block_string: final_block_string,
                 file_name: selected_strategy.label,
                 workspace,
                 from: save_types.UNSAVED,

@@ -4,6 +4,7 @@ import React from 'react';
 import { useStore } from '@/hooks/useStore';
 import { observer } from 'mobx-react-lite';
 import './quick-strategy.scss';
+import './confirmation/qs-confirmation.scss';
 import SymbolSelect from './selects/symbol';
 import TradeTypeSelect from './selects/trade-type';
 import ContractTypeSelect from './selects/contract-type';
@@ -17,6 +18,12 @@ import { useFormikContext } from 'formik';
 import { useDevice } from '@deriv-com/ui';
 import GrowthRateSelect from './selects/growth-rate-type';
 import SellConditions from './selects/sell-conditions';
+import QsConfirmationEditor from './confirmation/qs-confirmation-editor';
+import {
+    formDataToConfirmation,
+    confirmationToFormData,
+    type QSConfirmationConfig,
+} from './confirmation';
 
 const QuickStrategyForm = observer(() => {
     const { quick_strategy } = useStore();
@@ -247,7 +254,36 @@ const QuickStrategyForm = observer(() => {
         });
     };
 
-    return <div>{renderForm()}</div>;
+    // ── Confirmation state (managed outside Formik for complex nested object) ──
+    const [confirmationConfig, setConfirmationConfig] = React.useState<QSConfirmationConfig>(
+        () => {
+            try {
+                const saved = JSON.parse(localStorage.getItem('qs-fields') ?? '{}');
+                return formDataToConfirmation(saved);
+            } catch {
+                return formDataToConfirmation({});
+            }
+        },
+    );
+
+    const handleConfirmationChange = (newConfig: QSConfirmationConfig) => {
+        setConfirmationConfig(newConfig);
+        // Also sync individual fields into form_data for the store
+        const formData = confirmationToFormData(newConfig);
+        Object.entries(formData).forEach(([key, value]) => {
+            onChange(key, value);
+        });
+    };
+
+    return (
+        <div>
+            {renderForm()}
+            <QsConfirmationEditor
+                confirmation={confirmationConfig}
+                onChange={handleConfirmationChange}
+            />
+        </div>
+    );
 });
 
 export default QuickStrategyForm;
