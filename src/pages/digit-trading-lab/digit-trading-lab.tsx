@@ -42,6 +42,8 @@ import {
     ExecutionMode,
     FixedEntryPointMode,
     FixedEntryPointSource,
+    FixedConfirmationMode,
+    FixedLandingRule,
     formatCountdown,
     getDerivContractType,
     getDigitMarkets,
@@ -522,6 +524,8 @@ const DigitTradingLabInner = () => {
     });
     const fixedEntrySmartStateRef = useRef<Partial<Record<DigitContractType, FixedEntrySmartState>>>({});
     const fixedEntryManualRevisionRef = useRef<Partial<Record<DigitContractType, number>>>({});
+    const fixedConfirmationPhaseRef = useRef<Partial<Record<DigitContractType, string>>>({});
+    const fixedConfirmationTickRef = useRef<Partial<Record<DigitContractType, number>>>({});
     const lastStrategySignalRef = useRef<Record<string, string>>({});
     const pendingStrategySignalsRef = useRef<StrategySignalCandidate[]>([]);
     const strategyRuntimeRef = useRef<Record<string, StrategyChainRuntimeState>>({});
@@ -1411,6 +1415,130 @@ const DigitTradingLabInner = () => {
                     direction === 'bullish' ? Number(candle.close) > Number(candle.open) : Number(candle.close) < Number(candle.open),
                 );
             } catch { matched = false; }
+        }
+
+        // ── Confirmation state machine (mirrors Trading Lab's confirmation phases) ──
+        const confirmation = entry.confirmation;
+        if (confirmation.mode !== 'none') {
+            const phase = fixedConfirmationPhaseRef.current[ct] || 'idle';
+            const confirmTick = fixedConfirmationTickRef.current[ct] || 0;
+
+            if (!matched && phase === 'idle') return false;
+
+            if (phase === 'idle' && matched) {
+                // Entry point matched — transition to confirmation phase
+                if (['exact_same', 'at_least_same', 'exact_opposite', 'at_least_opposite', 'sequence_breakout'].includes(confirmation.mode)) {
+                    // Movement-based confirmation: check tick direction
+                    const dir = confirmation.referenceDirection;
+                    const count = confirmation.count;
+                    const recentQuotes = numericQuotes.slice(-(count + 1));
+                    let confirmMatched = false;
+                    if (confirmation.mode === 'exact_same' || confirmation.mode === 'sequence_breakout') {
+                        confirmMatched = recentQuotes.length === count + 1 && recentQuotes.slice(1).every((q, i) =>
+                            dir === 'rise' ? q > recentQuotes[i] : q < recentQuotes[i]);
+                    } else if (confirmation.mode === 'at_least_same') {
+                        confirmMatched = recentQuotes.length >= 2 && recentQuotes.slice(1).filter((q, i) =>
+                            dir === 'rise' ? q > recentQuotes[i] : q < recentQuotes[i]).length >= count;
+                    } else {
+                        confirmMatched = recentQuotes.length >= 2 && recentQuotes.slice(1).filter((q, i) =>
+                            dir === 'rise' ? q < recentQuotes[i] : q > recentQuotes[i]).length >= count;
+                    }
+                    if (confirmMatched) {
+                        fixedConfirmationPhaseRef.current[ct] = 'confirmed';
+                    }
+                    return false;
+                }
+                if (['digit_sequence_breakout', 'breakout_reappearance', 'breakout_reappearance_second_breakout'].includes(confirmation.mode)) {
+                    // Digit breakout confirmation: track ticks
+                    fixedConfirmationPhaseRef.current[ct] = 'breakout';
+                    fixedConfirmationTickRef.current[ct] = 0;
+                    return false;
+                }
+                if (confirmation.mode === 'candle_pattern' || confirmation.mode === 'candle_timing') {
+                    // For candle-based confirmations, pass through immediately
+                    // (these use external signals from the market analysis subsystem)
+                    fixedConfirmationPhaseRef.current[ct] = 'confirmed';
+                }
+            }
+
+            if (phase === 'breakout') {
+                fixedConfirmationTickRef.current[ct] = (fixedConfirmationTickRef.current[ct] || 0) + 1;
+                const tickCount = fixedConfirmationTickRef.current[ct] || 1;
+                if (tickCount >= confirmation.timeoutTicks) {
+                    // Timeout — reset
+                    fixedConfirmationPhaseRef.current[ct] = 'idle';
+                    fixedConfirmationTickRef.current[ct] = 0;
+                    return false;
+                }
+                // Check if digit broke out of the barrier
+                if (latestDigit !== null) {
+                    const brokeOut = confirmation.landingEnabled
+                        ? checkFixedLandingMatch(latestDigit, confirmation.landing, digitsRef.current)
+                        : true;
+                    if (brokeOut) {
+                        if (confirmation.mode === 'digit_sequence_breakout') {
+                            fixedConfirmationPhaseRef.current[ct] = 'confirmed';
+                            return false;
+                        }
+                        fixedConfirmationPhaseRef.current[ct] = 'reappearance';
+                        fixedConfirmationTickRef.current[ct] = 0;
+                        return false;
+                    }
+                }
+                return false;
+            }
+
+            if (phase === 'reappearance') {
+                fixedConfirmationTickRef.current[ct] = (fixedConfirmationTickRef.current[ct] || 0) + 1;
+                const tickCount = fixedConfirmationTickRef.current[ct] || 1;
+                if (tickCount >= confirmation.reappearanceTimeoutTicks) {
+                    fixedConfirmationPhaseRef.current[ct] = 'idle';
+                    fixedConfirmationTickRef.current[ct] = 0;
+                    return false;
+                }
+                // Reappearance: digit comes back into barrier range
+                if (latestDigit !== null && barrierRef.current !== undefined) {
+                    const isInside = (config.prediction === 'over' && latestDigit <= barrierRef.current) ||
+                        (config.prediction === 'under' && latestDigit >= barrierRef.current);
+                    if (isInside) {
+                        if (confirmation.mode === 'breakout_reappearance') {
+                            fixedConfirmationPhaseRef.current[ct] = 'confirmed';
+                            return false;
+                        }
+                        fixedConfirmationPhaseRef.current[ct] = 'second_breakout';
+                        fixedConfirmationTickRef.current[ct] = 0;
+                        return false;
+                    }
+                }
+                return false;
+            }
+
+            if (phase === 'second_breakout') {
+                fixedConfirmationTickRef.current[ct] = (fixedConfirmationTickRef.current[ct] || 0) + 1;
+                const tickCount = fixedConfirmationTickRef.current[ct] || 1;
+                if (tickCount >= confirmation.secondBreakoutTimeoutTicks) {
+                    fixedConfirmationPhaseRef.current[ct] = 'idle';
+                    fixedConfirmationTickRef.current[ct] = 0;
+                    return false;
+                }
+                if (latestDigit !== null) {
+                    const brokeOut = confirmation.reappearanceLandingEnabled
+                        ? checkFixedLandingMatch(latestDigit, confirmation.reappearanceLanding, digitsRef.current)
+                        : true;
+                    if (brokeOut) {
+                        fixedConfirmationPhaseRef.current[ct] = 'confirmed';
+                        return false;
+                    }
+                }
+                return false;
+            }
+
+            if (phase === 'confirmed') {
+                // Confirmation passed — reset and allow trade
+                fixedConfirmationPhaseRef.current[ct] = 'idle';
+                fixedConfirmationTickRef.current[ct] = 0;
+                // Fall through to manual/smart logic below
+            }
         }
 
         if (entry.mode === 'manual') {
@@ -2438,6 +2566,8 @@ const DigitTradingLabInner = () => {
         conditionSnapshotRef.current[ct] = null;
         delete fixedEntrySmartStateRef.current[ct];
         delete fixedEntryManualRevisionRef.current[ct];
+        delete fixedConfirmationPhaseRef.current[ct];
+        delete fixedConfirmationTickRef.current[ct];
         if (ct === 'matches_differs') autoConditionResultRef.current = null;
         if (ct === 'strategy_builder') {
             lastStrategySignalRef.current = {};
@@ -2527,6 +2657,8 @@ const DigitTradingLabInner = () => {
         conditionSnapshotRef.current[ct] = null;
         delete fixedEntrySmartStateRef.current[ct];
         delete fixedEntryManualRevisionRef.current[ct];
+        delete fixedConfirmationPhaseRef.current[ct];
+        delete fixedConfirmationTickRef.current[ct];
         if (ct === 'matches_differs') autoConditionResultRef.current = null;
         if (ct === 'strategy_builder') {
             lastStrategySignalRef.current = {};
@@ -6769,6 +6901,42 @@ interface TradingPanelProps {
     lockExecutionMode?: boolean;
 }
 
+const checkFixedLandingMatch = (digit: number, landing: FixedLandingRule, _allDigits: number[]): boolean => {
+    switch (landing.type) {
+        case 'any_odd': return digit % 2 !== 0;
+        case 'any_even': return digit % 2 === 0;
+        case 'above': return digit > (landing.value ?? 5);
+        case 'below': return digit < (landing.value ?? 5);
+        case 'exact': return digit === landing.value;
+        case 'group': {
+            const groups: Record<string, number[]> = {
+                low_0_4: [0, 1, 2, 3, 4],
+                mid_3_6: [3, 4, 5, 6],
+                high_5_9: [5, 6, 7, 8, 9],
+            };
+            const group = landing.groupPreset === 'custom' && landing.customGroup
+                ? landing.customGroup.split(',').map(Number).filter(n => !isNaN(n) && n >= 0 && n <= 9)
+                : groups[landing.groupPreset] || [];
+            return group.includes(digit);
+        }
+        case 'ranked':
+        default: return true;
+    }
+};
+
+const usesFixedMovementConfirmation = (mode: string) =>
+    ['exact_same', 'at_least_same', 'exact_opposite', 'at_least_opposite', 'sequence_breakout'].includes(mode);
+const usesFixedDigitBreakoutConfirmation = (mode: string) =>
+    ['digit_sequence_breakout', 'breakout_reappearance', 'breakout_reappearance_second_breakout'].includes(mode);
+const usesFixedReappearanceConfirmation = (mode: string) =>
+    ['breakout_reappearance', 'breakout_reappearance_second_breakout'].includes(mode);
+const usesFixedConfirmationLanding = (mode: string) =>
+    mode === 'sequence_breakout' || usesFixedDigitBreakoutConfirmation(mode);
+const usesFixedCandlePatternConfirmation = (mode: string) =>
+    mode === 'candle_pattern';
+const usesFixedCandleTimingConfirmation = (mode: string) =>
+    mode === 'candle_timing';
+
 const FixedEntryPointEditor: React.FC<{
     contractType: DigitContractType;
     config: ContractTypeConfig;
@@ -6867,9 +7035,167 @@ const FixedEntryPointEditor: React.FC<{
                     )}
                 </div>
             )}
+            {entry.enabled && (
+                <details className='dtl__strategy-block-confirmation'>
+                    <summary>{entry.confirmation.mode === 'none' ? 'No confirmation (optional)' : 'Edit confirmation'}</summary>
+                    <div className='dtl__strategy-block-confirmation-body'>
+                        <div className='dtl__strategy-composer dtl__strategy-composer--nested'>
+                            <span className='dtl__strategy-keyword'>ENTRY CONFIRMATION</span>
+                            <DropdownField
+                                label='Entry confirmation'
+                                value={entry.confirmation.mode}
+                                options={CONFIRMATION_MODE_OPTIONS}
+                                onChange={value => update({ confirmation: { ...entry.confirmation, mode: value as FixedConfirmationMode } })}
+                                noLabel
+                            />
+                            {usesFixedMovementConfirmation(entry.confirmation.mode) && (
+                                <>
+                                    <NumberField label='Confirmation ticks' value={entry.confirmation.count} onChange={value => update({ confirmation: { ...entry.confirmation, count: Math.round(value) } })} min={1} max={100} step={1} noLabel />
+                                    <span className='dtl__strategy-word'>TICKS RELATIVE TO</span>
+                                    <DropdownField label='Reference direction' value={entry.confirmation.referenceDirection} options={[{ value: 'rise', label: 'Rise' }, { value: 'fall', label: 'Fall' }]} onChange={value => update({ confirmation: { ...entry.confirmation, referenceDirection: value as 'rise' | 'fall' } })} noLabel />
+                                </>
+                            )}
+                            {usesFixedDigitBreakoutConfirmation(entry.confirmation.mode) && (
+                                <>
+                                    <span className='dtl__strategy-word'>BREAKOUT WITHIN</span>
+                                    <NumberField label='Confirmation time limit' value={entry.confirmation.timeoutTicks} onChange={value => update({ confirmation: { ...entry.confirmation, timeoutTicks: Math.round(value) } })} min={1} max={1000} step={1} noLabel />
+                                    <span className='dtl__strategy-word'>TICKS</span>
+                                </>
+                            )}
+                            {usesFixedReappearanceConfirmation(entry.confirmation.mode) && (
+                                <>
+                                    <span className='dtl__strategy-word'>REAPPEAR WITHIN</span>
+                                    <NumberField label='Reappearance time limit' value={entry.confirmation.reappearanceTimeoutTicks} onChange={value => update({ confirmation: { ...entry.confirmation, reappearanceTimeoutTicks: Math.round(value) } })} min={1} max={1000} step={1} noLabel />
+                                    <span className='dtl__strategy-word'>TICKS</span>
+                                </>
+                            )}
+                            {entry.confirmation.mode === 'breakout_reappearance_second_breakout' && (
+                                <>
+                                    <span className='dtl__strategy-word'>SECOND BREAKOUT WITHIN</span>
+                                    <NumberField label='Second breakout time limit' value={entry.confirmation.secondBreakoutTimeoutTicks} onChange={value => update({ confirmation: { ...entry.confirmation, secondBreakoutTimeoutTicks: Math.round(value) } })} min={1} max={1000} step={1} noLabel />
+                                    <span className='dtl__strategy-word'>TICKS</span>
+                                </>
+                            )}
+                            {usesFixedCandleTimingConfirmation(entry.confirmation.mode) && (
+                                <>
+                                    <span className='dtl__strategy-word'>ENTER IN THE</span>
+                                    <DropdownField label='Candle entry segment' value={entry.confirmation.timingSegment} options={[{ value: 'beginning', label: 'First' }, { value: 'ending', label: 'Last' }]} onChange={value => update({ confirmation: { ...entry.confirmation, timingSegment: value as 'beginning' | 'ending' } })} noLabel />
+                                    <NumberField label='Entry window' value={entry.confirmation.timingWindow} onChange={value => update({ confirmation: { ...entry.confirmation, timingWindow: Math.round(value) } })} min={1} max={60} step={1} noLabel />
+                                    <DropdownField label='Entry window unit' value={entry.confirmation.timingWindowUnit} options={[{ value: 's', label: 'Seconds' }, { value: 'm', label: 'Minutes' }, { value: 'h', label: 'Hours' }, { value: 'd', label: 'Days' }]} onChange={value => update({ confirmation: { ...entry.confirmation, timingWindowUnit: value as 's' | 'm' | 'h' | 'd' } })} noLabel />
+                                    <span className='dtl__strategy-word'>OF LIVE</span>
+                                    <NumberField label='Live candle timeframe' value={entry.confirmation.timingTimeframe} onChange={value => update({ confirmation: { ...entry.confirmation, timingTimeframe: Math.round(value) } })} min={1} max={9999} step={1} noLabel />
+                                    <DropdownField label='Live candle timeframe unit' value={entry.confirmation.timingTimeframeUnit} options={[{ value: 's', label: 'Second Candle' }, { value: 'm', label: 'Minute Candle' }, { value: 'h', label: 'Hour Candle' }, { value: 'd', label: 'Day Candle' }]} onChange={value => update({ confirmation: { ...entry.confirmation, timingTimeframeUnit: value as 's' | 'm' | 'h' | 'd' } })} noLabel />
+                                    <label className='dtl__strategy-check dtl__strategy-check--inline'>
+                                        <input type='checkbox' checked={entry.confirmation.timingOncePerCandle} onChange={event => update({ confirmation: { ...entry.confirmation, timingOncePerCandle: event.target.checked } })} />
+                                        <span>Once per candle</span>
+                                    </label>
+                                </>
+                            )}
+                            {usesFixedCandlePatternConfirmation(entry.confirmation.mode) && (
+                                <>
+                                    <DropdownField label='Candle pattern' value={entry.confirmation.candlePattern} options={CANDLE_PATTERN_OPTIONS} onChange={value => update({ confirmation: { ...entry.confirmation, candlePattern: value as 'bullish' | 'bearish' } })} noLabel />
+                                    <span className='dtl__strategy-word'>ON CLOSED</span>
+                                    <NumberField label='Pattern timeframe' value={entry.confirmation.candleTimeframe} onChange={value => update({ confirmation: { ...entry.confirmation, candleTimeframe: Math.round(value) } })} min={1} max={9999} step={1} noLabel />
+                                    <DropdownField label='Pattern timeframe unit' value={entry.confirmation.candleTimeframeUnit} options={[{ value: 's', label: 'Seconds' }, { value: 'm', label: 'Minutes' }, { value: 'h', label: 'Hours' }, { value: 'd', label: 'Days' }]} onChange={value => update({ confirmation: { ...entry.confirmation, candleTimeframeUnit: value as 's' | 'm' | 'h' | 'd' } })} noLabel />
+                                    <details className='dtl__strategy-advanced-settings'>
+                                        <summary>Pattern thresholds</summary>
+                                        <div className='dtl__strategy-settings-grid'>
+                                            <NumberField label='Minimum body %' value={entry.confirmation.minimumBodyPercent} onChange={value => update({ confirmation: { ...entry.confirmation, minimumBodyPercent: value } })} min={0} max={100} step={0.1} />
+                                            <NumberField label='Wick to body ratio' value={entry.confirmation.wickToBodyRatio} onChange={value => update({ confirmation: { ...entry.confirmation, wickToBodyRatio: value } })} min={0.1} max={100} step={0.1} />
+                                            <NumberField label='Neutral body maximum %' value={entry.confirmation.maximumNeutralBodyPercent} onChange={value => update({ confirmation: { ...entry.confirmation, maximumNeutralBodyPercent: value } })} min={0} max={100} step={0.1} />
+                                        </div>
+                                    </details>
+                                </>
+                            )}
+                        </div>
+                        {usesFixedConfirmationLanding(entry.confirmation.mode) && (
+                            <>
+                                <span className='dtl__strategy-landing-label'>BREAKOUT AND REAPPEARANCE LANDING CONDITION</span>
+                                <label className='dtl__strategy-landing-toggle'>
+                                    <input type='checkbox' checked={entry.confirmation.landingEnabled} onChange={event => update({ confirmation: { ...entry.confirmation, landingEnabled: event.target.checked } })} />
+                                    <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                                    <span className='dtl__strategy-word'>BREAKOUT</span>
+                                    <span className='dtl__strategy-landing-status'>{entry.confirmation.landingEnabled ? 'Enabled' : 'Optional'}</span>
+                                </label>
+                                {entry.confirmation.landingEnabled && (
+                                    <FixedLandingRuleEditor
+                                        label='BREAKOUT LANDS ON'
+                                        landing={entry.confirmation.landing}
+                                        onChange={landing => update({ confirmation: { ...entry.confirmation, landing } })}
+                                    />
+                                )}
+                                {usesFixedReappearanceConfirmation(entry.confirmation.mode) && (
+                                    <>
+                                        <label className='dtl__strategy-landing-toggle'>
+                                            <input type='checkbox' checked={entry.confirmation.reappearanceLandingEnabled} onChange={event => update({ confirmation: { ...entry.confirmation, reappearanceLandingEnabled: event.target.checked } })} />
+                                            <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                                            <span className='dtl__strategy-word'>REAPPEARANCE</span>
+                                            <span className='dtl__strategy-landing-status'>{entry.confirmation.reappearanceLandingEnabled ? 'Enabled' : 'Optional'}</span>
+                                        </label>
+                                        {entry.confirmation.reappearanceLandingEnabled && (
+                                            <FixedLandingRuleEditor
+                                                label='REAPPEARANCE LANDS ON'
+                                                landing={entry.confirmation.reappearanceLanding}
+                                                onChange={reappearanceLanding => update({ confirmation: { ...entry.confirmation, reappearanceLanding } })}
+                                            />
+                                        )}
+                                    </>
+                                )}
+                            </>
+                        )}
+                    </div>
+                </details>
+            )}
         </section>
     );
 };
+
+const FixedLandingRuleEditor: React.FC<{
+    landing: FixedLandingRule;
+    onChange: (landing: FixedLandingRule) => void;
+    label?: string;
+}> = ({ landing, onChange, label = 'LANDS ON' }) => (
+    <div className='dtl__strategy-composer dtl__strategy-composer--nested'>
+        <span className='dtl__strategy-keyword'>{label}</span>
+        <div className='dtl__strategy-control dtl__strategy-control--condition'>
+            <DropdownField
+                label='Landing rule'
+                value={landing.type}
+                options={LANDING_RULE_OPTIONS}
+                onChange={value => onChange({ ...landing, type: value as FixedLandingRule['type'] })}
+                noLabel
+            />
+        </div>
+        {landingRequiresValue(landing.type) && (
+            <div className='dtl__strategy-control dtl__strategy-control--number'>
+                <NumberField label='Landing digit' value={landing.value} onChange={value => onChange({ ...landing, value: Math.round(value) })} min={0} max={9} step={1} noLabel />
+            </div>
+        )}
+        {landingRequiresGroup(landing.type) && (
+            <>
+                <div className='dtl__strategy-control dtl__strategy-control--group'>
+                    <DropdownField label='Landing digit group' value={landing.groupPreset} options={DIGIT_GROUP_OPTIONS} onChange={value => onChange({ ...landing, groupPreset: value as FixedLandingRule['groupPreset'] })} noLabel />
+                </div>
+                {landing.groupPreset === 'custom' && (
+                    <div className='dtl__strategy-control dtl__strategy-control--custom'>
+                        <InlineTextField label='Custom landing digits' value={landing.customGroup} onChange={value => onChange({ ...landing, customGroup: value })} placeholder='e.g. 1,3,7' />
+                    </div>
+                )}
+            </>
+        )}
+        {landing.type === 'ranked' && (
+            <>
+                <span className='dtl__strategy-word'>FROM LAST</span>
+                <div className='dtl__strategy-control dtl__strategy-control--sample'>
+                    <NumberField label='Landing percentage sample' value={landing.percentageLookback} onChange={value => onChange({ ...landing, percentageLookback: Math.round(value) })} min={10} max={20000} step={1} noLabel />
+                </div>
+                <div className='dtl__strategy-control dtl__strategy-control--rank'>
+                    <DropdownField label='Landing ranked digit' value={landing.rank} options={PERCENTAGE_RANK_OPTIONS} onChange={value => onChange({ ...landing, rank: value })} noLabel />
+                </div>
+            </>
+        )}
+    </div>
+);
 
 const TradingPanel: React.FC<TradingPanelProps> = ({
     contractType, config, session, updateConfig,

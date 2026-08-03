@@ -21,6 +21,89 @@ export type FixedDigitTrigger =
     | `top_${2 | 3 | 4 | 5}`
     | `bottom_${2 | 3 | 4 | 5}`;
 
+export type FixedConfirmationMode =
+    | 'none'
+    | 'exact_same'
+    | 'at_least_same'
+    | 'exact_opposite'
+    | 'at_least_opposite'
+    | 'sequence_breakout'
+    | 'digit_sequence_breakout'
+    | 'breakout_reappearance'
+    | 'breakout_reappearance_second_breakout'
+    | 'candle_pattern'
+    | 'candle_timing';
+
+export type FixedLandingRuleType = 'any_odd' | 'any_even' | 'above' | 'below' | 'exact' | 'group' | 'ranked';
+
+export interface FixedLandingRule {
+    type: FixedLandingRuleType;
+    value: number;
+    groupPreset: 'low_0_4' | 'mid_3_6' | 'high_5_9' | 'custom';
+    customGroup: string;
+    rank: string;
+    percentageLookback: number;
+}
+
+export interface FixedConfirmationConfig {
+    mode: FixedConfirmationMode;
+    referenceDirection: 'rise' | 'fall';
+    count: number;
+    timeoutTicks: number;
+    reappearanceTimeoutTicks: number;
+    secondBreakoutTimeoutTicks: number;
+    landingEnabled: boolean;
+    landing: FixedLandingRule;
+    reappearanceLandingEnabled: boolean;
+    reappearanceLanding: FixedLandingRule;
+    candlePattern: 'bullish' | 'bearish';
+    candleTimeframe: number;
+    candleTimeframeUnit: 's' | 'm' | 'h' | 'd';
+    minimumBodyPercent: number;
+    wickToBodyRatio: number;
+    maximumNeutralBodyPercent: number;
+    timingSegment: 'beginning' | 'ending';
+    timingWindow: number;
+    timingWindowUnit: 's' | 'm' | 'h' | 'd';
+    timingTimeframe: number;
+    timingTimeframeUnit: 's' | 'm' | 'h' | 'd';
+    timingOncePerCandle: boolean;
+}
+
+const DEFAULT_FIXED_LANDING_RULE: FixedLandingRule = {
+    type: 'any_odd',
+    value: 5,
+    groupPreset: 'low_0_4',
+    customGroup: '1,3,5,7,9',
+    rank: 'most_1',
+    percentageLookback: 1000,
+};
+
+const DEFAULT_FIXED_CONFIRMATION: FixedConfirmationConfig = {
+    mode: 'none',
+    referenceDirection: 'rise',
+    count: 2,
+    timeoutTicks: 10,
+    reappearanceTimeoutTicks: 10,
+    secondBreakoutTimeoutTicks: 10,
+    landingEnabled: false,
+    landing: { ...DEFAULT_FIXED_LANDING_RULE },
+    reappearanceLandingEnabled: false,
+    reappearanceLanding: { ...DEFAULT_FIXED_LANDING_RULE },
+    candlePattern: 'bullish',
+    candleTimeframe: 1,
+    candleTimeframeUnit: 'm',
+    minimumBodyPercent: 20,
+    wickToBodyRatio: 2,
+    maximumNeutralBodyPercent: 20,
+    timingSegment: 'ending',
+    timingWindow: 5,
+    timingWindowUnit: 's',
+    timingTimeframe: 1,
+    timingTimeframeUnit: 'm',
+    timingOncePerCandle: true,
+};
+
 export interface FixedEntryPointConfig {
     enabled: boolean;
     mode: FixedEntryPointMode;
@@ -36,6 +119,7 @@ export interface FixedEntryPointConfig {
     candleTimeframe: number;
     candleTimeframeUnit: 's' | 'm' | 'h' | 'd';
     analysisWindowSeconds: number;
+    confirmation: FixedConfirmationConfig;
 }
 export type DurationUnit = 't' | 's' | 'm' | 'h' | 'd';
 export type ActivationTrigger = 'loss' | 'win' | 'recovery_win' | 'drawdown' | 'total_trades' | 'profit_target';
@@ -124,6 +208,7 @@ export const DEFAULT_ENTRY_POINT: FixedEntryPointConfig = {
     candleTimeframe: 1,
     candleTimeframeUnit: 'm',
     analysisWindowSeconds: 15,
+    confirmation: { ...DEFAULT_FIXED_CONFIRMATION },
 };
 
 export const DEFAULT_CONFIG: ContractTypeConfig = {
@@ -1133,7 +1218,7 @@ const mergeStoredConfig = (
     ...DEFAULT_CONFIG,
     ...defaults,
     ...stored,
-    entryPoint: { ...DEFAULT_ENTRY_POINT, ...stored?.entryPoint },
+    entryPoint: { ...DEFAULT_ENTRY_POINT, ...stored?.entryPoint, confirmation: { ...DEFAULT_FIXED_CONFIRMATION, ...stored?.entryPoint?.confirmation } },
 });
 
 export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> {
