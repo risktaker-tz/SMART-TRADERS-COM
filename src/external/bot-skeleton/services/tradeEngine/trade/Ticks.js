@@ -388,6 +388,14 @@ export default Engine =>
                 return true;
             }
             if (this.canEvaluatePredictionHedgeSignal?.(runtimeSymbol) === false) return false;
+            if (
+                mode === 'default_strategy' &&
+                config?.autoMarketMonitor &&
+                !runtime.internalEvaluation &&
+                this.stageDefaultBotStrategyImmediateExecution?.()
+            ) {
+                return true;
+            }
             if (config?.autoMarketMonitor && !runtime.internalEvaluation) {
                 const candidate = this.predictionHedgeAutoMarketCandidate;
                 const monitor = this.predictionHedgeAutoMarketMonitor;
@@ -400,14 +408,33 @@ export default Engine =>
                     displayName: candidate.displayName,
                     tickKey: candidate.tickKey,
                     digits: Array.isArray(candidate.digits) ? [...candidate.digits] : [],
+                    actions: Array.isArray(candidate.actions) ? candidate.actions.map(action => ({ ...action })) : [],
+                    actionIndex: candidate.actionIndex || 0,
+                    pathId: candidate.pathId || '',
+                    signalKey: candidate.signalKey || '',
                 };
+                if (Array.isArray(candidate.actions) && candidate.actions.length) {
+                    this.defaultBotStrategyPendingExecution = {
+                        actions: candidate.actions.map(action => ({ ...action })),
+                        actionIndex: candidate.actionIndex || 0,
+                        pathId: candidate.pathId || '',
+                        signalKey: candidate.signalKey || candidate.tickKey,
+                        symbol: candidate.symbol,
+                    };
+                }
                 this.acceptPredictionHedgeEntrySignal?.(candidate.symbol);
                 notify(
                     'journal__text--info',
-                    `${candidate.displayName || candidate.symbol}: confirmed custom hedge entry selected for synchronized execution.`,
+                    `${candidate.displayName || candidate.symbol}: confirmed Auto-Market signal selected for execution.`,
                     { replace_key: 'prediction-hedge-auto-market-selected' }
                 );
                 return true;
+            }
+            if (mode === 'default_strategy') {
+                return (
+                    this.evaluateDefaultBotStrategyEntry?.(config?.strategyConfig || this.defaultBotStrategyConfig) ===
+                    true
+                );
             }
             if (mode === 'none') {
                 this.acceptPredictionHedgeEntrySignal?.(runtimeSymbol);
@@ -1120,6 +1147,10 @@ export default Engine =>
 
         isSynchronizedEntry(rawConfig = {}, selectedContract = 'CALL', entryConfig = {}, entryConditionMatched = true) {
             if (!rawConfig?.enabled) {
+                return Boolean(entryConditionMatched);
+            }
+
+            if (entryConfig?.autoMarketMonitor && this.predictionHedgeAutoMarketPurchaseContext?.symbol) {
                 return Boolean(entryConditionMatched);
             }
 

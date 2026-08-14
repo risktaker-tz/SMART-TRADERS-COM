@@ -2191,11 +2191,66 @@ export default Engine =>
                 });
         }
 
-        purchase(contract_type) {
+        purchaseDefaultStrategyActions(fallback_contract_type) {
+            const pending = this.defaultBotStrategyPendingExecution;
+            const actions =
+                Array.isArray(pending?.actions) && pending.actions.length
+                    ? pending.actions.map(action => ({ ...action }))
+                    : [{ contract: fallback_contract_type }];
+            const autoMarketPurchase = this.beginPredictionHedgeAutoMarketPurchase?.();
+            const clearPending = () => {
+                this.defaultBotStrategyPendingExecution = null;
+            };
+
+            this.logDefaultBotRuntime?.('strategy-purchase-dispatch', {
+                actionCount: actions.length,
+                contracts: actions.map(action => action.contract),
+                pathId: pending?.pathId || '',
+                symbol: autoMarketPurchase?.symbol || pending?.symbol || this.tradeOptions?.symbol || '',
+            });
+
+            return Promise.resolve(
+                this.purchase(actions[0].contract || fallback_contract_type, {
+                    autoMarketPurchase,
+                    strategyAction: actions[0],
+                    strategyExecution: pending,
+                })
+            ).finally(clearPending);
+        }
+
+        purchase(contract_type, runtime = {}) {
             // Prevent calling purchase twice
             if (this.store.getState().scope !== BEFORE_PURCHASE) {
                 return Promise.resolve();
             }
+
+            const autoMarketPurchase = runtime?.autoMarketPurchase || this.beginPredictionHedgeAutoMarketPurchase?.();
+            const strategyAction = runtime?.strategyAction || null;
+            const strategyExecution = runtime?.strategyExecution || null;
+            const effectiveTradeOptions = {
+                ...this.tradeOptions,
+                symbol:
+                    autoMarketPurchase?.symbol ||
+                    strategyExecution?.symbol ||
+                    this.tradeOptions?.symbol ||
+                    this.options?.symbol ||
+                    this.symbol,
+            };
+            if (strategyAction && strategyAction.prediction !== undefined) {
+                effectiveTradeOptions.prediction = strategyAction.prediction;
+            }
+            const finishAutoMarketPurchase = promise =>
+                autoMarketPurchase
+                    ? Promise.resolve(promise).finally(() =>
+                          this.completePredictionHedgeAutoMarketPurchase?.('single-purchase-request-finished')
+                      )
+                    : promise;
+
+            this.logDefaultBotRuntime?.('purchase-dispatch', {
+                contract: contract_type,
+                route: autoMarketPurchase ? 'auto-market-direct' : strategyAction ? 'strategy-direct' : 'legacy',
+                symbol: effectiveTradeOptions.symbol,
+            });
 
             // Change Direction button: swap to opposite direction if user toggled it
             if (window.BinaryBotDirectionReversed) {
@@ -2226,6 +2281,9 @@ export default Engine =>
                     this.bulkContractIds = [];
                 }
                 this.store.dispatch(purchaseSuccessful());
+                if (strategyExecution) {
+                    this.registerDefaultBotStrategyContract?.(buy.contract_id, strategyExecution);
+                }
                 if (this.options?.fastTickExecutionEnabled) {
                     this.prepareFastTickNextPurchase?.();
                 }
@@ -2247,7 +2305,7 @@ export default Engine =>
                 });
             };
 
-            if (this.is_proposal_subscription_required) {
+            if (this.is_proposal_subscription_required && !autoMarketPurchase && !strategyAction) {
                 let proposalInfo;
                 try {
                     proposalInfo = this.selectProposal(contract_type);
@@ -2259,6 +2317,11 @@ export default Engine =>
 
                 if (proposalInfo) {
                     const { id, askPrice } = proposalInfo;
+
+                    this.logDefaultBotRuntime?.('proposal-selected', {
+                        contract: contract_type,
+                        symbol: effectiveTradeOptions.symbol,
+                    });
 
                     const action = () => {
                         // Update accountInfo and token to ensure we use the current active account
@@ -2275,35 +2338,41 @@ export default Engine =>
                     });
 
                     if (!this.options.timeMachineEnabled) {
-                        return doUntilDone(action).then(onSuccess);
+                        return finishAutoMarketPurchase(doUntilDone(action).then(onSuccess));
                     }
 
-                    return recoverFromError(
-                        action,
-                        (errorCode, makeDelay) => {
-                            // if disconnected no need to resubscription (handled by live-api)
-                            if (errorCode !== 'DisconnectError') {
-                                this.renewProposalsAfterPurchase();
-                            } else {
-                                this.clearProposals();
-                            }
-
-                            const tryRevert = () => {
-                                const { scope, proposalsReady } = this.store.getState();
-                                if (scope === BEFORE_PURCHASE && proposalsReady) {
-                                    makeDelay().then(() => this.observer.emit('REVERT', 'before'));
-                                    unsubscribe();
+                    return finishAutoMarketPurchase(
+                        recoverFromError(
+                            action,
+                            (errorCode, makeDelay) => {
+                                // if disconnected no need to resubscription (handled by live-api)
+                                if (errorCode !== 'DisconnectError') {
+                                    this.renewProposalsAfterPurchase();
+                                } else {
+                                    this.clearProposals();
                                 }
-                            };
-                            tryRevert();
-                            const unsubscribe = this.store.subscribe(tryRevert);
-                        },
-                        ['PriceMoved', 'InvalidContractProposal'],
-                        delayIndex++
-                    ).then(onSuccess);
+
+                                const tryRevert = () => {
+                                    const { scope, proposalsReady } = this.store.getState();
+                                    if (scope === BEFORE_PURCHASE && proposalsReady) {
+                                        makeDelay().then(() => this.observer.emit('REVERT', 'before'));
+                                        unsubscribe();
+                                    }
+                                };
+                                tryRevert();
+                                const unsubscribe = this.store.subscribe(tryRevert);
+                            },
+                            ['PriceMoved', 'InvalidContractProposal'],
+                            delayIndex++
+                        ).then(onSuccess)
+                    );
                 }
             }
-            const trade_option = tradeOptionToBuy(contract_type, this.tradeOptions);
+            const trade_option = tradeOptionToBuy(contract_type, effectiveTradeOptions);
+            this.logDefaultBotRuntime?.('proposal-created', {
+                contract: contract_type,
+                symbol: effectiveTradeOptions.symbol,
+            });
             const action = () => {
                 return this.buyWithFastContractStream(trade_option);
             };
@@ -2312,30 +2381,32 @@ export default Engine =>
 
             contractStatus({
                 id: 'contract.purchase_sent',
-                data: this.tradeOptions.amount,
+                data: effectiveTradeOptions.amount,
             });
 
             if (!this.options.timeMachineEnabled) {
-                return doUntilDone(action).then(onSuccess);
+                return finishAutoMarketPurchase(doUntilDone(action).then(onSuccess));
             }
 
-            return recoverFromError(
-                action,
-                (errorCode, makeDelay) => {
-                    if (errorCode === 'DisconnectError') {
-                        this.clearProposals();
-                    }
-                    const unsubscribe = this.store.subscribe(() => {
-                        const { scope } = this.store.getState();
-                        if (scope === BEFORE_PURCHASE) {
-                            makeDelay().then(() => this.observer.emit('REVERT', 'before'));
-                            unsubscribe();
+            return finishAutoMarketPurchase(
+                recoverFromError(
+                    action,
+                    (errorCode, makeDelay) => {
+                        if (errorCode === 'DisconnectError') {
+                            this.clearProposals();
                         }
-                    });
-                },
-                ['PriceMoved', 'InvalidContractProposal'],
-                delayIndex++
-            ).then(onSuccess);
+                        const unsubscribe = this.store.subscribe(() => {
+                            const { scope } = this.store.getState();
+                            if (scope === BEFORE_PURCHASE) {
+                                makeDelay().then(() => this.observer.emit('REVERT', 'before'));
+                                unsubscribe();
+                            }
+                        });
+                    },
+                    ['PriceMoved', 'InvalidContractProposal'],
+                    delayIndex++
+                ).then(onSuccess)
+            );
         }
         purchaseBulk(contract_type, count) {
             const defaultBulkCount = 5;
@@ -2561,17 +2632,30 @@ export default Engine =>
                 }
             }
 
+            const strategyActions = Array.isArray(runtime?.strategyActions)
+                ? runtime.strategyActions.filter(action => action?.contract)
+                : [];
             const configuredContractTypes = Array.isArray(this.options?.contractTypes)
                 ? this.options.contractTypes
                 : [];
-            const contractTypes = configuredContractTypes.filter(Boolean);
+            const contractTypes = strategyActions.length
+                ? strategyActions.map(action => String(action.contract).toUpperCase())
+                : configuredContractTypes.filter(Boolean);
+
+            this.logDefaultBotRuntime?.('coordinated-purchase-dispatch', {
+                contracts: contractTypes,
+                strategyActionCount: strategyActions.length,
+                symbol: executionSymbol,
+            });
 
             if (contractTypes.length <= 1 && !this.predictionHedgeConfig?.enabled) {
-                return Promise.resolve(this.purchase(contractTypes[0] || fallback_contract_type)).finally(() => {
+                return Promise.resolve(
+                    this.purchase(contractTypes[0] || fallback_contract_type, {
+                        autoMarketPurchase,
+                        strategyAction: strategyActions[0],
+                    })
+                ).finally(() => {
                     this.configuredHedgePurchasePending = false;
-                    if (autoMarketPurchase) {
-                        this.completePredictionHedgeAutoMarketPurchase?.('single-purchase-request-finished');
-                    }
                 });
             }
 
@@ -2591,6 +2675,10 @@ export default Engine =>
                     date_start: coordinatedStartEpoch,
                     symbol: executionSymbol,
                 };
+                const strategyAction = strategyActions[index];
+                if (strategyAction?.prediction !== undefined) {
+                    coordinatedTradeOptions.prediction = strategyAction.prediction;
+                }
                 if (this.predictionHedgeConfig?.enabled) {
                     const normalizedContractType = String(contract_type).toUpperCase();
                     const predictionContracts = [
@@ -2707,6 +2795,7 @@ export default Engine =>
                                 this.purchaseConfiguredContracts(fallback_contract_type, {
                                     batchRetry: true,
                                     autoMarketPurchase,
+                                    strategyActions,
                                 })
                             );
                         }

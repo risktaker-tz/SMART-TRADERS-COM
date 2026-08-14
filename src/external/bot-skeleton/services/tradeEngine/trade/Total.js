@@ -55,6 +55,7 @@ export default Engine =>
                     symbol: contract.underlying || this.tradeOptions?.symbol || this.symbol,
                     hedge: false,
                 });
+                this.recordDefaultBotStrategyActionResult?.(contract);
             }
 
             accountStat.totalProfit = getRoundedNumber(Number(accountStat.totalProfit) + Number(profit), currency);

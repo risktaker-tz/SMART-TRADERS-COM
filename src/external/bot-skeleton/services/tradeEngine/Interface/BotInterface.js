@@ -59,6 +59,8 @@ const getBotInterface = tradeEngine => {
         purchase: contract_type => tradeEngine.purchase(contract_type),
         purchaseConfiguredContracts: fallback_contract_type =>
             tradeEngine.purchaseConfiguredContracts(fallback_contract_type),
+        purchaseDefaultStrategyActions: fallback_contract_type =>
+            tradeEngine.purchaseDefaultStrategyActions(fallback_contract_type),
         purchaseMultiMarketSynchronizedEntry: fallback_contract_type =>
             tradeEngine.purchaseMultiMarketSynchronizedEntry(fallback_contract_type),
         purchaseBulk: (contract_type, count) => tradeEngine.purchaseBulk(contract_type, count),
@@ -101,6 +103,7 @@ const getBotInterface = tradeEngine => {
         configureManagedMoneyManagement: config => tradeEngine.configureManagedMoneyManagement(config),
         configurePredictionHedge: config => tradeEngine.configurePredictionHedge(config),
         configureSynchronizedEntry: config => tradeEngine.configureSynchronizedEntry(config),
+        configureDefaultBotExecution: config => tradeEngine.configureDefaultBotExecution(config),
         isUniversalEntryTrigger: config => tradeEngine.isUniversalEntryTrigger(config),
         isPredictionHedgeExecutionMarketLocked: () => tradeEngine.isPredictionHedgeExecutionMarketLocked(),
         isSynchronizedEntry: (config, selectedContract, entryConfig, entryConditionMatched) =>

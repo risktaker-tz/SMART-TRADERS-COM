@@ -1,0 +1,642 @@
+import { localize } from '@deriv-com/translations';
+import { config } from '../../../../constants/config';
+import { plusIconDark } from '../../images';
+
+const PATH_CHECK = 'BinaryBotStrategyPath';
+const CONDITION_CHECK = 'BinaryBotStrategyCondition';
+const ACTION_CHECK = 'BinaryBotStrategyAction';
+
+const MANAGE_OPTIONS = [
+    [localize('Manage'), 'keep'],
+    [localize('Duplicate'), 'duplicate'],
+    [localize('Move up'), 'move_up'],
+    [localize('Move down'), 'move_down'],
+    [localize('Delete'), 'delete'],
+];
+
+const CONDITION_SOURCE_OPTIONS = [
+    [localize('Tick movements'), 'moves'],
+    [localize('Candles'), 'candles'],
+    [localize('Digits'), 'digits'],
+    [localize('Digit percentage'), 'percentage'],
+];
+
+const MOVEMENT_OPTIONS = [
+    [localize('Rise'), 'rise'],
+    [localize('Fall'), 'fall'],
+];
+
+const COUNT_MODE_OPTIONS = [
+    [localize('Exactly'), 'exact'],
+    [localize('Or more'), 'at_least'],
+];
+
+const DIGIT_OPERATOR_OPTIONS = [
+    [localize('Even'), 'even'],
+    [localize('Odd'), 'odd'],
+    [localize('Over X'), 'over'],
+    [localize('Under X'), 'under'],
+    [localize('Equal to X'), 'equal'],
+    [localize('Above barrier X'), 'above_barrier'],
+    [localize('Below barrier X'), 'below_barrier'],
+    [localize('Within group'), 'within_group'],
+];
+
+const PERCENTAGE_RANK_OPTIONS = [
+    ...Array.from({ length: 10 }, (_, index) => [
+        localize('{{rank}} most appearing', { rank: index + 1 }),
+        `most_${index + 1}`,
+    ]),
+    ...Array.from({ length: 10 }, (_, index) => [
+        localize('{{rank}} least appearing', { rank: index + 1 }),
+        `least_${index + 1}`,
+    ]),
+];
+
+const PERCENTAGE_TEST_OPTIONS = [
+    [localize('Is even'), 'even'],
+    [localize('Is odd'), 'odd'],
+    [localize('Is above X'), 'above'],
+    [localize('Is below X'), 'below'],
+    [localize('Is exactly X'), 'exact'],
+];
+
+const CANDLE_REFERENCE_OPTIONS = [
+    [localize('Last closed candle'), 'last'],
+    [localize('Current live candle'), 'current'],
+];
+
+const TIMEFRAME_UNIT_OPTIONS = [
+    [localize('seconds'), 's'],
+    [localize('minutes'), 'm'],
+    [localize('hours'), 'h'],
+    [localize('days'), 'd'],
+];
+
+const CANDLE_DIRECTION_OPTIONS = [
+    [localize('Bullish'), 'bullish'],
+    [localize('Bearish'), 'bearish'],
+];
+
+const CONFIRMATION_OPTIONS = [
+    [localize('No confirmation'), 'none'],
+    [localize('Confirm breakout'), 'breakout'],
+    [localize('Confirm breakout and reappearance'), 'breakout_reappearance'],
+];
+
+const LANDING_DIRECTION_OPTIONS = [
+    [localize('Any movement'), 'any'],
+    [localize('Rise'), 'rise'],
+    [localize('Fall'), 'fall'],
+];
+
+const ACTION_RESULT_OPTIONS = [
+    [localize('loss'), 'loss'],
+    [localize('win'), 'win'],
+    [localize('win or loss'), 'any'],
+];
+
+const ACTION_EXECUTION_OPTIONS = [
+    [localize('Immediately'), 'immediate'],
+    [localize('When conditions are met'), 'conditional'],
+];
+
+const ACTION_ROUTE_OPTIONS = [
+    [localize('Return to primary action'), 'primary'],
+    [localize('Stay on this action'), 'stay'],
+    [localize('Go to action X'), 'goto'],
+];
+
+const contractOptions = () => {
+    const seen = new Set();
+    return Object.values(config().opposites)
+        .flat()
+        .flatMap(contract => Object.entries(contract))
+        .filter(([value]) => {
+            if (seen.has(value)) return false;
+            seen.add(value);
+            return true;
+        })
+        .map(([value, label]) => [label, value]);
+};
+
+const predictionContracts = new Set(['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF', 'TICKHIGH', 'TICKLOW']);
+
+const copyFields = (source, target) => {
+    source.inputList.forEach(input =>
+        input.fieldRow.forEach(field => {
+            if (!field.name || !target.getField(field.name)) return;
+            try {
+                target.setFieldValue(source.getFieldValue(field.name), field.name);
+            } catch {
+                // A dynamic field may be temporarily hidden while its source selector is copied.
+            }
+        })
+    );
+    target.updateVisibleFields?.();
+};
+
+const insertAfter = (block, newBlock) => {
+    const next = block.getNextBlock();
+    block.nextConnection?.disconnect();
+    block.nextConnection?.connect(newBlock.previousConnection);
+    if (next) newBlock.nextConnection?.connect(next.previousConnection);
+};
+
+const cloneStatementChain = (source, targetConnection) => {
+    let currentSource = source;
+    let previousClone = null;
+    while (currentSource) {
+        const clone = currentSource.workspace.newBlock(currentSource.type);
+        clone.initSvg();
+        copyFields(currentSource, clone);
+        if (previousClone) previousClone.nextConnection?.connect(clone.previousConnection);
+        else targetConnection?.connect(clone.previousConnection);
+        if (currentSource.type === 'default_bot_strategy_path') {
+            cloneStatementChain(
+                currentSource.getInputTargetBlock('CONDITIONS'),
+                clone.getInput('CONDITIONS')?.connection
+            );
+            cloneStatementChain(currentSource.getInputTargetBlock('ACTIONS'), clone.getInput('ACTIONS')?.connection);
+        }
+        clone.renderEfficiently?.();
+        previousClone = clone;
+        currentSource = currentSource.getNextBlock();
+    }
+    return previousClone;
+};
+
+const duplicateBlock = block => {
+    const clone = block.workspace.newBlock(block.type);
+    clone.initSvg();
+    copyFields(block, clone);
+    if (block.type === 'default_bot_strategy_path') {
+        cloneStatementChain(block.getInputTargetBlock('CONDITIONS'), clone.getInput('CONDITIONS')?.connection);
+        cloneStatementChain(block.getInputTargetBlock('ACTIONS'), clone.getInput('ACTIONS')?.connection);
+    }
+    insertAfter(block, clone);
+    clone.renderEfficiently?.();
+    refreshStrategyLabels(clone);
+};
+
+const moveBlockUp = block => {
+    const previous = block.getPreviousBlock();
+    if (!previous) return;
+    const before = previous.previousConnection?.targetConnection;
+    const after = block.getNextBlock();
+    previous.previousConnection?.disconnect();
+    previous.nextConnection?.disconnect();
+    block.nextConnection?.disconnect();
+    before?.connect(block.previousConnection);
+    block.nextConnection?.connect(previous.previousConnection);
+    if (after) previous.nextConnection?.connect(after.previousConnection);
+    refreshStrategyLabels(block);
+};
+
+const manageBlock = (block, action) => {
+    if (!block || action === 'keep') return;
+    if (action === 'duplicate') duplicateBlock(block);
+    if (action === 'move_up') moveBlockUp(block);
+    if (action === 'move_down' && block.getNextBlock()) moveBlockUp(block.getNextBlock());
+    if (action === 'delete') block.dispose(true);
+    refreshStrategyLabels(block.getSurroundParent?.() || block.getPreviousBlock?.());
+};
+
+const createManageField = block =>
+    new window.Blockly.FieldDropdown(MANAGE_OPTIONS, value => {
+        if (value !== 'keep') window.setTimeout(() => manageBlock(block, value), 0);
+        return 'keep';
+    });
+
+const appendSibling = block => {
+    const sibling = block.workspace.newBlock(block.type);
+    sibling.initSvg();
+    if (block.type === 'default_bot_strategy_condition') sibling.setFieldValue('moves', 'SOURCE');
+    if (block.type === 'default_bot_strategy_action') sibling.setFieldValue('CALL', 'CONTRACT');
+    insertAfter(block, sibling);
+    sibling.updateVisibleFields?.();
+    sibling.renderEfficiently?.();
+    refreshStrategyLabels(sibling);
+};
+
+const getChainFirst = block => {
+    let current = block;
+    while (current?.getPreviousBlock()) current = current.getPreviousBlock();
+    return current;
+};
+
+export const refreshStrategyLabels = block => {
+    const surroundingPath = block?.type === 'default_bot_strategy_path' ? block : block?.getSurroundParent?.();
+    const firstPath = getChainFirst(surroundingPath?.type === 'default_bot_strategy_path' ? surroundingPath : null);
+    let path = firstPath;
+    let pathIndex = 0;
+    while (path) {
+        path.getField('PATH_PREFIX')?.setValue(pathIndex === 0 ? localize('IF PATH') : localize('OR IF PATH'));
+        let condition = path.getInputTargetBlock('CONDITIONS');
+        let conditionIndex = 0;
+        while (condition) {
+            condition
+                .getField('CONDITION_PREFIX')
+                ?.setValue(conditionIndex === 0 ? localize('IF') : localize('AND IF'));
+            condition = condition.getNextBlock();
+            conditionIndex += 1;
+        }
+        let action = path.getInputTargetBlock('ACTIONS');
+        let actionIndex = 0;
+        const actionCount = (() => {
+            let count = 0;
+            let item = action;
+            while (item) {
+                count += 1;
+                item = item.getNextBlock();
+            }
+            return count;
+        })();
+        while (action) {
+            action
+                .getField('ACTION_PREFIX')
+                ?.setValue(
+                    actionIndex === 0
+                        ? localize('THEN execute action #1')
+                        : localize('NEXT action #{{number}}', { number: actionIndex + 1 })
+                );
+            action.updateChainFields?.(actionIndex, actionCount);
+            action = action.getNextBlock();
+            actionIndex += 1;
+        }
+        path = path.getNextBlock();
+        pathIndex += 1;
+    }
+};
+
+window.Blockly.Blocks.default_bot_strategy_path = {
+    init() {
+        this.appendDummyInput('HEADER')
+            .appendField(localize('IF PATH'), 'PATH_PREFIX')
+            .appendField(
+                new window.Blockly.FieldDropdown([
+                    [localize('Follow block to block'), 'sequential'],
+                    [localize('Custom confirmation route'), 'custom'],
+                ]),
+                'CHAIN_MODE'
+            )
+            .appendField(createManageField(this), 'MANAGE')
+            .appendField(
+                new window.Blockly.FieldImage(plusIconDark, 24, 24, '+', () => appendSibling(this)),
+                'ADD_PATH'
+            );
+        this.appendStatementInput('CONDITIONS').setCheck(CONDITION_CHECK).appendField(localize('Setup conditions'));
+        this.appendStatementInput('ACTIONS').setCheck(ACTION_CHECK).appendField(localize('Trade actions'));
+        this.setPreviousStatement(true, PATH_CHECK);
+        this.setNextStatement(true, PATH_CHECK);
+        this.setInputsInline(false);
+        this.setColour(175);
+        this.setTooltip(localize('A complete IF or OR IF strategy path.'));
+    },
+    onchange(event) {
+        if (event?.type === window.Blockly.Events.BLOCK_CHANGE && event.blockId === this.id) {
+            let condition = this.getInputTargetBlock('CONDITIONS');
+            while (condition) {
+                condition.updateVisibleFields?.();
+                condition = condition.getNextBlock();
+            }
+        }
+        if (!this.workspace?.isDragging?.()) refreshStrategyLabels(this);
+    },
+};
+
+window.Blockly.Blocks.default_bot_strategy_condition = {
+    init() {
+        this.appendDummyInput('HEADER')
+            .appendField(localize('IF'), 'CONDITION_PREFIX')
+            .appendField(
+                new window.Blockly.FieldDropdown(CONDITION_SOURCE_OPTIONS, value => {
+                    window.setTimeout(() => this.updateVisibleFields(value), 0);
+                    return value;
+                }),
+                'SOURCE'
+            )
+            .appendField(createManageField(this), 'MANAGE')
+            .appendField(
+                new window.Blockly.FieldImage(plusIconDark, 24, 24, '+', () => appendSibling(this)),
+                'ADD_CONDITION'
+            );
+        this.appendDummyInput('MOVEMENT_RULE')
+            .appendField(localize('LAST'))
+            .appendField(new window.Blockly.FieldNumber(2, 1, 20000, 1), 'LOOKBACK')
+            .appendField(new window.Blockly.FieldDropdown(COUNT_MODE_OPTIONS), 'COUNT_MODE')
+            .appendField(localize('ticks are'))
+            .appendField(new window.Blockly.FieldDropdown(MOVEMENT_OPTIONS), 'MOVEMENT');
+        this.appendDummyInput('DIGIT_RULE')
+            .appendField(localize('LAST'))
+            .appendField(new window.Blockly.FieldNumber(2, 1, 20000, 1), 'DIGIT_LOOKBACK')
+            .appendField(new window.Blockly.FieldDropdown(COUNT_MODE_OPTIONS), 'DIGIT_COUNT_MODE')
+            .appendField(localize('digits are'))
+            .appendField(
+                new window.Blockly.FieldDropdown(DIGIT_OPERATOR_OPTIONS, value => {
+                    window.setTimeout(() => this.updateVisibleFields(undefined, value), 0);
+                    return value;
+                }),
+                'DIGIT_OPERATOR'
+            );
+        this.appendDummyInput('DIGIT_VALUE')
+            .appendField(localize('X'))
+            .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), 'DIGIT_VALUE_NUMBER');
+        this.appendDummyInput('DIGIT_GROUP')
+            .appendField(localize('Group'))
+            .appendField(new window.Blockly.FieldTextInput('0,1,2,3,4'), 'DIGIT_GROUP_VALUE');
+        this.appendDummyInput('PERCENTAGE_RULE')
+            .appendField(localize('In last'))
+            .appendField(new window.Blockly.FieldNumber(1000, 10, 20000, 1), 'PERCENTAGE_LOOKBACK')
+            .appendField(localize('ticks'))
+            .appendField(new window.Blockly.FieldDropdown(PERCENTAGE_RANK_OPTIONS), 'PERCENTAGE_RANK')
+            .appendField(new window.Blockly.FieldDropdown(PERCENTAGE_TEST_OPTIONS), 'PERCENTAGE_TEST');
+        this.appendDummyInput('PERCENTAGE_VALUE')
+            .appendField(localize('X'))
+            .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), 'PERCENTAGE_VALUE_NUMBER');
+        this.appendDummyInput('CANDLE_RULE')
+            .appendField(new window.Blockly.FieldDropdown(CANDLE_REFERENCE_OPTIONS), 'CANDLE_REFERENCE')
+            .appendField(localize('on'))
+            .appendField(new window.Blockly.FieldNumber(1, 1, 9999, 1), 'CANDLE_TIMEFRAME')
+            .appendField(new window.Blockly.FieldDropdown(TIMEFRAME_UNIT_OPTIONS), 'CANDLE_TIMEFRAME_UNIT')
+            .appendField(localize('is'))
+            .appendField(new window.Blockly.FieldDropdown(CANDLE_DIRECTION_OPTIONS), 'CANDLE_DIRECTION');
+        this.appendDummyInput('CONFIRMATION')
+            .appendField(localize('Then'))
+            .appendField(
+                new window.Blockly.FieldDropdown(CONFIRMATION_OPTIONS, value => {
+                    window.setTimeout(() => this.updateVisibleFields(undefined, undefined, value), 0);
+                    return value;
+                }),
+                'CONFIRMATION_MODE'
+            );
+        this.appendDummyInput('BREAKOUT_RULE')
+            .appendField(localize('Breakout lands on'))
+            .appendField(new window.Blockly.FieldDropdown(LANDING_DIRECTION_OPTIONS), 'BREAKOUT_LANDING')
+            .appendField(localize('within'))
+            .appendField(new window.Blockly.FieldNumber(1, 1, 20000, 1), 'BREAKOUT_TIMEOUT')
+            .appendField(localize('ticks'));
+        this.appendDummyInput('REAPPEARANCE_RULE')
+            .appendField(localize('Reappearance lands on'))
+            .appendField(new window.Blockly.FieldDropdown(LANDING_DIRECTION_OPTIONS), 'REAPPEARANCE_LANDING')
+            .appendField(localize('within'))
+            .appendField(new window.Blockly.FieldNumber(1, 1, 20000, 1), 'REAPPEARANCE_TIMEOUT')
+            .appendField(localize('ticks'));
+        this.appendDummyInput('CUSTOM_ROUTE')
+            .appendField(localize('When confirmed'))
+            .appendField(
+                new window.Blockly.FieldDropdown([
+                    [localize('Continue to next block'), 'next'],
+                    [localize('Execute trade actions'), 'execute'],
+                    [localize('Reset this path'), 'reset'],
+                ]),
+                'CONFIRMED_ROUTE'
+            )
+            .appendField(localize('when expired'))
+            .appendField(
+                new window.Blockly.FieldDropdown([
+                    [localize('Reset this path'), 'reset'],
+                    [localize('Continue to next block'), 'next'],
+                ]),
+                'EXPIRED_ROUTE'
+            );
+        this.setPreviousStatement(true, CONDITION_CHECK);
+        this.setNextStatement(true, CONDITION_CHECK);
+        this.setInputsInline(false);
+        this.setColour(180);
+        this.updateVisibleFields();
+    },
+    updateVisibleFields(sourceValue, digitOperatorValue, confirmationValue) {
+        const source = sourceValue || this.getFieldValue('SOURCE') || 'moves';
+        const digitOperator = digitOperatorValue || this.getFieldValue('DIGIT_OPERATOR') || 'even';
+        const confirmation = confirmationValue || this.getFieldValue('CONFIRMATION_MODE') || 'none';
+        const parentPath = this.getSurroundParent?.();
+        this.getInput('MOVEMENT_RULE')?.setVisible(source === 'moves');
+        this.getInput('DIGIT_RULE')?.setVisible(source === 'digits');
+        this.getInput('DIGIT_VALUE')?.setVisible(
+            source === 'digits' && ['over', 'under', 'equal', 'above_barrier', 'below_barrier'].includes(digitOperator)
+        );
+        this.getInput('DIGIT_GROUP')?.setVisible(source === 'digits' && digitOperator === 'within_group');
+        this.getInput('PERCENTAGE_RULE')?.setVisible(source === 'percentage');
+        this.getInput('PERCENTAGE_VALUE')?.setVisible(
+            source === 'percentage' && ['above', 'below', 'exact'].includes(this.getFieldValue('PERCENTAGE_TEST'))
+        );
+        this.getInput('CANDLE_RULE')?.setVisible(source === 'candles');
+        this.getInput('BREAKOUT_RULE')?.setVisible(confirmation !== 'none');
+        this.getInput('REAPPEARANCE_RULE')?.setVisible(confirmation === 'breakout_reappearance');
+        this.getInput('CUSTOM_ROUTE')?.setVisible(parentPath?.getFieldValue?.('CHAIN_MODE') === 'custom');
+        if (this.rendered) this.render();
+    },
+    onchange(event) {
+        if (event?.type === window.Blockly.Events.BLOCK_CHANGE && event.blockId === this.id) {
+            this.updateVisibleFields();
+        }
+        if (!this.workspace?.isDragging?.()) refreshStrategyLabels(this);
+    },
+};
+
+window.Blockly.Blocks.default_bot_strategy_action = {
+    init() {
+        this.appendDummyInput('HEADER')
+            .appendField(localize('THEN execute'), 'ACTION_PREFIX')
+            .appendField(
+                new window.Blockly.FieldDropdown(contractOptions(), value => {
+                    window.setTimeout(() => this.updateVisibleFields(value), 0);
+                    return value;
+                }),
+                'CONTRACT'
+            )
+            .appendField(createManageField(this), 'MANAGE')
+            .appendField(
+                new window.Blockly.FieldImage(plusIconDark, 24, 24, '+', () => appendSibling(this)),
+                'ADD_ACTION'
+            );
+        this.appendDummyInput('PREDICTION')
+            .appendField(localize('Prediction X'))
+            .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), 'PREDICTION_VALUE');
+        this.appendDummyInput('CHAIN_TRIGGER')
+            .appendField(localize('Activate after action #'))
+            .appendField(new window.Blockly.FieldNumber(1, 1, 10, 1), 'ACTIVATE_AFTER_ACTION')
+            .appendField(localize('has'))
+            .appendField(new window.Blockly.FieldDropdown(ACTION_RESULT_OPTIONS), 'ACTIVATE_ON_RESULT')
+            .appendField(new window.Blockly.FieldNumber(1, 1, 1000, 1), 'ACTIVATE_ON_COUNT')
+            .appendField(localize('time(s)'))
+            .appendField(new window.Blockly.FieldDropdown(ACTION_EXECUTION_OPTIONS), 'ACTION_EXECUTION_MODE');
+        this.appendDummyInput('WIN_ROUTE')
+            .appendField(localize('After win'))
+            .appendField(
+                new window.Blockly.FieldDropdown(ACTION_ROUTE_OPTIONS, value => {
+                    window.setTimeout(() => this.updateChainFields(undefined, undefined, value), 0);
+                    return value;
+                }),
+                'ON_WIN_ROUTE'
+            )
+            .appendField(localize('#'), 'ON_WIN_TARGET_LABEL')
+            .appendField(new window.Blockly.FieldNumber(1, 1, 10, 1), 'ON_WIN_TARGET');
+        this.appendDummyInput('LOSS_ROUTE')
+            .appendField(localize('After loss'))
+            .appendField(
+                new window.Blockly.FieldDropdown(ACTION_ROUTE_OPTIONS, value => {
+                    window.setTimeout(() => this.updateChainFields(undefined, undefined, undefined, value), 0);
+                    return value;
+                }),
+                'ON_LOSS_ROUTE'
+            )
+            .appendField(localize('#'), 'ON_LOSS_TARGET_LABEL')
+            .appendField(new window.Blockly.FieldNumber(1, 1, 10, 1), 'ON_LOSS_TARGET');
+        this.appendDummyInput('DURATION_NOTE').appendField(localize('Use the Trade Options duration above'));
+        this.setPreviousStatement(true, ACTION_CHECK);
+        this.setNextStatement(true, ACTION_CHECK);
+        this.setInputsInline(false);
+        this.setColour(185);
+        this.updateVisibleFields();
+    },
+    updateVisibleFields(contractValue) {
+        const contract = contractValue || this.getFieldValue('CONTRACT') || 'CALL';
+        this.getInput('PREDICTION')?.setVisible(predictionContracts.has(contract));
+        this.updateChainFields();
+        if (this.rendered) this.render();
+    },
+    updateChainFields(actionIndex, actionCount, winRouteValue, lossRouteValue) {
+        const parentPath = this.getSurroundParent?.();
+        let current = parentPath?.getInputTargetBlock?.('ACTIONS');
+        let resolvedIndex = 0;
+        let resolvedCount = 0;
+        while (current) {
+            if (current === this) resolvedIndex = resolvedCount;
+            resolvedCount += 1;
+            current = current.getNextBlock();
+        }
+        const index = Number.isInteger(actionIndex) ? actionIndex : resolvedIndex;
+        const count = Number.isInteger(actionCount) ? actionCount : resolvedCount;
+        const chained = index > 0;
+        const winRoute = winRouteValue || this.getFieldValue('ON_WIN_ROUTE') || 'primary';
+        const lossRoute = lossRouteValue || this.getFieldValue('ON_LOSS_ROUTE') || 'primary';
+        this.getInput('CHAIN_TRIGGER')?.setVisible(chained);
+        this.getInput('WIN_ROUTE')?.setVisible(chained);
+        this.getInput('LOSS_ROUTE')?.setVisible(chained);
+        this.getField('ON_WIN_TARGET_LABEL')?.setVisible(chained && winRoute === 'goto');
+        this.getField('ON_WIN_TARGET')?.setVisible(chained && winRoute === 'goto');
+        this.getField('ON_LOSS_TARGET_LABEL')?.setVisible(chained && lossRoute === 'goto');
+        this.getField('ON_LOSS_TARGET')?.setVisible(chained && lossRoute === 'goto');
+        if (chained) {
+            const maximum = Math.max(1, count);
+            const previous = Math.min(maximum, Math.max(1, index));
+            if (Number(this.getFieldValue('ACTIVATE_AFTER_ACTION')) > maximum) {
+                this.setFieldValue(String(previous), 'ACTIVATE_AFTER_ACTION');
+            }
+        }
+        if (this.rendered) this.render();
+    },
+    onchange() {
+        if (!this.workspace?.isDragging?.()) {
+            refreshStrategyLabels(this);
+            this.updateVisibleFields();
+        }
+    },
+};
+
+const serializeCondition = block => ({
+    id: block.id,
+    source: block.getFieldValue('SOURCE') || 'moves',
+    lookback: Math.max(1, Math.floor(Number(block.getFieldValue('LOOKBACK')) || 2)),
+    countMode: block.getFieldValue('COUNT_MODE') || 'exact',
+    movement: block.getFieldValue('MOVEMENT') || 'rise',
+    digitLookback: Math.max(1, Math.floor(Number(block.getFieldValue('DIGIT_LOOKBACK')) || 2)),
+    digitCountMode: block.getFieldValue('DIGIT_COUNT_MODE') || 'exact',
+    digitOperator: block.getFieldValue('DIGIT_OPERATOR') || 'even',
+    digitValue: Math.max(0, Math.min(9, Number(block.getFieldValue('DIGIT_VALUE_NUMBER')) || 0)),
+    digitGroup: block.getFieldValue('DIGIT_GROUP_VALUE') || '0,1,2,3,4',
+    percentageLookback: Math.max(
+        10,
+        Math.min(20000, Math.floor(Number(block.getFieldValue('PERCENTAGE_LOOKBACK')) || 1000))
+    ),
+    percentageRank: block.getFieldValue('PERCENTAGE_RANK') || 'most_1',
+    percentageTest: block.getFieldValue('PERCENTAGE_TEST') || 'even',
+    percentageValue: Math.max(0, Math.min(9, Number(block.getFieldValue('PERCENTAGE_VALUE_NUMBER')) || 0)),
+    candleReference: block.getFieldValue('CANDLE_REFERENCE') || 'last',
+    candleTimeframe: Math.max(1, Math.floor(Number(block.getFieldValue('CANDLE_TIMEFRAME')) || 1)),
+    candleTimeframeUnit: block.getFieldValue('CANDLE_TIMEFRAME_UNIT') || 'm',
+    candleDirection: block.getFieldValue('CANDLE_DIRECTION') || 'bullish',
+    confirmation: {
+        mode: block.getFieldValue('CONFIRMATION_MODE') || 'none',
+        breakoutLanding: block.getFieldValue('BREAKOUT_LANDING') || 'any',
+        breakoutTimeout: Math.max(1, Math.floor(Number(block.getFieldValue('BREAKOUT_TIMEOUT')) || 1)),
+        reappearanceLanding: block.getFieldValue('REAPPEARANCE_LANDING') || 'any',
+        reappearanceTimeout: Math.max(1, Math.floor(Number(block.getFieldValue('REAPPEARANCE_TIMEOUT')) || 1)),
+    },
+    routes: {
+        confirmed: block.getFieldValue('CONFIRMED_ROUTE') || 'next',
+        expired: block.getFieldValue('EXPIRED_ROUTE') || 'reset',
+    },
+});
+
+const serializeActionRoute = (mode, target) =>
+    mode === 'goto' ? { goto: Math.max(0, Math.floor(Number(target) || 1) - 1) } : mode === 'stay' ? 'stay' : 'primary';
+
+const serializeAction = (block, index) => ({
+    id: block.id,
+    contract: block.getFieldValue('CONTRACT') || 'CALL',
+    prediction: Math.max(0, Math.min(9, Number(block.getFieldValue('PREDICTION_VALUE')) || 0)),
+    activateAfterAction:
+        index > 0 ? Math.max(0, Math.floor(Number(block.getFieldValue('ACTIVATE_AFTER_ACTION')) || 1) - 1) : 0,
+    activateOnResult: block.getFieldValue('ACTIVATE_ON_RESULT') || 'loss',
+    activateOnCount: Math.max(1, Math.floor(Number(block.getFieldValue('ACTIVATE_ON_COUNT')) || 1)),
+    executionMode: block.getFieldValue('ACTION_EXECUTION_MODE') || 'immediate',
+    onWinRoute: serializeActionRoute(block.getFieldValue('ON_WIN_ROUTE'), block.getFieldValue('ON_WIN_TARGET')),
+    onLossRoute: serializeActionRoute(block.getFieldValue('ON_LOSS_ROUTE'), block.getFieldValue('ON_LOSS_TARGET')),
+});
+
+export const serializeStrategyPaths = (parentBlock, inputName) => {
+    const paths = [];
+    let pathBlock = parentBlock.getInputTargetBlock(inputName);
+    while (pathBlock) {
+        const conditions = [];
+        let conditionBlock = pathBlock.getInputTargetBlock('CONDITIONS');
+        while (conditionBlock) {
+            conditions.push(serializeCondition(conditionBlock));
+            conditionBlock = conditionBlock.getNextBlock();
+        }
+        const actions = [];
+        let actionBlock = pathBlock.getInputTargetBlock('ACTIONS');
+        while (actionBlock) {
+            actions.push(serializeAction(actionBlock, actions.length));
+            actionBlock = actionBlock.getNextBlock();
+        }
+        paths.push({
+            id: pathBlock.id,
+            chainMode: pathBlock.getFieldValue('CHAIN_MODE') || 'sequential',
+            conditions,
+            actions,
+        });
+        pathBlock = pathBlock.getNextBlock();
+    }
+    return paths;
+};
+
+export const ensureDefaultStrategyTree = (parentBlock, inputName, advanced = false) => {
+    const input = parentBlock.getInput(inputName);
+    if (!input?.connection || input.connection.targetBlock()) return;
+    const path = parentBlock.workspace.newBlock('default_bot_strategy_path');
+    const condition = parentBlock.workspace.newBlock('default_bot_strategy_condition');
+    const action = parentBlock.workspace.newBlock('default_bot_strategy_action');
+    path.initSvg();
+    condition.initSvg();
+    action.initSvg();
+    condition.setFieldValue('moves', 'SOURCE');
+    action.setFieldValue('CALL', 'CONTRACT');
+    input.connection.connect(path.previousConnection);
+    path.getInput('CONDITIONS')?.connection.connect(condition.previousConnection);
+    path.getInput('ACTIONS')?.connection.connect(action.previousConnection);
+    condition.updateVisibleFields();
+    action.updateVisibleFields();
+    path.renderEfficiently?.();
+    condition.renderEfficiently?.();
+    action.renderEfficiently?.();
+    if (advanced) path.setFieldValue('sequential', 'CHAIN_MODE');
+    refreshStrategyLabels(path);
+};
+
+window.Blockly.JavaScript.javascriptGenerator.forBlock.default_bot_strategy_path = () => '';
+window.Blockly.JavaScript.javascriptGenerator.forBlock.default_bot_strategy_condition = () => '';
+window.Blockly.JavaScript.javascriptGenerator.forBlock.default_bot_strategy_action = () => '';

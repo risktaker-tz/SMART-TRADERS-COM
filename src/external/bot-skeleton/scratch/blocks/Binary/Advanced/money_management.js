@@ -34,20 +34,24 @@ window.Blockly.Blocks.money_stake_module = {
             message0: localize('Stake %1'),
             message1: localize('Fixed stake %1'),
             message2: localize('Balance percentage %1'),
-            args0: [{
-                type: 'field_dropdown',
-                name: 'MODE',
-                options: [
-                    [localize('Fixed stake'), 'fixed'],
-                    [localize('Percentage of balance'), 'percentage'],
-                ],
-            }],
+            args0: [
+                {
+                    type: 'field_dropdown',
+                    name: 'MODE',
+                    options: [
+                        [localize('Fixed stake'), 'fixed'],
+                        [localize('Percentage of balance'), 'percentage'],
+                    ],
+                },
+            ],
             args1: [{ type: 'field_number', name: 'FIXED_STAKE', value: 1, min: 0.01, precision: 0.01 }],
             args2: [{ type: 'field_number', name: 'BALANCE_PERCENT', value: 10, min: 0.01, max: 100, precision: 0.01 }],
             output: 'Number',
             outputShape: window.Blockly.OUTPUT_SHAPE_ROUND,
             ...moneyBlockColours,
-            tooltip: localize('Caches either a fixed stake or a percentage of the current balance for trade execution.'),
+            tooltip: localize(
+                'Caches either a fixed stake or a percentage of the current balance for trade execution.'
+            ),
             category: window.Blockly.Categories.Advanced_Market,
         });
         this.getField('MODE').setValidator(value => {
@@ -85,15 +89,10 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.money_stake_module = bloc
 
 window.Blockly.Blocks.money_management_config = {
     init() {
-        this.jsonInit({
-            message0: localize('Money management %1'),
-            message1: localize('Apply after %1 consecutive %2'),
-            message2: '%1 %2',
-            message3: localize('Recovery method %1 value %2'),
-            args0: [{
-                type: 'field_dropdown',
-                name: 'SYSTEM',
-                options: [
+        this.appendDummyInput('SYSTEM_ROW')
+            .appendField(localize('Money management'))
+            .appendField(
+                new window.Blockly.FieldDropdown([
                     [localize('None'), 'none'],
                     [localize('Martingale X'), 'martingale'],
                     [localize('Percentage X'), 'percentage'],
@@ -101,44 +100,42 @@ window.Blockly.Blocks.money_management_config = {
                     [localize('Compound win'), 'compound_win'],
                     [localize('Compound loss'), 'compound_loss'],
                     [localize('Compound win + recovery reset'), 'cwr'],
-                ],
-            }],
-            args1: [
-                { type: 'field_number', name: 'TRIGGER_COUNT', value: 1, min: 1, precision: 1 },
-                {
-                    type: 'field_dropdown',
-                    name: 'TRIGGER',
-                    options: [
-                        [localize('win(s)'), 'win'],
-                        [localize('loss(es)'), 'loss'],
-                        [localize('recovery win(s)'), 'recovery_win'],
-                    ],
-                },
-            ],
-            args2: [
-                { type: 'field_label', name: 'PARAMETER_LABEL', text: localize('Value X') },
-                { type: 'field_number', name: 'PARAMETER', value: 2, min: 0.01, precision: 0.01 },
-            ],
-            args3: [
-                {
-                    type: 'field_dropdown',
-                    name: 'RECOVERY_MODE',
-                    options: [
-                        [localize('Martingale from base'), 'martingale'],
-                        [localize('Add from base'), 'add'],
-                        [localize('Percentage of balance'), 'percentage'],
-                    ],
-                },
-                { type: 'field_number', name: 'RECOVERY_PARAMETER', value: 2, min: 0.01, precision: 0.01 },
-            ],
-            previousStatement: null,
-            nextStatement: null,
-            ...moneyBlockColours,
-            tooltip: localize('Optional managed stake policy. None preserves the original fixed-stake behavior.'),
-            category: window.Blockly.Categories.Advanced_Market,
-        });
+                ]),
+                'SYSTEM'
+            );
+        this.appendDummyInput('TRIGGER_ROW')
+            .appendField(localize('Apply after'))
+            .appendField(new window.Blockly.FieldNumber(1, 1, undefined, 1), 'TRIGGER_COUNT')
+            .appendField(localize('consecutive'))
+            .appendField(
+                new window.Blockly.FieldDropdown([
+                    [localize('win(s)'), 'win'],
+                    [localize('loss(es)'), 'loss'],
+                    [localize('recovery win(s)'), 'recovery_win'],
+                ]),
+                'TRIGGER'
+            );
+        this.appendDummyInput('PARAMETER_ROW')
+            .appendField(localize('Value X'), 'PARAMETER_LABEL')
+            .appendField(new window.Blockly.FieldNumber(2, 0.01, undefined, 0.01), 'PARAMETER');
+        this.appendDummyInput('RECOVERY_ROW')
+            .appendField(localize('Recovery method'))
+            .appendField(
+                new window.Blockly.FieldDropdown([
+                    [localize('Martingale from base'), 'martingale'],
+                    [localize('Add from base'), 'add'],
+                    [localize('Percentage of balance'), 'percentage'],
+                ]),
+                'RECOVERY_MODE'
+            )
+            .appendField(localize('value'))
+            .appendField(new window.Blockly.FieldNumber(2, 0.01, undefined, 0.01), 'RECOVERY_PARAMETER');
+        this.setPreviousStatement(true);
+        this.setNextStatement(true);
+        this.setColour(moneyBlockColours.colour);
+        this.setTooltip(localize('Optional managed stake policy. None preserves the original fixed-stake behavior.'));
         this.getField('SYSTEM').setValidator(value => {
-            this.updateVisibleFields(value);
+            window.setTimeout(() => this.updateVisibleFields(value), 0);
             return value;
         });
         this.updateVisibleFields('none');
@@ -150,14 +147,11 @@ window.Blockly.Blocks.money_management_config = {
             percentage: localize('Balance percentage X'),
             add: localize('Addition X'),
         };
-        this.getField('TRIGGER_COUNT')?.setVisible(enabled);
-        this.getField('TRIGGER')?.setVisible(enabled);
+        this.getInput('TRIGGER_ROW')?.setVisible(enabled);
         const showParameter = Object.prototype.hasOwnProperty.call(parameterLabels, system);
         this.getField('PARAMETER_LABEL')?.setValue(parameterLabels[system] || localize('Value X'));
-        this.getField('PARAMETER_LABEL')?.setVisible(showParameter);
-        this.getField('PARAMETER')?.setVisible(showParameter);
-        this.getField('RECOVERY_MODE')?.setVisible(system === 'cwr');
-        this.getField('RECOVERY_PARAMETER')?.setVisible(system === 'cwr');
+        this.getInput('PARAMETER_ROW')?.setVisible(showParameter);
+        this.getInput('RECOVERY_ROW')?.setVisible(system === 'cwr');
         if (this.rendered) this.render();
     },
     onchange(event) {
@@ -262,7 +256,9 @@ window.Blockly.Blocks.money_apply_martingale = {
             previousStatement: null,
             nextStatement: null,
             ...moneyBlockColours,
-            tooltip: localize('Multiplies the current managed stake by the factor. Place it anywhere your bot logic needs it.'),
+            tooltip: localize(
+                'Multiplies the current managed stake by the factor. Place it anywhere your bot logic needs it.'
+            ),
             category: window.Blockly.Categories.Advanced_Market,
         });
     },
@@ -364,7 +360,9 @@ window.Blockly.Blocks.money_set_stake_variable_from_balance_percent = {
             previousStatement: null,
             nextStatement: null,
             ...moneyBlockColours,
-            tooltip: localize('Calculates stake from balance percentage, saves it to a variable, and syncs managed stake.'),
+            tooltip: localize(
+                'Calculates stake from balance percentage, saves it to a variable, and syncs managed stake.'
+            ),
             category: window.Blockly.Categories.Advanced_Market,
         });
     },
@@ -526,7 +524,9 @@ window.Blockly.Blocks.money_stake_variable_value = {
             output: 'Number',
             outputShape: window.Blockly.OUTPUT_SHAPE_ROUND,
             ...moneyBlockColours,
-            tooltip: localize('Use this round value block inside stake inputs. It reads the selected stake variable and falls back to managed stake.'),
+            tooltip: localize(
+                'Use this round value block inside stake inputs. It reads the selected stake variable and falls back to managed stake.'
+            ),
             category: window.Blockly.Categories.Advanced_Market,
         });
     },

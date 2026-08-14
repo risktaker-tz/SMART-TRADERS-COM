@@ -148,6 +148,11 @@ const Interpreter = () => {
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,
+            'purchaseDefaultStrategyActions',
+            createAsync(js_interpreter, bot_interface.purchaseDefaultStrategyActions)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
             'purchaseMultiMarketSynchronizedEntry',
             createAsync(js_interpreter, bot_interface.purchaseMultiMarketSynchronizedEntry)
         );
@@ -275,6 +280,11 @@ const Interpreter = () => {
             pseudo_bot_interface,
             'configureSynchronizedEntry',
             js_interpreter.nativeToPseudo(bot_interface.configureSynchronizedEntry)
+        );
+        js_interpreter.setProperty(
+            pseudo_bot_interface,
+            'configureDefaultBotExecution',
+            js_interpreter.nativeToPseudo(bot_interface.configureDefaultBotExecution)
         );
         js_interpreter.setProperty(
             pseudo_bot_interface,

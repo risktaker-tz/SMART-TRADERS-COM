@@ -21,6 +21,19 @@ import {
 } from '../utils/managed-money-management';
 import { normalizePredictionHedgeConfig, syncPredictionHedgeContractTypes } from '../utils/prediction-hedge-runtime';
 import {
+    advanceDefaultBotStrategyAction,
+    createDefaultBotStrategyMarketState,
+    evaluateDefaultBotStrategy,
+    getDefaultBotStrategyCandleRequirements,
+    getDefaultBotStrategyContracts,
+    getDefaultBotStrategyTickHistory,
+    ingestDefaultBotStrategyTick,
+    markDefaultBotStrategyActionDispatched,
+    normalizeDefaultBotStrategyConfig,
+    seedDefaultBotStrategyCandles,
+    seedDefaultBotStrategyTicks,
+} from '../utils/default-bot-strategy';
+import {
     acceptPredictionHedgeSignal,
     applyPredictionHedgeExecutionResult,
     createPredictionHedgeExecutionState,
@@ -58,14 +71,28 @@ const watchDuring = store =>
 let prevTick;
 let fastTickSignal = 0;
 const AUTO_MARKET_CANDIDATE_TIMEOUT_MS = 3000;
+const isDefaultBotRuntimeDebugEnabled = () => {
+    if (typeof window === 'undefined') return false;
+    if (window.BinaryBotDebugDefaultRuntime === true) return true;
+    try {
+        return window.localStorage?.getItem('binarybot:debug-default-runtime') === '1';
+    } catch {
+        return false;
+    }
+};
 const debugPredictionHedgeAutoMarket = (event, details = {}) => {
-    if (typeof console !== 'undefined' && typeof console.debug === 'function') {
+    if (isDefaultBotRuntimeDebugEnabled() && typeof console !== 'undefined' && typeof console.debug === 'function') {
         console.debug('[PredictionHedgeAutoMarket]', event, details);
     }
 };
 const debugPredictionHedgeRecovery = (event, details = {}) => {
-    if (typeof console !== 'undefined' && typeof console.debug === 'function') {
+    if (isDefaultBotRuntimeDebugEnabled() && typeof console !== 'undefined' && typeof console.debug === 'function') {
         console.debug('[PredictionHedgeRecovery]', event, details);
+    }
+};
+const debugDefaultBotRuntime = (event, details = {}) => {
+    if (isDefaultBotRuntimeDebugEnabled() && typeof console !== 'undefined' && typeof console.debug === 'function') {
+        console.debug('[DefaultBotRuntime]', event, details);
     }
 };
 const watchScope = ({ store, stopScope, passScope, passFlag }) => {
@@ -120,9 +147,12 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.store = createStore(rootReducer, applyMiddleware(thunk));
         this.accountSwitchListenerRegistered = false;
         this.runtimeSessionId = 0;
+        this.runtimeMonitorsStopped = true;
         this.runtimePlan = {
             synchronizedEntry: false,
             synchronizedSniperEntry: false,
+            defaultStrategy: false,
+            defaultAutoMarket: false,
         };
     }
 
@@ -148,6 +178,13 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.universalEntryTriggerState = null;
         this.synchronizedEntryConfig = null;
         this.synchronizedEntryRuntimeSignature = '';
+        this.defaultBotExecutionConfig = null;
+        this.defaultBotExecutionRuntimeSignature = '';
+        this.defaultBotStrategyConfig = null;
+        this.defaultBotStrategyStates = new Map();
+        this.defaultBotStrategyPendingExecution = null;
+        this.defaultBotStrategyActiveContracts = new Map();
+        this.defaultBotStrategyImmediateExecution = null;
 
         // CRITICAL: Always update to latest account info before any operation
         // This ensures we use the currently selected account, not the account from block generation
@@ -175,11 +212,15 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
 
         this.tradeOptions = { ...validated_trade_options, symbol: this.options.symbol };
         this.store.dispatch(start());
-        if (this.predictionHedgeConfig?.enabled) {
+        if (this.predictionHedgeConfig?.enabled || this.defaultBotExecutionConfig?.autoMarketMonitor) {
             // The generated trade options configure hedging before Bot.start. Re-run the
             // monitor gate now that trade options, currency, API state, and BEFORE_PURCHASE
             // are all available. An already-active monitor is preserved by signature.
-            this.configurePredictionHedgeAutoMarketMonitor(this.predictionHedgeConfig);
+            this.configurePredictionHedgeAutoMarketMonitor(
+                this.defaultBotExecutionConfig?.autoMarketMonitor
+                    ? this.defaultBotExecutionConfig
+                    : this.predictionHedgeConfig
+            );
         }
         this.checkLimits(validated_trade_options);
 
@@ -208,12 +249,23 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return Number(this.runtimeSessionId) || 0;
     }
 
+    logDefaultBotRuntime(event, details = {}) {
+        debugDefaultBotRuntime(event, {
+            runtimeSessionId: this.getRuntimeSessionId(),
+            ...details,
+        });
+    }
+
     beginRuntimeSession(reason = 'runtime-change') {
         this.runtimeSessionId = this.getRuntimeSessionId() + 1;
         this.runtimeSessionReason = reason;
         this.clearSynchronizedSniperRuntime?.();
         this.clearCandleOpenRuntimeMonitors?.();
         this.universalEntryTriggerState = null;
+        this.defaultBotStrategyStates?.clear?.();
+        this.defaultBotStrategyPendingExecution = null;
+        this.defaultBotStrategyActiveContracts?.clear?.();
+        this.defaultBotStrategyImmediateExecution = null;
         this.pendingMultiMarketScanToken = `session:${this.runtimeSessionId}`;
         this.multiMarketSynchronizedEntryScanInProgress = false;
         if (!this.predictionHedgeAutoMarketMonitor?.purchasePending) {
@@ -1093,6 +1145,246 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return this.predictionHedgeConfig;
     }
 
+    configureDefaultBotExecution(rawConfig = {}) {
+        const strategy = normalizeDefaultBotStrategyConfig(rawConfig.strategy || {});
+        const config = {
+            ...rawConfig,
+            enabled: Boolean(rawConfig.enabled),
+            autoMarketMonitor: Boolean(rawConfig.autoMarketMonitor),
+            predictionMode: String(rawConfig.predictionMode || 'normal'),
+            contracts: Array.from(
+                new Set(
+                    (strategy.enabled ? getDefaultBotStrategyContracts(strategy) : rawConfig.contracts || [])
+                        .map(contract => String(contract || '').toUpperCase())
+                        .filter(Boolean)
+                )
+            ),
+            strategy,
+        };
+        const signature = String(rawConfig.signature || JSON.stringify(config));
+        const changed = Boolean(
+            this.defaultBotExecutionRuntimeSignature && this.defaultBotExecutionRuntimeSignature !== signature
+        );
+        if (changed) this.beginRuntimeSession('default-bot-execution-configuration');
+
+        this.defaultBotExecutionRuntimeSignature = signature;
+        this.defaultBotExecutionConfig = config;
+        this.defaultBotStrategyConfig = strategy;
+        this.runtimePlan = {
+            ...(this.runtimePlan || {}),
+            defaultStrategy: Boolean(strategy.enabled),
+            defaultAutoMarket: Boolean(config.autoMarketMonitor),
+        };
+
+        if (!strategy.enabled) {
+            this.defaultBotStrategyStates?.clear?.();
+            this.defaultBotStrategyPendingExecution = null;
+        }
+        if (this.predictionHedgeAutoMarketMonitor?.owner === 'default-bot' && !config.autoMarketMonitor) {
+            this.stopPredictionHedgeAutoMarketMonitor();
+        }
+        if (config.autoMarketMonitor && api_base.api) {
+            this.configurePredictionHedgeAutoMarketMonitor(config);
+        }
+        debugDefaultBotRuntime('configured', {
+            autoMarketMonitor: config.autoMarketMonitor,
+            contracts: config.contracts,
+            mode: config.predictionMode,
+            strategyEnabled: strategy.enabled,
+        });
+        return config;
+    }
+
+    getDefaultBotStrategyMarketState(symbol, displayName = symbol, decimalPlaces = 2) {
+        this.defaultBotStrategyStates = this.defaultBotStrategyStates || new Map();
+        if (!this.defaultBotStrategyStates.has(symbol)) {
+            this.defaultBotStrategyStates.set(
+                symbol,
+                createDefaultBotStrategyMarketState({ symbol, displayName, decimalPlaces })
+            );
+        }
+        return this.defaultBotStrategyStates.get(symbol);
+    }
+
+    ensureDefaultBotStrategyCandles(state, strategy) {
+        const requirements = getDefaultBotStrategyCandleRequirements(strategy);
+        if (!requirements.length || !api_base.api) return true;
+        state.candleLoads = state.candleLoads || new Map();
+        const runtimeSessionId = this.getRuntimeSessionId();
+        let ready = true;
+        requirements.forEach(({ granularity, count }) => {
+            if (state.candlesByGranularity.has(granularity)) return;
+            ready = false;
+            if (state.candleLoads.has(granularity)) return;
+            const request = api_base.api
+                .send({
+                    ticks_history: state.symbol,
+                    end: 'latest',
+                    style: 'candles',
+                    granularity,
+                    count,
+                    adjust_start_time: 1,
+                })
+                .then(response => {
+                    if (runtimeSessionId !== this.getRuntimeSessionId() || response?.error) return;
+                    seedDefaultBotStrategyCandles(state, granularity, response?.candles || []);
+                    debugDefaultBotRuntime('candle-history-ready', {
+                        symbol: state.symbol,
+                        granularity,
+                        candles: response?.candles?.length || 0,
+                    });
+                })
+                .catch(error => {
+                    debugDefaultBotRuntime('candle-history-failed', {
+                        symbol: state.symbol,
+                        granularity,
+                        reason: error?.message || 'request-failed',
+                    });
+                })
+                .finally(() => state.candleLoads.delete(granularity));
+            state.candleLoads.set(granularity, request);
+        });
+        return ready;
+    }
+
+    evaluateDefaultBotStrategyEntry(rawConfig = {}, runtime = {}) {
+        const strategy = normalizeDefaultBotStrategyConfig(rawConfig);
+        if (!strategy.enabled || this.isRuntimeMonitorStopped()) return false;
+        const symbol = runtime.symbol || this.tradeOptions?.symbol || this.options?.symbol || this.symbol;
+        if (!symbol) return false;
+        const decimalPlaces = Number(runtime.decimalPlaces ?? this.getPipSize?.() ?? 2);
+        const state =
+            runtime.state ||
+            this.getDefaultBotStrategyMarketState(symbol, runtime.displayName || symbol, decimalPlaces);
+
+        if (!runtime.state) {
+            const cachedTicks = this.$scope?.ticksService?.ticks?.get?.(symbol) || [];
+            if (!state.quotes.length && cachedTicks.length) {
+                seedDefaultBotStrategyTicks(
+                    state,
+                    cachedTicks.map(tick => tick?.quote),
+                    cachedTicks.map(tick => tick?.epoch),
+                    getDefaultBotStrategyTickHistory(strategy)
+                );
+            } else if (cachedTicks.length) {
+                ingestDefaultBotStrategyTick(
+                    state,
+                    cachedTicks[cachedTicks.length - 1],
+                    getDefaultBotStrategyTickHistory(strategy)
+                );
+            }
+        }
+        if (!this.ensureDefaultBotStrategyCandles(state, strategy)) return false;
+
+        const result = evaluateDefaultBotStrategy(strategy, state);
+        if (!result.matched) return false;
+        this.defaultBotStrategyPendingExecution = {
+            actionIndex: result.actionIndex,
+            actions: result.actions,
+            pathId: result.pathId,
+            signalKey: result.signalKey,
+            symbol,
+        };
+        debugDefaultBotRuntime('signal-confirmed', {
+            actions: result.actions.map(action => action.contract),
+            pathId: result.pathId,
+            signalKey: result.signalKey,
+            symbol,
+        });
+        if (!runtime.silent) {
+            notify(
+                'journal__text--success',
+                `${runtime.displayName || symbol}: strategy path confirmed. Trade action is ready for execution.`,
+                { replace_key: 'default-bot-strategy-signal' }
+            );
+        }
+        return true;
+    }
+
+    stageDefaultBotStrategyImmediateExecution() {
+        const pending = this.defaultBotStrategyImmediateExecution;
+        if (!pending?.symbol || !pending?.pathId) return false;
+        const state = this.defaultBotStrategyStates?.get?.(pending.symbol);
+        if (!state) {
+            this.defaultBotStrategyImmediateExecution = null;
+            return false;
+        }
+        const result = evaluateDefaultBotStrategy(this.defaultBotStrategyConfig, state);
+        if (!result.matched || result.pathId !== pending.pathId) return false;
+        if (this.predictionHedgeAutoMarketCandidate && !this.predictionHedgeAutoMarketMonitor?.purchasePending) {
+            this.completePredictionHedgeAutoMarketPurchase?.('strategy-chain-priority');
+        }
+        this.defaultBotStrategyPendingExecution = {
+            actions: result.actions,
+            actionIndex: result.actionIndex,
+            pathId: result.pathId,
+            signalKey: result.signalKey,
+            symbol: pending.symbol,
+        };
+        return true;
+    }
+
+    registerDefaultBotStrategyContract(contractId, execution = {}) {
+        if (!contractId || !execution?.pathId || !execution?.symbol) return false;
+        const state = this.defaultBotStrategyStates?.get?.(execution.symbol);
+        if (!state) return false;
+        const marked = markDefaultBotStrategyActionDispatched(state, execution.pathId, execution.actionIndex || 0);
+        if (!marked) return false;
+        this.defaultBotStrategyActiveContracts = this.defaultBotStrategyActiveContracts || new Map();
+        this.defaultBotStrategyActiveContracts.set(String(contractId), {
+            actionIndex: execution.actionIndex || 0,
+            pathId: execution.pathId,
+            symbol: execution.symbol,
+        });
+        if (
+            this.defaultBotStrategyImmediateExecution?.pathId === execution.pathId &&
+            this.defaultBotStrategyImmediateExecution?.symbol === execution.symbol
+        ) {
+            this.defaultBotStrategyImmediateExecution = null;
+        }
+        this.logDefaultBotRuntime('strategy-action-purchased', {
+            actionIndex: execution.actionIndex || 0,
+            contractId,
+            pathId: execution.pathId,
+            symbol: execution.symbol,
+        });
+        return true;
+    }
+
+    recordDefaultBotStrategyActionResult(contract = {}) {
+        const contractId = String(contract.contract_id || '');
+        const execution = this.defaultBotStrategyActiveContracts?.get?.(contractId);
+        if (!execution) return null;
+        this.defaultBotStrategyActiveContracts.delete(contractId);
+        const state = this.defaultBotStrategyStates?.get?.(execution.symbol);
+        if (!state) return null;
+        const profit = Number(contract.sell_price || 0) - Number(contract.buy_price || 0);
+        const transition = advanceDefaultBotStrategyAction(
+            this.defaultBotStrategyConfig,
+            state,
+            execution.pathId,
+            execution.actionIndex,
+            profit > 0
+        );
+        if (transition?.immediate) {
+            this.defaultBotStrategyImmediateExecution = {
+                actionIndex: transition.actionIndex,
+                pathId: execution.pathId,
+                symbol: execution.symbol,
+            };
+        }
+        this.logDefaultBotRuntime('strategy-action-settled', {
+            fromActionIndex: execution.actionIndex,
+            immediate: Boolean(transition?.immediate),
+            pathId: execution.pathId,
+            profit,
+            requiresConditionCheck: Boolean(transition?.requiresConditionCheck),
+            symbol: execution.symbol,
+            toActionIndex: transition?.actionIndex ?? 0,
+        });
+        return transition;
+    }
+
     stopPredictionHedgeAutoMarketMonitor() {
         const monitor = this.predictionHedgeAutoMarketMonitor;
         if (!monitor) {
@@ -1152,15 +1444,32 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
 
     configurePredictionHedgeAutoMarketMonitor(config = {}) {
         const entryTrigger = config.entryTrigger || { mode: 'none' };
-        const enabled = Boolean(config.enabled && config.mode === 'custom' && entryTrigger.autoMarketMonitor);
-        if (!enabled || !api_base.api) {
+        const strategy = normalizeDefaultBotStrategyConfig(config.strategy || {});
+        const defaultBotMonitorEnabled = Boolean(config.autoMarketMonitor);
+        const legacyHedgeMonitorEnabled = Boolean(
+            config.enabled && config.mode === 'custom' && entryTrigger.autoMarketMonitor
+        );
+        const enabled = defaultBotMonitorEnabled || legacyHedgeMonitorEnabled;
+        if (this.isRuntimeMonitorStopped()) {
             this.stopPredictionHedgeAutoMarketMonitor();
+            return;
+        }
+        if (!enabled || !api_base.api) {
+            if (
+                !this.predictionHedgeAutoMarketMonitor ||
+                this.predictionHedgeAutoMarketMonitor.owner !== 'prediction-hedge'
+            ) {
+                this.stopPredictionHedgeAutoMarketMonitor();
+            }
             return;
         }
 
         const signature = JSON.stringify({
             contracts: config.contracts,
             entryTrigger,
+            predictionMode: config.predictionMode,
+            strategy: strategy.signature,
+            synchronizedEntry: config.synchronizedEntry,
         });
         const existing = this.predictionHedgeAutoMarketMonitor;
         if (existing?.signature === signature && existing.active) {
@@ -1170,6 +1479,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.stopPredictionHedgeAutoMarketMonitor();
         const monitor = {
             active: true,
+            owner: defaultBotMonitorEnabled ? 'default-bot' : 'prediction-hedge',
             signature,
             runtimeSessionId: this.getRuntimeSessionId(),
             marketStates: [],
@@ -1194,11 +1504,15 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                     Number(condition.percentageLookback) || 0,
                     Number(condition.breakoutLanding?.lookback) || 0,
                     Number(condition.reappearanceLanding?.lookback) || 0,
-                    1000
+                    strategy.enabled ? getDefaultBotStrategyTickHistory(strategy) : 1000
                 )
             )
         );
-        const requiredContracts = new Set((config.contracts || []).map(contract => String(contract).toUpperCase()));
+        const requiredContracts = new Set(
+            (strategy.enabled ? getDefaultBotStrategyContracts(strategy) : config.contracts || [])
+                .map(contract => String(contract).toUpperCase())
+                .filter(contract => contract && contract !== 'BOTH')
+        );
 
         const evaluateMarket = state => {
             const candidate = this.predictionHedgeAutoMarketCandidate;
@@ -1225,21 +1539,32 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                 return;
             }
 
-            const matched = this.isUniversalEntryTrigger(
-                { ...entryTrigger, autoMarketMonitor: false },
-                {
-                    digits: state.digits,
-                    internalEvaluation: true,
-                    remember: false,
-                    stateContainer: state.runtime,
-                    symbol: state.symbol,
-                    tickKey: state.lastTickKey,
-                }
-            );
-            const synchronizedSniperEnabled = Boolean(this.synchronizedEntryConfig?.sniperWindow?.enabled);
-            const synchronizedEntryReady = synchronizedSniperEnabled
+            const strategyResult = strategy.enabled ? evaluateDefaultBotStrategy(strategy, state) : null;
+            const matched = strategy.enabled
+                ? strategyResult.matched
+                : this.isUniversalEntryTrigger(
+                      { ...entryTrigger, autoMarketMonitor: false },
+                      {
+                          digits: state.digits,
+                          internalEvaluation: true,
+                          remember: false,
+                          stateContainer: state.runtime,
+                          symbol: state.symbol,
+                          tickKey: state.lastTickKey,
+                      }
+                  );
+            const synchronizedConfig = config.synchronizedEntry || this.synchronizedEntryConfig;
+            const basicSynchronizedMode = config.predictionMode === 'synchronized' && synchronizedConfig?.enabled;
+            const autoMarketSynchronizedConfig =
+                basicSynchronizedMode && !synchronizedConfig?.sniperWindow?.enabled
+                    ? {
+                          ...synchronizedConfig,
+                          sniperWindow: { enabled: true, timing: 'beginning', value: 1 },
+                      }
+                    : synchronizedConfig;
+            const synchronizedEntryReady = basicSynchronizedMode
                 ? this.isSynchronizedSniperEntry(
-                      this.synchronizedEntryConfig,
+                      autoMarketSynchronizedConfig,
                       entryTrigger,
                       matched,
                       {
@@ -1260,6 +1585,10 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                 displayName: state.displayName,
                 tickKey: state.lastTickKey,
                 digits: [...state.digits],
+                actions: strategyResult?.actions || [],
+                actionIndex: strategyResult?.actionIndex || 0,
+                pathId: strategyResult?.pathId || '',
+                signalKey: strategyResult?.signalKey || '',
                 consumed: false,
                 consumedAt: 0,
             };
@@ -1270,7 +1599,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             });
             notify(
                 'journal__text--info',
-                `${state.displayName}: custom hedge conditions and landing confirmations passed. Entry is armed on this market.`,
+                `${state.displayName}: ${strategy.enabled ? 'strategy path' : 'entry conditions'} confirmed. Entry is armed on this market.`,
                 { replace_key: 'prediction-hedge-auto-market-signal' }
             );
             const signalEpoch = Number(String(state.lastTickKey || '').split(':')[0]);
@@ -1304,7 +1633,6 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             try {
                 const contractsResponse = await api_base.api.send({
                     contracts_for: market.symbol,
-                    currency: this.tradeOptions?.currency || this.accountInfo?.currency || 'USD',
                 });
                 if (!isMonitorCurrent()) return;
                 if (contractsResponse?.error) {
@@ -1352,30 +1680,52 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                 const decimalPlaces = Number.isInteger(pipSize) && pipSize >= 0 ? pipSize : 2;
                 const prices = historyResponse?.history?.prices || [];
                 const times = historyResponse?.history?.times || [];
-                const state = {
+                const state = createDefaultBotStrategyMarketState({
                     symbol: market.symbol,
                     displayName: market.displayName || market.symbol,
                     decimalPlaces,
-                    digits: prices
-                        .map(price => String(Number(price).toFixed(decimalPlaces)).slice(-1))
-                        .slice(-historyCount),
-                    tickEpochs: this.runtimePlan?.synchronizedSniperEntry
-                        ? times.map(Number).filter(Number.isFinite).slice(-historyCount)
-                        : [],
-                    lastTickKey: `${times[times.length - 1] || ''}:${prices[prices.length - 1] ?? ''}`,
-                    runtime: { state: null },
-                    subscriptionId: null,
-                    ingestTick: null,
-                };
+                });
+                if (strategy.enabled) {
+                    this.defaultBotStrategyStates = this.defaultBotStrategyStates || new Map();
+                    this.defaultBotStrategyStates.set(market.symbol, state);
+                }
+                seedDefaultBotStrategyTicks(state, prices, times, historyCount);
+                state.digits = prices
+                    .map(price => String(Number(price).toFixed(decimalPlaces)).slice(-1))
+                    .slice(-historyCount);
+                state.tickEpochs = times.map(Number).filter(Number.isFinite).slice(-historyCount);
+                state.runtime = { state: null };
+                state.subscriptionId = null;
+                state.ingestTick = null;
+
+                if (strategy.enabled) {
+                    const candleRequirements = getDefaultBotStrategyCandleRequirements(strategy);
+                    for (const requirement of candleRequirements) {
+                        const candleResponse = await api_base.api.send({
+                            ticks_history: market.symbol,
+                            end: 'latest',
+                            style: 'candles',
+                            granularity: requirement.granularity,
+                            count: requirement.count,
+                            adjust_start_time: 1,
+                        });
+                        if (!isMonitorCurrent()) return;
+                        if (candleResponse?.error) {
+                            throw new Error(
+                                candleResponse.error.message ||
+                                    `Unable to load ${requirement.granularity}s candle history.`
+                            );
+                        }
+                        seedDefaultBotStrategyCandles(state, requirement.granularity, candleResponse?.candles || []);
+                    }
+                }
                 const ingestTick = tick => {
                     const quote = tick?.quote;
                     const tickKey = `${tick?.epoch || ''}:${quote ?? ''}`;
                     if (quote === undefined || tickKey === state.lastTickKey) return false;
-                    state.lastTickKey = tickKey;
+                    ingestDefaultBotStrategyTick(state, tick, historyCount);
                     state.digits.push(String(Number(quote).toFixed(state.decimalPlaces)).slice(-1));
-                    if (this.runtimePlan?.synchronizedSniperEntry) {
-                        state.tickEpochs.push(Number(tick?.epoch || 0));
-                    }
+                    state.tickEpochs.push(Number(tick?.epoch || 0));
                     if (state.digits.length > historyCount) {
                         state.digits.splice(0, state.digits.length - historyCount);
                     }
@@ -1431,13 +1781,15 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             for (let index = 0; index < markets.length && isMonitorCurrent(); index += concurrency) {
                 await Promise.all(markets.slice(index, index + concurrency).map(subscribeMarket));
             }
-            if (isMonitorCurrent()) {
+            if (isMonitorCurrent() && !this.isRuntimeMonitorStopped()) {
                 const compatibleMarketCount = monitor.marketStates.length;
                 notify(
                     compatibleMarketCount ? 'journal__text--info' : 'journal__text--warn',
                     compatibleMarketCount
                         ? `Auto-Market Monitor active on ${compatibleMarketCount} compatible market(s). Each market has isolated digit, confirmation, and purchase state.`
-                        : 'Auto-Market Monitor found no market supporting every configured hedge leg. Adjust the selected contracts and start again.',
+                        : monitor.owner === 'prediction-hedge'
+                          ? 'Auto-Market Monitor found no market supporting every configured hedge leg. Adjust the selected contracts and start again.'
+                          : 'Auto-Market Monitor found no market supporting the configured trade action. Adjust the selected contract and start again.',
                     { replace_key: 'prediction-hedge-auto-market-status' }
                 );
                 debugPredictionHedgeAutoMarket('monitor-ready', {

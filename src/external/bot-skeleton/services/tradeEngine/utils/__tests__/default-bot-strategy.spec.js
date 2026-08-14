@@ -1,0 +1,190 @@
+import {
+    advanceDefaultBotStrategyAction,
+    createDefaultBotStrategyMarketState,
+    evaluateDefaultBotStrategy,
+    ingestDefaultBotStrategyTick,
+    markDefaultBotStrategyActionDispatched,
+    normalizeDefaultBotStrategyConfig,
+    seedDefaultBotStrategyCandles,
+    seedDefaultBotStrategyTicks,
+} from '../default-bot-strategy';
+
+const createStrategy = (condition, overrides = {}) => ({
+    enabled: true,
+    mode: 'strategy_builder',
+    paths: [
+        {
+            id: 'path-1',
+            chainMode: 'sequential',
+            conditions: [{ id: 'condition-1', confirmation: { mode: 'none' }, ...condition }],
+            actions: [{ id: 'action-1', contract: 'CALL' }],
+        },
+    ],
+    ...overrides,
+});
+
+const createState = (symbol, quotes, epochs = quotes.map((_, index) => 100 + index)) => {
+    const state = createDefaultBotStrategyMarketState({ symbol, decimalPlaces: 2 });
+    seedDefaultBotStrategyTicks(state, quotes, epochs);
+    return state;
+};
+
+describe('default bot strategy runtime', () => {
+    it('normalizes disabled defaults without activating runtime work', () => {
+        const config = normalizeDefaultBotStrategyConfig({});
+
+        expect(config.enabled).toBe(false);
+        expect(config.autoMarketMonitor).toBe(false);
+        expect(config.paths).toEqual([]);
+    });
+
+    it('evaluates exact movement conditions and latches one purchase per signal', () => {
+        const strategy = createStrategy({ source: 'moves', lookback: 2, countMode: 'exact', movement: 'rise' });
+        const state = createState('R_10', [1, 2, 3]);
+
+        expect(evaluateDefaultBotStrategy(strategy, state)).toMatchObject({
+            matched: true,
+            pathId: 'path-1',
+        });
+        expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(false);
+    });
+
+    it('keeps breakout confirmation state inside its own market', () => {
+        const strategy = createStrategy({
+            source: 'moves',
+            lookback: 2,
+            countMode: 'exact',
+            movement: 'rise',
+            confirmation: { mode: 'breakout', breakoutLanding: 'fall', breakoutTimeout: 2 },
+        });
+        const firstMarket = createState('R_10', [1, 2, 3]);
+        const secondMarket = createState('R_25', [4, 3, 2]);
+
+        expect(evaluateDefaultBotStrategy(strategy, firstMarket).matched).toBe(false);
+        expect(evaluateDefaultBotStrategy(strategy, secondMarket).matched).toBe(false);
+        ingestDefaultBotStrategyTick(firstMarket, { epoch: 104, quote: 2 });
+
+        expect(evaluateDefaultBotStrategy(strategy, firstMarket).matched).toBe(true);
+        expect(evaluateDefaultBotStrategy(strategy, secondMarket).matched).toBe(false);
+    });
+
+    it('supports alternate OR paths without mixing their chain state', () => {
+        const strategy = createStrategy(
+            { source: 'moves', lookback: 2, movement: 'rise' },
+            {
+                paths: [
+                    {
+                        id: 'rise-path',
+                        conditions: [{ source: 'moves', lookback: 2, movement: 'rise' }],
+                        actions: [{ contract: 'CALL' }],
+                    },
+                    {
+                        id: 'fall-path',
+                        conditions: [{ source: 'moves', lookback: 2, movement: 'fall' }],
+                        actions: [{ contract: 'PUT' }],
+                    },
+                ],
+            }
+        );
+        const state = createState('R_50', [3, 2, 1]);
+
+        expect(evaluateDefaultBotStrategy(strategy, state)).toMatchObject({
+            matched: true,
+            pathId: 'fall-path',
+            actions: [{ contract: 'PUT', prediction: 0, id: 'action-0' }],
+        });
+    });
+
+    it('evaluates closed candles independently from the trade duration', () => {
+        const strategy = createStrategy({
+            source: 'candles',
+            candleReference: 'last',
+            candleTimeframe: 1,
+            candleTimeframeUnit: 'm',
+            candleDirection: 'bullish',
+        });
+        const state = createState('R_75', [100, 101], [119, 121]);
+        seedDefaultBotStrategyCandles(state, 60, [
+            { epoch: 60, open: 99, high: 102, low: 98, close: 101 },
+            { epoch: 120, open: 101, high: 101, low: 101, close: 101 },
+        ]);
+
+        expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(true);
+    });
+
+    it('routes chained actions one at a time without creating a batch purchase', () => {
+        const strategy = createStrategy(
+            { source: 'digits', digitLookback: 1, digitOperator: 'even' },
+            {
+                paths: [
+                    {
+                        id: 'hedged-actions',
+                        conditions: [{ source: 'digits', digitLookback: 1, digitOperator: 'even' }],
+                        actions: [
+                            { id: 'primary', contract: 'DIGITOVER', prediction: 2 },
+                            {
+                                id: 'recovery',
+                                contract: 'DIGITUNDER',
+                                prediction: 7,
+                                activateAfterAction: 0,
+                                activateOnResult: 'loss',
+                                activateOnCount: 1,
+                                executionMode: 'immediate',
+                                onWinRoute: 'primary',
+                                onLossRoute: 'stay',
+                            },
+                        ],
+                    },
+                ],
+            }
+        );
+        const state = createState('1HZ10V', [10.12]);
+
+        const primary = evaluateDefaultBotStrategy(strategy, state);
+        expect(primary).toMatchObject({ actionIndex: 0, actions: [{ contract: 'DIGITOVER', prediction: 2 }] });
+        expect(markDefaultBotStrategyActionDispatched(state, 'hedged-actions', 0)).toBe(true);
+
+        const transition = advanceDefaultBotStrategyAction(strategy, state, 'hedged-actions', 0, false);
+        expect(transition).toMatchObject({ actionIndex: 1, immediate: true });
+        expect(evaluateDefaultBotStrategy(strategy, state)).toMatchObject({
+            actionIndex: 1,
+            actions: [{ contract: 'DIGITUNDER', prediction: 7 }],
+        });
+    });
+
+    it('requires a fresh tick before returning from a recovery action to primary analysis', () => {
+        const strategy = createStrategy(
+            { source: 'moves', lookback: 1, countMode: 'at_least', movement: 'rise' },
+            {
+                paths: [
+                    {
+                        id: 'path-1',
+                        conditions: [{ source: 'moves', lookback: 1, countMode: 'at_least', movement: 'rise' }],
+                        actions: [
+                            { id: 'primary', contract: 'CALL' },
+                            {
+                                id: 'recovery',
+                                contract: 'PUT',
+                                activateAfterAction: 0,
+                                activateOnResult: 'loss',
+                                executionMode: 'immediate',
+                                onWinRoute: 'primary',
+                            },
+                        ],
+                    },
+                ],
+            }
+        );
+        const state = createState('R_10', [1, 2]);
+        const primary = evaluateDefaultBotStrategy(strategy, state);
+        markDefaultBotStrategyActionDispatched(state, 'path-1', primary.actionIndex);
+        advanceDefaultBotStrategyAction(strategy, state, 'path-1', 0, false);
+        const recovery = evaluateDefaultBotStrategy(strategy, state);
+        markDefaultBotStrategyActionDispatched(state, 'path-1', recovery.actionIndex);
+        advanceDefaultBotStrategyAction(strategy, state, 'path-1', 1, true);
+
+        expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(false);
+        ingestDefaultBotStrategyTick(state, { epoch: 103, quote: 3 });
+        expect(evaluateDefaultBotStrategy(strategy, state)).toMatchObject({ actionIndex: 0, matched: true });
+    });
+});

@@ -1,0 +1,479 @@
+import {
+    getCandleTimeframeSeconds,
+    getDigitsFromQuotes,
+    getRankedDigitsFromDigits,
+    parseDigitGroup,
+} from '@/pages/digit-trading-lab/strategy-builder-engine';
+
+const MAX_TICK_HISTORY = 20000;
+const MIN_PERCENTAGE_HISTORY = 10;
+
+const clampInteger = (value, min, max, fallback) => {
+    const number = Math.floor(Number(value));
+    return Number.isFinite(number) ? Math.min(max, Math.max(min, number)) : fallback;
+};
+
+const normalizeDirection = value => (value === 'fall' ? 'fall' : 'rise');
+
+const normalizeCondition = (raw = {}, index = 0) => ({
+    id: String(raw.id || `condition-${index}`),
+    source: ['moves', 'candles', 'digits', 'percentage'].includes(raw.source) ? raw.source : 'moves',
+    lookback: clampInteger(raw.lookback, 1, MAX_TICK_HISTORY, 2),
+    countMode: raw.countMode === 'at_least' ? 'at_least' : 'exact',
+    movement: normalizeDirection(raw.movement),
+    digitLookback: clampInteger(raw.digitLookback, 1, MAX_TICK_HISTORY, 2),
+    digitCountMode: raw.digitCountMode === 'at_least' ? 'at_least' : 'exact',
+    digitOperator: ['even', 'odd', 'over', 'under', 'equal', 'above_barrier', 'below_barrier', 'within_group'].includes(
+        raw.digitOperator
+    )
+        ? raw.digitOperator
+        : 'even',
+    digitValue: clampInteger(raw.digitValue, 0, 9, 0),
+    digitGroup: String(raw.digitGroup || '0,1,2,3,4'),
+    percentageLookback: clampInteger(raw.percentageLookback, MIN_PERCENTAGE_HISTORY, MAX_TICK_HISTORY, 1000),
+    percentageRank: /^((most|least)_(10|[1-9]))$/.test(String(raw.percentageRank))
+        ? String(raw.percentageRank)
+        : 'most_1',
+    percentageTest: ['even', 'odd', 'above', 'below', 'exact'].includes(raw.percentageTest)
+        ? raw.percentageTest
+        : 'even',
+    percentageValue: clampInteger(raw.percentageValue, 0, 9, 0),
+    candleReference: raw.candleReference === 'current' ? 'current' : 'last',
+    candleTimeframe: clampInteger(raw.candleTimeframe, 1, 9999, 1),
+    candleTimeframeUnit: ['s', 'm', 'h', 'd'].includes(raw.candleTimeframeUnit) ? raw.candleTimeframeUnit : 'm',
+    candleDirection: raw.candleDirection === 'bearish' ? 'bearish' : 'bullish',
+    confirmation: {
+        mode: ['none', 'breakout', 'breakout_reappearance'].includes(raw.confirmation?.mode)
+            ? raw.confirmation.mode
+            : 'none',
+        breakoutLanding: ['any', 'rise', 'fall'].includes(raw.confirmation?.breakoutLanding)
+            ? raw.confirmation.breakoutLanding
+            : 'any',
+        breakoutTimeout: clampInteger(raw.confirmation?.breakoutTimeout, 1, MAX_TICK_HISTORY, 1),
+        reappearanceLanding: ['any', 'rise', 'fall'].includes(raw.confirmation?.reappearanceLanding)
+            ? raw.confirmation.reappearanceLanding
+            : 'any',
+        reappearanceTimeout: clampInteger(raw.confirmation?.reappearanceTimeout, 1, MAX_TICK_HISTORY, 1),
+    },
+    routes: {
+        confirmed: ['next', 'execute', 'reset'].includes(raw.routes?.confirmed) ? raw.routes.confirmed : 'next',
+        expired: ['next', 'reset'].includes(raw.routes?.expired) ? raw.routes.expired : 'reset',
+    },
+});
+
+const normalizeActionRoute = (raw, actionCount) => {
+    if (raw === 'stay') return 'stay';
+    if (raw && typeof raw === 'object' && Number.isInteger(Number(raw.goto))) {
+        return { goto: clampInteger(raw.goto, 0, Math.max(0, actionCount - 1), 0) };
+    }
+    return 'primary';
+};
+
+const normalizeAction = (raw = {}, index = 0, actions = []) => ({
+    id: String(raw.id || `action-${index}`),
+    contract: String(raw.contract || 'CALL').toUpperCase(),
+    prediction: clampInteger(raw.prediction, 0, 9, 0),
+    activateAfterAction: index > 0 ? clampInteger(raw.activateAfterAction, 0, Math.max(0, index - 1), index - 1) : 0,
+    activateOnResult: ['win', 'loss', 'any'].includes(raw.activateOnResult) ? raw.activateOnResult : 'loss',
+    activateOnCount: clampInteger(raw.activateOnCount, 1, 1000, 1),
+    executionMode: raw.executionMode === 'conditional' ? 'conditional' : 'immediate',
+    onWinRoute: normalizeActionRoute(raw.onWinRoute, actions.length),
+    onLossRoute: normalizeActionRoute(raw.onLossRoute, actions.length),
+});
+
+export const normalizeDefaultBotStrategyConfig = (raw = {}) => {
+    const paths = (Array.isArray(raw.paths) ? raw.paths : []).map((path, pathIndex) => ({
+        id: String(path?.id || `path-${pathIndex}`),
+        chainMode: path?.chainMode === 'custom' ? 'custom' : 'sequential',
+        conditions: (Array.isArray(path?.conditions) ? path.conditions : []).map(normalizeCondition),
+        actions: (Array.isArray(path?.actions) ? path.actions : []).map(normalizeAction),
+    }));
+    const normalized = {
+        enabled: Boolean(raw.enabled),
+        mode: raw.mode === 'advanced_synchronized' ? 'advanced_synchronized' : 'strategy_builder',
+        blockId: String(raw.blockId || 'default-bot-strategy'),
+        autoMarketMonitor: Boolean(raw.autoMarketMonitor),
+        paths,
+    };
+    normalized.signature = JSON.stringify(normalized);
+    return normalized;
+};
+
+export const getDefaultBotStrategyContracts = config =>
+    Array.from(
+        new Set(
+            normalizeDefaultBotStrategyConfig(config).paths.flatMap(path =>
+                path.actions.map(action => action.contract).filter(Boolean)
+            )
+        )
+    );
+
+export const getDefaultBotStrategyTickHistory = config =>
+    normalizeDefaultBotStrategyConfig(config).paths.reduce(
+        (maximum, path) =>
+            path.conditions.reduce(
+                (conditionMaximum, condition) =>
+                    Math.max(
+                        conditionMaximum,
+                        condition.lookback + 2,
+                        condition.digitLookback + 1,
+                        condition.percentageLookback,
+                        condition.confirmation.breakoutTimeout + condition.confirmation.reappearanceTimeout + 2
+                    ),
+                maximum
+            ),
+        10
+    );
+
+export const getDefaultBotStrategyCandleRequirements = config => {
+    const requirements = new Map();
+    normalizeDefaultBotStrategyConfig(config).paths.forEach(path =>
+        path.conditions.forEach(condition => {
+            if (condition.source !== 'candles') return;
+            const granularity = getCandleTimeframeSeconds(condition.candleTimeframe, condition.candleTimeframeUnit);
+            requirements.set(granularity, Math.max(requirements.get(granularity) || 0, 10));
+        })
+    );
+    return Array.from(requirements, ([granularity, count]) => ({ granularity, count }));
+};
+
+const createConditionRuntime = () => ({ phase: 'setup', armedRevision: 0, breakoutRevision: 0 });
+
+export const createDefaultBotStrategyMarketState = ({ symbol = '', displayName = '', decimalPlaces = 2 } = {}) => ({
+    symbol,
+    displayName: displayName || symbol,
+    decimalPlaces,
+    quotes: [],
+    epochs: [],
+    candlesByGranularity: new Map(),
+    revision: 0,
+    lastTickKey: '',
+    pathStates: new Map(),
+});
+
+export const resetDefaultBotStrategyMarketRuntime = state => {
+    if (!state) return;
+    state.pathStates = new Map();
+    state.revision = 0;
+};
+
+export const seedDefaultBotStrategyTicks = (state, prices = [], epochs = [], maximum = MAX_TICK_HISTORY) => {
+    state.quotes = prices.map(Number).filter(Number.isFinite).slice(-maximum);
+    state.epochs = epochs.map(Number).filter(Number.isFinite).slice(-maximum);
+    state.revision = state.quotes.length;
+    const lastQuote = state.quotes[state.quotes.length - 1];
+    const lastEpoch = state.epochs[state.epochs.length - 1];
+    state.lastTickKey = `${lastEpoch || ''}:${lastQuote ?? ''}`;
+    return state;
+};
+
+export const seedDefaultBotStrategyCandles = (state, granularity, candles = []) => {
+    state.candlesByGranularity.set(
+        Number(granularity),
+        candles
+            .map(candle => ({
+                epoch: Number(candle.epoch),
+                open: Number(candle.open),
+                high: Number(candle.high),
+                low: Number(candle.low),
+                close: Number(candle.close),
+            }))
+            .filter(
+                candle =>
+                    Number.isFinite(candle.epoch) &&
+                    [candle.open, candle.high, candle.low, candle.close].every(Number.isFinite)
+            )
+            .sort((left, right) => left.epoch - right.epoch)
+            .slice(-500)
+    );
+};
+
+const updateCandlesFromTick = (state, quote, epoch) => {
+    state.candlesByGranularity.forEach((candles, granularity) => {
+        const candleEpoch = Math.floor(epoch / granularity) * granularity;
+        const current = candles[candles.length - 1];
+        if (!current || current.epoch < candleEpoch) {
+            candles.push({ epoch: candleEpoch, open: quote, high: quote, low: quote, close: quote });
+        } else if (current.epoch === candleEpoch) {
+            current.high = Math.max(current.high, quote);
+            current.low = Math.min(current.low, quote);
+            current.close = quote;
+        }
+        if (candles.length > 500) candles.splice(0, candles.length - 500);
+    });
+};
+
+export const ingestDefaultBotStrategyTick = (state, tick, maximum = MAX_TICK_HISTORY) => {
+    const quote = Number(tick?.quote);
+    const epoch = Number(tick?.epoch);
+    const tickKey = `${epoch || ''}:${quote ?? ''}`;
+    if (!Number.isFinite(quote) || !Number.isFinite(epoch) || tickKey === state.lastTickKey) return false;
+    state.lastTickKey = tickKey;
+    state.quotes.push(quote);
+    state.epochs.push(epoch);
+    if (state.quotes.length > maximum) state.quotes.splice(0, state.quotes.length - maximum);
+    if (state.epochs.length > maximum) state.epochs.splice(0, state.epochs.length - maximum);
+    state.revision += 1;
+    updateCandlesFromTick(state, quote, epoch);
+    return true;
+};
+
+const getDirections = quotes => {
+    const directions = [];
+    for (let index = 1; index < quotes.length; index++) {
+        if (quotes[index] > quotes[index - 1]) directions.push('rise');
+        else if (quotes[index] < quotes[index - 1]) directions.push('fall');
+        else directions.push('flat');
+    }
+    return directions;
+};
+
+const runMatches = (values, lookback, expected, countMode) => {
+    if (values.length < lookback) return false;
+    const recent = values.slice(-lookback);
+    if (!recent.every(value => expected(value))) return false;
+    if (countMode !== 'exact' || values.length <= lookback) return true;
+    return !expected(values[values.length - lookback - 1]);
+};
+
+const evaluateSetupCondition = (condition, state) => {
+    if (condition.source === 'moves') {
+        return runMatches(
+            getDirections(state.quotes),
+            condition.lookback,
+            direction => direction === condition.movement,
+            condition.countMode
+        );
+    }
+
+    const digits = getDigitsFromQuotes(state.quotes, state.decimalPlaces, MAX_TICK_HISTORY);
+    if (condition.source === 'digits') {
+        const group = parseDigitGroup('custom', condition.digitGroup);
+        const expected = digit => {
+            if (condition.digitOperator === 'even') return digit % 2 === 0;
+            if (condition.digitOperator === 'odd') return digit % 2 !== 0;
+            if (['over', 'above_barrier'].includes(condition.digitOperator)) return digit > condition.digitValue;
+            if (['under', 'below_barrier'].includes(condition.digitOperator)) return digit < condition.digitValue;
+            if (condition.digitOperator === 'equal') return digit === condition.digitValue;
+            return group.includes(digit);
+        };
+        return runMatches(digits, condition.digitLookback, expected, condition.digitCountMode);
+    }
+
+    if (condition.source === 'percentage') {
+        const ranked = getRankedDigitsFromDigits(digits, condition.percentageLookback, condition.percentageRank);
+        if (!ranked.length) return false;
+        const test = digit => {
+            if (condition.percentageTest === 'even') return digit % 2 === 0;
+            if (condition.percentageTest === 'odd') return digit % 2 !== 0;
+            if (condition.percentageTest === 'above') return digit > condition.percentageValue;
+            if (condition.percentageTest === 'below') return digit < condition.percentageValue;
+            return digit === condition.percentageValue;
+        };
+        return ranked.every(test);
+    }
+
+    const granularity = getCandleTimeframeSeconds(condition.candleTimeframe, condition.candleTimeframeUnit);
+    const candles = state.candlesByGranularity.get(granularity) || [];
+    if (!candles.length) return false;
+    const latestEpoch = state.epochs[state.epochs.length - 1] || 0;
+    const currentCandleEpoch = Math.floor(latestEpoch / granularity) * granularity;
+    const candle =
+        condition.candleReference === 'current'
+            ? candles.find(item => item.epoch === currentCandleEpoch)
+            : [...candles].reverse().find(item => item.epoch < currentCandleEpoch);
+    if (!candle) return false;
+    return condition.candleDirection === 'bullish' ? candle.close > candle.open : candle.close < candle.open;
+};
+
+const latestMovementMatches = (state, expected) => {
+    if (expected === 'any') return state.quotes.length >= 2;
+    const directions = getDirections(state.quotes);
+    return directions[directions.length - 1] === expected;
+};
+
+const advanceCondition = (condition, setupMatched, state, previousRuntime) => {
+    const runtime = previousRuntime ? { ...previousRuntime } : createConditionRuntime();
+    const revision = state.revision;
+    const confirmation = condition.confirmation;
+    if (runtime.phase === 'setup') {
+        if (!setupMatched) return { runtime, event: null };
+        if (confirmation.mode === 'none') return { runtime: createConditionRuntime(), event: 'confirmed' };
+        return {
+            runtime: { phase: 'breakout', armedRevision: revision, breakoutRevision: 0 },
+            event: null,
+        };
+    }
+    if (runtime.phase === 'breakout') {
+        if (revision - runtime.armedRevision > confirmation.breakoutTimeout) {
+            return { runtime: createConditionRuntime(), event: 'expired' };
+        }
+        if (revision <= runtime.armedRevision || !latestMovementMatches(state, confirmation.breakoutLanding)) {
+            return { runtime, event: null };
+        }
+        if (confirmation.mode === 'breakout') return { runtime: createConditionRuntime(), event: 'confirmed' };
+        return {
+            runtime: { ...runtime, phase: 'reappearance', breakoutRevision: revision },
+            event: null,
+        };
+    }
+    if (revision - runtime.breakoutRevision > confirmation.reappearanceTimeout) {
+        return { runtime: createConditionRuntime(), event: 'expired' };
+    }
+    if (revision <= runtime.breakoutRevision || !latestMovementMatches(state, confirmation.reappearanceLanding)) {
+        return { runtime, event: null };
+    }
+    return { runtime: createConditionRuntime(), event: 'confirmed' };
+};
+
+const getPathRuntime = (state, path) => {
+    if (!state.pathStates.has(path.id)) {
+        state.pathStates.set(path.id, {
+            activeConditionIndex: 0,
+            conditionRuntime: createConditionRuntime(),
+            latched: false,
+            activeActionIndex: 0,
+            actionConsecutiveWins: 0,
+            actionConsecutiveLosses: 0,
+            actionSequence: 0,
+            awaitingSettlement: false,
+            minimumSignalRevision: 0,
+            pendingActionReady: false,
+            requiresConditionCheck: true,
+        });
+    }
+    return state.pathStates.get(path.id);
+};
+
+const getActionSignal = (config, state, path, pathRuntime) => {
+    const actionIndex = Math.min(path.actions.length - 1, Math.max(0, pathRuntime.activeActionIndex || 0));
+    const action = path.actions[actionIndex];
+    if (!action) return null;
+    return {
+        matched: true,
+        pathId: path.id,
+        actionIndex,
+        actions: [{ ...action }],
+        signalKey: `${config.signature}:${state.symbol}:${path.id}:action-${actionIndex}:${pathRuntime.actionSequence}`,
+    };
+};
+
+export const markDefaultBotStrategyActionDispatched = (state, pathId, actionIndex) => {
+    const pathRuntime = state?.pathStates?.get?.(pathId);
+    if (!pathRuntime || Number(pathRuntime.activeActionIndex) !== Number(actionIndex)) return false;
+    pathRuntime.pendingActionReady = false;
+    pathRuntime.awaitingSettlement = true;
+    return true;
+};
+
+export const advanceDefaultBotStrategyAction = (rawConfig, state, pathId, actionIndex, isWin) => {
+    const config = normalizeDefaultBotStrategyConfig(rawConfig);
+    const path = config.paths.find(item => item.id === pathId);
+    if (!path?.actions?.length) return null;
+    const pathRuntime = getPathRuntime(state, path);
+    if (!pathRuntime.awaitingSettlement || Number(pathRuntime.activeActionIndex) !== Number(actionIndex)) return null;
+
+    if (isWin) {
+        pathRuntime.actionConsecutiveWins += 1;
+        pathRuntime.actionConsecutiveLosses = 0;
+    } else {
+        pathRuntime.actionConsecutiveLosses += 1;
+        pathRuntime.actionConsecutiveWins = 0;
+    }
+
+    const nextActionIndex = path.actions.findIndex((candidate, index) => {
+        if (index === 0 || candidate.activateAfterAction !== actionIndex) return false;
+        const resultMatches =
+            candidate.activateOnResult === 'any' || (candidate.activateOnResult === 'win' ? isWin : !isWin);
+        const count = isWin ? pathRuntime.actionConsecutiveWins : pathRuntime.actionConsecutiveLosses;
+        return resultMatches && count >= candidate.activateOnCount;
+    });
+
+    let resolvedIndex = actionIndex;
+    if (nextActionIndex > 0) {
+        resolvedIndex = nextActionIndex;
+    } else if (actionIndex === 0) {
+        resolvedIndex = 0;
+    } else {
+        const settledAction = path.actions[actionIndex];
+        const route = isWin ? settledAction.onWinRoute : settledAction.onLossRoute;
+        resolvedIndex =
+            route === 'stay'
+                ? actionIndex
+                : route && typeof route === 'object'
+                  ? clampInteger(route.goto, 0, path.actions.length - 1, 0)
+                  : 0;
+    }
+
+    const transitioned = resolvedIndex !== actionIndex;
+    if (transitioned) {
+        pathRuntime.actionConsecutiveWins = 0;
+        pathRuntime.actionConsecutiveLosses = 0;
+    }
+    pathRuntime.activeActionIndex = resolvedIndex;
+    pathRuntime.awaitingSettlement = false;
+    pathRuntime.actionSequence += 1;
+    const nextAction = path.actions[resolvedIndex];
+    pathRuntime.requiresConditionCheck = resolvedIndex === 0 || nextAction.executionMode === 'conditional';
+    pathRuntime.pendingActionReady = resolvedIndex > 0 && !pathRuntime.requiresConditionCheck;
+    pathRuntime.minimumSignalRevision = pathRuntime.requiresConditionCheck ? state.revision + 1 : state.revision;
+    pathRuntime.activeConditionIndex = 0;
+    pathRuntime.conditionRuntime = createConditionRuntime();
+    pathRuntime.latched = false;
+
+    return {
+        actionIndex: resolvedIndex,
+        action: { ...nextAction },
+        immediate: pathRuntime.pendingActionReady,
+        requiresConditionCheck: pathRuntime.requiresConditionCheck,
+        transitioned,
+    };
+};
+
+export const evaluateDefaultBotStrategy = (rawConfig, state) => {
+    const config = normalizeDefaultBotStrategyConfig(rawConfig);
+    if (!config.enabled) return { matched: false, reason: 'disabled' };
+    for (const path of config.paths) {
+        if (!path.conditions.length || !path.actions.length) continue;
+        const pathRuntime = getPathRuntime(state, path);
+        if (pathRuntime.awaitingSettlement) continue;
+        if (pathRuntime.pendingActionReady && !pathRuntime.requiresConditionCheck) {
+            return getActionSignal(config, state, path, pathRuntime) || { matched: false, reason: 'waiting' };
+        }
+        if (state.revision < pathRuntime.minimumSignalRevision) continue;
+        const firstSetupMatched = evaluateSetupCondition(path.conditions[0], state);
+        if (pathRuntime.latched) {
+            if (!firstSetupMatched) pathRuntime.latched = false;
+            else continue;
+        }
+        const conditionIndex = Math.min(path.conditions.length - 1, pathRuntime.activeConditionIndex);
+        const condition = path.conditions[conditionIndex];
+        const setupMatched = conditionIndex === 0 ? firstSetupMatched : evaluateSetupCondition(condition, state);
+        const advanced = advanceCondition(condition, setupMatched, state, pathRuntime.conditionRuntime);
+        pathRuntime.conditionRuntime = advanced.runtime;
+        if (!advanced.event) continue;
+
+        const route =
+            path.chainMode === 'custom'
+                ? condition.routes[advanced.event] || (advanced.event === 'confirmed' ? 'next' : 'reset')
+                : advanced.event === 'confirmed'
+                  ? 'next'
+                  : 'reset';
+        if (route === 'reset') {
+            pathRuntime.activeConditionIndex = 0;
+            pathRuntime.conditionRuntime = createConditionRuntime();
+            continue;
+        }
+        const shouldExecute = route === 'execute' || conditionIndex >= path.conditions.length - 1;
+        if (shouldExecute) {
+            pathRuntime.activeConditionIndex = 0;
+            pathRuntime.conditionRuntime = createConditionRuntime();
+            pathRuntime.latched = true;
+            pathRuntime.pendingActionReady = true;
+            return getActionSignal(config, state, path, pathRuntime) || { matched: false, reason: 'waiting' };
+        }
+        pathRuntime.activeConditionIndex = conditionIndex + 1;
+        pathRuntime.conditionRuntime = createConditionRuntime();
+    }
+    return { matched: false, reason: 'waiting' };
+};

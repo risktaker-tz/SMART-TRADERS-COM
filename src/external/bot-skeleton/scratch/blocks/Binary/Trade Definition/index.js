@@ -9,6 +9,7 @@ import './trade_definition_candleinterval';
 import './trade_definition_restartbuysell';
 import './trade_definition_restartonerror';
 import './trade_definition_tradeoptions';
+import './trade_definition_strategy_builder';
 import './trade_definition_stable_tradeoptions';
 import './market_changer';
 import './contract_changer';

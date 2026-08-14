@@ -163,7 +163,9 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase = block => {
 
         purchaseCode = `Bot.purchaseBulk(BinaryBotSelectedPurchaseContract, Math.min(Math.max(1, Math.floor(${bulkCount})), ${MAX_BULK_COUNT}));`;
     } else {
-        purchaseCode = `if (window.BinaryBotPurchaseAllConfiguredContracts) {
+        purchaseCode = `if (window.BinaryBotDefaultStrategyConfig && window.BinaryBotDefaultStrategyConfig.enabled) {
+    Bot.purchaseDefaultStrategyActions(BinaryBotSelectedPurchaseContract);
+} else if (window.BinaryBotPurchaseAllConfiguredContracts) {
     Bot.purchaseConfiguredContracts(BinaryBotSelectedPurchaseContract);
 } else {
     Bot.purchase(BinaryBotSelectedPurchaseContract);
