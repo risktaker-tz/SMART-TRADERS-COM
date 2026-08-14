@@ -71,6 +71,7 @@ const watchDuring = store =>
 let prevTick;
 let fastTickSignal = 0;
 const AUTO_MARKET_CANDIDATE_TIMEOUT_MS = 3000;
+const AUTO_MARKET_RESCAN_DELAY_MS = 5000;
 const isDefaultBotRuntimeDebugEnabled = () => {
     if (typeof window === 'undefined') return false;
     if (window.BinaryBotDebugDefaultRuntime === true) return true;
@@ -266,6 +267,11 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.defaultBotStrategyPendingExecution = null;
         this.defaultBotStrategyActiveContracts?.clear?.();
         this.defaultBotStrategyImmediateExecution = null;
+        if (this.predictionHedgeRecoveryController) {
+            this.predictionHedgeRecoveryController.activeSymbol = '';
+            this.predictionHedgeRecoveryController.marketStates.clear();
+            this.predictionHedgeRecoveryController.strategyExecutions?.clear?.();
+        }
         this.pendingMultiMarketScanToken = `session:${this.runtimeSessionId}`;
         this.multiMarketSynchronizedEntryScanInProgress = false;
         if (!this.predictionHedgeAutoMarketMonitor?.purchasePending) {
@@ -297,6 +303,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         if (this.predictionHedgeRecoveryController) {
             this.predictionHedgeRecoveryController.activeSymbol = '';
             this.predictionHedgeRecoveryController.marketStates.clear();
+            this.predictionHedgeRecoveryController.strategyExecutions?.clear?.();
         }
         if (this.predictionHedgeConfig) this.predictionHedgeConfig.entryTriggerSatisfied = false;
         this.clearCandleOpenRuntimeMonitors?.();
@@ -955,11 +962,13 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
     }
 
     configurePredictionHedgeRecoveryController(config = {}) {
-        const enabled = config.recoverFirstBeforeRecheckingEntry === true;
         const checkEachTrade = config.checkConditionsEachTrade !== false;
+        const recoverFirst = config.recoverFirstBeforeRecheckingEntry === true;
+        const enabled = recoverFirst || !checkEachTrade;
         const signature = JSON.stringify({
             enabled,
             checkEachTrade,
+            recoverFirst,
             entryTrigger: config.entryTrigger || {},
         });
         if (this.predictionHedgeRecoveryController?.signature === signature) {
@@ -969,9 +978,11 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.predictionHedgeRecoveryController = {
             enabled,
             checkEachTrade,
+            recoverFirst,
             signature,
             activeSymbol: '',
             marketStates: new Map(),
+            strategyExecutions: new Map(),
         };
         return this.predictionHedgeRecoveryController;
     }
@@ -986,6 +997,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                 createPredictionHedgeExecutionState({
                     enabled: controller.enabled,
                     checkEachTrade: controller.checkEachTrade,
+                    recoverFirst: controller.recoverFirst,
                 })
             );
         }
@@ -1006,6 +1018,10 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return shouldBypassPredictionHedgeSignal(this.getPredictionHedgeRecoveryState(symbol));
     }
 
+    isPredictionHedgeRecoveryActive(symbol = '') {
+        return this.getPredictionHedgeRecoveryState(symbol)?.phase === PREDICTION_HEDGE_EXECUTION_STATES.RECOVERY;
+    }
+
     isPredictionHedgeExecutionMarketLocked() {
         const controller = this.predictionHedgeRecoveryController;
         if (!controller?.enabled || !controller.activeSymbol) return false;
@@ -1020,6 +1036,14 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const nextState = acceptPredictionHedgeSignal(previousState);
         controller.marketStates.set(key, nextState);
         controller.activeSymbol = key;
+        const strategyExecution = this.defaultBotStrategyPendingExecution;
+        if (Array.isArray(strategyExecution?.actions) && strategyExecution.actions.length) {
+            controller.strategyExecutions.set(key, {
+                ...strategyExecution,
+                actions: strategyExecution.actions.map(action => ({ ...action })),
+                symbol: strategyExecution.symbol || key,
+            });
+        }
         debugPredictionHedgeRecovery('signal-accepted', { symbol: key, state: nextState.phase });
         notify('journal__text--info', `${key}: entry signal accepted. Execution state is normal.`, {
             replace_key: `prediction-hedge-recovery-${key}`,
@@ -1044,6 +1068,20 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return true;
     }
 
+    stagePredictionHedgeRecoveryStrategyExecution(symbol = '') {
+        const controller = this.predictionHedgeRecoveryController;
+        if (!controller?.enabled) return false;
+        const key = this.getPredictionHedgeRecoveryMarketKey(symbol || controller.activeSymbol);
+        const execution = controller.strategyExecutions.get(key);
+        if (!Array.isArray(execution?.actions) || !execution.actions.length) return false;
+        this.defaultBotStrategyPendingExecution = {
+            ...execution,
+            actions: execution.actions.map(action => ({ ...action })),
+            symbol: execution.symbol || key,
+        };
+        return true;
+    }
+
     recordPredictionHedgeRecoveryResult(profit, context = {}) {
         const controller = this.predictionHedgeRecoveryController;
         if (!controller?.enabled) return null;
@@ -1056,6 +1094,12 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             controller.activeSymbol = key;
         } else if (controller.checkEachTrade || transition.recovered) {
             controller.activeSymbol = '';
+        }
+        if (
+            transition.recovered ||
+            (controller.checkEachTrade && transition.state.phase === PREDICTION_HEDGE_EXECUTION_STATES.NORMAL)
+        ) {
+            controller.strategyExecutions.delete(key);
         }
 
         if (transition.recovered && !controller.checkEachTrade && this.predictionHedgeConfig) {
@@ -1170,6 +1214,19 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.defaultBotExecutionRuntimeSignature = signature;
         this.defaultBotExecutionConfig = config;
         this.defaultBotStrategyConfig = strategy;
+        const supportsConditionalExecution = [
+            'hedging',
+            'synchronized',
+            'strategy_builder',
+            'advanced_synchronized',
+        ].includes(config.predictionMode);
+        const entryTrigger = config.entryTrigger || {};
+        this.configurePredictionHedgeRecoveryController({
+            checkConditionsEachTrade: supportsConditionalExecution ? entryTrigger.checkEachTrade !== false : true,
+            recoverFirstBeforeRecheckingEntry:
+                supportsConditionalExecution && entryTrigger.recoverFirstBeforeRecheckingEntry === true,
+            entryTrigger: supportsConditionalExecution ? entryTrigger : {},
+        });
         this.runtimePlan = {
             ...(this.runtimePlan || {}),
             defaultStrategy: Boolean(strategy.enabled),
@@ -1394,6 +1451,11 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         }
 
         monitor.active = false;
+        if (monitor.rescanTimer) {
+            clearTimeout(monitor.rescanTimer);
+            monitor.rescanTimer = null;
+        }
+        monitor.pendingSymbols?.clear?.();
         monitor.messageSubscription?.unsubscribe?.();
         monitor.messageSubscription = null;
         (monitor.marketStates || []).forEach(state => {
@@ -1488,6 +1550,10 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             purchasePending: false,
             purchaseSymbol: '',
             failedMarkets: [],
+            incompatibleSymbols: new Set(),
+            pendingSymbols: new Set(),
+            rescanTimer: null,
+            scanInFlight: false,
         };
         this.predictionHedgeAutoMarketMonitor = monitor;
         const isMonitorCurrent = () => monitor.active && monitor.runtimeSessionId === this.getRuntimeSessionId();
@@ -1629,7 +1695,15 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         });
 
         const subscribeMarket = async market => {
-            if (!isMonitorCurrent()) return;
+            if (
+                !isMonitorCurrent() ||
+                monitor.marketStatesBySymbol.has(market.symbol) ||
+                monitor.incompatibleSymbols.has(market.symbol)
+            ) {
+                return;
+            }
+            if (monitor.pendingSymbols.has(market.symbol)) return;
+            monitor.pendingSymbols.add(market.symbol);
             try {
                 const contractsResponse = await api_base.api.send({
                     contracts_for: market.symbol,
@@ -1650,6 +1724,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                 );
                 const missingContracts = [...requiredContracts].filter(contract => !availableContracts.has(contract));
                 if (missingContracts.length) {
+                    monitor.incompatibleSymbols.add(market.symbol);
                     debugPredictionHedgeAutoMarket('market-incompatible', {
                         symbol: market.symbol,
                         missingContracts,
@@ -1766,45 +1841,66 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                     symbol: market.symbol,
                     reason: error?.message || 'subscription-error',
                 });
+            } finally {
+                monitor.pendingSymbols.delete(market.symbol);
             }
         };
 
-        void (async () => {
-            const discoveredMarkets = await getAdvancedMarketGroupSymbols('all');
-            if (!isMonitorCurrent()) return;
-            const markets = Array.from(
-                new Map(
-                    discoveredMarkets.filter(market => market?.symbol).map(market => [market.symbol, market])
-                ).values()
-            );
-            const concurrency = 4;
-            for (let index = 0; index < markets.length && isMonitorCurrent(); index += concurrency) {
-                await Promise.all(markets.slice(index, index + concurrency).map(subscribeMarket));
-            }
-            if (isMonitorCurrent() && !this.isRuntimeMonitorStopped()) {
-                const compatibleMarketCount = monitor.marketStates.length;
-                notify(
-                    compatibleMarketCount ? 'journal__text--info' : 'journal__text--warn',
-                    compatibleMarketCount
-                        ? `Auto-Market Monitor active on ${compatibleMarketCount} compatible market(s). Each market has isolated digit, confirmation, and purchase state.`
-                        : monitor.owner === 'prediction-hedge'
-                          ? 'Auto-Market Monitor found no market supporting every configured hedge leg. Adjust the selected contracts and start again.'
-                          : 'Auto-Market Monitor found no market supporting the configured trade action. Adjust the selected contract and start again.',
-                    { replace_key: 'prediction-hedge-auto-market-status' }
+        const scheduleRescan = () => {
+            if (!isMonitorCurrent() || this.isRuntimeMonitorStopped()) return;
+            if (monitor.rescanTimer) clearTimeout(monitor.rescanTimer);
+            monitor.rescanTimer = setTimeout(runWorkerScan, AUTO_MARKET_RESCAN_DELAY_MS);
+        };
+        const runWorkerScan = async () => {
+            if (!isMonitorCurrent() || this.isRuntimeMonitorStopped() || monitor.scanInFlight) return;
+            monitor.scanInFlight = true;
+            monitor.failedMarkets = [];
+            try {
+                const discoveredMarkets = await getAdvancedMarketGroupSymbols('all');
+                if (!isMonitorCurrent()) return;
+                const markets = Array.from(
+                    new Map(
+                        discoveredMarkets.filter(market => market?.symbol).map(market => [market.symbol, market])
+                    ).values()
                 );
-                debugPredictionHedgeAutoMarket('monitor-ready', {
-                    compatibleMarkets: compatibleMarketCount,
-                    failedMarkets: monitor.failedMarkets.length,
-                    requestedMarkets: markets.length,
-                });
+                const concurrency = 4;
+                for (let index = 0; index < markets.length && isMonitorCurrent(); index += concurrency) {
+                    await Promise.all(markets.slice(index, index + concurrency).map(subscribeMarket));
+                }
+                if (isMonitorCurrent() && !this.isRuntimeMonitorStopped()) {
+                    const compatibleMarketCount = monitor.marketStates.length;
+                    notify(
+                        'journal__text--info',
+                        compatibleMarketCount
+                            ? `Auto-Market Monitor active on ${compatibleMarketCount} compatible market(s). Each market has isolated digit, confirmation, and purchase state.`
+                            : 'Auto-Market Monitor is scanning supported markets. No eligible market is available in this scan cycle; monitoring continues.',
+                        { replace_key: 'prediction-hedge-auto-market-status' }
+                    );
+                    debugPredictionHedgeAutoMarket('monitor-scan-complete', {
+                        compatibleMarkets: compatibleMarketCount,
+                        failedMarkets: monitor.failedMarkets.length,
+                        requestedMarkets: markets.length,
+                    });
+                }
+            } catch (error) {
+                if (isMonitorCurrent()) {
+                    debugPredictionHedgeAutoMarket('monitor-scan-error', {
+                        reason: error?.message || 'discovery-error',
+                    });
+                    notify(
+                        'journal__text--info',
+                        'Auto-Market Monitor is waiting for market data and will continue scanning.',
+                        {
+                            replace_key: 'prediction-hedge-auto-market-status',
+                        }
+                    );
+                }
+            } finally {
+                monitor.scanInFlight = false;
+                scheduleRescan();
             }
-        })().catch(() => {
-            if (isMonitorCurrent()) {
-                notify('journal__text--warn', 'Auto-Market Monitor is waiting for compatible market data.', {
-                    replace_key: 'prediction-hedge-auto-market-status',
-                });
-            }
-        });
+        };
+        void runWorkerScan();
     }
 
     configureConfiguredHedgeLegRecovery(config = {}) {

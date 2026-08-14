@@ -68,6 +68,16 @@ describe('default bot synchronized entry gate', () => {
         });
     });
 
+    it('bypasses synchronized timing only while recover-first is actively recovering', () => {
+        const engine = createEngine();
+        engine.symbol = 'R_50';
+        engine.isPredictionHedgeRecoveryActive = jest.fn(() => true);
+        engine.isCandleOpenEntry = jest.fn(() => false);
+
+        expect(engine.isSynchronizedEntry({ enabled: true, mode: '60' }, 'CALL', {}, true)).toBe(true);
+        expect(engine.isCandleOpenEntry).not.toHaveBeenCalled();
+    });
+
     it('keeps the proven candle-open gate untouched when the sniper window is off', () => {
         const engine = createEngine();
         engine.isCandleOpenEntry = jest.fn(() => true);

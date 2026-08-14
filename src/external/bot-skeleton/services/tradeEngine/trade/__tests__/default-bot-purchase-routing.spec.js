@@ -89,6 +89,17 @@ describe('Default Bot purchase routing', () => {
 });
 
 describe('Default Bot Auto-Market signal reservation', () => {
+    it('restores the accepted strategy action while entry analysis is bypassed', () => {
+        const Engine = Ticks(class {});
+        const engine = new Engine();
+        engine.shouldBypassPredictionHedgeEntry = jest.fn(() => true);
+        engine.stageDefaultBotStrategyImmediateExecution = jest.fn(() => false);
+        engine.stagePredictionHedgeRecoveryStrategyExecution = jest.fn(() => true);
+
+        expect(engine.isUniversalEntryTrigger({ mode: 'default_strategy' })).toBe(true);
+        expect(engine.stagePredictionHedgeRecoveryStrategyExecution).toHaveBeenCalledTimes(1);
+    });
+
     it('allows a confirmed candidate to be consumed only once', () => {
         const Engine = Ticks(class {});
         const engine = new Engine();

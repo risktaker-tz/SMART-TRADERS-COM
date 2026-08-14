@@ -382,6 +382,13 @@ export default Engine =>
             const runtimeSymbol = runtime.symbol || this.predictionHedgeRecoveryController?.activeSymbol || '';
             if (this.shouldBypassPredictionHedgeEntry?.(runtimeSymbol)) {
                 if (runtime.internalEvaluation) return false;
+                if (
+                    mode === 'default_strategy' &&
+                    !this.stageDefaultBotStrategyImmediateExecution?.() &&
+                    !this.stagePredictionHedgeRecoveryStrategyExecution?.(runtimeSymbol)
+                ) {
+                    return false;
+                }
                 if (config?.autoMarketMonitor) {
                     return this.stagePredictionHedgeRecoveryAutoMarketPurchase?.() === true;
                 }
@@ -431,10 +438,13 @@ export default Engine =>
                 return true;
             }
             if (mode === 'default_strategy') {
-                return (
+                const matched =
                     this.evaluateDefaultBotStrategyEntry?.(config?.strategyConfig || this.defaultBotStrategyConfig) ===
-                    true
-                );
+                    true;
+                if (matched && runtime.remember !== false) {
+                    this.acceptPredictionHedgeEntrySignal?.(runtimeSymbol);
+                }
+                return matched;
             }
             if (mode === 'none') {
                 this.acceptPredictionHedgeEntrySignal?.(runtimeSymbol);
@@ -1147,6 +1157,16 @@ export default Engine =>
 
         isSynchronizedEntry(rawConfig = {}, selectedContract = 'CALL', entryConfig = {}, entryConditionMatched = true) {
             if (!rawConfig?.enabled) {
+                return Boolean(entryConditionMatched);
+            }
+
+            const runtimeSymbol =
+                this.predictionHedgeAutoMarketPurchaseContext?.symbol ||
+                this.predictionHedgeRecoveryController?.activeSymbol ||
+                this.symbol ||
+                this.options?.symbol ||
+                '';
+            if (this.isPredictionHedgeRecoveryActive?.(runtimeSymbol)) {
                 return Boolean(entryConditionMatched);
             }
 

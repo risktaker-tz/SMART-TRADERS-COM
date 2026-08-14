@@ -4,9 +4,14 @@ export const PREDICTION_HEDGE_EXECUTION_STATES = Object.freeze({
     WAITING: 'waiting_for_fresh_signal',
 });
 
-export const createPredictionHedgeExecutionState = ({ enabled = false, checkEachTrade = true } = {}) => ({
+export const createPredictionHedgeExecutionState = ({
+    enabled = false,
+    checkEachTrade = true,
+    recoverFirst = enabled,
+} = {}) => ({
     enabled: enabled === true,
     checkEachTrade: checkEachTrade !== false,
+    recoverFirst: recoverFirst === true,
     phase:
         enabled === true && checkEachTrade === false
             ? PREDICTION_HEDGE_EXECUTION_STATES.WAITING
@@ -42,6 +47,10 @@ export const applyPredictionHedgeExecutionResult = (previousState, profit) => {
     let recovered = false;
 
     if (!state.enabled) {
+        return { state, previousPhase, recovered };
+    }
+
+    if (!state.recoverFirst) {
         return { state, previousPhase, recovered };
     }
 

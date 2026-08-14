@@ -49,6 +49,21 @@ describe('prediction hedge recover-first execution state', () => {
         expect(shouldBypassPredictionHedgeSignal(recovered.state)).toBe(false);
     });
 
+    it('keeps back-to-back execution active when condition rechecks are off but recover-first is off', () => {
+        let state = createPredictionHedgeExecutionState({
+            enabled: true,
+            checkEachTrade: false,
+            recoverFirst: false,
+        });
+
+        expect(state.phase).toBe(PREDICTION_HEDGE_EXECUTION_STATES.WAITING);
+        state = acceptPredictionHedgeSignal(state);
+        state = applyPredictionHedgeExecutionResult(state, -1).state;
+
+        expect(state.phase).toBe(PREDICTION_HEDGE_EXECUTION_STATES.NORMAL);
+        expect(shouldBypassPredictionHedgeSignal(state)).toBe(true);
+    });
+
     it('does not enter recovery for a positive or break-even net hedge result', () => {
         const state = createPredictionHedgeExecutionState({ enabled: true, checkEachTrade: true });
 

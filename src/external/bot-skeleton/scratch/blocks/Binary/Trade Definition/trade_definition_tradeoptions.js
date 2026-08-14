@@ -584,6 +584,19 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                 .setCheck('BinaryBotStrategyPath')
                 .appendField(localize('Advanced Synchronized Entry'));
         }
+        const executionControlModes = ['SYNCHRONIZED', 'STRATEGY', 'ADVANCED_SYNCHRONIZED'];
+        executionControlModes.forEach(prefix => {
+            if (!this.getInput(`${prefix}_CHECK_CONDITIONS`)) {
+                this.appendDummyInput(`${prefix}_CHECK_CONDITIONS`)
+                    .appendField(new window.Blockly.FieldCheckbox('TRUE'), `${prefix}_CHECK_CONDITIONS_EACH_TRADE`)
+                    .appendField(localize('Check entry condition for each trade'));
+            }
+            if (!this.getInput(`${prefix}_RECOVER_FIRST`)) {
+                this.appendDummyInput(`${prefix}_RECOVER_FIRST`)
+                    .appendField(new window.Blockly.FieldCheckbox('FALSE'), `${prefix}_RECOVER_FIRST_ENABLED`)
+                    .appendField(localize('Recover First Before Rechecking Entry'));
+            }
+        });
         if (!this.getInput('DEFAULT_AUTO_MARKET_MONITOR')) {
             this.appendDummyInput('DEFAULT_AUTO_MARKET_MONITOR')
                 .appendField(new window.Blockly.FieldCheckbox('FALSE'), 'DEFAULT_AUTO_MARKET_MONITOR_ENABLED')
@@ -1283,12 +1296,19 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         this.getInput('HEDGE_ENTRY_TRIGGER')?.setVisible(hedging);
         this.getInput('HEDGE_CHECK_CONDITIONS')?.setVisible(hedging);
         this.getInput('HEDGE_RECOVER_FIRST')?.setVisible(hedging);
-        this.getInput('HEDGE_AUTO_MARKET_MONITOR')?.setVisible(custom);
+        this.getInput('HEDGE_AUTO_MARKET_MONITOR')?.setVisible(hedging);
         this.getInput('SYNCHRONIZED_ENTRY_CONFIGURATION')?.setVisible(synchronized);
         this.getInput('SYNCHRONIZED_SNIPER_TOGGLE')?.setVisible(synchronized);
         this.getInput('DEFAULT_STRATEGY_PATHS')?.setVisible(strategyBuilder);
         this.getInput('ADVANCED_SYNCHRONIZED_PATHS')?.setVisible(advancedSynchronized);
-        this.getInput('DEFAULT_AUTO_MARKET_MONITOR')?.setVisible(!hedging);
+        this.getInput('SYNCHRONIZED_CHECK_CONDITIONS')?.setVisible(synchronized);
+        this.getInput('SYNCHRONIZED_RECOVER_FIRST')?.setVisible(synchronized);
+        this.getInput('STRATEGY_CHECK_CONDITIONS')?.setVisible(strategyBuilder);
+        this.getInput('STRATEGY_RECOVER_FIRST')?.setVisible(strategyBuilder);
+        this.getInput('ADVANCED_SYNCHRONIZED_CHECK_CONDITIONS')?.setVisible(advancedSynchronized);
+        this.getInput('ADVANCED_SYNCHRONIZED_RECOVER_FIRST')?.setVisible(advancedSynchronized);
+        const defaultAutoMarketSupported = synchronized || strategyBuilder || advancedSynchronized;
+        this.getInput('DEFAULT_AUTO_MARKET_MONITOR')?.setVisible(defaultAutoMarketSupported);
         if (strategyBuilder) ensureDefaultStrategyTree(this, 'DEFAULT_STRATEGY_PATHS');
         if (advancedSynchronized) ensureDefaultStrategyTree(this, 'ADVANCED_SYNCHRONIZED_PATHS', true);
         this.updateSynchronizedEntryFields(
@@ -2055,6 +2075,23 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
     const strategy_builder_enabled = prediction_mode === 'strategy_builder';
     const advanced_synchronized_enabled = prediction_mode === 'advanced_synchronized';
     const structured_strategy_enabled = strategy_builder_enabled || advanced_synchronized_enabled;
+    const default_auto_market_supported = prediction_mode === 'synchronized' || structured_strategy_enabled;
+    const mode_execution_control_prefix =
+        prediction_mode === 'synchronized'
+            ? 'SYNCHRONIZED'
+            : strategy_builder_enabled
+              ? 'STRATEGY'
+              : advanced_synchronized_enabled
+                ? 'ADVANCED_SYNCHRONIZED'
+                : '';
+    const mode_check_conditions_each_trade = mode_execution_control_prefix
+        ? block.getFieldValue(`${mode_execution_control_prefix}_CHECK_CONDITIONS_EACH_TRADE`) !== 'FALSE'
+        : hedge_enabled
+          ? block.getFieldValue('HEDGE_CHECK_CONDITIONS_EACH_TRADE') !== 'FALSE'
+          : true;
+    const mode_recover_first = mode_execution_control_prefix
+        ? block.getFieldValue(`${mode_execution_control_prefix}_RECOVER_FIRST_ENABLED`) === 'TRUE'
+        : hedge_enabled && block.getFieldValue('HEDGE_RECOVER_FIRST_ENABLED') === 'TRUE';
     const structured_strategy_input = strategy_builder_enabled
         ? 'DEFAULT_STRATEGY_PATHS'
         : 'ADVANCED_SYNCHRONIZED_PATHS';
@@ -2231,8 +2268,8 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
     const trigger_mode = block.getFieldValue('HEDGE_ENTRY_TRIGGER_MODE') || 'none';
     const integrated_entry_trigger = {
         mode: structured_strategy_enabled ? 'default_strategy' : hedge_enabled ? trigger_mode : 'none',
-        checkEachTrade: integrated_hedge_config.checkConditionsEachTrade,
-        recoverFirstBeforeRecheckingEntry: integrated_hedge_config.recoverFirstBeforeRecheckingEntry,
+        checkEachTrade: mode_check_conditions_each_trade,
+        recoverFirstBeforeRecheckingEntry: mode_recover_first,
         digit: Math.max(0, Math.min(9, Number(block.getFieldValue('HEDGE_ENTRY_DIGIT_VALUE')) || 0)),
         lookback: Math.max(
             1,
@@ -2338,8 +2375,8 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
             },
         },
         autoMarketMonitor: hedge_enabled
-            ? hedge_mode === 'custom' && block.getFieldValue('HEDGE_AUTO_MARKET_MONITOR_ENABLED') === 'TRUE'
-            : block.getFieldValue('DEFAULT_AUTO_MARKET_MONITOR_ENABLED') === 'TRUE',
+            ? block.getFieldValue('HEDGE_AUTO_MARKET_MONITOR_ENABLED') === 'TRUE'
+            : default_auto_market_supported && block.getFieldValue('DEFAULT_AUTO_MARKET_MONITOR_ENABLED') === 'TRUE',
         strategyConfig: default_strategy_config,
     };
     synchronized_entry_config.strategySignature = JSON.stringify({
