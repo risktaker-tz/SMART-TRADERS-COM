@@ -1,23 +1,35 @@
-import { supabase } from './client';
 import { adminRpc } from './adminApi';
 import { DEFAULT_APP_SETTINGS, getAppSetting, upsertAppSetting } from './appSettings';
+import { supabase } from './client';
 
-export type TPlatform = 
-    | 'whatsapp' 
-    | 'telegram' 
-    | 'tiktok' 
-    | 'facebook' 
-    | 'youtube' 
-    | 'twitter' 
-    | 'instagram' 
-    | 'website' 
-    | 'email' 
-    | 'phone';
+export type TPlatform =
+    | 'whatsapp'
+    | 'telegram'
+    | 'tiktok'
+    | 'facebook'
+    | 'youtube'
+    | 'twitter'
+    | 'instagram'
+    | 'linkedin'
+    | 'discord'
+    | 'threads'
+    | 'reddit'
+    | 'pinterest'
+    | 'snapchat'
+    | 'website'
+    | 'email'
+    | 'phone'
+    | 'custom';
+
+export type TCommunityLinkType = 'personal' | 'group' | 'channel' | 'page' | 'support' | 'custom';
 
 export type TCommunityLink = {
     id: string;
     platform: TPlatform;
     url: string;
+    link_type: TCommunityLinkType;
+    label?: string | null;
+    icon_url?: string | null;
     display_order: number;
     is_active: boolean;
     created_at?: string;
@@ -27,6 +39,9 @@ export type TCommunityLink = {
 export type TCommunityLinkInput = {
     platform: TPlatform;
     url: string;
+    link_type?: TCommunityLinkType;
+    label?: string | null;
+    icon_url?: string | null;
     display_order?: number;
     is_active?: boolean;
 };
@@ -41,10 +56,28 @@ export const PLATFORM_CONFIG: Record<TPlatform, { icon: string; label: string }>
     youtube: { icon: 'fab fa-youtube', label: 'YouTube' },
     twitter: { icon: 'fab fa-x-twitter', label: 'X (Twitter)' },
     instagram: { icon: 'fab fa-instagram', label: 'Instagram' },
+    linkedin: { icon: 'fab fa-linkedin', label: 'LinkedIn' },
+    discord: { icon: 'fab fa-discord', label: 'Discord' },
+    threads: { icon: 'fab fa-threads', label: 'Threads' },
+    reddit: { icon: 'fab fa-reddit', label: 'Reddit' },
+    pinterest: { icon: 'fab fa-pinterest', label: 'Pinterest' },
+    snapchat: { icon: 'fab fa-snapchat', label: 'Snapchat' },
     website: { icon: 'fas fa-globe', label: 'Website' },
     email: { icon: 'fas fa-envelope', label: 'Email' },
     phone: { icon: 'fas fa-phone', label: 'Phone' },
+    custom: { icon: 'fas fa-link', label: 'Custom' },
 };
+
+export const LINK_TYPE_CONFIG: Record<TCommunityLinkType, { icon: string; label: string }> = {
+    personal: { icon: 'fas fa-user', label: 'Personal contact' },
+    group: { icon: 'fas fa-user-group', label: 'Group' },
+    channel: { icon: 'fas fa-bullhorn', label: 'Channel' },
+    page: { icon: 'fas fa-window-maximize', label: 'Page' },
+    support: { icon: 'fas fa-headset', label: 'Support' },
+    custom: { icon: 'fas fa-link', label: 'Custom link' },
+};
+
+export const AVAILABLE_LINK_TYPES = Object.keys(LINK_TYPE_CONFIG) as TCommunityLinkType[];
 
 // List of all available platforms for dropdown
 export const AVAILABLE_PLATFORMS: TPlatform[] = [
@@ -55,10 +88,41 @@ export const AVAILABLE_PLATFORMS: TPlatform[] = [
     'youtube',
     'twitter',
     'instagram',
+    'linkedin',
+    'discord',
+    'threads',
+    'reddit',
+    'pinterest',
+    'snapchat',
     'website',
     'email',
     'phone',
+    'custom',
 ];
+
+export const getDefaultCommunityLinkType = (platform: TPlatform): TCommunityLinkType => {
+    if (platform === 'whatsapp') return 'group';
+    if (platform === 'telegram') return 'channel';
+    if (platform === 'email' || platform === 'phone') return 'personal';
+    if (platform === 'custom') return 'custom';
+    return 'page';
+};
+
+export const getCommunityLinkLabel = (link: TCommunityLink): string => {
+    const customLabel = link.label?.trim();
+    if (customLabel) return customLabel;
+
+    const platform = PLATFORM_CONFIG[link.platform]?.label || 'Community';
+    const linkType = link.link_type || getDefaultCommunityLinkType(link.platform);
+    const typeLabel = LINK_TYPE_CONFIG[linkType]?.label || LINK_TYPE_CONFIG.page.label;
+    return `${platform} ${typeLabel.toLowerCase()}`;
+};
+
+export const normalizeCommunityLinks = (links: TCommunityLink[]): TCommunityLink[] =>
+    links.map(link => ({
+        ...link,
+        link_type: link.link_type || getDefaultCommunityLinkType(link.platform),
+    }));
 
 /**
  * Fetch all active community links ordered by display_order
@@ -77,23 +141,7 @@ export const getCommunityLinks = async (): Promise<TCommunityLink[]> => {
             return getCommunityFallbackLinks();
         }
 
-        const linksByPlatform = (data || []).reduce<Map<TPlatform, TCommunityLink>>((linksMap, link) => {
-            const existingLink = linksMap.get(link.platform);
-            if (!existingLink) {
-                linksMap.set(link.platform, link);
-                return linksMap;
-            }
-
-            const currentTime = new Date(link.updated_at || link.created_at || 0).getTime();
-            const existingTime = new Date(existingLink.updated_at || existingLink.created_at || 0).getTime();
-            if (currentTime >= existingTime) linksMap.set(link.platform, link);
-            return linksMap;
-        }, new Map());
-
-        const whatsappFallback = await getCommunityWhatsappFallback();
-        if (whatsappFallback) linksByPlatform.set('whatsapp', whatsappFallback);
-
-        return Array.from(linksByPlatform.values()).sort((first, second) => first.display_order - second.display_order);
+        return normalizeCommunityLinks((data || []) as TCommunityLink[]);
     } catch (error) {
         console.error('Failed to fetch community links:', error);
         return getCommunityFallbackLinks();
@@ -102,9 +150,7 @@ export const getCommunityLinks = async (): Promise<TCommunityLink[]> => {
 
 const getCommunityWhatsappFallback = async (): Promise<TCommunityLink | null> => {
     const whatsappUrl =
-        (await getAppSetting('community_whatsapp_link')) ||
-        DEFAULT_APP_SETTINGS.community_whatsapp_link ||
-        '';
+        (await getAppSetting('community_whatsapp_link')) || DEFAULT_APP_SETTINGS.community_whatsapp_link || '';
 
     if (!whatsappUrl) return null;
 
@@ -112,6 +158,8 @@ const getCommunityWhatsappFallback = async (): Promise<TCommunityLink | null> =>
         id: 'fallback-whatsapp',
         platform: 'whatsapp',
         url: whatsappUrl,
+        link_type: 'group',
+        label: 'WhatsApp group',
         display_order: 0,
         is_active: true,
     };
@@ -147,14 +195,15 @@ export const getAllCommunityLinks = async (): Promise<TCommunityLink[]> => {
 /**
  * Add a new community link
  */
-export const addCommunityLink = async (
-    linkData: TCommunityLinkInput
-): Promise<TCommunityLink | null> => {
+export const addCommunityLink = async (linkData: TCommunityLinkInput): Promise<TCommunityLink | null> => {
     try {
         const { data, error } = await adminRpc<TCommunityLink>('admin_add_community_link', {
             p_link: {
                 platform: linkData.platform,
                 url: linkData.url,
+                link_type: linkData.link_type ?? getDefaultCommunityLinkType(linkData.platform),
+                label: linkData.label?.trim() || null,
+                icon_url: linkData.icon_url?.trim() || null,
                 display_order: linkData.display_order ?? 0,
                 is_active: linkData.is_active ?? true,
             },
@@ -175,10 +224,7 @@ export const addCommunityLink = async (
 /**
  * Update an existing community link
  */
-export const updateCommunityLink = async (
-    id: string,
-    updates: Partial<TCommunityLinkInput>
-): Promise<boolean> => {
+export const updateCommunityLink = async (id: string, updates: Partial<TCommunityLinkInput>): Promise<boolean> => {
     try {
         const { data, error } = await adminRpc<boolean>('admin_update_community_link', {
             p_id: id,
@@ -190,12 +236,7 @@ export const updateCommunityLink = async (
             return false;
         }
 
-        const success = data === true;
-        if (success && updates.platform === 'whatsapp' && updates.url) {
-            await upsertAppSetting('community_whatsapp_link', updates.url, 'Primary WhatsApp community invite link.');
-        }
-
-        return success;
+        return data === true;
     } catch (error) {
         console.error('Failed to update community link:', error);
         return false;
@@ -226,10 +267,7 @@ export const deleteCommunityLink = async (id: string): Promise<boolean> => {
 /**
  * Toggle a community link's active status
  */
-export const toggleCommunityLinkActive = async (
-    id: string, 
-    isActive: boolean
-): Promise<boolean> => {
+export const toggleCommunityLinkActive = async (id: string, isActive: boolean): Promise<boolean> => {
     try {
         const { data, error } = await adminRpc<boolean>('admin_update_community_link', {
             p_id: id,
@@ -280,9 +318,7 @@ export const savePrimaryWhatsappCommunityLink = async (url: string): Promise<boo
 /**
  * Reorder community links
  */
-export const reorderCommunityLinks = async (
-    orderedIds: string[]
-): Promise<boolean> => {
+export const reorderCommunityLinks = async (orderedIds: string[]): Promise<boolean> => {
     try {
         const { data, error } = await adminRpc<boolean>('admin_reorder_community_links', {
             p_ordered_ids: orderedIds,

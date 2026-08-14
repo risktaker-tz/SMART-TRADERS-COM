@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { generateDerivOAuthUrl } from '@/utils/deriv-oauth';
-import { getAffiliateLinkFromDatabase, getAppSetting } from '@/utils/supabase/appSettings';
+import { APP_SETTINGS_CHANGED_EVENT, getAffiliateLinkFromDatabase, getAppSetting } from '@/utils/supabase/appSettings';
 
 // Default fallback affiliate link
 const DEFAULT_AFFILIATE_LINK = 'https://track.deriv.com/_lrL8kwhR7KH1hit6RV3zsGNd7ZgqdRLk/1/';
@@ -27,7 +27,9 @@ export const useAuthActions = () => {
                 console.error('Failed to fetch affiliate link:', error);
             }
         };
-        fetchLink();
+        void fetchLink();
+        window.addEventListener(APP_SETTINGS_CHANGED_EVENT, fetchLink);
+        return () => window.removeEventListener(APP_SETTINGS_CHANGED_EVENT, fetchLink);
     }, []);
 
     const handleLogin = useCallback(async () => {

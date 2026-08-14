@@ -1,5 +1,5 @@
-import { supabase } from './client';
 import { adminRpc } from './adminApi';
+import { supabase } from './client';
 
 export type TAppSetting = {
     key: string;
@@ -19,8 +19,7 @@ export const DEFAULT_APP_SETTINGS = {
     support_contact: '',
     community_whatsapp_link: 'https://chat.whatsapp.com/K8hf56D3cHXK17BlyxUJaI',
     public_site_url: 'https://dsmarttraders.com',
-    risk_disclaimer:
-        'Trading involves risk. Use bots responsibly and only trade with funds you can afford to lose.',
+    risk_disclaimer: 'Trading involves risk. Use bots responsibly and only trade with funds you can afford to lose.',
     signup_cta_text: 'Create Deriv account',
     signup_new_tab: 'true',
     free_bots_enabled: 'true',
@@ -30,7 +29,8 @@ export const DEFAULT_APP_SETTINGS = {
     apk_download_prompt_enabled: 'true',
     theme_selector_enabled: 'true',
     competition_feature_enabled: 'false',
-    competition_public_summary: '{"feature_enabled":false,"status":"disabled","title":"Trading Competition","description":"Competitions are currently closed.","prizes":[]}',
+    competition_public_summary:
+        '{"feature_enabled":false,"status":"disabled","title":"Trading Competition","description":"Competitions are currently closed.","prizes":[]}',
     default_theme_preset: 'default-light',
     featured_theme_presets: 'default-light,default-dark,clean-deriv-red,black-red-elite',
     admin_session_timeout_minutes: '720',
@@ -44,11 +44,7 @@ export const DEFAULT_APP_SETTINGS = {
  */
 export const getAppSetting = async (key: string): Promise<string | null> => {
     try {
-        const { data, error } = await supabase
-            .from('app_settings')
-            .select('value')
-            .eq('key', key)
-            .maybeSingle();
+        const { data, error } = await supabase.from('app_settings').select('value').eq('key', key).maybeSingle();
 
         if (error) return null;
 
@@ -92,6 +88,8 @@ export const getAllAppSettings = async (): Promise<TAppSetting[]> => {
     }
 };
 
+export const APP_SETTINGS_CHANGED_EVENT = 'smartTradersAppSettingsChanged';
+
 /**
  * Update an app setting value
  */
@@ -102,11 +100,7 @@ export const updateAppSetting = async (key: string, value: string): Promise<bool
 /**
  * Create or update an app setting (upsert)
  */
-export const upsertAppSetting = async (
-    key: string, 
-    value: string, 
-    description?: string
-): Promise<boolean> => {
+export const upsertAppSetting = async (key: string, value: string, description?: string): Promise<boolean> => {
     try {
         const { data, error } = await adminRpc<boolean>('admin_upsert_app_setting', {
             p_key: key,
@@ -119,7 +113,16 @@ export const upsertAppSetting = async (
             return false;
         }
 
-        return data === true;
+        const success = data === true;
+        if (success) {
+            if (key === 'app_id') cachedAppId = null;
+            if (key === 'affiliate_link') cachedAffiliateLink = null;
+            if (typeof window !== 'undefined') {
+                window.dispatchEvent(new CustomEvent(APP_SETTINGS_CHANGED_EVENT, { detail: { key } }));
+            }
+        }
+
+        return success;
     } catch (error) {
         console.error(`Failed to upsert app setting "${key}":`, error);
         return false;

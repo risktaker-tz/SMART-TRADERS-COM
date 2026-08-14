@@ -320,7 +320,8 @@
     }
 
     &__add-form {
-        display: flex;
+        display: grid;
+        grid-template-columns: minmax(18rem, 1fr) minmax(16rem, 0.8fr) minmax(18rem, 1fr) minmax(24rem, 1.5fr) auto auto;
         gap: 1.2rem;
         align-items: flex-start;
         position: relative;
@@ -335,7 +336,7 @@
         min-width: 18rem;
         position: relative;
         z-index: 100;
-        
+
         @include mobile-screen {
             width: 100%;
         }
@@ -356,7 +357,11 @@
     }
 
     &__url-input {
-        flex: 1;
+        min-width: 0;
+    }
+
+    &__field {
+        min-height: 4.4rem;
         padding: 1.2rem 1.6rem;
         font-size: 1.4rem;
         border: 1px solid var(--border-normal);
@@ -382,19 +387,55 @@
             width: 100%;
         }
     }
+
+    &__icon-upload {
+        align-items: center;
+        background: var(--general-main-1);
+        border: 1px solid var(--border-normal);
+        border-radius: 0.4rem;
+        color: var(--text-prominent);
+        cursor: pointer;
+        display: inline-flex;
+        font-size: 1.3rem;
+        gap: 0.8rem;
+        justify-content: center;
+        min-height: 4.4rem;
+        padding: 0.8rem 1.2rem;
+        white-space: nowrap;
+
+        input {
+            display: none;
+        }
+    }
+
+    &__error {
+        color: var(--status-danger);
+        margin-top: 0.8rem;
+    }
+
+    @media (max-width: 1200px) {
+        &__add-form {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+    }
 }
 
 .community-link-item {
-    display: flex;
-    align-items: center;
+    display: grid;
     gap: 1.2rem;
     padding: 1.2rem;
     background: var(--general-section-2);
     border-radius: 0.4rem;
 
-    @include mobile-screen {
-        flex-direction: column;
-        align-items: stretch;
+    &__header,
+    &__actions {
+        align-items: center;
+        display: flex;
+        gap: 1.2rem;
+    }
+
+    &__header {
+        justify-content: space-between;
     }
 
     &__platform {
@@ -416,15 +457,43 @@
         }
     }
 
-    &__input-wrapper {
-        flex: 1;
-        display: flex;
+    &__custom-icon {
+        border-radius: 0.4rem;
+        height: 2.4rem;
+        object-fit: contain;
+        width: 2.4rem;
+    }
+
+    &__active {
         align-items: center;
-        gap: 1rem;
+        color: var(--text-general);
+        display: inline-flex;
+        font-size: 1.3rem;
+        gap: 0.6rem;
+
+        input {
+            accent-color: var(--brand-primary);
+        }
+    }
+
+    &__fields {
+        display: grid;
+        gap: 1.2rem;
+        grid-template-columns: minmax(16rem, 0.75fr) minmax(20rem, 1fr) minmax(24rem, 1.5fr);
+
+        label {
+            color: var(--text-less-prominent);
+            display: grid;
+            font-size: 1.2rem;
+            gap: 0.5rem;
+            min-width: 0;
+        }
     }
 
     &__input {
         flex: 1;
+        min-height: 4.2rem;
+        min-width: 0;
         padding: 1rem 1.2rem;
         font-size: 1.4rem;
         border: 1px solid var(--border-normal);
@@ -436,6 +505,41 @@
             outline: none;
             border-color: var(--brand-secondary);
         }
+    }
+
+    &__actions {
+        flex-wrap: wrap;
+    }
+
+    &__upload,
+    &__save,
+    &__clear-icon {
+        align-items: center;
+        background: var(--general-main-1);
+        border: 1px solid var(--border-normal);
+        border-radius: 0.4rem;
+        color: var(--text-prominent);
+        cursor: pointer;
+        display: inline-flex;
+        font-size: 1.2rem;
+        gap: 0.6rem;
+        min-height: 3.6rem;
+        padding: 0.7rem 1rem;
+
+        input {
+            display: none;
+        }
+    }
+
+    &__save {
+        background: var(--brand-red-coral);
+        border-color: var(--brand-red-coral);
+        color: var(--text-colored-background);
+        font-weight: 700;
+    }
+
+    &__clear-icon {
+        background: transparent;
     }
 
     &__delete {
@@ -459,6 +563,32 @@
 
         i {
             font-size: 1.4rem;
+        }
+    }
+
+    @media (max-width: 900px) {
+        &__fields {
+            grid-template-columns: 1fr;
+        }
+    }
+
+    @include mobile-screen {
+        &__header {
+            align-items: flex-start;
+            flex-direction: column;
+        }
+
+        &__actions {
+            align-items: stretch;
+            flex-direction: column;
+        }
+
+        &__upload,
+        &__save,
+        &__clear-icon,
+        &__delete {
+            justify-content: center;
+            width: 100%;
         }
     }
 }

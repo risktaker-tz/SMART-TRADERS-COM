@@ -7,7 +7,7 @@ import { useOauth2 } from '@/hooks/auth/useOauth2';
 import { useApiBase } from '@/hooks/useApiBase';
 import { useStore } from '@/hooks/useStore';
 import { generateDerivOAuthUrl } from '@/utils/deriv-oauth';
-import { getAffiliateLinkFromDatabase, getAppSetting } from '@/utils/supabase/appSettings';
+import { APP_SETTINGS_CHANGED_EVENT, getAffiliateLinkFromDatabase, getAppSetting } from '@/utils/supabase/appSettings';
 import { upsertUserActivity } from '@/utils/supabase/userActivity';
 import { Localize } from '@deriv-com/translations';
 import { Header, useDevice, Wrapper } from '@deriv-com/ui';
@@ -26,7 +26,11 @@ const getStoredActiveLoginid = () => {
     if (typeof window === 'undefined') return '';
 
     try {
-        return window.localStorage?.getItem('active_loginid') || window.localStorage?.getItem('active_wallet_loginid') || '';
+        return (
+            window.localStorage?.getItem('active_loginid') ||
+            window.localStorage?.getItem('active_wallet_loginid') ||
+            ''
+        );
     } catch {
         return '';
     }
@@ -76,7 +80,7 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
     const [openSignupInNewTab, setOpenSignupInNewTab] = useState(true);
     const [storedActiveLoginid, setStoredActiveLoginid] = useState('');
     const [storedActiveAccount, setStoredActiveAccount] = useState(getStoredActiveAccountSnapshot);
-    
+
     // Get bot running state to disable account switching
     const is_bot_running = run_panel?.is_running ?? false;
 
@@ -104,11 +108,13 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
                 console.error('Failed to fetch affiliate link:', error);
             }
         };
-        fetchLink();
+        void fetchLink();
+        window.addEventListener(APP_SETTINGS_CHANGED_EVENT, fetchLink);
 
         return () => {
             window.removeEventListener('accountChanged', refreshStoredAccount as EventListener);
             window.removeEventListener('storage', refreshStoredAccount);
+            window.removeEventListener(APP_SETTINGS_CHANGED_EVENT, fetchLink);
         };
     }, []);
 
@@ -123,7 +129,9 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
     const displayBalance = activeAccount?.balance ?? client?.balance ?? storedActiveAccount.balance;
     const displayIsVirtual = typeof is_virtual === 'boolean' ? is_virtual : storedActiveAccount.is_virtual;
     const { oAuthLogout } = useOauth2({ handleLogout: async () => client?.logout(), client });
-    const has_logged_in_account = Boolean(activeLoginid || client?.loginid || client?.is_logged_in || storedActiveLoginid);
+    const has_logged_in_account = Boolean(
+        activeLoginid || client?.loginid || client?.is_logged_in || storedActiveLoginid
+    );
 
     const handleLogout = useCallback(async () => {
         await upsertUserActivity(false);
@@ -182,9 +190,7 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
             setIsAccountSwitching(true);
         };
 
-        const handleAccountSwitchComplete = (event: CustomEvent) => {
-            const { loginid: newLoginid } = event.detail;
-            
+        const handleAccountSwitchComplete = () => {
             if (client) {
                 if (client.fetchAllBalances) {
                     client.fetchAllBalances().catch((error: any) => {
@@ -192,7 +198,7 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
                     });
                 }
             }
-            
+
             // Enforce minimum 500ms skeleton duration from completion
             setTimeout(() => {
                 setIsAccountSwitching(false);
@@ -202,7 +208,7 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
         // Listen for both start and completion events
         window.addEventListener('accountSwitchStarted', handleAccountSwitchStart as EventListener);
         window.addEventListener('accountChanged', handleAccountSwitchComplete as EventListener);
-        
+
         return () => {
             window.removeEventListener('accountSwitchStarted', handleAccountSwitchStart as EventListener);
             window.removeEventListener('accountChanged', handleAccountSwitchComplete as EventListener);
@@ -239,7 +245,7 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
                     {isAccountSwitching ? (
                         <AccountsInfoLoader isLoggedIn isMobile={!isDesktop} speed={3} />
                     ) : (
-                        <AccountInfo 
+                        <AccountInfo
                             balance={displayBalance}
                             currency={displayCurrency}
                             is_virtual={displayIsVirtual}
@@ -309,9 +315,7 @@ const AppHeader = observer(({ isAuthenticating }: TAppHeaderProps) => {
                     {isDesktop && <MenuItems />}
                     <PriceDisplay />
                 </Wrapper>
-                <Wrapper variant='right'>
-                    {renderAccountSection()}
-                </Wrapper>
+                <Wrapper variant='right'>{renderAccountSection()}</Wrapper>
             </Header>
         </>
     );

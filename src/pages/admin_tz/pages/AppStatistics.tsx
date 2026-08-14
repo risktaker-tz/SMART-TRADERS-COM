@@ -1,20 +1,26 @@
-import React, { useEffect, useState, useMemo } from 'react';
-import Text from '@/components/shared_ui/text';
-import Button from '@/components/shared_ui/button';
-import Autocomplete from '@/components/shared_ui/autocomplete';
-import { TItem } from '@/components/shared_ui/dropdown-list';
+import React, { useEffect, useMemo, useState } from 'react';
 import RectangleSkeleton from '@/components/loader/rectangle-skeleton';
-import { Localize } from '@deriv-com/translations';
-import analysis_api from '@/external/bot-skeleton/services/api/analysis-api';
 import { getAppId } from '@/components/shared/utils/config/config';
-import { V2GetActiveToken, V2GetActiveClientId } from '@/external/bot-skeleton/services/api/appId';
+import Autocomplete from '@/components/shared_ui/autocomplete';
+import Button from '@/components/shared_ui/button';
+import { TItem } from '@/components/shared_ui/dropdown-list';
+import Text from '@/components/shared_ui/text';
+import analysis_api from '@/external/bot-skeleton/services/api/analysis-api';
+import { V2GetActiveClientId, V2GetActiveToken } from '@/external/bot-skeleton/services/api/appId';
+import {
+    getMarkupStatisticsError,
+    parseMarkupStatisticsResponse,
+    TMarkupStatistics,
+} from '@/utils/deriv-markup-statistics';
+import { generateDerivOAuthUrl } from '@/utils/deriv-oauth';
 import { DEFAULT_APP_SETTINGS, getAllAppSettings } from '@/utils/supabase/appSettings';
+import { Localize } from '@deriv-com/translations';
 
 // App Details Component
-const AppDetailsCard: React.FC<{ title: string; value: string | number; loading?: boolean }> = ({ 
-    title, 
-    value, 
-    loading = false 
+const AppDetailsCard: React.FC<{ title: string; value: string | number; loading?: boolean }> = ({
+    title,
+    value,
+    loading = false,
 }) => (
     <div
         style={{
@@ -27,21 +33,25 @@ const AppDetailsCard: React.FC<{ title: string; value: string | number; loading?
             maxWidth: '300px',
         }}
     >
-        <Text as='div' size='xs' style={{ 
-            marginBottom: '0.8rem',
-            color: 'var(--text-less-prominent)'
-        }}>
+        <Text
+            as='div'
+            size='xs'
+            style={{
+                marginBottom: '0.8rem',
+                color: 'var(--text-less-prominent)',
+            }}
+        >
             {title}
         </Text>
-        <Text 
-            as='div' 
-            size='s' 
+        <Text
+            as='div'
+            size='s'
             weight='bold'
-            style={{ 
+            style={{
                 wordBreak: 'break-word',
                 overflowWrap: 'break-word',
                 lineHeight: '1.4',
-                color: 'var(--text-prominent)'
+                color: 'var(--text-prominent)',
             }}
         >
             {loading ? 'Loading...' : value || 'N/A'}
@@ -49,13 +59,13 @@ const AppDetailsCard: React.FC<{ title: string; value: string | number; loading?
     </div>
 );
 
-// Markup Statistics Component  
-const MarkupStatsCard: React.FC<{ 
-    title: string; 
-    amount: number; 
+// Markup Statistics Component
+const MarkupStatsCard: React.FC<{
+    title: string;
+    amount: number;
     currency?: string;
     transactions?: number;
-    loading?: boolean 
+    loading?: boolean;
 }> = ({ title, amount, currency = 'USD', transactions, loading = false }) => (
     <div
         style={{
@@ -71,19 +81,27 @@ const MarkupStatsCard: React.FC<{
     >
         {loading ? (
             <>
-                <Text as='div' size='s' style={{ 
-                    marginBottom: '1.2rem',
-                    color: 'var(--text-less-prominent)'
-                }}>
+                <Text
+                    as='div'
+                    size='s'
+                    style={{
+                        marginBottom: '1.2rem',
+                        color: 'var(--text-less-prominent)',
+                    }}
+                >
                     {title}
                 </Text>
                 <div style={{ marginBottom: '0.8rem', display: 'flex', justifyContent: 'center' }}>
                     <RectangleSkeleton width='120px' height='32px' />
                 </div>
-                <Text as='div' size='xs' style={{ 
-                    marginBottom: '0.4rem',
-                    color: 'var(--text-less-prominent)'
-                }}>
+                <Text
+                    as='div'
+                    size='xs'
+                    style={{
+                        marginBottom: '0.4rem',
+                        color: 'var(--text-less-prominent)',
+                    }}
+                >
                     {currency}
                 </Text>
                 {transactions !== undefined && (
@@ -94,35 +112,47 @@ const MarkupStatsCard: React.FC<{
             </>
         ) : (
             <>
-                <Text as='div' size='s' style={{ 
-                    marginBottom: '1.2rem',
-                    color: 'var(--text-less-prominent)'
-                }}>
+                <Text
+                    as='div'
+                    size='s'
+                    style={{
+                        marginBottom: '1.2rem',
+                        color: 'var(--text-less-prominent)',
+                    }}
+                >
                     {title}
                 </Text>
-                <Text 
-                    as='div' 
-                    size='xxl' 
-                    weight='bold' 
-                    style={{ 
-                        marginBottom: '0.8rem', 
+                <Text
+                    as='div'
+                    size='xxl'
+                    weight='bold'
+                    style={{
+                        marginBottom: '0.8rem',
                         fontSize: '2.4rem',
-                        color: 'var(--status-success)'
+                        color: 'var(--status-success)',
                     }}
                 >
                     ${amount.toFixed(2)}
                 </Text>
-                <Text as='div' size='xs' style={{ 
-                    marginBottom: '0.4rem',
-                    color: 'var(--text-less-prominent)'
-                }}>
+                <Text
+                    as='div'
+                    size='xs'
+                    style={{
+                        marginBottom: '0.4rem',
+                        color: 'var(--text-less-prominent)',
+                    }}
+                >
                     {currency}
                 </Text>
                 {transactions !== undefined && (
-                    <Text as='div' size='s' style={{ 
-                        marginTop: '0.8rem',
-                        color: 'var(--text-general)'
-                    }}>
+                    <Text
+                        as='div'
+                        size='s'
+                        style={{
+                            marginTop: '0.8rem',
+                            color: 'var(--text-general)',
+                        }}
+                    >
                         {transactions.toLocaleString()} transactions
                     </Text>
                 )}
@@ -139,11 +169,6 @@ interface AppDetails {
     source?: 'configured' | 'deriv';
 }
 
-interface MarkupStats {
-    total_app_markup_usd: number;
-    total_transactions_count: number;
-}
-
 const AppStatistics: React.FC = () => {
     const [configuredDetails, setConfiguredDetails] = useState<AppDetails>({
         app_id: getAppId() || DEFAULT_APP_SETTINGS.app_id,
@@ -153,11 +178,12 @@ const AppStatistics: React.FC = () => {
         source: 'configured',
     });
     const [appDetails, setAppDetails] = useState<AppDetails | null>(null);
-    const [markupStats, setMarkupStats] = useState<MarkupStats | null>(null);
+    const [markupStats, setMarkupStats] = useState<TMarkupStatistics | null>(null);
     const [appDetailsLoading, setAppDetailsLoading] = useState(false);
     const [markupStatsLoading, setMarkupStatsLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    
+    const [needsStatisticsAccess, setNeedsStatisticsAccess] = useState(false);
+
     // Get current month index (0-11) for initial state
     const currentMonthIndex = useMemo(() => new Date().getMonth(), []);
     const [selectedMonth, setSelectedMonth] = useState<number>(currentMonthIndex);
@@ -168,16 +194,16 @@ const AppStatistics: React.FC = () => {
         const currentYear = now.getFullYear();
         const currentMonth = now.getMonth();
         const months: TItem[] = [];
-        
+
         for (let i = 0; i <= currentMonth; i++) {
             const date = new Date(currentYear, i, 1);
             const monthName = i === currentMonth ? 'This month' : date.toLocaleString('default', { month: 'long' });
-            months.push({ 
-                text: monthName, 
-                value: String(i)
+            months.push({
+                text: monthName,
+                value: String(i),
             });
         }
-        
+
         return months;
     }, []);
 
@@ -192,10 +218,10 @@ const AppStatistics: React.FC = () => {
         const now = new Date();
         const currentYear = now.getFullYear();
         const currentMonth = now.getMonth();
-        
+
         // Start of selected month
         const fromDate = new Date(currentYear, monthIndex, 1);
-        
+
         // End of selected month (or current date if "This month")
         let toDate: Date;
         if (monthIndex === currentMonth) {
@@ -205,7 +231,7 @@ const AppStatistics: React.FC = () => {
             // For past months, use last day of that month
             toDate = new Date(currentYear, monthIndex + 1, 0); // Last day of the month
         }
-        
+
         // Format dates as required by API (YYYY-MM-DD HH:MM:SS)
         const formatDate = (date: Date, isEndOfDay: boolean = false) => {
             const year = date.getFullYear();
@@ -221,7 +247,7 @@ const AppStatistics: React.FC = () => {
             date_to: formatDate(toDate, true),
             // Also return formatted dates for display (DD/MM/YYYY)
             display_from: formatDateForDisplay(fromDate),
-            display_to: formatDateForDisplay(toDate)
+            display_to: formatDateForDisplay(toDate),
         };
     };
 
@@ -252,7 +278,9 @@ const AppStatistics: React.FC = () => {
         app_id: appDetails?.app_id || configuredDetails.app_id,
         name: appDetails?.name || configuredDetails.name,
         app_markup_percentage:
-            appDetails?.app_markup_percentage ?? configuredDetails.app_markup_percentage ?? DEFAULT_APP_SETTINGS.app_markup_percentage,
+            appDetails?.app_markup_percentage ??
+            configuredDetails.app_markup_percentage ??
+            DEFAULT_APP_SETTINGS.app_markup_percentage,
         redirect_uri: appDetails?.redirect_uri || configuredDetails.redirect_uri,
         source: appDetails?.source || configuredDetails.source,
     });
@@ -278,10 +306,12 @@ const AppStatistics: React.FC = () => {
             // Check if user is logged in with Deriv
             const token = V2GetActiveToken();
             const loginId = V2GetActiveClientId();
-            
+
             if (!token || !loginId) {
                 setAppDetails(configured);
-                throw new Error('Live Deriv developer details require a Deriv login. Configured app details are shown below.');
+                throw new Error(
+                    'Live Deriv developer details require a Deriv login. Configured app details are shown below.'
+                );
             }
 
             // Authorize the API connection
@@ -296,7 +326,7 @@ const AppStatistics: React.FC = () => {
             }
 
             const response = await analysis_api.api.send({
-                app_get: app_id
+                app_get: app_id,
             });
 
             if (response?.error) {
@@ -321,51 +351,52 @@ const AppStatistics: React.FC = () => {
         }
     };
 
-    const fetchMarkupStats = async (monthIndex: number) => {
+    const fetchMarkupStats = async (monthIndex: number, appIdOverride?: string | number) => {
         setMarkupStatsLoading(true);
         setError(null);
         try {
-            await analysis_api.init();
-            if (!analysis_api.api) {
-                throw new Error('Failed to initialize API connection');
-            }
-
-            // Check if user is logged in with Deriv
             const token = V2GetActiveToken();
             const loginId = V2GetActiveClientId();
-            
+
             if (!token || !loginId) {
                 throw new Error('Please log in to your Deriv account first to view markup statistics');
             }
 
-            // Authorize the API connection (reuse existing authorization if available)
-            const authResult = await analysis_api.api.authorize(token);
-            if (authResult?.error) {
-                throw new Error(`Authentication failed: ${authResult.error.message || 'Please log in to Deriv'}`);
-            }
-
             const { date_from, date_to } = getDateRange(monthIndex);
+            const appId = String(appIdOverride || configuredDetails.app_id || getAppId() || '').trim();
+            if (!appId) throw new Error('The Deriv App ID is not configured.');
 
-            const response = await analysis_api.api.send({
-                app_markup_statistics: 1,
-                date_from,
-                date_to
+            const endpoint = new URL('https://api.derivws.com/applications/v1/markup-statistics');
+            endpoint.searchParams.set('date_from', date_from.slice(0, 10));
+            endpoint.searchParams.set('date_to', date_to.slice(0, 10));
+
+            const apiResponse = await fetch(endpoint, {
+                method: 'GET',
+                headers: {
+                    Accept: 'application/json',
+                    Authorization: `Bearer ${token}`,
+                    'Deriv-App-ID': appId,
+                },
             });
+            const response = await apiResponse.json().catch(() => ({}));
 
-            if (response?.error) {
-                throw new Error(response.error.message || 'Failed to fetch markup statistics');
+            if (!apiResponse.ok) {
+                if (apiResponse.status === 401 || apiResponse.status === 403) setNeedsStatisticsAccess(true);
+                throw new Error(
+                    getMarkupStatisticsError(
+                        response,
+                        apiResponse.status === 403
+                            ? 'This Deriv login does not have application_read access for the configured App ID.'
+                            : 'Failed to fetch markup statistics.'
+                    )
+                );
             }
 
-            if (response?.app_markup_statistics) {
-                const { total_app_markup_usd, total_transactions_count } = response.app_markup_statistics;
-                setMarkupStats({
-                    total_app_markup_usd: total_app_markup_usd || 0,
-                    total_transactions_count: total_transactions_count || 0
-                });
-            }
-        } catch (err: any) {
+            setNeedsStatisticsAccess(false);
+            setMarkupStats(parseMarkupStatisticsResponse(response));
+        } catch (err) {
             console.error('Error fetching markup stats:', err);
-            setError(err.message || 'Failed to fetch markup statistics');
+            setError(err instanceof Error ? err.message : 'Failed to fetch markup statistics');
         } finally {
             setMarkupStatsLoading(false);
         }
@@ -376,34 +407,52 @@ const AppStatistics: React.FC = () => {
         let configured: AppDetails;
         try {
             configured = await loadConfiguredDetails();
-        } catch (err: any) {
+        } catch (err) {
             setAppDetails(null);
             setMarkupStats(null);
-            setError(`Protected app settings could not be loaded: ${err.message || 'Please retry.'}`);
+            setError(
+                `Protected app settings could not be loaded: ${err instanceof Error ? err.message : 'Please retry.'}`
+            );
             return;
         }
-        
+
         // Check if user is logged in before making API calls
         const token = V2GetActiveToken();
         const loginId = V2GetActiveClientId();
-        
+
         if (!token || !loginId) {
             setAppDetails(configured);
             setMarkupStats({ total_app_markup_usd: 0, total_transactions_count: 0 });
-            setError('Configured details are shown. Log in to the Deriv developer account that owns the App ID to load live markup earnings.');
+            setError(
+                'Configured details are shown. Log in to the Deriv developer account that owns the App ID to load live markup earnings.'
+            );
             return;
         }
-        
-        try {
-            // Fetch app details only if not already loaded
-            if (!appDetails) {
+
+        if (!appDetails) {
+            try {
                 await fetchAppDetails();
+            } catch (err) {
+                console.warn('Live app details are unavailable; continuing with configured details.', err);
+                setAppDetails(configured);
             }
-            // Fetch markup stats for current month
-            await fetchMarkupStats(selectedMonth);
-        } catch (err: any) {
+        }
+
+        try {
+            await fetchMarkupStats(selectedMonth, configured.app_id);
+        } catch (err) {
             setMarkupStats({ total_app_markup_usd: 0, total_transactions_count: 0 });
-            setError(`Configured details are shown. Live Deriv statistics unavailable: ${err.message || 'Failed to load app statistics'}`);
+            setError(
+                `Configured details are shown. Live Deriv statistics unavailable: ${err instanceof Error ? err.message : 'Failed to load app statistics'}`
+            );
+        }
+    };
+
+    const reconnectForStatistics = async () => {
+        try {
+            window.location.assign(await generateDerivOAuthUrl('trade payment application_read'));
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Could not start the Deriv statistics authorization.');
         }
     };
 
@@ -429,7 +478,7 @@ const AppStatistics: React.FC = () => {
     useEffect(() => {
         const token = V2GetActiveToken();
         const loginId = V2GetActiveClientId();
-        
+
         if (token && loginId && appDetails) {
             // Only fetch markup stats, app details are already loaded
             fetchMarkupStats(selectedMonth);
@@ -446,17 +495,29 @@ const AppStatistics: React.FC = () => {
     return (
         <div style={{ padding: '0' }}>
             {/* Header */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2.4rem' }}>
-                <Text as='h3' size='l' weight='bold' style={{
-                    color: 'var(--text-prominent)'
-                }}>
+            <div
+                style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    marginBottom: '2.4rem',
+                }}
+            >
+                <Text
+                    as='h3'
+                    size='l'
+                    weight='bold'
+                    style={{
+                        color: 'var(--text-prominent)',
+                    }}
+                >
                     <Localize i18n_default_text='App Statistics' />
                 </Text>
-                <Button 
-                    onClick={loadData} 
-                    text='Refresh' 
-                    secondary 
-                    small 
+                <Button
+                    onClick={loadData}
+                    text='Refresh'
+                    secondary
+                    small
                     has_effect
                     disabled={isLoading || !isDerivLoggedIn}
                     style={{ marginTop: '2px' }}
@@ -465,74 +526,102 @@ const AppStatistics: React.FC = () => {
 
             {/* Authentication Warning */}
             {!isDerivLoggedIn && (
-                <div style={{ 
-                    padding: '1.6rem', 
-                    marginBottom: '2rem', 
-                    background: 'var(--general-main-2)', 
-                    borderRadius: '8px',
-                    border: '1px solid var(--border-normal)'
-                }}>
-                    <Text size='s' weight='bold' style={{ 
-                        marginBottom: '0.8rem',
-                        color: 'var(--text-prominent)'
-                    }}>
+                <div
+                    style={{
+                        padding: '1.6rem',
+                        marginBottom: '2rem',
+                        background: 'var(--general-main-2)',
+                        borderRadius: '8px',
+                        border: '1px solid var(--border-normal)',
+                    }}
+                >
+                    <Text
+                        size='s'
+                        weight='bold'
+                        style={{
+                            marginBottom: '0.8rem',
+                            color: 'var(--text-prominent)',
+                        }}
+                    >
                         <Localize i18n_default_text='Deriv Account Required' />
                     </Text>
-                    <Text size='xs' style={{
-                        color: 'var(--text-less-prominent)'
-                    }}>
+                    <Text
+                        size='xs'
+                        style={{
+                            color: 'var(--text-less-prominent)',
+                        }}
+                    >
                         <Localize i18n_default_text='To view app statistics and markup earnings, please log in to your Deriv account first. These statistics require access to your developer account data.' />
                     </Text>
                 </div>
             )}
 
             {error && (
-                <div style={{ 
-                    padding: '1.2rem', 
-                    marginBottom: '2rem', 
-                    background: 'var(--general-main-2)', 
-                    borderRadius: '8px',
-                    border: '1px solid var(--status-danger)'
-                }}>
-                    <Text size='s' style={{
-                        color: 'var(--status-danger)'
-                    }}>
+                <div
+                    style={{
+                        padding: '1.2rem',
+                        marginBottom: '2rem',
+                        background: 'var(--general-main-2)',
+                        borderRadius: '8px',
+                        border: '1px solid var(--status-danger)',
+                    }}
+                >
+                    <Text
+                        size='s'
+                        style={{
+                            color: 'var(--status-danger)',
+                        }}
+                    >
                         {error}
                     </Text>
+                    {needsStatisticsAccess && (
+                        <Button
+                            onClick={reconnectForStatistics}
+                            text='Connect statistics access'
+                            secondary
+                            small
+                            style={{ marginTop: '1.2rem' }}
+                        />
+                    )}
                 </div>
             )}
 
             {/* App Details Section */}
             <div style={{ marginBottom: '3.2rem' }}>
-                <Text as='h4' size='m' weight='bold' style={{ 
-                    marginBottom: '1.6rem',
-                    color: 'var(--text-prominent)'
-                }}>
+                <Text
+                    as='h4'
+                    size='m'
+                    weight='bold'
+                    style={{
+                        marginBottom: '1.6rem',
+                        color: 'var(--text-prominent)',
+                    }}
+                >
                     <Localize i18n_default_text='Application Details' />
                 </Text>
                 <div style={{ display: 'flex', gap: '1.6rem', flexWrap: 'wrap' }}>
-                    <AppDetailsCard 
-                        title="OAuth App ID" 
-                        value={displayDetails.app_id || DEFAULT_APP_SETTINGS.app_id} 
+                    <AppDetailsCard
+                        title='OAuth App ID'
+                        value={displayDetails.app_id || DEFAULT_APP_SETTINGS.app_id}
                         loading={appDetailsLoading}
                     />
-                    <AppDetailsCard 
-                        title="App Name" 
+                    <AppDetailsCard
+                        title='App Name'
                         value={displayDetails.name || DEFAULT_APP_SETTINGS.app_name}
                         loading={appDetailsLoading}
                     />
-                    <AppDetailsCard 
-                        title="Markup Percentage" 
+                    <AppDetailsCard
+                        title='Markup Percentage'
                         value={`${displayDetails.app_markup_percentage ?? DEFAULT_APP_SETTINGS.app_markup_percentage}%`}
                         loading={appDetailsLoading}
                     />
-                    <AppDetailsCard 
-                        title="OAuth Callback URL" 
+                    <AppDetailsCard
+                        title='OAuth Callback URL'
                         value={displayDetails.redirect_uri || DEFAULT_APP_SETTINGS.redirect_url}
                         loading={appDetailsLoading}
                     />
                     <AppDetailsCard
-                        title="Details Source"
+                        title='Details Source'
                         value={displayDetails.source === 'deriv' ? 'Deriv live API' : 'Configured admin settings'}
                         loading={appDetailsLoading}
                     />
@@ -545,21 +634,31 @@ const AppStatistics: React.FC = () => {
             {/* Markup Statistics Section */}
             <div>
                 <div style={{ marginBottom: '2rem' }}>
-                    <Text as='h4' size='m' weight='bold' style={{ 
-                        marginBottom: '1rem',
-                        color: 'var(--text-prominent)'
-                    }}>
+                    <Text
+                        as='h4'
+                        size='m'
+                        weight='bold'
+                        style={{
+                            marginBottom: '1rem',
+                            color: 'var(--text-prominent)',
+                        }}
+                    >
                         <Localize i18n_default_text='Markup Earnings' />
                     </Text>
-                    
+
                     {/* Month Selector Dropdown */}
                     <div style={{ marginBottom: '1rem', maxWidth: '24rem' }}>
-                        <Text as='div' size='xxs' weight='bold' style={{ 
-                            marginBottom: '0.4rem',
-                            color: 'var(--text-less-prominent)',
-                            textTransform: 'uppercase',
-                            letterSpacing: '0.08rem'
-                        }}>
+                        <Text
+                            as='div'
+                            size='xxs'
+                            weight='bold'
+                            style={{
+                                marginBottom: '0.4rem',
+                                color: 'var(--text-less-prominent)',
+                                textTransform: 'uppercase',
+                                letterSpacing: '0.08rem',
+                            }}
+                        >
                             <Localize i18n_default_text='Select Month' />
                         </Text>
                         <div style={{ width: '100%' }}>
@@ -592,31 +691,37 @@ const AppStatistics: React.FC = () => {
                             `}</style>
                         </div>
                     </div>
-                    
+
                     {/* Period Display */}
                     {(() => {
                         const dateRange = getDateRange(selectedMonth);
                         return (
-                            <Text size='s' style={{ 
-                                color: 'var(--text-general)',
-                                display: 'block',
-                                marginBottom: '0.4rem'
-                            }}>
+                            <Text
+                                size='s'
+                                style={{
+                                    color: 'var(--text-general)',
+                                    display: 'block',
+                                    marginBottom: '0.4rem',
+                                }}
+                            >
                                 Period: {dateRange.display_from} - {dateRange.display_to}
                             </Text>
                         );
                     })()}
-                    <Text size='xs' style={{ 
-                        color: 'var(--text-less-prominent)',
-                        display: 'block'
-                    }}>
+                    <Text
+                        size='xs'
+                        style={{
+                            color: 'var(--text-less-prominent)',
+                            display: 'block',
+                        }}
+                    >
                         <Localize i18n_default_text='Note: Deriv pays markup commissions around the 15th of each month' />
                     </Text>
                 </div>
-                
+
                 <div style={{ display: 'flex', gap: '2rem', justifyContent: 'center', flexWrap: 'wrap' }}>
-                    <MarkupStatsCard 
-                        title="Total Markup Earnings" 
+                    <MarkupStatsCard
+                        title='Total Markup Earnings'
                         amount={markupStats?.total_app_markup_usd || 0}
                         transactions={markupStats?.total_transactions_count || 0}
                         loading={markupStatsLoading}

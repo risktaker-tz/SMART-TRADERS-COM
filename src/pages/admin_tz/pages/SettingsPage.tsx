@@ -1,37 +1,37 @@
-import React, { useEffect, useState, useCallback } from 'react';
-import Text from '@/components/shared_ui/text';
-import Button from '@/components/shared_ui/button';
+import React, { useCallback, useEffect, useState } from 'react';
 import Autocomplete from '@/components/shared_ui/autocomplete';
+import Button from '@/components/shared_ui/button';
 import { TItem } from '@/components/shared_ui/dropdown-list';
-import { useTranslations } from '@deriv-com/translations';
-import { 
+import Text from '@/components/shared_ui/text';
+import { normalizeDerivOAuthScopes } from '@/utils/deriv-oauth';
+import { getCurrentAdminUsername, updateAdminPassword, updateAdminUsername } from '@/utils/supabase/adminSettings';
+import {
+    clearAppSettingsCache,
     DEFAULT_APP_SETTINGS,
     getAllAppSettings,
     upsertAppSetting,
-    clearAppSettingsCache 
 } from '@/utils/supabase/appSettings';
-import { normalizeDerivOAuthScopes } from '@/utils/deriv-oauth';
-import { 
-    getAllCommunityLinks, 
-    addCommunityLink, 
-    updateCommunityLink, 
-    deleteCommunityLink,
-    savePrimaryWhatsappCommunityLink,
-    PLATFORM_CONFIG,
+import {
+    addCommunityLink,
+    AVAILABLE_LINK_TYPES,
     AVAILABLE_PLATFORMS,
+    deleteCommunityLink,
+    getAllCommunityLinks,
+    getDefaultCommunityLinkType,
+    LINK_TYPE_CONFIG,
+    PLATFORM_CONFIG,
     TCommunityLink,
-    TPlatform 
+    TCommunityLinkInput,
+    TCommunityLinkType,
+    TPlatform,
+    updateCommunityLink,
 } from '@/utils/supabase/communityLinks';
-import { 
-    updateAdminPassword, 
-    updateAdminUsername, 
-    getCurrentAdminUsername 
-} from '@/utils/supabase/adminSettings';
+import { useTranslations } from '@deriv-com/translations';
 import './settings-page.scss';
 
 // Settings Card Component
-const SettingsCard: React.FC<{ 
-    title: string; 
+const SettingsCard: React.FC<{
+    title: string;
     description?: string;
     children: React.ReactNode;
 }> = ({ title, description, children }) => (
@@ -46,19 +46,17 @@ const SettingsCard: React.FC<{
                 </Text>
             )}
         </div>
-        <div className='settings-card__content'>
-            {children}
-        </div>
+        <div className='settings-card__content'>{children}</div>
     </div>
 );
 
 // Save Status Indicator
-const SaveStatus: React.FC<{ status: 'idle' | 'saving' | 'saved' | 'error'; message?: string }> = ({ 
-    status, 
-    message 
+const SaveStatus: React.FC<{ status: 'idle' | 'saving' | 'saved' | 'error'; message?: string }> = ({
+    status,
+    message,
 }) => {
     if (status === 'idle') return null;
-    
+
     const statusClass = `settings-save-status settings-save-status--${status}`;
     const statusText = {
         saving: 'Saving...',
@@ -66,11 +64,7 @@ const SaveStatus: React.FC<{ status: 'idle' | 'saving' | 'saved' | 'error'; mess
         error: message || 'Error saving',
     };
 
-    return (
-        <span className={statusClass}>
-            {statusText[status]}
-        </span>
-    );
+    return <span className={statusClass}>{statusText[status]}</span>;
 };
 
 type TPlatformSettingField = {
@@ -149,13 +143,6 @@ const PLATFORM_SETTING_GROUPS: TPlatformSettingGroup[] = [
                 label: 'Support Contact',
                 description: 'Public email, phone, WhatsApp, or support channel shown to users.',
                 placeholder: 'support@example.com',
-            },
-            {
-                key: 'community_whatsapp_link',
-                label: 'Primary WhatsApp Community Link',
-                description: 'Main WhatsApp group invite used by the public Community button.',
-                inputType: 'url',
-                placeholder: DEFAULT_APP_SETTINGS.community_whatsapp_link,
             },
             {
                 key: 'risk_disclaimer',
@@ -289,13 +276,7 @@ const PLATFORM_SETTING_GROUPS: TPlatformSettingGroup[] = [
     },
 ];
 
-const CORE_SETTING_KEYS = [
-    'app_name',
-    'app_id',
-    'app_markup_percentage',
-    'redirect_url',
-    'affiliate_link',
-] as const;
+const CORE_SETTING_KEYS = ['app_name', 'app_id', 'app_markup_percentage', 'redirect_url', 'affiliate_link'] as const;
 
 const CORE_SETTING_FIELDS = CORE_SETTING_KEYS.map(key =>
     PLATFORM_SETTING_GROUPS.flatMap(group => group.fields).find(field => field.key === key)
@@ -384,11 +365,7 @@ const PlatformSettingsSection: React.FC = () => {
         setSettings(current => ({ ...current, [field.key]: normalizedValue }));
         setFieldStatus(field.key, 'saving');
         try {
-            const success = await upsertAppSetting(
-                field.key,
-                normalizedValue,
-                field.description
-            );
+            const success = await upsertAppSetting(field.key, normalizedValue, field.description);
             if (success) {
                 if (field.key === 'app_id') localStorage.setItem('config.app_id', normalizedValue);
                 if (field.key === 'redirect_url') localStorage.setItem('config.redirect_url', normalizedValue);
@@ -501,17 +478,15 @@ const PlatformSettingsSection: React.FC = () => {
     return (
         <section className='platform-settings'>
             {CORE_SETTING_FIELDS.map(field => (
-                <SettingsCard
-                    key={field.key}
-                    title={localize(field.label)}
-                    description={localize(field.description)}
-                >
+                <SettingsCard key={field.key} title={localize(field.label)} description={localize(field.description)}>
                     <div className='settings-field'>
                         {renderSettingField(field, false)}
                         {field.key === 'redirect_url' && (
                             <>
                                 <Text as='p' size='xxs' className='settings-field__hint'>
-                                    {localize('Required format: https://your-domain.com/callback. The public website URL can stay as the bare domain, but OAuth must use /callback.')}
+                                    {localize(
+                                        'Required format: https://your-domain.com/callback. The public website URL can stay as the bare domain, but OAuth must use /callback.'
+                                    )}
                                 </Text>
                                 <div className='settings-field__summary'>
                                     <Text as='span' size='xxs' weight='bold'>
@@ -521,7 +496,9 @@ const PlatformSettingsSection: React.FC = () => {
                                         {`https://auth.deriv.com/oauth2/auth?response_type=code&client_id=${settings.app_id || DEFAULT_APP_SETTINGS.app_id}&redirect_uri=${encodeURIComponent(settings.redirect_url || DEFAULT_APP_SETTINGS.redirect_url)}&scope=${encodeURIComponent(settings.oauth_scopes || DEFAULT_APP_SETTINGS.oauth_scopes)}&state=...&code_challenge=...&code_challenge_method=S256`}
                                     </code>
                                     <Text as='p' size='xxs' className='settings-field__hint'>
-                                        {localize('Only the current Deriv OAuth API flow is supported for account authentication.')}
+                                        {localize(
+                                            'Only the current Deriv OAuth API flow is supported for account authentication.'
+                                        )}
                                     </Text>
                                 </div>
                             </>
@@ -532,7 +509,9 @@ const PlatformSettingsSection: React.FC = () => {
 
             <SettingsCard
                 title={localize('Extra Settings')}
-                description={localize('Additional non-sensitive operational controls kept here for future testing and refinement.')}
+                description={localize(
+                    'Additional non-sensitive operational controls kept here for future testing and refinement.'
+                )}
             >
                 <details className='extra-settings-menu'>
                     <summary>{localize('Open Extra Settings')}</summary>
@@ -559,28 +538,91 @@ const PlatformSettingsSection: React.FC = () => {
     );
 };
 
+const MAX_COMMUNITY_ICON_BYTES = 256 * 1024;
+const COMMUNITY_ICON_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+
+const readCommunityIcon = (file: File): Promise<string> => {
+    if (!COMMUNITY_ICON_TYPES.has(file.type)) {
+        return Promise.reject(new Error('Use a PNG, JPEG, or WebP image.'));
+    }
+    if (file.size > MAX_COMMUNITY_ICON_BYTES) {
+        return Promise.reject(new Error('Icon must be 256 KB or smaller.'));
+    }
+
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Could not read the selected icon.'));
+        reader.readAsDataURL(file);
+    });
+};
+
+const CommunityIcon: React.FC<{ link: Pick<TCommunityLink, 'icon_url' | 'platform'> }> = ({ link }) =>
+    link.icon_url ? (
+        <img className='community-link-item__custom-icon' src={link.icon_url} alt='' />
+    ) : (
+        <i className={PLATFORM_CONFIG[link.platform].icon}></i>
+    );
+
 // Community Link Item
 const CommunityLinkItem: React.FC<{
     link: TCommunityLink;
-    onUpdate: (link: TCommunityLink, url: string) => Promise<void>;
+    onUpdate: (link: TCommunityLink, updates: Partial<TCommunityLinkInput>) => Promise<void>;
     onDelete: (id: string) => Promise<void>;
 }> = ({ link, onUpdate, onDelete }) => {
-    const [url, setUrl] = useState(link.url);
+    const [draft, setDraft] = useState<TCommunityLinkInput>({
+        platform: link.platform,
+        url: link.url,
+        link_type: link.link_type || getDefaultCommunityLinkType(link.platform),
+        label: link.label || '',
+        icon_url: link.icon_url || '',
+        display_order: link.display_order,
+        is_active: link.is_active,
+    });
     const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+    const [statusMessage, setStatusMessage] = useState('');
     const [deleting, setDeleting] = useState(false);
 
     const platformConfig = PLATFORM_CONFIG[link.platform];
 
-    const handleBlur = async () => {
-        if (url === link.url) return;
-        
+    const updateDraft = <K extends keyof TCommunityLinkInput>(key: K, value: TCommunityLinkInput[K]) => {
+        setDraft(current => ({ ...current, [key]: value }));
+        setStatus('idle');
+        setStatusMessage('');
+    };
+
+    const handleSave = async () => {
+        if (!draft.url.trim()) {
+            setStatus('error');
+            setStatusMessage('A link is required.');
+            return;
+        }
+
         setStatus('saving');
         try {
-            await onUpdate(link, url);
+            await onUpdate(link, {
+                ...draft,
+                label: draft.label?.trim() || null,
+                icon_url: draft.icon_url?.trim() || null,
+            });
             setStatus('saved');
             setTimeout(() => setStatus('idle'), 2000);
-        } catch {
+        } catch (error) {
             setStatus('error');
+            setStatusMessage(error instanceof Error ? error.message : 'Could not save link.');
+        }
+    };
+
+    const handleIconUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+        const file = event.target.files?.[0];
+        event.target.value = '';
+        if (!file) return;
+
+        try {
+            updateDraft('icon_url', await readCommunityIcon(file));
+        } catch (error) {
+            setStatus('error');
+            setStatusMessage(error instanceof Error ? error.message : 'Could not load icon.');
         }
     };
 
@@ -596,29 +638,92 @@ const CommunityLinkItem: React.FC<{
 
     return (
         <div className='community-link-item'>
-            <div className='community-link-item__platform'>
-                <i className={platformConfig.icon}></i>
-                <span>{platformConfig.label}</span>
+            <div className='community-link-item__header'>
+                <div className='community-link-item__platform'>
+                    <CommunityIcon link={{ platform: link.platform, icon_url: draft.icon_url }} />
+                    <span>{platformConfig.label}</span>
+                </div>
+                <label className='community-link-item__active'>
+                    <input
+                        type='checkbox'
+                        checked={draft.is_active !== false}
+                        onChange={event => updateDraft('is_active', event.target.checked)}
+                    />
+                    <span>{draft.is_active !== false ? 'Visible' : 'Hidden'}</span>
+                </label>
             </div>
-            <div className='community-link-item__input-wrapper'>
-                <input
-                    type='text'
-                    className='community-link-item__input'
-                    value={url}
-                    onChange={(e) => setUrl(e.target.value)}
-                    onBlur={handleBlur}
-                    placeholder={`Enter ${platformConfig.label} link`}
-                />
-                <SaveStatus status={status} />
+            <div className='community-link-item__fields'>
+                <label>
+                    <span>Link type</span>
+                    <select
+                        className='community-link-item__input'
+                        value={draft.link_type}
+                        onChange={event => updateDraft('link_type', event.target.value as TCommunityLinkType)}
+                    >
+                        {AVAILABLE_LINK_TYPES.map(type => (
+                            <option key={type} value={type}>
+                                {LINK_TYPE_CONFIG[type].label}
+                            </option>
+                        ))}
+                    </select>
+                </label>
+                <label>
+                    <span>Public label</span>
+                    <input
+                        type='text'
+                        className='community-link-item__input'
+                        value={draft.label || ''}
+                        onChange={event => updateDraft('label', event.target.value)}
+                        maxLength={120}
+                        placeholder={`e.g. ${platformConfig.label} VIP group`}
+                    />
+                </label>
+                <label className='community-link-item__url-field'>
+                    <span>Link</span>
+                    <input
+                        type='text'
+                        className='community-link-item__input'
+                        value={draft.url}
+                        onChange={event => updateDraft('url', event.target.value)}
+                        placeholder={`Enter ${platformConfig.label} link`}
+                    />
+                </label>
             </div>
-            <button 
-                className='community-link-item__delete'
-                onClick={handleDelete}
-                disabled={deleting}
-                title='Delete link'
-            >
-                <i className='fas fa-trash'></i>
-            </button>
+            <div className='community-link-item__actions'>
+                <label className='community-link-item__upload'>
+                    <i className='fas fa-image'></i>
+                    <span>{draft.icon_url ? 'Replace icon' : 'Upload icon'}</span>
+                    <input type='file' accept='image/png,image/jpeg,image/webp' onChange={handleIconUpload} />
+                </label>
+                {draft.icon_url && (
+                    <button
+                        type='button'
+                        className='community-link-item__clear-icon'
+                        onClick={() => updateDraft('icon_url', null)}
+                    >
+                        Use platform icon
+                    </button>
+                )}
+                <button
+                    type='button'
+                    className='community-link-item__save'
+                    onClick={handleSave}
+                    disabled={status === 'saving'}
+                >
+                    <i className='fas fa-floppy-disk'></i>
+                    <span>Save</span>
+                </button>
+                <SaveStatus status={status} message={statusMessage} />
+                <button
+                    type='button'
+                    className='community-link-item__delete'
+                    onClick={handleDelete}
+                    disabled={deleting}
+                    title='Delete link'
+                >
+                    <i className='fas fa-trash'></i>
+                </button>
+            </div>
         </div>
     );
 };
@@ -629,7 +734,11 @@ const CommunityLinksSection: React.FC = () => {
     const [links, setLinks] = useState<TCommunityLink[]>([]);
     const [loading, setLoading] = useState(true);
     const [selectedPlatform, setSelectedPlatform] = useState<TPlatform | ''>('');
+    const [newLinkType, setNewLinkType] = useState<TCommunityLinkType>('page');
+    const [newLinkLabel, setNewLinkLabel] = useState('');
     const [newLinkUrl, setNewLinkUrl] = useState('');
+    const [newIconUrl, setNewIconUrl] = useState('');
+    const [addError, setAddError] = useState('');
     const [adding, setAdding] = useState(false);
 
     const platformOptions: TItem[] = AVAILABLE_PLATFORMS.map(platform => ({
@@ -653,7 +762,10 @@ const CommunityLinksSection: React.FC = () => {
     }, [loadLinks]);
 
     const handlePlatformSelect = (item: TItem) => {
-        setSelectedPlatform(item.value as TPlatform);
+        const platform = item.value as TPlatform;
+        setSelectedPlatform(platform);
+        setNewLinkType(getDefaultCommunityLinkType(platform));
+        setAddError('');
     };
 
     const handleAddLink = async () => {
@@ -661,42 +773,41 @@ const CommunityLinksSection: React.FC = () => {
 
         setAdding(true);
         try {
-            if (selectedPlatform === 'whatsapp') {
-                const saved = await savePrimaryWhatsappCommunityLink(newLinkUrl.trim());
-                if (saved) {
-                    await loadLinks();
-                    setSelectedPlatform('');
-                    setNewLinkUrl('');
-                }
-                return;
-            }
-
             const newLink = await addCommunityLink({
                 platform: selectedPlatform,
                 url: newLinkUrl.trim(),
+                link_type: newLinkType,
+                label: newLinkLabel.trim() || null,
+                icon_url: newIconUrl || null,
                 display_order: links.length,
             });
             if (newLink) {
                 setLinks([...links, newLink]);
                 setSelectedPlatform('');
+                setNewLinkType('page');
+                setNewLinkLabel('');
                 setNewLinkUrl('');
+                setNewIconUrl('');
+                setAddError('');
+            } else {
+                setAddError('Could not add this link. Check the fields and try again.');
             }
         } catch (error) {
             console.error('Error adding link:', error);
+            setAddError(error instanceof Error ? error.message : 'Could not add this link.');
         } finally {
             setAdding(false);
         }
     };
 
-    const handleUpdateLink = async (link: TCommunityLink, url: string) => {
-        const success =
-            link.platform === 'whatsapp'
-                ? await savePrimaryWhatsappCommunityLink(url)
-                : await updateCommunityLink(link.id, { url });
+    const handleUpdateLink = async (link: TCommunityLink, updates: Partial<TCommunityLinkInput>) => {
+        const success = await updateCommunityLink(link.id, updates);
         if (success) {
-            setLinks(links.map(currentLink => 
-                currentLink.id === link.id ? { ...currentLink, url } : currentLink
-            ));
+            setLinks(
+                links.map(currentLink =>
+                    currentLink.id === link.id ? ({ ...currentLink, ...updates } as TCommunityLink) : currentLink
+                )
+            );
             return;
         }
         throw new Error('Community link update failed');
@@ -713,13 +824,11 @@ const CommunityLinksSection: React.FC = () => {
         return <div className='settings-loading'>Loading community links...</div>;
     }
 
-    const selectedPlatformText = selectedPlatform 
-        ? PLATFORM_CONFIG[selectedPlatform].label 
-        : '';
+    const selectedPlatformText = selectedPlatform ? PLATFORM_CONFIG[selectedPlatform].label : '';
 
     return (
-        <SettingsCard 
-            title={localize('Community Links')} 
+        <SettingsCard
+            title={localize('Community Links')}
             description={localize('Social media and contact links displayed in the community modal.')}
         >
             <div className='community-links'>
@@ -769,14 +878,56 @@ const CommunityLinksSection: React.FC = () => {
                                 placeholder={localize('Select Platform')}
                             />
                         </div>
+                        <select
+                            className='community-links__field'
+                            value={newLinkType}
+                            onChange={event => setNewLinkType(event.target.value as TCommunityLinkType)}
+                            disabled={!selectedPlatform}
+                            aria-label={localize('Link type')}
+                        >
+                            {AVAILABLE_LINK_TYPES.map(type => (
+                                <option key={type} value={type}>
+                                    {LINK_TYPE_CONFIG[type].label}
+                                </option>
+                            ))}
+                        </select>
                         <input
                             type='text'
-                            className='community-links__url-input'
+                            className='community-links__field'
+                            value={newLinkLabel}
+                            onChange={event => setNewLinkLabel(event.target.value)}
+                            maxLength={120}
+                            placeholder={localize('Public label (optional)')}
+                            disabled={!selectedPlatform}
+                        />
+                        <input
+                            type='text'
+                            className='community-links__field community-links__url-input'
                             value={newLinkUrl}
-                            onChange={(e) => setNewLinkUrl(e.target.value)}
+                            onChange={e => setNewLinkUrl(e.target.value)}
                             placeholder={localize('Enter URL')}
                             disabled={!selectedPlatform}
                         />
+                        <label className='community-links__icon-upload'>
+                            <i className='fas fa-image'></i>
+                            <span>{newIconUrl ? localize('Icon selected') : localize('Custom icon')}</span>
+                            <input
+                                type='file'
+                                accept='image/png,image/jpeg,image/webp'
+                                disabled={!selectedPlatform}
+                                onChange={async event => {
+                                    const file = event.target.files?.[0];
+                                    event.target.value = '';
+                                    if (!file) return;
+                                    try {
+                                        setNewIconUrl(await readCommunityIcon(file));
+                                        setAddError('');
+                                    } catch (error) {
+                                        setAddError(error instanceof Error ? error.message : 'Could not load icon.');
+                                    }
+                                }}
+                            />
+                        </label>
                         <Button
                             onClick={handleAddLink}
                             text={localize('Add')}
@@ -785,6 +936,11 @@ const CommunityLinksSection: React.FC = () => {
                             disabled={!selectedPlatform || !newLinkUrl.trim() || adding}
                         />
                     </div>
+                    {addError && (
+                        <Text as='p' size='xxs' className='community-links__error'>
+                            {addError}
+                        </Text>
+                    )}
                 </div>
             </div>
         </SettingsCard>
@@ -885,8 +1041,8 @@ const AdminCredentialsSection: React.FC = () => {
     };
 
     return (
-        <SettingsCard 
-            title={localize('Admin Credentials')} 
+        <SettingsCard
+            title={localize('Admin Credentials')}
             description={localize('Update your admin username and password.')}
         >
             <div className='admin-credentials'>
@@ -910,21 +1066,21 @@ const AdminCredentialsSection: React.FC = () => {
                             type='password'
                             className='admin-credentials__input'
                             value={oldPassword}
-                            onChange={(e) => setOldPassword(e.target.value)}
+                            onChange={e => setOldPassword(e.target.value)}
                             placeholder={localize('Current Password')}
                         />
                         <input
                             type='password'
                             className='admin-credentials__input'
                             value={newPassword}
-                            onChange={(e) => setNewPassword(e.target.value)}
+                            onChange={e => setNewPassword(e.target.value)}
                             placeholder={localize('New Password')}
                         />
                         <input
                             type='password'
                             className='admin-credentials__input'
                             value={confirmPassword}
-                            onChange={(e) => setConfirmPassword(e.target.value)}
+                            onChange={e => setConfirmPassword(e.target.value)}
                             placeholder={localize('Confirm New Password')}
                         />
                         {passwordError && (
@@ -957,14 +1113,14 @@ const AdminCredentialsSection: React.FC = () => {
                             type='text'
                             className='admin-credentials__input'
                             value={newUsername}
-                            onChange={(e) => setNewUsername(e.target.value)}
+                            onChange={e => setNewUsername(e.target.value)}
                             placeholder={localize('New Username')}
                         />
                         <input
                             type='password'
                             className='admin-credentials__input'
                             value={usernamePassword}
-                            onChange={(e) => setUsernamePassword(e.target.value)}
+                            onChange={e => setUsernamePassword(e.target.value)}
                             placeholder={localize('Current Password')}
                         />
                         {usernameError && (

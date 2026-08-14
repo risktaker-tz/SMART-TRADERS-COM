@@ -4,21 +4,21 @@
         min-height: 12rem;
         max-height: 50vh;
         overflow-y: auto;
-        
+
         // Custom scrollbar styling
         &::-webkit-scrollbar {
             width: 0.6rem;
         }
-        
+
         &::-webkit-scrollbar-track {
             background: var(--general-section-1);
             border-radius: 0.3rem;
         }
-        
+
         &::-webkit-scrollbar-thumb {
             background: var(--text-less-prominent);
             border-radius: 0.3rem;
-            
+
             &:hover {
                 background: var(--text-general);
             }
@@ -26,6 +26,13 @@
     }
 
     &__item {
+        appearance: none;
+        background: transparent;
+        border: 0;
+        color: inherit;
+        font: inherit;
+        text-align: left;
+        width: 100%;
         display: flex;
         align-items: center;
         padding: 1.6rem;
@@ -36,6 +43,11 @@
 
         &:hover {
             background-color: var(--general-section-1);
+        }
+
+        &:focus-visible {
+            outline: 2px solid var(--brand-secondary);
+            outline-offset: -2px;
         }
     }
 
@@ -48,6 +60,7 @@
         border-radius: 50%;
         background-color: var(--general-section-2);
         flex-shrink: 0;
+        position: relative;
 
         // Platform-specific background colors
         &--whatsapp {
@@ -82,9 +95,32 @@
         }
     }
 
+    &__custom-icon {
+        border-radius: 50%;
+        height: 100%;
+        object-fit: cover;
+        width: 100%;
+    }
+
+    &__type-icon {
+        align-items: center;
+        background: var(--general-main-1);
+        border: 1px solid var(--border-normal);
+        border-radius: 50%;
+        bottom: -0.4rem;
+        color: var(--text-prominent);
+        display: flex;
+        font-size: 0.9rem;
+        height: 1.8rem;
+        justify-content: center;
+        position: absolute;
+        right: -0.4rem;
+        width: 1.8rem;
+    }
+
     &__icon {
         font-size: 2rem;
-        
+
         // Platform-specific icon colors
         &.fa-whatsapp {
             color: #25d366;
@@ -127,7 +163,23 @@
 
     &__text {
         color: var(--text-general);
+    }
+
+    &__copy {
+        display: grid;
         flex: 1;
+        gap: 0.3rem;
+        min-width: 0;
+    }
+
+    &__meta {
+        color: var(--text-less-prominent);
+    }
+
+    &__open-icon {
+        color: var(--text-less-prominent);
+        font-size: 1.2rem;
+        flex-shrink: 0;
     }
 
     &__loading,
