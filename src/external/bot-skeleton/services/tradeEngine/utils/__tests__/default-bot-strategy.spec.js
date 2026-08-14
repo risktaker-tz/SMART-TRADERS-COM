@@ -68,6 +68,43 @@ describe('default bot strategy runtime', () => {
         expect(evaluateDefaultBotStrategy(strategy, secondMarket).matched).toBe(false);
     });
 
+    it('validates the actual digit breakout tick against its landing rule', () => {
+        const strategy = createStrategy({
+            source: 'digits',
+            digitLookback: 2,
+            digitCountMode: 'exact',
+            digitOperator: 'under',
+            digitValue: 5,
+            confirmation: {
+                mode: 'digit_breakout',
+                breakoutLanding: 'odd',
+                breakoutTimeout: 3,
+            },
+        });
+        const state = createState('1HZ10V', [10.01, 10.02]);
+
+        expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(false);
+        ingestDefaultBotStrategyTick(state, { epoch: 103, quote: 10.06 });
+        expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(false);
+        ingestDefaultBotStrategyTick(state, { epoch: 104, quote: 10.07 });
+        expect(evaluateDefaultBotStrategy(strategy, state)).toMatchObject({ matched: true, pathId: 'path-1' });
+    });
+
+    it('keeps digit ranking extraction isolated by market', () => {
+        const strategy = createStrategy({
+            source: 'percentage',
+            percentageLookback: 10,
+            percentageRank: 'most_1',
+            percentageTest: 'exact',
+            percentageValue: 1,
+        });
+        const firstMarket = createState('R_10', Array.from({ length: 10 }, () => 10.01));
+        const secondMarket = createState('R_25', Array.from({ length: 10 }, () => 10.09));
+
+        expect(evaluateDefaultBotStrategy(strategy, firstMarket).matched).toBe(true);
+        expect(evaluateDefaultBotStrategy(strategy, secondMarket).matched).toBe(false);
+    });
+
     it('supports alternate OR paths without mixing their chain state', () => {
         const strategy = createStrategy(
             { source: 'moves', lookback: 2, movement: 'rise' },

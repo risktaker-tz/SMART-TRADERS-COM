@@ -5,6 +5,7 @@ import ApiHelpers from '../services/api/api-helpers';
 import Interpreter from '../services/tradeEngine/utils/interpreter';
 import { compareXml, observer as globalObserver } from '../utils';
 import { getSavedWorkspaces, saveWorkspaceToRecent } from '../utils/local-storage';
+import { getLatestWorkspace } from '../utils/workspace-selection';
 import { isDbotRTL } from '../utils/workspace';
 import main_xml from './xml/main.xml';
 import { forgetAccumulatorsProposalRequest } from './accumulators-proposal-handler';
@@ -179,11 +180,9 @@ class DBot {
 
                 const file_name = config().default_file_name;
 
-                // Load the latest explicitly-saved bot if one exists, otherwise default.
-                const explicitly_saved = (recent_files || [])
-                    .filter(w => w.save_type && w.save_type !== save_types.UNSAVED && w.xml)
-                    .sort((a, b) => b.timestamp - a.timestamp);
-                const latest_saved = explicitly_saved.length > 0 ? explicitly_saved[0] : null;
+                // Recent UNSAVED entries contain the user's latest edited workspace.
+                // Restore the newest valid workspace regardless of how it was saved.
+                const latest_saved = getLatestWorkspace(recent_files);
 
                 const xml_to_load = latest_saved
                     ? latest_saved.xml
@@ -205,6 +204,8 @@ class DBot {
 
                 save_modal.updateBotName(bot_name);
                 this.workspace.current_strategy_id = strategy_id;
+                this.workspace.strategy_to_load = xml_to_load;
+                window.Blockly.getMainWorkspace().strategy_to_load = xml_to_load;
                 this.workspace.cleanUp(0, is_mobile ? 60 : 56);
                 this.workspace.clearUndo();
 

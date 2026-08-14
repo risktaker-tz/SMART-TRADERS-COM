@@ -54,7 +54,7 @@ export const saveWorkspaceToRecent = async (xml, save_type = save_types.UNSAVED)
         workspaces.pop();
     }
     updateListStrategies(workspaces);
-    localForage.setItem('saved_workspaces', LZString.compress(JSON.stringify(workspaces)));
+    await localForage.setItem('saved_workspaces', LZString.compress(JSON.stringify(workspaces)));
 };
 
 export const getSavedWorkspaces = async () => {

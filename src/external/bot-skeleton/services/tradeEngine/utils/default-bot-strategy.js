@@ -15,6 +15,33 @@ const clampInteger = (value, min, max, fallback) => {
 
 const normalizeDirection = value => (value === 'fall' ? 'fall' : 'rise');
 
+const normalizeLanding = (raw = {}, prefix = 'breakout') => {
+    const legacyType = raw[`${prefix}Landing`];
+    const type = [
+        'any',
+        'rise',
+        'fall',
+        'even',
+        'odd',
+        'equal',
+        'differs',
+        'above',
+        'below',
+        'within_group',
+        'ranked',
+    ].includes(legacyType)
+        ? legacyType
+        : 'any';
+    const rank = String(raw[`${prefix}LandingRank`] || 'most_1');
+    return {
+        type,
+        value: clampInteger(raw[`${prefix}LandingValue`], 0, 9, 0),
+        group: String(raw[`${prefix}LandingGroup`] || '0,1,2,3,4'),
+        rank: /^((most|least)_(10|[1-9]))$/.test(rank) ? rank : 'most_1',
+        lookback: clampInteger(raw[`${prefix}LandingLookback`], MIN_PERCENTAGE_HISTORY, MAX_TICK_HISTORY, 1000),
+    };
+};
+
 const normalizeCondition = (raw = {}, index = 0) => ({
     id: String(raw.id || `condition-${index}`),
     source: ['moves', 'candles', 'digits', 'percentage'].includes(raw.source) ? raw.source : 'moves',
@@ -43,7 +70,13 @@ const normalizeCondition = (raw = {}, index = 0) => ({
     candleTimeframeUnit: ['s', 'm', 'h', 'd'].includes(raw.candleTimeframeUnit) ? raw.candleTimeframeUnit : 'm',
     candleDirection: raw.candleDirection === 'bearish' ? 'bearish' : 'bullish',
     confirmation: {
-        mode: ['none', 'breakout', 'breakout_reappearance'].includes(raw.confirmation?.mode)
+        mode: [
+            'none',
+            'breakout',
+            'breakout_reappearance',
+            'digit_breakout',
+            'digit_breakout_reappearance',
+        ].includes(raw.confirmation?.mode)
             ? raw.confirmation.mode
             : 'none',
         breakoutLanding: ['any', 'rise', 'fall'].includes(raw.confirmation?.breakoutLanding)
@@ -54,6 +87,8 @@ const normalizeCondition = (raw = {}, index = 0) => ({
             ? raw.confirmation.reappearanceLanding
             : 'any',
         reappearanceTimeout: clampInteger(raw.confirmation?.reappearanceTimeout, 1, MAX_TICK_HISTORY, 1),
+        breakoutLandingRule: normalizeLanding(raw.confirmation, 'breakout'),
+        reappearanceLandingRule: normalizeLanding(raw.confirmation, 'reappearance'),
     },
     routes: {
         confirmed: ['next', 'execute', 'reset'].includes(raw.routes?.confirmed) ? raw.routes.confirmed : 'next',
@@ -118,7 +153,9 @@ export const getDefaultBotStrategyTickHistory = config =>
                         condition.lookback + 2,
                         condition.digitLookback + 1,
                         condition.percentageLookback,
-                        condition.confirmation.breakoutTimeout + condition.confirmation.reappearanceTimeout + 2
+                        condition.confirmation.breakoutTimeout + condition.confirmation.reappearanceTimeout + 2,
+                        condition.confirmation.breakoutLandingRule.lookback,
+                        condition.confirmation.reappearanceLandingRule.lookback
                     ),
                 maximum
             ),
@@ -286,16 +323,49 @@ const evaluateSetupCondition = (condition, state) => {
     return condition.candleDirection === 'bullish' ? candle.close > candle.open : candle.close < candle.open;
 };
 
+const evaluateCurrentCondition = (condition, state) => {
+    if (condition.source === 'moves') {
+        return getDirections(state.quotes).slice(-1)[0] === condition.movement;
+    }
+    if (condition.source !== 'digits') return evaluateSetupCondition(condition, state);
+    const digit = getDigitsFromQuotes(state.quotes, state.decimalPlaces, 1).slice(-1)[0];
+    if (!Number.isInteger(digit)) return false;
+    if (condition.digitOperator === 'even') return digit % 2 === 0;
+    if (condition.digitOperator === 'odd') return digit % 2 !== 0;
+    if (['over', 'above_barrier'].includes(condition.digitOperator)) return digit > condition.digitValue;
+    if (['under', 'below_barrier'].includes(condition.digitOperator)) return digit < condition.digitValue;
+    if (condition.digitOperator === 'equal') return digit === condition.digitValue;
+    return parseDigitGroup('custom', condition.digitGroup).includes(digit);
+};
+
 const latestMovementMatches = (state, expected) => {
     if (expected === 'any') return state.quotes.length >= 2;
     const directions = getDirections(state.quotes);
     return directions[directions.length - 1] === expected;
 };
 
+const latestLandingMatches = (state, landing) => {
+    if (['any', 'rise', 'fall'].includes(landing.type)) {
+        return landing.type === 'any' ? state.quotes.length > 0 : latestMovementMatches(state, landing.type);
+    }
+    const digits = getDigitsFromQuotes(state.quotes, state.decimalPlaces, MAX_TICK_HISTORY);
+    const digit = digits[digits.length - 1];
+    if (!Number.isInteger(digit)) return false;
+    if (landing.type === 'even') return digit % 2 === 0;
+    if (landing.type === 'odd') return digit % 2 !== 0;
+    if (landing.type === 'equal') return digit === landing.value;
+    if (landing.type === 'differs') return digit !== landing.value;
+    if (landing.type === 'above') return digit > landing.value;
+    if (landing.type === 'below') return digit < landing.value;
+    if (landing.type === 'within_group') return parseDigitGroup('custom', landing.group).includes(digit);
+    return getRankedDigitsFromDigits(digits, landing.lookback, landing.rank).includes(digit);
+};
+
 const advanceCondition = (condition, setupMatched, state, previousRuntime) => {
     const runtime = previousRuntime ? { ...previousRuntime } : createConditionRuntime();
     const revision = state.revision;
     const confirmation = condition.confirmation;
+    const digitConfirmation = ['digit_breakout', 'digit_breakout_reappearance'].includes(confirmation.mode);
     if (runtime.phase === 'setup') {
         if (!setupMatched) return { runtime, event: null };
         if (confirmation.mode === 'none') return { runtime: createConditionRuntime(), event: 'confirmed' };
@@ -308,10 +378,14 @@ const advanceCondition = (condition, setupMatched, state, previousRuntime) => {
         if (revision - runtime.armedRevision > confirmation.breakoutTimeout) {
             return { runtime: createConditionRuntime(), event: 'expired' };
         }
-        if (revision <= runtime.armedRevision || !latestMovementMatches(state, confirmation.breakoutLanding)) {
+        const leftSetup = !evaluateCurrentCondition(condition, state);
+        const breakoutMatched = latestLandingMatches(state, confirmation.breakoutLandingRule);
+        if (revision <= runtime.armedRevision || (digitConfirmation && !leftSetup) || !breakoutMatched) {
             return { runtime, event: null };
         }
-        if (confirmation.mode === 'breakout') return { runtime: createConditionRuntime(), event: 'confirmed' };
+        if (['breakout', 'digit_breakout'].includes(confirmation.mode)) {
+            return { runtime: createConditionRuntime(), event: 'confirmed' };
+        }
         return {
             runtime: { ...runtime, phase: 'reappearance', breakoutRevision: revision },
             event: null,
@@ -320,7 +394,13 @@ const advanceCondition = (condition, setupMatched, state, previousRuntime) => {
     if (revision - runtime.breakoutRevision > confirmation.reappearanceTimeout) {
         return { runtime: createConditionRuntime(), event: 'expired' };
     }
-    if (revision <= runtime.breakoutRevision || !latestMovementMatches(state, confirmation.reappearanceLanding)) {
+    const returnedToSetup = evaluateCurrentCondition(condition, state);
+    const reappearanceMatched = latestLandingMatches(state, confirmation.reappearanceLandingRule);
+    if (
+        revision <= runtime.breakoutRevision ||
+        (digitConfirmation && !returnedToSetup) ||
+        !reappearanceMatched
+    ) {
         return { runtime, event: null };
     }
     return { runtime: createConditionRuntime(), event: 'confirmed' };

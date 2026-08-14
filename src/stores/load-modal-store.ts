@@ -4,7 +4,6 @@ import { v4 as uuidv4 } from 'uuid';
 import {
     getSavedWorkspaces,
     load,
-    removeExistingWorkspace,
     save_types,
     saveWorkspaceToRecent,
 } from '@/external/bot-skeleton';
@@ -370,7 +369,6 @@ export default class LoadModalStore {
             return;
         }
 
-        removeExistingWorkspace(this.selected_strategy.id);
         await load({
             block_string: this.selected_strategy?.xml,
             strategy_id: this.selected_strategy.id,

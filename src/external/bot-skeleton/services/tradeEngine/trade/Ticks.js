@@ -15,8 +15,6 @@ import {
 import { expectPositiveInteger } from '../utils/sanitize';
 import * as constants from './state/constants';
 
-let tickListenerKey;
-
 const parseDigitList = value => {
     if (Array.isArray(value)) {
         return value.map(Number).filter(Number.isFinite).map(String);
@@ -287,8 +285,13 @@ export default Engine =>
 
             const { ticksService } = this.$scope;
             const previousSymbol = this.symbol;
-            const previousKey = tickListenerKey;
+            const previousKey = this.tickListenerKey;
             const runtimeSessionId = this.getRuntimeSessionId?.() ?? this.runtimeSessionId ?? 0;
+
+            // Change the analysis symbol synchronously. While the old listener is
+            // being removed, evaluators must see an empty/new-market cache instead
+            // of consuming the previous market's digits.
+            this.symbol = symbol;
 
             if (previousSymbol && previousKey) {
                 await ticksService.stopMonitor({
@@ -296,8 +299,6 @@ export default Engine =>
                     key: previousKey,
                 });
             }
-
-            this.symbol = symbol;
 
             const callback = ticks => {
                 if ((this.getRuntimeSessionId?.() ?? this.runtimeSessionId ?? 0) !== runtimeSessionId) return;
@@ -315,7 +316,7 @@ export default Engine =>
                 await ticksService.stopMonitor({ symbol, key });
                 return;
             }
-            tickListenerKey = key;
+            this.tickListenerKey = key;
         }
 
         checkTicksPromiseExists() {

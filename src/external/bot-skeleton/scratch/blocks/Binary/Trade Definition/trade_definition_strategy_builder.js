@@ -82,13 +82,25 @@ const CONFIRMATION_OPTIONS = [
     [localize('No confirmation'), 'none'],
     [localize('Confirm breakout'), 'breakout'],
     [localize('Confirm breakout and reappearance'), 'breakout_reappearance'],
+    [localize('Confirm digit breakout'), 'digit_breakout'],
+    [localize('Confirm digit breakout and reappearance'), 'digit_breakout_reappearance'],
 ];
 
 const LANDING_DIRECTION_OPTIONS = [
-    [localize('Any movement'), 'any'],
+    [localize('Any tick'), 'any'],
     [localize('Rise'), 'rise'],
     [localize('Fall'), 'fall'],
+    [localize('Any even digit'), 'even'],
+    [localize('Any odd digit'), 'odd'],
+    [localize('Equal to X'), 'equal'],
+    [localize('Differs from X'), 'differs'],
+    [localize('Above barrier X'), 'above'],
+    [localize('Below barrier X'), 'below'],
+    [localize('Within digit group'), 'within_group'],
+    [localize('Ranked digit'), 'ranked'],
 ];
+
+const landingRequiresValue = value => ['equal', 'differs', 'above', 'below'].includes(value);
 
 const ACTION_RESULT_OPTIONS = [
     [localize('loss'), 'loss'],
@@ -372,15 +384,51 @@ window.Blockly.Blocks.default_bot_strategy_condition = {
             );
         this.appendDummyInput('BREAKOUT_RULE')
             .appendField(localize('Breakout lands on'))
-            .appendField(new window.Blockly.FieldDropdown(LANDING_DIRECTION_OPTIONS), 'BREAKOUT_LANDING')
+            .appendField(
+                new window.Blockly.FieldDropdown(LANDING_DIRECTION_OPTIONS, value => {
+                    window.setTimeout(() => this.updateVisibleFields(), 0);
+                    return value;
+                }),
+                'BREAKOUT_LANDING'
+            )
             .appendField(localize('within'))
             .appendField(new window.Blockly.FieldNumber(1, 1, 20000, 1), 'BREAKOUT_TIMEOUT')
             .appendField(localize('ticks'));
+        this.appendDummyInput('BREAKOUT_VALUE')
+            .appendField(localize('Breakout landing X'))
+            .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), 'BREAKOUT_LANDING_VALUE');
+        this.appendDummyInput('BREAKOUT_GROUP')
+            .appendField(localize('Breakout landing group'))
+            .appendField(new window.Blockly.FieldTextInput('0,1,2,3,4'), 'BREAKOUT_LANDING_GROUP');
+        this.appendDummyInput('BREAKOUT_RANK')
+            .appendField(localize('Breakout landing rank'))
+            .appendField(new window.Blockly.FieldDropdown(PERCENTAGE_RANK_OPTIONS), 'BREAKOUT_LANDING_RANK')
+            .appendField(localize('from last'))
+            .appendField(new window.Blockly.FieldNumber(1000, 10, 20000, 1), 'BREAKOUT_LANDING_LOOKBACK')
+            .appendField(localize('ticks'));
         this.appendDummyInput('REAPPEARANCE_RULE')
             .appendField(localize('Reappearance lands on'))
-            .appendField(new window.Blockly.FieldDropdown(LANDING_DIRECTION_OPTIONS), 'REAPPEARANCE_LANDING')
+            .appendField(
+                new window.Blockly.FieldDropdown(LANDING_DIRECTION_OPTIONS, value => {
+                    window.setTimeout(() => this.updateVisibleFields(), 0);
+                    return value;
+                }),
+                'REAPPEARANCE_LANDING'
+            )
             .appendField(localize('within'))
             .appendField(new window.Blockly.FieldNumber(1, 1, 20000, 1), 'REAPPEARANCE_TIMEOUT')
+            .appendField(localize('ticks'));
+        this.appendDummyInput('REAPPEARANCE_VALUE')
+            .appendField(localize('Reappearance landing X'))
+            .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), 'REAPPEARANCE_LANDING_VALUE');
+        this.appendDummyInput('REAPPEARANCE_GROUP')
+            .appendField(localize('Reappearance landing group'))
+            .appendField(new window.Blockly.FieldTextInput('0,1,2,3,4'), 'REAPPEARANCE_LANDING_GROUP');
+        this.appendDummyInput('REAPPEARANCE_RANK')
+            .appendField(localize('Reappearance landing rank'))
+            .appendField(new window.Blockly.FieldDropdown(PERCENTAGE_RANK_OPTIONS), 'REAPPEARANCE_LANDING_RANK')
+            .appendField(localize('from last'))
+            .appendField(new window.Blockly.FieldNumber(1000, 10, 20000, 1), 'REAPPEARANCE_LANDING_LOOKBACK')
             .appendField(localize('ticks'));
         this.appendDummyInput('CUSTOM_ROUTE')
             .appendField(localize('When confirmed'))
@@ -410,6 +458,8 @@ window.Blockly.Blocks.default_bot_strategy_condition = {
         const source = sourceValue || this.getFieldValue('SOURCE') || 'moves';
         const digitOperator = digitOperatorValue || this.getFieldValue('DIGIT_OPERATOR') || 'even';
         const confirmation = confirmationValue || this.getFieldValue('CONFIRMATION_MODE') || 'none';
+        const breakoutLanding = this.getFieldValue('BREAKOUT_LANDING') || 'any';
+        const reappearanceLanding = this.getFieldValue('REAPPEARANCE_LANDING') || 'any';
         const parentPath = this.getSurroundParent?.();
         this.getInput('MOVEMENT_RULE')?.setVisible(source === 'moves');
         this.getInput('DIGIT_RULE')?.setVisible(source === 'digits');
@@ -423,7 +473,22 @@ window.Blockly.Blocks.default_bot_strategy_condition = {
         );
         this.getInput('CANDLE_RULE')?.setVisible(source === 'candles');
         this.getInput('BREAKOUT_RULE')?.setVisible(confirmation !== 'none');
-        this.getInput('REAPPEARANCE_RULE')?.setVisible(confirmation === 'breakout_reappearance');
+        this.getInput('BREAKOUT_VALUE')?.setVisible(
+            confirmation !== 'none' && landingRequiresValue(breakoutLanding)
+        );
+        this.getInput('BREAKOUT_GROUP')?.setVisible(
+            confirmation !== 'none' && breakoutLanding === 'within_group'
+        );
+        this.getInput('BREAKOUT_RANK')?.setVisible(confirmation !== 'none' && breakoutLanding === 'ranked');
+        const usesReappearance = ['breakout_reappearance', 'digit_breakout_reappearance'].includes(confirmation);
+        this.getInput('REAPPEARANCE_RULE')?.setVisible(usesReappearance);
+        this.getInput('REAPPEARANCE_VALUE')?.setVisible(
+            usesReappearance && landingRequiresValue(reappearanceLanding)
+        );
+        this.getInput('REAPPEARANCE_GROUP')?.setVisible(
+            usesReappearance && reappearanceLanding === 'within_group'
+        );
+        this.getInput('REAPPEARANCE_RANK')?.setVisible(usesReappearance && reappearanceLanding === 'ranked');
         this.getInput('CUSTOM_ROUTE')?.setVisible(parentPath?.getFieldValue?.('CHAIN_MODE') === 'custom');
         if (this.rendered) this.render();
     },
@@ -561,8 +626,28 @@ const serializeCondition = block => ({
     confirmation: {
         mode: block.getFieldValue('CONFIRMATION_MODE') || 'none',
         breakoutLanding: block.getFieldValue('BREAKOUT_LANDING') || 'any',
+        breakoutLandingValue: Math.max(
+            0,
+            Math.min(9, Number(block.getFieldValue('BREAKOUT_LANDING_VALUE')) || 0)
+        ),
+        breakoutLandingGroup: block.getFieldValue('BREAKOUT_LANDING_GROUP') || '0,1,2,3,4',
+        breakoutLandingRank: block.getFieldValue('BREAKOUT_LANDING_RANK') || 'most_1',
+        breakoutLandingLookback: Math.max(
+            10,
+            Math.min(20000, Math.floor(Number(block.getFieldValue('BREAKOUT_LANDING_LOOKBACK')) || 1000))
+        ),
         breakoutTimeout: Math.max(1, Math.floor(Number(block.getFieldValue('BREAKOUT_TIMEOUT')) || 1)),
         reappearanceLanding: block.getFieldValue('REAPPEARANCE_LANDING') || 'any',
+        reappearanceLandingValue: Math.max(
+            0,
+            Math.min(9, Number(block.getFieldValue('REAPPEARANCE_LANDING_VALUE')) || 0)
+        ),
+        reappearanceLandingGroup: block.getFieldValue('REAPPEARANCE_LANDING_GROUP') || '0,1,2,3,4',
+        reappearanceLandingRank: block.getFieldValue('REAPPEARANCE_LANDING_RANK') || 'most_1',
+        reappearanceLandingLookback: Math.max(
+            10,
+            Math.min(20000, Math.floor(Number(block.getFieldValue('REAPPEARANCE_LANDING_LOOKBACK')) || 1000))
+        ),
         reappearanceTimeout: Math.max(1, Math.floor(Number(block.getFieldValue('REAPPEARANCE_TIMEOUT')) || 1)),
     },
     routes: {

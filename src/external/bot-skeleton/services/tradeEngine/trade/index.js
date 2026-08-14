@@ -193,7 +193,9 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
 
         this.startPromise = this.loginAndGetBalance(this.token);
 
-        if (!this.checkTicksPromiseExists()) this.watchTicks(symbol);
+        // A ticks-history promise can belong to the previous market. Market cycling
+        // must always bind analysis to the newly selected symbol before evaluating.
+        if (this.symbol !== symbol || !this.checkTicksPromiseExists()) void this.watchTicks(symbol);
     }
 
     start(tradeOptions) {

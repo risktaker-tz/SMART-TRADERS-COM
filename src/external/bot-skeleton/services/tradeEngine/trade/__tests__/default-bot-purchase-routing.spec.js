@@ -121,3 +121,31 @@ describe('Default Bot Auto-Market signal reservation', () => {
         expect(engine.predictionHedgeAutoMarketPurchaseContext.symbol).toBe('R_50');
     });
 });
+
+describe('Default Bot market tick binding', () => {
+    it('switches the analysis symbol even when an older history promise exists', async () => {
+        const Engine = Ticks(class {});
+        const stopMonitor = jest.fn(() => Promise.resolve());
+        const monitor = jest.fn(() => Promise.resolve('new-listener'));
+        const engine = new Engine();
+        engine.symbol = 'R_10';
+        engine.tickListenerKey = 'old-listener';
+        engine.runtimeSessionId = 4;
+        engine.getRuntimeSessionId = jest.fn(() => 4);
+        engine.$scope = {
+            ticksService: {
+                monitor,
+                stopMonitor,
+                ticks_history_promise: Promise.resolve(),
+            },
+        };
+
+        const switching = engine.watchTicks('R_50');
+        expect(engine.symbol).toBe('R_50');
+        await switching;
+
+        expect(stopMonitor).toHaveBeenCalledWith({ symbol: 'R_10', key: 'old-listener' });
+        expect(monitor).toHaveBeenCalledWith({ symbol: 'R_50', callback: expect.any(Function) });
+        expect(engine.tickListenerKey).toBe('new-listener');
+    });
+});
