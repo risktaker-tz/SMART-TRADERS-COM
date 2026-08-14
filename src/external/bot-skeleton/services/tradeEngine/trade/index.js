@@ -42,6 +42,8 @@ import {
     PREDICTION_HEDGE_EXECUTION_STATES,
     shouldBypassPredictionHedgeSignal,
     shouldEvaluatePredictionHedgeSignal,
+    shouldPreservePredictionHedgeExecutionController,
+    shouldStopPredictionHedgeAutoMarketMonitor,
 } from '../utils/prediction-hedge-recovery-state';
 import Balance from './Balance';
 import OpenContract from './OpenContract';
@@ -217,14 +219,17 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
 
         this.tradeOptions = { ...validated_trade_options, symbol: this.options.symbol };
         this.store.dispatch(start());
-        if (this.predictionHedgeConfig?.enabled || this.defaultBotExecutionConfig?.autoMarketMonitor) {
+        const defaultExecutionOwnsAutoMarket = Boolean(
+            this.defaultBotExecutionConfig?.autoMarketMonitor &&
+                this.defaultBotExecutionConfig?.predictionMode !== 'hedging'
+        );
+        if (this.predictionHedgeConfig?.enabled || defaultExecutionOwnsAutoMarket) {
             // The generated trade options configure hedging before Bot.start. Re-run the
             // monitor gate now that trade options, currency, API state, and BEFORE_PURCHASE
             // are all available. An already-active monitor is preserved by signature.
             this.configurePredictionHedgeAutoMarketMonitor(
-                this.defaultBotExecutionConfig?.autoMarketMonitor
-                    ? this.defaultBotExecutionConfig
-                    : this.predictionHedgeConfig
+                defaultExecutionOwnsAutoMarket ? this.defaultBotExecutionConfig : this.predictionHedgeConfig,
+                defaultExecutionOwnsAutoMarket ? 'default-bot' : 'prediction-hedge'
             );
         }
         this.checkLimits(validated_trade_options);
@@ -965,7 +970,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         );
     }
 
-    configurePredictionHedgeRecoveryController(config = {}) {
+    configurePredictionHedgeRecoveryController(config = {}, owner = 'prediction-hedge') {
         const checkEachTrade = config.checkConditionsEachTrade !== false;
         const recoverFirst = config.recoverFirstBeforeRecheckingEntry === true;
         const enabled = recoverFirst || !checkEachTrade;
@@ -983,6 +988,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             enabled,
             checkEachTrade,
             recoverFirst,
+            owner,
             signature,
             activeSymbol: '',
             marketStates: new Map(),
@@ -1170,7 +1176,15 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             entryTriggerSatisfied,
         };
 
-        this.configurePredictionHedgeRecoveryController(this.predictionHedgeConfig);
+        if (
+            !shouldPreservePredictionHedgeExecutionController({
+                currentOwner: this.predictionHedgeRecoveryController?.owner,
+                requestedOwner: 'prediction-hedge',
+                requestedEnabled: enabled,
+            })
+        ) {
+            this.configurePredictionHedgeRecoveryController(this.predictionHedgeConfig, 'prediction-hedge');
+        }
 
         this.configureConfiguredHedgeLegRecovery({
             enabled,
@@ -1179,7 +1193,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             recoverWinningLeg: false,
             legConfigs,
         });
-        this.configurePredictionHedgeAutoMarketMonitor(this.predictionHedgeConfig);
+        this.configurePredictionHedgeAutoMarketMonitor(this.predictionHedgeConfig, 'prediction-hedge');
 
         window.BinaryBotManagedVariables = {
             ...(window.BinaryBotManagedVariables || {}),
@@ -1225,12 +1239,15 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             'advanced_synchronized',
         ].includes(config.predictionMode);
         const entryTrigger = config.entryTrigger || {};
-        this.configurePredictionHedgeRecoveryController({
-            checkConditionsEachTrade: supportsConditionalExecution ? entryTrigger.checkEachTrade !== false : true,
-            recoverFirstBeforeRecheckingEntry:
-                supportsConditionalExecution && entryTrigger.recoverFirstBeforeRecheckingEntry === true,
-            entryTrigger: supportsConditionalExecution ? entryTrigger : {},
-        });
+        this.configurePredictionHedgeRecoveryController(
+            {
+                checkConditionsEachTrade: supportsConditionalExecution ? entryTrigger.checkEachTrade !== false : true,
+                recoverFirstBeforeRecheckingEntry:
+                    supportsConditionalExecution && entryTrigger.recoverFirstBeforeRecheckingEntry === true,
+                entryTrigger: supportsConditionalExecution ? entryTrigger : {},
+            },
+            'default-execution'
+        );
         this.runtimePlan = {
             ...(this.runtimePlan || {}),
             defaultStrategy: Boolean(strategy.enabled),
@@ -1244,8 +1261,8 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         if (this.predictionHedgeAutoMarketMonitor?.owner === 'default-bot' && !config.autoMarketMonitor) {
             this.stopPredictionHedgeAutoMarketMonitor();
         }
-        if (config.autoMarketMonitor && api_base.api) {
-            this.configurePredictionHedgeAutoMarketMonitor(config);
+        if (config.autoMarketMonitor && config.predictionMode !== 'hedging' && api_base.api) {
+            this.configurePredictionHedgeAutoMarketMonitor(config, 'default-bot');
         }
         debugDefaultBotRuntime('configured', {
             autoMarketMonitor: config.autoMarketMonitor,
@@ -1517,7 +1534,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.predictionHedgeAutoMarketPurchaseContext = null;
     }
 
-    configurePredictionHedgeAutoMarketMonitor(config = {}) {
+    configurePredictionHedgeAutoMarketMonitor(config = {}, requestedOwner = 'prediction-hedge') {
         const entryTrigger = config.entryTrigger || { mode: 'none' };
         const strategy = normalizeDefaultBotStrategyConfig(config.strategy || {});
         const defaultBotMonitorEnabled = Boolean(config.autoMarketMonitor);
@@ -1531,8 +1548,10 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         }
         if (!enabled || !api_base.api) {
             if (
-                !this.predictionHedgeAutoMarketMonitor ||
-                this.predictionHedgeAutoMarketMonitor.owner !== 'prediction-hedge'
+                shouldStopPredictionHedgeAutoMarketMonitor({
+                    currentOwner: this.predictionHedgeAutoMarketMonitor?.owner,
+                    requestedOwner,
+                })
             ) {
                 this.stopPredictionHedgeAutoMarketMonitor();
             }
@@ -1554,7 +1573,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.stopPredictionHedgeAutoMarketMonitor();
         const monitor = {
             active: true,
-            owner: defaultBotMonitorEnabled ? 'default-bot' : 'prediction-hedge',
+            owner: requestedOwner,
             signature,
             runtimeSessionId: this.getRuntimeSessionId(),
             marketStates: [],

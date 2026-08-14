@@ -5,6 +5,8 @@ import {
     PREDICTION_HEDGE_EXECUTION_STATES,
     shouldBypassPredictionHedgeSignal,
     shouldEvaluatePredictionHedgeSignal,
+    shouldPreservePredictionHedgeExecutionController,
+    shouldStopPredictionHedgeAutoMarketMonitor,
 } from '../prediction-hedge-recovery-state';
 
 describe('prediction hedge recover-first execution state', () => {
@@ -73,5 +75,37 @@ describe('prediction hedge recover-first execution state', () => {
         expect(applyPredictionHedgeExecutionResult(state, 0).state.phase).toBe(
             PREDICTION_HEDGE_EXECUTION_STATES.NORMAL
         );
+    });
+
+    it('preserves a conditional-mode controller while the inactive hedge config is generated first', () => {
+        expect(
+            shouldPreservePredictionHedgeExecutionController({
+                currentOwner: 'default-execution',
+                requestedOwner: 'prediction-hedge',
+                requestedEnabled: false,
+            })
+        ).toBe(true);
+        expect(
+            shouldPreservePredictionHedgeExecutionController({
+                currentOwner: 'default-execution',
+                requestedOwner: 'prediction-hedge',
+                requestedEnabled: true,
+            })
+        ).toBe(false);
+    });
+
+    it('allows only the owning configuration to stop an Auto-Market monitor', () => {
+        expect(
+            shouldStopPredictionHedgeAutoMarketMonitor({
+                currentOwner: 'default-bot',
+                requestedOwner: 'prediction-hedge',
+            })
+        ).toBe(false);
+        expect(
+            shouldStopPredictionHedgeAutoMarketMonitor({
+                currentOwner: 'default-bot',
+                requestedOwner: 'default-bot',
+            })
+        ).toBe(true);
     });
 });

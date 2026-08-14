@@ -40,6 +40,15 @@ export const shouldBypassPredictionHedgeSignal = state =>
                 (!state.checkEachTrade && state.phase === PREDICTION_HEDGE_EXECUTION_STATES.NORMAL))
     );
 
+export const shouldPreservePredictionHedgeExecutionController = ({
+    currentOwner = '',
+    requestedOwner = '',
+    requestedEnabled = false,
+} = {}) => requestedEnabled !== true && requestedOwner === 'prediction-hedge' && currentOwner === 'default-execution';
+
+export const shouldStopPredictionHedgeAutoMarketMonitor = ({ currentOwner = '', requestedOwner = '' } = {}) =>
+    !currentOwner || currentOwner === requestedOwner;
+
 export const applyPredictionHedgeExecutionResult = (previousState, profit) => {
     const state = { ...previousState };
     const numericProfit = Number(profit) || 0;
