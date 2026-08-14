@@ -10,6 +10,7 @@ import { saveWorkspaceToRecent } from '../../utils/local-storage';
 import { observer as globalObserver } from '../../utils/observer';
 import { removeLimitedBlocks } from '../../utils/workspace';
 import { removeNextTag, restoreNextTag } from '../../utils/block-id-protection';
+import { migrateStrategyConfirmationModes } from '../../utils/strategy-confirmation-migration';
 import BlockConversion from '../backward-compatibility';
 import DBotStore from '../dbot-store';
 import { saveAs } from '../shared';
@@ -240,6 +241,7 @@ export const load = async ({
     }
     // Restore missing <next> tag before converting
     restoreNextTag(xml);
+    migrateStrategyConfirmationModes(xml);
     const blockConversion = new BlockConversion();
     xml = blockConversion.convertStrategy(xml, showIncompatibleStrategyDialog);
     const blockly_xml = xml.querySelectorAll('block');
@@ -303,6 +305,7 @@ export const load = async ({
 };
 
 export const loadBlocks = (xml, drop_event, event_group, workspace) => {
+    migrateStrategyConfirmationModes(xml);
     window.Blockly.Events.setGroup(event_group);
 
     const block_ids = window.Blockly.Xml.domToWorkspace(xml, workspace);
@@ -316,6 +319,7 @@ export const loadBlocks = (xml, drop_event, event_group, workspace) => {
 };
 
 export const loadWorkspace = async (xml, event_group, workspace) => {
+    migrateStrategyConfirmationModes(xml);
     window.Blockly.Events.setGroup(event_group);
     await workspace.asyncClear();
     window.Blockly.Xml.clearWorkspaceAndLoadFromXml(xml, workspace);

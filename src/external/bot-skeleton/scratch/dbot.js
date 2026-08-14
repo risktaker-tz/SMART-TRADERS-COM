@@ -6,6 +6,7 @@ import Interpreter from '../services/tradeEngine/utils/interpreter';
 import { compareXml, observer as globalObserver } from '../utils';
 import { getSavedWorkspaces, saveWorkspaceToRecent } from '../utils/local-storage';
 import { getLatestWorkspace } from '../utils/workspace-selection';
+import { migrateStrategyConfirmationModes } from '../utils/strategy-confirmation-migration';
 import { isDbotRTL } from '../utils/workspace';
 import main_xml from './xml/main.xml';
 import { forgetAccumulatorsProposalRequest } from './accumulators-proposal-handler';
@@ -196,10 +197,10 @@ class DBot {
 
                 const event_group = `dbot-load${Date.now()}`;
                 window.Blockly.Events.setGroup(event_group);
-                window.Blockly.Xml.domToWorkspace(
-                    window.Blockly.utils.xml.textToDom(xml_to_load),
-                    this.workspace
+                const workspace_xml = migrateStrategyConfirmationModes(
+                    window.Blockly.utils.xml.textToDom(xml_to_load)
                 );
+                window.Blockly.Xml.domToWorkspace(workspace_xml, this.workspace);
                 const { save_modal } = DBotStore.instance;
 
                 save_modal.updateBotName(bot_name);

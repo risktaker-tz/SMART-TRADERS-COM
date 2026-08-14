@@ -90,6 +90,106 @@ describe('default bot strategy runtime', () => {
         expect(evaluateDefaultBotStrategy(strategy, state)).toMatchObject({ matched: true, pathId: 'path-1' });
     });
 
+    it('supports reappearance confirmation without forcing a breakout landing filter', () => {
+        const strategy = createStrategy({
+            source: 'digits',
+            digitLookback: 2,
+            digitCountMode: 'exact',
+            digitOperator: 'under',
+            digitValue: 5,
+            confirmation: {
+                mode: 'reappearance',
+                reappearanceLanding: 'odd',
+                reappearanceTimeout: 2,
+            },
+        });
+        const state = createState('1HZ10V', [10.01, 10.02]);
+
+        expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(false);
+        ingestDefaultBotStrategyTick(state, { epoch: 103, quote: 10.07 });
+        expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(false);
+        ingestDefaultBotStrategyTick(state, { epoch: 104, quote: 10.03 });
+
+        expect(evaluateDefaultBotStrategy(strategy, state)).toMatchObject({ matched: true, pathId: 'path-1' });
+    });
+
+    it('executes only after breakout, reappearance, and the configured second breakout', () => {
+        const strategy = createStrategy({
+            source: 'digits',
+            digitLookback: 2,
+            digitCountMode: 'exact',
+            digitOperator: 'under',
+            digitValue: 5,
+            confirmation: {
+                mode: 'breakout_reappearance_second_breakout',
+                breakoutLanding: 'equal',
+                breakoutLandingValue: 7,
+                breakoutTimeout: 2,
+                reappearanceLanding: 'equal',
+                reappearanceLandingValue: 4,
+                reappearanceTimeout: 2,
+                secondBreakoutLanding: 'equal',
+                secondBreakoutLandingValue: 9,
+                secondBreakoutTimeout: 2,
+            },
+        });
+        const state = createState('1HZ10V', [10.01, 10.02]);
+
+        expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(false);
+        ingestDefaultBotStrategyTick(state, { epoch: 103, quote: 10.07 });
+        expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(false);
+        ingestDefaultBotStrategyTick(state, { epoch: 104, quote: 10.04 });
+        expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(false);
+        ingestDefaultBotStrategyTick(state, { epoch: 105, quote: 10.09 });
+
+        expect(evaluateDefaultBotStrategy(strategy, state)).toMatchObject({ matched: true, pathId: 'path-1' });
+    });
+
+    it('expires a second breakout cleanly when its tick window closes', () => {
+        const strategy = createStrategy({
+            source: 'digits',
+            digitLookback: 2,
+            digitOperator: 'under',
+            digitValue: 5,
+            confirmation: {
+                mode: 'breakout_reappearance_second_breakout',
+                breakoutLanding: 'any',
+                breakoutTimeout: 2,
+                reappearanceLanding: 'any',
+                reappearanceTimeout: 2,
+                secondBreakoutLanding: 'any',
+                secondBreakoutTimeout: 1,
+            },
+        });
+        const state = createState('1HZ10V', [10.01, 10.02]);
+
+        evaluateDefaultBotStrategy(strategy, state);
+        ingestDefaultBotStrategyTick(state, { epoch: 103, quote: 10.07 });
+        evaluateDefaultBotStrategy(strategy, state);
+        ingestDefaultBotStrategyTick(state, { epoch: 104, quote: 10.04 });
+        evaluateDefaultBotStrategy(strategy, state);
+        ingestDefaultBotStrategyTick(state, { epoch: 105, quote: 10.03 });
+        expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(false);
+        ingestDefaultBotStrategyTick(state, { epoch: 106, quote: 10.08 });
+
+        expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(false);
+    });
+
+    it('keeps legacy digit confirmation modes valid when loading saved strategies', () => {
+        const normalized = normalizeDefaultBotStrategyConfig(
+            createStrategy({
+                source: 'digits',
+                confirmation: { mode: 'digit_breakout_reappearance' },
+            })
+        );
+
+        expect(normalized.paths[0].conditions[0].confirmation).toMatchObject({
+            mode: 'digit_breakout_reappearance',
+            secondBreakoutTimeout: 1,
+            secondBreakoutLandingRule: { type: 'any' },
+        });
+    });
+
     it('keeps digit ranking extraction isolated by market', () => {
         const strategy = createStrategy({
             source: 'percentage',
@@ -98,8 +198,14 @@ describe('default bot strategy runtime', () => {
             percentageTest: 'exact',
             percentageValue: 1,
         });
-        const firstMarket = createState('R_10', Array.from({ length: 10 }, () => 10.01));
-        const secondMarket = createState('R_25', Array.from({ length: 10 }, () => 10.09));
+        const firstMarket = createState(
+            'R_10',
+            Array.from({ length: 10 }, () => 10.01)
+        );
+        const secondMarket = createState(
+            'R_25',
+            Array.from({ length: 10 }, () => 10.09)
+        );
 
         expect(evaluateDefaultBotStrategy(strategy, firstMarket).matched).toBe(true);
         expect(evaluateDefaultBotStrategy(strategy, secondMarket).matched).toBe(false);

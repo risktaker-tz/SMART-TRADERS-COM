@@ -73,7 +73,9 @@ const normalizeCondition = (raw = {}, index = 0) => ({
         mode: [
             'none',
             'breakout',
+            'reappearance',
             'breakout_reappearance',
+            'breakout_reappearance_second_breakout',
             'digit_breakout',
             'digit_breakout_reappearance',
         ].includes(raw.confirmation?.mode)
@@ -87,8 +89,10 @@ const normalizeCondition = (raw = {}, index = 0) => ({
             ? raw.confirmation.reappearanceLanding
             : 'any',
         reappearanceTimeout: clampInteger(raw.confirmation?.reappearanceTimeout, 1, MAX_TICK_HISTORY, 1),
+        secondBreakoutTimeout: clampInteger(raw.confirmation?.secondBreakoutTimeout, 1, MAX_TICK_HISTORY, 1),
         breakoutLandingRule: normalizeLanding(raw.confirmation, 'breakout'),
         reappearanceLandingRule: normalizeLanding(raw.confirmation, 'reappearance'),
+        secondBreakoutLandingRule: normalizeLanding(raw.confirmation, 'secondBreakout'),
     },
     routes: {
         confirmed: ['next', 'execute', 'reset'].includes(raw.routes?.confirmed) ? raw.routes.confirmed : 'next',
@@ -153,9 +157,13 @@ export const getDefaultBotStrategyTickHistory = config =>
                         condition.lookback + 2,
                         condition.digitLookback + 1,
                         condition.percentageLookback,
-                        condition.confirmation.breakoutTimeout + condition.confirmation.reappearanceTimeout + 2,
+                        condition.confirmation.breakoutTimeout +
+                            condition.confirmation.reappearanceTimeout +
+                            condition.confirmation.secondBreakoutTimeout +
+                            2,
                         condition.confirmation.breakoutLandingRule.lookback,
-                        condition.confirmation.reappearanceLandingRule.lookback
+                        condition.confirmation.reappearanceLandingRule.lookback,
+                        condition.confirmation.secondBreakoutLandingRule.lookback
                     ),
                 maximum
             ),
@@ -174,7 +182,12 @@ export const getDefaultBotStrategyCandleRequirements = config => {
     return Array.from(requirements, ([granularity, count]) => ({ granularity, count }));
 };
 
-const createConditionRuntime = () => ({ phase: 'setup', armedRevision: 0, breakoutRevision: 0 });
+const createConditionRuntime = () => ({
+    phase: 'setup',
+    armedRevision: 0,
+    breakoutRevision: 0,
+    reappearanceRevision: 0,
+});
 
 export const createDefaultBotStrategyMarketState = ({ symbol = '', displayName = '', decimalPlaces = 2 } = {}) => ({
     symbol,
@@ -365,12 +378,24 @@ const advanceCondition = (condition, setupMatched, state, previousRuntime) => {
     const runtime = previousRuntime ? { ...previousRuntime } : createConditionRuntime();
     const revision = state.revision;
     const confirmation = condition.confirmation;
-    const digitConfirmation = ['digit_breakout', 'digit_breakout_reappearance'].includes(confirmation.mode);
     if (runtime.phase === 'setup') {
         if (!setupMatched) return { runtime, event: null };
         if (confirmation.mode === 'none') return { runtime: createConditionRuntime(), event: 'confirmed' };
         return {
-            runtime: { phase: 'breakout', armedRevision: revision, breakoutRevision: 0 },
+            runtime: {
+                ...createConditionRuntime(),
+                phase: confirmation.mode === 'reappearance' ? 'reappearance_departure' : 'breakout',
+                armedRevision: revision,
+            },
+            event: null,
+        };
+    }
+    if (runtime.phase === 'reappearance_departure') {
+        if (revision <= runtime.armedRevision || evaluateCurrentCondition(condition, state)) {
+            return { runtime, event: null };
+        }
+        return {
+            runtime: { ...runtime, phase: 'reappearance', breakoutRevision: revision },
             event: null,
         };
     }
@@ -380,7 +405,7 @@ const advanceCondition = (condition, setupMatched, state, previousRuntime) => {
         }
         const leftSetup = !evaluateCurrentCondition(condition, state);
         const breakoutMatched = latestLandingMatches(state, confirmation.breakoutLandingRule);
-        if (revision <= runtime.armedRevision || (digitConfirmation && !leftSetup) || !breakoutMatched) {
+        if (revision <= runtime.armedRevision || !leftSetup || !breakoutMatched) {
             return { runtime, event: null };
         }
         if (['breakout', 'digit_breakout'].includes(confirmation.mode)) {
@@ -391,17 +416,30 @@ const advanceCondition = (condition, setupMatched, state, previousRuntime) => {
             event: null,
         };
     }
+    if (runtime.phase === 'second_breakout') {
+        if (revision - runtime.reappearanceRevision > confirmation.secondBreakoutTimeout) {
+            return { runtime: createConditionRuntime(), event: 'expired' };
+        }
+        const leftSetupAgain = !evaluateCurrentCondition(condition, state);
+        const secondBreakoutMatched = latestLandingMatches(state, confirmation.secondBreakoutLandingRule);
+        if (revision <= runtime.reappearanceRevision || !leftSetupAgain || !secondBreakoutMatched) {
+            return { runtime, event: null };
+        }
+        return { runtime: createConditionRuntime(), event: 'confirmed' };
+    }
     if (revision - runtime.breakoutRevision > confirmation.reappearanceTimeout) {
         return { runtime: createConditionRuntime(), event: 'expired' };
     }
     const returnedToSetup = evaluateCurrentCondition(condition, state);
     const reappearanceMatched = latestLandingMatches(state, confirmation.reappearanceLandingRule);
-    if (
-        revision <= runtime.breakoutRevision ||
-        (digitConfirmation && !returnedToSetup) ||
-        !reappearanceMatched
-    ) {
+    if (revision <= runtime.breakoutRevision || !returnedToSetup || !reappearanceMatched) {
         return { runtime, event: null };
+    }
+    if (confirmation.mode === 'breakout_reappearance_second_breakout') {
+        return {
+            runtime: { ...runtime, phase: 'second_breakout', reappearanceRevision: revision },
+            event: null,
+        };
     }
     return { runtime: createConditionRuntime(), event: 'confirmed' };
 };
