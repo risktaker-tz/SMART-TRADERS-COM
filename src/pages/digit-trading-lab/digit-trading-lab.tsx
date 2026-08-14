@@ -13,6 +13,7 @@ import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import { observer } from '@/external/bot-skeleton/utils';
 import { useOnClickOutside } from '@/hooks/useOnClickOutside';
 import { useStore } from '@/hooks/useStore';
+import Last10Digits from '@/pages/analysis-tool/tabs/tick-analyser/components/last-10-digits';
 import {
     consumeRecommendedStrategy,
     fetchAdminGuides,
@@ -3557,6 +3558,7 @@ const DigitTradingLabInner = () => {
                 {contractType === 'over_under' && (
                     <>
                         <OverUnderPanel quotes={quotes} decimalPlaces={streamDecimalPlaces} tickCount={tickCount} barrier={barrier} />
+                        <Last10Digits tickCount={tickCount} />
                         <TradingPanel
                             contractType='over_under'
                             config={configs.over_under}
@@ -3579,6 +3581,7 @@ const DigitTradingLabInner = () => {
                 {contractType === 'even_odd' && (
                     <>
                         <EvenOddPanel quotes={quotes} decimalPlaces={streamDecimalPlaces} tickCount={tickCount} />
+                        <Last10Digits tickCount={tickCount} />
                         <TradingPanel
                             contractType='even_odd'
                             config={configs.even_odd}
@@ -3601,6 +3604,7 @@ const DigitTradingLabInner = () => {
                 {contractType === 'matches_differs' && (
                     <>
                         <MatchesDiffersPanel quotes={quotes} decimalPlaces={streamDecimalPlaces} tickCount={tickCount} barrier={barrier} />
+                        <Last10Digits tickCount={tickCount} />
                         <TradingPanel
                             contractType='matches_differs'
                             config={configs.matches_differs}
