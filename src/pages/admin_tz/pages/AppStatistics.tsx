@@ -62,7 +62,7 @@ const AppDetailsCard: React.FC<{ title: string; value: string | number; loading?
 // Markup Statistics Component
 const MarkupStatsCard: React.FC<{
     title: string;
-    amount: number;
+    amount?: number;
     currency?: string;
     transactions?: number;
     loading?: boolean;
@@ -132,7 +132,7 @@ const MarkupStatsCard: React.FC<{
                         color: 'var(--status-success)',
                     }}
                 >
-                    ${amount.toFixed(2)}
+                    {amount === undefined ? 'Unavailable' : `$${amount.toFixed(2)}`}
                 </Text>
                 <Text
                     as='div'
@@ -144,7 +144,7 @@ const MarkupStatsCard: React.FC<{
                 >
                     {currency}
                 </Text>
-                {transactions !== undefined && (
+                {amount !== undefined && transactions !== undefined && (
                     <Text
                         as='div'
                         size='s'
@@ -422,7 +422,7 @@ const AppStatistics: React.FC = () => {
 
         if (!token || !loginId) {
             setAppDetails(configured);
-            setMarkupStats({ total_app_markup_usd: 0, total_transactions_count: 0 });
+            setMarkupStats(null);
             setError(
                 'Configured details are shown. Log in to the Deriv developer account that owns the App ID to load live markup earnings.'
             );
@@ -441,7 +441,7 @@ const AppStatistics: React.FC = () => {
         try {
             await fetchMarkupStats(selectedMonth, configured.app_id);
         } catch (err) {
-            setMarkupStats({ total_app_markup_usd: 0, total_transactions_count: 0 });
+            setMarkupStats(null);
             setError(
                 `Configured details are shown. Live Deriv statistics unavailable: ${err instanceof Error ? err.message : 'Failed to load app statistics'}`
             );
@@ -553,6 +553,13 @@ const AppStatistics: React.FC = () => {
                     >
                         <Localize i18n_default_text='To view app statistics and markup earnings, please log in to your Deriv account first. These statistics require access to your developer account data.' />
                     </Text>
+                    <Button
+                        onClick={reconnectForStatistics}
+                        text='Connect statistics access'
+                        secondary
+                        small
+                        style={{ marginTop: '1.2rem' }}
+                    />
                 </div>
             )}
 
@@ -722,8 +729,8 @@ const AppStatistics: React.FC = () => {
                 <div style={{ display: 'flex', gap: '2rem', justifyContent: 'center', flexWrap: 'wrap' }}>
                     <MarkupStatsCard
                         title='Total Markup Earnings'
-                        amount={markupStats?.total_app_markup_usd || 0}
-                        transactions={markupStats?.total_transactions_count || 0}
+                        amount={markupStats?.total_app_markup_usd}
+                        transactions={markupStats?.total_transactions_count}
                         loading={markupStatsLoading}
                     />
                 </div>
