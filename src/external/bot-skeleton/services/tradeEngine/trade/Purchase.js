@@ -14,6 +14,13 @@ import { BEFORE_PURCHASE } from './state/constants';
 
 let delayIndex = 0;
 let purchase_reference;
+export const CONTINUITY_PURCHASE_ERROR_CODES = [
+    'PriceMoved',
+    'InvalidContractProposal',
+    'ContractCreationFailure',
+    'InvalidtoBuy',
+    'BuyContractFailure',
+];
 const BOLLINGER_SCAN_CACHE_TTL_MS = 25000;
 const BOLLINGER_SCAN_CACHE_LIMIT = 8;
 const TOP_DOWN_ALIGNMENT_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -28,6 +35,11 @@ const toNumber = (value, fallback) => {
 
 const hasValue = value =>
     value !== undefined && value !== null && !(typeof value === 'object' && Object.keys(value).length === 0);
+
+export const isContinuityPurchaseError = error => {
+    const code = error?.error?.code || error?.code || error?.name || '';
+    return CONTINUITY_PURCHASE_ERROR_CODES.includes(code);
+};
 
 const durationToMilliseconds = (duration, durationUnit, fallback = 10000) => {
     const value = Math.max(1, Math.floor(toNumber(duration, 1)));
@@ -2317,6 +2329,7 @@ export default Engine =>
 
                 if (proposalInfo) {
                     const { id, askPrice } = proposalInfo;
+                    const directTradeOption = tradeOptionToBuy(contract_type, effectiveTradeOptions);
 
                     this.logDefaultBotRuntime?.('proposal-selected', {
                         contract: contract_type,
@@ -2327,7 +2340,19 @@ export default Engine =>
                         // Update accountInfo and token to ensure we use the current active account
                         this.accountInfo = api_base.account_info;
                         this.token = api_base.token;
-                        return this.buyWithFastContractStream({ buy: id, price: askPrice });
+                        return this.buyWithFastContractStream({ buy: id, price: askPrice }).catch(error => {
+                            if (!isContinuityPurchaseError(error)) throw error;
+
+                            // A streamed proposal can expire between selection and purchase. Retry the
+                            // same configured trade directly so the interpreter, locked market, and
+                            // recovery cycle remain intact.
+                            this.logDefaultBotRuntime?.('purchase-retry-direct', {
+                                contract: contract_type,
+                                error: error?.error?.code || error?.code || error?.name || 'unknown',
+                                symbol: effectiveTradeOptions.symbol,
+                            });
+                            return this.buyWithFastContractStream(directTradeOption);
+                        });
                     };
 
                     this.isSold = false;
@@ -2338,7 +2363,9 @@ export default Engine =>
                     });
 
                     if (!this.options.timeMachineEnabled) {
-                        return finishAutoMarketPurchase(doUntilDone(action).then(onSuccess));
+                        return finishAutoMarketPurchase(
+                            doUntilDone(action, CONTINUITY_PURCHASE_ERROR_CODES, api_base).then(onSuccess)
+                        );
                     }
 
                     return finishAutoMarketPurchase(
@@ -2362,7 +2389,7 @@ export default Engine =>
                                 tryRevert();
                                 const unsubscribe = this.store.subscribe(tryRevert);
                             },
-                            ['PriceMoved', 'InvalidContractProposal'],
+                            CONTINUITY_PURCHASE_ERROR_CODES,
                             delayIndex++
                         ).then(onSuccess)
                     );
@@ -2385,7 +2412,9 @@ export default Engine =>
             });
 
             if (!this.options.timeMachineEnabled) {
-                return finishAutoMarketPurchase(doUntilDone(action).then(onSuccess));
+                return finishAutoMarketPurchase(
+                    doUntilDone(action, CONTINUITY_PURCHASE_ERROR_CODES, api_base).then(onSuccess)
+                );
             }
 
             return finishAutoMarketPurchase(
@@ -2403,7 +2432,7 @@ export default Engine =>
                             }
                         });
                     },
-                    ['PriceMoved', 'InvalidContractProposal'],
+                    CONTINUITY_PURCHASE_ERROR_CODES,
                     delayIndex++
                 ).then(onSuccess)
             );

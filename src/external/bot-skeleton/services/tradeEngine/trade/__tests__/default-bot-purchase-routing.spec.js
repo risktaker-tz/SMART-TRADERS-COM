@@ -13,7 +13,7 @@ jest.mock('../../utils/broadcast', () => ({
     notify: jest.fn(),
 }));
 
-import Purchase from '../Purchase';
+import Purchase, { CONTINUITY_PURCHASE_ERROR_CODES, isContinuityPurchaseError } from '../Purchase';
 import Ticks from '../Ticks';
 import { BEFORE_PURCHASE } from '../state/constants';
 
@@ -85,6 +85,47 @@ describe('Default Bot purchase routing', () => {
         );
         expect(engine.completePredictionHedgeAutoMarketPurchase).toHaveBeenCalledTimes(1);
         expect(engine.defaultBotStrategyPendingExecution).toBeNull();
+    });
+
+    it('keeps the current execution alive when a selected proposal expires before purchase', async () => {
+        const engine = createPurchaseEngine();
+        engine.is_proposal_subscription_required = true;
+        engine.selectProposal = jest.fn(() => ({ id: 'stale-proposal', askPrice: 1 }));
+        engine.renewProposalsAfterPurchase = jest.fn();
+        engine.buyWithFastContractStream = jest
+            .fn()
+            .mockRejectedValueOnce({ error: { code: 'PriceMoved', message: 'The price moved.' } })
+            .mockResolvedValueOnce({
+                buy: {
+                    buy_price: 1,
+                    contract_id: 'contract-after-refresh',
+                    longcode: 'fresh direct contract',
+                    transaction_id: 'transaction-after-refresh',
+                },
+            });
+
+        await engine.purchase('CALL');
+
+        expect(engine.buyWithFastContractStream).toHaveBeenCalledTimes(2);
+        expect(engine.buyWithFastContractStream.mock.calls[0][0]).toEqual({
+            buy: 'stale-proposal',
+            price: 1,
+        });
+        expect(engine.buyWithFastContractStream.mock.calls[1][0]).toEqual(
+            expect.objectContaining({
+                buy: '1',
+                parameters: expect.objectContaining({ contract_type: 'CALL', symbol: 'R_10' }),
+            })
+        );
+        expect(engine.store.dispatch).toHaveBeenCalledTimes(1);
+    });
+
+    it('classifies only transient purchase failures as continuity retries', () => {
+        CONTINUITY_PURCHASE_ERROR_CODES.forEach(code => {
+            expect(isContinuityPurchaseError({ error: { code } })).toBe(true);
+        });
+        expect(isContinuityPurchaseError({ error: { code: 'InsufficientBalance' } })).toBe(false);
+        expect(isContinuityPurchaseError({ error: { code: 'InputValidationFailed' } })).toBe(false);
     });
 
     it('dispatches every repeated custom hedge leg once with its own barrier', async () => {
