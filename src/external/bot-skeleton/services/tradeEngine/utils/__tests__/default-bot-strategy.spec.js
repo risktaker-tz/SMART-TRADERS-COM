@@ -3,6 +3,7 @@ import {
     createDefaultBotStrategyMarketState,
     discardDefaultBotStrategySignal,
     evaluateDefaultBotStrategy,
+    getDefaultBotStrategyCandleRequirements,
     ingestDefaultBotStrategyTick,
     markDefaultBotStrategyActionDispatched,
     normalizeDefaultBotStrategyConfig,
@@ -392,6 +393,112 @@ describe('default bot strategy runtime', () => {
         ]);
 
         expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(true);
+    });
+
+    it('evaluates an exact sequence of multiple closed candles', () => {
+        const strategy = createStrategy({
+            source: 'candles',
+            candleReference: 'last',
+            candleCount: 2,
+            candleCountMode: 'exact',
+            candleTimeframe: 1,
+            candleTimeframeUnit: 'm',
+            candleDirection: 'bullish',
+        });
+        const state = createState('R_75', [102, 103], [239, 241]);
+        seedDefaultBotStrategyCandles(state, 60, [
+            { epoch: 60, open: 101, high: 102, low: 99, close: 100 },
+            { epoch: 120, open: 100, high: 102, low: 100, close: 102 },
+            { epoch: 180, open: 102, high: 104, low: 101, close: 103 },
+            { epoch: 240, open: 103, high: 103, low: 103, close: 103 },
+        ]);
+
+        expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(true);
+    });
+
+    it('supports a Trading Lab indicator as an independent AND condition', () => {
+        const strategy = createStrategy(
+            { source: 'candles', candleReference: 'current', candleDirection: 'bullish' },
+            {
+                paths: [
+                    {
+                        id: 'indicator-path',
+                        chainMode: 'sequential',
+                        conditions: [
+                            {
+                                id: 'candle-condition',
+                                source: 'candles',
+                                candleReference: 'current',
+                                candleTimeframe: 1,
+                                candleTimeframeUnit: 'm',
+                                candleDirection: 'bullish',
+                                confirmation: { mode: 'none' },
+                            },
+                            {
+                                id: 'indicator-condition',
+                                source: 'indicator',
+                                indicatorLeft: 'price',
+                                indicatorComparison: 'above',
+                                indicatorRight: 'bollinger_upper',
+                                indicatorTimeframe: 1,
+                                indicatorTimeframeUnit: 'm',
+                                indicatorPriceApplied: 'close',
+                                bollingerPeriod: 2,
+                                bollingerDeviation: 1,
+                                bollingerAppliedPrice: 'close',
+                                confirmation: { mode: 'none' },
+                            },
+                        ],
+                        actions: [{ id: 'action-1', contract: 'CALL' }],
+                    },
+                ],
+            }
+        );
+        const state = createState('R_75', [100, 110], [179, 181]);
+        seedDefaultBotStrategyCandles(state, 60, [
+            { epoch: 0, open: 100, high: 101, low: 99, close: 100 },
+            { epoch: 60, open: 100, high: 101, low: 99, close: 100 },
+            { epoch: 120, open: 100, high: 110, low: 100, close: 110 },
+            { epoch: 180, open: 110, high: 111, low: 110, close: 111 },
+        ]);
+
+        expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(false);
+        expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(true);
+    });
+
+    it('loads only the candle history required by active candle and indicator operands', () => {
+        const requirements = getDefaultBotStrategyCandleRequirements({
+            enabled: true,
+            paths: [
+                {
+                    conditions: [
+                        {
+                            source: 'candles',
+                            candleCount: 7,
+                            candleCountMode: 'exact',
+                            candleTimeframe: 1,
+                            candleTimeframeUnit: 'm',
+                        },
+                        {
+                            source: 'indicator',
+                            indicatorLeft: 'price',
+                            indicatorRight: 'bollinger_upper',
+                            indicatorTimeframe: 5,
+                            indicatorTimeframeUnit: 'm',
+                            bollingerPeriod: 10,
+                            bollingerShift: 1,
+                            movingAveragePeriod: 200,
+                        },
+                    ],
+                    actions: [{ contract: 'CALL' }],
+                },
+            ],
+        });
+
+        expect(requirements).toEqual([
+            { granularity: 60, count: 10 },
+            { granularity: 300, count: 13 },
+        ]);
     });
 
     it('routes chained actions one at a time without creating a batch purchase', () => {

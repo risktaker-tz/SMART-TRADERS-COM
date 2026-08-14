@@ -17,6 +17,7 @@ const MANAGE_OPTIONS = [
 const CONDITION_SOURCE_OPTIONS = [
     [localize('Tick movements'), 'moves'],
     [localize('Candles'), 'candles'],
+    [localize('Indicators'), 'indicator'],
     [localize('Digits'), 'digits'],
     [localize('Digit percentage'), 'percentage'],
 ];
@@ -112,6 +113,31 @@ const TIMEFRAME_UNIT_OPTIONS = [
 const CANDLE_DIRECTION_OPTIONS = [
     [localize('Bullish'), 'bullish'],
     [localize('Bearish'), 'bearish'],
+];
+
+const INDICATOR_OPERAND_OPTIONS = [
+    [localize('Price'), 'price'],
+    [localize('Moving Average'), 'moving_average'],
+    [localize('Upper Bollinger Band'), 'bollinger_upper'],
+    [localize('Middle Bollinger Band'), 'bollinger_middle'],
+    [localize('Lower Bollinger Band'), 'bollinger_lower'],
+];
+
+const APPLIED_PRICE_OPTIONS = [
+    [localize('Open'), 'open'],
+    [localize('High'), 'high'],
+    [localize('Low'), 'low'],
+    [localize('Close'), 'close'],
+    [localize('Median'), 'median'],
+    [localize('Typical'), 'typical'],
+    [localize('Weighted'), 'weighted'],
+];
+
+const MOVING_AVERAGE_METHOD_OPTIONS = [
+    [localize('Simple'), 'simple'],
+    [localize('Exponential'), 'exponential'],
+    [localize('Smoothed'), 'smoothed'],
+    [localize('Linear Weighted'), 'linear_weighted'],
 ];
 
 const CONFIRMATION_OPTIONS = [
@@ -241,12 +267,70 @@ const moveBlockUp = block => {
     refreshStrategyLabels(block);
 };
 
+const getPathActions = path => {
+    const actions = [];
+    let action = path?.getInputTargetBlock?.('ACTIONS');
+    while (action) {
+        actions.push(action);
+        action = action.getNextBlock();
+    }
+    return actions;
+};
+
+const captureActionRouteTargets = path => {
+    const actions = getPathActions(path);
+    const targetAt = value => actions[Math.max(0, Number(value || 1) - 1)] || null;
+    return new Map(
+        actions.map(action => [
+            action,
+            {
+                activation: targetAt(action.getFieldValue('ACTIVATE_AFTER_ACTION')),
+                win:
+                    action.getFieldValue('ON_WIN_ROUTE') === 'goto'
+                        ? targetAt(action.getFieldValue('ON_WIN_TARGET'))
+                        : null,
+                loss:
+                    action.getFieldValue('ON_LOSS_ROUTE') === 'goto'
+                        ? targetAt(action.getFieldValue('ON_LOSS_TARGET'))
+                        : null,
+            },
+        ])
+    );
+};
+
+const restoreActionRouteTargets = (path, targets) => {
+    const actions = getPathActions(path);
+    const numberOf = target => actions.indexOf(target) + 1;
+    actions.forEach((action, index) => {
+        const saved = targets.get(action);
+        if (!saved) return;
+        const activationNumber = numberOf(saved.activation);
+        action.setFieldValue(
+            String(activationNumber > 0 ? activationNumber : Math.max(1, index)),
+            'ACTIVATE_AFTER_ACTION'
+        );
+        ['win', 'loss'].forEach(result => {
+            const fieldPrefix = result === 'win' ? 'ON_WIN' : 'ON_LOSS';
+            const targetNumber = numberOf(saved[result]);
+            if (saved[result] && targetNumber > 0) {
+                action.setFieldValue('goto', `${fieldPrefix}_ROUTE`);
+                action.setFieldValue(String(targetNumber), `${fieldPrefix}_TARGET`);
+            } else if (saved[result]) {
+                action.setFieldValue('primary', `${fieldPrefix}_ROUTE`);
+            }
+        });
+    });
+};
+
 const manageBlock = (block, action) => {
     if (!block || action === 'keep') return;
+    const path = block.type === 'default_bot_strategy_action' ? block.getSurroundParent?.() : null;
+    const routeTargets = path ? captureActionRouteTargets(path) : null;
     if (action === 'duplicate') duplicateBlock(block);
     if (action === 'move_up') moveBlockUp(block);
     if (action === 'move_down' && block.getNextBlock()) moveBlockUp(block.getNextBlock());
     if (action === 'delete') block.dispose(true);
+    if (path && routeTargets) restoreActionRouteTargets(path, routeTargets);
     refreshStrategyLabels(block.getSurroundParent?.() || block.getPreviousBlock?.());
 };
 
@@ -257,6 +341,8 @@ const createManageField = block =>
     });
 
 const appendSibling = block => {
+    const path = block.type === 'default_bot_strategy_action' ? block.getSurroundParent?.() : null;
+    const routeTargets = path ? captureActionRouteTargets(path) : null;
     const sibling = block.workspace.newBlock(block.type);
     sibling.initSvg();
     if (block.type === 'default_bot_strategy_condition') sibling.setFieldValue('moves', 'SOURCE');
@@ -264,6 +350,7 @@ const appendSibling = block => {
     insertAfter(block, sibling);
     sibling.updateVisibleFields?.();
     sibling.renderEfficiently?.();
+    if (path && routeTargets) restoreActionRouteTargets(path, routeTargets);
     refreshStrategyLabels(sibling);
 };
 
@@ -303,11 +390,8 @@ export const refreshStrategyLabels = block => {
         while (action) {
             action
                 .getField('ACTION_PREFIX')
-                ?.setValue(
-                    actionIndex === 0
-                        ? localize('THEN execute action #1')
-                        : localize('NEXT action #{{number}}', { number: actionIndex + 1 })
-                );
+                ?.setValue(actionIndex === 0 ? localize('THEN execute') : localize('NEXT execute'));
+            action.getField('ACTION_BADGE')?.setValue(localize('Trade Action {{number}}', { number: actionIndex + 1 }));
             action.updateChainFields?.(actionIndex, actionCount);
             action = action.getNextBlock();
             actionIndex += 1;
@@ -435,13 +519,69 @@ window.Blockly.Blocks.default_bot_strategy_condition = {
         this.appendDummyInput('PERCENTAGE_GROUP')
             .appendField(localize('Digit group'))
             .appendField(new window.Blockly.FieldTextInput('0,1,2,3,4'), 'PERCENTAGE_GROUP_VALUE');
+        this.appendDummyInput('CANDLE_REFERENCE_RULE').appendField(
+            new window.Blockly.FieldDropdown(CANDLE_REFERENCE_OPTIONS, value => {
+                window.setTimeout(() => this.updateVisibleFields(), 0);
+                return value;
+            }),
+            'CANDLE_REFERENCE'
+        );
+        this.appendDummyInput('CANDLE_CLOSED_COUNT')
+            .appendField(localize('LAST'))
+            .appendField(new window.Blockly.FieldNumber(1, 1, 500, 1), 'CANDLE_COUNT')
+            .appendField(new window.Blockly.FieldDropdown(COUNT_MODE_OPTIONS), 'CANDLE_COUNT_MODE')
+            .appendField(localize('closed candles'));
         this.appendDummyInput('CANDLE_RULE')
-            .appendField(new window.Blockly.FieldDropdown(CANDLE_REFERENCE_OPTIONS), 'CANDLE_REFERENCE')
             .appendField(localize('on'))
             .appendField(new window.Blockly.FieldNumber(1, 1, 9999, 1), 'CANDLE_TIMEFRAME')
             .appendField(new window.Blockly.FieldDropdown(TIMEFRAME_UNIT_OPTIONS), 'CANDLE_TIMEFRAME_UNIT')
-            .appendField(localize('is'))
+            .appendField(localize('direction'))
             .appendField(new window.Blockly.FieldDropdown(CANDLE_DIRECTION_OPTIONS), 'CANDLE_DIRECTION');
+        this.appendDummyInput('INDICATOR_RULE')
+            .appendField(
+                new window.Blockly.FieldDropdown(INDICATOR_OPERAND_OPTIONS, value => {
+                    window.setTimeout(() => this.updateVisibleFields(), 0);
+                    return value;
+                }),
+                'INDICATOR_LEFT'
+            )
+            .appendField(
+                new window.Blockly.FieldDropdown([
+                    [localize('is above'), 'above'],
+                    [localize('is below'), 'below'],
+                ]),
+                'INDICATOR_COMPARISON'
+            )
+            .appendField(
+                new window.Blockly.FieldDropdown(INDICATOR_OPERAND_OPTIONS, value => {
+                    window.setTimeout(() => this.updateVisibleFields(), 0);
+                    return value;
+                }),
+                'INDICATOR_RIGHT'
+            );
+        this.appendDummyInput('INDICATOR_TIMEFRAME')
+            .appendField(localize('on'))
+            .appendField(new window.Blockly.FieldNumber(1, 1, 9999, 1), 'INDICATOR_TIMEFRAME_VALUE')
+            .appendField(new window.Blockly.FieldDropdown(TIMEFRAME_UNIT_OPTIONS), 'INDICATOR_TIMEFRAME_UNIT')
+            .appendField(localize('using price'))
+            .appendField(new window.Blockly.FieldDropdown(APPLIED_PRICE_OPTIONS), 'INDICATOR_PRICE_APPLIED');
+        this.appendDummyInput('BOLLINGER_SETTINGS')
+            .appendField(localize('Bollinger period'))
+            .appendField(new window.Blockly.FieldNumber(20, 2, 500, 1), 'BOLLINGER_PERIOD')
+            .appendField(localize('deviation'))
+            .appendField(new window.Blockly.FieldNumber(2, 0.001, 100, 0.001), 'BOLLINGER_DEVIATION')
+            .appendField(localize('shift'))
+            .appendField(new window.Blockly.FieldNumber(0, 0, 500, 1), 'BOLLINGER_SHIFT')
+            .appendField(localize('applied to'))
+            .appendField(new window.Blockly.FieldDropdown(APPLIED_PRICE_OPTIONS), 'BOLLINGER_APPLIED_PRICE');
+        this.appendDummyInput('MOVING_AVERAGE_SETTINGS')
+            .appendField(localize('Moving average period'))
+            .appendField(new window.Blockly.FieldNumber(50, 2, 500, 1), 'MOVING_AVERAGE_PERIOD')
+            .appendField(localize('shift'))
+            .appendField(new window.Blockly.FieldNumber(0, 0, 500, 1), 'MOVING_AVERAGE_SHIFT')
+            .appendField(new window.Blockly.FieldDropdown(MOVING_AVERAGE_METHOD_OPTIONS), 'MOVING_AVERAGE_METHOD')
+            .appendField(localize('applied to'))
+            .appendField(new window.Blockly.FieldDropdown(APPLIED_PRICE_OPTIONS), 'MOVING_AVERAGE_APPLIED_PRICE');
         this.appendDummyInput('CONFIRMATION')
             .appendField(localize('Then'))
             .appendField(
@@ -545,6 +685,7 @@ window.Blockly.Blocks.default_bot_strategy_condition = {
         this.setNextStatement(true, CONDITION_CHECK);
         this.setInputsInline(false);
         this.setColour(180);
+        this.setFieldValue('bollinger_upper', 'INDICATOR_RIGHT');
         this.updateVisibleFields();
     },
     updateVisibleFields(sourceValue, digitOperatorValue, confirmationValue) {
@@ -589,7 +730,22 @@ window.Blockly.Blocks.default_bot_strategy_condition = {
             source === 'percentage' && percentageUsesTarget && percentageTargetMode === 'ranked'
         );
         this.getInput('PERCENTAGE_GROUP')?.setVisible(source === 'percentage' && percentageTest === 'within_group');
+        this.getInput('CANDLE_REFERENCE_RULE')?.setVisible(source === 'candles');
         this.getInput('CANDLE_RULE')?.setVisible(source === 'candles');
+        this.getInput('CANDLE_CLOSED_COUNT')?.setVisible(
+            source === 'candles' && (this.getFieldValue('CANDLE_REFERENCE') || 'last') === 'last'
+        );
+        const indicatorLeft = this.getFieldValue('INDICATOR_LEFT') || 'price';
+        const indicatorRight = this.getFieldValue('INDICATOR_RIGHT') || 'bollinger_upper';
+        const indicatorOperands = [indicatorLeft, indicatorRight];
+        this.getInput('INDICATOR_RULE')?.setVisible(source === 'indicator');
+        this.getInput('INDICATOR_TIMEFRAME')?.setVisible(source === 'indicator');
+        this.getInput('BOLLINGER_SETTINGS')?.setVisible(
+            source === 'indicator' && indicatorOperands.some(value => String(value).startsWith('bollinger_'))
+        );
+        this.getInput('MOVING_AVERAGE_SETTINGS')?.setVisible(
+            source === 'indicator' && indicatorOperands.includes('moving_average')
+        );
         const usesBreakout = confirmation !== 'none' && confirmation !== 'reappearance';
         this.getInput('BREAKOUT_RULE')?.setVisible(usesBreakout);
         this.getInput('BREAKOUT_VALUE')?.setVisible(usesBreakout && landingRequiresValue(breakoutLanding));
@@ -629,6 +785,7 @@ window.Blockly.Blocks.default_bot_strategy_action = {
     init() {
         this.appendDummyInput('HEADER')
             .appendField(localize('THEN execute'), 'ACTION_PREFIX')
+            .appendField(localize('Trade Action 1'), 'ACTION_BADGE')
             .appendField(
                 new window.Blockly.FieldDropdown(contractOptions(), value => {
                     window.setTimeout(() => this.updateVisibleFields(value), 0);
@@ -646,7 +803,7 @@ window.Blockly.Blocks.default_bot_strategy_action = {
             .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), 'PREDICTION_VALUE');
         this.appendDummyInput('CHAIN_TRIGGER')
             .appendField(localize('Activate after action #'))
-            .appendField(new window.Blockly.FieldNumber(1, 1, 10, 1), 'ACTIVATE_AFTER_ACTION')
+            .appendField(new window.Blockly.FieldNumber(1, 1, 9999, 1), 'ACTIVATE_AFTER_ACTION')
             .appendField(localize('has'))
             .appendField(new window.Blockly.FieldDropdown(ACTION_RESULT_OPTIONS), 'ACTIVATE_ON_RESULT')
             .appendField(new window.Blockly.FieldNumber(1, 1, 1000, 1), 'ACTIVATE_ON_COUNT')
@@ -662,7 +819,7 @@ window.Blockly.Blocks.default_bot_strategy_action = {
                 'ON_WIN_ROUTE'
             )
             .appendField(localize('#'), 'ON_WIN_TARGET_LABEL')
-            .appendField(new window.Blockly.FieldNumber(1, 1, 10, 1), 'ON_WIN_TARGET');
+            .appendField(new window.Blockly.FieldNumber(1, 1, 9999, 1), 'ON_WIN_TARGET');
         this.appendDummyInput('LOSS_ROUTE')
             .appendField(localize('After loss'))
             .appendField(
@@ -673,7 +830,7 @@ window.Blockly.Blocks.default_bot_strategy_action = {
                 'ON_LOSS_ROUTE'
             )
             .appendField(localize('#'), 'ON_LOSS_TARGET_LABEL')
-            .appendField(new window.Blockly.FieldNumber(1, 1, 10, 1), 'ON_LOSS_TARGET');
+            .appendField(new window.Blockly.FieldNumber(1, 1, 9999, 1), 'ON_LOSS_TARGET');
         this.appendDummyInput('DURATION_NOTE').appendField(localize('Use the Trade Options duration above'));
         this.setPreviousStatement(true, ACTION_CHECK);
         this.setNextStatement(true, ACTION_CHECK);
@@ -750,9 +907,31 @@ const serializeCondition = block => ({
     percentageTargetRank: block.getFieldValue('PERCENTAGE_TARGET_RANK_VALUE') || 'most_1',
     percentageGroup: block.getFieldValue('PERCENTAGE_GROUP_VALUE') || '0,1,2,3,4',
     candleReference: block.getFieldValue('CANDLE_REFERENCE') || 'last',
+    candleCount: Math.max(1, Math.min(500, Math.floor(Number(block.getFieldValue('CANDLE_COUNT')) || 1))),
+    candleCountMode: block.getFieldValue('CANDLE_COUNT_MODE') || 'exact',
     candleTimeframe: Math.max(1, Math.floor(Number(block.getFieldValue('CANDLE_TIMEFRAME')) || 1)),
     candleTimeframeUnit: block.getFieldValue('CANDLE_TIMEFRAME_UNIT') || 'm',
     candleDirection: block.getFieldValue('CANDLE_DIRECTION') || 'bullish',
+    indicatorLeft: block.getFieldValue('INDICATOR_LEFT') || 'price',
+    indicatorComparison: block.getFieldValue('INDICATOR_COMPARISON') || 'above',
+    indicatorRight: block.getFieldValue('INDICATOR_RIGHT') || 'bollinger_upper',
+    indicatorTimeframe: Math.max(1, Math.floor(Number(block.getFieldValue('INDICATOR_TIMEFRAME_VALUE')) || 1)),
+    indicatorTimeframeUnit: block.getFieldValue('INDICATOR_TIMEFRAME_UNIT') || 'm',
+    indicatorPriceApplied: block.getFieldValue('INDICATOR_PRICE_APPLIED') || 'close',
+    bollingerPeriod: Math.max(2, Math.min(500, Math.floor(Number(block.getFieldValue('BOLLINGER_PERIOD')) || 20))),
+    bollingerDeviation: Math.max(0.001, Math.min(100, Number(block.getFieldValue('BOLLINGER_DEVIATION')) || 2)),
+    bollingerShift: Math.max(0, Math.min(500, Math.floor(Number(block.getFieldValue('BOLLINGER_SHIFT')) || 0))),
+    bollingerAppliedPrice: block.getFieldValue('BOLLINGER_APPLIED_PRICE') || 'close',
+    movingAveragePeriod: Math.max(
+        2,
+        Math.min(500, Math.floor(Number(block.getFieldValue('MOVING_AVERAGE_PERIOD')) || 50))
+    ),
+    movingAverageShift: Math.max(
+        0,
+        Math.min(500, Math.floor(Number(block.getFieldValue('MOVING_AVERAGE_SHIFT')) || 0))
+    ),
+    movingAverageMethod: block.getFieldValue('MOVING_AVERAGE_METHOD') || 'simple',
+    movingAverageAppliedPrice: block.getFieldValue('MOVING_AVERAGE_APPLIED_PRICE') || 'close',
     confirmation: {
         mode: block.getFieldValue('CONFIRMATION_MODE') || 'none',
         breakoutLanding: block.getFieldValue('BREAKOUT_LANDING') || 'any',

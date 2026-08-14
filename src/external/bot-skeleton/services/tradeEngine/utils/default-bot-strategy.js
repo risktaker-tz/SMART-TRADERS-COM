@@ -4,8 +4,10 @@ import {
     getRankedDigitsFromDigits,
     parseDigitGroup,
 } from '@/pages/digit-trading-lab/strategy-builder-engine';
+import { evaluateIndicatorCondition } from '@/pages/digit-trading-lab/strategy-market-analysis';
 
 const MAX_TICK_HISTORY = 20000;
+const MAX_CANDLE_HISTORY = 1200;
 const MIN_PERCENTAGE_HISTORY = 10;
 const PERCENTAGE_RANK_PATTERN = /^(?:(?:most|least)_(?:10|[1-9])|(?:top|bottom)_[2-5])$/;
 
@@ -45,7 +47,7 @@ const normalizeLanding = (raw = {}, prefix = 'breakout') => {
 
 const normalizeCondition = (raw = {}, index = 0) => ({
     id: String(raw.id || `condition-${index}`),
-    source: ['moves', 'candles', 'digits', 'percentage'].includes(raw.source) ? raw.source : 'moves',
+    source: ['moves', 'candles', 'indicator', 'digits', 'percentage'].includes(raw.source) ? raw.source : 'moves',
     lookback: clampInteger(raw.lookback, 1, MAX_TICK_HISTORY, 2),
     countMode: raw.countMode === 'at_least' ? 'at_least' : 'exact',
     movement: normalizeDirection(raw.movement),
@@ -94,9 +96,49 @@ const normalizeCondition = (raw = {}, index = 0) => ({
         : 'most_1',
     percentageGroup: String(raw.percentageGroup || '0,1,2,3,4'),
     candleReference: raw.candleReference === 'current' ? 'current' : 'last',
+    candleCount: clampInteger(raw.candleCount, 1, 500, 1),
+    candleCountMode: raw.candleCountMode === 'at_least' ? 'at_least' : 'exact',
     candleTimeframe: clampInteger(raw.candleTimeframe, 1, 9999, 1),
     candleTimeframeUnit: ['s', 'm', 'h', 'd'].includes(raw.candleTimeframeUnit) ? raw.candleTimeframeUnit : 'm',
     candleDirection: raw.candleDirection === 'bearish' ? 'bearish' : 'bullish',
+    indicatorLeft: ['price', 'moving_average', 'bollinger_upper', 'bollinger_middle', 'bollinger_lower'].includes(
+        raw.indicatorLeft
+    )
+        ? raw.indicatorLeft
+        : 'price',
+    indicatorComparison: raw.indicatorComparison === 'below' ? 'below' : 'above',
+    indicatorRight: ['price', 'moving_average', 'bollinger_upper', 'bollinger_middle', 'bollinger_lower'].includes(
+        raw.indicatorRight
+    )
+        ? raw.indicatorRight
+        : 'bollinger_upper',
+    indicatorTimeframe: clampInteger(raw.indicatorTimeframe, 1, 9999, 1),
+    indicatorTimeframeUnit: ['s', 'm', 'h', 'd'].includes(raw.indicatorTimeframeUnit)
+        ? raw.indicatorTimeframeUnit
+        : 'm',
+    indicatorPriceApplied: ['open', 'high', 'low', 'close', 'median', 'typical', 'weighted'].includes(
+        raw.indicatorPriceApplied
+    )
+        ? raw.indicatorPriceApplied
+        : 'close',
+    bollingerPeriod: clampInteger(raw.bollingerPeriod, 2, 500, 20),
+    bollingerDeviation: Math.min(100, Math.max(0.001, Number(raw.bollingerDeviation) || 2)),
+    bollingerShift: clampInteger(raw.bollingerShift, 0, 500, 0),
+    bollingerAppliedPrice: ['open', 'high', 'low', 'close', 'median', 'typical', 'weighted'].includes(
+        raw.bollingerAppliedPrice
+    )
+        ? raw.bollingerAppliedPrice
+        : 'close',
+    movingAveragePeriod: clampInteger(raw.movingAveragePeriod, 2, 500, 50),
+    movingAverageShift: clampInteger(raw.movingAverageShift, 0, 500, 0),
+    movingAverageMethod: ['simple', 'exponential', 'smoothed', 'linear_weighted'].includes(raw.movingAverageMethod)
+        ? raw.movingAverageMethod
+        : 'simple',
+    movingAverageAppliedPrice: ['open', 'high', 'low', 'close', 'median', 'typical', 'weighted'].includes(
+        raw.movingAverageAppliedPrice
+    )
+        ? raw.movingAverageAppliedPrice
+        : 'close',
     confirmation: {
         mode: [
             'none',
@@ -202,9 +244,26 @@ export const getDefaultBotStrategyCandleRequirements = config => {
     const requirements = new Map();
     normalizeDefaultBotStrategyConfig(config).paths.forEach(path =>
         path.conditions.forEach(condition => {
-            if (condition.source !== 'candles') return;
-            const granularity = getCandleTimeframeSeconds(condition.candleTimeframe, condition.candleTimeframeUnit);
-            requirements.set(granularity, Math.max(requirements.get(granularity) || 0, 10));
+            if (!['candles', 'indicator'].includes(condition.source)) return;
+            const granularity =
+                condition.source === 'indicator'
+                    ? getCandleTimeframeSeconds(condition.indicatorTimeframe, condition.indicatorTimeframeUnit)
+                    : getCandleTimeframeSeconds(condition.candleTimeframe, condition.candleTimeframeUnit);
+            const requiredCount =
+                condition.source === 'indicator'
+                    ? Math.max(
+                          2,
+                          [condition.indicatorLeft, condition.indicatorRight].some(operand =>
+                              String(operand).startsWith('bollinger_')
+                          )
+                              ? condition.bollingerPeriod + condition.bollingerShift + 2
+                              : 0,
+                          [condition.indicatorLeft, condition.indicatorRight].includes('moving_average')
+                              ? condition.movingAveragePeriod + condition.movingAverageShift + 2
+                              : 0
+                      )
+                    : condition.candleCount + (condition.candleCountMode === 'exact' ? 2 : 1);
+            requirements.set(granularity, Math.max(requirements.get(granularity) || 0, 10, requiredCount));
         })
     );
     return Array.from(requirements, ([granularity, count]) => ({ granularity, count }));
@@ -262,7 +321,7 @@ export const seedDefaultBotStrategyCandles = (state, granularity, candles = []) 
                     [candle.open, candle.high, candle.low, candle.close].every(Number.isFinite)
             )
             .sort((left, right) => left.epoch - right.epoch)
-            .slice(-500)
+            .slice(-MAX_CANDLE_HISTORY)
     );
 };
 
@@ -277,7 +336,7 @@ const updateCandlesFromTick = (state, quote, epoch) => {
             current.low = Math.min(current.low, quote);
             current.close = quote;
         }
-        if (candles.length > 500) candles.splice(0, candles.length - 500);
+        if (candles.length > MAX_CANDLE_HISTORY) candles.splice(0, candles.length - MAX_CANDLE_HISTORY);
     });
 };
 
@@ -374,17 +433,46 @@ const evaluateSetupCondition = (condition, state) => {
         return condition.percentageScope === 'all' ? results.every(Boolean) : results.some(Boolean);
     }
 
+    if (condition.source === 'indicator') {
+        const granularity = getCandleTimeframeSeconds(condition.indicatorTimeframe, condition.indicatorTimeframeUnit);
+        const candles = state.candlesByGranularity.get(granularity) || [];
+        const serverEpoch = state.epochs[state.epochs.length - 1] || 0;
+        if (!candles.length || !serverEpoch) return false;
+        return evaluateIndicatorCondition(candles, granularity, serverEpoch, {
+            left: condition.indicatorLeft,
+            comparison: condition.indicatorComparison,
+            right: condition.indicatorRight,
+            priceApplied: condition.indicatorPriceApplied,
+            bollinger: {
+                period: condition.bollingerPeriod,
+                deviation: condition.bollingerDeviation,
+                shift: condition.bollingerShift,
+                appliedPrice: condition.bollingerAppliedPrice,
+            },
+            movingAverage: {
+                period: condition.movingAveragePeriod,
+                shift: condition.movingAverageShift,
+                method: condition.movingAverageMethod,
+                appliedPrice: condition.movingAverageAppliedPrice,
+            },
+        }).matched;
+    }
+
     const granularity = getCandleTimeframeSeconds(condition.candleTimeframe, condition.candleTimeframeUnit);
     const candles = state.candlesByGranularity.get(granularity) || [];
     if (!candles.length) return false;
     const latestEpoch = state.epochs[state.epochs.length - 1] || 0;
     const currentCandleEpoch = Math.floor(latestEpoch / granularity) * granularity;
-    const candle =
-        condition.candleReference === 'current'
-            ? candles.find(item => item.epoch === currentCandleEpoch)
-            : [...candles].reverse().find(item => item.epoch < currentCandleEpoch);
-    if (!candle) return false;
-    return condition.candleDirection === 'bullish' ? candle.close > candle.open : candle.close < candle.open;
+    const directionMatches = candle =>
+        condition.candleDirection === 'bullish' ? candle.close > candle.open : candle.close < candle.open;
+    if (condition.candleReference === 'current') {
+        const current = candles.find(item => item.epoch === currentCandleEpoch);
+        return Boolean(current && directionMatches(current));
+    }
+    const closed = candles
+        .filter(item => item.epoch < currentCandleEpoch)
+        .sort((left, right) => left.epoch - right.epoch);
+    return runMatches(closed, condition.candleCount, directionMatches, condition.candleCountMode);
 };
 
 const evaluateCurrentCondition = (condition, state) => {
