@@ -1,12 +1,14 @@
 import {
     advanceDefaultBotStrategyAction,
     createDefaultBotStrategyMarketState,
+    discardDefaultBotStrategySignal,
     evaluateDefaultBotStrategy,
     ingestDefaultBotStrategyTick,
     markDefaultBotStrategyActionDispatched,
     normalizeDefaultBotStrategyConfig,
     seedDefaultBotStrategyCandles,
     seedDefaultBotStrategyTicks,
+    shouldReplaceDefaultBotAutoMarketCandidate,
 } from '../default-bot-strategy';
 
 const createStrategy = (condition, overrides = {}) => ({
@@ -209,6 +211,143 @@ describe('default bot strategy runtime', () => {
 
         expect(evaluateDefaultBotStrategy(strategy, firstMarket).matched).toBe(true);
         expect(evaluateDefaultBotStrategy(strategy, secondMarket).matched).toBe(false);
+    });
+
+    it('supports percentage rank groups with any or all within-group matching', () => {
+        const quotes = [10.01, 10.01, 10.01, 10.01, 10.02, 10.02, 10.02, 10.03, 10.03, 10.09];
+        const allStrategy = createStrategy({
+            source: 'percentage',
+            percentageLookback: 10,
+            percentageRank: 'top_3',
+            percentageTest: 'within_group',
+            percentageScope: 'all',
+            percentageGroup: '1,2,3',
+        });
+        const anyStrategy = createStrategy({
+            source: 'percentage',
+            percentageLookback: 10,
+            percentageRank: 'bottom_3',
+            percentageTest: 'within_group',
+            percentageScope: 'any',
+            percentageGroup: '0,4,9',
+        });
+
+        expect(evaluateDefaultBotStrategy(allStrategy, createState('R_10', quotes)).matched).toBe(true);
+        expect(evaluateDefaultBotStrategy(anyStrategy, createState('R_25', quotes)).matched).toBe(true);
+    });
+
+    it('compares a percentage rank with another ranked digit without flattening the target', () => {
+        const quotes = [10.01, 10.01, 10.01, 10.02, 10.02, 10.03, 10.04, 10.05, 10.06, 10.07];
+        const differsStrategy = createStrategy({
+            source: 'percentage',
+            percentageLookback: 10,
+            percentageRank: 'most_1',
+            percentageTest: 'differs',
+            percentageTargetMode: 'ranked',
+            percentageTargetRank: 'most_2',
+        });
+        const matchStrategy = createStrategy({
+            source: 'percentage',
+            percentageLookback: 10,
+            percentageRank: 'most_1',
+            percentageTest: 'exact',
+            percentageTargetMode: 'ranked',
+            percentageTargetRank: 'most_1',
+        });
+
+        expect(evaluateDefaultBotStrategy(differsStrategy, createState('R_50', quotes)).matched).toBe(true);
+        expect(evaluateDefaultBotStrategy(matchStrategy, createState('R_75', quotes)).matched).toBe(true);
+    });
+
+    it('supports the extended digit match, differs, inclusive, and range operators', () => {
+        const stateFor = digit => createState(`R_${digit}`, [Number(`10.0${digit}`)]);
+
+        expect(
+            evaluateDefaultBotStrategy(
+                createStrategy({ source: 'digits', digitLookback: 1, digitOperator: 'match', digitValue: 4 }),
+                stateFor(4)
+            ).matched
+        ).toBe(true);
+        expect(
+            evaluateDefaultBotStrategy(
+                createStrategy({ source: 'digits', digitLookback: 1, digitOperator: 'differs', digitValue: 4 }),
+                stateFor(5)
+            ).matched
+        ).toBe(true);
+        expect(
+            evaluateDefaultBotStrategy(
+                createStrategy({ source: 'digits', digitLookback: 1, digitOperator: 'less_or_equal', digitValue: 4 }),
+                stateFor(4)
+            ).matched
+        ).toBe(true);
+        expect(
+            evaluateDefaultBotStrategy(
+                createStrategy({
+                    source: 'digits',
+                    digitLookback: 1,
+                    digitOperator: 'range',
+                    digitValue: 3,
+                    digitValueMax: 6,
+                }),
+                stateFor(5)
+            ).matched
+        ).toBe(true);
+    });
+
+    it('uses the same Match X rule while waiting for its breakout confirmation', () => {
+        const strategy = createStrategy({
+            source: 'digits',
+            digitLookback: 2,
+            digitOperator: 'match',
+            digitValue: 8,
+            confirmation: {
+                mode: 'breakout',
+                breakoutLanding: 'any',
+                breakoutTimeout: 2,
+            },
+        });
+        const state = createState('1HZ25V', [10.08, 10.08]);
+
+        expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(false);
+        ingestDefaultBotStrategyTick(state, { epoch: 103, quote: 10.04 });
+
+        expect(evaluateDefaultBotStrategy(strategy, state)).toMatchObject({ matched: true, pathId: 'path-1' });
+    });
+
+    it('discards an unconsumed market signal and waits for a genuinely fresh setup', () => {
+        const strategy = createStrategy({ source: 'digits', digitLookback: 1, digitOperator: 'match', digitValue: 8 });
+        const state = createState('1HZ50V', [10.08]);
+        const signal = evaluateDefaultBotStrategy(strategy, state);
+
+        expect(signal.matched).toBe(true);
+        expect(discardDefaultBotStrategySignal(state, signal.pathId)).toBe(true);
+        expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(false);
+
+        ingestDefaultBotStrategyTick(state, { epoch: 102, quote: 10.04 });
+        expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(false);
+        ingestDefaultBotStrategyTick(state, { epoch: 103, quote: 10.08 });
+        expect(evaluateDefaultBotStrategy(strategy, state)).toMatchObject({ matched: true, pathId: 'path-1' });
+    });
+
+    it('keeps one latest auto-market candidate and rejects stale or already-consumed replacements', () => {
+        expect(
+            shouldReplaceDefaultBotAutoMarketCandidate(
+                { symbol: 'R_10', tickKey: '200:10.01', consumed: false },
+                { symbol: 'R_50', tickKey: '201:20.02' }
+            )
+        ).toBe(true);
+        expect(
+            shouldReplaceDefaultBotAutoMarketCandidate(
+                { symbol: 'R_10', tickKey: '200:10.01', consumed: false },
+                { symbol: 'R_50', tickKey: '199:20.02' }
+            )
+        ).toBe(false);
+        expect(
+            shouldReplaceDefaultBotAutoMarketCandidate(
+                { symbol: 'R_10', tickKey: '200:10.01', consumed: true },
+                { symbol: 'R_50', tickKey: '201:20.02' }
+            )
+        ).toBe(false);
     });
 
     it('supports alternate OR paths without mixing their chain state', () => {

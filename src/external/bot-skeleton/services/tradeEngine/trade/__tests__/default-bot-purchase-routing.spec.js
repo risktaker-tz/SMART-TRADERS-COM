@@ -86,6 +86,58 @@ describe('Default Bot purchase routing', () => {
         expect(engine.completePredictionHedgeAutoMarketPurchase).toHaveBeenCalledTimes(1);
         expect(engine.defaultBotStrategyPendingExecution).toBeNull();
     });
+
+    it('dispatches every repeated custom hedge leg once with its own barrier', async () => {
+        const engine = createPurchaseEngine();
+        const predictions = [1, 2, 3, 4, 6];
+        engine.options = {
+            ...engine.options,
+            contractTypes: predictions.map(() => 'DIGITMATCH'),
+            fastTickExecutionEnabled: true,
+        };
+        engine.predictionHedgeConfig = {
+            enabled: true,
+            mode: 'custom',
+            contracts: predictions.map(() => 'DIGITMATCH'),
+            predictions,
+            predictionSources: predictions.map(() => ({ target: 'custom', lookback: 1000 })),
+            legTradeOptions: predictions.map(() => ({ duration: 1, duration_unit: 't' })),
+        };
+        engine.scheduleHedgePairSettlementRecovery = jest.fn();
+        engine.buyWithFastContractStream = jest.fn(options => {
+            const index = engine.buyWithFastContractStream.mock.calls.length;
+            return Promise.resolve({
+                buy: {
+                    buy_price: 1,
+                    contract_id: `contract-${index}`,
+                    longcode: `test contract ${index}`,
+                    transaction_id: `transaction-${index}`,
+                },
+                options,
+            });
+        });
+
+        await engine.purchaseConfiguredContracts('DIGITMATCH', {
+            autoMarketPurchase: { symbol: '1HZ50V', digits: [1, 2, 3, 4, 6] },
+        });
+
+        expect(engine.buyWithFastContractStream).toHaveBeenCalledTimes(predictions.length);
+        expect(
+            engine.buyWithFastContractStream.mock.calls.map(([options]) => ({
+                barrier: options.parameters.barrier,
+                contract: options.parameters.contract_type,
+                dateStart: options.parameters.date_start,
+                symbol: options.parameters.symbol,
+            }))
+        ).toEqual(
+            predictions.map(prediction => ({
+                barrier: prediction,
+                contract: 'DIGITMATCH',
+                dateStart: undefined,
+                symbol: '1HZ50V',
+            }))
+        );
+    });
 });
 
 describe('Default Bot Auto-Market signal reservation', () => {

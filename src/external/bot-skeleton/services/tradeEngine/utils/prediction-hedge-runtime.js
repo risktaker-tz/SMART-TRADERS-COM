@@ -219,6 +219,11 @@ export const applyCustomHedgeLegTradeOptions = (baseOptions, contractType, legOp
         );
         options.duration_unit = 't';
     }
+    // Deriv rejects date_start on tick contracts. Keeping it would make an otherwise
+    // valid synchronized custom leg disappear before purchase.
+    if (String(options.duration_unit || '').toLowerCase() === 't') {
+        options.date_start = undefined;
+    }
     if (SINGLE_BARRIER_CONTRACTS.has(contract)) {
         options.barrierOffset = normalizeBarrier(legOptions.barrierOffset);
         options.secondBarrierOffset = undefined;

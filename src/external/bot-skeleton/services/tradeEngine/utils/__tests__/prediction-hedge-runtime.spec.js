@@ -199,6 +199,23 @@ describe('prediction hedge runtime configuration', () => {
         expect(config.mode).toBe('custom');
     });
 
+    it('preserves every repeated Matches leg and its configured barrier in order', () => {
+        const predictions = [1, 2, 3, 4, 6];
+        const config = normalizePredictionHedgeConfig({
+            enabled: true,
+            mode: 'custom',
+            contracts: predictions.map(() => 'DIGITMATCH'),
+            predictions,
+            legTradeOptions: predictions.map(() => ({ duration: 1 })),
+            legConfigs: predictions.map(() => ({ system: 'martingale', parameter: 2 })),
+        });
+
+        expect(config.contracts).toEqual(predictions.map(() => 'DIGITMATCH'));
+        expect(config.predictions).toEqual(predictions);
+        expect(config.legTradeOptions).toHaveLength(predictions.length);
+        expect(config.legConfigs).toHaveLength(predictions.length);
+    });
+
     it('removes unrelated numeric parameters from compound win and loss policies', () => {
         const config = normalizePredictionHedgeConfig({
             enabled: true,
@@ -307,6 +324,18 @@ describe('prediction hedge runtime configuration', () => {
         expect(applyCustomHedgeLegTradeOptions({}, 'RUNHIGH', { duration: 1 }).duration).toBe(2);
         expect(applyCustomHedgeLegTradeOptions({}, 'RUNLOW', { duration: 9 }).duration).toBe(5);
         expect(applyCustomHedgeLegTradeOptions({}, 'RUNHIGH', { duration: 4 }).duration).toBe(4);
+    });
+
+    it('removes unsupported scheduled starts from tick-based custom hedge legs', () => {
+        const options = applyCustomHedgeLegTradeOptions(
+            { duration: 1, duration_unit: 't', date_start: 1234567890 },
+            'DIGITMATCH',
+            { duration: 1 },
+            6
+        );
+
+        expect(options).toMatchObject({ duration: 1, duration_unit: 't', prediction: 6 });
+        expect(options.date_start).toBeUndefined();
     });
 
     it('changes every settled losing hedge leg and preserves winning legs', () => {

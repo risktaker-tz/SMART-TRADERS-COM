@@ -2659,7 +2659,22 @@ export default Engine =>
                 });
             }
 
-            const coordinatedStartEpoch = getCoordinatedHedgeStartEpoch();
+            const tickOnlyContracts = new Set([
+                'DIGITOVER',
+                'DIGITUNDER',
+                'DIGITMATCH',
+                'DIGITDIFF',
+                'DIGITEVEN',
+                'DIGITODD',
+                'TICKHIGH',
+                'TICKLOW',
+                'RUNHIGH',
+                'RUNLOW',
+            ]);
+            const hasTickBasedLeg =
+                String(this.tradeOptions?.duration_unit || '').toLowerCase() === 't' ||
+                contractTypes.some(contractType => tickOnlyContracts.has(String(contractType || '').toUpperCase()));
+            const coordinatedStartEpoch = hasTickBasedLeg ? undefined : getCoordinatedHedgeStartEpoch();
 
             this.isSold = false;
 
@@ -2723,6 +2738,18 @@ export default Engine =>
                     }
                 }
 
+                if (String(coordinatedTradeOptions.duration_unit || '').toLowerCase() === 't') {
+                    coordinatedTradeOptions.date_start = undefined;
+                }
+
+                this.logDefaultBotRuntime?.('coordinated-hedge-leg-ready', {
+                    contract: String(contract_type || '').toUpperCase(),
+                    index,
+                    prediction: coordinatedTradeOptions.prediction,
+                    scheduledStart: coordinatedTradeOptions.date_start || null,
+                    symbol: executionSymbol,
+                });
+
                 return tradeOptionToBuy(contract_type, coordinatedTradeOptions);
             };
             const coordinatedTradeOptions = contractTypes.map(createCoordinatedTradeOption);
@@ -2760,7 +2787,15 @@ export default Engine =>
                         resolve(response);
                     };
 
-                    const onError = error => reject(error);
+                    const onError = error => {
+                        this.logDefaultBotRuntime?.('coordinated-hedge-leg-failed', {
+                            contract: String(contract_type || '').toUpperCase(),
+                            errorCode: error?.error?.code || error?.code || '',
+                            index,
+                            symbol: executionSymbol,
+                        });
+                        reject(error);
+                    };
 
                     // A hedge leg must never retry after its siblings have entered. A delayed
                     // single-leg retry creates a different entry tick and an unmanaged hedge.

@@ -7,6 +7,7 @@ import {
 
 const MAX_TICK_HISTORY = 20000;
 const MIN_PERCENTAGE_HISTORY = 10;
+const PERCENTAGE_RANK_PATTERN = /^(?:(?:most|least)_(?:10|[1-9])|(?:top|bottom)_[2-5])$/;
 
 const clampInteger = (value, min, max, fallback) => {
     const number = Math.floor(Number(value));
@@ -50,21 +51,48 @@ const normalizeCondition = (raw = {}, index = 0) => ({
     movement: normalizeDirection(raw.movement),
     digitLookback: clampInteger(raw.digitLookback, 1, MAX_TICK_HISTORY, 2),
     digitCountMode: raw.digitCountMode === 'at_least' ? 'at_least' : 'exact',
-    digitOperator: ['even', 'odd', 'over', 'under', 'equal', 'above_barrier', 'below_barrier', 'within_group'].includes(
-        raw.digitOperator
-    )
+    digitOperator: [
+        'even',
+        'odd',
+        'over',
+        'under',
+        'equal',
+        'match',
+        'differs',
+        'above_barrier',
+        'below_barrier',
+        'less_or_equal',
+        'greater_or_equal',
+        'range',
+        'within_group',
+    ].includes(raw.digitOperator)
         ? raw.digitOperator
         : 'even',
     digitValue: clampInteger(raw.digitValue, 0, 9, 0),
+    digitValueMax: clampInteger(raw.digitValueMax, 0, 9, 9),
     digitGroup: String(raw.digitGroup || '0,1,2,3,4'),
     percentageLookback: clampInteger(raw.percentageLookback, MIN_PERCENTAGE_HISTORY, MAX_TICK_HISTORY, 1000),
-    percentageRank: /^((most|least)_(10|[1-9]))$/.test(String(raw.percentageRank))
-        ? String(raw.percentageRank)
-        : 'most_1',
-    percentageTest: ['even', 'odd', 'above', 'below', 'exact'].includes(raw.percentageTest)
+    percentageRank: PERCENTAGE_RANK_PATTERN.test(String(raw.percentageRank)) ? String(raw.percentageRank) : 'most_1',
+    percentageTest: [
+        'even',
+        'odd',
+        'above',
+        'below',
+        'exact',
+        'differs',
+        'exact_even',
+        'exact_odd',
+        'within_group',
+    ].includes(raw.percentageTest)
         ? raw.percentageTest
         : 'even',
+    percentageScope: raw.percentageScope === 'all' ? 'all' : 'any',
     percentageValue: clampInteger(raw.percentageValue, 0, 9, 0),
+    percentageTargetMode: raw.percentageTargetMode === 'ranked' ? 'ranked' : 'fixed',
+    percentageTargetRank: PERCENTAGE_RANK_PATTERN.test(String(raw.percentageTargetRank))
+        ? String(raw.percentageTargetRank)
+        : 'most_1',
+    percentageGroup: String(raw.percentageGroup || '0,1,2,3,4'),
     candleReference: raw.candleReference === 'current' ? 'current' : 'last',
     candleTimeframe: clampInteger(raw.candleTimeframe, 1, 9999, 1),
     candleTimeframeUnit: ['s', 'm', 'h', 'd'].includes(raw.candleTimeframeUnit) ? raw.candleTimeframeUnit : 'm',
@@ -286,6 +314,23 @@ const runMatches = (values, lookback, expected, countMode) => {
     return !expected(values[values.length - lookback - 1]);
 };
 
+const matchesDigitOperator = (digit, condition) => {
+    if (condition.digitOperator === 'even') return digit % 2 === 0;
+    if (condition.digitOperator === 'odd') return digit % 2 !== 0;
+    if (['over', 'above_barrier'].includes(condition.digitOperator)) return digit > condition.digitValue;
+    if (['under', 'below_barrier'].includes(condition.digitOperator)) return digit < condition.digitValue;
+    if (['equal', 'match'].includes(condition.digitOperator)) return digit === condition.digitValue;
+    if (condition.digitOperator === 'differs') return digit !== condition.digitValue;
+    if (condition.digitOperator === 'less_or_equal') return digit <= condition.digitValue;
+    if (condition.digitOperator === 'greater_or_equal') return digit >= condition.digitValue;
+    if (condition.digitOperator === 'range') {
+        const lower = Math.min(condition.digitValue, condition.digitValueMax);
+        const upper = Math.max(condition.digitValue, condition.digitValueMax);
+        return digit >= lower && digit <= upper;
+    }
+    return parseDigitGroup('custom', condition.digitGroup).includes(digit);
+};
+
 const evaluateSetupCondition = (condition, state) => {
     if (condition.source === 'moves') {
         return runMatches(
@@ -298,29 +343,35 @@ const evaluateSetupCondition = (condition, state) => {
 
     const digits = getDigitsFromQuotes(state.quotes, state.decimalPlaces, MAX_TICK_HISTORY);
     if (condition.source === 'digits') {
-        const group = parseDigitGroup('custom', condition.digitGroup);
-        const expected = digit => {
-            if (condition.digitOperator === 'even') return digit % 2 === 0;
-            if (condition.digitOperator === 'odd') return digit % 2 !== 0;
-            if (['over', 'above_barrier'].includes(condition.digitOperator)) return digit > condition.digitValue;
-            if (['under', 'below_barrier'].includes(condition.digitOperator)) return digit < condition.digitValue;
-            if (condition.digitOperator === 'equal') return digit === condition.digitValue;
-            return group.includes(digit);
-        };
-        return runMatches(digits, condition.digitLookback, expected, condition.digitCountMode);
+        return runMatches(
+            digits,
+            condition.digitLookback,
+            digit => matchesDigitOperator(digit, condition),
+            condition.digitCountMode
+        );
     }
 
     if (condition.source === 'percentage') {
         const ranked = getRankedDigitsFromDigits(digits, condition.percentageLookback, condition.percentageRank);
         if (!ranked.length) return false;
+        const targets =
+            condition.percentageTargetMode === 'ranked'
+                ? getRankedDigitsFromDigits(digits, condition.percentageLookback, condition.percentageTargetRank)
+                : [condition.percentageValue];
+        const group = parseDigitGroup('custom', condition.percentageGroup);
         const test = digit => {
             if (condition.percentageTest === 'even') return digit % 2 === 0;
             if (condition.percentageTest === 'odd') return digit % 2 !== 0;
             if (condition.percentageTest === 'above') return digit > condition.percentageValue;
             if (condition.percentageTest === 'below') return digit < condition.percentageValue;
-            return digit === condition.percentageValue;
+            if (condition.percentageTest === 'exact') return targets.includes(digit);
+            if (condition.percentageTest === 'differs') return !targets.includes(digit);
+            if (condition.percentageTest === 'exact_even') return digit % 2 === 0 && targets.includes(digit);
+            if (condition.percentageTest === 'exact_odd') return digit % 2 !== 0 && targets.includes(digit);
+            return group.includes(digit);
         };
-        return ranked.every(test);
+        const results = ranked.map(test);
+        return condition.percentageScope === 'all' ? results.every(Boolean) : results.some(Boolean);
     }
 
     const granularity = getCandleTimeframeSeconds(condition.candleTimeframe, condition.candleTimeframeUnit);
@@ -343,12 +394,7 @@ const evaluateCurrentCondition = (condition, state) => {
     if (condition.source !== 'digits') return evaluateSetupCondition(condition, state);
     const digit = getDigitsFromQuotes(state.quotes, state.decimalPlaces, 1).slice(-1)[0];
     if (!Number.isInteger(digit)) return false;
-    if (condition.digitOperator === 'even') return digit % 2 === 0;
-    if (condition.digitOperator === 'odd') return digit % 2 !== 0;
-    if (['over', 'above_barrier'].includes(condition.digitOperator)) return digit > condition.digitValue;
-    if (['under', 'below_barrier'].includes(condition.digitOperator)) return digit < condition.digitValue;
-    if (condition.digitOperator === 'equal') return digit === condition.digitValue;
-    return parseDigitGroup('custom', condition.digitGroup).includes(digit);
+    return matchesDigitOperator(digit, condition);
 };
 
 const latestMovementMatches = (state, expected) => {
@@ -481,6 +527,29 @@ export const markDefaultBotStrategyActionDispatched = (state, pathId, actionInde
     if (!pathRuntime || Number(pathRuntime.activeActionIndex) !== Number(actionIndex)) return false;
     pathRuntime.pendingActionReady = false;
     pathRuntime.awaitingSettlement = true;
+    return true;
+};
+
+export const discardDefaultBotStrategySignal = (state, pathId) => {
+    const pathRuntime = state?.pathStates?.get?.(pathId);
+    if (!pathRuntime || pathRuntime.awaitingSettlement || !pathRuntime.pendingActionReady) return false;
+    pathRuntime.pendingActionReady = false;
+    pathRuntime.requiresConditionCheck = true;
+    pathRuntime.minimumSignalRevision = Math.max(
+        pathRuntime.minimumSignalRevision || 0,
+        Number(state.revision || 0) + 1
+    );
+    pathRuntime.activeConditionIndex = 0;
+    pathRuntime.conditionRuntime = createConditionRuntime();
+    return true;
+};
+
+export const shouldReplaceDefaultBotAutoMarketCandidate = (currentCandidate, nextCandidate) => {
+    if (!currentCandidate) return true;
+    if (currentCandidate.consumed) return false;
+    const currentEpoch = Number(String(currentCandidate.tickKey || '').split(':')[0]);
+    const nextEpoch = Number(String(nextCandidate?.tickKey || '').split(':')[0]);
+    if (Number.isFinite(currentEpoch) && Number.isFinite(nextEpoch)) return nextEpoch >= currentEpoch;
     return true;
 };
 

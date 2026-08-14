@@ -37,20 +37,40 @@ const DIGIT_OPERATOR_OPTIONS = [
     [localize('Over X'), 'over'],
     [localize('Under X'), 'under'],
     [localize('Equal to X'), 'equal'],
+    [localize('Match X'), 'match'],
+    [localize('Differs from X'), 'differs'],
     [localize('Above barrier X'), 'above_barrier'],
     [localize('Below barrier X'), 'below_barrier'],
+    [localize('Less than or equal to X'), 'less_or_equal'],
+    [localize('Greater than or equal to X'), 'greater_or_equal'],
+    [localize('Between X and Y'), 'range'],
     [localize('Within group'), 'within_group'],
+];
+
+const ORDINAL_RANK_LABELS = [
+    'First',
+    'Second',
+    'Third',
+    'Fourth',
+    'Fifth',
+    'Sixth',
+    'Seventh',
+    'Eighth',
+    'Ninth',
+    'Tenth',
 ];
 
 const PERCENTAGE_RANK_OPTIONS = [
     ...Array.from({ length: 10 }, (_, index) => [
-        localize('{{rank}} most appearing', { rank: index + 1 }),
+        localize('{{rank}} most appearing', { rank: ORDINAL_RANK_LABELS[index] }),
         `most_${index + 1}`,
     ]),
     ...Array.from({ length: 10 }, (_, index) => [
-        localize('{{rank}} least appearing', { rank: index + 1 }),
+        localize('{{rank}} least appearing', { rank: ORDINAL_RANK_LABELS[index] }),
         `least_${index + 1}`,
     ]),
+    ...[2, 3, 4, 5].map(size => [localize('Top {{size}} appearing', { size }), `top_${size}`]),
+    ...[2, 3, 4, 5].map(size => [localize('Bottom {{size}} appearing', { size }), `bottom_${size}`]),
 ];
 
 const PERCENTAGE_TEST_OPTIONS = [
@@ -58,8 +78,24 @@ const PERCENTAGE_TEST_OPTIONS = [
     [localize('Is odd'), 'odd'],
     [localize('Is above X'), 'above'],
     [localize('Is below X'), 'below'],
-    [localize('Is exactly X'), 'exact'],
+    [localize('Matches X'), 'exact'],
+    [localize('Differs from X'), 'differs'],
+    [localize('Is exact even X'), 'exact_even'],
+    [localize('Is exact odd X'), 'exact_odd'],
+    [localize('Is within group'), 'within_group'],
 ];
+
+const PERCENTAGE_TARGET_MODE_OPTIONS = [
+    [localize('Custom digit'), 'fixed'],
+    [localize('Ranked digit'), 'ranked'],
+];
+
+const PERCENTAGE_SCOPE_OPTIONS = [
+    [localize('Any ranked digit'), 'any'],
+    [localize('All ranked digits'), 'all'],
+];
+
+const rankIsGroup = rank => /^(?:top|bottom)_[2-5]$/.test(String(rank || ''));
 
 const CANDLE_REFERENCE_OPTIONS = [
     [localize('Last closed candle'), 'last'],
@@ -354,6 +390,9 @@ window.Blockly.Blocks.default_bot_strategy_condition = {
         this.appendDummyInput('DIGIT_VALUE')
             .appendField(localize('X'))
             .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), 'DIGIT_VALUE_NUMBER');
+        this.appendDummyInput('DIGIT_RANGE')
+            .appendField(localize('Y'))
+            .appendField(new window.Blockly.FieldNumber(9, 0, 9, 1), 'DIGIT_VALUE_MAX');
         this.appendDummyInput('DIGIT_GROUP')
             .appendField(localize('Group'))
             .appendField(new window.Blockly.FieldTextInput('0,1,2,3,4'), 'DIGIT_GROUP_VALUE');
@@ -361,11 +400,41 @@ window.Blockly.Blocks.default_bot_strategy_condition = {
             .appendField(localize('In last'))
             .appendField(new window.Blockly.FieldNumber(1000, 10, 20000, 1), 'PERCENTAGE_LOOKBACK')
             .appendField(localize('ticks'))
-            .appendField(new window.Blockly.FieldDropdown(PERCENTAGE_RANK_OPTIONS), 'PERCENTAGE_RANK')
-            .appendField(new window.Blockly.FieldDropdown(PERCENTAGE_TEST_OPTIONS), 'PERCENTAGE_TEST');
+            .appendField(
+                new window.Blockly.FieldDropdown(PERCENTAGE_RANK_OPTIONS, value => {
+                    window.setTimeout(() => this.updateVisibleFields(), 0);
+                    return value;
+                }),
+                'PERCENTAGE_RANK'
+            )
+            .appendField(
+                new window.Blockly.FieldDropdown(PERCENTAGE_TEST_OPTIONS, value => {
+                    window.setTimeout(() => this.updateVisibleFields(), 0);
+                    return value;
+                }),
+                'PERCENTAGE_TEST'
+            );
+        this.appendDummyInput('PERCENTAGE_SCOPE')
+            .appendField(localize('Match'))
+            .appendField(new window.Blockly.FieldDropdown(PERCENTAGE_SCOPE_OPTIONS), 'PERCENTAGE_SCOPE');
         this.appendDummyInput('PERCENTAGE_VALUE')
             .appendField(localize('X'))
             .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), 'PERCENTAGE_VALUE_NUMBER');
+        this.appendDummyInput('PERCENTAGE_TARGET_MODE')
+            .appendField(localize('X source'))
+            .appendField(
+                new window.Blockly.FieldDropdown(PERCENTAGE_TARGET_MODE_OPTIONS, value => {
+                    window.setTimeout(() => this.updateVisibleFields(), 0);
+                    return value;
+                }),
+                'PERCENTAGE_TARGET_MODE_VALUE'
+            );
+        this.appendDummyInput('PERCENTAGE_TARGET_RANK')
+            .appendField(localize('X ranked digit'))
+            .appendField(new window.Blockly.FieldDropdown(PERCENTAGE_RANK_OPTIONS), 'PERCENTAGE_TARGET_RANK_VALUE');
+        this.appendDummyInput('PERCENTAGE_GROUP')
+            .appendField(localize('Digit group'))
+            .appendField(new window.Blockly.FieldTextInput('0,1,2,3,4'), 'PERCENTAGE_GROUP_VALUE');
         this.appendDummyInput('CANDLE_RULE')
             .appendField(new window.Blockly.FieldDropdown(CANDLE_REFERENCE_OPTIONS), 'CANDLE_REFERENCE')
             .appendField(localize('on'))
@@ -489,13 +558,37 @@ window.Blockly.Blocks.default_bot_strategy_condition = {
         this.getInput('MOVEMENT_RULE')?.setVisible(source === 'moves');
         this.getInput('DIGIT_RULE')?.setVisible(source === 'digits');
         this.getInput('DIGIT_VALUE')?.setVisible(
-            source === 'digits' && ['over', 'under', 'equal', 'above_barrier', 'below_barrier'].includes(digitOperator)
+            source === 'digits' &&
+                [
+                    'over',
+                    'under',
+                    'equal',
+                    'match',
+                    'differs',
+                    'above_barrier',
+                    'below_barrier',
+                    'less_or_equal',
+                    'greater_or_equal',
+                    'range',
+                ].includes(digitOperator)
         );
+        this.getInput('DIGIT_RANGE')?.setVisible(source === 'digits' && digitOperator === 'range');
         this.getInput('DIGIT_GROUP')?.setVisible(source === 'digits' && digitOperator === 'within_group');
         this.getInput('PERCENTAGE_RULE')?.setVisible(source === 'percentage');
-        this.getInput('PERCENTAGE_VALUE')?.setVisible(
-            source === 'percentage' && ['above', 'below', 'exact'].includes(this.getFieldValue('PERCENTAGE_TEST'))
+        const percentageTest = this.getFieldValue('PERCENTAGE_TEST') || 'even';
+        const percentageTargetMode = this.getFieldValue('PERCENTAGE_TARGET_MODE_VALUE') || 'fixed';
+        const percentageUsesTarget = ['exact', 'differs', 'exact_even', 'exact_odd'].includes(percentageTest);
+        const percentageUsesFixedValue =
+            ['above', 'below'].includes(percentageTest) || (percentageUsesTarget && percentageTargetMode === 'fixed');
+        this.getInput('PERCENTAGE_SCOPE')?.setVisible(
+            source === 'percentage' && rankIsGroup(this.getFieldValue('PERCENTAGE_RANK'))
         );
+        this.getInput('PERCENTAGE_VALUE')?.setVisible(source === 'percentage' && percentageUsesFixedValue);
+        this.getInput('PERCENTAGE_TARGET_MODE')?.setVisible(source === 'percentage' && percentageUsesTarget);
+        this.getInput('PERCENTAGE_TARGET_RANK')?.setVisible(
+            source === 'percentage' && percentageUsesTarget && percentageTargetMode === 'ranked'
+        );
+        this.getInput('PERCENTAGE_GROUP')?.setVisible(source === 'percentage' && percentageTest === 'within_group');
         this.getInput('CANDLE_RULE')?.setVisible(source === 'candles');
         const usesBreakout = confirmation !== 'none' && confirmation !== 'reappearance';
         this.getInput('BREAKOUT_RULE')?.setVisible(usesBreakout);
@@ -509,12 +602,8 @@ window.Blockly.Blocks.default_bot_strategy_condition = {
             'breakout_reappearance_second_breakout',
         ].includes(confirmation);
         this.getInput('REAPPEARANCE_RULE')?.setVisible(usesReappearance);
-        this.getInput('REAPPEARANCE_VALUE')?.setVisible(
-            usesReappearance && landingRequiresValue(reappearanceLanding)
-        );
-        this.getInput('REAPPEARANCE_GROUP')?.setVisible(
-            usesReappearance && reappearanceLanding === 'within_group'
-        );
+        this.getInput('REAPPEARANCE_VALUE')?.setVisible(usesReappearance && landingRequiresValue(reappearanceLanding));
+        this.getInput('REAPPEARANCE_GROUP')?.setVisible(usesReappearance && reappearanceLanding === 'within_group');
         this.getInput('REAPPEARANCE_RANK')?.setVisible(usesReappearance && reappearanceLanding === 'ranked');
         const usesSecondBreakout = confirmation === 'breakout_reappearance_second_breakout';
         this.getInput('SECOND_BREAKOUT_RULE')?.setVisible(usesSecondBreakout);
@@ -524,9 +613,7 @@ window.Blockly.Blocks.default_bot_strategy_condition = {
         this.getInput('SECOND_BREAKOUT_GROUP')?.setVisible(
             usesSecondBreakout && secondBreakoutLanding === 'within_group'
         );
-        this.getInput('SECOND_BREAKOUT_RANK')?.setVisible(
-            usesSecondBreakout && secondBreakoutLanding === 'ranked'
-        );
+        this.getInput('SECOND_BREAKOUT_RANK')?.setVisible(usesSecondBreakout && secondBreakoutLanding === 'ranked');
         this.getInput('CUSTOM_ROUTE')?.setVisible(parentPath?.getFieldValue?.('CHAIN_MODE') === 'custom');
         if (this.rendered) this.render();
     },
@@ -649,6 +736,7 @@ const serializeCondition = block => ({
     digitCountMode: block.getFieldValue('DIGIT_COUNT_MODE') || 'exact',
     digitOperator: block.getFieldValue('DIGIT_OPERATOR') || 'even',
     digitValue: Math.max(0, Math.min(9, Number(block.getFieldValue('DIGIT_VALUE_NUMBER')) || 0)),
+    digitValueMax: Math.max(0, Math.min(9, Number(block.getFieldValue('DIGIT_VALUE_MAX')) || 9)),
     digitGroup: block.getFieldValue('DIGIT_GROUP_VALUE') || '0,1,2,3,4',
     percentageLookback: Math.max(
         10,
@@ -656,7 +744,11 @@ const serializeCondition = block => ({
     ),
     percentageRank: block.getFieldValue('PERCENTAGE_RANK') || 'most_1',
     percentageTest: block.getFieldValue('PERCENTAGE_TEST') || 'even',
+    percentageScope: block.getFieldValue('PERCENTAGE_SCOPE') || 'any',
     percentageValue: Math.max(0, Math.min(9, Number(block.getFieldValue('PERCENTAGE_VALUE_NUMBER')) || 0)),
+    percentageTargetMode: block.getFieldValue('PERCENTAGE_TARGET_MODE_VALUE') || 'fixed',
+    percentageTargetRank: block.getFieldValue('PERCENTAGE_TARGET_RANK_VALUE') || 'most_1',
+    percentageGroup: block.getFieldValue('PERCENTAGE_GROUP_VALUE') || '0,1,2,3,4',
     candleReference: block.getFieldValue('CANDLE_REFERENCE') || 'last',
     candleTimeframe: Math.max(1, Math.floor(Number(block.getFieldValue('CANDLE_TIMEFRAME')) || 1)),
     candleTimeframeUnit: block.getFieldValue('CANDLE_TIMEFRAME_UNIT') || 'm',
@@ -664,10 +756,7 @@ const serializeCondition = block => ({
     confirmation: {
         mode: block.getFieldValue('CONFIRMATION_MODE') || 'none',
         breakoutLanding: block.getFieldValue('BREAKOUT_LANDING') || 'any',
-        breakoutLandingValue: Math.max(
-            0,
-            Math.min(9, Number(block.getFieldValue('BREAKOUT_LANDING_VALUE')) || 0)
-        ),
+        breakoutLandingValue: Math.max(0, Math.min(9, Number(block.getFieldValue('BREAKOUT_LANDING_VALUE')) || 0)),
         breakoutLandingGroup: block.getFieldValue('BREAKOUT_LANDING_GROUP') || '0,1,2,3,4',
         breakoutLandingRank: block.getFieldValue('BREAKOUT_LANDING_RANK') || 'most_1',
         breakoutLandingLookback: Math.max(
