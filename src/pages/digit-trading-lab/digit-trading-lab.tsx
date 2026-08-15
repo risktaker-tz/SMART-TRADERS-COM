@@ -86,6 +86,7 @@ import {
     subscribeToContractSettlement,
     TICK_SPEED_OPTIONS,
     TickSpeed,
+    waitForPurchaseRetry,
 } from './digit-trading-engine';
 import {
     actionRequiresBarrier,
@@ -412,6 +413,8 @@ type FixedEntrySmartState = {
     armedContext: string | null;
 };
 
+type TradingLabRunContext = { id: string; generation: number; controller: AbortController };
+
 // --------------- Drawer integration helpers ---------------
 // These emit the same observer events that XML bots use, so the RunPanel drawer
 // (Summary, Transactions, Journal tabs) shows lab trades just like a real bot.
@@ -604,6 +607,7 @@ const DigitTradingLabInner = () => {
     const strategyTriggeredGroupRef = useRef<Record<string, number>>({});
     const strategySettlementUnsubsRef = useRef<Set<() => void>>(new Set());
     const hedgeBatchInFlightRef = useRef(false);
+    const hedgeBatchRunIdRef = useRef<string | null>(null);
     const hedgeCyclePnlRef = useRef(0);
     const strategyResolutionInFlightRef = useRef(false);
     const strategyAutoScannerCleanupRef = useRef<() => void>(() => {});
@@ -660,6 +664,17 @@ const DigitTradingLabInner = () => {
         over_under: 0, even_odd: 0, matches_differs: 0, rise_fall: 0, only_ups_downs: 0,
         strategy_builder: 0,
     });
+    const runSequenceRef = useRef(0);
+    const runContextRef = useRef<Record<DigitContractType, TradingLabRunContext | null>>({
+        over_under: null, even_odd: null, matches_differs: null, rise_fall: null, only_ups_downs: null,
+        strategy_builder: null,
+    });
+    const isRunActive = useCallback((ct: DigitContractType, generation: number, runId?: string) => {
+        const context = runContextRef.current[ct];
+        return Boolean(context && context.generation === generation && (!runId || context.id === runId)
+            && !context.controller.signal.aborted && runGenerationRef.current[ct] === generation
+            && runningLoopRef.current[ct] && sessionsRef.current[ct].isRunning);
+    }, []);
 
     const nextTradeTimerRef = useRef<Record<DigitContractType, ReturnType<typeof setTimeout> | null>>({
         over_under: null, even_odd: null, matches_differs: null, rise_fall: null, only_ups_downs: null,
@@ -669,9 +684,16 @@ const DigitTradingLabInner = () => {
         over_under: null, even_odd: null, matches_differs: null, rise_fall: null, only_ups_downs: null,
         strategy_builder: null,
     });
+    const runIntervalsRef = useRef<Record<DigitContractType, Set<ReturnType<typeof setInterval>>>>({
+        over_under: new Set(), even_odd: new Set(), matches_differs: new Set(), rise_fall: new Set(),
+        only_ups_downs: new Set(), strategy_builder: new Set(),
+    });
 
     const fireTradeRef = useRef<(ct: DigitContractType, generation: number) => void>(() => {});
     const scheduleTrade = useCallback((ct: DigitContractType, generation: number, delay: number) => {
+        const context = runContextRef.current[ct];
+        if (!context || !isRunActive(ct, generation, context.id)) return;
+        const runId = context.id;
         const requestedDueAt = Date.now() + Math.max(0, delay);
         const currentTimer = nextTradeTimerRef.current[ct];
         const currentDueAt = nextTradeDueAtRef.current[ct];
@@ -681,10 +703,10 @@ const DigitTradingLabInner = () => {
         nextTradeTimerRef.current[ct] = setTimeout(() => {
             nextTradeTimerRef.current[ct] = null;
             nextTradeDueAtRef.current[ct] = null;
-            if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) return;
+            if (!isRunActive(ct, generation, runId)) return;
             fireTradeRef.current(ct, generation);
         }, Math.max(0, requestedDueAt - Date.now()));
-    }, []);
+    }, [isRunActive]);
     const scheduleFastTrade = useCallback((ct: DigitContractType, generation: number) => {
         fastTriggerRevisionRef.current[ct] += 1;
         scheduleTrade(ct, generation, 0);
@@ -694,6 +716,10 @@ const DigitTradingLabInner = () => {
     const purchaseInFlightRef = useRef<Record<DigitContractType, boolean>>({
         over_under: false, even_odd: false, matches_differs: false, rise_fall: false, only_ups_downs: false,
         strategy_builder: false,
+    });
+    const purchaseInFlightRunIdRef = useRef<Record<DigitContractType, string | null>>({
+        over_under: null, even_odd: null, matches_differs: null, rise_fall: null, only_ups_downs: null,
+        strategy_builder: null,
     });
 
     // Fast mode is driven by fresh websocket quotes. Each quote may open at
@@ -730,6 +756,8 @@ const DigitTradingLabInner = () => {
     // For single-market condition mode: digit buffer for the selected market
     const singleMarketDigitsRef = useRef<number[]>([]);
     const singleMarketCleanupRef = useRef<() => void>(() => {});
+    const autoScannerCleanupRef = useRef<() => void>(() => {});
+    const autoScannerSnapshotsRef = useRef<Record<string, DigitDistributionSnapshot>>({});
 
     useEffect(() => {
         let active = true;
@@ -1053,6 +1081,19 @@ const DigitTradingLabInner = () => {
 
     const executeHedgeTrade = useCallback(async (symbol: string, signalKey: string, generation: number) => {
         const ct: DigitContractType = 'strategy_builder';
+        const runContext = runContextRef.current[ct];
+        if (!runContext || !isRunActive(ct, generation, runContext.id)) return;
+        const runId = runContext.id;
+        const releasePurchaseOwnership = () => {
+            if (purchaseInFlightRunIdRef.current[ct] !== runId) return;
+            purchaseInFlightRunIdRef.current[ct] = null;
+            purchaseInFlightRef.current[ct] = false;
+        };
+        const releaseHedgeOwnership = () => {
+            if (hedgeBatchRunIdRef.current !== runId) return;
+            hedgeBatchRunIdRef.current = null;
+            hedgeBatchInFlightRef.current = false;
+        };
         const config = configsRef.current[ct];
         const selectedStrategies = getSelectedExecutionStrategies(strategiesRef.current, strategyExecutionSettingsRef.current);
         const compatibilityError = getHedgeCompatibilityError(selectedStrategies);
@@ -1072,7 +1113,9 @@ const DigitTradingLabInner = () => {
         }
 
         hedgeBatchInFlightRef.current = true;
+        hedgeBatchRunIdRef.current = runId;
         purchaseInFlightRef.current[ct] = true;
+        purchaseInFlightRunIdRef.current[ct] = runId;
         const liveBalance = parseFloat(client.balance) || 0;
         if (!Object.keys(strategyLegSessionsRef.current).length) {
             strategyLegSessionsRef.current = createStrategyLegSessions(selectedStrategies, config, liveBalance);
@@ -1115,12 +1158,13 @@ const DigitTradingLabInner = () => {
         });
 
         const results = await purchaseDigitContractsBatch(params, {
-            shouldContinue: () => runGenerationRef.current[ct] === generation && runningLoopRef.current[ct],
+            shouldContinue: () => isRunActive(ct, generation, runId),
+            signal: runContext.controller.signal,
         });
-        purchaseInFlightRef.current[ct] = false;
+        releasePurchaseOwnership();
         activeStrategyIdsRef.current.clear();
-        if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) {
-            hedgeBatchInFlightRef.current = false;
+        if (!isRunActive(ct, generation, runId)) {
+            releaseHedgeOwnership();
             return;
         }
 
@@ -1128,7 +1172,7 @@ const DigitTradingLabInner = () => {
             .map((result, index) => ({ result, strategy: selectedStrategies[index], params: params[index] }))
             .filter(leg => !leg.result.error && leg.result.contract_id);
         if (!successfulLegs.length) {
-            hedgeBatchInFlightRef.current = false;
+            releaseHedgeOwnership();
             runningLoopRef.current[ct] = false;
             const stopped = { ...sessionsRef.current[ct], isRunning: false, isWaitingForSettlement: false };
             sessionsRef.current = { ...sessionsRef.current, [ct]: stopped };
@@ -1214,7 +1258,8 @@ const DigitTradingLabInner = () => {
         const settledContracts: Record<string, Record<string, unknown> | null> = {};
         const finishBatch = () => {
             if (Object.keys(settledProfits).length !== successfulLegs.length) return;
-            hedgeBatchInFlightRef.current = false;
+            releaseHedgeOwnership();
+            if (!isRunActive(ct, generation, runId)) return;
             const balance = parseFloat(client.balance) || 0;
             const hedgeUpdate = applyHedgeBatchResults(
                 settledProfits,
@@ -1276,6 +1321,7 @@ const DigitTradingLabInner = () => {
                 result.contract_id,
                 (profit, settledContract) => {
                     strategySettlementUnsubsRef.current.delete(unsubscribe);
+                    if (!isRunActive(ct, generation, runId)) return;
                     settledProfits[strategy.id] = profit;
                     settledContracts[strategy.id] = settledContract;
                     const isWin = profit > 0;
@@ -1312,7 +1358,7 @@ const DigitTradingLabInner = () => {
             unsubscribe = subscription.unsubscribe;
             strategySettlementUnsubsRef.current.add(unsubscribe);
         });
-    }, [client.balance, client.loginid, currentCurrency, run_panel, scheduleTrade, updateSession]);
+    }, [client.balance, client.loginid, currentCurrency, isRunActive, run_panel, scheduleTrade, updateSession]);
 
     // ── Chained action: evaluate activation rules, advance state ──
     // ── Chained action: apply escape route after chain step settles ──
@@ -1539,6 +1585,9 @@ const DigitTradingLabInner = () => {
     }, [common]);
 
     const fireTrade = useCallback(async (ct: DigitContractType, generation = runGenerationRef.current[ct]) => {
+        const runContext = runContextRef.current[ct];
+        if (!runContext || !isRunActive(ct, generation, runContext.id)) return;
+        const runId = runContext.id;
         const config = configsRef.current[ct];
         const session = sessionsRef.current[ct];
         let currentBarrier = barrierRef.current;
@@ -1578,12 +1627,7 @@ const DigitTradingLabInner = () => {
         };
 
         // Guard: check runningLoopRef (immediate) — the authoritative stop signal
-        if (
-            runGenerationRef.current[ct] !== generation ||
-            (!config.prediction && ct !== 'strategy_builder') ||
-            !runningLoopRef.current[ct] ||
-            !session.isRunning
-        ) return;
+        if ((!config.prediction && ct !== 'strategy_builder') || !isRunActive(ct, generation, runId)) return;
 
         if (!tradeSymbol && !(ct === 'strategy_builder' && config.strategyAutoMarkets)) {
             emitError('Trading Lab is waiting for a selected market. Choose a market and start again.');
@@ -1740,7 +1784,7 @@ const DigitTradingLabInner = () => {
                 } else {
                     resolved = await resolveStrategySignal();
                 }
-                if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) {
+                if (!isRunActive(ct, generation, runId)) {
                     if (resolved) activeStrategyIdsRef.current.delete(resolved.strategy.id);
                     releaseStrategyReservation();
                     return;
@@ -1882,14 +1926,16 @@ const DigitTradingLabInner = () => {
             }
         }
 
-        if (
-            ct !== 'strategy_builder' &&
-            config.entryPoint.enabled &&
-            !(isContinuous && continuousExecutionReadyRef.current[ct]) &&
-            !(await evaluateFixedEntryPoint(ct, tradeSymbol, config))
-        ) {
-            if (!isFast) scheduleTrade(ct, generation, 250);
-            return;
+        if (ct !== 'strategy_builder' && config.entryPoint.enabled && !(isContinuous && continuousExecutionReadyRef.current[ct])) {
+            const entryPointMatched = await evaluateFixedEntryPoint(ct, tradeSymbol, config);
+            if (!isRunActive(ct, generation, runId)) {
+                if (strategyResolutionReserved) releaseStrategyReservation();
+                return;
+            }
+            if (!entryPointMatched) {
+                if (!isFast) scheduleTrade(ct, generation, 250);
+                return;
+            }
         }
 
         // Normal execution is result-serial. Medium and Fast keep their own
@@ -1932,6 +1978,12 @@ const DigitTradingLabInner = () => {
 
         // Mark purchase in-flight
         purchaseInFlightRef.current[ct] = true;
+        purchaseInFlightRunIdRef.current[ct] = runId;
+        const releasePurchaseOwnership = () => {
+            if (purchaseInFlightRunIdRef.current[ct] !== runId) return;
+            purchaseInFlightRunIdRef.current[ct] = null;
+            purchaseInFlightRef.current[ct] = false;
+        };
         const pathActionInFlightKey = triggeredStrategy && triggeredGroupId && triggeredActionIndex > 0
             ? `${triggeredStrategy.id}:${triggeredGroupId}:${triggeredActionIndex}`
             : '';
@@ -1955,8 +2007,8 @@ const DigitTradingLabInner = () => {
         let lastError = '';
         const maxRetries = 5;
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
-            if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) {
-                purchaseInFlightRef.current[ct] = false;
+            if (!isRunActive(ct, generation, runId)) {
+                releasePurchaseOwnership();
                 if (pathActionInFlightKey) pathActionInFlightRef.current.delete(pathActionInFlightKey);
                 if (triggeredStrategy) activeStrategyIdsRef.current.delete(triggeredStrategy.id);
                 return;
@@ -1970,7 +2022,8 @@ const DigitTradingLabInner = () => {
                 duration: tradeDuration,
                 durationUnit: tradeDurationUnit,
             }, {
-                shouldContinue: () => runGenerationRef.current[ct] === generation && runningLoopRef.current[ct],
+                shouldContinue: () => isRunActive(ct, generation, runId),
+                signal: runContext.controller.signal,
                 useHotProposal: isFast,
             });
             if (result && !result.error) break; // success
@@ -1984,19 +2037,19 @@ const DigitTradingLabInner = () => {
                 lastError.includes('Authorization required');
             if (isDefinitive || !shouldRetryPurchaseAttempt(lastError) || attempt === maxRetries) break;
             // Exponential backoff: 1s, 2s, 4s, 8s
-            await new Promise(r => setTimeout(r, 1000 * Math.pow(2, attempt - 1)));
+            const mayRetry = await waitForPurchaseRetry(1000 * Math.pow(2, attempt - 1), {
+                shouldContinue: () => isRunActive(ct, generation, runId),
+                signal: runContext.controller.signal,
+            });
+            if (!mayRetry) break;
         }
 
         // Clear purchase-in-flight immediately after API returns
-        purchaseInFlightRef.current[ct] = false;
+        releasePurchaseOwnership();
         if (triggeredStrategy) activeStrategyIdsRef.current.delete(triggeredStrategy.id);
 
         // Re-check running state after async purchase (may have been stopped)
-        if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) {
-            const currentGeneration = runGenerationRef.current[ct];
-            if (runningLoopRef.current[ct]) scheduleTrade(ct, currentGeneration, 0);
-            return;
-        }
+        if (!isRunActive(ct, generation, runId)) return;
 
         if (!result || result.error) {
             if (pathActionInFlightKey) pathActionInFlightRef.current.delete(pathActionInFlightKey);
@@ -2060,8 +2113,9 @@ const DigitTradingLabInner = () => {
                                     count: Math.max(1000, triggeredStrategy.actionBarrierLookback || 1000),
                                     adjust_start_time: 1,
                                 });
-                                if (histResp?.error) return;
+                                if (!isRunActive(ct, generation, runId) || histResp?.error) return;
                             }
+                            if (!isRunActive(ct, generation, runId) || continuousDigitStreamRef.current !== streamRef) return;
                             const rawPip = histResp?.pip_size
                                 ?? histResp?.history?.pip_size
                                 ?? (api_base?.pip_sizes as Record<string, number>)?.[tradeSymbol];
@@ -2075,18 +2129,22 @@ const DigitTradingLabInner = () => {
                                 const liveSession = sessionsRef.current.strategy_builder;
                                 const canOverlap = canOpenBeforeSettlement('fast', liveConfig.mmType);
                                 if (
+                                    isRunActive(ct, generation, runId) &&
                                     liveConfig.tickSpeed === 'fast' &&
                                     !purchaseInFlightRef.current.strategy_builder &&
                                     (canOverlap || !liveSession.isWaitingForSettlement)
                                 ) {
-                                    scheduleFastTrade('strategy_builder', runGenerationRef.current.strategy_builder);
+                                    scheduleFastTrade('strategy_builder', generation);
                                 }
                             };
 
                             // Subscribe to live ticks.
                             const subResp: any = await api_base.api?.send({ ticks: tradeSymbol, subscribe: 1 });
-                            if (subResp?.error) return;
                             const subId: string | null = subResp?.subscription?.id ?? null;
+                            if (!isRunActive(ct, generation, runId) || continuousDigitStreamRef.current !== streamRef || subResp?.error) {
+                                if (subId && api_base?.api) try { api_base.api.send({ forget: subId }); } catch { /* best-effort */ }
+                                return;
+                            }
                             streamRef.subscriptionId = subId;
 
                             // Process initial tick from subscription response.
@@ -2098,7 +2156,7 @@ const DigitTradingLabInner = () => {
 
                             // Listen for subsequent ticks.
                             streamRef.messageSubscription = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
-                                if (!runningLoopRef.current.strategy_builder) return;
+                                if (!isRunActive(ct, generation, runId) || continuousDigitStreamRef.current !== streamRef) return;
                                 if (data?.msg_type !== 'tick' || data?.tick?.symbol !== tradeSymbol) return;
                                 if (subId && data?.subscription?.id !== subId) return;
                                 if (data?.tick?.quote === undefined) return;
@@ -2249,8 +2307,9 @@ const DigitTradingLabInner = () => {
                 let countdownSecs = totalSeconds;
                 const countdownInterval = setInterval(() => {
                     countdownSecs -= 5;
-                    if (countdownSecs <= 0 || !runningLoopRef.current[ct]) {
+                    if (countdownSecs <= 0 || !isRunActive(ct, generation, runId)) {
                         clearInterval(countdownInterval);
+                        runIntervalsRef.current[ct].delete(countdownInterval);
                         return;
                     }
                     safeEmit('ui.log.success', {
@@ -2259,6 +2318,7 @@ const DigitTradingLabInner = () => {
                         message: `Contract closing in ${formatCountdown(countdownSecs)}`,
                     });
                 }, 5000);
+                runIntervalsRef.current[ct].add(countdownInterval);
             }
         }
 
@@ -2280,7 +2340,7 @@ const DigitTradingLabInner = () => {
             result.contract_id,
             (profit: number, settledContract: Record<string, unknown> | null) => {
                 strategySettlementUnsubsRef.current.delete(settlementUnsubscribe);
-                if (runGenerationRef.current[ct] !== generation) return;
+                if (!isRunActive(ct, generation, runId)) return;
                 openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
                 // Read LATEST config/session from refs
                 const latestConfig = configsRef.current[ct];
@@ -2499,7 +2559,7 @@ const DigitTradingLabInner = () => {
             tradeDurationUnit !== 't' ? 5000 : getSettlementPollInterval(config.tickSpeed),
             // onLiveUpdate: forward real-time contract updates to summary card's ProgressSlider
             isTicks ? undefined : (liveContract: Record<string, unknown>) => {
-                if (runGenerationRef.current[ct] !== generation || !runningLoopRef.current[ct]) return;
+                if (!isRunActive(ct, generation, runId)) return;
                 emitContract({
                     ...liveContract,
                     id: (liveContract as any).contract_id || result.contract_id,
@@ -2532,7 +2592,7 @@ const DigitTradingLabInner = () => {
 
         strategySettlementUnsubsRef.current.add(unsubscribe);
         if (!canOverlapContracts && !isMultipleStrategies) unsubRefs.current[ct] = unsubscribe;
-    }, [currentCurrency, client.balance, client.loginid, evaluateFixedEntryPoint, executeHedgeTrade, requestStrategyScannerRestart, resolvePathActionResult, resolveStrategySignal, run_panel, scheduleFastTrade, scheduleTrade, tickCount, updateSession]);
+    }, [currentCurrency, client.balance, client.loginid, evaluateFixedEntryPoint, executeHedgeTrade, isRunActive, requestStrategyScannerRestart, resolvePathActionResult, resolveStrategySignal, run_panel, scheduleFastTrade, scheduleTrade, tickCount, updateSession]);
 
     fireTradeRef.current = fireTrade;
 
@@ -2560,10 +2620,21 @@ const DigitTradingLabInner = () => {
         }
 
         const generation = runGenerationRef.current[ct] + 1;
+        runContextRef.current[ct]?.controller.abort();
         runGenerationRef.current[ct] = generation;
+        const controller = new AbortController();
+        runContextRef.current[ct] = { id: `${ct}:${Date.now()}:${++runSequenceRef.current}`, generation, controller };
         fastTradeRevisionRef.current[ct] = 0;
         fastTriggerRevisionRef.current[ct] = 0;
         clearHotProposalSubscriptions();
+        const staleTimer = nextTradeTimerRef.current[ct];
+        if (staleTimer) clearTimeout(staleTimer);
+        nextTradeTimerRef.current[ct] = null;
+        nextTradeDueAtRef.current[ct] = null;
+        runIntervalsRef.current[ct].forEach(interval => clearInterval(interval));
+        runIntervalsRef.current[ct].clear();
+        purchaseInFlightRef.current[ct] = false;
+        purchaseInFlightRunIdRef.current[ct] = null;
         runningLoopRef.current[ct] = true;
         openContractCountRef.current[ct] = 0;
         continuousExecutionReadyRef.current[ct] = false;
@@ -2647,8 +2718,17 @@ const DigitTradingLabInner = () => {
 
     // Stop trading
     const stopTrading = useCallback((ct: DigitContractType, fromDrawer = false) => {
+        const stoppedRunId = runContextRef.current[ct]?.id || null;
+        runContextRef.current[ct]?.controller.abort();
+        runContextRef.current[ct] = null;
         runGenerationRef.current[ct] += 1;
         runningLoopRef.current[ct] = false;
+        purchaseInFlightRef.current[ct] = false;
+        purchaseInFlightRunIdRef.current[ct] = null;
+        if (hedgeBatchRunIdRef.current === stoppedRunId) {
+            hedgeBatchRunIdRef.current = null;
+            hedgeBatchInFlightRef.current = false;
+        }
         clearHotProposalSubscriptions();
         strategySettlementUnsubsRef.current.forEach(unsubscribe => unsubscribe());
         strategySettlementUnsubsRef.current.clear();
@@ -2669,10 +2749,18 @@ const DigitTradingLabInner = () => {
         if (pendingTimer) clearTimeout(pendingTimer);
         nextTradeTimerRef.current[ct] = null;
         nextTradeDueAtRef.current[ct] = null;
+        runIntervalsRef.current[ct].forEach(interval => clearInterval(interval));
+        runIntervalsRef.current[ct].clear();
         conditionSnapshotRef.current[ct] = null;
         delete fixedEntrySmartStateRef.current[ct];
         delete fixedEntryManualRevisionRef.current[ct];
         if (ct === 'matches_differs') autoConditionResultRef.current = null;
+        if (ct === 'matches_differs') {
+            autoScannerCleanupRef.current();
+            singleMarketCleanupRef.current();
+            autoScannerSnapshotsRef.current = {};
+            singleMarketDigitsRef.current = [];
+        }
         if (ct === 'strategy_builder') {
             lastStrategySignalRef.current = {};
             pendingStrategySignalsRef.current = [];
@@ -2772,14 +2860,21 @@ const DigitTradingLabInner = () => {
     useEffect(() => {
         return () => {
             (Object.keys(runningLoopRef.current) as DigitContractType[]).forEach(k => {
+                runContextRef.current[k]?.controller.abort();
+                runContextRef.current[k] = null;
                 runGenerationRef.current[k] += 1;
                 runningLoopRef.current[k] = false;
                 purchaseInFlightRef.current[k] = false;
+                purchaseInFlightRunIdRef.current[k] = null;
                 const pendingTimer = nextTradeTimerRef.current[k];
                 if (pendingTimer) clearTimeout(pendingTimer);
                 nextTradeTimerRef.current[k] = null;
                 nextTradeDueAtRef.current[k] = null;
+                runIntervalsRef.current[k].forEach(interval => clearInterval(interval));
+                runIntervalsRef.current[k].clear();
             });
+            hedgeBatchRunIdRef.current = null;
+            hedgeBatchInFlightRef.current = false;
             Object.values(unsubRefs.current).forEach(unsub => unsub?.());
             strategySettlementUnsubsRef.current.forEach(unsubscribe => unsubscribe());
             strategySettlementUnsubsRef.current.clear();
@@ -2816,8 +2911,12 @@ const DigitTradingLabInner = () => {
 
         const targetSymbol = mdConfig.entryConditionMarket;
         if (!targetSymbol || !api_base?.api) return;
+        const runContext = runContextRef.current.matches_differs;
+        if (!runContext || !isRunActive('matches_differs', runContext.generation, runContext.id)) return;
+        const { generation, id: runId } = runContext;
 
         let active = true;
+        const isMonitorActive = () => active && isRunActive('matches_differs', generation, runId);
         const localDigits: number[] = [];
         let subId: string | null = null;
         let msgUnsub: { unsubscribe?: () => void } | null = null;
@@ -2832,7 +2931,7 @@ const DigitTradingLabInner = () => {
                     count: 500,
                     adjust_start_time: 1,
                 });
-                if (!active) return;
+                if (!isMonitorActive()) return;
                 if (!histResp?.error) {
                     (histResp?.history?.prices ?? []).forEach((price: number | string) => {
                         const digit = getLastDigitForSymbol(price, targetSymbol);
@@ -2841,13 +2940,17 @@ const DigitTradingLabInner = () => {
                     singleMarketDigitsRef.current = localDigits;
                 }
 
-                if (!active) return;
+                if (!isMonitorActive()) return;
 
                 // Subscribe to live ticks
                 const subResp: any = await api_base.api.send({ ticks: targetSymbol, subscribe: 1 });
-                if (!active || subResp?.error) return;
+                const returnedSubId: string | null = subResp?.subscription?.id ?? null;
+                if (!isMonitorActive() || subResp?.error) {
+                    if (returnedSubId && api_base?.api) try { api_base.api.send({ forget: returnedSubId }); } catch { /* best-effort */ }
+                    return;
+                }
 
-                subId = subResp?.subscription?.id ?? null;
+                subId = returnedSubId;
 
                 if (subResp?.tick?.quote !== undefined) {
                     const digit = getLastDigitForSymbol(subResp.tick.quote, targetSymbol);
@@ -2855,7 +2958,7 @@ const DigitTradingLabInner = () => {
                 }
 
                 msgUnsub = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
-                    if (!active) return;
+                    if (!isMonitorActive()) return;
                     if (data?.msg_type !== 'tick' || data?.tick?.symbol !== targetSymbol) return;
                     if (subId && data?.subscription?.id !== subId) return;
 
@@ -2887,16 +2990,13 @@ const DigitTradingLabInner = () => {
         };
 
         return () => { singleMarketCleanupRef.current(); };
-    }, [sessions.matches_differs.isRunning, configs.matches_differs.entryCondition, configs.matches_differs.entryConditionMarket, tickCount]);
+    }, [sessions.matches_differs.isRunning, configs.matches_differs.entryCondition, configs.matches_differs.entryConditionMarket, isRunActive, tickCount]);
 
     // ── Auto-market condition scanner for matches/differs ──
     // When entryConditionMarket === '__auto__', subscribes to ticks from all R_* markets
     // in PARALLEL (each on the SAME api_base WebSocket — Deriv supports multiple tick subs
     // on one connection). Checks condition on each. When triggered, sets autoConditionResultRef.
     // Uses api_base (NOT analysis_api) to avoid conflicting with useDigitStream's connection.
-    const autoScannerCleanupRef = useRef<() => void>(() => {});
-    const autoScannerSnapshotsRef = useRef<Record<string, DigitDistributionSnapshot>>({});
-
     useEffect(() => {
         const mdConfig = configsRef.current.matches_differs;
         if (mdConfig.entryCondition !== 'second_least_to_least' || mdConfig.entryConditionMarket !== '__auto__') {
@@ -2908,8 +3008,12 @@ const DigitTradingLabInner = () => {
             autoScannerCleanupRef.current();
             return;
         }
+        const runContext = runContextRef.current.matches_differs;
+        if (!runContext || !isRunActive('matches_differs', runContext.generation, runContext.id)) return;
+        const { generation, id: runId } = runContext;
 
         let active = true;
+        const isMonitorActive = () => active && isRunActive('matches_differs', generation, runId);
         const markets = digitMarkets;
         if (!markets.length) { autoScannerCleanupRef.current = () => {}; return; }
 
@@ -2923,7 +3027,7 @@ const DigitTradingLabInner = () => {
 
         // Subscribe to a single market — all markets run in parallel via Promise.all
         const subscribeMarket = async (market: { symbol: string; display_name: string }) => {
-            if (!active) return;
+            if (!isMonitorActive()) return;
             if (!api_base?.api) return;
             const localDigits: number[] = [];
 
@@ -2936,7 +3040,7 @@ const DigitTradingLabInner = () => {
                     count: 500,
                     adjust_start_time: 1,
                 });
-                if (!active) return;
+                if (!isMonitorActive()) return;
 
                 if (histResp?.error) return; // skip this market
 
@@ -2949,15 +3053,15 @@ const DigitTradingLabInner = () => {
                 const initialResult = checkSecondLeastToLeastCondition(localDigits, tickCount, null);
                 autoScannerSnapshotsRef.current[market.symbol] = initialResult.newSnapshot;
 
-                if (!active) return;
+                if (!isMonitorActive()) return;
 
                 // Step 2: Subscribe to live ticks on the SAME api_base connection
                 const subResp: any = await api_base.api.send({ ticks: market.symbol, subscribe: 1 });
-                if (!active) return;
-
-                if (subResp?.error) return; // skip this market
-
                 const subId: string | null = subResp?.subscription?.id ?? null;
+                if (!isMonitorActive() || subResp?.error) {
+                    if (subId && api_base?.api) try { api_base.api.send({ forget: subId }); } catch { /* best-effort */ }
+                    return;
+                }
 
                 // Process initial tick from subscribe response
                 if (subResp?.tick?.quote !== undefined) {
@@ -2967,7 +3071,7 @@ const DigitTradingLabInner = () => {
 
                 // Step 3: Listen for live ticks via api_base's onMessage
                 const msgSub = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
-                    if (!active || !runningLoopRef.current.matches_differs) return;
+                    if (!isMonitorActive()) return;
                     if (data?.msg_type !== 'tick' || data?.tick?.symbol !== market.symbol) return;
                     if (subId && data?.subscription?.id !== subId) return;
 
@@ -3019,7 +3123,7 @@ const DigitTradingLabInner = () => {
         };
 
         return () => { autoScannerCleanupRef.current(); };
-    }, [sessions.matches_differs.isRunning, configs.matches_differs.entryCondition, configs.matches_differs.entryConditionMarket, digitMarkets, tickCount]);
+    }, [sessions.matches_differs.isRunning, configs.matches_differs.entryCondition, configs.matches_differs.entryConditionMarket, digitMarkets, isRunActive, tickCount]);
 
     // Every auto-monitored market owns its history, candle cache, runtime state,
     // and subscription. Unsupported market/action pairs never reach execution.
@@ -3044,8 +3148,12 @@ const DigitTradingLabInner = () => {
             !enabledStrategies.length ||
             !api_base?.api
         ) return;
+        const runContext = runContextRef.current.strategy_builder;
+        if (!runContext || !isRunActive('strategy_builder', runContext.generation, runContext.id)) return;
+        const { generation, id: runId } = runContext;
 
         let active = true;
+        const isMonitorActive = () => active && isRunActive('strategy_builder', generation, runId);
         const marketStates: StrategyAutoMarketState[] = [];
         const requiredTickHistory = getStrategyRequiredTickHistory(enabledStrategies);
 
@@ -3068,7 +3176,7 @@ const DigitTradingLabInner = () => {
                     granularity,
                     adjust_start_time: 1,
                 });
-                if (!active || response?.error || !Array.isArray(response?.candles)) return;
+                if (!isMonitorActive() || response?.error || !Array.isArray(response?.candles)) return;
                 state.candles[cacheKey] = {
                     requestedCount,
                     nextRefreshEpoch: Math.floor(nowEpoch / granularity) * granularity + granularity,
@@ -3086,7 +3194,7 @@ const DigitTradingLabInner = () => {
         };
 
         const queueMarketEvaluation = (state: StrategyAutoMarketState) => {
-            if (!active) return;
+            if (!isMonitorActive()) return;
             if (state.evaluating) {
                 state.pendingEvaluation = true;
                 return;
@@ -3313,11 +3421,11 @@ const DigitTradingLabInner = () => {
                                     triggeredGroupIndex,
                                 });
                                 if (configsRef.current.strategy_builder.tickSpeed === 'fast') {
-                                    scheduleFastTrade('strategy_builder', runGenerationRef.current.strategy_builder);
+                                    scheduleFastTrade('strategy_builder', generation);
                                 }
                             }
                         }
-                    } while (active && state.pendingEvaluation);
+                    } while (isMonitorActive() && state.pendingEvaluation);
                 } finally {
                     state.evaluating = false;
                 }
@@ -3325,7 +3433,7 @@ const DigitTradingLabInner = () => {
         };
 
         const subscribeMarket = async (market: Awaited<ReturnType<typeof discoverStrategyMarkets>>[number]) => {
-            if (!active || !api_base?.api) return;
+            if (!isMonitorActive() || !api_base?.api) return;
             if (
                 executionSettings.mode === 'hedging' &&
                 !selectedStrategies.every(strategy => [
@@ -3350,7 +3458,7 @@ const DigitTradingLabInner = () => {
                     count: requiredTickHistory,
                     adjust_start_time: 1,
                 });
-                if (!active || historyResponse?.error) return;
+                if (!isMonitorActive() || historyResponse?.error) return;
 
                 const rawPrecision = historyResponse?.pip_size
                     ?? historyResponse?.history?.pip_size
@@ -3385,7 +3493,7 @@ const DigitTradingLabInner = () => {
 
                 const subscriptionResponse: any = await api_base.api.send({ ticks: market.symbol, subscribe: 1 });
                 const subscriptionId: string | null = subscriptionResponse?.subscription?.id ?? null;
-                if (!active || subscriptionResponse?.error) {
+                if (!isMonitorActive() || subscriptionResponse?.error) {
                     if (subscriptionId) {
                         try { api_base.api.send({ forget: subscriptionId }); } catch { /* best-effort */ }
                     }
@@ -3410,7 +3518,7 @@ const DigitTradingLabInner = () => {
                 }
 
                 state.messageSubscription = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
-                    if (!active || !runningLoopRef.current.strategy_builder) return;
+                    if (!isMonitorActive()) return;
                     if (data?.msg_type !== 'tick' || data?.tick?.symbol !== state.symbol) return;
                     if (state.subscriptionId && data?.subscription?.id !== state.subscriptionId) return;
                     if (data?.tick?.quote === undefined) return;
@@ -3443,17 +3551,17 @@ const DigitTradingLabInner = () => {
                 ...(strategy.chainedActions || []).map(action => action.action),
             ])));
             const discoveredMarkets = await discoverStrategyMarkets(requestedActions);
-            if (!active) return;
+            if (!isMonitorActive()) return;
             const markets = rotateAutoMarketsAfterSymbol(
                 discoveredMarkets,
                 lastAutoStrategyMarketRef.current,
             );
             const concurrency = 4;
-            for (let index = 0; index < markets.length && active; index += concurrency) {
+            for (let index = 0; index < markets.length && isMonitorActive(); index += concurrency) {
                 await Promise.all(markets.slice(index, index + concurrency).map(subscribeMarket));
-                if (active) setStrategyScannerMarketCount(marketStates.filter(state => state.subscriptionId).length);
+                if (isMonitorActive()) setStrategyScannerMarketCount(marketStates.filter(state => state.subscriptionId).length);
             }
-            if (active) setStrategyScannerReady(true);
+            if (isMonitorActive()) setStrategyScannerReady(true);
         };
 
         const cleanup = () => {
@@ -3483,6 +3591,7 @@ const DigitTradingLabInner = () => {
         sessions.strategy_builder.isRunning,
         strategies,
         strategyExecutionSettings,
+        isRunActive,
         scheduleFastTrade,
         strategyScannerGeneration,
     ]);
@@ -3495,17 +3604,24 @@ const DigitTradingLabInner = () => {
         if (mdConfig.entryCondition === 'none') return;
         if (mdConfig.tickSpeed === 'fast') return; // fast mode handles its own rescheduling
         if (!runningLoopRef.current.matches_differs) return;
+        const runContext = runContextRef.current.matches_differs;
+        if (!runContext || !isRunActive('matches_differs', runContext.generation, runContext.id)) return;
+        const { generation, id: runId } = runContext;
 
         const interval = setInterval(() => {
-            if (!runningLoopRef.current.matches_differs) return;
+            if (!isRunActive('matches_differs', generation, runId)) return;
             const session = sessionsRef.current.matches_differs;
             if (session.isWaitingForSettlement || session.isRunning === false) return;
             // Try to fire — the condition gate inside fireTrade will check and reschedule if not met
-            fireTrade('matches_differs');
+            fireTrade('matches_differs', generation);
         }, 1000);
+        runIntervalsRef.current.matches_differs.add(interval);
 
-        return () => clearInterval(interval);
-    }, [fireTrade, sessions.matches_differs.isRunning, configs.matches_differs.entryCondition, configs.matches_differs.entryConditionMarket, configs.matches_differs.tickSpeed]);
+        return () => {
+            clearInterval(interval);
+            runIntervalsRef.current.matches_differs.delete(interval);
+        };
+    }, [fireTrade, isRunActive, sessions.matches_differs.isRunning, configs.matches_differs.entryCondition, configs.matches_differs.entryConditionMarket, configs.matches_differs.tickSpeed]);
 
     // Reset session
     const resetSession = useCallback((ct: DigitContractType) => {

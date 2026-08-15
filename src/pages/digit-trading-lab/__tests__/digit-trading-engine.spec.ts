@@ -26,6 +26,7 @@ import {
     shouldRetryPurchaseAttempt,
     shouldResumeAnalysisAfterCycleReset,
     shouldUseChartFastTickDriver,
+    waitForPurchaseRetry,
 } from '../digit-trading-engine';
 
 const digitsFromCounts = (counts: number[]) => counts.flatMap((count, digit) => Array(count).fill(digit));
@@ -746,6 +747,33 @@ describe('Trading Lab proposal payloads', () => {
 
         expect(send).toHaveBeenCalledTimes(1);
         expect(result?.error).toContain('cancelled before buy');
+    });
+
+    it('uses the abort signal as a hard stop before a pending proposal can become a buy', async () => {
+        let resolveProposal: (value: unknown) => void = () => undefined;
+        const proposal = new Promise(resolve => { resolveProposal = resolve; });
+        const send = jest.fn((request: Record<string, unknown>) => request.proposal
+            ? proposal
+            : Promise.resolve({ buy: { contract_id: 'must-not-buy' } }));
+        (api_base as unknown as { api: { send: jest.Mock } }).api = { send };
+        const controller = new AbortController();
+
+        const pending = purchaseDigitContract({
+            symbol: 'R_100', currency: 'USD', stake: 0.35, contractType: 'DIGITEVEN', duration: 1,
+        }, { signal: controller.signal });
+        controller.abort();
+        resolveProposal({ proposal: { id: 'proposal-stop', ask_price: '0.35' } });
+        const result = await pending;
+
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(result?.error).toContain('cancelled before buy');
+    });
+
+    it('cancels a scheduled purchase retry immediately when the run is aborted', async () => {
+        const controller = new AbortController();
+        const pending = waitForPurchaseRetry(60_000, { signal: controller.signal });
+        controller.abort();
+        await expect(pending).resolves.toBe(false);
     });
 
     it('validates every hedge proposal before sending the buy requests', async () => {

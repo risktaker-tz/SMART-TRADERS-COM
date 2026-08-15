@@ -1204,7 +1204,31 @@ export interface DigitContractPurchaseResult {
 
 export interface PurchaseExecutionControl {
     shouldContinue?: () => boolean;
+    signal?: AbortSignal;
     useHotProposal?: boolean;
+}
+
+export function isPurchaseExecutionActive(control: PurchaseExecutionControl = {}): boolean {
+    if (control.signal?.aborted) return false;
+    if (!control.shouldContinue) return true;
+    try { return control.shouldContinue(); } catch { return false; }
+}
+
+export function waitForPurchaseRetry(delay: number, control: PurchaseExecutionControl = {}): Promise<boolean> {
+    if (!isPurchaseExecutionActive(control)) return Promise.resolve(false);
+    return new Promise(resolve => {
+        let settled = false;
+        const finish = (active: boolean) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            control.signal?.removeEventListener('abort', onAbort);
+            resolve(active);
+        };
+        const onAbort = () => finish(false);
+        const timer = setTimeout(() => finish(isPurchaseExecutionActive(control)), Math.max(0, delay));
+        control.signal?.addEventListener('abort', onAbort, { once: true });
+    });
 }
 
 type HotProposal = {
@@ -1343,6 +1367,9 @@ export async function purchaseDigitContract(
     params: DigitContractPurchaseParams,
     control: PurchaseExecutionControl = {},
 ): Promise<DigitContractPurchaseResult | null> {
+    if (!isPurchaseExecutionActive(control)) {
+        return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Purchase cancelled before proposal' };
+    }
     if (!api_base?.api) return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'API not connected' };
 
     // ── Step 1: Get a proposal (validates availability + gets price) ──
@@ -1353,9 +1380,15 @@ export async function purchaseDigitContract(
 
     try {
         const hotProposal = control.useHotProposal ? await takeHotProposal(params) : null;
+        if (!isPurchaseExecutionActive(control)) {
+            return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Purchase cancelled before proposal' };
+        }
         const proposalResp: any = hotProposal
             ? { proposal: { id: hotProposal.id, ask_price: hotProposal.askPrice } }
             : await api_base.api.send(proposalReq);
+        if (!isPurchaseExecutionActive(control)) {
+            return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Purchase cancelled before buy' };
+        }
         if (proposalResp?.error) {
             const errMsg = proposalResp.error.message || proposalResp.error.code || 'Proposal rejected';
             return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: `Proposal rejected: ${String(errMsg)}` };
@@ -1385,7 +1418,7 @@ export async function purchaseDigitContract(
         return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'No proposal ID received' };
     }
 
-    if (control.shouldContinue && !control.shouldContinue()) {
+    if (!isPurchaseExecutionActive(control)) {
         return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Purchase cancelled before buy' };
     }
 
@@ -1652,6 +1685,9 @@ export async function purchaseDigitContractsBatch(
     control: PurchaseExecutionControl = {},
 ): Promise<DigitContractPurchaseResult[]> {
     if (!params.length) return [];
+    if (!isPurchaseExecutionActive(control)) {
+        return params.map(() => ({ contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Hedge purchase cancelled before proposal' }));
+    }
     if (!api_base?.api) {
         return params.map(() => ({ contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'API not connected' }));
     }
@@ -1673,6 +1709,7 @@ export async function purchaseDigitContractsBatch(
     }
 
     const proposals = await Promise.all(params.map(async item => {
+        if (!isPurchaseExecutionActive(control)) return { error: 'Hedge purchase cancelled before proposal' };
         const request: Record<string, unknown> = {
             proposal: 1,
             amount: item.stake,
@@ -1688,6 +1725,7 @@ export async function purchaseDigitContractsBatch(
         }
         try {
             const response: any = await api_base.api.send(request);
+            if (!isPurchaseExecutionActive(control)) return { error: 'Hedge purchase cancelled before buy' };
             if (response?.error || !response?.proposal?.id) {
                 return { error: String(response?.error?.message || response?.error?.code || 'No proposal response') };
             }
@@ -1711,7 +1749,7 @@ export async function purchaseDigitContractsBatch(
         }));
     }
 
-    if (control.shouldContinue && !control.shouldContinue()) {
+    if (!isPurchaseExecutionActive(control)) {
         return params.map(() => ({
             contract_id: '',
             buy_price: 0,
@@ -1725,7 +1763,7 @@ export async function purchaseDigitContractsBatch(
         if (!('proposalId' in proposal)) {
             return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Hedge proposal unavailable' };
         }
-        if (control.shouldContinue && !control.shouldContinue()) {
+        if (!isPurchaseExecutionActive(control)) {
             return { contract_id: '', buy_price: 0, payout: 0, balance_after: 0, error: 'Hedge purchase cancelled before buy' };
         }
         try {
