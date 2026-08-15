@@ -1,5 +1,6 @@
 import {
     applyCustomHedgeLegTradeOptions,
+    combinePredictionHedgeConditionResults,
     matchesPredictionHedgeDigitCondition,
     matchesPredictionHedgeLandingRule,
     normalizePredictionHedgeCondition,
@@ -83,6 +84,46 @@ describe('prediction hedge custom IF conditions', () => {
                 count: 4,
             },
         });
+    });
+
+    it('migrates one legacy condition into the multi-condition runtime shape', () => {
+        const config = normalizePredictionHedgeConfig({
+            enabled: true,
+            mode: 'custom',
+            contracts: ['DIGITOVER', 'DIGITUNDER'],
+            entryTrigger: {
+                mode: 'strategy_condition',
+                condition: { operator: 'equal', value: 7 },
+            },
+        });
+
+        expect(config.entryTrigger.conditionLogic).toBe('all');
+        expect(config.entryTrigger.conditions).toHaveLength(1);
+        expect(config.entryTrigger.conditions[0]).toMatchObject({ operator: 'equal', value: 7 });
+        expect(config.entryTrigger.condition).toEqual(config.entryTrigger.conditions[0]);
+    });
+
+    it('normalizes multiple conditions and combines ALL or ANY without ambiguity', () => {
+        const config = normalizePredictionHedgeConfig({
+            enabled: true,
+            mode: 'custom',
+            contracts: ['DIGITOVER', 'DIGITUNDER'],
+            entryTrigger: {
+                mode: 'strategy_condition',
+                conditionLogic: 'any',
+                conditions: [
+                    { operator: 'equal', value: 2 },
+                    { operator: 'within_group', customGroup: '5,7,9' },
+                ],
+            },
+        });
+
+        expect(config.entryTrigger.conditionLogic).toBe('any');
+        expect(config.entryTrigger.conditions).toHaveLength(2);
+        expect(config.entryTrigger.condition).toEqual(config.entryTrigger.conditions[0]);
+        expect(combinePredictionHedgeConditionResults([true, false], 'all')).toBe(false);
+        expect(combinePredictionHedgeConditionResults([true, false], 'any')).toBe(true);
+        expect(combinePredictionHedgeConditionResults([], 'any')).toBe(false);
     });
 
     it('migrates recover-first as off and preserves it only when explicitly enabled', () => {

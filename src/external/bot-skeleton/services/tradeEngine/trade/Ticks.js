@@ -7,6 +7,7 @@ import { api_base } from '../../api/api-base';
 import { getDirection, getLastDigit } from '../utils/helpers';
 import { notify } from '../utils/broadcast';
 import {
+    combinePredictionHedgeConditionResults,
     matchesPredictionHedgeDigitCondition,
     matchesPredictionHedgeLandingRule,
     normalizePredictionHedgeCondition,
@@ -505,7 +506,20 @@ export default Engine =>
             }
 
             if (mode === 'strategy_condition') {
-                const condition = normalizePredictionHedgeCondition(config?.condition);
+                const conditions = (
+                    Array.isArray(config?.conditions) && config.conditions.length ? config.conditions : [config?.condition]
+                )
+                    .filter(Boolean)
+                    .slice(0, 20)
+                    .map(normalizePredictionHedgeCondition);
+                const conditionLogic = config?.conditionLogic === 'any' ? 'any' : 'all';
+                const stateOwner = runtime.stateContainer || this;
+                const statesProperty = runtime.stateContainer ? 'conditionStates' : 'universalEntryTriggerStates';
+                if (!stateOwner[statesProperty] || typeof stateOwner[statesProperty] !== 'object') {
+                    stateOwner[statesProperty] = {};
+                }
+                const conditionStates = stateOwner[statesProperty];
+                const evaluateCondition = (condition, conditionIndex) => {
                 const matchLookback = Math.max(
                     10,
                     Math.min(20000, Math.floor(Number(condition.matchLookback) || 1000))
@@ -586,7 +600,7 @@ export default Engine =>
 
                 const confirmation = String(condition.confirmation || 'none');
                 if (confirmation === 'none') {
-                    return rememberTrigger(setupMatched);
+                    return setupMatched;
                 }
 
                 const stateKey = JSON.stringify({
@@ -622,16 +636,14 @@ export default Engine =>
                     reappearanceLandingEnabled: condition.reappearanceLandingEnabled,
                     reappearanceLanding: condition.reappearanceLanding,
                 });
-                const stateContainer = runtime.stateContainer || this;
-                const stateProperty = runtime.stateContainer ? 'state' : 'universalEntryTriggerState';
-                if (!stateContainer[stateProperty] || stateContainer[stateProperty].key !== stateKey) {
-                    stateContainer[stateProperty] = { key: stateKey, phase: 'setup' };
+                if (!conditionStates[conditionIndex] || conditionStates[conditionIndex].key !== stateKey) {
+                    conditionStates[conditionIndex] = { key: stateKey, phase: 'setup' };
                 }
-                const triggerState = stateContainer[stateProperty];
+                const triggerState = conditionStates[conditionIndex];
                 const rawTick = this.getCachedLastTickRaw();
                 const tickKey = runtime.tickKey || `${rawTick?.epoch || ''}:${rawTick?.quote ?? currentDigit}`;
                 const resetTriggerState = () => {
-                    stateContainer[stateProperty] = null;
+                    delete conditionStates[conditionIndex];
                 };
                 const breakoutTicks = Math.max(1, Math.min(20, Math.floor(Number(condition.breakoutTicks) || 1)));
                 const reappearanceTicks = Math.max(
@@ -666,7 +678,7 @@ export default Engine =>
                         }
                         if (confirmation === 'breakout') {
                             resetTriggerState();
-                            return rememberTrigger(true);
+                            return true;
                         }
                         triggerState.phase = 'reappearance';
                         triggerState.remaining = reappearanceTicks;
@@ -699,7 +711,7 @@ export default Engine =>
                             return false;
                         }
                         resetTriggerState();
-                        return rememberTrigger(true);
+                        return true;
                     }
                     if (isNewTick) {
                         triggerState.lastTickKey = tickKey;
@@ -710,6 +722,14 @@ export default Engine =>
                     }
                 }
                 return false;
+                };
+
+                const conditionResults = conditions.map(evaluateCondition);
+                const matched = combinePredictionHedgeConditionResults(conditionResults, conditionLogic);
+                if (matched) {
+                    stateOwner[statesProperty] = {};
+                }
+                return rememberTrigger(matched);
             }
 
             return true;

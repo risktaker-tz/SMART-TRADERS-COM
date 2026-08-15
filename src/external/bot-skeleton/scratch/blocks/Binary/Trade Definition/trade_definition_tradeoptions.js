@@ -17,6 +17,7 @@ import { ensureDefaultStrategyTree, serializeStrategyPaths } from './trade_defin
 
 const MIN_CUSTOM_HEDGE_LEGS = 2;
 const MAX_CUSTOM_HEDGE_LEGS = 10;
+const MAX_HEDGE_ENTRY_CONDITIONS = 20;
 const DIGIT_PREDICTION_CONTRACTS = new Set(['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF']);
 const SELECTED_TICK_CONTRACTS = new Set(['TICKHIGH', 'TICKLOW']);
 const TICK_DURATION_CONTRACTS = new Set(['TICKHIGH', 'TICKLOW', 'RUNHIGH', 'RUNLOW']);
@@ -78,6 +79,80 @@ const normalizeCustomDigitGroupText = value =>
         .join(',');
 
 const validateCustomDigitGroup = value => normalizeCustomDigitGroupText(value) || null;
+
+const getAdditionalHedgeConditionNames = index => {
+    const prefix = `HEDGE_ENTRY_EXTRA_${index}`;
+    return {
+        prefix,
+        header: `${prefix}_HEADER`,
+        source: `${prefix}_SOURCE`,
+        digit: `${prefix}_DIGIT`,
+        value: `${prefix}_VALUE_INPUT`,
+        group: `${prefix}_GROUP_INPUT`,
+        match: `${prefix}_MATCH_INPUT`,
+        percentage: `${prefix}_PERCENTAGE`,
+        percentageValue: `${prefix}_PERCENTAGE_VALUE_INPUT`,
+        percentageTarget: `${prefix}_PERCENTAGE_TARGET_INPUT`,
+        percentageLastDigit: `${prefix}_PERCENTAGE_LAST_DIGIT`,
+        percentageLastDigitRule: `${prefix}_PERCENTAGE_LAST_DIGIT_RULE`,
+        confirmation: `${prefix}_CONFIRMATION`,
+        confirmationLimits: `${prefix}_CONFIRMATION_LIMITS`,
+        breakoutToggle: `${prefix}_BREAKOUT_TOGGLE`,
+        breakoutRule: `${prefix}_BREAKOUT_RULE`,
+        reappearanceToggle: `${prefix}_REAPPEARANCE_TOGGLE`,
+        reappearanceRule: `${prefix}_REAPPEARANCE_RULE`,
+    };
+};
+
+const serializeAdditionalPredictionHedgeCondition = (block, index) => {
+    const prefix = `HEDGE_ENTRY_EXTRA_${index}_`;
+    const value = suffix => block.getFieldValue(`${prefix}${suffix}`);
+    const digit = suffix => Math.max(0, Math.min(9, Number(value(suffix)) || 0));
+    const lookback = (suffix, fallback = 1000) =>
+        Math.max(10, Math.min(20000, Number(value(suffix)) || fallback));
+    const groupSize = suffix => Math.max(1, Math.min(10, Number(value(suffix)) || 2));
+    const landing = stage => ({
+        type: value(`${stage}_LANDING_TYPE`) || 'any',
+        value: digit(`${stage}_LANDING_VALUE`),
+        rank: value(`${stage}_LANDING_RANK`) || 'most_1',
+        lookback: lookback(`${stage}_LANDING_LOOKBACK`),
+        groupSize: groupSize(`${stage}_LANDING_GROUP_SIZE`),
+    });
+
+    return {
+        source: value('SOURCE') || 'digits',
+        count: Math.max(1, Math.min(20000, Number(value('COUNT')) || 2)),
+        countMode: value('COUNT_MODE') || 'exact',
+        operator: value('OPERATOR') || 'equal',
+        value: digit('VALUE'),
+        groupPreset: 'custom',
+        customGroup: normalizeCustomDigitGroupText(value('CUSTOM_GROUP')) || DEFAULT_HEDGE_ENTRY_DIGIT_GROUP,
+        matchTarget: value('MATCH_TARGET') || 'custom',
+        matchDigit: digit('MATCH_DIGIT'),
+        matchLookback: lookback('MATCH_LOOKBACK'),
+        matchGroupSize: groupSize('MATCH_GROUP_SIZE'),
+        percentageLookback: lookback('PERCENTAGE_LOOKBACK'),
+        percentageOrder: value('PERCENTAGE_ORDER') || 'most',
+        percentageRank: Math.max(1, Math.min(10, Number(value('PERCENTAGE_RANK')) || 1)),
+        percentageOperator: value('PERCENTAGE_OPERATOR') || 'equal',
+        percentageValue: digit('PERCENTAGE_VALUE'),
+        percentageTarget: value('PERCENTAGE_TARGET') || 'custom',
+        percentageTargetDigit: digit('PERCENTAGE_TARGET_DIGIT'),
+        percentageTargetGroupSize: groupSize('PERCENTAGE_TARGET_GROUP_SIZE'),
+        percentageTolerance: Math.max(0, Math.min(100, Number(value('PERCENTAGE_TOLERANCE')) || 0.2)),
+        percentageLastDigitEnabled: value('PERCENTAGE_LAST_DIGIT_ENABLED') === 'TRUE',
+        percentageLastDigitTarget: value('PERCENTAGE_LAST_DIGIT_TARGET') || 'custom',
+        percentageLastDigitValue: digit('PERCENTAGE_LAST_DIGIT_VALUE'),
+        percentageLastDigitGroupSize: groupSize('PERCENTAGE_LAST_DIGIT_GROUP_SIZE'),
+        confirmation: value('CONFIRMATION') || 'none',
+        breakoutTicks: Math.max(1, Math.min(20, Number(value('BREAKOUT_TICKS')) || 1)),
+        reappearanceTicks: Math.max(1, Math.min(20, Number(value('REAPPEARANCE_TICKS')) || 1)),
+        breakoutLandingEnabled: value('BREAKOUT_LANDING_ENABLED') === 'TRUE',
+        breakoutLanding: landing('BREAKOUT'),
+        reappearanceLandingEnabled: value('REAPPEARANCE_LANDING_ENABLED') === 'TRUE',
+        reappearanceLanding: landing('REAPPEARANCE'),
+    };
+};
 
 const predictionContractOptions = () => {
     const seen = new Set();
@@ -1033,6 +1108,31 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             .appendField(localize('ticks'), 'HEDGE_ENTRY_REAPPEARANCE_LANDING_TICKS_LABEL')
             .appendField(localize('group size'), 'HEDGE_ENTRY_REAPPEARANCE_LANDING_GROUP_LABEL')
             .appendField(new window.Blockly.FieldNumber(2, 1, 10, 1), 'HEDGE_ENTRY_REAPPEARANCE_LANDING_GROUP_SIZE');
+        this.appendDummyInput('HEDGE_ENTRY_CONDITION_CONTROLS')
+            .appendField(localize('Combine conditions with'))
+            .appendField(
+                new window.Blockly.FieldDropdown(
+                    [
+                        [localize('ALL'), 'all'],
+                        [localize('ANY'), 'any'],
+                    ],
+                    value => {
+                        window.setTimeout(() => this.updateAdditionalHedgeConditionLabels(value), 0);
+                        return value;
+                    }
+                ),
+                'HEDGE_ENTRY_CONDITION_LOGIC'
+            )
+            .appendField(
+                new window.Blockly.FieldImage(
+                    plusIconDark,
+                    25,
+                    25,
+                    '+',
+                    this.addPredictionHedgeCondition.bind(this)
+                ),
+                'HEDGE_ENTRY_CONDITION_ADD'
+            );
         this.appendDummyInput('HEDGE_CHECK_CONDITIONS')
             .appendField(new window.Blockly.FieldCheckbox('TRUE'), 'HEDGE_CHECK_CONDITIONS_EACH_TRADE')
             .appendField(localize('Check entry conditions for each trade'));
@@ -1046,8 +1146,404 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         for (let index = MIN_CUSTOM_HEDGE_LEGS; index < this.customHedgeLegCount_; index++) {
             this.appendCustomHedgeLeg(index);
         }
+        this.predictionHedgeConditionCount_ = Math.max(1, Number(this.predictionHedgeConditionCount_) || 1);
+        for (let index = 1; index < this.predictionHedgeConditionCount_; index++) {
+            this.appendAdditionalHedgeCondition(index);
+        }
+        this.alignAdditionalHedgeConditionInputs();
         this.alignCustomHedgeLegInputs();
         this.updateAllHedgeLegMoneyManagementFields();
+    },
+    appendAdditionalHedgeCondition(index, values = {}) {
+        const names = getAdditionalHedgeConditionNames(index);
+        if (this.getInput(names.header)) return;
+        const field = suffix => `${names.prefix}_${suffix}`;
+        const refresh = () => window.setTimeout(() => this.updateAdditionalHedgeConditionFields(index), 0);
+
+        this.appendDummyInput(names.header)
+            .appendField(localize('AND IF'), field('LOGIC_LABEL'))
+            .appendField(localize('Condition {{number}}', { number: index + 1 }))
+            .appendField(
+                new window.Blockly.FieldDropdown(
+                    [
+                        [localize('Digits'), 'digits'],
+                        [localize('Digit percentage'), 'percentage'],
+                    ],
+                    value => {
+                        window.setTimeout(() => this.updateAdditionalHedgeConditionFields(index, value), 0);
+                        return value;
+                    }
+                ),
+                field('SOURCE')
+            )
+            .appendField(
+                new window.Blockly.FieldImage(plusIconDark, 25, 25, '+', this.addPredictionHedgeCondition.bind(this)),
+                field('ADD')
+            )
+            .appendField(
+                new window.Blockly.FieldImage(
+                    minusIconDark,
+                    25,
+                    25,
+                    '-',
+                    this.removePredictionHedgeCondition.bind(this, index)
+                ),
+                field('REMOVE')
+            );
+        this.appendDummyInput(names.digit)
+            .appendField(localize('LAST'))
+            .appendField(new window.Blockly.FieldNumber(2, 1, 20000, 1), field('COUNT'))
+            .appendField(
+                new window.Blockly.FieldDropdown([
+                    [localize('Exact'), 'exact'],
+                    [localize('or More'), 'at_least'],
+                ]),
+                field('COUNT_MODE')
+            )
+            .appendField(localize('digits ARE'))
+            .appendField(
+                new window.Blockly.FieldDropdown(
+                    [
+                        [localize('Equal to X'), 'equal'],
+                        [localize('Not equal to X'), 'not_equal'],
+                        [localize('Even'), 'even'],
+                        [localize('Odd'), 'odd'],
+                        [localize('Over X'), 'over'],
+                        [localize('Under X'), 'under'],
+                        [localize('Above barrier X'), 'above_barrier'],
+                        [localize('Below barrier X'), 'below_barrier'],
+                        [localize('Match'), 'match'],
+                        [localize('Within group'), 'within_group'],
+                    ],
+                    value => {
+                        refresh();
+                        return value;
+                    }
+                ),
+                field('OPERATOR')
+            );
+        this.appendDummyInput(names.value)
+            .appendField(localize('X'))
+            .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), field('VALUE'));
+        this.appendDummyInput(names.group)
+            .appendField(localize('digits'))
+            .appendField(
+                new window.Blockly.FieldTextInput(DEFAULT_HEDGE_ENTRY_DIGIT_GROUP, validateCustomDigitGroup),
+                field('CUSTOM_GROUP')
+            );
+        this.appendDummyInput(names.match)
+            .appendField(localize('Match'))
+            .appendField(
+                new window.Blockly.FieldDropdown(rankedDigitMatchOptions(), value => {
+                    refresh();
+                    return value;
+                }),
+                field('MATCH_TARGET')
+            )
+            .appendField(localize('digit'), field('MATCH_DIGIT_LABEL'))
+            .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), field('MATCH_DIGIT'))
+            .appendField(localize('using last'), field('MATCH_LOOKBACK_LABEL'))
+            .appendField(new window.Blockly.FieldNumber(1000, 10, 20000, 1), field('MATCH_LOOKBACK'))
+            .appendField(localize('ticks'), field('MATCH_TICKS_LABEL'))
+            .appendField(localize('group size'), field('MATCH_GROUP_LABEL'))
+            .appendField(new window.Blockly.FieldNumber(2, 1, 10, 1), field('MATCH_GROUP_SIZE'));
+        this.appendDummyInput(names.percentage)
+            .appendField(localize('In last'))
+            .appendField(new window.Blockly.FieldNumber(1000, 10, 20000, 1), field('PERCENTAGE_LOOKBACK'))
+            .appendField(localize('ticks'))
+            .appendField(new window.Blockly.FieldDropdown(digitRankOrdinalOptions()), field('PERCENTAGE_RANK'))
+            .appendField(
+                new window.Blockly.FieldDropdown([
+                    [localize('most appearing'), 'most'],
+                    [localize('least appearing'), 'least'],
+                ]),
+                field('PERCENTAGE_ORDER')
+            )
+            .appendField(
+                new window.Blockly.FieldDropdown(
+                    [
+                        [localize('is equal to'), 'equal'],
+                        [localize('is not equal to'), 'not_equal'],
+                        [localize('is even'), 'even'],
+                        [localize('is odd'), 'odd'],
+                        [localize('is over'), 'over'],
+                        [localize('is under'), 'under'],
+                        [localize('matches digit / ranked digits'), 'match'],
+                        [localize('frequency is within X% of ranked digit'), 'frequency_within'],
+                    ],
+                    value => {
+                        refresh();
+                        return value;
+                    }
+                ),
+                field('PERCENTAGE_OPERATOR')
+            );
+        this.appendDummyInput(names.percentageValue)
+            .appendField(localize('digit'))
+            .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), field('PERCENTAGE_VALUE'));
+        this.appendDummyInput(names.percentageTarget)
+            .appendField(localize('Compare with'))
+            .appendField(
+                new window.Blockly.FieldDropdown(rankedDigitMatchOptions(), value => {
+                    refresh();
+                    return value;
+                }),
+                field('PERCENTAGE_TARGET')
+            )
+            .appendField(localize('digit'), field('PERCENTAGE_TARGET_DIGIT_LABEL'))
+            .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), field('PERCENTAGE_TARGET_DIGIT'))
+            .appendField(localize('group size'), field('PERCENTAGE_TARGET_GROUP_LABEL'))
+            .appendField(new window.Blockly.FieldNumber(2, 1, 10, 1), field('PERCENTAGE_TARGET_GROUP_SIZE'))
+            .appendField(localize('tolerance %'), field('PERCENTAGE_TOLERANCE_LABEL'))
+            .appendField(new window.Blockly.FieldNumber(0.2, 0, 100, 0.01), field('PERCENTAGE_TOLERANCE'));
+        this.appendDummyInput(names.percentageLastDigit)
+            .appendField(
+                new window.Blockly.FieldCheckbox('FALSE', value => {
+                    refresh();
+                    return value;
+                }),
+                field('PERCENTAGE_LAST_DIGIT_ENABLED')
+            )
+            .appendField(localize('and last digit matches'));
+        this.appendDummyInput(names.percentageLastDigitRule)
+            .appendField(
+                new window.Blockly.FieldDropdown(rankedDigitMatchOptions(), value => {
+                    refresh();
+                    return value;
+                }),
+                field('PERCENTAGE_LAST_DIGIT_TARGET')
+            )
+            .appendField(localize('custom digit'), field('PERCENTAGE_LAST_DIGIT_VALUE_LABEL'))
+            .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), field('PERCENTAGE_LAST_DIGIT_VALUE'))
+            .appendField(localize('group size'), field('PERCENTAGE_LAST_DIGIT_GROUP_LABEL'))
+            .appendField(new window.Blockly.FieldNumber(2, 1, 10, 1), field('PERCENTAGE_LAST_DIGIT_GROUP_SIZE'));
+        this.appendDummyInput(names.confirmation)
+            .appendField(localize('Then confirm'))
+            .appendField(
+                new window.Blockly.FieldDropdown(
+                    [
+                        [localize('No confirmation'), 'none'],
+                        [localize('Breakout from condition'), 'breakout'],
+                        [localize('Breakout and reappearance'), 'breakout_reappearance'],
+                    ],
+                    value => {
+                        refresh();
+                        return value;
+                    }
+                ),
+                field('CONFIRMATION')
+            );
+        this.appendDummyInput(names.confirmationLimits)
+            .appendField(localize('Breakout within'))
+            .appendField(new window.Blockly.FieldNumber(1, 1, 20, 1), field('BREAKOUT_TICKS'))
+            .appendField(localize('tick(s)'))
+            .appendField(localize('reappearance within'), field('REAPPEARANCE_LABEL'))
+            .appendField(new window.Blockly.FieldNumber(1, 1, 20, 1), field('REAPPEARANCE_TICKS'))
+            .appendField(localize('tick(s)'), field('REAPPEARANCE_TICKS_LABEL'));
+        this.appendDummyInput(names.breakoutToggle)
+            .appendField(
+                new window.Blockly.FieldCheckbox('FALSE', value => {
+                    refresh();
+                    return value;
+                }),
+                field('BREAKOUT_LANDING_ENABLED')
+            )
+            .appendField(localize('Enable breakout landing confirmation'));
+        this.appendAdditionalHedgeLandingRule(index, 'BREAKOUT', names.breakoutRule, refresh);
+        this.appendDummyInput(names.reappearanceToggle)
+            .appendField(
+                new window.Blockly.FieldCheckbox('FALSE', value => {
+                    refresh();
+                    return value;
+                }),
+                field('REAPPEARANCE_LANDING_ENABLED')
+            )
+            .appendField(localize('Enable reappearance landing confirmation'));
+        this.appendAdditionalHedgeLandingRule(index, 'REAPPEARANCE', names.reappearanceRule, refresh);
+
+        Object.entries(values).forEach(([suffix, value]) => {
+            if (value !== undefined && this.getField(field(suffix))) this.setFieldValue(String(value), field(suffix));
+        });
+        this.alignAdditionalHedgeConditionInputs();
+        this.updateAdditionalHedgeConditionFields(index);
+    },
+    appendAdditionalHedgeLandingRule(index, stage, inputName, refresh) {
+        const prefix = `HEDGE_ENTRY_EXTRA_${index}_${stage}_LANDING`;
+        this.appendDummyInput(inputName)
+            .appendField(localize(stage === 'BREAKOUT' ? 'Breakout lands on' : 'Reappearance lands on'))
+            .appendField(
+                new window.Blockly.FieldDropdown(hedgeLandingRuleOptions(), value => {
+                    refresh();
+                    return value;
+                }),
+                `${prefix}_TYPE`
+            )
+            .appendField(localize('X'), `${prefix}_VALUE_LABEL`)
+            .appendField(new window.Blockly.FieldNumber(0, 0, 9, 1), `${prefix}_VALUE`)
+            .appendField(localize('rank'), `${prefix}_RANK_LABEL`)
+            .appendField(
+                new window.Blockly.FieldDropdown(rankedDigitMatchOptions(), value => {
+                    refresh();
+                    return value;
+                }),
+                `${prefix}_RANK`
+            )
+            .appendField(localize('using last'), `${prefix}_LOOKBACK_LABEL`)
+            .appendField(new window.Blockly.FieldNumber(1000, 10, 20000, 1), `${prefix}_LOOKBACK`)
+            .appendField(localize('ticks'), `${prefix}_TICKS_LABEL`)
+            .appendField(localize('group size'), `${prefix}_GROUP_LABEL`)
+            .appendField(new window.Blockly.FieldNumber(2, 1, 10, 1), `${prefix}_GROUP_SIZE`);
+    },
+    alignAdditionalHedgeConditionInputs() {
+        if (!this.getInput('HEDGE_CHECK_CONDITIONS')) return;
+        for (let index = 1; index < (this.predictionHedgeConditionCount_ || 1); index++) {
+            Object.values(getAdditionalHedgeConditionNames(index)).forEach(inputName => {
+                if (inputName.endsWith(`_${index}`)) return;
+                if (this.getInput(inputName)) this.moveInputBefore(inputName, 'HEDGE_CHECK_CONDITIONS');
+            });
+        }
+    },
+    addPredictionHedgeCondition() {
+        if (
+            this.workspace.options.readOnly ||
+            window.Blockly.derivWorkspace.isFlyoutVisible ||
+            (this.predictionHedgeConditionCount_ || 1) >= MAX_HEDGE_ENTRY_CONDITIONS
+        ) {
+            return;
+        }
+        runGroupedEvents(false, () => {
+            const index = this.predictionHedgeConditionCount_ || 1;
+            this.predictionHedgeConditionCount_ = index + 1;
+            this.appendAdditionalHedgeCondition(index);
+            this.updateEntryTriggerFields('strategy_condition');
+            this.renderEfficiently();
+        });
+    },
+    getAdditionalHedgeConditionValues(index) {
+        const prefix = `HEDGE_ENTRY_EXTRA_${index}_`;
+        const values = {};
+        this.inputList.forEach(input =>
+            input.fieldRow.forEach(currentField => {
+                const name = currentField.name;
+                if (name?.startsWith(prefix)) values[name.slice(prefix.length)] = currentField.getValue();
+            })
+        );
+        return values;
+    },
+    removePredictionHedgeCondition(index) {
+        if (this.workspace.options.readOnly || window.Blockly.derivWorkspace.isFlyoutVisible || index < 1) return;
+        runGroupedEvents(false, () => {
+            const remaining = [];
+            for (let current = 1; current < (this.predictionHedgeConditionCount_ || 1); current++) {
+                if (current !== index) remaining.push(this.getAdditionalHedgeConditionValues(current));
+                Object.values(getAdditionalHedgeConditionNames(current)).forEach(name => this.removeInput(name, true));
+            }
+            this.predictionHedgeConditionCount_ = 1 + remaining.length;
+            remaining.forEach((values, offset) => this.appendAdditionalHedgeCondition(offset + 1, values));
+            this.updateEntryTriggerFields('strategy_condition');
+            this.renderEfficiently();
+        });
+    },
+    updateAdditionalHedgeConditionLabels(logic = this.getFieldValue('HEDGE_ENTRY_CONDITION_LOGIC') || 'all') {
+        for (let index = 1; index < (this.predictionHedgeConditionCount_ || 1); index++) {
+            this.getField(`HEDGE_ENTRY_EXTRA_${index}_LOGIC_LABEL`)?.setValue(
+                localize(logic === 'any' ? 'OR IF' : 'AND IF')
+            );
+        }
+        if (this.rendered) this.render();
+    },
+    updateAdditionalHedgeConditionFields(index, selectedSource) {
+        const names = getAdditionalHedgeConditionNames(index);
+        const field = suffix => `${names.prefix}_${suffix}`;
+        const active =
+            (this.getFieldValue('PREDICTION_MODE') || 'normal') === 'hedging' &&
+            (this.getFieldValue('HEDGE_ENTRY_TRIGGER_MODE') || 'none') === 'strategy_condition';
+        const source = selectedSource || this.getFieldValue(field('SOURCE')) || 'digits';
+        const operator = this.getFieldValue(field('OPERATOR')) || 'equal';
+        const matchTarget = this.getFieldValue(field('MATCH_TARGET')) || 'custom';
+        const percentageOperator = this.getFieldValue(field('PERCENTAGE_OPERATOR')) || 'equal';
+        const percentageTarget = this.getFieldValue(field('PERCENTAGE_TARGET')) || 'custom';
+        const lastDigitEnabled = this.getFieldValue(field('PERCENTAGE_LAST_DIGIT_ENABLED')) === 'TRUE';
+        const lastDigitTarget = this.getFieldValue(field('PERCENTAGE_LAST_DIGIT_TARGET')) || 'custom';
+        const confirmation = this.getFieldValue(field('CONFIRMATION')) || 'none';
+        const hasBreakout = confirmation === 'breakout' || confirmation === 'breakout_reappearance';
+        const hasReappearance = confirmation === 'breakout_reappearance';
+        const breakoutLanding = this.getFieldValue(field('BREAKOUT_LANDING_ENABLED')) === 'TRUE';
+        const reappearanceLanding = this.getFieldValue(field('REAPPEARANCE_LANDING_ENABLED')) === 'TRUE';
+
+        this.getInput(names.header)?.setVisible(active);
+        this.getInput(names.digit)?.setVisible(active && source === 'digits');
+        this.getInput(names.value)?.setVisible(active && source === 'digits' && HEDGE_ENTRY_VALUE_OPERATORS.has(operator));
+        this.getInput(names.group)?.setVisible(active && source === 'digits' && operator === 'within_group');
+        this.getInput(names.match)?.setVisible(active && source === 'digits' && operator === 'match');
+        this.getField(field('MATCH_DIGIT_LABEL'))?.setVisible(matchTarget === 'custom');
+        this.getField(field('MATCH_DIGIT'))?.setVisible(matchTarget === 'custom');
+        this.getField(field('MATCH_LOOKBACK_LABEL'))?.setVisible(matchTarget !== 'custom');
+        this.getField(field('MATCH_LOOKBACK'))?.setVisible(matchTarget !== 'custom');
+        this.getField(field('MATCH_TICKS_LABEL'))?.setVisible(matchTarget !== 'custom');
+        this.getField(field('MATCH_GROUP_LABEL'))?.setVisible(['top_group', 'bottom_group'].includes(matchTarget));
+        this.getField(field('MATCH_GROUP_SIZE'))?.setVisible(['top_group', 'bottom_group'].includes(matchTarget));
+        this.getInput(names.percentage)?.setVisible(active && source === 'percentage');
+        this.getInput(names.percentageValue)?.setVisible(
+            active && source === 'percentage' && ['equal', 'not_equal', 'over', 'under'].includes(percentageOperator)
+        );
+        const usesPercentageTarget = ['match', 'frequency_within'].includes(percentageOperator);
+        this.getInput(names.percentageTarget)?.setVisible(active && source === 'percentage' && usesPercentageTarget);
+        this.getField(field('PERCENTAGE_TARGET_DIGIT_LABEL'))?.setVisible(
+            percentageOperator === 'match' && percentageTarget === 'custom'
+        );
+        this.getField(field('PERCENTAGE_TARGET_DIGIT'))?.setVisible(
+            percentageOperator === 'match' && percentageTarget === 'custom'
+        );
+        this.getField(field('PERCENTAGE_TARGET_GROUP_LABEL'))?.setVisible(
+            percentageOperator === 'match' && ['top_group', 'bottom_group'].includes(percentageTarget)
+        );
+        this.getField(field('PERCENTAGE_TARGET_GROUP_SIZE'))?.setVisible(
+            percentageOperator === 'match' && ['top_group', 'bottom_group'].includes(percentageTarget)
+        );
+        this.getField(field('PERCENTAGE_TOLERANCE_LABEL'))?.setVisible(percentageOperator === 'frequency_within');
+        this.getField(field('PERCENTAGE_TOLERANCE'))?.setVisible(percentageOperator === 'frequency_within');
+        this.getInput(names.percentageLastDigit)?.setVisible(active && source === 'percentage');
+        this.getInput(names.percentageLastDigitRule)?.setVisible(active && source === 'percentage' && lastDigitEnabled);
+        this.getField(field('PERCENTAGE_LAST_DIGIT_VALUE_LABEL'))?.setVisible(lastDigitTarget === 'custom');
+        this.getField(field('PERCENTAGE_LAST_DIGIT_VALUE'))?.setVisible(lastDigitTarget === 'custom');
+        this.getField(field('PERCENTAGE_LAST_DIGIT_GROUP_LABEL'))?.setVisible(
+            ['top_group', 'bottom_group'].includes(lastDigitTarget)
+        );
+        this.getField(field('PERCENTAGE_LAST_DIGIT_GROUP_SIZE'))?.setVisible(
+            ['top_group', 'bottom_group'].includes(lastDigitTarget)
+        );
+        this.getInput(names.confirmation)?.setVisible(active);
+        this.getInput(names.confirmationLimits)?.setVisible(active && hasBreakout);
+        this.getField(field('REAPPEARANCE_LABEL'))?.setVisible(hasReappearance);
+        this.getField(field('REAPPEARANCE_TICKS'))?.setVisible(hasReappearance);
+        this.getField(field('REAPPEARANCE_TICKS_LABEL'))?.setVisible(hasReappearance);
+        this.getInput(names.breakoutToggle)?.setVisible(active && hasBreakout);
+        this.getInput(names.breakoutRule)?.setVisible(active && hasBreakout && breakoutLanding);
+        this.getInput(names.reappearanceToggle)?.setVisible(active && hasReappearance);
+        this.getInput(names.reappearanceRule)?.setVisible(active && hasReappearance && reappearanceLanding);
+        ['BREAKOUT', 'REAPPEARANCE'].forEach(stage => {
+            const type = this.getFieldValue(field(`${stage}_LANDING_TYPE`)) || 'any';
+            const rank = this.getFieldValue(field(`${stage}_LANDING_RANK`)) || 'most_1';
+            const ruleVisible = Boolean(this.getInput(stage === 'BREAKOUT' ? names.breakoutRule : names.reappearanceRule)?.isVisible());
+            const usesValue = ['exact', 'over', 'under', 'matches', 'differs'].includes(type);
+            const usesRank = type === 'ranked';
+            this.getField(field(`${stage}_LANDING_VALUE_LABEL`))?.setVisible(ruleVisible && usesValue);
+            this.getField(field(`${stage}_LANDING_VALUE`))?.setVisible(ruleVisible && usesValue);
+            this.getField(field(`${stage}_LANDING_RANK_LABEL`))?.setVisible(ruleVisible && usesRank);
+            this.getField(field(`${stage}_LANDING_RANK`))?.setVisible(ruleVisible && usesRank);
+            this.getField(field(`${stage}_LANDING_LOOKBACK_LABEL`))?.setVisible(ruleVisible && usesRank);
+            this.getField(field(`${stage}_LANDING_LOOKBACK`))?.setVisible(ruleVisible && usesRank);
+            this.getField(field(`${stage}_LANDING_TICKS_LABEL`))?.setVisible(ruleVisible && usesRank);
+            this.getField(field(`${stage}_LANDING_GROUP_LABEL`))?.setVisible(
+                ruleVisible && usesRank && ['top_group', 'bottom_group'].includes(rank)
+            );
+            this.getField(field(`${stage}_LANDING_GROUP_SIZE`))?.setVisible(
+                ruleVisible && usesRank && ['top_group', 'bottom_group'].includes(rank)
+            );
+        });
+        this.updateAdditionalHedgeConditionLabels();
+        if (this.rendered) this.render();
     },
     alignCustomHedgeLegInputs() {
         if (!this.getInput('HEDGE_ENTRY_TRIGGER')) return;
@@ -1257,6 +1753,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             'HEDGE_ENTRY_BREAKOUT_LANDING_RULE',
             'HEDGE_ENTRY_REAPPEARANCE_LANDING_TOGGLE',
             'HEDGE_ENTRY_REAPPEARANCE_LANDING_RULE',
+            'HEDGE_ENTRY_CONDITION_CONTROLS',
             'HEDGE_CHECK_CONDITIONS',
             'HEDGE_RECOVER_FIRST',
             'HEDGE_AUTO_MARKET_MONITOR',
@@ -1264,6 +1761,9 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         for (let index = MIN_CUSTOM_HEDGE_LEGS; index < (this.customHedgeLegCount_ || 2); index++) {
             const names = getCustomHedgeLegFieldNames(index);
             inputNames.push(names.input, names.optionsInput, names.moneyInput, names.recoveryInput);
+        }
+        for (let index = 1; index < (this.predictionHedgeConditionCount_ || 1); index++) {
+            Object.values(getAdditionalHedgeConditionNames(index)).forEach(name => inputNames.push(name));
         }
         inputNames.forEach(name => this.removeInput(name, true));
     },
@@ -1454,11 +1954,15 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             this.getFieldValue('HEDGE_ENTRY_PERCENTAGE_TARGET_VALUE') || 'custom'
         );
         this.getInput('HEDGE_ENTRY_CONFIRMATION')?.setVisible(hedging && mode === 'strategy_condition');
+        this.getInput('HEDGE_ENTRY_CONDITION_CONTROLS')?.setVisible(hedging && mode === 'strategy_condition');
         this.updateEntryConfirmationFields(
             hedging && mode === 'strategy_condition'
                 ? this.getFieldValue('HEDGE_ENTRY_CONFIRMATION_MODE') || 'none'
                 : 'none'
         );
+        for (let index = 1; index < (this.predictionHedgeConditionCount_ || 1); index++) {
+            this.updateAdditionalHedgeConditionFields(index);
+        }
         if (this.rendered) this.render();
     },
     updatePercentageConditionFields(
@@ -1925,6 +2429,10 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             MAX_CUSTOM_HEDGE_LEGS,
             Math.max(MIN_CUSTOM_HEDGE_LEGS, Number(xmlElement.getAttribute('custom_hedge_legs')) || 2)
         );
+        this.predictionHedgeConditionCount_ = Math.min(
+            MAX_HEDGE_ENTRY_CONDITIONS,
+            Math.max(1, Number(xmlElement.getAttribute('hedge_entry_conditions')) || 1)
+        );
 
         if (has_first_barrier && has_second_barrier) {
             this.createBarrierInputs({ values: [1, -1] }); // These values are overwritten with XML values.
@@ -1946,6 +2454,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         container.setAttribute('prediction_mode', this.getFieldValue('PREDICTION_MODE') || 'normal');
         container.setAttribute('hedge_mode', this.getFieldValue('HEDGE_MODE') || 'standard');
         container.setAttribute('custom_hedge_legs', this.customHedgeLegCount_ || 2);
+        container.setAttribute('hedge_entry_conditions', this.predictionHedgeConditionCount_ || 1);
 
         return container;
     },
@@ -2288,6 +2797,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
                 : block.getFieldValue('HEDGE_ENTRY_RANK_ORDER') || 'most',
         rank: Math.max(1, Math.min(10, Number(block.getFieldValue('HEDGE_ENTRY_RANK_INDEX')) || 1)),
         groupSize: Math.max(2, Math.min(10, Number(block.getFieldValue('HEDGE_ENTRY_GROUP_SIZE')) || 2)),
+        conditionLogic: block.getFieldValue('HEDGE_ENTRY_CONDITION_LOGIC') === 'any' ? 'any' : 'all',
         condition: {
             source: block.getFieldValue('HEDGE_ENTRY_CONDITION_SOURCE_VALUE') || 'digits',
             count: Math.max(1, Math.min(20000, Number(block.getFieldValue('HEDGE_ENTRY_CONDITION_COUNT')) || 2)),
@@ -2379,6 +2889,13 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
             : default_auto_market_supported && block.getFieldValue('DEFAULT_AUTO_MARKET_MONITOR_ENABLED') === 'TRUE',
         strategyConfig: default_strategy_config,
     };
+    integrated_entry_trigger.conditions = [
+        integrated_entry_trigger.condition,
+        ...Array.from(
+            { length: Math.max(0, (block.predictionHedgeConditionCount_ || 1) - 1) },
+            (_, offset) => serializeAdditionalPredictionHedgeCondition(block, offset + 1)
+        ),
+    ];
     synchronized_entry_config.strategySignature = JSON.stringify({
         entryTrigger: integrated_entry_trigger,
         selectedContract: selected_contract,

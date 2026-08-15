@@ -181,6 +181,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.configuredHedgePurchasePending = false;
         this.configuredHedgeLegRecovery = null;
         this.universalEntryTriggerState = null;
+        this.universalEntryTriggerStates = null;
         this.synchronizedEntryConfig = null;
         this.synchronizedEntryRuntimeSignature = '';
         this.defaultBotExecutionConfig = null;
@@ -272,6 +273,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.clearSynchronizedSniperRuntime?.();
         this.clearCandleOpenRuntimeMonitors?.();
         this.universalEntryTriggerState = null;
+        this.universalEntryTriggerStates = null;
         this.defaultBotStrategyStates?.clear?.();
         this.defaultBotStrategyPendingExecution = null;
         this.defaultBotStrategyActiveContracts?.clear?.();

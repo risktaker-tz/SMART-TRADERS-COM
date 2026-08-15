@@ -115,18 +115,34 @@ export const normalizePredictionHedgeCondition = (condition = {}) => {
     };
 };
 
-export const normalizePredictionHedgeEntryTrigger = (entryTrigger = {}) => ({
-    mode: ENTRY_TRIGGER_MODES.has(entryTrigger.mode) ? entryTrigger.mode : 'none',
-    checkEachTrade: entryTrigger.checkEachTrade !== false,
-    recoverFirstBeforeRecheckingEntry: entryTrigger.recoverFirstBeforeRecheckingEntry === true,
-    digit: clampInteger(entryTrigger.digit, 0, 9, 0),
-    lookback: clampInteger(entryTrigger.lookback, 1, 20000, 1000),
-    order: ['most', 'least', 'top', 'bottom'].includes(entryTrigger.order) ? entryTrigger.order : 'most',
-    rank: clampInteger(entryTrigger.rank, 1, 10, 1),
-    groupSize: clampInteger(entryTrigger.groupSize, 2, 10, 2),
-    condition: normalizePredictionHedgeCondition(entryTrigger.condition),
-    autoMarketMonitor: entryTrigger.autoMarketMonitor === true,
-});
+export const combinePredictionHedgeConditionResults = (results = [], logic = 'all') => {
+    const normalizedResults = Array.isArray(results) ? results.map(Boolean) : [];
+    if (!normalizedResults.length) return false;
+    return logic === 'any' ? normalizedResults.some(Boolean) : normalizedResults.every(Boolean);
+};
+
+export const normalizePredictionHedgeEntryTrigger = (entryTrigger = {}) => {
+    const rawConditions =
+        Array.isArray(entryTrigger.conditions) && entryTrigger.conditions.length
+            ? entryTrigger.conditions
+            : [entryTrigger.condition || {}];
+    const conditions = rawConditions.slice(0, 20).map(normalizePredictionHedgeCondition);
+
+    return {
+        mode: ENTRY_TRIGGER_MODES.has(entryTrigger.mode) ? entryTrigger.mode : 'none',
+        checkEachTrade: entryTrigger.checkEachTrade !== false,
+        recoverFirstBeforeRecheckingEntry: entryTrigger.recoverFirstBeforeRecheckingEntry === true,
+        digit: clampInteger(entryTrigger.digit, 0, 9, 0),
+        lookback: clampInteger(entryTrigger.lookback, 1, 20000, 1000),
+        order: ['most', 'least', 'top', 'bottom'].includes(entryTrigger.order) ? entryTrigger.order : 'most',
+        rank: clampInteger(entryTrigger.rank, 1, 10, 1),
+        groupSize: clampInteger(entryTrigger.groupSize, 2, 10, 2),
+        conditionLogic: entryTrigger.conditionLogic === 'any' ? 'any' : 'all',
+        condition: conditions[0],
+        conditions,
+        autoMarketMonitor: entryTrigger.autoMarketMonitor === true,
+    };
+};
 
 export const matchesPredictionHedgeDigitCondition = (digit, condition = {}, sourceDigits = []) => {
     const numericDigit = Number(digit);
