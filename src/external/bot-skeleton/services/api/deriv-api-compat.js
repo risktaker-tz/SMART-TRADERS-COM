@@ -32,6 +32,16 @@ const normalizeError = response => {
     };
 };
 
+const shouldFallbackDirectBuy = error => {
+    const code = `${error?.code || ''}`.toLowerCase();
+    const message = `${error?.message || ''}`.toLowerCase();
+
+    return (
+        ['unrecognizedrequest', 'unsupportedoperation', 'notsupported'].includes(code) ||
+        (message.includes('not supported') && (message.includes('buy') || message.includes('parameter')))
+    );
+};
+
 const normalizeActiveSymbols = response => {
     if (!response?.active_symbols || !Array.isArray(response.active_symbols)) {
         return response;
@@ -824,6 +834,36 @@ class DerivV1CompatibilityClient {
     }
 
     async buyFromParameters(request) {
+        // The authenticated Options WebSocket accepts `buy: "1"` with contract
+        // parameters directly. Use that single request first so a normal default
+        // bot does not wait for an unnecessary proposal round trip.
+        const direct_response = await this.sendRaw(request);
+        const normalized_direct_response = normalizeResponse(direct_response);
+
+        if (normalized_direct_response?.buy?.transaction_id) {
+            return {
+                ...normalized_direct_response,
+                echo_req: request,
+            };
+        }
+
+        const direct_error = normalizeError(direct_response);
+        if (!direct_error) {
+            throw this.makeRequestError(
+                direct_response,
+                'WrongResponse',
+                'Deriv did not return a valid purchase transaction.',
+                request
+            );
+        }
+
+        if (!shouldFallbackDirectBuy(direct_error)) {
+            throw this.makeRequestError(direct_response, direct_error.code, direct_error.message, request);
+        }
+
+        // Retain the proven proposal-ID flow as a compatibility fallback when a
+        // server explicitly rejects parameter-based buying. An ambiguous response
+        // never falls through here, which prevents an accidental duplicate buy.
         const proposal_request = {
             proposal: 1,
             ...(request.parameters || {}),

@@ -222,6 +222,15 @@ const PriceDisplay = observer(() => {
 
         requestSubscribe(request, symbol);
 
+        // A reconnect creates a new independent quote API instance, so the old
+        // subscription ID cannot be reused. Re-subscribe immediately instead of
+        // leaving the header stale until the periodic health check runs.
+        const unsubscribeReconnect = price_display_api.subscribeReconnect(() => {
+            if (symbolRef.current !== symbol) return;
+            chartSubscriptionIdRef.current = null;
+            requestSubscribe(request, symbol);
+        });
+
         // Health check interval
         if (subscriptionCheckIntervalRef.current) {
             clearInterval(subscriptionCheckIntervalRef.current);
@@ -246,6 +255,7 @@ const PriceDisplay = observer(() => {
         }, 15000);
 
         return () => {
+            unsubscribeReconnect();
             if (subscriptionCheckIntervalRef.current) {
                 clearInterval(subscriptionCheckIntervalRef.current);
                 subscriptionCheckIntervalRef.current = null;
