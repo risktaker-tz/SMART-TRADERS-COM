@@ -3,6 +3,16 @@ export const getLatestWorkspace = (workspaces = []) =>
         .filter(workspace => workspace?.save_type && workspace?.xml)
         .sort((left, right) => Number(right.timestamp || 0) - Number(left.timestamp || 0))[0] || null;
 
+export const isUsedWorkspace = workspace => workspace?.has_run === true;
+
+export const getUsedWorkspaces = (workspaces = []) => workspaces.filter(isUsedWorkspace);
+
+export const findWorkspaceForSuccessfulRun = (workspaces = [], workspaceId = '', xml = '') => {
+    const matchingIdIndex = workspaces.findIndex(workspace => workspace?.id === workspaceId);
+    if (matchingIdIndex >= 0) return matchingIdIndex;
+    return workspaces.findIndex(workspace => workspace?.has_run === true && workspace?.xml === xml);
+};
+
 export const ACTIVE_WORKSPACE_SESSION_KEY = 'dbot_active_workspace_id';
 
 const resolveSessionStorage = storage => {

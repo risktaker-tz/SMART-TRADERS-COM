@@ -1,4 +1,3 @@
-import { saveWorkspaceToRecent } from '@/external/bot-skeleton/utils/local-storage';
 import { save_types } from '@/external/bot-skeleton/constants/save-type';
 import { DBOT_TABS } from '@/constants/bot-contents';
 import DBotStore from '@/external/bot-skeleton/scratch/dbot-store';
@@ -216,7 +215,6 @@ const loadBotBlockString = async (
             markWorkspaceAsProtectedBot(protectedRuntime);
         } else {
             clearProtectedBotRuntime();
-            await saveWorkspaceToRecent(loadedXml, save_types.LOCAL);
         }
     }
 

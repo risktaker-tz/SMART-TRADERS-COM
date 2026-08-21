@@ -1,7 +1,9 @@
 import {
     ACTIVE_WORKSPACE_SESSION_KEY,
+    findWorkspaceForSuccessfulRun,
     getLatestWorkspace,
     getSessionWorkspace,
+    getUsedWorkspaces,
     setSessionWorkspaceId,
 } from '../workspace-selection';
 
@@ -51,5 +53,26 @@ describe('recent workspace restoration', () => {
 
         expect(storage.setItem).toHaveBeenCalledWith(ACTIVE_WORKSPACE_SESSION_KEY, 'bot-1');
         expect(storage.removeItem).toHaveBeenCalledWith(ACTIVE_WORKSPACE_SESSION_KEY);
+    });
+
+    it('shows only workspaces that completed a successful purchase', () => {
+        expect(
+            getUsedWorkspaces([
+                { id: 'draft', has_run: false, xml: '<xml />' },
+                { id: 'legacy-draft', xml: '<xml />' },
+                { id: 'used', has_run: true, xml: '<xml />' },
+            ])
+        ).toEqual([{ id: 'used', has_run: true, xml: '<xml />' }]);
+    });
+
+    it('updates a stable bot record and deduplicates an identical successfully used bot', () => {
+        const workspaces = [
+            { id: 'used', has_run: true, xml: '<xml id="same" />' },
+            { id: 'draft', has_run: false, xml: '<xml id="draft" />' },
+        ];
+
+        expect(findWorkspaceForSuccessfulRun(workspaces, 'used', '<xml id="changed" />')).toBe(0);
+        expect(findWorkspaceForSuccessfulRun(workspaces, 'new-id', '<xml id="same" />')).toBe(0);
+        expect(findWorkspaceForSuccessfulRun(workspaces, 'new-id', '<xml id="new" />')).toBe(-1);
     });
 });

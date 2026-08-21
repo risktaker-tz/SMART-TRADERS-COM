@@ -42,6 +42,7 @@ export default class RunPanelStore {
     core: TStores;
     disposeReactionsFn: () => void;
     timer: NodeJS.Timeout | null;
+    saved_workspace_run_id = '';
 
     constructor(root_store: RootStore, core: TStores) {
         makeObservable(this, {
@@ -239,6 +240,7 @@ export default class RunPanelStore {
             ui.setPromptHandler(true);
             this.toggleDrawer(true);
             this.run_id = `run-${Date.now()}`;
+            this.saved_workspace_run_id = '';
 
             summary_card.clear();
             this.setContractStage(contract_stages.STARTING);
@@ -254,12 +256,6 @@ export default class RunPanelStore {
             chart_store.symbol !== dashboard.bot_builder_symbol
         ) {
             setTimeout(() => chart_store.onSymbolChange(dashboard.bot_builder_symbol), 0);
-        }
-        const saveWorkspaceWhenIdle = () => this.dbot.saveRecentWorkspace();
-        if ('requestIdleCallback' in window) {
-            window.requestIdleCallback(saveWorkspaceWhenIdle, { timeout: 2000 });
-        } else {
-            setTimeout(saveWorkspaceWhenIdle, 0);
         }
         this.setShowBotStopMessage(false);
     };
@@ -677,6 +673,15 @@ export default class RunPanelStore {
             case 'contract.purchase_received': {
                 this.is_contracy_buying_in_progress = false;
                 this.setContractStage(contract_stages.PURCHASE_RECEIVED);
+                if (this.run_id && this.saved_workspace_run_id !== this.run_id) {
+                    const successful_run_id = this.run_id;
+                    this.saved_workspace_run_id = successful_run_id;
+                    void Promise.resolve(
+                        this.dbot.saveRecentWorkspace({ force: true, mark_as_used: true })
+                    ).catch(() => {
+                        if (this.saved_workspace_run_id === successful_run_id) this.saved_workspace_run_id = '';
+                    });
+                }
                 break;
             }
             case 'contract.purchase_failed': {

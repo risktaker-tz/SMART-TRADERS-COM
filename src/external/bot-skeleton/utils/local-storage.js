@@ -4,13 +4,15 @@ import { getProtectedBotRuntime } from '../../../utils/protected-bot';
 import { config } from '../constants';
 import { save_types } from '../constants/save-type';
 import DBotStore from '../scratch/dbot-store';
+import { findWorkspaceForSuccessfulRun } from './workspace-selection';
 
 /**
  * Save workspace to localStorage
  * @param {String} save_type // constants/save_types.js (unsaved, local, googledrive)
  * @param {window.Blockly.Events} event // Blockly event object
  */
-export const saveWorkspaceToRecent = async (xml, save_type = save_types.UNSAVED) => {
+export const saveWorkspaceToRecent = async (xml, save_type = save_types.UNSAVED, options = {}) => {
+    const mark_as_used = options.mark_as_used === true;
     const protected_runtime = getProtectedBotRuntime();
     const xml_dom = convertStrategyToIsDbot(xml);
     // Ensure strategies don't go through expensive conversion.
@@ -20,19 +22,30 @@ export const saveWorkspaceToRecent = async (xml, save_type = save_types.UNSAVED)
         save_modal,
     } = DBotStore.instance;
 
-    const workspace_id = window.Blockly.derivWorkspace.current_strategy_id || window.Blockly.utils.idGenerator.genUid();
+    let workspace_id = window.Blockly.derivWorkspace.current_strategy_id || window.Blockly.utils.idGenerator.genUid();
     const workspaces = await getSavedWorkspaces();
     const current_xml = Blockly.Xml.domToText(xml_dom);
     const current_timestamp = Date.now();
-    const current_workspace_index = workspaces.findIndex(workspace => workspace.id === workspace_id);
+    let current_workspace_index = mark_as_used
+        ? findWorkspaceForSuccessfulRun(workspaces, workspace_id, current_xml)
+        : workspaces.findIndex(workspace => workspace.id === workspace_id);
+
+    if (current_workspace_index >= 0 && mark_as_used && workspaces[current_workspace_index].id !== workspace_id) {
+        workspace_id = workspaces[current_workspace_index].id;
+        window.Blockly.derivWorkspace.current_strategy_id = workspace_id;
+    }
 
     if (current_workspace_index >= 0) {
         const current_workspace = workspaces[current_workspace_index];
         current_workspace.xml = current_xml;
         current_workspace.name = save_modal.bot_name;
         current_workspace.timestamp = current_timestamp;
-        current_workspace.save_type = save_type;
+        current_workspace.save_type = mark_as_used && current_workspace.save_type ? current_workspace.save_type : save_type;
         current_workspace.smart_traders_protected_runtime = protected_runtime || null;
+        if (mark_as_used) {
+            current_workspace.has_run = true;
+            current_workspace.last_run_at = current_timestamp;
+        }
     } else {
         workspaces.push({
             id: workspace_id,
@@ -40,6 +53,8 @@ export const saveWorkspaceToRecent = async (xml, save_type = save_types.UNSAVED)
             name: save_modal.bot_name || config().default_file_name,
             xml: current_xml,
             save_type,
+            has_run: mark_as_used,
+            last_run_at: mark_as_used ? current_timestamp : 0,
             smart_traders_protected_runtime: protected_runtime || null,
         });
     }

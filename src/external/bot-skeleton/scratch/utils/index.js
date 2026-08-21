@@ -6,7 +6,6 @@ import { localize } from '@deriv-com/translations';
 import { config } from '../../constants/config';
 import { LogTypes } from '../../constants/messages';
 import { error_message_map } from '../../utils/error-config';
-import { saveWorkspaceToRecent } from '../../utils/local-storage';
 import { observer as globalObserver } from '../../utils/observer';
 import { removeLimitedBlocks } from '../../utils/workspace';
 import { removeNextTag, restoreNextTag } from '../../utils/block-id-protection';
@@ -283,7 +282,6 @@ export const load = async ({
                 workspace.clearUndo();
                 workspace.current_strategy_id = strategy_id || window.Blockly.utils.idGenerator.genUid();
                 setSessionWorkspaceId(workspace.current_strategy_id);
-                await saveWorkspaceToRecent(xml, from);
             }
         }
 

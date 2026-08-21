@@ -5,7 +5,7 @@ import ApiHelpers from '../services/api/api-helpers';
 import Interpreter from '../services/tradeEngine/utils/interpreter';
 import { compareXml, observer as globalObserver } from '../utils';
 import { getSavedWorkspaces, saveWorkspaceToRecent } from '../utils/local-storage';
-import { getSessionWorkspace, setSessionWorkspaceId } from '../utils/workspace-selection';
+import { setSessionWorkspaceId } from '../utils/workspace-selection';
 import { migrateStrategyConfirmationModes } from '../utils/strategy-confirmation-migration';
 import { isDbotRTL } from '../utils/workspace';
 import main_xml from './xml/main.xml';
@@ -28,7 +28,6 @@ class DBot {
      */
     async initWorkspace(public_path, store, api_helpers_store, is_mobile, is_dark_mode) {
         await loadBlockly(is_dark_mode);
-        const recent_files = await getSavedWorkspaces();
         this.interpreter = Interpreter();
 
         // eslint-disable-next-line @typescript-eslint/no-this-alias
@@ -181,19 +180,9 @@ class DBot {
 
                 const file_name = config().default_file_name;
 
-                // A new browser session starts from the true default bot. Only restore a
-                // workspace that was explicitly active in this same browser session.
-                const session_workspace = getSessionWorkspace(recent_files);
-
-                const xml_to_load = session_workspace
-                    ? session_workspace.xml
-                    : window.Blockly.derivWorkspace.strategy_to_load;
-                const bot_name = session_workspace
-                    ? session_workspace.name || file_name
-                    : file_name;
-                const strategy_id = session_workspace
-                    ? session_workspace.id
-                    : this.workspace.current_strategy_id;
+                const xml_to_load = window.Blockly.derivWorkspace.strategy_to_load;
+                const bot_name = file_name;
+                const strategy_id = this.workspace.current_strategy_id;
 
                 const event_group = `dbot-load${Date.now()}`;
                 window.Blockly.Events.setGroup(event_group);
@@ -245,16 +234,16 @@ class DBot {
 
     /** Saves the current workspace to local storage
      * and update saved status if strategy changes  */
-    async saveRecentWorkspace() {
+    async saveRecentWorkspace(options = {}) {
         const current_xml_dom = this?.workspace ? Blockly?.Xml?.workspaceToDom(this.workspace) : null;
         try {
             const recent_files = await getSavedWorkspaces();
-            if (current_xml_dom && this.isStrategyUpdated(current_xml_dom, recent_files)) {
-                await saveWorkspaceToRecent(current_xml_dom, save_types.UNSAVED);
+            if (current_xml_dom && (options.force === true || this.isStrategyUpdated(current_xml_dom, recent_files))) {
+                await saveWorkspaceToRecent(current_xml_dom, save_types.UNSAVED, options);
             }
         } catch (error) {
             globalObserver.emit('Error', error);
-            await saveWorkspaceToRecent(current_xml_dom, save_types.UNSAVED);
+            await saveWorkspaceToRecent(current_xml_dom, save_types.UNSAVED, options);
         }
     }
 

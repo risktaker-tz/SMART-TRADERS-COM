@@ -78,7 +78,7 @@ const AppWrapper = observer(() => {
         setActiveTour,
         setTourDialogVisibility,
     } = dashboard;
-    const { dashboard_strategies } = load_modal;
+    const { dashboard_strategies, resetBotBuilderStrategy } = load_modal;
     const {
         is_dialog_open,
         is_drawer_open,
@@ -577,6 +577,9 @@ const AppWrapper = observer(() => {
                 return;
             }
             // Handle regular tabs before More
+            if (tab_index === BOT_BUILDER && active_tab !== BOT_BUILDER) {
+                resetBotBuilderStrategy();
+            }
             setActiveTab(tab_index);
             const el_id = TAB_IDS[tab_index];
             if (el_id) {

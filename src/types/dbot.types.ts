@@ -8,7 +8,7 @@ export type TBotSkeleton = {
         // api_helpers_store: unknown,
         is_mobile: boolean
     ) => Promise<void>;
-    saveRecentWorkspace: () => void;
+    saveRecentWorkspace: (options?: { force?: boolean; mark_as_used?: boolean }) => Promise<void>;
     addBeforeRunFunction: (func: () => void) => void;
     shouldRunBot: () => boolean;
     runBot: () => void;

@@ -9,6 +9,7 @@ import Dialog from '@/components/shared_ui/dialog';
 import Text from '@/components/shared_ui/text';
 import { DBOT_TABS } from '@/constants/bot-contents';
 import { getSavedWorkspaces } from '@/external/bot-skeleton';
+import { getUsedWorkspaces } from '@/external/bot-skeleton/utils/workspace-selection';
 import { useStore } from '@/hooks/useStore';
 import { TStrategy } from '@/types';
 import { Localize, localize } from '@deriv-com/translations';
@@ -37,8 +38,8 @@ const HEADERS: THeader[] = [
     },
 ];
 
-export const getDashboardManageableStrategies = (strategies: { [key: string]: string }[] = []) =>
-    strategies.filter(strategy => {
+export const getDashboardManageableStrategies = (strategies: TStrategy[] = []) =>
+    getUsedWorkspaces(strategies).filter((strategy: TStrategy) => {
         const name = (strategy?.name || '').trim();
         const xml = (strategy?.xml || '').trim();
         const saveType = (strategy?.save_type || '').trim().toLowerCase();

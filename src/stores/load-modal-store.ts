@@ -8,6 +8,7 @@ import {
     saveWorkspaceToRecent,
 } from '@/external/bot-skeleton';
 import { DBOT_TABS } from '@/constants/bot-contents';
+import { config } from '@/external/bot-skeleton/constants/config';
 import { inject_workspace_options, updateXmlValues } from '@/external/bot-skeleton/scratch/utils';
 import { restoreNextTag } from '@/external/bot-skeleton/utils/block-id-protection';
 import { setSessionWorkspaceId } from '@/external/bot-skeleton/utils/workspace-selection';
@@ -323,6 +324,8 @@ export default class LoadModalStore {
                 workspace.strategy_to_load = workspace.cached_xml.main;
                 workspace.current_strategy_id = window.Blockly.utils.idGenerator.genUid();
                 workspace.clearUndo();
+                clearProtectedBotRuntime();
+                this.root_store.save_modal.updateBotName(config().default_file_name);
                 setSessionWorkspaceId(workspace.current_strategy_id);
                 this.selected_strategy_id = '';
                 this.current_workspace_id = workspace.current_strategy_id;
