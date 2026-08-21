@@ -19,9 +19,34 @@ export default Engine =>
         }
 
         handleOpenContract(contract) {
-            if (!contract || !this.expectedContractId(contract?.contract_id)) {
+            if (!contract) {
                 return;
             }
+
+            const contractId = String(contract.contract_id || '');
+            if (contractId && this.detachedRuntimeContractIds?.has(contractId)) {
+                const isSold = Boolean(
+                    contract.is_sold ||
+                        contract.status === 'sold' ||
+                        (contract.is_expired && contract.sell_price !== undefined)
+                );
+                broadcastContract({ accountID: api_base.account_info?.loginid, ...contract });
+                if (isSold) {
+                    contractStatus({
+                        id: 'contract.sold',
+                        data: contract.transaction_ids?.sell,
+                        contract,
+                    });
+                    globalObserver.emit('balance.refresh', {
+                        source: 'detached_runtime_contract_sold',
+                        contract_id: contract.contract_id,
+                    });
+                    this.detachedRuntimeContractIds.delete(contractId);
+                }
+                return;
+            }
+
+            if (!this.expectedContractId(contract.contract_id)) return;
 
             // With single source of truth, contract MUST be for active account.
             this.setContractFlags(contract);

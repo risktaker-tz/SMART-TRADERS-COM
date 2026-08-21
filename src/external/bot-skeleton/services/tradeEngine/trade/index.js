@@ -208,6 +208,9 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             throw createError('NotInitialized', localize('Bot.init is not called'));
         }
 
+        // Every explicit Start owns a new runtime. This invalidates delayed proposal
+        // retries, scanner callbacks, and queued signals left by the previous run.
+        this.beginRuntimeSession('bot-started');
         this.enableRuntimeMonitors();
 
         // CRITICAL: Update accountInfo before EVERY trade to ensure we use the current active account
@@ -278,6 +281,8 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.defaultBotStrategyPendingExecution = null;
         this.defaultBotStrategyActiveContracts?.clear?.();
         this.defaultBotStrategyImmediateExecution = null;
+        this.configuredHedgePurchasePending = false;
+        this.configuredHedgeBatchRetryCount = 0;
         if (this.predictionHedgeRecoveryController) {
             this.predictionHedgeRecoveryController.activeSymbol = '';
             this.predictionHedgeRecoveryController.marketStates.clear();

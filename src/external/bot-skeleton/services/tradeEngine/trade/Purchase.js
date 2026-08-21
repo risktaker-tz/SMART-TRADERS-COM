@@ -765,6 +765,54 @@ export default Engine =>
             });
         }
 
+        getPurchaseRuntimeSessionId() {
+            return Number(this.getRuntimeSessionId?.() ?? this.runtimeSessionId ?? 0) || 0;
+        }
+
+        isPurchaseRuntimeCurrent(runtimeSessionId) {
+            return (
+                Number(runtimeSessionId) === this.getPurchaseRuntimeSessionId() &&
+                !this.runtimeMonitorsStopped &&
+                !this.$scope?.stopped &&
+                !api_base.is_stopping &&
+                this.store?.getState?.().scope === BEFORE_PURCHASE
+            );
+        }
+
+        assertPurchaseRuntimeCurrent(runtimeSessionId) {
+            if (this.isPurchaseRuntimeCurrent(runtimeSessionId)) return;
+
+            const error = new Error('This purchase belongs to an inactive bot session.');
+            error.code = 'RuntimeSessionExpired';
+            throw error;
+        }
+
+        buyForRuntime(request, runtimeSessionId) {
+            this.assertPurchaseRuntimeCurrent(runtimeSessionId);
+            return this.buyWithFastContractStream(request);
+        }
+
+        recordLatePurchaseResponse(response, contractType, runtimeSessionId) {
+            const buy = response?.buy || response;
+            if (!buy?.contract_id) return response;
+
+            contractStatus({
+                id: 'contract.purchase_received',
+                data: buy.transaction_id,
+                buy,
+            });
+            this.detachedRuntimeContractIds = this.detachedRuntimeContractIds || new Set();
+            this.detachedRuntimeContractIds.add(String(buy.contract_id));
+            this.subscribeOpenContractSilently(buy.contract_id);
+            log(LogTypes.PURCHASE, { longcode: buy.longcode, transaction_id: buy.transaction_id });
+            this.logDefaultBotRuntime?.('late-purchase-response-isolated', {
+                contract: contractType,
+                contractId: buy.contract_id,
+                purchaseRuntimeSessionId: runtimeSessionId,
+            });
+            return response;
+        }
+
         subscribeOpenContractSilently(contractId) {
             if (!contractId) {
                 return;
@@ -2211,7 +2259,9 @@ export default Engine =>
                     : [{ contract: fallback_contract_type }];
             const autoMarketPurchase = this.beginPredictionHedgeAutoMarketPurchase?.();
             const clearPending = () => {
-                this.defaultBotStrategyPendingExecution = null;
+                if (this.defaultBotStrategyPendingExecution === pending) {
+                    this.defaultBotStrategyPendingExecution = null;
+                }
             };
 
             this.logDefaultBotRuntime?.('strategy-purchase-dispatch', {
@@ -2236,6 +2286,15 @@ export default Engine =>
                 return Promise.resolve();
             }
 
+            const runtimeSessionId = Number(runtime?.runtimeSessionId ?? this.getPurchaseRuntimeSessionId());
+            if (!this.isPurchaseRuntimeCurrent(runtimeSessionId)) {
+                this.logDefaultBotRuntime?.('stale-purchase-blocked', {
+                    contract: contract_type,
+                    purchaseRuntimeSessionId: runtimeSessionId,
+                });
+                return Promise.resolve();
+            }
+
             const autoMarketPurchase = runtime?.autoMarketPurchase || this.beginPredictionHedgeAutoMarketPurchase?.();
             const strategyAction = runtime?.strategyAction || null;
             const strategyExecution = runtime?.strategyExecution || null;
@@ -2253,9 +2312,11 @@ export default Engine =>
             }
             const finishAutoMarketPurchase = promise =>
                 autoMarketPurchase
-                    ? Promise.resolve(promise).finally(() =>
-                          this.completePredictionHedgeAutoMarketPurchase?.('single-purchase-request-finished')
-                      )
+                    ? Promise.resolve(promise).finally(() => {
+                          if (this.isPurchaseRuntimeCurrent(runtimeSessionId)) {
+                              this.completePredictionHedgeAutoMarketPurchase?.('single-purchase-request-finished');
+                          }
+                      })
                     : promise;
 
             this.logDefaultBotRuntime?.('purchase-dispatch', {
@@ -2273,6 +2334,9 @@ export default Engine =>
             }
 
             const onSuccess = response => {
+                if (!this.isPurchaseRuntimeCurrent(runtimeSessionId)) {
+                    return this.recordLatePurchaseResponse(response, contract_type, runtimeSessionId);
+                }
                 // Don't unnecessarily send a forget request for a purchased contract.
                 const { buy } = response;
 
@@ -2340,7 +2404,7 @@ export default Engine =>
                         // Update accountInfo and token to ensure we use the current active account
                         this.accountInfo = api_base.account_info;
                         this.token = api_base.token;
-                        return this.buyWithFastContractStream({ buy: id, price: askPrice }).catch(error => {
+                        return this.buyForRuntime({ buy: id, price: askPrice }, runtimeSessionId).catch(error => {
                             if (!isContinuityPurchaseError(error)) throw error;
 
                             // A streamed proposal can expire between selection and purchase. Retry the
@@ -2351,7 +2415,7 @@ export default Engine =>
                                 error: error?.error?.code || error?.code || error?.name || 'unknown',
                                 symbol: effectiveTradeOptions.symbol,
                             });
-                            return this.buyWithFastContractStream(directTradeOption);
+                            return this.buyForRuntime(directTradeOption, runtimeSessionId);
                         });
                     };
 
@@ -2401,7 +2465,7 @@ export default Engine =>
                 symbol: effectiveTradeOptions.symbol,
             });
             const action = () => {
-                return this.buyWithFastContractStream(trade_option);
+                return this.buyForRuntime(trade_option, runtimeSessionId);
             };
 
             this.isSold = false;
@@ -2562,6 +2626,14 @@ export default Engine =>
         }
         purchaseConfiguredContracts(fallback_contract_type, runtime = {}) {
             if (this.store.getState().scope !== BEFORE_PURCHASE) {
+                return Promise.resolve();
+            }
+
+            const runtimeSessionId = Number(runtime?.runtimeSessionId ?? this.getPurchaseRuntimeSessionId());
+            if (!this.isPurchaseRuntimeCurrent(runtimeSessionId)) {
+                this.logDefaultBotRuntime?.('stale-coordinated-purchase-blocked', {
+                    purchaseRuntimeSessionId: runtimeSessionId,
+                });
                 return Promise.resolve();
             }
 
@@ -2791,6 +2863,10 @@ export default Engine =>
             const createPurchasePromise = (contract_type, index) =>
                 new Promise((resolve, reject) => {
                     const onSuccess = response => {
+                        if (!this.isPurchaseRuntimeCurrent(runtimeSessionId)) {
+                            resolve(this.recordLatePurchaseResponse(response, contract_type, runtimeSessionId));
+                            return;
+                        }
                         const { buy } = response;
 
                         contractStatus({
@@ -2833,13 +2909,16 @@ export default Engine =>
 
                     // A hedge leg must never retry after its siblings have entered. A delayed
                     // single-leg retry creates a different entry tick and an unmanaged hedge.
-                    this.buyWithFastContractStream(coordinatedTradeOptions[index]).then(onSuccess).catch(onError);
+                    this.buyForRuntime(coordinatedTradeOptions[index], runtimeSessionId)
+                        .then(onSuccess)
+                        .catch(onError);
                 });
 
             return Promise.allSettled(
                 contractTypes.map((contractType, index) => createPurchasePromise(contractType, index))
             )
                 .then(results => {
+                    if (!this.isPurchaseRuntimeCurrent(runtimeSessionId)) return [];
                     const successfulResults = results
                         .map((result, index) => ({ result, index }))
                         .filter(({ result }) => result.status === 'fulfilled');
@@ -2864,6 +2943,7 @@ export default Engine =>
                                 this.purchaseConfiguredContracts(fallback_contract_type, {
                                     batchRetry: true,
                                     autoMarketPurchase,
+                                    runtimeSessionId,
                                     strategyActions,
                                 })
                             );
@@ -2938,8 +3018,10 @@ export default Engine =>
                     return responses;
                 })
                 .finally(() => {
-                    this.configuredHedgePurchasePending = false;
-                    if (autoMarketPurchase) {
+                    if (this.isPurchaseRuntimeCurrent(runtimeSessionId)) {
+                        this.configuredHedgePurchasePending = false;
+                    }
+                    if (autoMarketPurchase && this.isPurchaseRuntimeCurrent(runtimeSessionId)) {
                         this.completePredictionHedgeAutoMarketPurchase?.('purchase-request-finished');
                     }
                 });

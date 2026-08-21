@@ -7,6 +7,7 @@ jest.mock(
 );
 
 jest.mock('../../utils/broadcast', () => ({
+    contract: jest.fn(),
     contractStatus: jest.fn(),
     info: jest.fn(),
     log: jest.fn(),
@@ -14,6 +15,7 @@ jest.mock('../../utils/broadcast', () => ({
 }));
 
 import Purchase, { CONTINUITY_PURCHASE_ERROR_CODES, isContinuityPurchaseError } from '../Purchase';
+import OpenContract from '../OpenContract';
 import Ticks from '../Ticks';
 import { BEFORE_PURCHASE } from '../state/constants';
 
@@ -34,6 +36,9 @@ const createPurchaseEngine = () => {
     };
     engine.options = { symbol: 'R_10', timeMachineEnabled: false };
     engine.accountInfo = { loginid: 'VRTC1' };
+    engine.runtimeSessionId = 1;
+    engine.runtimeMonitorsStopped = false;
+    engine.getRuntimeSessionId = jest.fn(() => engine.runtimeSessionId);
     engine.is_proposal_subscription_required = false;
     engine.buyWithFastContractStream = jest.fn(() =>
         Promise.resolve({
@@ -126,6 +131,43 @@ describe('Default Bot purchase routing', () => {
         });
         expect(isContinuityPurchaseError({ error: { code: 'InsufficientBalance' } })).toBe(false);
         expect(isContinuityPurchaseError({ error: { code: 'InputValidationFailed' } })).toBe(false);
+    });
+
+    it('blocks an old session immediately before its delayed buy is sent', async () => {
+        const engine = createPurchaseEngine();
+        const oldSessionId = engine.runtimeSessionId;
+        engine.runtimeSessionId += 1;
+
+        await engine.purchase('CALL', { runtimeSessionId: oldSessionId });
+
+        expect(engine.buyWithFastContractStream).not.toHaveBeenCalled();
+        expect(engine.store.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('isolates a response that arrives after its runtime session was replaced', async () => {
+        const engine = createPurchaseEngine();
+        let releaseBuy;
+        engine.buyWithFastContractStream = jest.fn(
+            () =>
+                new Promise(resolve => {
+                    releaseBuy = resolve;
+                })
+        );
+        const purchase = engine.purchase('CALL');
+        engine.runtimeSessionId += 1;
+        releaseBuy({
+            buy: {
+                buy_price: 1,
+                contract_id: 'stale-contract',
+                longcode: 'stale contract',
+                transaction_id: 'stale-transaction',
+            },
+        });
+
+        await expect(purchase).resolves.toMatchObject({ buy: { contract_id: 'stale-contract' } });
+        expect(engine.store.dispatch).not.toHaveBeenCalled();
+        expect(engine.subscribeOpenContractSilently).toHaveBeenCalledWith('stale-contract');
+        expect(engine.detachedRuntimeContractIds.has('stale-contract')).toBe(true);
     });
 
     it('dispatches every repeated custom hedge leg once with its own barrier', async () => {
@@ -277,5 +319,26 @@ describe('Default Bot market tick binding', () => {
         expect(stopMonitor).toHaveBeenCalledWith({ symbol: 'R_10', key: 'old-listener' });
         expect(monitor).toHaveBeenCalledWith({ symbol: 'R_50', callback: expect.any(Function) });
         expect(engine.tickListenerKey).toBe('new-listener');
+    });
+});
+
+describe('Detached runtime contract isolation', () => {
+    it('records settlement without advancing the active runtime state', () => {
+        const Engine = OpenContract(class {});
+        const engine = new Engine();
+        engine.detachedRuntimeContractIds = new Set(['stale-contract']);
+        engine.store = { dispatch: jest.fn() };
+
+        engine.handleOpenContract({
+            contract_id: 'stale-contract',
+            currency: 'USD',
+            is_sold: 1,
+            sell_price: 1.8,
+            status: 'sold',
+            transaction_ids: { sell: 'stale-sell' },
+        });
+
+        expect(engine.detachedRuntimeContractIds.has('stale-contract')).toBe(false);
+        expect(engine.store.dispatch).not.toHaveBeenCalled();
     });
 });
