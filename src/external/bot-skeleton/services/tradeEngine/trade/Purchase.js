@@ -2664,9 +2664,14 @@ export default Engine =>
             const strategyActions = Array.isArray(runtime?.strategyActions)
                 ? runtime.strategyActions.filter(action => action?.contract)
                 : [];
-            const configuredContractTypes = Array.isArray(this.options?.contractTypes)
-                ? this.options.contractTypes
-                : [];
+            // Custom Hedging owns its leg contracts. The parent Trade Parameters
+            // contract list is only a fallback for legacy/non-hedging execution.
+            const configuredContractTypes =
+                this.predictionHedgeConfig?.enabled && Array.isArray(this.predictionHedgeConfig.contracts)
+                    ? this.predictionHedgeConfig.contracts
+                    : Array.isArray(this.options?.contractTypes)
+                      ? this.options.contractTypes
+                      : [];
             const contractTypes = strategyActions.length
                 ? strategyActions.map(action => String(action.contract).toUpperCase())
                 : configuredContractTypes.filter(Boolean);

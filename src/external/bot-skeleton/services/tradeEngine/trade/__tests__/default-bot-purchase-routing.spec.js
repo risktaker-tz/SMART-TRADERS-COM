@@ -179,6 +179,43 @@ describe('Default Bot purchase routing', () => {
             }))
         );
     });
+
+    it('uses Custom Hedging leg contracts instead of the parent Trade Parameters contract', async () => {
+        const engine = createPurchaseEngine();
+        engine.options = {
+            ...engine.options,
+            contractTypes: ['CALL'],
+            fastTickExecutionEnabled: true,
+        };
+        engine.predictionHedgeConfig = {
+            enabled: true,
+            mode: 'custom',
+            contracts: ['DIGITOVER', 'DIGITUNDER'],
+            predictions: [6, 3],
+            predictionSources: [
+                { target: 'custom', lookback: 1000 },
+                { target: 'custom', lookback: 1000 },
+            ],
+            legTradeOptions: [
+                { duration: 1, duration_unit: 't' },
+                { duration: 1, duration_unit: 't' },
+            ],
+        };
+        engine.scheduleHedgePairSettlementRecovery = jest.fn();
+
+        await engine.purchaseConfiguredContracts('CALL');
+
+        expect(engine.buyWithFastContractStream).toHaveBeenCalledTimes(2);
+        expect(
+            engine.buyWithFastContractStream.mock.calls.map(([options]) => ({
+                barrier: options.parameters.barrier,
+                contract: options.parameters.contract_type,
+            }))
+        ).toEqual([
+            { barrier: 6, contract: 'DIGITOVER' },
+            { barrier: 3, contract: 'DIGITUNDER' },
+        ]);
+    });
 });
 
 describe('Default Bot Auto-Market signal reservation', () => {
