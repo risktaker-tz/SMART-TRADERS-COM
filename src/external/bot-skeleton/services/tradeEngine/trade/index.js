@@ -210,7 +210,11 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
 
         // Every explicit Start owns a new runtime. This invalidates delayed proposal
         // retries, scanner callbacks, and queued signals left by the previous run.
-        this.beginRuntimeSession('bot-started');
+        // Proposals are prepared for this exact configuration before Bot.start runs.
+        // Keep them for legacy/default Normal Trade while rotating the run ID.
+        const isNormalExecution =
+            !this.defaultBotExecutionConfig?.enabled || this.defaultBotExecutionConfig.predictionMode === 'normal';
+        this.beginRuntimeSession('bot-started', { preserveProposalState: isNormalExecution });
         this.enableRuntimeMonitors();
 
         // CRITICAL: Update accountInfo before EVERY trade to ensure we use the current active account
@@ -267,7 +271,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         });
     }
 
-    beginRuntimeSession(reason = 'runtime-change') {
+    beginRuntimeSession(reason = 'runtime-change', { preserveProposalState = false } = {}) {
         this.runtimeSessionId = this.getRuntimeSessionId() + 1;
         this.runtimeSessionReason = reason;
         this.clearSynchronizedSniperRuntime?.();
@@ -292,9 +296,11 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             this.predictionHedgeAutoMarketCandidate = null;
             this.predictionHedgeAutoMarketPurchaseContext = null;
         }
-        if (this.data) this.data.proposals = [];
-        this.store?.dispatch?.(clearProposals());
-        this.regeneratePurchaseReference?.();
+        if (!preserveProposalState) {
+            if (this.data) this.data.proposals = [];
+            this.store?.dispatch?.(clearProposals());
+            this.regeneratePurchaseReference?.();
+        }
         return this.runtimeSessionId;
     }
 
