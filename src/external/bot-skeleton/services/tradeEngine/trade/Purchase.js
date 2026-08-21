@@ -2513,6 +2513,9 @@ export default Engine =>
                 return Promise.resolve();
             }
 
+            const runtimeSessionId = this.getPurchaseRuntimeSessionId();
+            if (!this.isPurchaseRuntimeCurrent(runtimeSessionId)) return Promise.resolve();
+
             // Change Direction button: swap to opposite direction if user toggled it
             if (window.BinaryBotDirectionReversed) {
                 const opposite = getOppositeContractType(contract_type);
@@ -2560,11 +2563,16 @@ export default Engine =>
                         this.token = api_base.token;
 
                         const trade_option = tradeOptionToBuy(contract_type, this.tradeOptions);
-                        const response = await this.buyWithFastContractStream(trade_option);
+                        const response = await this.buyForRuntime(trade_option, runtimeSessionId);
                         const buy = response?.buy || response;
 
                         if (!buy?.contract_id || !buy?.transaction_id) {
                             throw new Error('Bulk buy response did not include contract details.');
+                        }
+
+                        if (!this.isPurchaseRuntimeCurrent(runtimeSessionId)) {
+                            this.recordLatePurchaseResponse(response, contract_type, runtimeSessionId);
+                            return { buy, index, detached: true };
                         }
 
                         contractStatus({
@@ -2601,6 +2609,7 @@ export default Engine =>
 
             return Promise.all([...Array(bulkCount)].map((_, index) => buyBulkLeg(index)))
                 .then(responses => {
+                    if (!this.isPurchaseRuntimeCurrent(runtimeSessionId)) return [];
                     const orderedContractIds = responses
                         .sort((left, right) => left.index - right.index)
                         .map(response => response.buy.contract_id);
@@ -2621,6 +2630,7 @@ export default Engine =>
                     return responses;
                 })
                 .catch(error => {
+                    if (!this.isPurchaseRuntimeCurrent(runtimeSessionId)) return [];
                     throw error;
                 });
         }

@@ -111,7 +111,7 @@ describe('Default Bot purchase routing', () => {
 
         await engine.purchase('CALL');
 
-        expect(engine.buyWithFastContractStream).toHaveBeenCalledTimes(2);
+        expect(engine.buyWithFastContractStream).toHaveBeenCalledTimes(1);
         expect(engine.buyWithFastContractStream.mock.calls[0][0]).toEqual({
             buy: 'stale-proposal',
             price: 1,
@@ -168,6 +168,19 @@ describe('Default Bot purchase routing', () => {
         expect(engine.store.dispatch).not.toHaveBeenCalled();
         expect(engine.subscribeOpenContractSilently).toHaveBeenCalledWith('stale-contract');
         expect(engine.detachedRuntimeContractIds.has('stale-contract')).toBe(true);
+    });
+
+    it('does not continue a bulk retry after its runtime session is replaced', async () => {
+        const engine = createPurchaseEngine();
+        engine.buyWithFastContractStream = jest.fn().mockImplementation(() => {
+            engine.runtimeSessionId += 1;
+            return Promise.reject({ error: { code: 'PriceMoved', message: 'The price moved.' } });
+        });
+
+        await expect(engine.purchaseBulk('CALL', 2)).resolves.toEqual([]);
+
+        expect(engine.buyWithFastContractStream).toHaveBeenCalledTimes(2);
+        expect(engine.store.dispatch).not.toHaveBeenCalled();
     });
 
     it('dispatches every repeated custom hedge leg once with its own barrier', async () => {
