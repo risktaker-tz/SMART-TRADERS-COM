@@ -398,4 +398,38 @@ describe('Normal Trade open-contract stream', () => {
         engine.stopOpenContractStream();
         expect(forget).toHaveBeenCalledWith('open-contract-stream');
     });
+
+    it('keeps settlement subscribed after stop until the accepted contract closes', async () => {
+        const forget = jest.fn(() => Promise.resolve());
+        api_base.api = {
+            forget,
+            send: jest.fn(() => Promise.resolve({ subscription: { id: 'open-contract-stream' } })),
+        };
+        const Engine = OpenContract(class {});
+        const engine = new Engine();
+        engine.contractId = 'accepted-contract';
+        engine.bulkContractIds = [];
+        engine.defaultBotStrategyActiveContracts = new Map();
+        engine.isRuntimeMonitorStopped = jest.fn(() => true);
+        engine.data = {};
+        engine.store = { dispatch: jest.fn() };
+        engine.expectedContractId = contractId => contractId === engine.contractId;
+        engine.updateTotals = jest.fn();
+        engine.clearCandleOpenTradeCountdown = jest.fn();
+
+        engine.openContractStreamId = 'open-contract-stream';
+        expect(engine.stopOpenContractStreamWhenIdle()).toBe(false);
+        expect(forget).not.toHaveBeenCalled();
+
+        engine.handleOpenContract({
+            contract_id: 'accepted-contract',
+            currency: 'USD',
+            is_sold: 1,
+            sell_price: 1.8,
+            status: 'sold',
+            transaction_ids: { sell: 'settlement' },
+        });
+
+        expect(forget).toHaveBeenCalledWith('open-contract-stream');
+    });
 });

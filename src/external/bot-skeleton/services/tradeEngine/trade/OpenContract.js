@@ -63,6 +63,27 @@ export default Engine =>
             }
         }
 
+        hasUnsettledRuntimeContracts() {
+            const hedgeHasOpenLegs = Boolean(
+                this.activeHedgePair?.contractIds?.some(
+                    contractId => !this.activeHedgePair?.soldContracts?.[String(contractId)]
+                )
+            );
+
+            return Boolean(
+                this.contractId ||
+                    this.bulkContractIds?.length ||
+                    hedgeHasOpenLegs ||
+                    this.defaultBotStrategyActiveContracts?.size
+            );
+        }
+
+        stopOpenContractStreamWhenIdle() {
+            if (this.hasUnsettledRuntimeContracts()) return false;
+            this.stopOpenContractStream();
+            return true;
+        }
+
         handleOpenContract(contract) {
             if (!contract) {
                 return;
@@ -244,6 +265,9 @@ export default Engine =>
                 }
 
                 this.store.dispatch(sell());
+                if (this.isRuntimeMonitorStopped?.()) {
+                    this.stopOpenContractStreamWhenIdle();
+                }
             } else {
                 this.store.dispatch(openContractReceived());
             }

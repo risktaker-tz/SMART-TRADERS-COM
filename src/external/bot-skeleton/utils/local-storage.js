@@ -4,7 +4,11 @@ import { getProtectedBotRuntime } from '../../../utils/protected-bot';
 import { config } from '../constants';
 import { save_types } from '../constants/save-type';
 import DBotStore from '../scratch/dbot-store';
-import { findWorkspaceForSuccessfulRun } from './workspace-selection';
+import {
+    findWorkspaceForSuccessfulRun,
+    getWorkspaceStrategySignature,
+    removeDuplicateUsedWorkspaces,
+} from './workspace-selection';
 
 /**
  * Save workspace to localStorage
@@ -25,6 +29,7 @@ export const saveWorkspaceToRecent = async (xml, save_type = save_types.UNSAVED,
     let workspace_id = window.Blockly.derivWorkspace.current_strategy_id || window.Blockly.utils.idGenerator.genUid();
     const workspaces = await getSavedWorkspaces();
     const current_xml = Blockly.Xml.domToText(xml_dom);
+    const strategy_signature = getWorkspaceStrategySignature(current_xml);
     const current_timestamp = Date.now();
     let current_workspace_index = mark_as_used
         ? findWorkspaceForSuccessfulRun(workspaces, workspace_id, current_xml)
@@ -38,6 +43,7 @@ export const saveWorkspaceToRecent = async (xml, save_type = save_types.UNSAVED,
     if (current_workspace_index >= 0) {
         const current_workspace = workspaces[current_workspace_index];
         current_workspace.xml = current_xml;
+        current_workspace.strategy_signature = strategy_signature;
         current_workspace.name = save_modal.bot_name;
         current_workspace.timestamp = current_timestamp;
         current_workspace.save_type = mark_as_used && current_workspace.save_type ? current_workspace.save_type : save_type;
@@ -52,6 +58,7 @@ export const saveWorkspaceToRecent = async (xml, save_type = save_types.UNSAVED,
             timestamp: current_timestamp,
             name: save_modal.bot_name || config().default_file_name,
             xml: current_xml,
+            strategy_signature,
             save_type,
             has_run: mark_as_used,
             last_run_at: mark_as_used ? current_timestamp : 0,
@@ -59,23 +66,27 @@ export const saveWorkspaceToRecent = async (xml, save_type = save_types.UNSAVED,
         });
     }
 
-    workspaces
+    const persisted_workspaces = mark_as_used
+        ? removeDuplicateUsedWorkspaces(workspaces, workspace_id, strategy_signature)
+        : workspaces;
+
+    persisted_workspaces
         .sort((a, b) => {
             return new Date(a.timestamp) - new Date(b.timestamp);
         })
         .reverse();
 
-    if (workspaces.length > 10) {
-        workspaces.pop();
+    if (persisted_workspaces.length > 10) {
+        persisted_workspaces.pop();
     }
-    updateListStrategies(workspaces);
-    await localForage.setItem('saved_workspaces', LZString.compress(JSON.stringify(workspaces)));
+    updateListStrategies(persisted_workspaces);
+    await localForage.setItem('saved_workspaces', LZString.compress(JSON.stringify(persisted_workspaces)));
 };
 
 export const getSavedWorkspaces = async () => {
     try {
         return JSON.parse(LZString.decompress(await localForage.getItem('saved_workspaces'))) || [];
-    } catch (e) {
+    } catch {
         return [];
     }
 };

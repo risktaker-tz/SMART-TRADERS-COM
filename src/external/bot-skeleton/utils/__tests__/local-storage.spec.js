@@ -4,6 +4,8 @@ import {
     getLatestWorkspace,
     getSessionWorkspace,
     getUsedWorkspaces,
+    getWorkspaceStrategySignature,
+    removeDuplicateUsedWorkspaces,
     setSessionWorkspaceId,
 } from '../workspace-selection';
 
@@ -67,12 +69,56 @@ describe('recent workspace restoration', () => {
 
     it('updates a stable bot record and deduplicates an identical successfully used bot', () => {
         const workspaces = [
-            { id: 'used', has_run: true, xml: '<xml id="same" />' },
+            { id: 'used', has_run: true, xml: '<xml id="same"><field name="MODE">normal</field></xml>' },
             { id: 'draft', has_run: false, xml: '<xml id="draft" />' },
         ];
 
         expect(findWorkspaceForSuccessfulRun(workspaces, 'used', '<xml id="changed" />')).toBe(0);
-        expect(findWorkspaceForSuccessfulRun(workspaces, 'new-id', '<xml id="same" />')).toBe(0);
-        expect(findWorkspaceForSuccessfulRun(workspaces, 'new-id', '<xml id="new" />')).toBe(-1);
+        expect(
+            findWorkspaceForSuccessfulRun(
+                workspaces,
+                'new-id',
+                '<xml id="regenerated"><field name="MODE">normal</field></xml>'
+            )
+        ).toBe(0);
+        expect(
+            findWorkspaceForSuccessfulRun(
+                workspaces,
+                'new-id',
+                '<xml id="new"><field name="MODE">hedging</field></xml>'
+            )
+        ).toBe(-1);
+    });
+
+    it('deduplicates the same strategy when Blockly regenerates IDs and canvas coordinates', () => {
+        const firstXml =
+            '<xml id="workspace-a"><block type="trade_definition" id="block-a" x="12" y="24"><field name="MODE">normal</field></block></xml>';
+        const reloadedXml =
+            '<xml id="workspace-b"><block y="90" type="trade_definition" x="55" id="block-b"><field name="MODE">normal</field></block></xml>';
+        const changedXml =
+            '<xml><block type="trade_definition"><field name="MODE">hedging</field></block></xml>';
+
+        expect(getWorkspaceStrategySignature(firstXml)).toBe(getWorkspaceStrategySignature(reloadedXml));
+        expect(getWorkspaceStrategySignature(firstXml)).not.toBe(getWorkspaceStrategySignature(changedXml));
+        expect(findWorkspaceForSuccessfulRun([{ id: 'used', has_run: true, xml: firstXml }], 'new-id', reloadedXml)).toBe(
+            0
+        );
+    });
+
+    it('removes older duplicate used records while preserving the active bot identity', () => {
+        const xml = '<xml><block type="trade_definition"><field name="MODE">normal</field></block></xml>';
+        const strategySignature = getWorkspaceStrategySignature(xml);
+
+        expect(
+            removeDuplicateUsedWorkspaces(
+                [
+                    { id: 'older-copy', has_run: true, xml },
+                    { id: 'active-copy', has_run: true, xml, strategy_signature: strategySignature },
+                    { id: 'different', has_run: true, xml: xml.replace('normal', 'hedging') },
+                ],
+                'active-copy',
+                strategySignature
+            ).map(workspace => workspace.id)
+        ).toEqual(['active-copy', 'different']);
     });
 });

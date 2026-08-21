@@ -323,7 +323,9 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             Boolean(this.pendingMultiMarketScanToken && !`${this.pendingMultiMarketScanToken}`.startsWith('stopped:'));
 
         this.runtimeMonitorsStopped = true;
-        this.stopOpenContractStream?.();
+        // Stop must block every new purchase immediately, while an already
+        // accepted contract remains subscribed until its final settlement.
+        this.stopOpenContractStreamWhenIdle?.();
         this.stopPredictionHedgeExecutionController();
         this.beginRuntimeSession('bot-stopped');
         this.stopPredictionHedgeAutoMarketMonitor();
