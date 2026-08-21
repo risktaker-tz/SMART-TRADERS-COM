@@ -18,6 +18,7 @@ import Purchase, { CONTINUITY_PURCHASE_ERROR_CODES, isContinuityPurchaseError } 
 import OpenContract from '../OpenContract';
 import Ticks from '../Ticks';
 import { BEFORE_PURCHASE } from '../state/constants';
+import { api_base } from '../../../api/api-base';
 
 const createPurchaseEngine = () => {
     const Engine = Purchase(class {});
@@ -52,6 +53,7 @@ const createPurchaseEngine = () => {
         })
     );
     engine.subscribeOpenContractSilently = jest.fn();
+    engine.ensureOpenContractStream = jest.fn(() => Promise.resolve(true));
     engine.updateAndReturnTotalRuns = jest.fn(() => 1);
     engine.completePredictionHedgeAutoMarketPurchase = jest.fn();
     return engine;
@@ -70,6 +72,18 @@ describe('Default Bot purchase routing', () => {
                 parameters: expect.objectContaining({ contract_type: 'CALL', symbol: 'R_10' }),
             })
         );
+        expect(engine.ensureOpenContractStream).toHaveBeenCalledTimes(1);
+        expect(engine.subscribeOpenContractSilently).not.toHaveBeenCalled();
+    });
+
+    it('falls back to a contract-specific stream when the Normal runtime stream is unavailable', async () => {
+        const engine = createPurchaseEngine();
+        engine.ensureOpenContractStream.mockResolvedValue(false);
+
+        await engine.purchase('CALL');
+        await Promise.resolve();
+
+        expect(engine.subscribeOpenContractSilently).toHaveBeenCalledWith('contract-1');
     });
 
     it('passes an Auto-Market signal symbol and action into the same purchase path', async () => {
@@ -356,5 +370,32 @@ describe('Detached runtime contract isolation', () => {
 
         expect(engine.detachedRuntimeContractIds.has('stale-contract')).toBe(false);
         expect(engine.store.dispatch).not.toHaveBeenCalled();
+    });
+});
+
+describe('Normal Trade open-contract stream', () => {
+    const originalApi = api_base.api;
+
+    afterEach(() => {
+        api_base.api = originalApi;
+    });
+
+    it('reuses one stream and forgets it when the runtime stops', async () => {
+        const forget = jest.fn(() => Promise.resolve());
+        api_base.api = {
+            forget,
+            send: jest.fn(() => Promise.resolve({ subscription: { id: 'open-contract-stream' } })),
+        };
+        const Engine = OpenContract(class {});
+        const engine = new Engine();
+        engine.isRuntimeMonitorStopped = jest.fn(() => false);
+        engine.handleOpenContract = jest.fn();
+
+        await expect(engine.ensureOpenContractStream()).resolves.toBe(true);
+        await expect(engine.ensureOpenContractStream()).resolves.toBe(true);
+        expect(api_base.api.send).toHaveBeenCalledTimes(1);
+
+        engine.stopOpenContractStream();
+        expect(forget).toHaveBeenCalledWith('open-contract-stream');
     });
 });

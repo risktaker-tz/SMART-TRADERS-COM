@@ -18,6 +18,51 @@ export default Engine =>
             api_base.pushSubscription(subscription);
         }
 
+        ensureOpenContractStream() {
+            if (this.openContractStreamId) {
+                return Promise.resolve(true);
+            }
+            if (this.openContractStreamPromise) {
+                return this.openContractStreamPromise;
+            }
+            if (!api_base.api || this.isRuntimeMonitorStopped?.()) {
+                return Promise.resolve(false);
+            }
+
+            this.openContractStreamPromise = api_base.api
+                .send({ proposal_open_contract: 1, subscribe: 1 })
+                .then(response => {
+                    if (this.isRuntimeMonitorStopped?.()) {
+                        const staleSubscriptionId = response?.subscription?.id;
+                        if (staleSubscriptionId) void api_base.api.forget?.(staleSubscriptionId);
+                        return false;
+                    }
+
+                    this.openContractStreamId = response?.subscription?.id || '';
+                    const contract = response?.proposal_open_contract;
+                    if (contract?.contract_id) {
+                        this.handleOpenContract(contract);
+                    }
+                    return Boolean(this.openContractStreamId);
+                })
+                .catch(() => false)
+                .then(isActive => {
+                    if (!isActive) this.openContractStreamPromise = null;
+                    return isActive;
+                });
+
+            return this.openContractStreamPromise;
+        }
+
+        stopOpenContractStream() {
+            const subscriptionId = this.openContractStreamId;
+            this.openContractStreamId = '';
+            this.openContractStreamPromise = null;
+            if (subscriptionId && api_base.api?.forget) {
+                void Promise.resolve(api_base.api.forget(subscriptionId)).catch(() => null);
+            }
+        }
+
         handleOpenContract(contract) {
             if (!contract) {
                 return;

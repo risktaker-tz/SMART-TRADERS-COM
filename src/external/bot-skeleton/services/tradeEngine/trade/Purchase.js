@@ -2301,6 +2301,14 @@ export default Engine =>
             const autoMarketPurchase = runtime?.autoMarketPurchase || this.beginPredictionHedgeAutoMarketPurchase?.();
             const strategyAction = runtime?.strategyAction || null;
             const strategyExecution = runtime?.strategyExecution || null;
+            const isNormalSinglePurchase =
+                !this.options?.fastTickExecutionEnabled &&
+                !autoMarketPurchase &&
+                !strategyAction &&
+                !this.predictionHedgeConfig?.enabled &&
+                (!this.defaultBotExecutionConfig?.enabled ||
+                    this.defaultBotExecutionConfig.predictionMode === 'normal');
+            const normalOpenContractStream = isNormalSinglePurchase ? this.ensureOpenContractStream?.() : null;
             const effectiveTradeOptions = {
                 ...this.tradeOptions,
                 symbol:
@@ -2367,7 +2375,15 @@ export default Engine =>
                     this.prepareFastTickNextPurchase?.();
                 }
 
-                this.subscribeOpenContractSilently(buy.contract_id);
+                if (normalOpenContractStream) {
+                    Promise.resolve(normalOpenContractStream).then(isActive => {
+                        if (!isActive && this.isPurchaseRuntimeCurrent(runtimeSessionId)) {
+                            this.subscribeOpenContractSilently(buy.contract_id);
+                        }
+                    });
+                } else {
+                    this.subscribeOpenContractSilently(buy.contract_id);
+                }
 
                 if (this.is_proposal_subscription_required) {
                     this.renewProposalsAfterPurchase();

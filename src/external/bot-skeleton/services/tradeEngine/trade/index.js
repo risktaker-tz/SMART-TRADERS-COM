@@ -317,6 +317,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             Boolean(this.pendingMultiMarketScanToken && !`${this.pendingMultiMarketScanToken}`.startsWith('stopped:'));
 
         this.runtimeMonitorsStopped = true;
+        this.stopOpenContractStream?.();
         this.beginRuntimeSession('bot-stopped');
         this.stopPredictionHedgeAutoMarketMonitor();
         if (this.predictionHedgeRecoveryController) {
