@@ -11,6 +11,7 @@ import * as constants from './state/constants';
 import rootReducer from './state/reducers';
 import { notify } from '../utils/broadcast';
 import { getAdvancedMarketGroupSymbols } from '../utils/advanced-market-scanner';
+import { normalizeAutoMarketGroups } from '../utils/auto-market-groups';
 import {
     applyHedgeCompoundLegResult,
     applyManagedMoneyResult,
@@ -1599,6 +1600,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         }
 
         const signature = JSON.stringify({
+            autoMarketGroups: normalizeAutoMarketGroups(config.autoMarketGroups || entryTrigger.autoMarketGroups),
             contracts: config.contracts,
             entryTrigger,
             predictionMode: config.predictionMode,
@@ -1653,6 +1655,13 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                 .map(contract => String(contract).toUpperCase())
                 .filter(contract => contract && contract !== 'BOTH')
         );
+        const autoMarketGroups = normalizeAutoMarketGroups(config.autoMarketGroups || entryTrigger.autoMarketGroups);
+        debugPredictionHedgeAutoMarket('monitor-started', {
+            groups: autoMarketGroups,
+            historyCount,
+            owner: requestedOwner,
+            requiredContracts: [...requiredContracts],
+        });
 
         const evaluateMarket = state => {
             const candidate = this.predictionHedgeAutoMarketCandidate;
@@ -1988,7 +1997,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             monitor.scanInFlight = true;
             monitor.failedMarkets = [];
             try {
-                const discoveredMarkets = await getAdvancedMarketGroupSymbols('all');
+                const discoveredMarkets = await getAdvancedMarketGroupSymbols('all', autoMarketGroups);
                 if (!isMonitorCurrent()) return;
                 const markets = Array.from(
                     new Map(
@@ -2012,6 +2021,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                         compatibleMarkets: compatibleMarketCount,
                         failedMarkets: monitor.failedMarkets.length,
                         requestedMarkets: markets.length,
+                        selectedGroups: autoMarketGroups,
                     });
                 }
             } catch (error) {

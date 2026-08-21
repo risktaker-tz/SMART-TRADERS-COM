@@ -1,3 +1,5 @@
+import { normalizeAutoMarketGroups } from './auto-market-groups';
+
 const HEDGE_MONEY_MANAGEMENT_SYSTEMS = ['martingale', 'percentage', 'add', 'compound_win', 'compound_loss', 'cwr'];
 const SELECTED_TICK_CONTRACTS = new Set(['TICKHIGH', 'TICKLOW']);
 const DIGIT_PREDICTION_CONTRACTS = new Set(['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF']);
@@ -141,6 +143,7 @@ export const normalizePredictionHedgeEntryTrigger = (entryTrigger = {}) => {
         condition: conditions[0],
         conditions,
         autoMarketMonitor: entryTrigger.autoMarketMonitor === true,
+        autoMarketGroups: normalizeAutoMarketGroups(entryTrigger.autoMarketGroups),
     };
 };
 
@@ -377,6 +380,7 @@ export const normalizePredictionHedgeConfig = (config = {}) => {
         legConfigs,
         checkConditionsEachTrade: config.checkConditionsEachTrade !== false,
         recoverFirstBeforeRecheckingEntry: config.recoverFirstBeforeRecheckingEntry === true,
+        autoMarketGroups: normalizeAutoMarketGroups(config.autoMarketGroups || config.entryTrigger?.autoMarketGroups),
         entryTrigger: normalizePredictionHedgeEntryTrigger(config.entryTrigger),
     };
 };

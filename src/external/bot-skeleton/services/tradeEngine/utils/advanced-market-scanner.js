@@ -1,4 +1,5 @@
 import { api_base } from '../../api/api-base';
+import { isAutoMarketGroupEnabled } from './auto-market-groups';
 
 const DEFAULT_SCAN_LIMIT = 8;
 const DEFAULT_HISTORY_COUNT = 80;
@@ -103,15 +104,25 @@ const getActiveSymbols = async () => {
     return response?.active_symbols || [];
 };
 
-export const getAdvancedMarketGroupSymbols = async group => {
+export const getAdvancedMarketGroupSymbols = async (group, autoMarketGroups) => {
     const activeSymbols = await getActiveSymbols();
     return activeSymbols
-        .filter(symbol => isSymbolOpen(symbol) && groupMatches(symbol, group))
+        .filter(
+            symbol =>
+                isSymbolOpen(symbol) &&
+                groupMatches(symbol, group) &&
+                (!autoMarketGroups || isAutoMarketGroupEnabled(symbol, autoMarketGroups))
+        )
         .map(symbol => ({
             symbol: getSymbolCode(symbol),
-            displayName: symbol.display_name || symbol.symbol_display_name || getSymbolCode(symbol),
+            displayName:
+                symbol.display_name ||
+                symbol.underlying_symbol_name ||
+                symbol.symbol_display_name ||
+                getSymbolCode(symbol),
             market: symbol.market_display_name || symbol.market || '',
             submarket: symbol.submarket_display_name || symbol.submarket || '',
+            submarketCode: symbol.submarket || '',
             pipSize: Number(symbol.pip_size ?? symbol.pip ?? 2),
         }));
 };

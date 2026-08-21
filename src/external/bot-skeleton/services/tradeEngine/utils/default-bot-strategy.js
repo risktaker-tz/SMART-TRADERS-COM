@@ -5,6 +5,7 @@ import {
     parseDigitGroup,
 } from '@/pages/digit-trading-lab/strategy-builder-engine';
 import { evaluateIndicatorCondition } from '@/pages/digit-trading-lab/strategy-market-analysis';
+import { normalizeAutoMarketGroups } from './auto-market-groups';
 
 const MAX_TICK_HISTORY = 20000;
 const MAX_CANDLE_HISTORY = 1200;
@@ -202,6 +203,7 @@ export const normalizeDefaultBotStrategyConfig = (raw = {}) => {
         mode: raw.mode === 'advanced_synchronized' ? 'advanced_synchronized' : 'strategy_builder',
         blockId: String(raw.blockId || 'default-bot-strategy'),
         autoMarketMonitor: Boolean(raw.autoMarketMonitor),
+        autoMarketGroups: normalizeAutoMarketGroups(raw.autoMarketGroups),
         paths,
     };
     normalized.signature = JSON.stringify(normalized);
