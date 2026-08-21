@@ -5,7 +5,7 @@ import ApiHelpers from '../services/api/api-helpers';
 import Interpreter from '../services/tradeEngine/utils/interpreter';
 import { compareXml, observer as globalObserver } from '../utils';
 import { getSavedWorkspaces, saveWorkspaceToRecent } from '../utils/local-storage';
-import { getLatestWorkspace } from '../utils/workspace-selection';
+import { getSessionWorkspace, setSessionWorkspaceId } from '../utils/workspace-selection';
 import { migrateStrategyConfirmationModes } from '../utils/strategy-confirmation-migration';
 import { isDbotRTL } from '../utils/workspace';
 import main_xml from './xml/main.xml';
@@ -181,18 +181,18 @@ class DBot {
 
                 const file_name = config().default_file_name;
 
-                // Recent UNSAVED entries contain the user's latest edited workspace.
-                // Restore the newest valid workspace regardless of how it was saved.
-                const latest_saved = getLatestWorkspace(recent_files);
+                // A new browser session starts from the true default bot. Only restore a
+                // workspace that was explicitly active in this same browser session.
+                const session_workspace = getSessionWorkspace(recent_files);
 
-                const xml_to_load = latest_saved
-                    ? latest_saved.xml
+                const xml_to_load = session_workspace
+                    ? session_workspace.xml
                     : window.Blockly.derivWorkspace.strategy_to_load;
-                const bot_name = latest_saved
-                    ? latest_saved.name || file_name
+                const bot_name = session_workspace
+                    ? session_workspace.name || file_name
                     : file_name;
-                const strategy_id = latest_saved
-                    ? latest_saved.id
+                const strategy_id = session_workspace
+                    ? session_workspace.id
                     : this.workspace.current_strategy_id;
 
                 const event_group = `dbot-load${Date.now()}`;
@@ -205,6 +205,7 @@ class DBot {
 
                 save_modal.updateBotName(bot_name);
                 this.workspace.current_strategy_id = strategy_id;
+                setSessionWorkspaceId(strategy_id);
                 this.workspace.strategy_to_load = xml_to_load;
                 window.Blockly.getMainWorkspace().strategy_to_load = xml_to_load;
                 this.workspace.cleanUp(0, is_mobile ? 60 : 56);

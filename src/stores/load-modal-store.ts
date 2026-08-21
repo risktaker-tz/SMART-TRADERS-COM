@@ -10,6 +10,7 @@ import {
 import { DBOT_TABS } from '@/constants/bot-contents';
 import { inject_workspace_options, updateXmlValues } from '@/external/bot-skeleton/scratch/utils';
 import { restoreNextTag } from '@/external/bot-skeleton/utils/block-id-protection';
+import { setSessionWorkspaceId } from '@/external/bot-skeleton/utils/workspace-selection';
 import { isDbotRTL } from '@/external/bot-skeleton/utils/workspace';
 import { clearProtectedBotRuntime, markWorkspaceAsProtectedBot } from '@/utils/protected-bot';
 import { localize } from '@deriv-com/translations';
@@ -315,12 +316,19 @@ export default class LoadModalStore {
     resetBotBuilderStrategy = () => {
         const workspace = window.Blockly.derivWorkspace;
         if (workspace && workspace.cached_xml) {
-            workspace.asyncClear();
-            window.Blockly.Xml.domToWorkspace(window.Blockly.utils.xml.textToDom(workspace.cached_xml.main), workspace);
-            workspace.strategy_to_load = workspace.cached_xml.main;
-            workspace.current_strategy_id = window.Blockly.utils.idGenerator.genUid();
-            this.selected_strategy_id = '';
-            this.current_workspace_id = workspace.current_strategy_id;
+            const default_xml = window.Blockly.utils.xml.textToDom(workspace.cached_xml.main);
+            window.Blockly.Events.setGroup(`dbot-reset${Date.now()}`);
+            try {
+                window.Blockly.Xml.clearWorkspaceAndLoadFromXml(default_xml, workspace);
+                workspace.strategy_to_load = workspace.cached_xml.main;
+                workspace.current_strategy_id = window.Blockly.utils.idGenerator.genUid();
+                workspace.clearUndo();
+                setSessionWorkspaceId(workspace.current_strategy_id);
+                this.selected_strategy_id = '';
+                this.current_workspace_id = workspace.current_strategy_id;
+            } finally {
+                window.Blockly.Events.setGroup(false);
+            }
         }
     };
 
@@ -512,13 +520,16 @@ export default class LoadModalStore {
             convertedDom,
         } = xmlValues;
         const derivWorkspace = window.Blockly.derivWorkspace;
+        const resolved_strategy_id = strategy_id || window.Blockly.utils.idGenerator.genUid();
         
         if (!derivWorkspace) return;
 
         window.Blockly.Xml.clearWorkspaceAndLoadFromXml(convertedDom, derivWorkspace);
         revealLoadedWorkspace(derivWorkspace);
         derivWorkspace.clearUndo();
-        derivWorkspace.current_strategy_id = strategy_id;
+        derivWorkspace.current_strategy_id = resolved_strategy_id;
+        derivWorkspace.strategy_to_load = window.Blockly.Xml.domToText(convertedDom);
+        setSessionWorkspaceId(resolved_strategy_id);
     };
 
     updateXmlValuesOnStrategySelection = () => {
@@ -567,9 +578,7 @@ export default class LoadModalStore {
                 const convertedDom = window.Blockly.utils.xml.textToDom(this.selected_strategy.xml);
                 // Restore missing <next> tag if it was removed
                 restoreNextTag(convertedDom);
-                const mainWorkspace = window.Blockly.getMainWorkspace();
-
-                window.Blockly.Xml.clearWorkspaceAndLoadFromXml(convertedDom, mainWorkspace);
+                window.Blockly.Xml.clearWorkspaceAndLoadFromXml(convertedDom, this.recent_workspace);
             }
         }
         setLoading(false);

@@ -11,6 +11,7 @@ import { observer as globalObserver } from '../../utils/observer';
 import { removeLimitedBlocks } from '../../utils/workspace';
 import { removeNextTag, restoreNextTag } from '../../utils/block-id-protection';
 import { migrateStrategyConfirmationModes } from '../../utils/strategy-confirmation-migration';
+import { setSessionWorkspaceId } from '../../utils/workspace-selection';
 import BlockConversion from '../backward-compatibility';
 import DBotStore from '../dbot-store';
 import { saveAs } from '../shared';
@@ -281,6 +282,7 @@ export const load = async ({
                 save_modal.updateBotName(file_name);
                 workspace.clearUndo();
                 workspace.current_strategy_id = strategy_id || window.Blockly.utils.idGenerator.genUid();
+                setSessionWorkspaceId(workspace.current_strategy_id);
                 await saveWorkspaceToRecent(xml, from);
             }
         }

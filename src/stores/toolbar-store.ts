@@ -1,5 +1,6 @@
 import { action, makeObservable, observable } from 'mobx';
 import { config, load, runGroupedEvents } from '@/external/bot-skeleton';
+import { setSessionWorkspaceId } from '@/external/bot-skeleton/utils/workspace-selection';
 import { clearProtectedBotRuntime } from '@/utils/protected-bot';
 import RootStore from './root-store';
 
@@ -89,6 +90,7 @@ export default class ToolbarStore implements IToolbarStore {
             showIncompatibleStrategyDialog: null,
         });
         workspace.strategy_to_load = workspace.cached_xml.main;
+        setSessionWorkspaceId(workspace.current_strategy_id);
         this.setResetButtonState(false);
     };
 
