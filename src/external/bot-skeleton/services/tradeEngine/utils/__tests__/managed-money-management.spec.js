@@ -14,6 +14,35 @@ describe('XML bot managed money management', () => {
         expect(applyManagedMoneyResult(state, 1, 100).currentStake).toBe(1);
     });
 
+    it('treats break-even as neutral without arming recovery or advancing counters', () => {
+        const config = { system: 'martingale', trigger: 'loss', count: 1, parameter: 2 };
+        const state = createManagedMoneyState(config, 1);
+        const result = applyManagedMoneyResult(state, 0, 100);
+
+        expect(result).toMatchObject({
+            currentStake: 1,
+            consecutiveWins: 0,
+            consecutiveLosses: 0,
+            accumulatedLoss: 0,
+            hasLoss: false,
+            recoveryActive: false,
+            recoveryCyclePnl: 0,
+        });
+    });
+
+    it('keeps an active recovery unchanged when a hedge settles break-even', () => {
+        const config = { system: 'martingale', trigger: 'recovery_win', count: 1, parameter: 2 };
+        const loss = applyManagedMoneyResult(createManagedMoneyState(config, 1), -0.8, 100);
+        const breakEven = applyManagedMoneyResult(loss, 0, 100);
+
+        expect(breakEven).toMatchObject({
+            currentStake: loss.currentStake,
+            consecutiveLosses: loss.consecutiveLosses,
+            recoveryActive: true,
+            recoveryCyclePnl: -0.8,
+        });
+    });
+
     it('waits for the configured consecutive trigger before applying martingale from base', () => {
         const config = { system: 'martingale', trigger: 'loss', count: 2, parameter: 2 };
         const firstLoss = applyManagedMoneyResult(createManagedMoneyState(config, 1), -1, 100);

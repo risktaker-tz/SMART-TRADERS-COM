@@ -86,9 +86,14 @@ export const applyManagedMoneyResult = (previousState, profit, balance) => {
     };
     const numericProfit = Number(profit) || 0;
     const isWin = numericProfit > 0;
+    const isLoss = numericProfit < 0;
+
+    // Break-even is a neutral settlement. It must not advance win/loss
+    // triggers, arm recovery, or change the stake.
+    if (!isWin && !isLoss) return state;
 
     const wasRecoveringFromLoss = Boolean(state.hasLoss || state.accumulatedLoss > 0 || state.inRecovery);
-    if (numericProfit < 0) {
+    if (isLoss) {
         state.recoveryActive = true;
         state.recoveryCyclePnl = Number((Number(state.recoveryCyclePnl || 0) + numericProfit).toFixed(2));
     } else if (state.recoveryActive && numericProfit > 0) {
@@ -103,7 +108,7 @@ export const applyManagedMoneyResult = (previousState, profit, balance) => {
     state.consecutiveWins = isWin ? state.consecutiveWins + 1 : 0;
     state.consecutiveLosses = isWin ? 0 : state.consecutiveLosses + 1;
     state.recoveryWins = isWin && wasRecoveringFromLoss ? (state.recoveryWins || 0) + 1 : 0;
-    if (!isWin) {
+    if (isLoss) {
         state.accumulatedLoss += Math.abs(numericProfit);
         state.hasLoss = true;
     }
