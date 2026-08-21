@@ -45,7 +45,9 @@ window.Blockly.Blocks.purchase = {
             colour: window.Blockly.Colours.Special1.colour,
             colourSecondary: window.Blockly.Colours.Special1.colourSecondary,
             colourTertiary: window.Blockly.Colours.Special1.colourTertiary,
-            tooltip: localize('This block purchases contract of a specified type. Enable bulk trades to purchase multiple identical contracts simultaneously.'),
+            tooltip: localize(
+                'This block purchases contract of a specified type. Enable bulk trades to purchase multiple identical contracts simultaneously.'
+            ),
             category: window.Blockly.Categories.Before_Purchase,
         };
     },
@@ -149,20 +151,29 @@ window.Blockly.Blocks.purchase = {
 window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase = block => {
     const purchaseList = block.getFieldValue('PURCHASE_LIST');
     const bulkEnabled = block.getFieldValue('BULK_ENABLED') === 'TRUE';
+    const tradeDefinitionBlock = block.workspace?.getTradeDefinitionBlock?.();
+    const tradeOptionsBlock =
+        tradeDefinitionBlock?.getChildByType?.('trade_definition_tradeoptions') ||
+        tradeDefinitionBlock?.getChildByType?.('trade_definition_tradeoptions_payout');
+    const isNormalTrade = (tradeOptionsBlock?.getFieldValue?.('PREDICTION_MODE') || 'normal') === 'normal';
     const purchaseContract =
         `(window.BinaryBotDynamicPurchaseContract || '${purchaseList}' || ` +
         `(window.BinaryBotPrivateContractTypes && window.BinaryBotPrivateContractTypes[0]) || 'CALL')`;
 
     let purchaseCode;
+    let normalPurchaseCode;
     if (bulkEnabled) {
-        const bulkCount = window.Blockly.JavaScript.javascriptGenerator.valueToCode(
-            block,
-            'BULK_COUNT',
-            window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC
-        ) || DEFAULT_BULK_COUNT;
+        const bulkCount =
+            window.Blockly.JavaScript.javascriptGenerator.valueToCode(
+                block,
+                'BULK_COUNT',
+                window.Blockly.JavaScript.javascriptGenerator.ORDER_ATOMIC
+            ) || DEFAULT_BULK_COUNT;
 
         purchaseCode = `Bot.purchaseBulk(BinaryBotSelectedPurchaseContract, Math.min(Math.max(1, Math.floor(${bulkCount})), ${MAX_BULK_COUNT}));`;
+        normalPurchaseCode = purchaseCode;
     } else {
+        normalPurchaseCode = 'Bot.purchase(BinaryBotSelectedPurchaseContract);';
         purchaseCode = `if (window.BinaryBotDefaultStrategyConfig && window.BinaryBotDefaultStrategyConfig.enabled) {
     Bot.purchaseDefaultStrategyActions(BinaryBotSelectedPurchaseContract);
 } else if (window.BinaryBotPurchaseAllConfiguredContracts) {
@@ -172,6 +183,9 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase = block => {
 }`;
     }
     return `var BinaryBotSelectedPurchaseContract = ${purchaseContract};
+if (${isNormalTrade}) {
+    ${normalPurchaseCode}
+} else {
 var BinaryBotEntryConditionMatched = Bot.isUniversalEntryTrigger(
     window.BinaryBotUniversalEntryTrigger || { mode: 'none' }
 );
@@ -198,5 +212,6 @@ if (BinaryBotSynchronizedEntryMatched) {
     Bot.isCandleOpenWaitingForEntry()
 ) {
     sleep(window.BinaryBotPrivateFastTickExecutionEnabled ? 0.01 : 1);
+}
 }\n`;
 };
