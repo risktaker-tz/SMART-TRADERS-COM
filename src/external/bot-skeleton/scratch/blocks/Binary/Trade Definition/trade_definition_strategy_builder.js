@@ -277,6 +277,30 @@ const getPathActions = path => {
     return actions;
 };
 
+const findStrategyPath = block => {
+    const visited = new Set();
+    let current = block;
+    while (current && !visited.has(current)) {
+        if (current.type === 'default_bot_strategy_path') return current;
+        visited.add(current);
+        current = current.getParent?.() || current.getSurroundParent?.() || null;
+    }
+    return null;
+};
+
+const setBlockFieldValue = (block, fieldName, value) => {
+    const field = block?.getField?.(fieldName);
+    if (!field || field.getValue?.() === value) return;
+    try {
+        block.setFieldValue(value, fieldName);
+    } catch {
+        field.setValue?.(value);
+    }
+};
+
+const clampActionNumber = (value, actionCount, fallback = 1) =>
+    Math.min(Math.max(1, Math.floor(Number(value) || fallback)), Math.max(1, actionCount));
+
 const captureActionRouteTargets = path => {
     const actions = getPathActions(path);
     const targetAt = value => actions[Math.max(0, Number(value || 1) - 1)] || null;
@@ -324,14 +348,14 @@ const restoreActionRouteTargets = (path, targets) => {
 
 const manageBlock = (block, action) => {
     if (!block || action === 'keep') return;
-    const path = block.type === 'default_bot_strategy_action' ? block.getSurroundParent?.() : null;
+    const path = block.type === 'default_bot_strategy_action' ? findStrategyPath(block) : null;
     const routeTargets = path ? captureActionRouteTargets(path) : null;
     if (action === 'duplicate') duplicateBlock(block);
     if (action === 'move_up') moveBlockUp(block);
     if (action === 'move_down' && block.getNextBlock()) moveBlockUp(block.getNextBlock());
     if (action === 'delete') block.dispose(true);
     if (path && routeTargets) restoreActionRouteTargets(path, routeTargets);
-    refreshStrategyLabels(block.getSurroundParent?.() || block.getPreviousBlock?.());
+    refreshStrategyLabels(path || block.getSurroundParent?.() || block.getPreviousBlock?.());
 };
 
 const createManageField = block =>
@@ -341,7 +365,7 @@ const createManageField = block =>
     });
 
 const appendSibling = block => {
-    const path = block.type === 'default_bot_strategy_action' ? block.getSurroundParent?.() : null;
+    const path = block.type === 'default_bot_strategy_action' ? findStrategyPath(block) : null;
     const routeTargets = path ? captureActionRouteTargets(path) : null;
     const sibling = block.workspace.newBlock(block.type);
     sibling.initSvg();
@@ -351,7 +375,7 @@ const appendSibling = block => {
     sibling.updateVisibleFields?.();
     sibling.renderEfficiently?.();
     if (path && routeTargets) restoreActionRouteTargets(path, routeTargets);
-    refreshStrategyLabels(sibling);
+    refreshStrategyLabels(path || sibling);
 };
 
 const getChainFirst = block => {
@@ -361,18 +385,20 @@ const getChainFirst = block => {
 };
 
 export const refreshStrategyLabels = block => {
-    const surroundingPath = block?.type === 'default_bot_strategy_path' ? block : block?.getSurroundParent?.();
+    const surroundingPath = findStrategyPath(block);
     const firstPath = getChainFirst(surroundingPath?.type === 'default_bot_strategy_path' ? surroundingPath : null);
     let path = firstPath;
     let pathIndex = 0;
     while (path) {
-        path.getField('PATH_PREFIX')?.setValue(pathIndex === 0 ? localize('IF PATH') : localize('OR IF PATH'));
+        setBlockFieldValue(path, 'PATH_PREFIX', pathIndex === 0 ? localize('IF PATH') : localize('OR IF PATH'));
         let condition = path.getInputTargetBlock('CONDITIONS');
         let conditionIndex = 0;
         while (condition) {
-            condition
-                .getField('CONDITION_PREFIX')
-                ?.setValue(conditionIndex === 0 ? localize('IF') : localize('AND IF'));
+            setBlockFieldValue(
+                condition,
+                'CONDITION_PREFIX',
+                conditionIndex === 0 ? localize('IF') : localize('AND IF')
+            );
             condition = condition.getNextBlock();
             conditionIndex += 1;
         }
@@ -388,10 +414,16 @@ export const refreshStrategyLabels = block => {
             return count;
         })();
         while (action) {
-            action
-                .getField('ACTION_PREFIX')
-                ?.setValue(actionIndex === 0 ? localize('THEN execute') : localize('NEXT execute'));
-            action.getField('ACTION_BADGE')?.setValue(localize('Trade Action {{number}}', { number: actionIndex + 1 }));
+            setBlockFieldValue(
+                action,
+                'ACTION_PREFIX',
+                actionIndex === 0 ? localize('THEN execute') : localize('NEXT execute')
+            );
+            setBlockFieldValue(
+                action,
+                'ACTION_BADGE',
+                localize('Trade Action {{number}}', { number: actionIndex + 1 })
+            );
             action.updateChainFields?.(actionIndex, actionCount);
             action = action.getNextBlock();
             actionIndex += 1;
@@ -845,7 +877,7 @@ window.Blockly.Blocks.default_bot_strategy_action = {
         if (this.rendered) this.render();
     },
     updateChainFields(actionIndex, actionCount, winRouteValue, lossRouteValue) {
-        const parentPath = this.getSurroundParent?.();
+        const parentPath = findStrategyPath(this);
         let current = parentPath?.getInputTargetBlock?.('ACTIONS');
         let resolvedIndex = 0;
         let resolvedCount = 0;
@@ -857,6 +889,8 @@ window.Blockly.Blocks.default_bot_strategy_action = {
         const index = Number.isInteger(actionIndex) ? actionIndex : resolvedIndex;
         const count = Number.isInteger(actionCount) ? actionCount : resolvedCount;
         const chained = index > 0;
+        setBlockFieldValue(this, 'ACTION_PREFIX', chained ? localize('NEXT execute') : localize('THEN execute'));
+        setBlockFieldValue(this, 'ACTION_BADGE', localize('Trade Action {{number}}', { number: index + 1 }));
         const winRoute = winRouteValue || this.getFieldValue('ON_WIN_ROUTE') || 'primary';
         const lossRoute = lossRouteValue || this.getFieldValue('ON_LOSS_ROUTE') || 'primary';
         this.getInput('CHAIN_TRIGGER')?.setVisible(chained);
@@ -869,8 +903,25 @@ window.Blockly.Blocks.default_bot_strategy_action = {
         if (chained) {
             const maximum = Math.max(1, count);
             const previous = Math.min(maximum, Math.max(1, index));
-            if (Number(this.getFieldValue('ACTIVATE_AFTER_ACTION')) > maximum) {
-                this.setFieldValue(String(previous), 'ACTIVATE_AFTER_ACTION');
+            const activationTarget = clampActionNumber(
+                this.getFieldValue('ACTIVATE_AFTER_ACTION'),
+                maximum,
+                previous
+            );
+            if (Number(this.getFieldValue('ACTIVATE_AFTER_ACTION')) !== activationTarget) {
+                this.setFieldValue(String(activationTarget), 'ACTIVATE_AFTER_ACTION');
+            }
+            if (winRoute === 'goto') {
+                const winTarget = clampActionNumber(this.getFieldValue('ON_WIN_TARGET'), maximum);
+                if (Number(this.getFieldValue('ON_WIN_TARGET')) !== winTarget) {
+                    this.setFieldValue(String(winTarget), 'ON_WIN_TARGET');
+                }
+            }
+            if (lossRoute === 'goto') {
+                const lossTarget = clampActionNumber(this.getFieldValue('ON_LOSS_TARGET'), maximum);
+                if (Number(this.getFieldValue('ON_LOSS_TARGET')) !== lossTarget) {
+                    this.setFieldValue(String(lossTarget), 'ON_LOSS_TARGET');
+                }
             }
         }
         if (this.rendered) this.render();
@@ -974,20 +1025,32 @@ const serializeCondition = block => ({
     },
 });
 
-const serializeActionRoute = (mode, target) =>
-    mode === 'goto' ? { goto: Math.max(0, Math.floor(Number(target) || 1) - 1) } : mode === 'stay' ? 'stay' : 'primary';
+const serializeActionRoute = (mode, target, actionCount) =>
+    mode === 'goto'
+        ? { goto: clampActionNumber(target, actionCount) - 1 }
+        : mode === 'stay'
+          ? 'stay'
+          : 'primary';
 
-const serializeAction = (block, index) => ({
+const serializeAction = (block, index, actionCount) => ({
     id: block.id,
     contract: block.getFieldValue('CONTRACT') || 'CALL',
     prediction: Math.max(0, Math.min(9, Number(block.getFieldValue('PREDICTION_VALUE')) || 0)),
     activateAfterAction:
-        index > 0 ? Math.max(0, Math.floor(Number(block.getFieldValue('ACTIVATE_AFTER_ACTION')) || 1) - 1) : 0,
+        index > 0 ? clampActionNumber(block.getFieldValue('ACTIVATE_AFTER_ACTION'), actionCount) - 1 : 0,
     activateOnResult: block.getFieldValue('ACTIVATE_ON_RESULT') || 'loss',
     activateOnCount: Math.max(1, Math.floor(Number(block.getFieldValue('ACTIVATE_ON_COUNT')) || 1)),
     executionMode: block.getFieldValue('ACTION_EXECUTION_MODE') || 'immediate',
-    onWinRoute: serializeActionRoute(block.getFieldValue('ON_WIN_ROUTE'), block.getFieldValue('ON_WIN_TARGET')),
-    onLossRoute: serializeActionRoute(block.getFieldValue('ON_LOSS_ROUTE'), block.getFieldValue('ON_LOSS_TARGET')),
+    onWinRoute: serializeActionRoute(
+        block.getFieldValue('ON_WIN_ROUTE'),
+        block.getFieldValue('ON_WIN_TARGET'),
+        actionCount
+    ),
+    onLossRoute: serializeActionRoute(
+        block.getFieldValue('ON_LOSS_ROUTE'),
+        block.getFieldValue('ON_LOSS_TARGET'),
+        actionCount
+    ),
 });
 
 export const serializeStrategyPaths = (parentBlock, inputName) => {
@@ -1000,12 +1063,10 @@ export const serializeStrategyPaths = (parentBlock, inputName) => {
             conditions.push(serializeCondition(conditionBlock));
             conditionBlock = conditionBlock.getNextBlock();
         }
-        const actions = [];
-        let actionBlock = pathBlock.getInputTargetBlock('ACTIONS');
-        while (actionBlock) {
-            actions.push(serializeAction(actionBlock, actions.length));
-            actionBlock = actionBlock.getNextBlock();
-        }
+        const actionBlocks = getPathActions(pathBlock);
+        const actions = actionBlocks.map((actionBlock, index) =>
+            serializeAction(actionBlock, index, actionBlocks.length)
+        );
         paths.push({
             id: pathBlock.id,
             chainMode: pathBlock.getFieldValue('CHAIN_MODE') || 'sequential',
