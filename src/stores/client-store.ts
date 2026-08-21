@@ -1,5 +1,5 @@
 import { action, computed, makeObservable, observable, runInAction } from 'mobx';
-import { isEmptyObject } from '@/components/shared';
+import { getAppId, isEmptyObject } from '@/components/shared';
 import { isMultipliersOnly, isOptionsBlocked } from '@/components/shared/common/utility';
 import { removeCookies } from '@/components/shared/utils/storage/storage';
 import { observer } from '@/external/bot-skeleton';
@@ -12,6 +12,7 @@ import {
 } from '@/external/bot-skeleton/services/api/observables/connection-status-stream';
 import type { TAuthData } from '@/types/api-types';
 import { getSessionToken, removeSessionToken, setSessionToken } from '@/utils/session-token-utils';
+import { resetDerivDemoBalance } from '@/utils/deriv-demo-balance';
 import type { Balance } from '@deriv/api-types';
 
 export default class ClientStore {
@@ -1320,15 +1321,33 @@ export default class ClientStore {
         }
     };
 
-    // Reset virtual balance - simple API call
-    resetVirtualBalance = async () => {
-        if (!api_base?.api) return;
-        
-        try {
-            await api_base.api.send({ topup_virtual: 1 });
-        } catch (error) {
-            console.error('Error resetting virtual balance:', error);
+    resetVirtualBalance = async (accountId = this.loginid) => {
+        const account =
+            this.accounts[accountId] || this.account_list.find(item => this.getAccountLoginId(item) === accountId);
+        if (!account || !this.normalizeAccount(account)?.is_virtual) {
+            throw new Error('Only demo account balances can be reset.');
         }
+
+        let tokenMap: Record<string, string> = {};
+        try {
+            tokenMap = JSON.parse(localStorage.getItem('accountsList') || '{}');
+        } catch {
+            // The active session token below remains a valid fallback.
+        }
+        const token = tokenMap[accountId] || localStorage.getItem('authToken') || this.getSessionToken() || '';
+        const appId = localStorage.getItem('config.app_id') || `${getAppId() || ''}`;
+
+        await resetDerivDemoBalance({ accountId, appId, token });
+
+        runInAction(() => {
+            this.accounts[accountId] = { ...this.accounts[accountId], balance: 10000 };
+            this.account_list = this.account_list.map(item =>
+                this.getAccountLoginId(item) === accountId ? { ...item, balance: 10000 } : item
+            );
+            if (accountId === this.loginid) this.balance = '10000';
+        });
+
+        await this.fetchAllBalances();
     };
 
     // Check if virtual balance can be reset (like Deriv does)

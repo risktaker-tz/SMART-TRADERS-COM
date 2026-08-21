@@ -26,6 +26,7 @@ const AccountSwitcher = observer(({
     const { isDesktop } = useDevice();
     const [is_deriv_demo_visible, setDerivDemoVisible] = useState(true);
     const [is_deriv_real_visible, setDerivRealVisible] = useState(true);
+    const [resetting_loginid, setResettingLoginid] = useState<string | null>(null);
 
     const wrapper_ref = useRef<HTMLDivElement>(null);
     // Use passed is_mobile prop or detect from device
@@ -101,13 +102,18 @@ const AccountSwitcher = observer(({
     };
 
     // Reset flow aligned with protrades: reset then refresh balance so UI updates (reset button hides when balance === 10000)
-    const resetBalanceWithoutClose = async () => {
+    const resetBalanceWithoutClose = async (loginid: string) => {
+        if (resetting_loginid) return;
+
         if (currentClient?.resetVirtualBalance) {
-            await currentClient.resetVirtualBalance();
-            if (currentClient?.fetchAllBalances) {
-                await currentClient.fetchAllBalances().catch((err: unknown) => {
-                    console.error('Error refreshing balance after reset:', err);
-                });
+            setResettingLoginid(loginid);
+            try {
+                await currentClient.resetVirtualBalance(loginid);
+            } catch (error) {
+                const message = error instanceof Error ? error.message : localize('Unable to reset the demo balance.');
+                window.alert(message);
+            } finally {
+                setResettingLoginid(null);
             }
         } else {
             console.error('Reset virtual balance function not available');
@@ -180,12 +186,12 @@ const AccountSwitcher = observer(({
                                 display_type={'currency'}
                                 has_balance={'balance' in account}
                                 has_reset_balance={canResetBalance(account)}
-                                is_disabled={account.is_disabled}
+                                is_disabled={account.is_disabled || resetting_loginid === account.loginid}
                                 is_virtual={account.is_virtual}
                                 loginid={account.loginid}
                                 product={account.product}
                                 redirectAccount={account.is_disabled ? undefined : () => doSwitchWithoutClose(account.loginid)}
-                                onClickResetVirtualBalance={resetBalanceWithoutClose}
+                                onClickResetVirtualBalance={() => resetBalanceWithoutClose(account.loginid)}
                                 selected_loginid={account_loginid}
                             />
                         ))}
@@ -227,7 +233,7 @@ const AccountSwitcher = observer(({
                             redirectAccount={account.is_disabled ? undefined : () => doSwitchWithoutClose(account.loginid)}
                             selected_loginid={account_loginid}
                             has_reset_balance={currentClient?.canResetBalance?.(account)}
-                            onClickResetVirtualBalance={resetBalanceWithoutClose}
+                            onClickResetVirtualBalance={() => resetBalanceWithoutClose(account.loginid)}
                         />
                     ))}
                     
