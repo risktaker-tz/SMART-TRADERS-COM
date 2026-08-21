@@ -818,12 +818,13 @@ export default Engine =>
                 return;
             }
 
-            api_base.api
-                .send({
+            doUntilDone(() =>
+                api_base.api.send({
                     proposal_open_contract: 1,
                     contract_id: contractId,
                     subscribe: 1,
                 })
+            )
                 .then(response => {
                     const contract = response?.proposal_open_contract;
                     if (contract?.contract_id) {
@@ -2295,6 +2296,8 @@ export default Engine =>
                 return Promise.resolve();
             }
 
+            this.prepareManagedStakeForPurchase?.();
+
             const autoMarketPurchase = runtime?.autoMarketPurchase || this.beginPredictionHedgeAutoMarketPurchase?.();
             const strategyAction = runtime?.strategyAction || null;
             const strategyExecution = runtime?.strategyExecution || null;
@@ -2529,6 +2532,8 @@ export default Engine =>
                 return this.purchase(contract_type);
             }
 
+            this.prepareManagedStakeForPurchase?.();
+
             this.bulkContractIds = [];
 
             this.isSold = false;
@@ -2648,6 +2653,7 @@ export default Engine =>
             }
 
             const isBatchRetry = runtime?.batchRetry === true;
+            if (!isBatchRetry) this.prepareManagedStakeForPurchase?.();
             if (this.configuredHedgePurchasePending && !isBatchRetry) {
                 notify('journal__text--info', 'Duplicate synchronized hedge purchase was blocked.', {
                     replace_key: 'configured-hedge-purchase-pending',

@@ -40,6 +40,7 @@ const createPurchaseEngine = () => {
     engine.runtimeMonitorsStopped = false;
     engine.getRuntimeSessionId = jest.fn(() => engine.runtimeSessionId);
     engine.is_proposal_subscription_required = false;
+    engine.prepareManagedStakeForPurchase = jest.fn();
     engine.buyWithFastContractStream = jest.fn(() =>
         Promise.resolve({
             buy: {
@@ -63,6 +64,7 @@ describe('Default Bot purchase routing', () => {
         await engine.purchase('CALL');
 
         expect(engine.buyWithFastContractStream).toHaveBeenCalledTimes(1);
+        expect(engine.prepareManagedStakeForPurchase).toHaveBeenCalledTimes(1);
         expect(engine.buyWithFastContractStream.mock.calls[0][0]).toEqual(
             expect.objectContaining({
                 parameters: expect.objectContaining({ contract_type: 'CALL', symbol: 'R_10' }),
@@ -260,6 +262,7 @@ describe('Default Bot purchase routing', () => {
 
         await engine.purchaseConfiguredContracts('CALL');
 
+        expect(engine.prepareManagedStakeForPurchase).toHaveBeenCalledTimes(1);
         expect(engine.buyWithFastContractStream).toHaveBeenCalledTimes(2);
         expect(
             engine.buyWithFastContractStream.mock.calls.map(([options]) => ({

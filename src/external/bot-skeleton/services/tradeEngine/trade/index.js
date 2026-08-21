@@ -238,9 +238,6 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         }
         this.checkLimits(validated_trade_options);
 
-        // Apply external MM before every trade
-        this._applyExternalMoneyManagement();
-
         if (this.options?.fastTickExecutionEnabled) {
             dispatchFastTickSignal(this.store);
         }
@@ -538,6 +535,35 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             currentStake,
         };
         return currentStake;
+    }
+
+    prepareManagedStakeForPurchase() {
+        const external = window.BinaryBotExternalMM;
+        if (external?.active && external.mode !== 'default') {
+            this.lastExternalMoneyManagementActive = true;
+            this._applyExternalMoneyManagement();
+            return roundStake(this.tradeOptions?.amount || this.getManagedStake());
+        }
+
+        if (this.lastExternalMoneyManagementActive) {
+            this.lastExternalMoneyManagementActive = false;
+            return this.resetManagedStake();
+        }
+
+        const policyState = this.managedMoneyPolicy?.state;
+        const canRefreshPercentageBase = !policyState || policyState.config.system === 'none';
+        if (this.managedStakeModule?.mode === 'percentage' && canRefreshPercentageBase) {
+            const baseStake = this.resolveManagedBaseStakeForReset();
+            const managedStake = this.ensureManagedStakeState();
+            managedStake.baseStake = baseStake;
+            managedStake.currentStake = baseStake;
+            if (policyState) {
+                this.managedMoneyPolicy.state = createManagedMoneyState(policyState.config, baseStake);
+            }
+            return this.applyManagedStake(baseStake);
+        }
+
+        return this.getManagedStake();
     }
 
     /**
