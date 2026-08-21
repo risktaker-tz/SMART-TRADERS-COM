@@ -2318,6 +2318,19 @@ export default Engine =>
                     this.options?.symbol ||
                     this.symbol,
             };
+            const executionAttempt = runtime?.executionAttempt ||
+                this.beginPredictionHedgeExecutionAttempt?.(effectiveTradeOptions.symbol) || {
+                    accepted: true,
+                    controlled: false,
+                };
+            if (executionAttempt.controlled && !executionAttempt.accepted) {
+                this.logDefaultBotRuntime?.('purchase-blocked-by-execution-state', {
+                    contract: contract_type,
+                    symbol: effectiveTradeOptions.symbol,
+                });
+                if (autoMarketPurchase) this.completePredictionHedgeAutoMarketPurchase?.('execution-state-blocked');
+                return Promise.resolve();
+            }
             if (strategyAction && strategyAction.prediction !== undefined) {
                 effectiveTradeOptions.prediction = strategyAction.prediction;
             }
@@ -2329,6 +2342,11 @@ export default Engine =>
                           }
                       })
                     : promise;
+            const finishPurchase = promise =>
+                Promise.resolve(finishAutoMarketPurchase(promise)).catch(error => {
+                    this.releasePredictionHedgeExecutionAttempt?.(executionAttempt, 'purchase-failed');
+                    throw error;
+                });
 
             this.logDefaultBotRuntime?.('purchase-dispatch', {
                 contract: contract_type,
@@ -2368,6 +2386,7 @@ export default Engine =>
                     this.bulkContractIds = [];
                 }
                 this.store.dispatch(purchaseSuccessful());
+                this.markPredictionHedgeExecutionAwaitingSettlement?.(executionAttempt);
                 if (strategyExecution) {
                     this.registerDefaultBotStrategyContract?.(buy.contract_id, strategyExecution);
                 }
@@ -2446,12 +2465,12 @@ export default Engine =>
                     });
 
                     if (!this.options.timeMachineEnabled) {
-                        return finishAutoMarketPurchase(
+                        return finishPurchase(
                             doUntilDone(action, CONTINUITY_PURCHASE_ERROR_CODES, api_base).then(onSuccess)
                         );
                     }
 
-                    return finishAutoMarketPurchase(
+                    return finishPurchase(
                         recoverFromError(
                             action,
                             (errorCode, makeDelay) => {
@@ -2495,12 +2514,10 @@ export default Engine =>
             });
 
             if (!this.options.timeMachineEnabled) {
-                return finishAutoMarketPurchase(
-                    doUntilDone(action, CONTINUITY_PURCHASE_ERROR_CODES, api_base).then(onSuccess)
-                );
+                return finishPurchase(doUntilDone(action, CONTINUITY_PURCHASE_ERROR_CODES, api_base).then(onSuccess));
             }
 
-            return finishAutoMarketPurchase(
+            return finishPurchase(
                 recoverFromError(
                     action,
                     (errorCode, makeDelay) => {
@@ -2797,6 +2814,17 @@ export default Engine =>
                 });
             }
 
+            const executionAttempt = runtime?.executionAttempt ||
+                this.beginPredictionHedgeExecutionAttempt?.(executionSymbol) || {
+                    accepted: true,
+                    controlled: false,
+                };
+            if (executionAttempt.controlled && !executionAttempt.accepted) {
+                this.configuredHedgePurchasePending = false;
+                if (autoMarketPurchase) this.completePredictionHedgeAutoMarketPurchase?.('execution-state-blocked');
+                return Promise.resolve();
+            }
+
             const tickOnlyContracts = new Set([
                 'DIGITOVER',
                 'DIGITUNDER',
@@ -2941,9 +2969,7 @@ export default Engine =>
 
                     // A hedge leg must never retry after its siblings have entered. A delayed
                     // single-leg retry creates a different entry tick and an unmanaged hedge.
-                    this.buyForRuntime(coordinatedTradeOptions[index], runtimeSessionId)
-                        .then(onSuccess)
-                        .catch(onError);
+                    this.buyForRuntime(coordinatedTradeOptions[index], runtimeSessionId).then(onSuccess).catch(onError);
                 });
 
             return Promise.allSettled(
@@ -2975,6 +3001,7 @@ export default Engine =>
                                 this.purchaseConfiguredContracts(fallback_contract_type, {
                                     batchRetry: true,
                                     autoMarketPurchase,
+                                    executionAttempt,
                                     runtimeSessionId,
                                     strategyActions,
                                 })
@@ -3030,6 +3057,7 @@ export default Engine =>
                             8000
                     );
                     this.store.dispatch(purchaseSuccessful());
+                    this.markPredictionHedgeExecutionAwaitingSettlement?.(executionAttempt);
 
                     if (failedResults.length) {
                         this.lastHedgeResult = {
@@ -3048,6 +3076,10 @@ export default Engine =>
                     }
 
                     return responses;
+                })
+                .catch(error => {
+                    this.releasePredictionHedgeExecutionAttempt?.(executionAttempt, 'coordinated-purchase-failed');
+                    throw error;
                 })
                 .finally(() => {
                     if (this.isPurchaseRuntimeCurrent(runtimeSessionId)) {

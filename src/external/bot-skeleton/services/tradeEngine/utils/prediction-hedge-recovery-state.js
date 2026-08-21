@@ -1,44 +1,100 @@
 export const PREDICTION_HEDGE_EXECUTION_STATES = Object.freeze({
-    NORMAL: 'normal',
-    RECOVERY: 'recovery',
-    WAITING: 'waiting_for_fresh_signal',
+    SCANNING: 'scanning_for_entry',
+    LOCKED: 'contract_locked',
+    EXECUTING: 'executing',
+    SETTLING: 'waiting_for_settlement',
+    RECOVERY: 'recovery_executing',
+    STOPPED: 'stopped',
 });
 
 export const createPredictionHedgeExecutionState = ({
     enabled = false,
     checkEachTrade = true,
-    recoverFirst = enabled,
+    recoverFirst = false,
 } = {}) => ({
     enabled: enabled === true,
     checkEachTrade: checkEachTrade !== false,
     recoverFirst: recoverFirst === true,
-    phase:
-        enabled === true && checkEachTrade === false
-            ? PREDICTION_HEDGE_EXECUTION_STATES.WAITING
-            : PREDICTION_HEDGE_EXECUTION_STATES.NORMAL,
+    phase: PREDICTION_HEDGE_EXECUTION_STATES.SCANNING,
     cyclePnl: 0,
+    executionToken: '',
+    resumePhase: '',
 });
 
-export const acceptPredictionHedgeSignal = state => ({
-    ...state,
-    phase: PREDICTION_HEDGE_EXECUTION_STATES.NORMAL,
-    cyclePnl: 0,
-});
-
-export const shouldEvaluatePredictionHedgeSignal = state => {
-    if (!state?.enabled) return true;
-    return (
-        state.phase === PREDICTION_HEDGE_EXECUTION_STATES.WAITING ||
-        (state.checkEachTrade && state.phase === PREDICTION_HEDGE_EXECUTION_STATES.NORMAL)
-    );
+export const acceptPredictionHedgeSignal = state => {
+    if (state?.phase === PREDICTION_HEDGE_EXECUTION_STATES.STOPPED) return state;
+    return {
+        ...state,
+        phase: PREDICTION_HEDGE_EXECUTION_STATES.LOCKED,
+        cyclePnl: 0,
+        executionToken: '',
+        resumePhase: '',
+    };
 };
+
+export const shouldEvaluatePredictionHedgeSignal = state =>
+    !state?.enabled || state.phase === PREDICTION_HEDGE_EXECUTION_STATES.SCANNING;
 
 export const shouldBypassPredictionHedgeSignal = state =>
     Boolean(
         state?.enabled &&
-            (state.phase === PREDICTION_HEDGE_EXECUTION_STATES.RECOVERY ||
-                (!state.checkEachTrade && state.phase === PREDICTION_HEDGE_EXECUTION_STATES.NORMAL))
+            (state.phase === PREDICTION_HEDGE_EXECUTION_STATES.LOCKED ||
+                state.phase === PREDICTION_HEDGE_EXECUTION_STATES.RECOVERY)
     );
+
+export const beginPredictionHedgeExecution = (previousState, executionToken) => {
+    const state = { ...previousState };
+    if (!state.enabled) return { accepted: true, state, reason: 'uncontrolled' };
+    if (state.phase === PREDICTION_HEDGE_EXECUTION_STATES.STOPPED) {
+        return { accepted: false, state, reason: 'stopped' };
+    }
+    if (
+        state.phase !== PREDICTION_HEDGE_EXECUTION_STATES.LOCKED &&
+        state.phase !== PREDICTION_HEDGE_EXECUTION_STATES.RECOVERY
+    ) {
+        return { accepted: false, state, reason: `state-${state.phase}` };
+    }
+
+    state.resumePhase = state.phase;
+    state.phase = PREDICTION_HEDGE_EXECUTION_STATES.EXECUTING;
+    state.executionToken = String(executionToken || '');
+    return { accepted: true, state, reason: 'accepted' };
+};
+
+export const markPredictionHedgeExecutionWaiting = (previousState, executionToken) => {
+    const state = { ...previousState };
+    if (!state.enabled) return { accepted: true, state, reason: 'uncontrolled' };
+    if (
+        state.phase !== PREDICTION_HEDGE_EXECUTION_STATES.EXECUTING ||
+        !state.executionToken ||
+        state.executionToken !== String(executionToken || '')
+    ) {
+        return { accepted: false, state, reason: 'execution-token-mismatch' };
+    }
+    state.phase = PREDICTION_HEDGE_EXECUTION_STATES.SETTLING;
+    return { accepted: true, state, reason: 'accepted' };
+};
+
+export const releasePredictionHedgeExecution = (previousState, executionToken) => {
+    const state = { ...previousState };
+    if (!state.enabled) return state;
+    if (!state.executionToken || state.executionToken !== String(executionToken || '')) return state;
+    state.phase =
+        state.resumePhase === PREDICTION_HEDGE_EXECUTION_STATES.RECOVERY
+            ? PREDICTION_HEDGE_EXECUTION_STATES.RECOVERY
+            : PREDICTION_HEDGE_EXECUTION_STATES.LOCKED;
+    state.executionToken = '';
+    state.resumePhase = '';
+    return state;
+};
+
+export const stopPredictionHedgeExecution = previousState => ({
+    ...previousState,
+    phase: PREDICTION_HEDGE_EXECUTION_STATES.STOPPED,
+    cyclePnl: 0,
+    executionToken: '',
+    resumePhase: '',
+});
 
 export const shouldPreservePredictionHedgeExecutionController = ({
     currentOwner = '',
@@ -53,29 +109,37 @@ export const applyPredictionHedgeExecutionResult = (previousState, profit) => {
     const state = { ...previousState };
     const numericProfit = Number(profit) || 0;
     const previousPhase = state.phase;
+    const settledPhase = state.resumePhase || state.phase;
     let recovered = false;
 
-    if (!state.enabled) {
+    if (!state.enabled || state.phase === PREDICTION_HEDGE_EXECUTION_STATES.STOPPED) {
         return { state, previousPhase, recovered };
     }
 
-    if (!state.recoverFirst) {
-        return { state, previousPhase, recovered };
-    }
+    state.executionToken = '';
+    state.resumePhase = '';
 
-    if (state.phase === PREDICTION_HEDGE_EXECUTION_STATES.RECOVERY) {
+    if (state.recoverFirst && settledPhase === PREDICTION_HEDGE_EXECUTION_STATES.RECOVERY) {
         state.cyclePnl = Number((Number(state.cyclePnl || 0) + numericProfit).toFixed(2));
         if (state.cyclePnl > 0) {
             recovered = true;
-            state.phase = state.checkEachTrade
-                ? PREDICTION_HEDGE_EXECUTION_STATES.NORMAL
-                : PREDICTION_HEDGE_EXECUTION_STATES.WAITING;
+            state.phase = PREDICTION_HEDGE_EXECUTION_STATES.SCANNING;
             state.cyclePnl = 0;
+        } else {
+            state.phase = PREDICTION_HEDGE_EXECUTION_STATES.RECOVERY;
         }
-    } else if (numericProfit < 0) {
-        state.phase = PREDICTION_HEDGE_EXECUTION_STATES.RECOVERY;
-        state.cyclePnl = Number(numericProfit.toFixed(2));
+        return { state, previousPhase, recovered };
     }
 
+    if (state.recoverFirst && numericProfit < 0) {
+        state.phase = PREDICTION_HEDGE_EXECUTION_STATES.RECOVERY;
+        state.cyclePnl = Number(numericProfit.toFixed(2));
+        return { state, previousPhase, recovered };
+    }
+
+    state.cyclePnl = 0;
+    state.phase = state.checkEachTrade
+        ? PREDICTION_HEDGE_EXECUTION_STATES.SCANNING
+        : PREDICTION_HEDGE_EXECUTION_STATES.LOCKED;
     return { state, previousPhase, recovered };
 };

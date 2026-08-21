@@ -6,6 +6,7 @@ import { observer as globalObserver } from '../../../utils/observer';
 import { api_base } from '../../api/api-base';
 import { getDirection, getLastDigit } from '../utils/helpers';
 import { notify } from '../utils/broadcast';
+import { consumeDefaultBotSignal, createDefaultBotSignal } from '../utils/default-bot-signal-lifecycle';
 import {
     combinePredictionHedgeConditionResults,
     matchesPredictionHedgeDigitCondition,
@@ -384,12 +385,12 @@ export default Engine =>
             const runtimeSymbol = runtime.symbol || this.predictionHedgeRecoveryController?.activeSymbol || '';
             if (this.shouldBypassPredictionHedgeEntry?.(runtimeSymbol)) {
                 if (runtime.internalEvaluation) return false;
-                if (
-                    mode === 'default_strategy' &&
-                    !this.stageDefaultBotStrategyImmediateExecution?.() &&
-                    !this.stagePredictionHedgeRecoveryStrategyExecution?.(runtimeSymbol)
-                ) {
-                    return false;
+                if (mode === 'default_strategy') {
+                    const hasImmediateRoute = Boolean(this.defaultBotStrategyImmediateExecution);
+                    const staged = hasImmediateRoute
+                        ? this.stageDefaultBotStrategyImmediateExecution?.()
+                        : this.stagePredictionHedgeRecoveryStrategyExecution?.(runtimeSymbol);
+                    if (!staged) return false;
                 }
                 if (config?.autoMarketMonitor) {
                     return this.stagePredictionHedgeRecoveryAutoMarketPurchase?.() === true;
@@ -410,8 +411,36 @@ export default Engine =>
                 const monitor = this.predictionHedgeAutoMarketMonitor;
                 if (!candidate || candidate.consumed || monitor?.purchasePending) return false;
 
-                candidate.consumed = true;
-                candidate.consumedAt = Date.now();
+                if (!candidate.expiresAt) {
+                    Object.assign(
+                        candidate,
+                        createDefaultBotSignal({
+                            runtimeSessionId: this.getRuntimeSessionId?.() ?? this.runtimeSessionId ?? 0,
+                            signalKey: candidate.signalKey || candidate.tickKey,
+                            symbol: candidate.symbol,
+                            tickKey: candidate.tickKey,
+                        })
+                    );
+                }
+                const signalValidation = consumeDefaultBotSignal(candidate, {
+                    now: Date.now(),
+                    runtimeSessionId: this.getRuntimeSessionId?.() ?? this.runtimeSessionId ?? 0,
+                    symbol: candidate.symbol,
+                });
+                if (!signalValidation.valid) {
+                    this.logDefaultBotRuntime?.('signal-discarded', {
+                        reason: signalValidation.reason,
+                        symbol: candidate.symbol,
+                        tickKey: candidate.tickKey,
+                    });
+                    notify(
+                        'journal__text--info',
+                        `${candidate.displayName || candidate.symbol}: the entry signal was ${signalValidation.reason.replace(/-/g, ' ')} and was discarded. Monitoring continues.`,
+                        { replace_key: 'prediction-hedge-auto-market-selected' }
+                    );
+                    this.completePredictionHedgeAutoMarketPurchase?.(`signal-${signalValidation.reason}`);
+                    return false;
+                }
                 this.predictionHedgeAutoMarketPurchaseContext = {
                     symbol: candidate.symbol,
                     displayName: candidate.displayName,

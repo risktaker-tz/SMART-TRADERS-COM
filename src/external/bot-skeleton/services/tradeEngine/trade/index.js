@@ -39,13 +39,18 @@ import {
 import {
     acceptPredictionHedgeSignal,
     applyPredictionHedgeExecutionResult,
+    beginPredictionHedgeExecution,
     createPredictionHedgeExecutionState,
+    markPredictionHedgeExecutionWaiting,
     PREDICTION_HEDGE_EXECUTION_STATES,
+    releasePredictionHedgeExecution,
     shouldBypassPredictionHedgeSignal,
     shouldEvaluatePredictionHedgeSignal,
     shouldPreservePredictionHedgeExecutionController,
     shouldStopPredictionHedgeAutoMarketMonitor,
+    stopPredictionHedgeExecution,
 } from '../utils/prediction-hedge-recovery-state';
+import { createDefaultBotSignal } from '../utils/default-bot-signal-lifecycle';
 import Balance from './Balance';
 import OpenContract from './OpenContract';
 import Proposal from './Proposal';
@@ -319,6 +324,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
 
         this.runtimeMonitorsStopped = true;
         this.stopOpenContractStream?.();
+        this.stopPredictionHedgeExecutionController();
         this.beginRuntimeSession('bot-stopped');
         this.stopPredictionHedgeAutoMarketMonitor();
         if (this.predictionHedgeRecoveryController) {
@@ -1014,7 +1020,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
     configurePredictionHedgeRecoveryController(config = {}, owner = 'prediction-hedge') {
         const checkEachTrade = config.checkConditionsEachTrade !== false;
         const recoverFirst = config.recoverFirstBeforeRecheckingEntry === true;
-        const enabled = recoverFirst || !checkEachTrade;
+        const enabled = config.controllerEnabled === true || config.enabled === true || recoverFirst || !checkEachTrade;
         const signature = JSON.stringify({
             enabled,
             checkEachTrade,
@@ -1032,6 +1038,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             owner,
             signature,
             activeSymbol: '',
+            executionSequence: 0,
             marketStates: new Map(),
             strategyExecutions: new Map(),
         };
@@ -1069,6 +1076,61 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         return shouldBypassPredictionHedgeSignal(this.getPredictionHedgeRecoveryState(symbol));
     }
 
+    beginPredictionHedgeExecutionAttempt(symbol = '') {
+        const controller = this.predictionHedgeRecoveryController;
+        if (!controller?.enabled) return { accepted: true, controlled: false, symbol: '', token: '' };
+        const key = this.getPredictionHedgeRecoveryMarketKey(symbol || controller.activeSymbol);
+        const token = `${this.getRuntimeSessionId()}:${key}:${++controller.executionSequence}`;
+        const transition = beginPredictionHedgeExecution(this.getPredictionHedgeRecoveryState(key), token);
+        if (transition.accepted) {
+            controller.marketStates.set(key, transition.state);
+            controller.activeSymbol = key;
+        }
+        this.logDefaultBotRuntime(transition.accepted ? 'execution-started' : 'duplicate-purchase-blocked', {
+            reason: transition.reason,
+            state: transition.state.phase,
+            symbol: key,
+        });
+        return { accepted: transition.accepted, controlled: true, symbol: key, token };
+    }
+
+    markPredictionHedgeExecutionAwaitingSettlement(attempt = {}) {
+        const controller = this.predictionHedgeRecoveryController;
+        if (!attempt?.controlled || !controller?.enabled) return true;
+        const key = this.getPredictionHedgeRecoveryMarketKey(attempt.symbol || controller.activeSymbol);
+        const transition = markPredictionHedgeExecutionWaiting(
+            this.getPredictionHedgeRecoveryState(key),
+            attempt.token
+        );
+        if (transition.accepted) controller.marketStates.set(key, transition.state);
+        this.logDefaultBotRuntime(transition.accepted ? 'waiting-for-settlement' : 'settlement-state-rejected', {
+            reason: transition.reason,
+            state: transition.state.phase,
+            symbol: key,
+        });
+        return transition.accepted;
+    }
+
+    releasePredictionHedgeExecutionAttempt(attempt = {}, reason = 'purchase-failed') {
+        const controller = this.predictionHedgeRecoveryController;
+        if (!attempt?.controlled || !controller?.enabled) return;
+        const key = this.getPredictionHedgeRecoveryMarketKey(attempt.symbol || controller.activeSymbol);
+        const nextState = releasePredictionHedgeExecution(this.getPredictionHedgeRecoveryState(key), attempt.token);
+        controller.marketStates.set(key, nextState);
+        this.logDefaultBotRuntime('execution-released', { reason, state: nextState.phase, symbol: key });
+    }
+
+    stopPredictionHedgeExecutionController() {
+        const controller = this.predictionHedgeRecoveryController;
+        if (!controller) return;
+        controller.marketStates.forEach((state, key) => {
+            controller.marketStates.set(key, stopPredictionHedgeExecution(state));
+        });
+        controller.activeSymbol = '';
+        controller.strategyExecutions?.clear?.();
+        this.logDefaultBotRuntime('execution-stopped', { reason: 'stop-request' });
+    }
+
     isPredictionHedgeRecoveryActive(symbol = '') {
         return this.getPredictionHedgeRecoveryState(symbol)?.phase === PREDICTION_HEDGE_EXECUTION_STATES.RECOVERY;
     }
@@ -1096,7 +1158,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             });
         }
         debugPredictionHedgeRecovery('signal-accepted', { symbol: key, state: nextState.phase });
-        notify('journal__text--info', `${key}: entry signal accepted. Execution state is normal.`, {
+        notify('journal__text--info', `${key}: current entry signal accepted. The configured trade is locked.`, {
             replace_key: `prediction-hedge-recovery-${key}`,
         });
     }
@@ -1141,15 +1203,15 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const transition = applyPredictionHedgeExecutionResult(previousState, profit);
         controller.marketStates.set(key, transition.state);
 
-        if (transition.state.phase === PREDICTION_HEDGE_EXECUTION_STATES.RECOVERY) {
+        if (
+            transition.state.phase === PREDICTION_HEDGE_EXECUTION_STATES.RECOVERY ||
+            transition.state.phase === PREDICTION_HEDGE_EXECUTION_STATES.LOCKED
+        ) {
             controller.activeSymbol = key;
-        } else if (controller.checkEachTrade || transition.recovered) {
+        } else if (transition.state.phase === PREDICTION_HEDGE_EXECUTION_STATES.SCANNING) {
             controller.activeSymbol = '';
         }
-        if (
-            transition.recovered ||
-            (controller.checkEachTrade && transition.state.phase === PREDICTION_HEDGE_EXECUTION_STATES.NORMAL)
-        ) {
+        if (transition.state.phase === PREDICTION_HEDGE_EXECUTION_STATES.SCANNING) {
             controller.strategyExecutions.delete(key);
         }
 
@@ -1179,7 +1241,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             transition.state.phase === PREDICTION_HEDGE_EXECUTION_STATES.RECOVERY
                 ? 'journal__text--warn'
                 : 'journal__text--info',
-            `${key}: ${transition.state.phase.replace(/_/g, ' ')}; cycle P/L ${transition.state.cyclePnl.toFixed(2)}.`,
+            `${key}: execution state is ${transition.state.phase.replace(/_/g, ' ')}; recovery P/L is ${transition.state.cyclePnl.toFixed(2)}.`,
             { replace_key: `prediction-hedge-recovery-${key}` }
         );
         if (transitionChanged) {
@@ -1283,6 +1345,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.configurePredictionHedgeRecoveryController(
             {
                 checkConditionsEachTrade: supportsConditionalExecution ? entryTrigger.checkEachTrade !== false : true,
+                controllerEnabled: supportsConditionalExecution,
                 recoverFirstBeforeRecheckingEntry:
                     supportsConditionalExecution && entryTrigger.recoverFirstBeforeRecheckingEntry === true,
                 entryTrigger: supportsConditionalExecution ? entryTrigger : {},
@@ -1762,6 +1825,13 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             monitor.candidateSequence += 1;
             const candidateSequence = monitor.candidateSequence;
             this.predictionHedgeAutoMarketCandidate = {
+                ...createDefaultBotSignal({
+                    runtimeSessionId: monitor.runtimeSessionId,
+                    signalKey: strategyResult?.signalKey || state.lastTickKey,
+                    symbol: state.symbol,
+                    tickKey: state.lastTickKey,
+                    ttlMs: AUTO_MARKET_CANDIDATE_TIMEOUT_MS,
+                }),
                 symbol: state.symbol,
                 displayName: state.displayName,
                 tickKey: state.lastTickKey,
@@ -1770,8 +1840,6 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                 actionIndex: strategyResult?.actionIndex || 0,
                 pathId: strategyResult?.pathId || '',
                 signalKey: strategyResult?.signalKey || '',
-                consumed: false,
-                consumedAt: 0,
                 sequence: candidateSequence,
             };
             if (previousCandidate) {
