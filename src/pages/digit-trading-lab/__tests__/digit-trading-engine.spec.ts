@@ -20,6 +20,7 @@ import {
     processTradeResult,
     purchaseDigitContract,
     purchaseDigitContractsBatch,
+    resolveParityEntryTrigger,
     rotateAutoMarketsAfterSymbol,
     shouldConsumeFastTrigger,
     shouldReplaceScheduledTrade,
@@ -32,6 +33,16 @@ import {
 const digitsFromCounts = (counts: number[]) => counts.flatMap((count, digit) => Array(count).fill(digit));
 
 describe('Trading Lab entry condition', () => {
+    it('keeps the observed parity independent from the purchased side', () => {
+        expect(resolveParityEntryTrigger({ digitTrigger: 'odd' }, 'even')).toBe('odd');
+        expect(resolveParityEntryTrigger({ digitTrigger: 'even' }, 'odd')).toBe('even');
+    });
+
+    it('preserves legacy parity behavior when no independent trigger was stored', () => {
+        expect(resolveParityEntryTrigger({ digitTrigger: 'exact' }, 'odd')).toBe('odd');
+        expect(resolveParityEntryTrigger({ digitTrigger: 'exact' }, 'even')).toBe('even');
+    });
+
     it('triggers when the tracked second-least digit becomes least after dropping two percentage points', () => {
         const baseline = digitsFromCounts([5, 7, 11, 11, 11, 11, 11, 11, 11, 11]);
         const initial = checkSecondLeastToLeastCondition(baseline, 100, null);

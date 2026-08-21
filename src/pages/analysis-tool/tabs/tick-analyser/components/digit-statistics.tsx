@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import Text from '@/components/shared_ui/text';
 import { useDigitAnalysisContext } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
+import { computeDigitDistributionInsights, extractLastDigits } from '@/utils/digit-distribution-insights';
 import { buildDigitStats } from '@/utils/digit-stats';
 import './digit-statistics.scss';
 
@@ -18,10 +19,7 @@ const DigitStatistics = ({ tickCount }: DigitStatisticsProps) => {
 
         const decimalPlaces = streamDecimalPlaces ?? 2;
         const relevantQuotes = quotes.slice(-tickCount);
-        const digits = relevantQuotes.map(q => {
-            const formatted = q.toFixed(decimalPlaces);
-            return Number(formatted.slice(-1));
-        });
+        const digits = extractLastDigits(relevantQuotes, decimalPlaces);
 
         const digitCounts = new Array(10).fill(0) as number[];
         digits.forEach(d => {
@@ -35,47 +33,24 @@ const DigitStatistics = ({ tickCount }: DigitStatisticsProps) => {
         const leastAppearing = rankedStats.find(s => s.rankLabel === 'min');
         const secondLeast = rankedStats.find(s => s.rankLabel === 'secondMin');
 
-        // --- Consistently Gaining: compare recent half vs older half ---
-        let gainingDigit: { digit: number; recentPct: number; olderPct: number; delta: number } | null = null;
-        if (digits.length >= 20) {
-            const mid = Math.floor(digits.length / 2);
-            const olderHalf = digits.slice(0, mid);
-            const recentHalf = digits.slice(mid);
-
-            const olderCounts = new Array(10).fill(0) as number[];
-            const recentCounts = new Array(10).fill(0) as number[];
-            olderHalf.forEach(d => (olderCounts[d] += 1));
-            recentHalf.forEach(d => (recentCounts[d] += 1));
-
-            let bestDelta = -Infinity;
-            for (let d = 0; d <= 9; d++) {
-                const olderPct = olderCounts[d] / olderHalf.length;
-                const recentPct = recentCounts[d] / recentHalf.length;
-                const delta = recentPct - olderPct;
-                if (delta > bestDelta) {
-                    bestDelta = delta;
-                    gainingDigit = {
-                        digit: d,
-                        recentPct: recentPct * 100,
-                        olderPct: olderPct * 100,
-                        delta: delta * 100,
-                    };
-                }
+        const insight = computeDigitDistributionInsights(digits);
+        const gainingDigit = insight.gainingDigit !== null && insight.gainingFrom !== null
+            && insight.gainingTo !== null && insight.gainingDelta !== null
+            ? {
+                digit: insight.gainingDigit,
+                recentPct: insight.gainingTo,
+                olderPct: insight.gainingFrom,
+                delta: insight.gainingDelta,
             }
-        }
-
-        // --- Most Stable Distribution: digit closest to ideal 10% ---
-        let stableDigit: { digit: number; percentage: number; deviation: number } | null = null;
-        if (digits.length >= 10) {
-            let minDev = Infinity;
-            rankedStats.forEach(s => {
-                const dev = Math.abs(s.percentage - 10);
-                if (dev < minDev) {
-                    minDev = dev;
-                    stableDigit = { digit: s.digit, percentage: s.percentage, deviation: dev };
-                }
-            });
-        }
+            : null;
+        const stableDigit = insight.stableDigit !== null && insight.stablePercentage !== null
+            && insight.stableDeviation !== null
+            ? {
+                digit: insight.stableDigit,
+                percentage: insight.stablePercentage,
+                deviation: insight.stableDeviation,
+            }
+            : null;
 
         return {
             mostAppearing,

@@ -72,6 +72,7 @@ import {
     purchaseDigitContractsBatch,
     ResetStakeProfitMode,
     ResetStakeTrigger,
+    resolveParityEntryTrigger,
     saveAnalysisPrefs,
     saveConfig,
     SessionState,
@@ -1435,7 +1436,8 @@ const DigitTradingLabInner = () => {
         let matched = false;
 
         if (ct === 'even_odd') {
-            const expectedParity = config.prediction === 'odd' ? 1 : 0;
+            const parityTrigger = resolveParityEntryTrigger(entry, config.prediction);
+            const expectedParity = parityTrigger === 'odd' ? 1 : 0;
             const count = Math.max(1, entry.digitCount || 1);
             const sample = liveDigits.slice(-count);
             matched = sample.length === count && sample.every(digit => Math.abs(digit % 2) === expectedParity);
@@ -7107,14 +7109,25 @@ const FixedEntryPointEditor: React.FC<{
                         </>
                     )}
                     {entry.mode === 'manual' && parityContract && (
-                        <NumberField
-                            label={`Consecutive ${config.prediction === 'odd' ? 'Odd' : 'Even'} Digits`}
-                            value={entry.digitCount || 1}
-                            onChange={value => update({ digitCount: Math.max(1, Math.min(100, Math.round(value))) })}
-                            min={1}
-                            max={100}
-                            step={1}
-                        />
+                        <>
+                            <DropdownField
+                                label='Observed digit condition'
+                                value={resolveParityEntryTrigger(entry, config.prediction)}
+                                options={[
+                                    { value: 'even', label: 'Consecutive Even Digits' },
+                                    { value: 'odd', label: 'Consecutive Odd Digits' },
+                                ]}
+                                onChange={value => update({ digitTrigger: value as 'even' | 'odd' })}
+                            />
+                            <NumberField
+                                label='Consecutive Digits'
+                                value={entry.digitCount || 1}
+                                onChange={value => update({ digitCount: Math.max(1, Math.min(100, Math.round(value))) })}
+                                min={1}
+                                max={100}
+                                step={1}
+                            />
+                        </>
                     )}
                     {entry.mode === 'manual' && directionalContract && (
                         <DropdownField

@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import Text from '@/components/shared_ui/text';
 import { useDigitAnalysisContext } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
+import { computeDigitDistributionInsights, extractLastDigits } from '@/utils/digit-distribution-insights';
 import { buildDigitStats } from '@/utils/digit-stats';
 import './last-10-digits.scss';
 
@@ -18,16 +19,6 @@ type InsightData = {
     stableDetail: string;
 };
 
-/**
- * Analyse digit percentages across the tick window.
- * - "Consistently gaining": digit whose percentage NEVER drops across
- *   sub-windows (monotonically non-decreasing) AND has the largest
- *   overall gain from first window to last window.
- *   Shows "from X% → Y%" (starting % to current %).
- * - "Most stable": digit with the LOWEST variance in percentage across
- *   sub-windows — i.e. the digit whose % is most flat, neither gaining
- *   nor losing meaningfully over time.
- */
 const computeInsights = (
     quotes: number[],
     tickCount: number,
@@ -45,92 +36,16 @@ const computeInsights = (
     const relevantQuotes = quotes.slice(-tickCount);
     if (relevantQuotes.length < 20) return defaultInsight;
 
-    const extractDigits = (arr: number[]) =>
-        arr.map(q => {
-            const formatted = q.toFixed(decimalPlaces);
-            return Number(formatted.slice(-1));
-        });
-
-    const allDigits = extractDigits(relevantQuotes);
-
-    // Split into sub-windows for both analyses
-    const NUM_WINDOWS = 8;
-    const windowSize = Math.floor(allDigits.length / NUM_WINDOWS);
-    if (windowSize < 2) return defaultInsight;
-
-    // Collect per-digit percentages in each sub-window
-    const digitPctByWindow: number[][] = Array.from({ length: 10 }, () => []);
-
-    for (let w = 0; w < NUM_WINDOWS; w++) {
-        const start = w * windowSize;
-        const end = w === NUM_WINDOWS - 1 ? allDigits.length : start + windowSize;
-        const windowDigits = allDigits.slice(start, end);
-        const wCounts = new Array(10).fill(0) as number[];
-        windowDigits.forEach(d => { wCounts[d] += 1; });
-        const wTotal = windowDigits.length || 1;
-
-        for (let d = 0; d < 10; d++) {
-            digitPctByWindow[d].push((wCounts[d] / wTotal) * 100);
-        }
-    }
-
-    // ---- Consistently Gaining ----
-    // Must be monotonically non-decreasing across all sub-windows.
-    // Among qualifying digits, pick the one with the biggest gain
-    // from first window % to last window %.
-    let gainingDigit: number | null = null;
-    let maxTotalGain = -Infinity;
-    let gainingFrom = 0;
-    let gainingTo = 0;
-
-    for (let d = 0; d < 10; d++) {
-        const pcts = digitPctByWindow[d];
-        // Check monotonic non-decrease: each window >= previous
-        let isNonDecreasing = true;
-        for (let i = 1; i < pcts.length; i++) {
-            if (pcts[i] < pcts[i - 1] - 0.05) {
-                // Allow tiny floating-point tolerance of 0.05%
-                isNonDecreasing = false;
-                break;
-            }
-        }
-        if (!isNonDecreasing) continue;
-
-        const totalGain = pcts[pcts.length - 1] - pcts[0];
-        if (totalGain > maxTotalGain && totalGain > 0) {
-            maxTotalGain = totalGain;
-            gainingDigit = d;
-            gainingFrom = pcts[0];
-            gainingTo = pcts[pcts.length - 1];
-        }
-    }
-
-    // ---- Most Stable (lowest variance) ----
-    let minVariance = Infinity;
-    let stableDigit: number | null = null;
-
-    for (let d = 0; d < 10; d++) {
-        const pcts = digitPctByWindow[d];
-        const mean = pcts.reduce((a, b) => a + b, 0) / pcts.length;
-        const variance = pcts.reduce((sum, p) => sum + (p - mean) ** 2, 0) / pcts.length;
-        if (variance < minVariance) {
-            minVariance = variance;
-            stableDigit = d;
-        }
-    }
-
-    const stableMean = stableDigit !== null
-        ? digitPctByWindow[stableDigit].reduce((a, b) => a + b, 0) / digitPctByWindow[stableDigit].length
-        : null;
+    const insight = computeDigitDistributionInsights(extractLastDigits(relevantQuotes, decimalPlaces));
 
     return {
-        gainingDigit,
-        gainingDetail: gainingDigit !== null
-            ? `${gainingFrom.toFixed(1)}% → ${gainingTo.toFixed(1)}%`
+        gainingDigit: insight.gainingDigit,
+        gainingDetail: insight.gainingDigit !== null && insight.gainingFrom !== null && insight.gainingTo !== null
+            ? `${insight.gainingFrom.toFixed(1)}% → ${insight.gainingTo.toFixed(1)}%`
             : defaultInsight.gainingDetail,
-        stableDigit,
-        stableDetail: stableMean !== null
-            ? `avg ${stableMean.toFixed(1)}% · variance ${minVariance.toFixed(2)}`
+        stableDigit: insight.stableDigit,
+        stableDetail: insight.stablePercentage !== null && insight.stableDeviation !== null
+            ? `${insight.stablePercentage.toFixed(1)}% · ${insight.stableDeviation.toFixed(1)}% from ideal`
             : defaultInsight.stableDetail,
     };
 };

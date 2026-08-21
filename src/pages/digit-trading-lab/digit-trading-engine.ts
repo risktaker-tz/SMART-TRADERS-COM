@@ -134,6 +134,16 @@ export const DEFAULT_ENTRY_POINT: FixedEntryPointConfig = {
     analysisWindowSeconds: 15,
 };
 
+export const resolveParityEntryTrigger = (
+    entryPoint: Pick<FixedEntryPointConfig, 'digitTrigger'>,
+    prediction: PredictionSide | null,
+): 'even' | 'odd' => {
+    if (entryPoint.digitTrigger === 'even' || entryPoint.digitTrigger === 'odd') {
+        return entryPoint.digitTrigger;
+    }
+    return prediction === 'odd' ? 'odd' : 'even';
+};
+
 export const DEFAULT_CONFIG: ContractTypeConfig = {
     baseStake: 0.35,
     stakeMode: 'fixed',
