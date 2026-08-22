@@ -12,7 +12,7 @@
     max-width: 118rem;
     min-height: calc(100vh - 14rem);
     margin: 0 auto;
-    padding: 2.4rem 2.4rem 10rem;
+    padding: 7.4rem 2.4rem 10rem;
     color: var(--apd-text);
 
     &__header {
@@ -462,7 +462,7 @@
 @media (width <= 767px) {
     .apd-workspace {
         min-height: calc(100vh - 10rem);
-        padding: 1.6rem 1.2rem 9rem;
+        padding: 6.6rem 1.2rem 9rem;
 
         &__header {
             align-items: flex-start;
