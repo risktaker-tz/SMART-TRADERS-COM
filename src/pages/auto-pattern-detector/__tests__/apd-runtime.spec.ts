@@ -1,5 +1,5 @@
 import {
-    discoverDigitMarkets,
+    discoverStrategyMarkets,
     purchaseDigitContract,
     subscribeToContractSettlement,
 } from '../../digit-trading-lab/digit-trading-engine';
@@ -32,29 +32,40 @@ jest.mock('../../digit-trading-lab/digit-trading-engine', () => {
         DEFAULT_CONFIG: {},
         DEFAULT_SESSION: defaultSession,
         calculateNextStake: (config: { baseStake?: number }) => config.baseStake || 0.35,
-        processTradeResult: (profit: number, _config: unknown, session: typeof defaultSession) => ({
-            session: {
-                ...session,
-                sessionPnl: session.sessionPnl + profit,
-                totalTrades: session.totalTrades + 1,
-                currentStake: 0.35,
-            },
-            mmCycleJustReset: false,
-        }),
-        discoverDigitMarkets: jest.fn(),
+        processTradeResult: (
+            profit: number,
+            config: { baseStake?: number; mmParam?: number },
+            session: typeof defaultSession
+        ) => {
+            const isWin = profit > 0;
+            const baseStake = config.baseStake || 0.35;
+            return {
+                session: {
+                    ...session,
+                    sessionPnl: session.sessionPnl + profit,
+                    totalTrades: session.totalTrades + 1,
+                    consecutiveWins: isWin ? session.consecutiveWins + 1 : 0,
+                    consecutiveLosses: isWin ? 0 : session.consecutiveLosses + 1,
+                    currentStake: isWin ? baseStake : baseStake * (config.mmParam || 1),
+                },
+                mmCycleJustReset: false,
+            };
+        },
+        discoverStrategyMarkets: jest.fn(),
         getLastDigitForSymbol: jest.fn((quote: number) => Math.abs(Math.round(Number(quote) * 100)) % 10),
         purchaseDigitContract: jest.fn(),
         subscribeToContractSettlement: jest.fn(),
     };
 });
 
-const mockedDiscover = jest.mocked(discoverDigitMarkets);
+const mockedDiscover = jest.mocked(discoverStrategyMarkets);
 const mockedPurchase = jest.mocked(purchaseDigitContract);
 const mockedSettlement = jest.mocked(subscribeToContractSettlement);
 
 type RuntimeTestAccess = {
     queueSignal: (signal: APDSignal) => void;
     executeSignal: (signal: APDSignal, round: number) => Promise<void>;
+    workers: Map<string, { engine: { isPatternCurrent: (patternId: string, patternVersion: number) => boolean } }>;
 };
 
 const makeConfig = (): APDConfig => ({
@@ -88,6 +99,15 @@ const makeSignal = (sessionId: string, activationId = 'activation-1'): APDSignal
     isRecovery: true,
     recoveryKey: 'R_10|over:1|1',
 });
+
+const makeNormalSignal = (sessionId: string, activationId = 'activation-1'): APDSignal => {
+    const signal = makeSignal(sessionId, activationId);
+    delete signal.isRecovery;
+    delete signal.recoveryKey;
+    signal.patternId = 'pattern-1';
+    signal.patternVersion = 1;
+    return signal;
+};
 
 const createHarness = () => {
     let messageHandler: ((message: unknown) => void) | null = null;
@@ -137,8 +157,16 @@ describe('APDRuntime safety boundaries', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         mockedDiscover.mockResolvedValue([
-            { symbol: 'R_10', display_name: 'Volatility 10 Index' },
-            { symbol: 'R_100', display_name: 'Volatility 100 Index' },
+            {
+                symbol: 'R_10',
+                display_name: 'Volatility 10 Index',
+                contractTypes: ['DIGITOVER', 'DIGITUNDER', 'DIGITDIFF', 'DIGITEVEN', 'DIGITODD'],
+            },
+            {
+                symbol: 'R_100',
+                display_name: 'Volatility 100 Index',
+                contractTypes: ['DIGITOVER', 'DIGITUNDER', 'DIGITDIFF', 'DIGITEVEN', 'DIGITODD'],
+            },
         ]);
         mockedPurchase.mockResolvedValue({
             contract_id: 'contract-1',
@@ -265,6 +293,64 @@ describe('APDRuntime safety boundaries', () => {
             })
         );
         expect(mockedPurchase).toHaveBeenCalledTimes(1);
+        runtime.dispose();
+    });
+
+    it('locks immediate recovery to the losing market and resets after the configured attempt limit', async () => {
+        const { runtime, onEvent } = createHarness();
+        const settlements = new Map<string, (profit: number, contract: Record<string, unknown> | null) => void>();
+        let purchaseNumber = 0;
+        mockedPurchase.mockImplementation(async request => {
+            purchaseNumber += 1;
+            return {
+                contract_id: `contract-${purchaseNumber}`,
+                buy_price: request.stake,
+                payout: request.stake * 1.8,
+                buy_time: 2_000 + purchaseNumber,
+                transaction_ids: { buy: `buy-${purchaseNumber}` },
+            };
+        });
+        mockedSettlement.mockImplementation((contractId, callback) => {
+            settlements.set(String(contractId), callback);
+            return { unsubscribe: jest.fn() };
+        });
+        await runtime.start({ ...makeConfig(), maximumImmediateRecoveryAttempts: 1 });
+        const sessionId = runtime.getSummary().sessionId!;
+        const access = runtime as unknown as RuntimeTestAccess;
+        access.workers.forEach(worker => jest.spyOn(worker.engine, 'isPatternCurrent').mockReturnValue(true));
+
+        await access.executeSignal(makeNormalSignal(sessionId), 1);
+        settlements.get('contract-1')?.(-0.35, { contract_id: 'contract-1', is_sold: 1, status: 'lost' });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(mockedPurchase).toHaveBeenCalledTimes(2);
+        expect(mockedPurchase).toHaveBeenNthCalledWith(
+            2,
+            expect.objectContaining({ symbol: 'R_10', contractType: 'DIGITOVER', barrier: 1 }),
+            expect.any(Object)
+        );
+
+        const competingSignal = {
+            ...makeNormalSignal(sessionId, 'activation-other-market'),
+            market: 'R_100',
+            marketName: 'Volatility 100 Index',
+        };
+        await access.executeSignal(competingSignal, 1);
+        expect(mockedPurchase).toHaveBeenCalledTimes(2);
+
+        settlements.get('contract-2')?.(-0.7, { contract_id: 'contract-2', is_sold: 1, status: 'lost' });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(mockedPurchase).toHaveBeenCalledTimes(2);
+        expect(onEvent).toHaveBeenCalledWith(
+            expect.objectContaining({
+                name: 'APD_RECOVERY_CLEARED',
+                market: 'R_10',
+                message: expect.stringContaining('1-attempt recovery limit'),
+            })
+        );
         runtime.dispose();
     });
 });

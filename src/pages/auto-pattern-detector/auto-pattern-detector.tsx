@@ -22,6 +22,7 @@ import {
     APD_MIN_HISTORY,
     APD_MIN_STAKE,
     DEFAULT_APD_CONFIG,
+    DEFAULT_APD_PREDICTIONS,
     loadAPDConfig,
     predictionLabel,
     saveAPDConfig,
@@ -73,6 +74,16 @@ const rankOptions: { value: APDDiffersRank; label: string }[] = Array.from({ len
 const numericValue = (value: string, fallback = 0): number => {
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : fallback;
+};
+
+const getPredictionDefaultMmParameter = (kind: APDPredictionKind, barrier?: number): number => {
+    const configuredDefault = DEFAULT_APD_PREDICTIONS.find(
+        target => target.kind === kind && (target.barrier === undefined || target.barrier === barrier)
+    );
+    if (configuredDefault) return configuredDefault.moneyManagement.parameter;
+    if (kind === 'differs') return 15;
+    if (kind === 'even' || kind === 'odd') return 1.5;
+    return 2;
 };
 
 const AutoPatternDetector = mobxObserver(() => {
@@ -245,7 +256,7 @@ const AutoPatternDetector = mobxObserver(() => {
             rank: newKind === 'differs' ? newRank : undefined,
             moneyManagement: {
                 type: 'martingale',
-                parameter: newKind === 'differs' ? 15 : newKind === 'even' || newKind === 'odd' ? 1.5 : 2,
+                parameter: getPredictionDefaultMmParameter(newKind, newBarrier),
                 activationTrigger: 'loss',
                 activationCount: 1,
                 cwrRecoveryMode: 'martingale',
@@ -494,6 +505,22 @@ const AutoPatternDetector = mobxObserver(() => {
                             <option value='matching_signal'>Wait for matching signal</option>
                         </select>
                     </label>
+                    {config.recoveryMode === 'immediate' && (
+                        <label>
+                            Immediate recovery attempts
+                            <input
+                                type='number'
+                                min='1'
+                                max='20'
+                                step='1'
+                                value={config.maximumImmediateRecoveryAttempts}
+                                disabled={isRunning}
+                                onChange={event =>
+                                    updateConfig('maximumImmediateRecoveryAttempts', numericValue(event.target.value, 1))
+                                }
+                            />
+                        </label>
+                    )}
                     <label>
                         Maximum normal rounds
                         <input

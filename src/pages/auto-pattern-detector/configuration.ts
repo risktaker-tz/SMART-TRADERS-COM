@@ -67,6 +67,7 @@ export const DEFAULT_APD_CONFIG: APDConfig = {
     tradeLimit: 0,
     maximumActiveTrades: 0,
     maximumNormalRounds: 3,
+    maximumImmediateRecoveryAttempts: 1,
     recoveryMode: 'immediate',
     dryRun: false,
     predictions: DEFAULT_APD_PREDICTIONS,
@@ -184,6 +185,13 @@ export const validateAPDConfig = (config: APDConfig): string[] => {
         config.maximumNormalRounds > 3
     ) {
         errors.push('Maximum normal rounds must be from 1 to 3.');
+    }
+    if (
+        !Number.isInteger(config.maximumImmediateRecoveryAttempts) ||
+        config.maximumImmediateRecoveryAttempts < 1 ||
+        config.maximumImmediateRecoveryAttempts > 20
+    ) {
+        errors.push('Immediate recovery attempts must be from 1 to 20.');
     }
     if (config.takeProfit < 0 || config.stopLoss < 0 || config.tradeLimit < 0) {
         errors.push('Take profit, stop loss, and trade limit cannot be negative.');

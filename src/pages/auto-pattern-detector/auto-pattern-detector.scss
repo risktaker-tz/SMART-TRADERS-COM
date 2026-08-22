@@ -8,11 +8,18 @@
     --apd-text: var(--text-general, #20242a);
     --apd-muted: var(--text-less-prominent, #6e7378);
 
+    box-sizing: border-box;
+    height: 100%;
     width: 100%;
     max-width: 118rem;
-    min-height: calc(100vh - 14rem);
+    min-height: 0;
     margin: 0 auto;
     padding: 7.4rem 2.4rem 10rem;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    -webkit-overflow-scrolling: touch;
     color: var(--apd-text);
 
     &__header {
@@ -461,8 +468,10 @@
 
 @media (width <= 767px) {
     .apd-workspace {
-        min-height: calc(100vh - 10rem);
-        padding: 6.6rem 1.2rem 9rem;
+        height: 100%;
+        min-height: 0;
+        padding: 6.6rem 1.2rem calc(9rem + env(safe-area-inset-bottom, 0px));
+        scrollbar-gutter: auto;
 
         &__header {
             align-items: flex-start;

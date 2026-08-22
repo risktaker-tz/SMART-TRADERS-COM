@@ -4,6 +4,7 @@ import {
     DEFAULT_APD_CONFIG,
     evaluatePrediction,
     getEnabledPredictions,
+    mergeAPDConfig,
     resolveRankedDigit,
     validateAPDConfig,
 } from '../configuration';
@@ -22,6 +23,12 @@ describe('APD configuration', () => {
         expect(DEFAULT_APD_CONFIG.predictions.find(target => target.id === 'even')?.enabled).toBe(false);
         expect(DEFAULT_APD_CONFIG.predictions.find(target => target.id === 'odd')?.enabled).toBe(false);
         expect(DEFAULT_APD_CONFIG.dryRun).toBe(false);
+        expect(DEFAULT_APD_CONFIG.maximumImmediateRecoveryAttempts).toBe(1);
+    });
+
+    it('migrates older saved settings to one immediate recovery attempt', () => {
+        const migrated = mergeAPDConfig({ recoveryMode: 'immediate' });
+        expect(migrated.maximumImmediateRecoveryAttempts).toBe(1);
     });
 
     it('rejects a configuration with no enabled prediction', () => {

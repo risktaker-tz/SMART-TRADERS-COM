@@ -337,7 +337,11 @@ const RunPanel = observer(() => {
                     is_open={is_drawer_open}
                     toggleDrawer={toggleDrawer}
                     width={366}
-                    zIndex={popover_zindex.RUN_PANEL}
+                    zIndex={
+                        active_tab === AUTO_PATTERN_DETECTOR
+                            ? popover_zindex.APD_RUN_PANEL
+                            : popover_zindex.RUN_PANEL
+                    }
                 >
                     {content}
                 </Drawer>

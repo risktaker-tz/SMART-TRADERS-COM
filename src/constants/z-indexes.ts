@@ -4,4 +4,5 @@ export const popover_zindex = Object.freeze({
     TRANSACTION: 10,
     SUMMARY_TOOLTIPS: 5,
     RUN_PANEL: 6,
+    APD_RUN_PANEL: 101,
 });

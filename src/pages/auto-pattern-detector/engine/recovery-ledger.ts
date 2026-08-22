@@ -14,6 +14,27 @@ export const makeRecoveryKey = (market: string, target: APDResolvedTarget): stri
 
 const roundMoney = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100;
 
+const isLossRecoveryActivationReached = (
+    prediction: APDPredictionTarget,
+    session: SessionState
+): boolean => {
+    const trigger = prediction.moneyManagement.activationTrigger;
+    const count = Math.max(1, Math.floor(prediction.moneyManagement.activationCount || 1));
+    const cyclePnl = session.sessionPnl - (session.mmCycleStartPnl ?? 0);
+    const cycleTrades = session.totalTrades - (session.mmCycleStartTrades ?? 0);
+
+    switch (trigger) {
+        case 'loss':
+            return session.consecutiveLosses >= count;
+        case 'drawdown':
+            return cyclePnl <= -Math.max(0.01, Math.abs(prediction.moneyManagement.activationCount || 1));
+        case 'total_trades':
+            return cycleTrades >= count;
+        default:
+            return false;
+    }
+};
+
 const makeTradingLabConfig = (config: APDConfig, target: APDPredictionTarget): ContractTypeConfig => ({
     ...TRADING_LAB_DEFAULT_CONFIG,
     baseStake: config.baseStake,
@@ -71,6 +92,19 @@ export class APDRecoveryLedgerStore {
         return Array.from(this.ledgers.values()).filter(ledger => ledger.active);
     }
 
+    reset(key: string, config: APDConfig, balance: number): APDRecoveryLedger | null {
+        const ledger = this.ledgers.get(key);
+        if (!ledger) return null;
+        const baseStake = getEffectiveAPDBaseStake(config, balance);
+        ledger.active = false;
+        ledger.cyclePnl = 0;
+        ledger.recoveryTrades = 0;
+        ledger.session = resetCycleState(ledger.session, baseStake);
+        ledger.lastUpdatedAt = Date.now();
+        this.ledgers.set(key, ledger);
+        return { ...ledger, session: { ...ledger.session }, target: { ...ledger.target } };
+    }
+
     getOrCreate(
         market: string,
         target: APDResolvedTarget,
@@ -114,8 +148,11 @@ export class APDRecoveryLedgerStore {
         ledger.cyclePnl = roundMoney(ledger.cyclePnl + profit);
         ledger.lastUpdatedAt = Date.now();
 
-        const canRecover = prediction.moneyManagement.type !== 'none';
-        const activated = !wasActive && profit < 0 && canRecover;
+        const activated =
+            !wasActive &&
+            profit < 0 &&
+            prediction.moneyManagement.type !== 'none' &&
+            isLossRecoveryActivationReached(prediction, ledger.session);
         if (activated) {
             ledger.active = true;
             ledger.recoveryTrades = 0;

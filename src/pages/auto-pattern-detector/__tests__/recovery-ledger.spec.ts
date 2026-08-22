@@ -25,4 +25,20 @@ describe('APD prediction-specific recovery', () => {
         expect(recovery.ledger.active).toBe(false);
         expect(recovery.ledger.session.currentStake).toBe(0.35);
     });
+
+    it('does not activate recovery before the configured loss count is reached', () => {
+        const store = new APDRecoveryLedgerStore();
+        const config = JSON.parse(JSON.stringify(DEFAULT_APD_CONFIG));
+        const prediction = config.predictions.find((target: { id: string }) => target.id === 'over:3')!;
+        prediction.moneyManagement.activationCount = 2;
+        const target = { targetId: 'over:3', kind: 'over' as const, barrier: 3, label: 'Over 3' };
+
+        const firstLoss = store.recordSettlement('R_100', target, prediction, config, -0.35, 1_000);
+        const secondLoss = store.recordSettlement('R_100', target, prediction, config, -0.35, 1_000);
+
+        expect(firstLoss.activated).toBe(false);
+        expect(firstLoss.ledger.active).toBe(false);
+        expect(secondLoss.activated).toBe(true);
+        expect(secondLoss.ledger.active).toBe(true);
+    });
 });

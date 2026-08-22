@@ -1,7 +1,8 @@
 import {
     type DigitContractPurchaseResult,
-    discoverDigitMarkets,
+    discoverStrategyMarkets,
     getLastDigitForSymbol,
+    type PredictionSide,
     purchaseDigitContract,
     subscribeToContractSettlement,
 } from '../digit-trading-lab/digit-trading-engine';
@@ -137,6 +138,7 @@ export class APDRuntime {
     private readonly predictionById = new Map<string, APDPredictionTarget>();
     private readonly activeExecutions = new Map<string, ActiveExecution>();
     private readonly pendingImmediateRecoveries = new Map<string, PendingImmediateRecovery>();
+    private immediateRecoveryOwnerKey: string | null = null;
     private readonly settlementUnsubscribers = new Map<string, () => void>();
     private messageSubscription: { unsubscribe?: () => void } | null = null;
     private signalQueue: APDSignal[] = [];
@@ -193,11 +195,25 @@ export class APDRuntime {
         this.publishSummary(true);
 
         this.installTransportHandlers();
-        const markets = await discoverDigitMarkets();
+        const enabledPredictions = getEnabledPredictions(this.config);
+        const markets = await discoverStrategyMarkets(
+            Array.from(new Set(enabledPredictions.map(target => target.kind as PredictionSide)))
+        );
         if (!this.isSessionActive(this.sessionId)) return;
         if (!markets.length) throw new Error('No supported digit markets are currently available.');
 
         markets.forEach(market => {
+            const supportedPredictions = enabledPredictions.filter(target =>
+                market.contractTypes.includes(
+                    contractTypeForPrediction({
+                        targetId: target.id,
+                        kind: target.kind,
+                        barrier: target.barrier,
+                        label: target.id,
+                    })
+                )
+            );
+            if (!supportedPredictions.length) return;
             const engine = new APDPatternEngine({
                 sessionId: this.sessionId!,
                 symbol: market.symbol,
@@ -205,7 +221,7 @@ export class APDRuntime {
                 historySize: this.config!.historySize,
                 duration: this.config!.duration,
                 maximumNormalRounds: this.config!.maximumNormalRounds,
-                targets: getEnabledPredictions(this.config!),
+                targets: supportedPredictions,
                 detector: this.config!.detector,
                 onEvent: event => this.emit(event),
             });
@@ -244,6 +260,7 @@ export class APDRuntime {
         this.arbiter.stop();
         this.clearSignalQueue();
         this.pendingImmediateRecoveries.clear();
+        this.immediateRecoveryOwnerKey = null;
         this.retryTimers.forEach(timer => clearTimeout(timer));
         this.retryTimers.clear();
         this.messageSubscription?.unsubscribe?.();
@@ -499,6 +516,7 @@ export class APDRuntime {
 
     private queueSignal(signal: APDSignal): void {
         if (!this.isSessionActive(signal.sessionId)) return;
+        if (this.config?.recoveryMode === 'immediate' && this.immediateRecoveryOwnerKey) return;
         this.signalQueue.push(signal);
         if (this.signalQueueTimer) return;
         this.signalQueueTimer = setTimeout(() => {
@@ -536,6 +554,27 @@ export class APDRuntime {
         const worker = this.workers.get(signal.market);
         const prediction = this.predictionById.get(signal.target.targetId);
         if (!worker || !prediction) return;
+        const recoveryKey = signal.recoveryKey || makeRecoveryKey(signal.market, signal.target);
+        if (config.recoveryMode === 'immediate' && signal.isRecovery && !this.immediateRecoveryOwnerKey) {
+            this.immediateRecoveryOwnerKey = recoveryKey;
+        }
+        if (
+            config.recoveryMode === 'immediate' &&
+            this.immediateRecoveryOwnerKey &&
+            (!signal.isRecovery || recoveryKey !== this.immediateRecoveryOwnerKey)
+        ) {
+            this.emit({
+                name: 'APD_EXECUTION_REJECTED',
+                timestamp: Date.now(),
+                sessionId: signal.sessionId,
+                market: signal.market,
+                targetId: signal.target.targetId,
+                activationId: signal.activationId,
+                message: `${signal.marketName}: the signal was discarded while recovery remains locked to its losing market.`,
+                details: { recoveryOwner: this.immediateRecoveryOwnerKey },
+            });
+            return;
+        }
         if (Array.from(this.activeExecutions.values()).some(execution => execution.signal.market === signal.market)) {
             this.emit({
                 name: 'APD_EXECUTION_REJECTED',
@@ -548,7 +587,6 @@ export class APDRuntime {
             });
             return;
         }
-        const recoveryKey = makeRecoveryKey(signal.market, signal.target);
         const existingRecovery = this.recovery.get(recoveryKey);
         const effectiveSignal =
             existingRecovery?.active && config.recoveryMode === 'matching_signal'
@@ -641,6 +679,10 @@ export class APDRuntime {
                 shouldContinue: () =>
                     this.isSessionActive(signal.sessionId) &&
                     this.arbiter.isCurrent(signal.sessionId, signal.activationId) &&
+                    (config.recoveryMode !== 'immediate' ||
+                        (effectiveSignal.isRecovery
+                            ? this.immediateRecoveryOwnerKey === recoveryKey
+                            : !this.immediateRecoveryOwnerKey)) &&
                     (Boolean(effectiveSignal.isRecovery) ||
                         worker.engine.isPatternCurrent(signal.patternId, signal.patternVersion)),
             }
@@ -793,6 +835,26 @@ export class APDRuntime {
             profit,
             this.dependencies.getBalance()
         );
+        let settledLedger = recoveryResult.ledger;
+        let recoveryCleared = recoveryResult.completed;
+        let recoveryAttemptLimitReached = false;
+        if (
+            config.recoveryMode === 'immediate' &&
+            signal.isRecovery &&
+            settledLedger.active &&
+            settledLedger.recoveryTrades >= config.maximumImmediateRecoveryAttempts
+        ) {
+            const resetLedger = this.recovery.reset(
+                settledLedger.key,
+                config,
+                this.dependencies.getBalance()
+            );
+            if (resetLedger) {
+                settledLedger = resetLedger;
+                recoveryCleared = true;
+                recoveryAttemptLimitReached = true;
+            }
+        }
         this.emit({
             name: 'APD_TRADE_SETTLED',
             timestamp: Date.now(),
@@ -801,7 +863,12 @@ export class APDRuntime {
             targetId: signal.target.targetId,
             activationId: signal.activationId,
             message: `${signal.marketName}: ${signal.target.label} ${profit > 0 ? 'won' : profit < 0 ? 'lost' : 'finished at break-even'} (${profit.toFixed(2)}).`,
-            details: { profit, sessionPnl: this.summary.sessionPnl, recoveryPnl: recoveryResult.ledger.cyclePnl },
+            details: {
+                profit,
+                sessionPnl: this.summary.sessionPnl,
+                recoveryPnl: recoveryResult.ledger.cyclePnl,
+                recoveryAttempt: recoveryResult.ledger.recoveryTrades,
+            },
         });
         if (recoveryResult.activated) {
             this.emitRecoveryEvent(
@@ -810,12 +877,15 @@ export class APDRuntime {
                 'Recovery activated for this exact market and prediction.'
             );
         }
-        if (recoveryResult.completed) {
+        if (recoveryCleared) {
             this.emitRecoveryEvent(
                 'APD_RECOVERY_CLEARED',
-                recoveryResult.ledger,
-                'Recovery completed; the next stake is back at base.'
+                settledLedger,
+                recoveryAttemptLimitReached
+                    ? `The configured ${config.maximumImmediateRecoveryAttempts}-attempt recovery limit was reached; the next stake is back at base and fresh analysis resumes.`
+                    : 'Recovery completed; the next stake is back at base and fresh analysis resumes.'
             );
+            this.releaseImmediateRecoveryOwner(settledLedger.key);
         }
 
         const hardStopReason = this.getHardStopReason();
@@ -825,17 +895,18 @@ export class APDRuntime {
         }
 
         const worker = this.workers.get(signal.market);
-        if (worker) worker.state = recoveryResult.ledger.active ? 'recovery' : 'scanning';
+        if (worker) worker.state = settledLedger.active ? 'recovery' : 'scanning';
         this.summary.runState = 'scanning';
         this.syncMarketSummaries();
         this.publishSummary(true);
 
-        if (recoveryResult.ledger.active && config.recoveryMode === 'immediate') {
-            this.queueImmediateRecovery(signal, recoveryResult.ledger);
+        if (settledLedger.active && config.recoveryMode === 'immediate') {
+            this.queueImmediateRecovery(signal, settledLedger);
             return;
         }
         if (
             !signal.isRecovery &&
+            !this.immediateRecoveryOwnerKey &&
             profit > 0 &&
             round < signal.allowedRounds &&
             worker?.engine.isPatternCurrent(signal.patternId, signal.patternVersion)
@@ -856,31 +927,47 @@ export class APDRuntime {
         const activeLedger = this.recovery.get(ledger.key);
         if (!this.isSessionActive(source.sessionId) || !activeLedger?.active) return;
         this.pendingImmediateRecoveries.set(activeLedger.key, { source, ledger: activeLedger });
+        if (!this.immediateRecoveryOwnerKey) {
+            this.immediateRecoveryOwnerKey = activeLedger.key;
+            this.clearSignalQueue();
+        }
         queueMicrotask(() => this.flushImmediateRecoveries());
     }
 
     private flushImmediateRecoveries(): void {
         const config = this.config;
         if (!config || !this.sessionId || !this.isSessionActive(this.sessionId)) return;
-        const availableSlots =
-            config.maximumActiveTrades > 0
-                ? Math.max(0, config.maximumActiveTrades - this.arbiter.getActiveCount())
-                : this.pendingImmediateRecoveries.size;
-        if (availableSlots === 0) return;
+        if (!this.immediateRecoveryOwnerKey) {
+            const next = Array.from(this.pendingImmediateRecoveries.entries()).find(([key]) =>
+                Boolean(this.recovery.get(key)?.active)
+            );
+            if (!next) return;
+            this.immediateRecoveryOwnerKey = next[0];
+            this.clearSignalQueue();
+        }
 
-        Array.from(this.pendingImmediateRecoveries.entries())
-            .slice(0, availableSlots)
-            .forEach(([key, pending]) => {
-                this.pendingImmediateRecoveries.delete(key);
-                const activeLedger = this.recovery.get(key);
-                if (activeLedger?.active) this.executeImmediateRecovery(pending.source, activeLedger);
-            });
+        const ownerKey = this.immediateRecoveryOwnerKey;
+        const pending = this.pendingImmediateRecoveries.get(ownerKey);
+        const activeLedger = this.recovery.get(ownerKey);
+        if (!pending || !activeLedger?.active) {
+            this.pendingImmediateRecoveries.delete(ownerKey);
+            this.immediateRecoveryOwnerKey = null;
+            queueMicrotask(() => this.flushImmediateRecoveries());
+            return;
+        }
+        if (Array.from(this.activeExecutions.values()).some(execution => execution.signal.isRecovery)) return;
+        if (config.maximumActiveTrades > 0 && this.arbiter.getActiveCount() >= config.maximumActiveTrades) return;
+
+        this.pendingImmediateRecoveries.delete(ownerKey);
+        this.executeImmediateRecovery(pending.source, activeLedger);
     }
 
     private scheduleImmediateRecoveryRetry(source: APDSignal, ledger: APDRecoveryLedger): void {
         const timer = setTimeout(() => {
             this.retryTimers.delete(timer);
-            this.queueImmediateRecovery(source, ledger);
+            if (!this.immediateRecoveryOwnerKey || this.immediateRecoveryOwnerKey === ledger.key) {
+                this.queueImmediateRecovery(source, ledger);
+            }
         }, RECOVERY_RETRY_DELAY_MS);
         this.retryTimers.add(timer);
     }
@@ -903,6 +990,13 @@ export class APDRuntime {
             recoveryKey: ledger.key,
         };
         void this.executeSignal(recoverySignal, 1);
+    }
+
+    private releaseImmediateRecoveryOwner(key: string): void {
+        this.pendingImmediateRecoveries.delete(key);
+        if (this.immediateRecoveryOwnerKey !== key) return;
+        this.immediateRecoveryOwnerKey = null;
+        this.clearSignalQueue();
     }
 
     private getHardStopReason(): string | null {

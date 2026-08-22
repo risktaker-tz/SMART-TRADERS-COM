@@ -50,6 +50,7 @@ export interface APDConfig {
     tradeLimit: number;
     maximumActiveTrades: number;
     maximumNormalRounds: number;
+    maximumImmediateRecoveryAttempts: number;
     recoveryMode: APDRecoveryMode;
     dryRun: boolean;
     predictions: APDPredictionTarget[];
