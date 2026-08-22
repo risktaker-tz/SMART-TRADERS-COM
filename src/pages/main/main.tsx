@@ -65,22 +65,6 @@ const Payments = lazy(() => import('../payments/payments'));
 const DigitTradingLab = lazy(() => import('../digit-trading-lab'));
 const AutoPatternDetector = lazy(() => import('../auto-pattern-detector'));
 
-const KeepMountedWorkspace = ({ children, is_active }: { children: React.ReactNode; is_active: boolean }) => {
-    const [has_mounted, setHasMounted] = React.useState(is_active);
-
-    React.useEffect(() => {
-        if (is_active) setHasMounted(true);
-    }, [is_active]);
-
-    if (!has_mounted && !is_active) return null;
-
-    return (
-        <div aria-hidden={!is_active} hidden={!is_active} style={{ height: '100%', width: '100%' }}>
-            {children}
-        </div>
-    );
-};
-
 const AppWrapper = observer(() => {
     const { connectionStatus } = useApiBase();
     const { dashboard, load_modal, run_panel, quick_strategy, summary_card, blockly_store } = useStore();
@@ -646,7 +630,6 @@ const AppWrapper = observer(() => {
                                     : -1
                             }
                             className='main__tabs'
-                            clear_keep_mounted_on_index={HOME}
                             onTabItemClick={handleTabChange}
                             top
                             history={{
@@ -779,10 +762,9 @@ const AppWrapper = observer(() => {
                                 }
                                 id='id-more-dropdown'
                                 is_trigger={true}
-                                data-keep-mounted={isDesktop}
                             >
                                 {/* Desktop: render More sub-tab content here so it lives inside dc-tabs__content */}
-                                {isDesktop && (
+                                {isDesktop && active_tab > DBOT_TABS.MORE && (
                                     <div className='main__container__more-content'>
                                         {active_tab === DBOT_TABS.TRADING_VIEW ? (
                                             <Suspense
@@ -826,19 +808,17 @@ const AppWrapper = observer(() => {
                                                     </Suspense>
                                                 </div>
                                             ) : null
-                                        ) : null}
-                                        <KeepMountedWorkspace is_active={active_tab === DBOT_TABS.DIGIT_TRADING_LAB}>
+                                        ) : active_tab === DBOT_TABS.DIGIT_TRADING_LAB ? (
                                             <Suspense
                                                 fallback={<ChunkLoader message={localize('Please wait, loading trading lab...')} />}
                                             >
                                                 <DigitTradingLab />
                                             </Suspense>
-                                        </KeepMountedWorkspace>
-                                        <KeepMountedWorkspace is_active={active_tab === DBOT_TABS.AUTO_PATTERN_DETECTOR}>
+                                        ) : active_tab === DBOT_TABS.AUTO_PATTERN_DETECTOR ? (
                                             <Suspense fallback={<ChunkLoader message={localize('Please wait, loading APD...')} />}>
                                                 <AutoPatternDetector />
                                             </Suspense>
-                                        </KeepMountedWorkspace>
+                                        ) : null}
                                     </div>
                                 )}
                             </div>
@@ -851,10 +831,6 @@ const AppWrapper = observer(() => {
                                     key={tab_index}
                                     label={getTabLabel(tab_index)}
                                     id={getDynamicTabId(tab_index)}
-                                    data-keep-mounted={
-                                        tab_index === DBOT_TABS.DIGIT_TRADING_LAB ||
-                                        tab_index === DBOT_TABS.AUTO_PATTERN_DETECTOR
-                                    }
                                 >
                                     {tab_index === DBOT_TABS.TRADING_VIEW ? (
                                         <Suspense
@@ -889,19 +865,15 @@ const AppWrapper = observer(() => {
                                             <Payments />
                                         </Suspense>
                                     ) : tab_index === DBOT_TABS.DIGIT_TRADING_LAB ? (
-                                        !isDesktop ? (
-                                            <Suspense
-                                                fallback={<ChunkLoader message={localize('Please wait, loading trading lab...')} />}
-                                            >
-                                                <DigitTradingLab />
-                                            </Suspense>
-                                        ) : null
+                                        <Suspense
+                                            fallback={<ChunkLoader message={localize('Please wait, loading trading lab...')} />}
+                                        >
+                                            <DigitTradingLab />
+                                        </Suspense>
                                     ) : tab_index === DBOT_TABS.AUTO_PATTERN_DETECTOR ? (
-                                        !isDesktop ? (
-                                            <Suspense fallback={<ChunkLoader message={localize('Please wait, loading APD...')} />}>
-                                                <AutoPatternDetector />
-                                            </Suspense>
-                                        ) : null
+                                        <Suspense fallback={<ChunkLoader message={localize('Please wait, loading APD...')} />}>
+                                            <AutoPatternDetector />
+                                        </Suspense>
                                     ) : (
                                         <div className='free-bots-wrapper'>
                                             <Suspense

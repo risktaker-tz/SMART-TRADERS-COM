@@ -20,7 +20,6 @@ type TTabsProps = {
     bottom?: boolean;
     center?: boolean;
     children: (React.ReactElement | null)[];
-    clear_keep_mounted_on_index?: number;
     className?: string;
     fit_content?: boolean;
     has_active_line?: boolean;
@@ -46,7 +45,6 @@ const Tabs = ({
     bottom = false,
     center = false,
     children,
-    clear_keep_mounted_on_index,
     className = '',
     fit_content = false,
     has_active_line = true,
@@ -67,7 +65,6 @@ const Tabs = ({
     const [active_line_style, updateActiveLineStyle] = React.useState({});
     const active_tab_ref = React.useRef<HTMLLIElement>(null);
     const tabs_wrapper_ref = React.useRef<HTMLUListElement>(null);
-    const kept_children_ref = React.useRef(new Map<React.Key, React.ReactElement>());
     const pushHash = (hash: string) => {
         history.replace(`${history.location.pathname}${window.location.search}#${hash}`);
     };
@@ -139,22 +136,6 @@ const Tabs = ({
     };
 
     const valid_children = children.filter(child => child);
-
-    const getChildKey = (child: React.ReactElement, index: number): React.Key =>
-        child.key ?? child.props.id ?? `tab-${index}`;
-
-    if (active_tab_index === clear_keep_mounted_on_index || active_index === clear_keep_mounted_on_index) {
-        kept_children_ref.current.clear();
-    } else {
-        React.Children.forEach(children, (child, index) => {
-            if (!child || !child.props['data-keep-mounted']) return;
-
-            const child_key = getChildKey(child, index);
-            if (index === active_tab_index || kept_children_ref.current.has(child_key)) {
-                kept_children_ref.current.set(child_key, child);
-            }
-        });
-    }
 
     if (is_scrollable) {
         tab_width = 'unset';
@@ -248,28 +229,10 @@ const Tabs = ({
             >
                 {React.Children.map(children, (child, index) => {
                     if (!child) return null;
-                    if (child.props['data-keep-mounted']) return null;
                     if (index !== active_tab_index) {
                         return undefined;
                     }
                     return child.props.children;
-                })}
-                {Array.from(kept_children_ref.current.entries()).map(([child_key, child]) => {
-                    const current_index = children.findIndex(
-                        (current_child, index) => current_child && getChildKey(current_child, index) === child_key
-                    );
-                    const is_active = current_index === active_tab_index;
-
-                    return (
-                        <div
-                            aria-hidden={!is_active}
-                            hidden={!is_active}
-                            key={child_key}
-                            style={is_active ? { display: 'contents' } : undefined}
-                        >
-                            {child.props.children}
-                        </div>
-                    );
                 })}
             </div>
         </div>
