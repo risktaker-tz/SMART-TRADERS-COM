@@ -8,11 +8,13 @@ import {
 } from '../digit-trading-lab/digit-trading-engine';
 import { APDExecutionArbiter } from './engine/execution-arbiter';
 import { APDPatternEngine } from './engine/pattern-engine';
-import { APDRecoveryLedgerStore, makeRecoveryKey } from './engine/recovery-ledger';
+import { APDRecoveryLedgerStore, calculateSystematicRecoveryStake, makeRecoveryKey } from './engine/recovery-ledger';
 import {
     contractTypeForPrediction,
     getEffectiveAPDBaseStake,
     getEnabledPredictions,
+    isAPDMarketEnabled,
+    isAPDSignalQualityEligible,
     validateAPDConfig,
 } from './configuration';
 import type {
@@ -87,6 +89,24 @@ type PendingImmediateRecovery = {
     ledger: APDRecoveryLedger;
 };
 
+type SystematicRecoveryState = {
+    active: boolean;
+    cycleId: number;
+    cyclePnl: number;
+    lossCount: number;
+    recoveryTrades: number;
+    pendingActivationId: string | null;
+};
+
+const makeSystematicRecoveryState = (): SystematicRecoveryState => ({
+    active: false,
+    cycleId: 0,
+    cyclePnl: 0,
+    lossCount: 0,
+    recoveryTrades: 0,
+    pendingActivationId: null,
+});
+
 const HISTORY_BATCH_LIMIT = 1_000;
 const HISTORY_BATCH_DELAY_MS = 250;
 const WARMUP_CONCURRENCY = 4;
@@ -139,6 +159,9 @@ export class APDRuntime {
     private readonly activeExecutions = new Map<string, ActiveExecution>();
     private readonly pendingImmediateRecoveries = new Map<string, PendingImmediateRecovery>();
     private immediateRecoveryOwnerKey: string | null = null;
+    private systematicRecovery = makeSystematicRecoveryState();
+    private systematicRecoveryCycleSequence = 0;
+    private readonly systematicPendingSettlements = new Set<string>();
     private readonly settlementUnsubscribers = new Map<string, () => void>();
     private messageSubscription: { unsubscribe?: () => void } | null = null;
     private signalQueue: APDSignal[] = [];
@@ -176,6 +199,8 @@ export class APDRuntime {
         this.controller = new AbortController();
         this.workers.clear();
         this.recovery.clear();
+        this.systematicRecovery = makeSystematicRecoveryState();
+        this.systematicPendingSettlements.clear();
         this.predictionById.clear();
         getEnabledPredictions(this.config).forEach(target => this.predictionById.set(target.id, target));
         this.arbiter.start(this.sessionId);
@@ -196,10 +221,11 @@ export class APDRuntime {
 
         this.installTransportHandlers();
         const enabledPredictions = getEnabledPredictions(this.config);
-        const markets = await discoverStrategyMarkets(
+        const discoveredMarkets = await discoverStrategyMarkets(
             Array.from(new Set(enabledPredictions.map(target => target.kind as PredictionSide)))
         );
         if (!this.isSessionActive(this.sessionId)) return;
+        const markets = discoveredMarkets.filter(market => isAPDMarketEnabled(this.config!, market.symbol));
         if (!markets.length) throw new Error('No supported digit markets are currently available.');
 
         markets.forEach(market => {
@@ -261,6 +287,8 @@ export class APDRuntime {
         this.clearSignalQueue();
         this.pendingImmediateRecoveries.clear();
         this.immediateRecoveryOwnerKey = null;
+        this.systematicRecovery = makeSystematicRecoveryState();
+        this.systematicPendingSettlements.clear();
         this.retryTimers.forEach(timer => clearTimeout(timer));
         this.retryTimers.clear();
         this.messageSubscription?.unsubscribe?.();
@@ -554,6 +582,23 @@ export class APDRuntime {
         const worker = this.workers.get(signal.market);
         const prediction = this.predictionById.get(signal.target.targetId);
         if (!worker || !prediction) return;
+        if (!signal.isRecovery && !isAPDSignalQualityEligible(config, signal.confidence)) {
+            this.emit({
+                name: 'APD_EXECUTION_REJECTED',
+                timestamp: Date.now(),
+                sessionId: signal.sessionId,
+                market: signal.market,
+                targetId: signal.target.targetId,
+                activationId: signal.activationId,
+                message: `${signal.marketName}: signal quality ${(signal.confidence * 100).toFixed(1)}% is outside the configured execution range; scanning continues.`,
+                details: {
+                    confidence: signal.confidence,
+                    minimumPercent: config.signalQualityMinimumPercent,
+                    maximumPercent: config.signalQualityMaximumPercent,
+                },
+            });
+            return;
+        }
         const recoveryKey = signal.recoveryKey || makeRecoveryKey(signal.market, signal.target);
         if (config.recoveryMode === 'immediate' && signal.isRecovery && !this.immediateRecoveryOwnerKey) {
             this.immediateRecoveryOwnerKey = recoveryKey;
@@ -588,12 +633,51 @@ export class APDRuntime {
             return;
         }
         const existingRecovery = this.recovery.get(recoveryKey);
+        const systematicCycleId =
+            config.recoveryMode === 'systematic' && this.systematicRecovery.active
+                ? this.systematicRecovery.cycleId
+                : null;
+        if (systematicCycleId !== null && this.systematicPendingSettlements.size > 0) {
+            this.emit({
+                name: 'APD_EXECUTION_REJECTED',
+                timestamp: Date.now(),
+                sessionId: signal.sessionId,
+                market: signal.market,
+                targetId: signal.target.targetId,
+                activationId: signal.activationId,
+                message: `${signal.marketName}: systematic recovery is waiting for previously accepted contracts to settle; scanning continues.`,
+            });
+            return;
+        }
+        if (
+            systematicCycleId !== null &&
+            this.systematicRecovery.pendingActivationId &&
+            this.systematicRecovery.pendingActivationId !== signal.activationId
+        ) {
+            this.emit({
+                name: 'APD_EXECUTION_REJECTED',
+                timestamp: Date.now(),
+                sessionId: signal.sessionId,
+                market: signal.market,
+                targetId: signal.target.targetId,
+                activationId: signal.activationId,
+                message: `${signal.marketName}: another fresh signal already owns the current systematic recovery step.`,
+            });
+            return;
+        }
         const effectiveSignal =
-            existingRecovery?.active && config.recoveryMode === 'matching_signal'
-                ? { ...signal, isRecovery: true, recoveryKey }
-                : signal;
+            systematicCycleId !== null
+                ? {
+                      ...signal,
+                      isRecovery: true,
+                      recoveryKey: undefined,
+                      systematicRecoveryCycleId: systematicCycleId,
+                  }
+                : existingRecovery?.active && config.recoveryMode === 'matching_signal'
+                  ? { ...signal, isRecovery: true, recoveryKey }
+                  : signal;
         const reservationResult = this.arbiter.reserve(
-            effectiveSignal,
+            systematicCycleId !== null ? signal : effectiveSignal,
             config,
             this.summary.sessionPnl,
             this.summary.totalTrades,
@@ -622,10 +706,21 @@ export class APDRuntime {
         }
 
         const reservation = reservationResult.reservation;
+        if (systematicCycleId !== null) this.systematicRecovery.pendingActivationId = signal.activationId;
         const balance = this.dependencies.getBalance();
         const ledger = this.recovery.getOrCreate(signal.market, signal.target, prediction, config, balance);
         const stake =
-            ledger.session.totalTrades === 0 ? getEffectiveAPDBaseStake(config, balance) : ledger.session.currentStake;
+            config.recoveryMode === 'systematic' && this.systematicRecovery.active
+                ? calculateSystematicRecoveryStake(
+                      config,
+                      prediction,
+                      balance,
+                      this.systematicRecovery.lossCount,
+                      this.systematicRecovery.cyclePnl
+                  )
+                : ledger.session.totalTrades === 0
+                  ? getEffectiveAPDBaseStake(config, balance)
+                  : ledger.session.currentStake;
         this.emit({
             name: 'APD_EXECUTION_REQUESTED',
             timestamp: Date.now(),
@@ -634,11 +729,19 @@ export class APDRuntime {
             targetId: signal.target.targetId,
             activationId: signal.activationId,
             message: `${signal.marketName}: executing ${signal.target.label}, round ${round}/${signal.allowedRounds}.`,
-            details: { stake, duration: config.duration, recovery: Boolean(effectiveSignal.isRecovery) },
+            details: {
+                stake,
+                duration: config.duration,
+                recovery: Boolean(effectiveSignal.isRecovery),
+                recoveryMode: effectiveSignal.isRecovery ? config.recoveryMode : null,
+            },
         });
 
         if (config.dryRun) {
             reservation.release();
+            if (this.systematicRecovery.pendingActivationId === signal.activationId) {
+                this.systematicRecovery.pendingActivationId = null;
+            }
             this.emit({
                 name: 'APD_EXECUTION_REJECTED',
                 timestamp: Date.now(),
@@ -679,11 +782,17 @@ export class APDRuntime {
                 shouldContinue: () =>
                     this.isSessionActive(signal.sessionId) &&
                     this.arbiter.isCurrent(signal.sessionId, signal.activationId) &&
+                    (config.recoveryMode !== 'systematic' ||
+                        (effectiveSignal.isRecovery
+                            ? this.systematicRecovery.active &&
+                              this.systematicRecovery.cycleId === effectiveSignal.systematicRecoveryCycleId &&
+                              this.systematicRecovery.pendingActivationId === signal.activationId
+                            : !this.systematicRecovery.active)) &&
                     (config.recoveryMode !== 'immediate' ||
                         (effectiveSignal.isRecovery
                             ? this.immediateRecoveryOwnerKey === recoveryKey
                             : !this.immediateRecoveryOwnerKey)) &&
-                    (Boolean(effectiveSignal.isRecovery) ||
+                    ((Boolean(effectiveSignal.isRecovery) && config.recoveryMode === 'immediate') ||
                         worker.engine.isPatternCurrent(signal.patternId, signal.patternVersion)),
             }
         );
@@ -691,6 +800,10 @@ export class APDRuntime {
         if (!result?.contract_id) {
             reservation.release();
             this.activeExecutions.delete(signal.activationId);
+            this.systematicPendingSettlements.delete(signal.activationId);
+            if (this.systematicRecovery.pendingActivationId === signal.activationId) {
+                this.systematicRecovery.pendingActivationId = null;
+            }
             this.summary.activeTrades = this.arbiter.getActiveCount();
             if (this.isSessionActive(signal.sessionId)) {
                 worker.state = 'scanning';
@@ -835,8 +948,11 @@ export class APDRuntime {
             profit,
             this.dependencies.getBalance()
         );
+        const systematicRecoveryWasActive = this.systematicRecovery.active;
+        const systematicResult =
+            config.recoveryMode === 'systematic' ? this.recordSystematicSettlement(signal, profit) : null;
         let settledLedger = recoveryResult.ledger;
-        let recoveryCleared = recoveryResult.completed;
+        let recoveryCleared = systematicResult?.completed ?? recoveryResult.completed;
         let recoveryAttemptLimitReached = false;
         if (
             config.recoveryMode === 'immediate' &&
@@ -844,11 +960,7 @@ export class APDRuntime {
             settledLedger.active &&
             settledLedger.recoveryTrades >= config.maximumImmediateRecoveryAttempts
         ) {
-            const resetLedger = this.recovery.reset(
-                settledLedger.key,
-                config,
-                this.dependencies.getBalance()
-            );
+            const resetLedger = this.recovery.reset(settledLedger.key, config, this.dependencies.getBalance());
             if (resetLedger) {
                 settledLedger = resetLedger;
                 recoveryCleared = true;
@@ -870,7 +982,21 @@ export class APDRuntime {
                 recoveryAttempt: recoveryResult.ledger.recoveryTrades,
             },
         });
-        if (recoveryResult.activated) {
+        if (systematicResult?.activated) {
+            this.emit({
+                name: 'APD_RECOVERY_ACTIVATED',
+                timestamp: Date.now(),
+                sessionId: signal.sessionId,
+                market: signal.market,
+                targetId: signal.target.targetId,
+                activationId: signal.activationId,
+                message: 'Systematic recovery armed after a loss. APD is waiting for a fresh qualified signal.',
+                details: {
+                    cyclePnl: systematicResult.state.cyclePnl,
+                    lossCount: systematicResult.state.lossCount,
+                },
+            });
+        } else if (recoveryResult.activated && config.recoveryMode !== 'systematic') {
             this.emitRecoveryEvent(
                 'APD_RECOVERY_ACTIVATED',
                 recoveryResult.ledger,
@@ -878,14 +1004,31 @@ export class APDRuntime {
             );
         }
         if (recoveryCleared) {
-            this.emitRecoveryEvent(
-                'APD_RECOVERY_CLEARED',
-                settledLedger,
-                recoveryAttemptLimitReached
-                    ? `The configured ${config.maximumImmediateRecoveryAttempts}-attempt recovery limit was reached; the next stake is back at base and fresh analysis resumes.`
-                    : 'Recovery completed; the next stake is back at base and fresh analysis resumes.'
-            );
-            this.releaseImmediateRecoveryOwner(settledLedger.key);
+            if (systematicResult?.completed) {
+                this.emit({
+                    name: 'APD_RECOVERY_CLEARED',
+                    timestamp: Date.now(),
+                    sessionId: signal.sessionId,
+                    market: signal.market,
+                    targetId: signal.target.targetId,
+                    activationId: signal.activationId,
+                    message:
+                        'Systematic recovery completed; all recovery stakes are back at base and fresh scanning continues.',
+                    details: {
+                        recoveredCyclePnl: systematicResult.state.cyclePnl,
+                        recoveryTrades: systematicResult.state.recoveryTrades,
+                    },
+                });
+            } else {
+                this.emitRecoveryEvent(
+                    'APD_RECOVERY_CLEARED',
+                    settledLedger,
+                    recoveryAttemptLimitReached
+                        ? `The configured ${config.maximumImmediateRecoveryAttempts}-attempt recovery limit was reached; the next stake is back at base and fresh analysis resumes.`
+                        : 'Recovery completed; the next stake is back at base and fresh analysis resumes.'
+                );
+                this.releaseImmediateRecoveryOwner(settledLedger.key);
+            }
         }
 
         const hardStopReason = this.getHardStopReason();
@@ -895,7 +1038,10 @@ export class APDRuntime {
         }
 
         const worker = this.workers.get(signal.market);
-        if (worker) worker.state = settledLedger.active ? 'recovery' : 'scanning';
+        if (worker) {
+            worker.state =
+                config.recoveryMode === 'systematic' ? 'scanning' : settledLedger.active ? 'recovery' : 'scanning';
+        }
         this.summary.runState = 'scanning';
         this.syncMarketSummaries();
         this.publishSummary(true);
@@ -907,6 +1053,7 @@ export class APDRuntime {
         if (
             !signal.isRecovery &&
             !this.immediateRecoveryOwnerKey &&
+            !(config.recoveryMode === 'systematic' && systematicRecoveryWasActive) &&
             profit > 0 &&
             round < signal.allowedRounds &&
             worker?.engine.isPatternCurrent(signal.patternId, signal.patternVersion)
@@ -921,6 +1068,59 @@ export class APDRuntime {
             queueMicrotask(() => void this.executeSignal(nextSignal, nextRound));
         }
         this.flushImmediateRecoveries();
+    }
+
+    private recordSystematicSettlement(
+        signal: APDSignal,
+        profit: number
+    ): { activated: boolean; completed: boolean; state: SystematicRecoveryState } {
+        let activated = false;
+        let completed = false;
+
+        if (!this.systematicRecovery.active && profit < 0) {
+            this.systematicRecoveryCycleSequence += 1;
+            this.systematicRecovery = {
+                active: true,
+                cycleId: this.systematicRecoveryCycleSequence,
+                cyclePnl: roundMoney(profit),
+                lossCount: 1,
+                recoveryTrades: 0,
+                pendingActivationId: null,
+            };
+            this.systematicPendingSettlements.clear();
+            this.activeExecutions.forEach((execution, activationId) => {
+                if (execution.signal.sessionId === signal.sessionId) {
+                    this.systematicPendingSettlements.add(activationId);
+                }
+            });
+            this.clearSignalQueue();
+            activated = true;
+        } else if (this.systematicRecovery.active) {
+            const isCurrentRecoveryTrade =
+                signal.isRecovery && signal.systematicRecoveryCycleId === this.systematicRecovery.cycleId;
+            const isPendingNormalTrade =
+                !signal.isRecovery && this.systematicPendingSettlements.delete(signal.activationId);
+            if (isCurrentRecoveryTrade || isPendingNormalTrade) {
+                this.systematicRecovery.cyclePnl = roundMoney(this.systematicRecovery.cyclePnl + profit);
+                if (isCurrentRecoveryTrade) {
+                    this.systematicRecovery.recoveryTrades += 1;
+                    if (this.systematicRecovery.pendingActivationId === signal.activationId) {
+                        this.systematicRecovery.pendingActivationId = null;
+                    }
+                }
+                if (profit < 0) this.systematicRecovery.lossCount += 1;
+                completed = this.systematicPendingSettlements.size === 0 && this.systematicRecovery.cyclePnl >= 0;
+            }
+        }
+
+        const state = { ...this.systematicRecovery };
+        if (completed) {
+            const config = this.config;
+            if (config) this.recovery.resetAll(config, this.dependencies.getBalance());
+            this.systematicRecovery = makeSystematicRecoveryState();
+            this.systematicPendingSettlements.clear();
+        }
+        return { activated, completed, state };
     }
 
     private queueImmediateRecovery(source: APDSignal, ledger: APDRecoveryLedger): void {

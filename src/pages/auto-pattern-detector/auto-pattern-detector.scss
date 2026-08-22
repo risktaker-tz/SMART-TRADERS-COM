@@ -239,6 +239,18 @@
     margin-top: 1.6rem;
 }
 
+.apd-toggle-control {
+    display: flex;
+    min-width: 0;
+    min-height: 3.8rem;
+    align-items: center;
+}
+
+.apd-form-grid .apd-toggle-control .apd-toggle {
+    flex-direction: row;
+    align-items: center;
+}
+
 .apd-form-grid label,
 .apd-target label {
     display: flex;
@@ -335,6 +347,37 @@
     gap: 0.8rem;
 }
 
+.apd-market-groups {
+    min-width: 0;
+    margin: 1.4rem 0 0;
+    padding: 1.2rem;
+    border: 1px solid var(--apd-border);
+    border-radius: 6px;
+
+    legend {
+        padding: 0 0.5rem;
+        color: var(--apd-text);
+        font-size: 1.2rem;
+        font-weight: 700;
+    }
+
+    > div {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(14rem, 1fr));
+        gap: 0.8rem 1.2rem;
+    }
+
+    label {
+        display: flex;
+        min-width: 0;
+        align-items: center;
+        gap: 0.7rem;
+        color: var(--apd-text);
+        font-size: 1.2rem;
+        font-weight: 600;
+    }
+}
+
 .apd-target {
     display: grid;
     grid-template-columns: minmax(18rem, 1.4fr) repeat(5, minmax(12rem, 1fr));
@@ -364,11 +407,33 @@
 }
 
 .apd-target-add {
-    display: grid;
-    grid-template-columns: minmax(14rem, 22rem) minmax(10rem, 22rem) auto auto;
+    display: flex;
+    flex-wrap: wrap;
     gap: 1rem;
     margin-bottom: 1.2rem;
-    align-items: center;
+    align-items: end;
+    padding: 1.2rem;
+    border: 1px solid var(--apd-border);
+    border-radius: 6px;
+    background: var(--apd-soft);
+
+    label {
+        display: flex;
+        min-width: min(18rem, 100%);
+        flex: 1 1 18rem;
+        flex-direction: column;
+        gap: 0.6rem;
+        color: var(--apd-muted);
+        font-size: 1.15rem;
+        font-weight: 600;
+    }
+}
+
+.apd-target-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.8rem;
+    margin-bottom: 1.2rem;
 }
 
 .apd-market-table {
@@ -461,6 +526,10 @@
         grid-template-columns: repeat(3, minmax(13rem, 1fr));
     }
 
+    .apd-market-groups > div {
+        grid-template-columns: repeat(2, minmax(13rem, 1fr));
+    }
+
     .apd-target__identity {
         grid-column: 1 / -1;
     }
@@ -481,6 +550,7 @@
         &__run-controls {
             width: 100%;
             justify-content: space-between;
+            flex-wrap: wrap;
         }
     }
 
@@ -501,11 +571,20 @@
         grid-column: auto;
     }
 
-    .apd-target-add {
+    .apd-target-add > * {
+        max-width: 100%;
+    }
+
+    .apd-market-groups > div {
         grid-template-columns: minmax(0, 1fr);
     }
 
-    .apd-button {
-        width: 100%;
+    .apd-workspace__run-controls .apd-status {
+        flex: 1 0 100%;
+        justify-content: center;
+    }
+
+    .apd-workspace__run-controls .apd-button {
+        flex: 1 1 14rem;
     }
 }

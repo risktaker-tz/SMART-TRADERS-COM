@@ -1,7 +1,7 @@
 jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: {} }));
 
 import { DEFAULT_APD_CONFIG } from '../configuration';
-import { APDRecoveryLedgerStore, makeRecoveryKey } from '../engine/recovery-ledger';
+import { APDRecoveryLedgerStore, calculateSystematicRecoveryStake, makeRecoveryKey } from '../engine/recovery-ledger';
 
 describe('APD prediction-specific recovery', () => {
     it('isolates recovery by market, prediction, and resolved barrier', () => {
@@ -40,5 +40,20 @@ describe('APD prediction-specific recovery', () => {
         expect(firstLoss.ledger.active).toBe(false);
         expect(secondLoss.activated).toBe(true);
         expect(secondLoss.ledger.active).toBe(true);
+    });
+
+    it('uses the fresh signal money-management configuration for systematic recovery', () => {
+        const source = DEFAULT_APD_CONFIG.predictions.find(target => target.id === 'under:7')!;
+        const addPrediction = {
+            ...source,
+            moneyManagement: { ...source.moneyManagement, type: 'add' as const, parameter: 0.4 },
+        };
+        const percentagePrediction = {
+            ...source,
+            moneyManagement: { ...source.moneyManagement, type: 'percentage' as const, parameter: 10 },
+        };
+
+        expect(calculateSystematicRecoveryStake(DEFAULT_APD_CONFIG, addPrediction, 100, 1, -0.35)).toBe(0.75);
+        expect(calculateSystematicRecoveryStake(DEFAULT_APD_CONFIG, percentagePrediction, 100, 1, -0.35)).toBe(10);
     });
 });

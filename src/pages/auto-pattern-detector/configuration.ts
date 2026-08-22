@@ -1,6 +1,12 @@
+import {
+    getAutoMarketGroup,
+    isAutoMarketGroupEnabled,
+    normalizeAutoMarketGroups,
+} from '@/external/bot-skeleton/services/tradeEngine/utils/auto-market-groups';
 import type {
     APDConfig,
     APDDiffersRank,
+    APDMarketGroup,
     APDMoneyManagementConfig,
     APDPredictionTarget,
     APDResolvedTarget,
@@ -10,6 +16,19 @@ export const APD_STORAGE_KEY = 'digit_auto_pattern_detector_config_v2';
 export const APD_MIN_HISTORY = 100;
 export const APD_MAX_HISTORY = 20_000;
 export const APD_MIN_STAKE = 0.35;
+export const APD_MARKET_GROUP_OPTIONS: Array<{ value: APDMarketGroup; label: string }> = [
+    { value: 'continuous_indices', label: 'Continuous indices' },
+    { value: 'daily_reset_indices', label: 'Daily reset indices' },
+    { value: 'crash_boom', label: 'Crash & Boom indices' },
+    { value: 'jump_indices', label: 'Jump indices' },
+    { value: 'range_break_indices', label: 'Range Break indices' },
+    { value: 'step_indices', label: 'Step indices' },
+    { value: 'forex_basket', label: 'Forex basket' },
+    { value: 'commodity_basket', label: 'Commodity basket' },
+    { value: 'include_1s_indices', label: 'Include 1-second indices' },
+];
+
+export const DEFAULT_APD_MARKET_GROUPS = normalizeAutoMarketGroups() as Record<APDMarketGroup, boolean>;
 
 const DEFAULT_MM = (parameter: number): APDMoneyManagementConfig => ({
     type: 'martingale',
@@ -69,6 +88,10 @@ export const DEFAULT_APD_CONFIG: APDConfig = {
     maximumNormalRounds: 3,
     maximumImmediateRecoveryAttempts: 1,
     recoveryMode: 'immediate',
+    signalQualityFilterEnabled: false,
+    signalQualityMinimumPercent: 75,
+    signalQualityMaximumPercent: 80,
+    marketGroups: DEFAULT_APD_MARKET_GROUPS,
     dryRun: false,
     predictions: DEFAULT_APD_PREDICTIONS,
     detector: {
@@ -135,6 +158,7 @@ export const mergeAPDConfig = (stored?: Partial<APDConfig> | null): APDConfig =>
         ...stored,
         predictions,
         detector: { ...defaults.detector, ...stored.detector },
+        marketGroups: normalizeAutoMarketGroups(stored.marketGroups) as Record<APDMarketGroup, boolean>,
     };
 };
 
@@ -187,11 +211,30 @@ export const validateAPDConfig = (config: APDConfig): string[] => {
         errors.push('Maximum normal rounds must be from 1 to 3.');
     }
     if (
-        !Number.isInteger(config.maximumImmediateRecoveryAttempts) ||
-        config.maximumImmediateRecoveryAttempts < 1 ||
-        config.maximumImmediateRecoveryAttempts > 20
+        config.recoveryMode === 'immediate' &&
+        (!Number.isInteger(config.maximumImmediateRecoveryAttempts) ||
+            config.maximumImmediateRecoveryAttempts < 1 ||
+            config.maximumImmediateRecoveryAttempts > 20)
     ) {
         errors.push('Immediate recovery attempts must be from 1 to 20.');
+    }
+    if (config.signalQualityFilterEnabled) {
+        if (
+            !Number.isFinite(config.signalQualityMinimumPercent) ||
+            config.signalQualityMinimumPercent < 1 ||
+            config.signalQualityMinimumPercent > 100 ||
+            !Number.isFinite(config.signalQualityMaximumPercent) ||
+            config.signalQualityMaximumPercent < 1 ||
+            config.signalQualityMaximumPercent > 100
+        ) {
+            errors.push('Signal quality range must use percentages from 1% to 100%.');
+        } else if (config.signalQualityMinimumPercent > config.signalQualityMaximumPercent) {
+            errors.push('Minimum signal quality cannot be greater than maximum signal quality.');
+        }
+    }
+    const marketGroups = normalizeAutoMarketGroups(config.marketGroups) as Record<APDMarketGroup, boolean>;
+    if (!APD_MARKET_GROUP_OPTIONS.some(option => option.value !== 'include_1s_indices' && marketGroups[option.value])) {
+        errors.push('Enable at least one market group before starting APD.');
     }
     if (config.takeProfit < 0 || config.stopLoss < 0 || config.tradeLimit < 0) {
         errors.push('Take profit, stop loss, and trade limit cannot be negative.');
@@ -225,6 +268,22 @@ export const validateAPDConfig = (config: APDConfig): string[] => {
         }
     });
     return Array.from(new Set(errors));
+};
+
+export const getAPDMarketGroup = (symbol: string): string => getAutoMarketGroup({ symbol });
+
+export const isAPDMarketEnabled = (config: APDConfig, symbol: string): boolean =>
+    isAutoMarketGroupEnabled({ symbol }, normalizeAutoMarketGroups(config.marketGroups));
+
+export const isAPDSignalQualityEligible = (config: APDConfig, confidence: number): boolean => {
+    if (!config.signalQualityFilterEnabled) return true;
+    const percentage = Number(confidence) * 100;
+    const tolerance = 1e-9;
+    return (
+        Number.isFinite(percentage) &&
+        percentage + tolerance >= config.signalQualityMinimumPercent &&
+        percentage - tolerance <= config.signalQualityMaximumPercent
+    );
 };
 
 export const predictionLabel = (target: Pick<APDPredictionTarget, 'kind' | 'barrier' | 'rank'>): string => {

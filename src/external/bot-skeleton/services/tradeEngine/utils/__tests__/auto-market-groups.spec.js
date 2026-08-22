@@ -50,6 +50,11 @@ describe('Default Bot Auto-Market group policy', () => {
         expect(isAutoMarketGroupEnabled(symbol('BOOM500', 'crash_index'), selection)).toBe(false);
     });
 
+    it('classifies basket symbols when only the Deriv symbol code is available', () => {
+        expect(getAutoMarketGroup({ symbol: 'WLDEUR' })).toBe('forex_basket');
+        expect(getAutoMarketGroup({ symbol: 'WLDXAU' })).toBe('commodity_basket');
+    });
+
     it('preserves explicit selections through strategy and hedging runtime normalization', () => {
         const selectedGroups = normalizeAutoMarketGroups({ jump_indices: false, forex_basket: false });
         const strategy = normalizeDefaultBotStrategyConfig({ autoMarketGroups: selectedGroups });

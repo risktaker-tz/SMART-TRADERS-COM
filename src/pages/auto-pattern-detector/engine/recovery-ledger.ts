@@ -14,10 +14,7 @@ export const makeRecoveryKey = (market: string, target: APDResolvedTarget): stri
 
 const roundMoney = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100;
 
-const isLossRecoveryActivationReached = (
-    prediction: APDPredictionTarget,
-    session: SessionState
-): boolean => {
+const isLossRecoveryActivationReached = (prediction: APDPredictionTarget, session: SessionState): boolean => {
     const trigger = prediction.moneyManagement.activationTrigger;
     const count = Math.max(1, Math.floor(prediction.moneyManagement.activationCount || 1));
     const cyclePnl = session.sessionPnl - (session.mmCycleStartPnl ?? 0);
@@ -105,6 +102,10 @@ export class APDRecoveryLedgerStore {
         return { ...ledger, session: { ...ledger.session }, target: { ...ledger.target } };
     }
 
+    resetAll(config: APDConfig, balance: number): void {
+        Array.from(this.ledgers.keys()).forEach(key => this.reset(key, config, balance));
+    }
+
     getOrCreate(
         market: string,
         target: APDResolvedTarget,
@@ -178,3 +179,28 @@ export class APDRecoveryLedgerStore {
         };
     }
 }
+
+export const calculateSystematicRecoveryStake = (
+    config: APDConfig,
+    prediction: APDPredictionTarget,
+    balance: number,
+    lossCount: number,
+    unresolvedLoss: number
+): number => {
+    const labConfig = makeTradingLabConfig(config, prediction);
+    const baseStake = getEffectiveAPDBaseStake(config, balance);
+    const normalizedLossCount = Math.max(1, Math.floor(lossCount || 1));
+    const lossPerStep = -Math.max(0.01, Math.abs(unresolvedLoss || baseStake) / normalizedLossCount);
+    let session: SessionState = {
+        ...DEFAULT_SESSION,
+        currentStake: baseStake,
+        mmCycleStartPnl: 0,
+        mmCycleStartTrades: 0,
+    };
+
+    for (let index = 0; index < normalizedLossCount; index += 1) {
+        session = processTradeResult(lossPerStep, labConfig, session, balance).session;
+    }
+    const nextStake = calculateNextStake(labConfig, session, balance);
+    return roundMoney(Math.max(0.35, nextStake));
+};

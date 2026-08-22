@@ -56,8 +56,12 @@ export const getAutoMarketGroup = symbol => {
     if (submarket === 'jump_index' || /^jd\d+/i.test(code)) return 'jump_indices';
     if (['range_index', 'range_break'].includes(submarket) || /^rb\d+/i.test(code)) return 'range_break_indices';
     if (submarket === 'step_index' || /^stprng/i.test(code)) return 'step_indices';
-    if (submarket === 'forex_basket' || text.includes('forex basket')) return 'forex_basket';
-    if (submarket === 'commodity_basket' || text.includes('commodity basket')) return 'commodity_basket';
+    if (submarket === 'commodity_basket' || /^wldxau$/i.test(code) || text.includes('commodity basket')) {
+        return 'commodity_basket';
+    }
+    if (submarket === 'forex_basket' || /^wld(?:aud|eur|gbp|usd)$/i.test(code) || text.includes('forex basket')) {
+        return 'forex_basket';
+    }
     if (
         submarket === 'random_index' ||
         /^r_\d+/i.test(code) ||

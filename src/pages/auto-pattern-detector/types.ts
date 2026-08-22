@@ -8,7 +8,17 @@ import type {
 
 export type APDPredictionKind = 'over' | 'under' | 'differs' | 'even' | 'odd';
 export type APDDiffersRank = `least_${number}` | `most_${number}`;
-export type APDRecoveryMode = 'immediate' | 'matching_signal';
+export type APDRecoveryMode = 'immediate' | 'matching_signal' | 'systematic';
+export type APDMarketGroup =
+    | 'continuous_indices'
+    | 'daily_reset_indices'
+    | 'crash_boom'
+    | 'jump_indices'
+    | 'range_break_indices'
+    | 'step_indices'
+    | 'forex_basket'
+    | 'commodity_basket'
+    | 'include_1s_indices';
 export type APDPatternState = 'discovering' | 'candidate' | 'validated' | 'armed' | 'weakening' | 'expired';
 export type APDRunState = 'stopped' | 'starting' | 'warming_up' | 'scanning' | 'executing' | 'stopping';
 
@@ -52,6 +62,10 @@ export interface APDConfig {
     maximumNormalRounds: number;
     maximumImmediateRecoveryAttempts: number;
     recoveryMode: APDRecoveryMode;
+    signalQualityFilterEnabled: boolean;
+    signalQualityMinimumPercent: number;
+    signalQualityMaximumPercent: number;
+    marketGroups: Record<APDMarketGroup, boolean>;
     dryRun: boolean;
     predictions: APDPredictionTarget[];
     detector: APDDetectorConfig;
@@ -117,6 +131,7 @@ export interface APDSignal {
     createdAt: number;
     recoveryKey?: string;
     isRecovery?: boolean;
+    systematicRecoveryCycleId?: number;
 }
 
 export type APDEventName =

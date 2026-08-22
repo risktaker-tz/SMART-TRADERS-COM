@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, Plus, Radar, RotateCcw, ShieldCheck, Square, Trash2 } from 'lucide-react';
+import { Activity, Plus, Radar, RotateCcw, ShieldCheck, Square, Trash2, X } from 'lucide-react';
 import { reaction } from 'mobx';
 import { observer as mobxObserver } from 'mobx-react-lite';
 import { contract_stages } from '@/constants/contract-stage';
@@ -18,6 +18,7 @@ import {
 } from '../digit-trading-lab/digit-trading-engine';
 import { APDRuntime, type DerivApi } from './apd-runtime';
 import {
+    APD_MARKET_GROUP_OPTIONS,
     APD_MAX_HISTORY,
     APD_MIN_HISTORY,
     APD_MIN_STAKE,
@@ -76,6 +77,45 @@ const numericValue = (value: string, fallback = 0): number => {
     return Number.isFinite(parsed) ? parsed : fallback;
 };
 
+const APDNumericInput = ({
+    value,
+    onChange,
+    onBlur,
+    onFocus,
+    ...props
+}: React.InputHTMLAttributes<HTMLInputElement>) => {
+    const [draft, setDraft] = useState(value === undefined || value === null ? '' : String(value));
+    const isFocusedRef = useRef(false);
+
+    useEffect(() => {
+        if (!isFocusedRef.current) setDraft(value === undefined || value === null ? '' : String(value));
+    }, [value]);
+
+    return (
+        <input
+            {...props}
+            type='number'
+            value={draft}
+            onFocus={event => {
+                isFocusedRef.current = true;
+                onFocus?.(event);
+            }}
+            onChange={event => {
+                const nextDraft = event.target.value;
+                setDraft(nextDraft);
+                if (nextDraft.trim() !== '' && Number.isFinite(Number(nextDraft))) onChange?.(event);
+            }}
+            onBlur={event => {
+                isFocusedRef.current = false;
+                if (event.target.value.trim() === '') {
+                    setDraft(value === undefined || value === null ? '' : String(value));
+                }
+                onBlur?.(event);
+            }}
+        />
+    );
+};
+
 const getPredictionDefaultMmParameter = (kind: APDPredictionKind, barrier?: number): number => {
     const configuredDefault = DEFAULT_APD_PREDICTIONS.find(
         target => target.kind === kind && (target.barrier === undefined || target.barrier === barrier)
@@ -87,7 +127,7 @@ const getPredictionDefaultMmParameter = (kind: APDPredictionKind, barrier?: numb
 };
 
 const AutoPatternDetector = mobxObserver(() => {
-    const { client, run_panel, summary_card, transactions } = useStore();
+    const { client, journal, run_panel, summary_card, transactions } = useStore();
     const [config, setConfig] = useState<APDConfig>(() => loadAPDConfig());
     const [summary, setSummary] = useState<APDSessionSummary>(INITIAL_SUMMARY);
     const [events, setEvents] = useState<APDEvent[]>([]);
@@ -96,6 +136,7 @@ const AutoPatternDetector = mobxObserver(() => {
     const [newKind, setNewKind] = useState<APDPredictionKind>('over');
     const [newBarrier, setNewBarrier] = useState(4);
     const [newRank, setNewRank] = useState<APDDiffersRank>('least_2');
+    const [isContractPickerOpen, setIsContractPickerOpen] = useState(false);
     const runtimeRef = useRef<APDRuntime | null>(null);
     const runningRef = useRef(false);
 
@@ -156,7 +197,7 @@ const AutoPatternDetector = mobxObserver(() => {
                 } else if (event.name === 'APD_TRADE_SETTLED') {
                     safeEmit('ui.log.success', { log_type: LogTypes.SELL, extra: { message: event.message } });
                 } else if (event.name === 'APD_EXECUTION_REJECTED' && !/dry run/i.test(event.message)) {
-                    safeEmit('ui.log.error', event.message);
+                    journal?.onError(event.message);
                 }
             },
             onContract: contract => safeEmit('bot.contract', contract),
@@ -170,7 +211,7 @@ const AutoPatternDetector = mobxObserver(() => {
             runtimeRef.current = null;
             if (wasRunning) stopDrawer('APD workspace closed.');
         };
-    }, [client, run_panel, stopDrawer]);
+    }, [client, journal, run_panel, stopDrawer]);
 
     useEffect(() => {
         const timer = setTimeout(() => saveAPDConfig(config), 150);
@@ -244,8 +285,14 @@ const AutoPatternDetector = mobxObserver(() => {
                 : newKind === 'differs'
                   ? `differs:${newRank}`
                   : newKind;
-        if (config.predictions.some(target => target.id === id)) {
-            setError(`${id} is already configured.`);
+        const existingIndex = config.predictions.findIndex(target => target.id === id);
+        if (existingIndex >= 0) {
+            if (!config.predictions[existingIndex].enabled) {
+                updatePrediction(existingIndex, target => ({ ...target, enabled: true }));
+                setIsContractPickerOpen(false);
+                return;
+            }
+            setError(`${predictionLabel(config.predictions[existingIndex])} is already configured.`);
             return;
         }
         const target: APDPredictionTarget = {
@@ -264,6 +311,7 @@ const AutoPatternDetector = mobxObserver(() => {
             },
         };
         updateConfig('predictions', [...config.predictions, target]);
+        setIsContractPickerOpen(false);
     };
 
     const handleStart = async () => {
@@ -305,6 +353,14 @@ const AutoPatternDetector = mobxObserver(() => {
 
     const handleStop = () => runtimeRef.current?.stop('Stopped by user.');
 
+    const handleResetActivity = () => {
+        if (isRunning || isStarting || summary.activeTrades > 0) return;
+        setSummary({ ...INITIAL_SUMMARY });
+        setEvents([]);
+        setError('');
+        run_panel?.setActiveTabIndex(0);
+    };
+
     return (
         <main className='apd-workspace'>
             <header className='apd-workspace__header'>
@@ -316,6 +372,14 @@ const AutoPatternDetector = mobxObserver(() => {
                     <span className={`apd-status apd-status--${summary.runState}`}>
                         {summary.runState.replace('_', ' ')}
                     </span>
+                    <button
+                        type='button'
+                        className='apd-button apd-button--quiet'
+                        onClick={handleResetActivity}
+                        disabled={isRunning || isStarting || summary.activeTrades > 0}
+                    >
+                        <RotateCcw size={16} /> Reset activity
+                    </button>
                     {isRunning ? (
                         <button type='button' className='apd-button apd-button--stop' onClick={handleStop}>
                             <Square size={16} fill='currentColor' /> Stop
@@ -401,8 +465,7 @@ const AutoPatternDetector = mobxObserver(() => {
                     {config.stakeMode === 'fixed' ? (
                         <label>
                             Base stake
-                            <input
-                                type='number'
+                            <APDNumericInput
                                 min={APD_MIN_STAKE}
                                 step='0.01'
                                 value={config.baseStake}
@@ -413,8 +476,7 @@ const AutoPatternDetector = mobxObserver(() => {
                     ) : (
                         <label>
                             Balance percentage
-                            <input
-                                type='number'
+                            <APDNumericInput
                                 min='0.01'
                                 max='100'
                                 step='0.01'
@@ -426,8 +488,7 @@ const AutoPatternDetector = mobxObserver(() => {
                     )}
                     <label>
                         Duration (ticks)
-                        <input
-                            type='number'
+                        <APDNumericInput
                             min='1'
                             max='10'
                             step='1'
@@ -438,8 +499,7 @@ const AutoPatternDetector = mobxObserver(() => {
                     </label>
                     <label>
                         Tick history
-                        <input
-                            type='number'
+                        <APDNumericInput
                             min={APD_MIN_HISTORY}
                             max={APD_MAX_HISTORY}
                             step='100'
@@ -450,8 +510,7 @@ const AutoPatternDetector = mobxObserver(() => {
                     </label>
                     <label>
                         Take profit
-                        <input
-                            type='number'
+                        <APDNumericInput
                             min='0'
                             step='0.01'
                             value={config.takeProfit}
@@ -461,8 +520,7 @@ const AutoPatternDetector = mobxObserver(() => {
                     </label>
                     <label>
                         Stop loss
-                        <input
-                            type='number'
+                        <APDNumericInput
                             min='0'
                             step='0.01'
                             value={config.stopLoss}
@@ -472,8 +530,7 @@ const AutoPatternDetector = mobxObserver(() => {
                     </label>
                     <label>
                         Trade limit
-                        <input
-                            type='number'
+                        <APDNumericInput
                             min='0'
                             step='1'
                             value={config.tradeLimit}
@@ -483,8 +540,7 @@ const AutoPatternDetector = mobxObserver(() => {
                     </label>
                     <label>
                         Maximum active trades
-                        <input
-                            type='number'
+                        <APDNumericInput
                             min='0'
                             step='1'
                             value={config.maximumActiveTrades}
@@ -503,28 +559,30 @@ const AutoPatternDetector = mobxObserver(() => {
                         >
                             <option value='immediate'>Immediate recovery</option>
                             <option value='matching_signal'>Wait for matching signal</option>
+                            <option value='systematic'>Systematic recovery</option>
                         </select>
                     </label>
                     {config.recoveryMode === 'immediate' && (
                         <label>
                             Immediate recovery attempts
-                            <input
-                                type='number'
+                            <APDNumericInput
                                 min='1'
                                 max='20'
                                 step='1'
                                 value={config.maximumImmediateRecoveryAttempts}
                                 disabled={isRunning}
                                 onChange={event =>
-                                    updateConfig('maximumImmediateRecoveryAttempts', numericValue(event.target.value, 1))
+                                    updateConfig(
+                                        'maximumImmediateRecoveryAttempts',
+                                        numericValue(event.target.value, 1)
+                                    )
                                 }
                             />
                         </label>
                     )}
                     <label>
                         Maximum normal rounds
-                        <input
-                            type='number'
+                        <APDNumericInput
                             min='1'
                             max='3'
                             step='1'
@@ -533,7 +591,77 @@ const AutoPatternDetector = mobxObserver(() => {
                             onChange={event => updateConfig('maximumNormalRounds', numericValue(event.target.value))}
                         />
                     </label>
+                    <div className='apd-toggle-control'>
+                        <label className='apd-toggle'>
+                            <input
+                                type='checkbox'
+                                checked={config.signalQualityFilterEnabled}
+                                disabled={isRunning}
+                                onChange={event => updateConfig('signalQualityFilterEnabled', event.target.checked)}
+                            />
+                            <span />
+                            Signal quality filter
+                        </label>
+                    </div>
+                    {config.signalQualityFilterEnabled && (
+                        <>
+                            <label>
+                                Minimum quality (%)
+                                <APDNumericInput
+                                    min='1'
+                                    max='100'
+                                    step='0.1'
+                                    value={config.signalQualityMinimumPercent}
+                                    disabled={isRunning}
+                                    onChange={event =>
+                                        updateConfig(
+                                            'signalQualityMinimumPercent',
+                                            numericValue(event.target.value, 75)
+                                        )
+                                    }
+                                />
+                            </label>
+                            <label>
+                                Maximum quality (%)
+                                <APDNumericInput
+                                    min='1'
+                                    max='100'
+                                    step='0.1'
+                                    value={config.signalQualityMaximumPercent}
+                                    disabled={isRunning}
+                                    onChange={event =>
+                                        updateConfig(
+                                            'signalQualityMaximumPercent',
+                                            numericValue(event.target.value, 80)
+                                        )
+                                    }
+                                />
+                            </label>
+                        </>
+                    )}
                 </div>
+                <fieldset className='apd-market-groups'>
+                    <legend>Markets to monitor</legend>
+                    <div>
+                        {APD_MARKET_GROUP_OPTIONS.map(option => (
+                            <label key={option.value}>
+                                <input
+                                    type='checkbox'
+                                    checked={config.marketGroups?.[option.value] !== false}
+                                    disabled={isRunning}
+                                    onChange={event =>
+                                        updateConfig('marketGroups', {
+                                            ...DEFAULT_APD_CONFIG.marketGroups,
+                                            ...(config.marketGroups || {}),
+                                            [option.value]: event.target.checked,
+                                        })
+                                    }
+                                />
+                                <span>{option.label}</span>
+                            </label>
+                        ))}
+                    </div>
+                </fieldset>
             </section>
 
             <details className='apd-section' open>
@@ -541,49 +669,12 @@ const AutoPatternDetector = mobxObserver(() => {
                     <span>Contract Hunting Jobs</span>
                     <strong>{config.predictions.filter(target => target.enabled).length} active</strong>
                 </summary>
-                <div className='apd-target-add'>
-                    <select
-                        aria-label='Contract type'
-                        value={newKind}
-                        disabled={isRunning}
-                        onChange={event => setNewKind(event.target.value as APDPredictionKind)}
-                    >
-                        <option value='over'>Over</option>
-                        <option value='under'>Under</option>
-                        <option value='differs'>Differs</option>
-                        <option value='even'>Even</option>
-                        <option value='odd'>Odd</option>
-                    </select>
-                    {(newKind === 'over' || newKind === 'under') && (
-                        <input
-                            aria-label='New barrier'
-                            type='number'
-                            min={newKind === 'over' ? 0 : 1}
-                            max={newKind === 'over' ? 8 : 9}
-                            value={newBarrier}
-                            disabled={isRunning}
-                            onChange={event => setNewBarrier(numericValue(event.target.value))}
-                        />
-                    )}
-                    {newKind === 'differs' && (
-                        <select
-                            aria-label='Ranked digit target'
-                            value={newRank}
-                            disabled={isRunning}
-                            onChange={event => setNewRank(event.target.value as APDDiffersRank)}
-                        >
-                            {rankOptions.map(option => (
-                                <option value={option.value} key={option.value}>
-                                    {option.label}
-                                </option>
-                            ))}
-                        </select>
-                    )}
+                <div className='apd-target-actions'>
                     <button
                         type='button'
                         className='apd-button apd-button--secondary'
                         disabled={isRunning}
-                        onClick={addPrediction}
+                        onClick={() => setIsContractPickerOpen(true)}
                     >
                         <Plus size={16} /> Add contract
                     </button>
@@ -596,6 +687,73 @@ const AutoPatternDetector = mobxObserver(() => {
                         <RotateCcw size={16} /> Restore APD defaults
                     </button>
                 </div>
+                {isContractPickerOpen && (
+                    <div className='apd-target-add' role='group' aria-label='Add contract configuration'>
+                        <label>
+                            Contract type
+                            <select
+                                aria-label='Contract type'
+                                value={newKind}
+                                disabled={isRunning}
+                                onChange={event => setNewKind(event.target.value as APDPredictionKind)}
+                            >
+                                <option value='over'>Over</option>
+                                <option value='under'>Under</option>
+                                <option value='differs'>Differs</option>
+                                <option value='even'>Even</option>
+                                <option value='odd'>Odd</option>
+                            </select>
+                        </label>
+                        {(newKind === 'over' || newKind === 'under') && (
+                            <label>
+                                Barrier
+                                <APDNumericInput
+                                    aria-label='New barrier'
+                                    min={newKind === 'over' ? 0 : 1}
+                                    max={newKind === 'over' ? 8 : 9}
+                                    value={newBarrier}
+                                    disabled={isRunning}
+                                    onChange={event => setNewBarrier(numericValue(event.target.value))}
+                                />
+                            </label>
+                        )}
+                        {newKind === 'differs' && (
+                            <label>
+                                Ranked digit
+                                <select
+                                    aria-label='Ranked digit target'
+                                    value={newRank}
+                                    disabled={isRunning}
+                                    onChange={event => setNewRank(event.target.value as APDDiffersRank)}
+                                >
+                                    {rankOptions.map(option => (
+                                        <option value={option.value} key={option.value}>
+                                            {option.label}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                        )}
+                        <button
+                            type='button'
+                            className='apd-button apd-button--secondary'
+                            disabled={isRunning}
+                            onClick={addPrediction}
+                        >
+                            <Plus size={16} /> Add selected contract
+                        </button>
+                        <button
+                            type='button'
+                            className='apd-icon-button'
+                            title='Close contract chooser'
+                            aria-label='Close contract chooser'
+                            disabled={isRunning}
+                            onClick={() => setIsContractPickerOpen(false)}
+                        >
+                            <X size={17} />
+                        </button>
+                    </div>
+                )}
                 <div className='apd-target-list'>
                     {config.predictions.map((target, index) => (
                         <article
@@ -627,8 +785,7 @@ const AutoPatternDetector = mobxObserver(() => {
                             {target.kind === 'over' || target.kind === 'under' ? (
                                 <label>
                                     Barrier
-                                    <input
-                                        type='number'
+                                    <APDNumericInput
                                         min={target.kind === 'over' ? 0 : 1}
                                         max={target.kind === 'over' ? 8 : 9}
                                         step='1'
@@ -693,8 +850,7 @@ const AutoPatternDetector = mobxObserver(() => {
                             {!['none', 'compound_win', 'compound_loss'].includes(target.moneyManagement.type) && (
                                 <label>
                                     {getMmParamLabel(target.moneyManagement.type)}
-                                    <input
-                                        type='number'
+                                    <APDNumericInput
                                         min='0'
                                         step='0.01'
                                         value={target.moneyManagement.parameter}
@@ -739,8 +895,7 @@ const AutoPatternDetector = mobxObserver(() => {
                             {target.moneyManagement.type !== 'none' && (
                                 <label>
                                     Activation count
-                                    <input
-                                        type='number'
+                                    <APDNumericInput
                                         min='1'
                                         step='1'
                                         value={target.moneyManagement.activationCount}
@@ -788,8 +943,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                     {target.moneyManagement.cwrRecoveryMode !== 'none' && (
                                         <label>
                                             {getCwrRecoveryParamLabel(target.moneyManagement.cwrRecoveryMode)}
-                                            <input
-                                                type='number'
+                                            <APDNumericInput
                                                 min='0'
                                                 step='0.01'
                                                 value={target.moneyManagement.cwrRecoveryParameter}
@@ -821,8 +975,7 @@ const AutoPatternDetector = mobxObserver(() => {
                 <div className='apd-form-grid'>
                     <label>
                         Minimum observations
-                        <input
-                            type='number'
+                        <APDNumericInput
                             min='10'
                             max={config.historySize}
                             value={config.detector.minimumObservations}
@@ -837,8 +990,7 @@ const AutoPatternDetector = mobxObserver(() => {
                     </label>
                     <label>
                         Confidence threshold
-                        <input
-                            type='number'
+                        <APDNumericInput
                             min='0.5'
                             max='0.99'
                             step='0.005'
@@ -854,8 +1006,7 @@ const AutoPatternDetector = mobxObserver(() => {
                     </label>
                     <label>
                         Minimum edge
-                        <input
-                            type='number'
+                        <APDNumericInput
                             min='0'
                             max='0.5'
                             step='0.005'
@@ -871,8 +1022,7 @@ const AutoPatternDetector = mobxObserver(() => {
                     </label>
                     <label>
                         Context depth
-                        <input
-                            type='number'
+                        <APDNumericInput
                             min='1'
                             max='3'
                             step='1'
@@ -888,8 +1038,7 @@ const AutoPatternDetector = mobxObserver(() => {
                     </label>
                     <label>
                         Pattern age (ticks)
-                        <input
-                            type='number'
+                        <APDNumericInput
                             min='10'
                             max='1000'
                             step='10'
@@ -905,8 +1054,7 @@ const AutoPatternDetector = mobxObserver(() => {
                     </label>
                     <label>
                         Regime drift limit
-                        <input
-                            type='number'
+                        <APDNumericInput
                             min='0.01'
                             max='1'
                             step='0.01'

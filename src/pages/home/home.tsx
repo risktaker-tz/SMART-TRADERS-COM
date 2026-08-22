@@ -2,10 +2,10 @@ import React, { useEffect, useMemo, useState } from 'react';
 import classNames from 'classnames';
 import { observer } from 'mobx-react-lite';
 import { DBOT_TABS } from '@/constants/bot-contents';
-import { useStore } from '@/hooks/useStore';
 import usePublicFeatureFlags from '@/hooks/usePublicFeatureFlags';
-import { fetchPublicCompetitionSummary, TPublicCompetitionSummary } from '@/utils/supabase/competitions';
+import { useStore } from '@/hooks/useStore';
 import { fetchAdminGuides, getActiveNotifications, TAdminGuide } from '@/utils/supabase/adminGuides';
+import { fetchPublicCompetitionSummary, TPublicCompetitionSummary } from '@/utils/supabase/competitions';
 import { localize } from '@deriv-com/translations';
 
 type THomeProps = {
@@ -22,7 +22,8 @@ const getReadNotificationKey = (loginid?: string) => `smart_traders_read_notific
 const Home = observer(({ handleTabChange, handleMoreTabClick }: THomeProps) => {
     const { client } = useStore();
     const { flags, isLoaded: areFeatureFlagsLoaded } = usePublicFeatureFlags();
-    const loginid = (client as { loginid?: string }).loginid || (client as { active_loginid?: string }).active_loginid || 'guest';
+    const loginid =
+        (client as { loginid?: string }).loginid || (client as { active_loginid?: string }).active_loginid || 'guest';
     const balance = Number((client as { balance?: number | string }).balance || 0).toLocaleString(undefined, {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
@@ -104,7 +105,9 @@ const Home = observer(({ handleTabChange, handleMoreTabClick }: THomeProps) => {
     };
 
     const markAllRead = () => {
-        persistReadIds(Array.from(new Set([...readIds, ...notifications.map(notification => notification.notification_id)])));
+        persistReadIds(
+            Array.from(new Set([...readIds, ...notifications.map(notification => notification.notification_id)]))
+        );
     };
 
     const openMoreTab = (tabIndex: number, targetFreeBotsTab?: string) => {
@@ -120,8 +123,8 @@ const Home = observer(({ handleTabChange, handleMoreTabClick }: THomeProps) => {
         competitionSummary?.feature_enabled && competitionSummary.status === 'active'
             ? localize('Live challenge')
             : competitionSummary?.feature_enabled && competitionSummary.status === 'scheduled'
-            ? localize('Coming soon')
-            : localize('Closed now');
+              ? localize('Coming soon')
+              : localize('Closed now');
 
     const cards = [
         {
@@ -140,6 +143,11 @@ const Home = observer(({ handleTabChange, handleMoreTabClick }: THomeProps) => {
             action: () => openMoreTab(DBOT_TABS.DIGIT_TRADING_LAB),
         },
         {
+            title: localize('Auto Pattern Detector'),
+            caption: localize('Detect live patterns'),
+            action: () => openMoreTab(DBOT_TABS.AUTO_PATTERN_DETECTOR),
+        },
+        {
             title: localize('Smart Pro'),
             caption: localize('Saved bots'),
             action: () => handleTabChange(DBOT_TABS.SMART_TRADER_PRO),
@@ -154,11 +162,12 @@ const Home = observer(({ handleTabChange, handleMoreTabClick }: THomeProps) => {
             caption: localize('Scan markets'),
             action: () => handleTabChange(DBOT_TABS.ANALYSIS_TOOL),
         },
-        areFeatureFlagsLoaded && flags.payment_agents_enabled && {
-            title: localize('Deposit & Withdraw'),
-            caption: localize('Payment agents'),
-            action: () => openMoreTab(DBOT_TABS.PAYMENTS),
-        },
+        areFeatureFlagsLoaded &&
+            flags.payment_agents_enabled && {
+                title: localize('Deposit & Withdraw'),
+                caption: localize('Payment agents'),
+                action: () => openMoreTab(DBOT_TABS.PAYMENTS),
+            },
         {
             title: localize('Competition'),
             caption: competitionCardCaption,

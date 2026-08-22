@@ -3,7 +3,10 @@ jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: {}
 import {
     DEFAULT_APD_CONFIG,
     evaluatePrediction,
+    getAPDMarketGroup,
     getEnabledPredictions,
+    isAPDMarketEnabled,
+    isAPDSignalQualityEligible,
     mergeAPDConfig,
     resolveRankedDigit,
     validateAPDConfig,
@@ -24,11 +27,66 @@ describe('APD configuration', () => {
         expect(DEFAULT_APD_CONFIG.predictions.find(target => target.id === 'odd')?.enabled).toBe(false);
         expect(DEFAULT_APD_CONFIG.dryRun).toBe(false);
         expect(DEFAULT_APD_CONFIG.maximumImmediateRecoveryAttempts).toBe(1);
+        expect(DEFAULT_APD_CONFIG.signalQualityFilterEnabled).toBe(false);
+        expect(DEFAULT_APD_CONFIG.signalQualityMinimumPercent).toBe(75);
+        expect(DEFAULT_APD_CONFIG.signalQualityMaximumPercent).toBe(80);
+        expect(Object.values(DEFAULT_APD_CONFIG.marketGroups).every(Boolean)).toBe(true);
+    });
+
+    it('applies the optional signal-quality range inclusively', () => {
+        const config = {
+            ...DEFAULT_APD_CONFIG,
+            signalQualityFilterEnabled: true,
+            signalQualityMinimumPercent: 75,
+            signalQualityMaximumPercent: 80,
+        };
+
+        expect(isAPDSignalQualityEligible(config, 0.75)).toBe(true);
+        expect(isAPDSignalQualityEligible(config, 0.8)).toBe(true);
+        expect(isAPDSignalQualityEligible(config, 0.749)).toBe(false);
+        expect(isAPDSignalQualityEligible(config, 0.801)).toBe(false);
+        expect(
+            isAPDSignalQualityEligible(
+                { ...config, signalQualityMinimumPercent: 29, signalQualityMaximumPercent: 29 },
+                0.29
+            )
+        ).toBe(true);
+        expect(validateAPDConfig({ ...config, signalQualityMinimumPercent: 81 })).toContain(
+            'Minimum signal quality cannot be greater than maximum signal quality.'
+        );
     });
 
     it('migrates older saved settings to one immediate recovery attempt', () => {
         const migrated = mergeAPDConfig({ recoveryMode: 'immediate' });
         expect(migrated.maximumImmediateRecoveryAttempts).toBe(1);
+        expect(Object.values(migrated.marketGroups).every(Boolean)).toBe(true);
+    });
+
+    it('does not throw while validating an already-mounted legacy config without market groups', () => {
+        const legacyConfig = { ...DEFAULT_APD_CONFIG, marketGroups: undefined } as unknown as typeof DEFAULT_APD_CONFIG;
+
+        expect(() => validateAPDConfig(legacyConfig)).not.toThrow();
+    });
+
+    it('classifies APD market groups without mixing derived families', () => {
+        expect(getAPDMarketGroup('R_100')).toBe('continuous_indices');
+        expect(getAPDMarketGroup('1HZ25V')).toBe('continuous_indices');
+        expect(getAPDMarketGroup('RDBULL')).toBe('daily_reset_indices');
+        expect(getAPDMarketGroup('BOOM500')).toBe('crash_boom');
+        expect(getAPDMarketGroup('JD50')).toBe('jump_indices');
+        expect(getAPDMarketGroup('RB100')).toBe('range_break_indices');
+        expect(getAPDMarketGroup('stpRNG3')).toBe('step_indices');
+        expect(getAPDMarketGroup('WLDEUR')).toBe('forex_basket');
+        expect(getAPDMarketGroup('WLDXAU')).toBe('commodity_basket');
+        expect(
+            isAPDMarketEnabled(
+                {
+                    ...DEFAULT_APD_CONFIG,
+                    marketGroups: { ...DEFAULT_APD_CONFIG.marketGroups, include_1s_indices: false },
+                },
+                '1HZ25V'
+            )
+        ).toBe(false);
     });
 
     it('rejects a configuration with no enabled prediction', () => {
