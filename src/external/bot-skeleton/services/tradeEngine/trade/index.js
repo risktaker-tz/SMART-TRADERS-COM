@@ -214,13 +214,16 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
             throw createError('NotInitialized', localize('Bot.init is not called'));
         }
 
-        // Every explicit Start owns a new runtime. This invalidates delayed proposal
-        // retries, scanner callbacks, and queued signals left by the previous run.
-        // Proposals are prepared for this exact configuration before Bot.start runs.
-        // Keep them for legacy/default Normal Trade while rotating the run ID.
+        // The generated XML calls Bot.start for every trade cycle. Rotate the run
+        // identity only after an actual stopped state; otherwise back-to-back locks,
+        // recovery state, scanners, and current proposals must remain alive.
         const isNormalExecution =
             !this.defaultBotExecutionConfig?.enabled || this.defaultBotExecutionConfig.predictionMode === 'normal';
-        this.beginRuntimeSession('bot-started', { preserveProposalState: isNormalExecution });
+        if (this.runtimeMonitorsStopped) {
+            this.beginRuntimeSession('bot-started', { preserveProposalState: isNormalExecution });
+        } else {
+            this.logDefaultBotRuntime('trade-cycle-started', { preservedRuntime: true });
+        }
         this.enableRuntimeMonitors();
 
         // CRITICAL: Update accountInfo before EVERY trade to ensure we use the current active account

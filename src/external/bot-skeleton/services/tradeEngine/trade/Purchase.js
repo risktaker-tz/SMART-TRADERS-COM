@@ -769,14 +769,17 @@ export default Engine =>
             return Number(this.getRuntimeSessionId?.() ?? this.runtimeSessionId ?? 0) || 0;
         }
 
-        isPurchaseRuntimeCurrent(runtimeSessionId) {
+        isPurchaseRunCurrent(runtimeSessionId) {
             return (
                 Number(runtimeSessionId) === this.getPurchaseRuntimeSessionId() &&
                 !this.runtimeMonitorsStopped &&
                 !this.$scope?.stopped &&
-                !api_base.is_stopping &&
-                this.store?.getState?.().scope === BEFORE_PURCHASE
+                !api_base.is_stopping
             );
+        }
+
+        isPurchaseRuntimeCurrent(runtimeSessionId) {
+            return this.isPurchaseRunCurrent(runtimeSessionId) && this.store?.getState?.().scope === BEFORE_PURCHASE;
         }
 
         assertPurchaseRuntimeCurrent(runtimeSessionId) {
@@ -2337,7 +2340,7 @@ export default Engine =>
             const finishAutoMarketPurchase = promise =>
                 autoMarketPurchase
                     ? Promise.resolve(promise).finally(() => {
-                          if (this.isPurchaseRuntimeCurrent(runtimeSessionId)) {
+                          if (this.isPurchaseRunCurrent(runtimeSessionId)) {
                               this.completePredictionHedgeAutoMarketPurchase?.('single-purchase-request-finished');
                           }
                       })
@@ -2396,7 +2399,7 @@ export default Engine =>
 
                 if (normalOpenContractStream) {
                     Promise.resolve(normalOpenContractStream).then(isActive => {
-                        if (!isActive && this.isPurchaseRuntimeCurrent(runtimeSessionId)) {
+                        if (!isActive && this.isPurchaseRunCurrent(runtimeSessionId)) {
                             this.subscribeOpenContractSilently(buy.contract_id);
                         }
                     });
@@ -3082,10 +3085,10 @@ export default Engine =>
                     throw error;
                 })
                 .finally(() => {
-                    if (this.isPurchaseRuntimeCurrent(runtimeSessionId)) {
+                    if (this.isPurchaseRunCurrent(runtimeSessionId)) {
                         this.configuredHedgePurchasePending = false;
                     }
-                    if (autoMarketPurchase && this.isPurchaseRuntimeCurrent(runtimeSessionId)) {
+                    if (autoMarketPurchase && this.isPurchaseRunCurrent(runtimeSessionId)) {
                         this.completePredictionHedgeAutoMarketPurchase?.('purchase-request-finished');
                     }
                 });

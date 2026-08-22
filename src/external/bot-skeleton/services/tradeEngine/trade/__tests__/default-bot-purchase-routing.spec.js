@@ -17,7 +17,7 @@ jest.mock('../../utils/broadcast', () => ({
 import Purchase, { CONTINUITY_PURCHASE_ERROR_CODES, isContinuityPurchaseError } from '../Purchase';
 import OpenContract from '../OpenContract';
 import Ticks from '../Ticks';
-import { BEFORE_PURCHASE } from '../state/constants';
+import { BEFORE_PURCHASE, DURING_PURCHASE } from '../state/constants';
 import { api_base } from '../../../api/api-base';
 
 const createPurchaseEngine = () => {
@@ -78,6 +78,11 @@ describe('Default Bot purchase routing', () => {
 
     it('falls back to a contract-specific stream when the Normal runtime stream is unavailable', async () => {
         const engine = createPurchaseEngine();
+        let scope = BEFORE_PURCHASE;
+        engine.store.getState.mockImplementation(() => ({ scope }));
+        engine.store.dispatch.mockImplementation(() => {
+            scope = DURING_PURCHASE;
+        });
         engine.ensureOpenContractStream.mockResolvedValue(false);
 
         await engine.purchase('CALL');
@@ -88,6 +93,11 @@ describe('Default Bot purchase routing', () => {
 
     it('passes an Auto-Market signal symbol and action into the same purchase path', async () => {
         const engine = createPurchaseEngine();
+        let scope = BEFORE_PURCHASE;
+        engine.store.getState.mockImplementation(() => ({ scope }));
+        engine.store.dispatch.mockImplementation(() => {
+            scope = DURING_PURCHASE;
+        });
         engine.defaultBotStrategyPendingExecution = {
             actions: [{ contract: 'DIGITODD' }],
             pathId: 'path-1',
@@ -253,6 +263,11 @@ describe('Default Bot purchase routing', () => {
 
     it('uses Custom Hedging leg contracts instead of the parent Trade Parameters contract', async () => {
         const engine = createPurchaseEngine();
+        let scope = BEFORE_PURCHASE;
+        engine.store.getState.mockImplementation(() => ({ scope }));
+        engine.store.dispatch.mockImplementation(() => {
+            scope = DURING_PURCHASE;
+        });
         engine.options = {
             ...engine.options,
             contractTypes: ['CALL'],
@@ -287,6 +302,7 @@ describe('Default Bot purchase routing', () => {
             { barrier: 6, contract: 'DIGITOVER' },
             { barrier: 3, contract: 'DIGITUNDER' },
         ]);
+        expect(engine.configuredHedgePurchasePending).toBe(false);
     });
 });
 
