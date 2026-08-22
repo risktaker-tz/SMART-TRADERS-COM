@@ -1508,7 +1508,7 @@ export function subscribeToContractSettlement(
         const data = msg?.data || msg;
         const contract = data?.proposal_open_contract;
         if (!contract) return;
-        if (contract.contract_id !== contractId) return;
+        if (String(contract.contract_id) !== String(contractId)) return;
 
         // Forward live updates (tick progress, indicative price) to summary card
         if (onLiveUpdate && !contract.is_sold && !contract.is_expired) {
@@ -1550,7 +1550,7 @@ export function subscribeToContractSettlement(
             });
             if (!resp?.proposal_open_contract) return;
             const c = resp.proposal_open_contract;
-            if (c.contract_id !== contractId) return;
+            if (String(c.contract_id) !== String(contractId)) return;
 
             // Forward live updates from polling too
             if (onLiveUpdate && !c.is_sold && !c.is_expired) {
@@ -1566,20 +1566,8 @@ export function subscribeToContractSettlement(
         }
     }, pollInterval);
 
-    // Safety timeout: 60 seconds max wait (tick contracts should settle in seconds)
-    const safetyTimer = setTimeout(() => {
-        if (active && !settled) {
-            resolve(0, null); // Treat as no-profit settlement
-        }
-    }, 60000);
-
-    // Wrap unsubscribe to also clear safety timer
-    const originalCleanup = cleanup;
     return {
-        unsubscribe: () => {
-            clearTimeout(safetyTimer);
-            originalCleanup();
-        },
+        unsubscribe: cleanup,
     };
 }
 

@@ -190,8 +190,56 @@ describe('APDRuntime safety boundaries', () => {
         runtime.dispose();
     });
 
+    it('discards a second signal while the same market still has an open contract', async () => {
+        const { runtime, onEvent } = createHarness();
+        await runtime.start(makeConfig());
+        const sessionId = runtime.getSummary().sessionId!;
+        const access = runtime as unknown as RuntimeTestAccess;
+
+        await access.executeSignal(makeSignal(sessionId, 'activation-1'), 1);
+        await access.executeSignal(makeSignal(sessionId, 'activation-2'), 1);
+
+        expect(mockedPurchase).toHaveBeenCalledTimes(1);
+        expect(onEvent).toHaveBeenCalledWith(
+            expect.objectContaining({
+                name: 'APD_EXECUTION_REJECTED',
+                activationId: 'activation-2',
+                message: expect.stringContaining('accepted contract is still open'),
+            })
+        );
+        runtime.dispose();
+    });
+
+    it('preserves the Deriv contract ID type for settlement matching and logs a usable purchase ID', async () => {
+        const { runtime, onEvent } = createHarness();
+        mockedPurchase.mockResolvedValueOnce({
+            contract_id: 12345 as unknown as string,
+            buy_price: 0.35,
+            payout: 0.6,
+            buy_time: 2_000,
+            transaction_ids: { buy: 98765 },
+            balance_after: 999.65,
+        });
+        await runtime.start(makeConfig());
+
+        await (runtime as unknown as RuntimeTestAccess).executeSignal(makeSignal(runtime.getSummary().sessionId!), 1);
+
+        expect(mockedSettlement).toHaveBeenCalledWith(12345, expect.any(Function), 1_000, expect.any(Function));
+        expect(onEvent).toHaveBeenCalledWith(
+            expect.objectContaining({
+                name: 'APD_EXECUTION_PURCHASED',
+                details: expect.objectContaining({
+                    contractId: '12345',
+                    transactionId: 98765,
+                    market: 'R_10',
+                }),
+            })
+        );
+        runtime.dispose();
+    });
+
     it('reports settlement for an accepted contract after Stop without starting another trade', async () => {
-        const { runtime, onContractStatus } = createHarness();
+        const { runtime, onContract, onContractStatus } = createHarness();
         let settle: ((profit: number, contract: Record<string, unknown> | null) => void) | null = null;
         mockedSettlement.mockImplementation((_contractId, callback) => {
             settle = callback;
@@ -204,7 +252,17 @@ describe('APDRuntime safety boundaries', () => {
         settle?.(0.25, { contract_id: 'contract-1', is_sold: 1, status: 'won', profit: 0.25 });
 
         expect(onContractStatus).toHaveBeenCalledWith(
-            expect.objectContaining({ contract_id: 'contract-1', is_sold: 1 })
+            expect.objectContaining({ contract_id: 'contract-1', is_sold: 1, is_completed: true })
+        );
+        expect(onContract).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                contract_id: 'contract-1',
+                underlying_symbol: 'R_10',
+                display_name: 'Volatility 10 Index',
+                is_sold: 1,
+                is_completed: true,
+                profit: 0.25,
+            })
         );
         expect(mockedPurchase).toHaveBeenCalledTimes(1);
         runtime.dispose();

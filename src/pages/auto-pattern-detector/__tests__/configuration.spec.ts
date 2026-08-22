@@ -21,6 +21,7 @@ describe('APD configuration', () => {
         ]);
         expect(DEFAULT_APD_CONFIG.predictions.find(target => target.id === 'even')?.enabled).toBe(false);
         expect(DEFAULT_APD_CONFIG.predictions.find(target => target.id === 'odd')?.enabled).toBe(false);
+        expect(DEFAULT_APD_CONFIG.dryRun).toBe(false);
     });
 
     it('rejects a configuration with no enabled prediction', () => {

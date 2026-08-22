@@ -2,8 +2,8 @@ jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: {}
 
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import {
-    canOpenBeforeSettlement,
     calculateNextStake,
+    canOpenBeforeSettlement,
     checkSecondLeastToLeastCondition,
     clearHotProposalSubscriptions,
     ContractTypeConfig,
@@ -11,8 +11,8 @@ import {
     DEFAULT_SESSION,
     discoverDigitMarkets,
     discoverStrategyMarkets,
-    getLastDigitForSymbol,
     getHotProposalKey,
+    getLastDigitForSymbol,
     getPreferredAutoMarketCandidateIndex,
     getTickDelay,
     isContinuousExecutionMode,
@@ -24,9 +24,10 @@ import {
     rotateAutoMarketsAfterSymbol,
     shouldConsumeFastTrigger,
     shouldReplaceScheduledTrade,
-    shouldRetryPurchaseAttempt,
     shouldResumeAnalysisAfterCycleReset,
+    shouldRetryPurchaseAttempt,
     shouldUseChartFastTickDriver,
+    subscribeToContractSettlement,
     waitForPurchaseRetry,
 } from '../digit-trading-engine';
 
@@ -644,6 +645,44 @@ describe('Trading Lab risk limits', () => {
 });
 
 describe('Trading Lab proposal payloads', () => {
+    it('matches numeric Deriv settlement IDs to string purchase IDs without fabricating a timeout result', async () => {
+        let messageHandler: ((message: unknown) => void) | null = null;
+        const send = jest.fn().mockResolvedValue({});
+        (api_base as unknown as {
+            api: {
+                send: jest.Mock;
+                onMessage: jest.Mock;
+            };
+        }).api = {
+            send,
+            onMessage: jest.fn(() => ({
+                subscribe: jest.fn((handler: (message: unknown) => void) => {
+                    messageHandler = handler;
+                    return { unsubscribe: jest.fn() };
+                }),
+            })),
+        };
+        const onSettled = jest.fn();
+        const settlement = subscribeToContractSettlement('12345', onSettled, 60_000);
+
+        messageHandler?.({
+            data: {
+                proposal_open_contract: {
+                    contract_id: 12345,
+                    is_sold: 1,
+                    status: 'won',
+                    profit: '0.25',
+                },
+            },
+        });
+
+        expect(onSettled).toHaveBeenCalledWith(
+            0.25,
+            expect.objectContaining({ contract_id: 12345, is_sold: 1 })
+        );
+        settlement.unsubscribe();
+    });
+
     it('keys hot proposals by every field that changes contract pricing', () => {
         const base = {
             symbol: 'R_100',

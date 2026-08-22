@@ -536,6 +536,18 @@ export class APDRuntime {
         const worker = this.workers.get(signal.market);
         const prediction = this.predictionById.get(signal.target.targetId);
         if (!worker || !prediction) return;
+        if (Array.from(this.activeExecutions.values()).some(execution => execution.signal.market === signal.market)) {
+            this.emit({
+                name: 'APD_EXECUTION_REJECTED',
+                timestamp: Date.now(),
+                sessionId: signal.sessionId,
+                market: signal.market,
+                targetId: signal.target.targetId,
+                activationId: signal.activationId,
+                message: `${signal.marketName}: an accepted contract is still open for this market; the newer signal was discarded.`,
+            });
+            return;
+        }
         const recoveryKey = makeRecoveryKey(signal.market, signal.target);
         const existingRecovery = this.recovery.get(recoveryKey);
         const effectiveSignal =
@@ -672,11 +684,12 @@ export class APDRuntime {
         stake: number,
         reservationRelease: () => void
     ): void {
+        const rawContractId = result.contract_id;
         const contractId = String(result.contract_id);
         const execution = this.activeExecutions.get(signal.activationId);
         if (execution) execution.contractId = contractId;
         const longcode = `APD ${signal.target.label} on ${signal.marketName}; detected trigger ${signal.trigger}; round ${round}/${signal.allowedRounds}`;
-        this.dependencies.onContract({
+        const initialContract: Record<string, unknown> = {
             contract_id: contractId,
             id: contractId,
             accountID: this.dependencies.getLoginId(),
@@ -695,7 +708,8 @@ export class APDRuntime {
             profit: 0,
             currency: this.dependencies.getCurrency(),
             transaction_ids: result.transaction_ids,
-        });
+        };
+        this.dependencies.onContract(initialContract);
         this.emit({
             name: 'APD_EXECUTION_PURCHASED',
             timestamp: Date.now(),
@@ -704,19 +718,36 @@ export class APDRuntime {
             targetId: signal.target.targetId,
             activationId: signal.activationId,
             message: `${signal.marketName}: ${signal.target.label} purchased at ${stake.toFixed(2)}.`,
-            details: { contractId, round, stake },
+            details: {
+                contractId,
+                transactionId: result.transaction_ids?.buy ?? contractId,
+                longcode,
+                market: signal.market,
+                marketName: signal.marketName,
+                round,
+                stake,
+            },
         });
 
         const settlement = subscribeToContractSettlement(
-            contractId,
+            rawContractId,
             (profit, contractData) => {
                 this.settlementUnsubscribers.delete(contractId);
                 reservationRelease();
                 this.activeExecutions.delete(signal.activationId);
-                this.handleSettlement(signal, round, contractId, profit, contractData);
+                this.handleSettlement(signal, round, contractId, profit, contractData, initialContract);
             },
             1_000,
-            contractData => this.dependencies.onContractStatus(contractData)
+            contractData => {
+                const liveContract = {
+                    ...initialContract,
+                    ...contractData,
+                    contract_id: contractId,
+                    id: contractId,
+                };
+                this.dependencies.onContract(liveContract);
+                this.dependencies.onContractStatus(liveContract);
+            }
         );
         this.settlementUnsubscribers.set(contractId, settlement.unsubscribe);
     }
@@ -726,16 +757,24 @@ export class APDRuntime {
         round: number,
         contractId: string,
         profit: number,
-        contractData: Record<string, unknown> | null
+        contractData: Record<string, unknown> | null,
+        initialContract: Record<string, unknown>
     ): void {
-        this.dependencies.onContractStatus(
-            contractData || {
-                contract_id: contractId,
-                is_sold: 1,
-                status: profit > 0 ? 'won' : 'lost',
-                profit,
-            }
-        );
+        const settledContract = {
+            ...initialContract,
+            ...(contractData || {}),
+            contract_id: contractId,
+            id: contractId,
+            accountID: this.dependencies.getLoginId(),
+            underlying_symbol: signal.market,
+            display_name: signal.marketName,
+            is_sold: 1,
+            is_completed: true,
+            status: contractData?.status || (profit > 0 ? 'won' : profit < 0 ? 'lost' : 'sold'),
+            profit,
+        };
+        this.dependencies.onContract(settledContract);
+        this.dependencies.onContractStatus(settledContract);
         const isCurrentSession = this.isSessionActive(signal.sessionId);
         if (!isCurrentSession) return;
         const config = this.config!;

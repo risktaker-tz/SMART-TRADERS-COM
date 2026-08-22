@@ -18,7 +18,7 @@
     &__header {
         display: flex;
         align-items: center;
-        justify-content: space-between;
+        justify-content: flex-start;
         gap: 2rem;
         margin-bottom: 1.6rem;
         padding-bottom: 1.6rem;
@@ -360,7 +360,7 @@
     display: grid;
     grid-template-columns: minmax(14rem, 22rem) minmax(10rem, 22rem) auto auto;
     gap: 1rem;
-    margin-top: 1.2rem;
+    margin-bottom: 1.2rem;
     align-items: center;
 }
 

@@ -6,7 +6,7 @@ import type {
     APDResolvedTarget,
 } from './types';
 
-export const APD_STORAGE_KEY = 'digit_auto_pattern_detector_config_v1';
+export const APD_STORAGE_KEY = 'digit_auto_pattern_detector_config_v2';
 export const APD_MIN_HISTORY = 100;
 export const APD_MAX_HISTORY = 20_000;
 export const APD_MIN_STAKE = 0.35;
@@ -68,7 +68,7 @@ export const DEFAULT_APD_CONFIG: APDConfig = {
     maximumActiveTrades: 0,
     maximumNormalRounds: 3,
     recoveryMode: 'immediate',
-    dryRun: true,
+    dryRun: false,
     predictions: DEFAULT_APD_PREDICTIONS,
     detector: {
         minimumObservations: 70,

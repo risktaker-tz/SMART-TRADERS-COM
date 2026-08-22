@@ -135,7 +135,13 @@ const AutoPatternDetector = mobxObserver(() => {
             onEvent: event => {
                 setEvents(previous => [event, ...previous].slice(0, 200));
                 if (event.name === 'APD_EXECUTION_PURCHASED') {
-                    safeEmit('ui.log.success', { log_type: LogTypes.PURCHASE, extra: { message: event.message } });
+                    safeEmit('ui.log.success', {
+                        log_type: LogTypes.PURCHASE,
+                        extra: {
+                            longcode: event.details?.longcode || event.message,
+                            transaction_id: event.details?.transactionId || event.details?.contractId,
+                        },
+                    });
                 } else if (event.name === 'APD_TRADE_SETTLED') {
                     safeEmit('ui.log.success', { log_type: LogTypes.SELL, extra: { message: event.message } });
                 } else if (event.name === 'APD_EXECUTION_REJECTED' && !/dry run/i.test(event.message)) {
@@ -366,7 +372,7 @@ const AutoPatternDetector = mobxObserver(() => {
                             disabled={isRunning}
                             onChange={event => updateConfig('dryRun', event.target.checked)}
                         />
-                        <span /> Dry run
+                        <span /> Simulation only
                     </label>
                 </div>
                 <div className='apd-form-grid'>
@@ -505,9 +511,64 @@ const AutoPatternDetector = mobxObserver(() => {
 
             <details className='apd-section' open>
                 <summary>
-                    <span>Prediction Targets</span>
-                    <strong>{config.predictions.filter(target => target.enabled).length} enabled</strong>
+                    <span>Contract Hunting Jobs</span>
+                    <strong>{config.predictions.filter(target => target.enabled).length} active</strong>
                 </summary>
+                <div className='apd-target-add'>
+                    <select
+                        aria-label='Contract type'
+                        value={newKind}
+                        disabled={isRunning}
+                        onChange={event => setNewKind(event.target.value as APDPredictionKind)}
+                    >
+                        <option value='over'>Over</option>
+                        <option value='under'>Under</option>
+                        <option value='differs'>Differs</option>
+                        <option value='even'>Even</option>
+                        <option value='odd'>Odd</option>
+                    </select>
+                    {(newKind === 'over' || newKind === 'under') && (
+                        <input
+                            aria-label='New barrier'
+                            type='number'
+                            min={newKind === 'over' ? 0 : 1}
+                            max={newKind === 'over' ? 8 : 9}
+                            value={newBarrier}
+                            disabled={isRunning}
+                            onChange={event => setNewBarrier(numericValue(event.target.value))}
+                        />
+                    )}
+                    {newKind === 'differs' && (
+                        <select
+                            aria-label='Ranked digit target'
+                            value={newRank}
+                            disabled={isRunning}
+                            onChange={event => setNewRank(event.target.value as APDDiffersRank)}
+                        >
+                            {rankOptions.map(option => (
+                                <option value={option.value} key={option.value}>
+                                    {option.label}
+                                </option>
+                            ))}
+                        </select>
+                    )}
+                    <button
+                        type='button'
+                        className='apd-button apd-button--secondary'
+                        disabled={isRunning}
+                        onClick={addPrediction}
+                    >
+                        <Plus size={16} /> Add contract
+                    </button>
+                    <button
+                        type='button'
+                        className='apd-button apd-button--quiet'
+                        disabled={isRunning}
+                        onClick={() => setConfig(cloneDefaults())}
+                    >
+                        <RotateCcw size={16} /> Restore APD defaults
+                    </button>
+                </div>
                 <div className='apd-target-list'>
                     {config.predictions.map((target, index) => (
                         <article
@@ -517,6 +578,7 @@ const AutoPatternDetector = mobxObserver(() => {
                             <div className='apd-target__identity'>
                                 <label className='apd-toggle apd-toggle--compact'>
                                     <input
+                                        aria-label={`${target.enabled ? 'Disable' : 'Enable'} ${predictionLabel(target)}`}
                                         type='checkbox'
                                         checked={target.enabled}
                                         disabled={isRunning}
@@ -721,59 +783,6 @@ const AutoPatternDetector = mobxObserver(() => {
                             )}
                         </article>
                     ))}
-                </div>
-                <div className='apd-target-add'>
-                    <select
-                        value={newKind}
-                        disabled={isRunning}
-                        onChange={event => setNewKind(event.target.value as APDPredictionKind)}
-                    >
-                        <option value='over'>Over</option>
-                        <option value='under'>Under</option>
-                        <option value='differs'>Differs</option>
-                        <option value='even'>Even</option>
-                        <option value='odd'>Odd</option>
-                    </select>
-                    {(newKind === 'over' || newKind === 'under') && (
-                        <input
-                            aria-label='New barrier'
-                            type='number'
-                            min={newKind === 'over' ? 0 : 1}
-                            max={newKind === 'over' ? 8 : 9}
-                            value={newBarrier}
-                            disabled={isRunning}
-                            onChange={event => setNewBarrier(numericValue(event.target.value))}
-                        />
-                    )}
-                    {newKind === 'differs' && (
-                        <select
-                            value={newRank}
-                            disabled={isRunning}
-                            onChange={event => setNewRank(event.target.value as APDDiffersRank)}
-                        >
-                            {rankOptions.map(option => (
-                                <option value={option.value} key={option.value}>
-                                    {option.label}
-                                </option>
-                            ))}
-                        </select>
-                    )}
-                    <button
-                        type='button'
-                        className='apd-button apd-button--secondary'
-                        disabled={isRunning}
-                        onClick={addPrediction}
-                    >
-                        <Plus size={16} /> Add target
-                    </button>
-                    <button
-                        type='button'
-                        className='apd-button apd-button--quiet'
-                        disabled={isRunning}
-                        onClick={() => setConfig(cloneDefaults())}
-                    >
-                        <RotateCcw size={16} /> Restore defaults
-                    </button>
                 </div>
             </details>
 
