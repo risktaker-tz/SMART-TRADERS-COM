@@ -246,6 +246,14 @@
     align-items: center;
 }
 
+.apd-signal-quality-fields {
+    display: contents;
+
+    &[hidden] {
+        display: none;
+    }
+}
+
 .apd-form-grid .apd-toggle-control .apd-toggle {
     flex-direction: row;
     align-items: center;
@@ -368,7 +376,7 @@
     }
 
     label {
-        display: flex;
+        display: inline-flex;
         min-width: 0;
         align-items: center;
         gap: 0.7rem;

@@ -75,4 +75,33 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         expect(screen.getByRole('checkbox', { name: `Disable ${kind === 'even' ? 'Even' : 'Odd'}` })).toBeChecked();
         expect(screen.queryByRole('group', { name: 'Add contract configuration' })).not.toBeInTheDocument();
     });
+
+    it('enables and disables the signal quality filter from a legacy configuration', () => {
+        const legacyConfig = JSON.parse(JSON.stringify(DEFAULT_APD_CONFIG));
+        delete legacyConfig.signalQualityFilterEnabled;
+        delete legacyConfig.signalQualityMinimumPercent;
+        delete legacyConfig.signalQualityMaximumPercent;
+        localStorage.setItem(APD_STORAGE_KEY, JSON.stringify(legacyConfig));
+        render(<AutoPatternDetector />);
+
+        const qualityToggle = screen.getByRole('checkbox', { name: 'Signal quality filter' });
+        fireEvent.click(qualityToggle);
+
+        expect(qualityToggle).toBeChecked();
+        expect(screen.getByLabelText('Minimum quality (%)')).toBeVisible();
+        expect(screen.getByLabelText('Maximum quality (%)')).toBeVisible();
+
+        fireEvent.click(qualityToggle);
+        expect(qualityToggle).not.toBeChecked();
+        expect(screen.getByRole('heading', { name: 'Auto Pattern Detector' })).toBeVisible();
+    });
+
+    it('shows only digit-compatible market controls as enabled toggles by default', () => {
+        render(<AutoPatternDetector />);
+
+        expect(screen.queryByRole('checkbox', { name: 'Forex basket' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('checkbox', { name: 'Commodity basket' })).not.toBeInTheDocument();
+        expect(screen.getByRole('checkbox', { name: 'Continuous indices' })).toBeChecked();
+        expect(screen.getByRole('checkbox', { name: 'Include 1-second indices' })).toBeChecked();
+    });
 });

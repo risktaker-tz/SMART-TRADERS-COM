@@ -23,8 +23,6 @@ export const APD_MARKET_GROUP_OPTIONS: Array<{ value: APDMarketGroup; label: str
     { value: 'jump_indices', label: 'Jump indices' },
     { value: 'range_break_indices', label: 'Range Break indices' },
     { value: 'step_indices', label: 'Step indices' },
-    { value: 'forex_basket', label: 'Forex basket' },
-    { value: 'commodity_basket', label: 'Commodity basket' },
     { value: 'include_1s_indices', label: 'Include 1-second indices' },
 ];
 

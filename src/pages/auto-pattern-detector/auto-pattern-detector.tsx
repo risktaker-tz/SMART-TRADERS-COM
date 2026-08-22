@@ -25,6 +25,7 @@ import {
     DEFAULT_APD_CONFIG,
     DEFAULT_APD_PREDICTIONS,
     loadAPDConfig,
+    mergeAPDConfig,
     predictionLabel,
     saveAPDConfig,
     validateAPDConfig,
@@ -242,7 +243,7 @@ const AutoPatternDetector = mobxObserver(() => {
 
     const updateConfig = <K extends keyof APDConfig>(key: K, value: APDConfig[K]) => {
         if (isRunning) return;
-        setConfig(previous => ({ ...previous, [key]: value }));
+        setConfig(previous => mergeAPDConfig({ ...previous, [key]: value }));
         setError('');
     };
 
@@ -603,48 +604,40 @@ const AutoPatternDetector = mobxObserver(() => {
                             Signal quality filter
                         </label>
                     </div>
-                    {config.signalQualityFilterEnabled && (
-                        <>
-                            <label>
-                                Minimum quality (%)
-                                <APDNumericInput
-                                    min='1'
-                                    max='100'
-                                    step='0.1'
-                                    value={config.signalQualityMinimumPercent}
-                                    disabled={isRunning}
-                                    onChange={event =>
-                                        updateConfig(
-                                            'signalQualityMinimumPercent',
-                                            numericValue(event.target.value, 75)
-                                        )
-                                    }
-                                />
-                            </label>
-                            <label>
-                                Maximum quality (%)
-                                <APDNumericInput
-                                    min='1'
-                                    max='100'
-                                    step='0.1'
-                                    value={config.signalQualityMaximumPercent}
-                                    disabled={isRunning}
-                                    onChange={event =>
-                                        updateConfig(
-                                            'signalQualityMaximumPercent',
-                                            numericValue(event.target.value, 80)
-                                        )
-                                    }
-                                />
-                            </label>
-                        </>
-                    )}
+                    <div className='apd-signal-quality-fields' hidden={!config.signalQualityFilterEnabled}>
+                        <label>
+                            Minimum quality (%)
+                            <APDNumericInput
+                                min='1'
+                                max='100'
+                                step='0.1'
+                                value={config.signalQualityMinimumPercent}
+                                disabled={isRunning}
+                                onChange={event =>
+                                    updateConfig('signalQualityMinimumPercent', numericValue(event.target.value, 75))
+                                }
+                            />
+                        </label>
+                        <label>
+                            Maximum quality (%)
+                            <APDNumericInput
+                                min='1'
+                                max='100'
+                                step='0.1'
+                                value={config.signalQualityMaximumPercent}
+                                disabled={isRunning}
+                                onChange={event =>
+                                    updateConfig('signalQualityMaximumPercent', numericValue(event.target.value, 80))
+                                }
+                            />
+                        </label>
+                    </div>
                 </div>
                 <fieldset className='apd-market-groups'>
                     <legend>Markets to monitor</legend>
                     <div>
                         {APD_MARKET_GROUP_OPTIONS.map(option => (
-                            <label key={option.value}>
+                            <label className='apd-toggle apd-toggle--compact' key={option.value}>
                                 <input
                                     type='checkbox'
                                     checked={config.marketGroups?.[option.value] !== false}
