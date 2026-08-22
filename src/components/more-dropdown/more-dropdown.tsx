@@ -1,17 +1,15 @@
-import React, { useRef, useEffect } from 'react';
-import { CSSTransition } from 'react-transition-group';
-import { useLocation, useNavigate } from 'react-router-dom';
+import React, { useEffect, useRef } from 'react';
+import classNames from 'classnames';
+import { FlaskConical, Radar } from 'lucide-react';
 import { DBOT_TABS } from '@/constants/bot-contents';
 import usePublicFeatureFlags from '@/hooks/usePublicFeatureFlags';
 import {
-    LabelPairedChartTradingviewMdRegularIcon,
     LabelPairedChartMixedCaptionRegularIcon,
+    LabelPairedChartTradingviewMdRegularIcon,
     LabelPairedCircleStarCaptionRegularIcon,
     LabelPairedCopySmRegularIcon,
 } from '@deriv/quill-icons/LabelPaired';
-import { FlaskConical } from 'lucide-react';
 import { Localize } from '@deriv-com/translations';
-import classNames from 'classnames';
 import './more-dropdown.scss';
 
 type TMoreDropdownProps = {
@@ -23,8 +21,6 @@ type TMoreDropdownProps = {
 
 const MoreDropdown = ({ is_open, onClose, onTabClick, active_tab }: TMoreDropdownProps) => {
     const wrapper_ref = useRef<HTMLDivElement>(null);
-    const location = useLocation();
-    const navigate = useNavigate();
     const { flags } = usePublicFeatureFlags();
 
     useEffect(() => {
@@ -97,6 +93,12 @@ const MoreDropdown = ({ is_open, onClose, onTabClick, active_tab }: TMoreDropdow
             label: <Localize i18n_default_text='Trading Lab' />,
             icon: <FlaskConical size={24} color='var(--text-general)' />,
         },
+        {
+            index: DBOT_TABS.AUTO_PATTERN_DETECTOR,
+            id: 'id-auto-pattern-detector',
+            label: <Localize i18n_default_text='Auto Pattern Detector' />,
+            icon: <Radar size={24} color='var(--text-general)' />,
+        },
     ].filter(tab => tab.isVisible !== false);
 
     if (!is_open) return null;
@@ -104,7 +106,7 @@ const MoreDropdown = ({ is_open, onClose, onTabClick, active_tab }: TMoreDropdow
     return (
         <div className='more-dropdown__navbar-wrapper' ref={wrapper_ref}>
             <ul className='more-dropdown__navbar-list'>
-                {tabs.map((tab) => {
+                {tabs.map(tab => {
                     const is_active = active_tab === tab.index;
                     return (
                         <li

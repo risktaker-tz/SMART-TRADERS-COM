@@ -1,0 +1,954 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Activity, Plus, Radar, RotateCcw, ShieldCheck, Square, Trash2 } from 'lucide-react';
+import { reaction } from 'mobx';
+import { observer as mobxObserver } from 'mobx-react-lite';
+import { contract_stages } from '@/constants/contract-stage';
+import { LogTypes } from '@/external/bot-skeleton/constants/messages';
+import { api_base } from '@/external/bot-skeleton/services/api/api-base';
+import { observer } from '@/external/bot-skeleton/utils';
+import { useStore } from '@/hooks/useStore';
+import {
+    ACTIVATION_OPTIONS,
+    CWR_RECOVERY_OPTIONS,
+    getCwrRecoveryDefaultParam,
+    getCwrRecoveryParamLabel,
+    getMmDefaultParam,
+    getMmParamLabel,
+    MM_TYPE_OPTIONS,
+} from '../digit-trading-lab/digit-trading-engine';
+import { APDRuntime, type DerivApi } from './apd-runtime';
+import {
+    APD_MAX_HISTORY,
+    APD_MIN_HISTORY,
+    APD_MIN_STAKE,
+    DEFAULT_APD_CONFIG,
+    loadAPDConfig,
+    predictionLabel,
+    saveAPDConfig,
+    validateAPDConfig,
+} from './configuration';
+import type {
+    APDConfig,
+    APDDiffersRank,
+    APDEvent,
+    APDPredictionKind,
+    APDPredictionTarget,
+    APDSessionSummary,
+} from './types';
+import './auto-pattern-detector.scss';
+
+const INITIAL_SUMMARY: APDSessionSummary = {
+    runState: 'stopped',
+    sessionId: null,
+    startedAt: null,
+    stoppedAt: null,
+    stopReason: null,
+    markets: [],
+    activeTrades: 0,
+    totalTrades: 0,
+    wins: 0,
+    losses: 0,
+    sessionPnl: 0,
+};
+
+const cloneDefaults = (): APDConfig => JSON.parse(JSON.stringify(DEFAULT_APD_CONFIG)) as APDConfig;
+
+const safeEmit = (event: string, data?: unknown) => {
+    try {
+        observer.emit(event, data);
+    } catch {
+        /* Drawer output must never break APD execution. */
+    }
+};
+
+const rankOptions: { value: APDDiffersRank; label: string }[] = Array.from({ length: 10 }, (_, index) => {
+    const position = index + 1;
+    const suffix = position === 1 ? 'st' : position === 2 ? 'nd' : position === 3 ? 'rd' : 'th';
+    return [
+        { value: `least_${position}` as APDDiffersRank, label: `${position}${suffix} least appearing` },
+        { value: `most_${position}` as APDDiffersRank, label: `${position}${suffix} most appearing` },
+    ];
+}).flat();
+
+const numericValue = (value: string, fallback = 0): number => {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : fallback;
+};
+
+const AutoPatternDetector = mobxObserver(() => {
+    const { client, run_panel, summary_card, transactions } = useStore();
+    const [config, setConfig] = useState<APDConfig>(() => loadAPDConfig());
+    const [summary, setSummary] = useState<APDSessionSummary>(INITIAL_SUMMARY);
+    const [events, setEvents] = useState<APDEvent[]>([]);
+    const [error, setError] = useState('');
+    const [isStarting, setIsStarting] = useState(false);
+    const [newKind, setNewKind] = useState<APDPredictionKind>('over');
+    const [newBarrier, setNewBarrier] = useState(4);
+    const [newRank, setNewRank] = useState<APDDiffersRank>('least_2');
+    const runtimeRef = useRef<APDRuntime | null>(null);
+    const runningRef = useRef(false);
+
+    const isRunning = summary.runState !== 'stopped';
+    const configErrors = useMemo(() => validateAPDConfig(config), [config]);
+    const armedPatterns = useMemo(
+        () =>
+            summary.markets.reduce(
+                (total, market) => total + market.patterns.filter(pattern => pattern.state === 'armed').length,
+                0
+            ),
+        [summary.markets]
+    );
+
+    const stopDrawer = useCallback(
+        (reason: string) => {
+            try {
+                run_panel?.setIsRunning(false);
+                run_panel?.setHasOpenContract(false);
+                run_panel?.setContractStage(contract_stages.NOT_RUNNING);
+            } catch {
+                /* The APD runtime remains authoritative even if drawer state fails. */
+            }
+            safeEmit('bot.trade_again', false);
+            if (reason) safeEmit('ui.log.success', { log_type: LogTypes.SELL, extra: { sold_for: reason } });
+        },
+        [run_panel]
+    );
+
+    useEffect(() => {
+        const runtime = new APDRuntime({
+            api: () => api_base.api as unknown as DerivApi,
+            getBalance: () => Number(client.balance) || 0,
+            getCurrency: () => client.currency || 'USD',
+            getLoginId: () => client.loginid || '',
+            onSummary: nextSummary => {
+                setSummary(nextSummary);
+                runningRef.current = nextSummary.runState !== 'stopped';
+                if (nextSummary.runState === 'stopped') stopDrawer(nextSummary.stopReason || 'APD stopped.');
+                else {
+                    try {
+                        run_panel?.setHasOpenContract(nextSummary.activeTrades > 0);
+                    } catch {
+                        /* non-critical */
+                    }
+                }
+            },
+            onEvent: event => {
+                setEvents(previous => [event, ...previous].slice(0, 200));
+                if (event.name === 'APD_EXECUTION_PURCHASED') {
+                    safeEmit('ui.log.success', { log_type: LogTypes.PURCHASE, extra: { message: event.message } });
+                } else if (event.name === 'APD_TRADE_SETTLED') {
+                    safeEmit('ui.log.success', { log_type: LogTypes.SELL, extra: { message: event.message } });
+                } else if (event.name === 'APD_EXECUTION_REJECTED' && !/dry run/i.test(event.message)) {
+                    safeEmit('ui.log.error', event.message);
+                }
+            },
+            onContract: contract => safeEmit('bot.contract', contract),
+            onContractStatus: contract => safeEmit('contract.status', contract),
+        });
+        runtimeRef.current = runtime;
+        return () => {
+            const wasRunning = runningRef.current;
+            runningRef.current = false;
+            runtime.dispose();
+            runtimeRef.current = null;
+            if (wasRunning) stopDrawer('APD workspace closed.');
+        };
+    }, [client, run_panel, stopDrawer]);
+
+    useEffect(() => {
+        const timer = setTimeout(() => saveAPDConfig(config), 150);
+        return () => clearTimeout(timer);
+    }, [config]);
+
+    useEffect(() => {
+        if (!run_panel) return;
+        const stopFromRunning = reaction(
+            () => run_panel.is_running,
+            active => {
+                if (!active && runningRef.current) runtimeRef.current?.stop('Stopped from the execution drawer.');
+            }
+        );
+        const stopFromStage = reaction(
+            () => run_panel.contract_stage,
+            stage => {
+                if (stage === contract_stages.IS_STOPPING && runningRef.current) {
+                    runtimeRef.current?.stop('Stopped from the execution drawer.');
+                }
+            }
+        );
+        return () => {
+            stopFromRunning();
+            stopFromStage();
+        };
+    }, [run_panel]);
+
+    const updateConfig = <K extends keyof APDConfig>(key: K, value: APDConfig[K]) => {
+        if (isRunning) return;
+        setConfig(previous => ({ ...previous, [key]: value }));
+        setError('');
+    };
+
+    const updatePrediction = (index: number, updater: (target: APDPredictionTarget) => APDPredictionTarget) => {
+        if (isRunning) return;
+        setConfig(previous => ({
+            ...previous,
+            predictions: previous.predictions.map((target, targetIndex) =>
+                targetIndex === index ? updater(target) : target
+            ),
+        }));
+        setError('');
+    };
+
+    const togglePrediction = (index: number) => {
+        const target = config.predictions[index];
+        if (target.enabled && config.predictions.filter(item => item.enabled).length === 1) {
+            setError('APD requires at least one enabled prediction.');
+            return;
+        }
+        updatePrediction(index, item => ({ ...item, enabled: !item.enabled }));
+    };
+
+    const removePrediction = (index: number) => {
+        const target = config.predictions[index];
+        if (target.enabled && config.predictions.filter(item => item.enabled).length === 1) {
+            setError('Enable another prediction before removing the last active target.');
+            return;
+        }
+        updateConfig(
+            'predictions',
+            config.predictions.filter((_, targetIndex) => targetIndex !== index)
+        );
+    };
+
+    const addPrediction = () => {
+        const id =
+            newKind === 'over' || newKind === 'under'
+                ? `${newKind}:${newBarrier}`
+                : newKind === 'differs'
+                  ? `differs:${newRank}`
+                  : newKind;
+        if (config.predictions.some(target => target.id === id)) {
+            setError(`${id} is already configured.`);
+            return;
+        }
+        const target: APDPredictionTarget = {
+            id,
+            enabled: true,
+            kind: newKind,
+            barrier: newKind === 'over' || newKind === 'under' ? newBarrier : undefined,
+            rank: newKind === 'differs' ? newRank : undefined,
+            moneyManagement: {
+                type: 'martingale',
+                parameter: newKind === 'differs' ? 15 : newKind === 'even' || newKind === 'odd' ? 1.5 : 2,
+                activationTrigger: 'loss',
+                activationCount: 1,
+                cwrRecoveryMode: 'martingale',
+                cwrRecoveryParameter: 2,
+            },
+        };
+        updateConfig('predictions', [...config.predictions, target]);
+    };
+
+    const handleStart = async () => {
+        if (!runtimeRef.current || isRunning || isStarting) return;
+        const errors = validateAPDConfig(config);
+        if (errors.length) {
+            setError(errors[0]);
+            return;
+        }
+        setError('');
+        setEvents([]);
+        setIsStarting(true);
+        try {
+            summary_card?.clear?.();
+            const summaryHandler = summary_card?.onBotContractEvent;
+            const transactionHandler = transactions?.onBotContractEvent;
+            if (summaryHandler) {
+                observer.unregister('bot.contract', summaryHandler);
+                observer.register('bot.contract', summaryHandler);
+            }
+            if (transactionHandler) {
+                observer.unregister('bot.contract', transactionHandler);
+                observer.register('bot.contract', transactionHandler);
+            }
+            run_panel?.setIsRunning(true);
+            run_panel?.setHasOpenContract(false);
+            run_panel?.setContractStage(contract_stages.RUNNING);
+            run_panel?.toggleDrawer(true);
+            runningRef.current = true;
+            await runtimeRef.current.start(config);
+        } catch (startError) {
+            const message = startError instanceof Error ? startError.message : 'APD could not start.';
+            setError(message);
+            runtimeRef.current.stop(message);
+        } finally {
+            setIsStarting(false);
+        }
+    };
+
+    const handleStop = () => runtimeRef.current?.stop('Stopped by user.');
+
+    return (
+        <main className='apd-workspace'>
+            <header className='apd-workspace__header'>
+                <div>
+                    <span className='apd-workspace__eyebrow'>Digit intelligence</span>
+                    <h1>Auto Pattern Detector</h1>
+                </div>
+                <div className='apd-workspace__run-controls'>
+                    <span className={`apd-status apd-status--${summary.runState}`}>
+                        {summary.runState.replace('_', ' ')}
+                    </span>
+                    {isRunning ? (
+                        <button type='button' className='apd-button apd-button--stop' onClick={handleStop}>
+                            <Square size={16} fill='currentColor' /> Stop
+                        </button>
+                    ) : (
+                        <button
+                            type='button'
+                            className='apd-button apd-button--start'
+                            onClick={handleStart}
+                            disabled={isStarting || configErrors.length > 0}
+                        >
+                            <Radar size={17} /> {isStarting ? 'Starting' : 'Start APD'}
+                        </button>
+                    )}
+                </div>
+            </header>
+
+            {(error || configErrors.length > 0) && (
+                <div className='apd-workspace__error' role='alert'>
+                    {error || configErrors[0]}
+                </div>
+            )}
+
+            <section className='apd-metrics' aria-label='APD session status'>
+                <div>
+                    <span>Markets</span>
+                    <strong>{summary.markets.length}</strong>
+                </div>
+                <div>
+                    <span>Armed</span>
+                    <strong>{armedPatterns}</strong>
+                </div>
+                <div>
+                    <span>Active</span>
+                    <strong>{summary.activeTrades}</strong>
+                </div>
+                <div>
+                    <span>Trades</span>
+                    <strong>{summary.totalTrades}</strong>
+                </div>
+                <div>
+                    <span>Wins / Losses</span>
+                    <strong>
+                        {summary.wins} / {summary.losses}
+                    </strong>
+                </div>
+                <div>
+                    <span>Session P/L</span>
+                    <strong className={summary.sessionPnl < 0 ? 'is-negative' : 'is-positive'}>
+                        {summary.sessionPnl.toFixed(2)}
+                    </strong>
+                </div>
+            </section>
+
+            <section className='apd-section'>
+                <div className='apd-section__heading'>
+                    <div>
+                        <ShieldCheck size={20} />
+                        <h2>Trade Settings</h2>
+                    </div>
+                    <label className='apd-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.dryRun}
+                            disabled={isRunning}
+                            onChange={event => updateConfig('dryRun', event.target.checked)}
+                        />
+                        <span /> Dry run
+                    </label>
+                </div>
+                <div className='apd-form-grid'>
+                    <label>
+                        Stake mode
+                        <select
+                            value={config.stakeMode}
+                            disabled={isRunning}
+                            onChange={event => updateConfig('stakeMode', event.target.value as APDConfig['stakeMode'])}
+                        >
+                            <option value='fixed'>Fixed stake</option>
+                            <option value='percentage'>% of balance</option>
+                        </select>
+                    </label>
+                    {config.stakeMode === 'fixed' ? (
+                        <label>
+                            Base stake
+                            <input
+                                type='number'
+                                min={APD_MIN_STAKE}
+                                step='0.01'
+                                value={config.baseStake}
+                                disabled={isRunning}
+                                onChange={event => updateConfig('baseStake', numericValue(event.target.value))}
+                            />
+                        </label>
+                    ) : (
+                        <label>
+                            Balance percentage
+                            <input
+                                type='number'
+                                min='0.01'
+                                max='100'
+                                step='0.01'
+                                value={config.percentageStake}
+                                disabled={isRunning}
+                                onChange={event => updateConfig('percentageStake', numericValue(event.target.value))}
+                            />
+                        </label>
+                    )}
+                    <label>
+                        Duration (ticks)
+                        <input
+                            type='number'
+                            min='1'
+                            max='10'
+                            step='1'
+                            value={config.duration}
+                            disabled={isRunning}
+                            onChange={event => updateConfig('duration', numericValue(event.target.value))}
+                        />
+                    </label>
+                    <label>
+                        Tick history
+                        <input
+                            type='number'
+                            min={APD_MIN_HISTORY}
+                            max={APD_MAX_HISTORY}
+                            step='100'
+                            value={config.historySize}
+                            disabled={isRunning}
+                            onChange={event => updateConfig('historySize', numericValue(event.target.value))}
+                        />
+                    </label>
+                    <label>
+                        Take profit
+                        <input
+                            type='number'
+                            min='0'
+                            step='0.01'
+                            value={config.takeProfit}
+                            disabled={isRunning}
+                            onChange={event => updateConfig('takeProfit', numericValue(event.target.value))}
+                        />
+                    </label>
+                    <label>
+                        Stop loss
+                        <input
+                            type='number'
+                            min='0'
+                            step='0.01'
+                            value={config.stopLoss}
+                            disabled={isRunning}
+                            onChange={event => updateConfig('stopLoss', numericValue(event.target.value))}
+                        />
+                    </label>
+                    <label>
+                        Trade limit
+                        <input
+                            type='number'
+                            min='0'
+                            step='1'
+                            value={config.tradeLimit}
+                            disabled={isRunning}
+                            onChange={event => updateConfig('tradeLimit', numericValue(event.target.value))}
+                        />
+                    </label>
+                    <label>
+                        Maximum active trades
+                        <input
+                            type='number'
+                            min='0'
+                            step='1'
+                            value={config.maximumActiveTrades}
+                            disabled={isRunning}
+                            onChange={event => updateConfig('maximumActiveTrades', numericValue(event.target.value))}
+                        />
+                    </label>
+                    <label>
+                        Recovery entry
+                        <select
+                            value={config.recoveryMode}
+                            disabled={isRunning}
+                            onChange={event =>
+                                updateConfig('recoveryMode', event.target.value as APDConfig['recoveryMode'])
+                            }
+                        >
+                            <option value='immediate'>Immediate recovery</option>
+                            <option value='matching_signal'>Wait for matching signal</option>
+                        </select>
+                    </label>
+                    <label>
+                        Maximum normal rounds
+                        <input
+                            type='number'
+                            min='1'
+                            max='3'
+                            step='1'
+                            value={config.maximumNormalRounds}
+                            disabled={isRunning}
+                            onChange={event => updateConfig('maximumNormalRounds', numericValue(event.target.value))}
+                        />
+                    </label>
+                </div>
+            </section>
+
+            <details className='apd-section' open>
+                <summary>
+                    <span>Prediction Targets</span>
+                    <strong>{config.predictions.filter(target => target.enabled).length} enabled</strong>
+                </summary>
+                <div className='apd-target-list'>
+                    {config.predictions.map((target, index) => (
+                        <article
+                            className={`apd-target ${target.enabled ? '' : 'apd-target--disabled'}`}
+                            key={`${target.id}:${index}`}
+                        >
+                            <div className='apd-target__identity'>
+                                <label className='apd-toggle apd-toggle--compact'>
+                                    <input
+                                        type='checkbox'
+                                        checked={target.enabled}
+                                        disabled={isRunning}
+                                        onChange={() => togglePrediction(index)}
+                                    />
+                                    <span />
+                                </label>
+                                <strong>{predictionLabel(target)}</strong>
+                                <button
+                                    type='button'
+                                    className='apd-icon-button'
+                                    title='Remove prediction'
+                                    disabled={isRunning}
+                                    onClick={() => removePrediction(index)}
+                                >
+                                    <Trash2 size={16} />
+                                </button>
+                            </div>
+                            {target.kind === 'over' || target.kind === 'under' ? (
+                                <label>
+                                    Barrier
+                                    <input
+                                        type='number'
+                                        min={target.kind === 'over' ? 0 : 1}
+                                        max={target.kind === 'over' ? 8 : 9}
+                                        step='1'
+                                        value={target.barrier}
+                                        disabled={isRunning}
+                                        onChange={event => {
+                                            const barrier = numericValue(event.target.value);
+                                            updatePrediction(index, item => ({
+                                                ...item,
+                                                barrier,
+                                                id: `${item.kind}:${barrier}`,
+                                            }));
+                                        }}
+                                    />
+                                </label>
+                            ) : target.kind === 'differs' ? (
+                                <label>
+                                    Ranked digit
+                                    <select
+                                        value={target.rank}
+                                        disabled={isRunning}
+                                        onChange={event => {
+                                            const rank = event.target.value as APDDiffersRank;
+                                            updatePrediction(index, item => ({ ...item, rank, id: `differs:${rank}` }));
+                                        }}
+                                    >
+                                        {rankOptions.map(option => (
+                                            <option value={option.value} key={option.value}>
+                                                {option.label}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </label>
+                            ) : (
+                                <div />
+                            )}
+                            <label>
+                                Money management
+                                <select
+                                    value={target.moneyManagement.type}
+                                    disabled={isRunning}
+                                    onChange={event => {
+                                        const type = event.target
+                                            .value as APDPredictionTarget['moneyManagement']['type'];
+                                        updatePrediction(index, item => ({
+                                            ...item,
+                                            moneyManagement: {
+                                                ...item.moneyManagement,
+                                                type,
+                                                parameter: getMmDefaultParam(type),
+                                            },
+                                        }));
+                                    }}
+                                >
+                                    {MM_TYPE_OPTIONS.map(option => (
+                                        <option value={option.value} key={option.value}>
+                                            {option.label}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                            {!['none', 'compound_win', 'compound_loss'].includes(target.moneyManagement.type) && (
+                                <label>
+                                    {getMmParamLabel(target.moneyManagement.type)}
+                                    <input
+                                        type='number'
+                                        min='0'
+                                        step='0.01'
+                                        value={target.moneyManagement.parameter}
+                                        disabled={isRunning}
+                                        onChange={event =>
+                                            updatePrediction(index, item => ({
+                                                ...item,
+                                                moneyManagement: {
+                                                    ...item.moneyManagement,
+                                                    parameter: numericValue(event.target.value),
+                                                },
+                                            }))
+                                        }
+                                    />
+                                </label>
+                            )}
+                            {target.moneyManagement.type !== 'none' && (
+                                <label>
+                                    Apply
+                                    <select
+                                        value={target.moneyManagement.activationTrigger}
+                                        disabled={isRunning}
+                                        onChange={event =>
+                                            updatePrediction(index, item => ({
+                                                ...item,
+                                                moneyManagement: {
+                                                    ...item.moneyManagement,
+                                                    activationTrigger: event.target
+                                                        .value as APDPredictionTarget['moneyManagement']['activationTrigger'],
+                                                },
+                                            }))
+                                        }
+                                    >
+                                        {ACTIVATION_OPTIONS.map(option => (
+                                            <option value={option.value} key={option.value}>
+                                                {option.label}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </label>
+                            )}
+                            {target.moneyManagement.type !== 'none' && (
+                                <label>
+                                    Activation count
+                                    <input
+                                        type='number'
+                                        min='1'
+                                        step='1'
+                                        value={target.moneyManagement.activationCount}
+                                        disabled={isRunning}
+                                        onChange={event =>
+                                            updatePrediction(index, item => ({
+                                                ...item,
+                                                moneyManagement: {
+                                                    ...item.moneyManagement,
+                                                    activationCount: numericValue(event.target.value, 1),
+                                                },
+                                            }))
+                                        }
+                                    />
+                                </label>
+                            )}
+                            {target.moneyManagement.type === 'cwr' && (
+                                <>
+                                    <label>
+                                        Recovery method
+                                        <select
+                                            value={target.moneyManagement.cwrRecoveryMode}
+                                            disabled={isRunning}
+                                            onChange={event => {
+                                                const cwrRecoveryMode = event.target
+                                                    .value as APDPredictionTarget['moneyManagement']['cwrRecoveryMode'];
+                                                updatePrediction(index, item => ({
+                                                    ...item,
+                                                    moneyManagement: {
+                                                        ...item.moneyManagement,
+                                                        cwrRecoveryMode,
+                                                        cwrRecoveryParameter:
+                                                            getCwrRecoveryDefaultParam(cwrRecoveryMode),
+                                                    },
+                                                }));
+                                            }}
+                                        >
+                                            {CWR_RECOVERY_OPTIONS.map(option => (
+                                                <option value={option.value} key={option.value}>
+                                                    {option.label}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </label>
+                                    {target.moneyManagement.cwrRecoveryMode !== 'none' && (
+                                        <label>
+                                            {getCwrRecoveryParamLabel(target.moneyManagement.cwrRecoveryMode)}
+                                            <input
+                                                type='number'
+                                                min='0'
+                                                step='0.01'
+                                                value={target.moneyManagement.cwrRecoveryParameter}
+                                                disabled={isRunning}
+                                                onChange={event =>
+                                                    updatePrediction(index, item => ({
+                                                        ...item,
+                                                        moneyManagement: {
+                                                            ...item.moneyManagement,
+                                                            cwrRecoveryParameter: numericValue(event.target.value),
+                                                        },
+                                                    }))
+                                                }
+                                            />
+                                        </label>
+                                    )}
+                                </>
+                            )}
+                        </article>
+                    ))}
+                </div>
+                <div className='apd-target-add'>
+                    <select
+                        value={newKind}
+                        disabled={isRunning}
+                        onChange={event => setNewKind(event.target.value as APDPredictionKind)}
+                    >
+                        <option value='over'>Over</option>
+                        <option value='under'>Under</option>
+                        <option value='differs'>Differs</option>
+                        <option value='even'>Even</option>
+                        <option value='odd'>Odd</option>
+                    </select>
+                    {(newKind === 'over' || newKind === 'under') && (
+                        <input
+                            aria-label='New barrier'
+                            type='number'
+                            min={newKind === 'over' ? 0 : 1}
+                            max={newKind === 'over' ? 8 : 9}
+                            value={newBarrier}
+                            disabled={isRunning}
+                            onChange={event => setNewBarrier(numericValue(event.target.value))}
+                        />
+                    )}
+                    {newKind === 'differs' && (
+                        <select
+                            value={newRank}
+                            disabled={isRunning}
+                            onChange={event => setNewRank(event.target.value as APDDiffersRank)}
+                        >
+                            {rankOptions.map(option => (
+                                <option value={option.value} key={option.value}>
+                                    {option.label}
+                                </option>
+                            ))}
+                        </select>
+                    )}
+                    <button
+                        type='button'
+                        className='apd-button apd-button--secondary'
+                        disabled={isRunning}
+                        onClick={addPrediction}
+                    >
+                        <Plus size={16} /> Add target
+                    </button>
+                    <button
+                        type='button'
+                        className='apd-button apd-button--quiet'
+                        disabled={isRunning}
+                        onClick={() => setConfig(cloneDefaults())}
+                    >
+                        <RotateCcw size={16} /> Restore defaults
+                    </button>
+                </div>
+            </details>
+
+            <details className='apd-section'>
+                <summary>
+                    <span>Pattern Intelligence</span>
+                    <strong>Calibrated</strong>
+                </summary>
+                <div className='apd-form-grid'>
+                    <label>
+                        Minimum observations
+                        <input
+                            type='number'
+                            min='10'
+                            max={config.historySize}
+                            value={config.detector.minimumObservations}
+                            disabled={isRunning}
+                            onChange={event =>
+                                updateConfig('detector', {
+                                    ...config.detector,
+                                    minimumObservations: numericValue(event.target.value),
+                                })
+                            }
+                        />
+                    </label>
+                    <label>
+                        Confidence threshold
+                        <input
+                            type='number'
+                            min='0.5'
+                            max='0.99'
+                            step='0.005'
+                            value={config.detector.confidenceThreshold}
+                            disabled={isRunning}
+                            onChange={event =>
+                                updateConfig('detector', {
+                                    ...config.detector,
+                                    confidenceThreshold: numericValue(event.target.value),
+                                })
+                            }
+                        />
+                    </label>
+                    <label>
+                        Minimum edge
+                        <input
+                            type='number'
+                            min='0'
+                            max='0.5'
+                            step='0.005'
+                            value={config.detector.minimumEdge}
+                            disabled={isRunning}
+                            onChange={event =>
+                                updateConfig('detector', {
+                                    ...config.detector,
+                                    minimumEdge: numericValue(event.target.value),
+                                })
+                            }
+                        />
+                    </label>
+                    <label>
+                        Context depth
+                        <input
+                            type='number'
+                            min='1'
+                            max='3'
+                            step='1'
+                            value={config.detector.maximumContextDepth}
+                            disabled={isRunning}
+                            onChange={event =>
+                                updateConfig('detector', {
+                                    ...config.detector,
+                                    maximumContextDepth: numericValue(event.target.value),
+                                })
+                            }
+                        />
+                    </label>
+                    <label>
+                        Pattern age (ticks)
+                        <input
+                            type='number'
+                            min='10'
+                            max='1000'
+                            step='10'
+                            value={config.detector.maximumPatternAgeTicks}
+                            disabled={isRunning}
+                            onChange={event =>
+                                updateConfig('detector', {
+                                    ...config.detector,
+                                    maximumPatternAgeTicks: numericValue(event.target.value),
+                                })
+                            }
+                        />
+                    </label>
+                    <label>
+                        Regime drift limit
+                        <input
+                            type='number'
+                            min='0.01'
+                            max='1'
+                            step='0.01'
+                            value={config.detector.regimeChangeThreshold}
+                            disabled={isRunning}
+                            onChange={event =>
+                                updateConfig('detector', {
+                                    ...config.detector,
+                                    regimeChangeThreshold: numericValue(event.target.value),
+                                })
+                            }
+                        />
+                    </label>
+                </div>
+            </details>
+
+            <section className='apd-section'>
+                <div className='apd-section__heading'>
+                    <div>
+                        <Activity size={20} />
+                        <h2>Live Markets</h2>
+                    </div>
+                    <span>{summary.markets.filter(market => market.state !== 'disconnected').length} connected</span>
+                </div>
+                <div className='apd-market-table' role='table'>
+                    <div className='apd-market-table__head' role='row'>
+                        <span>Market</span>
+                        <span>Ticks</span>
+                        <span>Digit</span>
+                        <span>State</span>
+                        <span>Best pattern</span>
+                    </div>
+                    {summary.markets.length ? (
+                        summary.markets.map(market => {
+                            const best = market.patterns[0];
+                            return (
+                                <div className='apd-market-table__row' role='row' key={market.symbol}>
+                                    <span>
+                                        <strong>{market.displayName}</strong>
+                                        <small>{market.symbol}</small>
+                                    </span>
+                                    <span>{market.tickCount}</span>
+                                    <span className='apd-digit'>{market.latestDigit ?? '-'}</span>
+                                    <span>{market.state.replace('_', ' ')}</span>
+                                    <span>
+                                        {best
+                                            ? `${best.target.label} via ${best.trigger} · ${(best.confidence * 100).toFixed(1)}%`
+                                            : 'Scanning'}
+                                    </span>
+                                </div>
+                            );
+                        })
+                    ) : (
+                        <div className='apd-empty'>Start APD to initialize independent market workers.</div>
+                    )}
+                </div>
+            </section>
+
+            <details className='apd-section'>
+                <summary>
+                    <span>Activity Log</span>
+                    <strong>{events.length}</strong>
+                </summary>
+                <div className='apd-event-list'>
+                    {events.length ? (
+                        events.map((event, index) => (
+                            <div key={`${event.timestamp}:${event.name}:${index}`}>
+                                <time>{new Date(event.timestamp).toLocaleTimeString()}</time>
+                                <span>{event.message}</span>
+                            </div>
+                        ))
+                    ) : (
+                        <div className='apd-empty'>No APD activity yet.</div>
+                    )}
+                </div>
+            </details>
+        </main>
+    );
+});
+
+export default AutoPatternDetector;

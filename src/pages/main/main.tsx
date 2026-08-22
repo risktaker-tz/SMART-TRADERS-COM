@@ -40,7 +40,7 @@ import {
     LabelPairedCircleEllipsisCaptionRegularIcon,
     LabelPairedCopySmRegularIcon,
 } from '@deriv/quill-icons/LabelPaired';
-import { CreditCard, Trophy, FlaskConical } from 'lucide-react';
+import { CreditCard, Trophy, FlaskConical, Radar } from 'lucide-react';
 import { LegacyHomeNewIcon } from '@deriv/quill-icons/Legacy';
 import { Localize, localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
@@ -63,6 +63,7 @@ const CopyTrading = lazy(() => import('../copy-trading'));
 const Competition = lazy(() => import('../competition'));
 const Payments = lazy(() => import('../payments/payments'));
 const DigitTradingLab = lazy(() => import('../digit-trading-lab'));
+const AutoPatternDetector = lazy(() => import('../auto-pattern-detector'));
 
 const AppWrapper = observer(() => {
     const { connectionStatus } = useApiBase();
@@ -110,6 +111,7 @@ const AppWrapper = observer(() => {
         'competitions',
         'payments',
         'digit_trading_lab',
+        'auto_pattern_detector',
     ];
     const { isDesktop } = useDevice();
     const { flags, isLoaded: areFeatureFlagsLoaded } = usePublicFeatureFlags();
@@ -217,6 +219,13 @@ const AppWrapper = observer(() => {
                         <Localize i18n_default_text='Trading Lab' />
                     </>
                 );
+            case DBOT_TABS.AUTO_PATTERN_DETECTOR:
+                return (
+                    <>
+                        <Radar size={24} color='var(--text-general)' />
+                        <Localize i18n_default_text='Auto Pattern Detector' />
+                    </>
+                );
             default:
                 return null;
         }
@@ -229,6 +238,7 @@ const AppWrapper = observer(() => {
         if (tab_index === DBOT_TABS.COMPETITIONS) return 'id-competitions';
         if (tab_index === DBOT_TABS.PAYMENTS) return 'id-payments';
         if (tab_index === DBOT_TABS.DIGIT_TRADING_LAB) return 'id-digit-trading-lab';
+        if (tab_index === DBOT_TABS.AUTO_PATTERN_DETECTOR) return 'id-auto-pattern-detector';
         return 'id-free-bots';
     };
 
@@ -332,10 +342,11 @@ const AppWrapper = observer(() => {
                 'competitions',
                 ...(flags.payment_agents_enabled ? ['payments'] : []),
                 'digit_trading_lab',
+                'auto_pattern_detector',
             ];
             if (url_hash && allowed_hashes.includes(url_hash)) {
                 const hash_index = hash.indexOf(url_hash);
-                if (hash_index > DBOT_TABS.MORE && hash_index <= DBOT_TABS.DIGIT_TRADING_LAB) {
+                if (hash_index > DBOT_TABS.MORE && hash_index <= DBOT_TABS.AUTO_PATTERN_DETECTOR) {
                     // Add tab to open_tabs_after_more if not already present
                     setOpenTabsAfterMore(prev => {
                         if (!prev.includes(hash_index)) {
@@ -803,6 +814,10 @@ const AppWrapper = observer(() => {
                                             >
                                                 <DigitTradingLab />
                                             </Suspense>
+                                        ) : active_tab === DBOT_TABS.AUTO_PATTERN_DETECTOR ? (
+                                            <Suspense fallback={<ChunkLoader message={localize('Please wait, loading APD...')} />}>
+                                                <AutoPatternDetector />
+                                            </Suspense>
                                         ) : null}
                                     </div>
                                 )}
@@ -854,6 +869,10 @@ const AppWrapper = observer(() => {
                                             fallback={<ChunkLoader message={localize('Please wait, loading trading lab...')} />}
                                         >
                                             <DigitTradingLab />
+                                        </Suspense>
+                                    ) : tab_index === DBOT_TABS.AUTO_PATTERN_DETECTOR ? (
+                                        <Suspense fallback={<ChunkLoader message={localize('Please wait, loading APD...')} />}>
+                                            <AutoPatternDetector />
                                         </Suspense>
                                     ) : (
                                         <div className='free-bots-wrapper'>

@@ -1,0 +1,929 @@
+import {
+    type DigitContractPurchaseResult,
+    discoverDigitMarkets,
+    getLastDigitForSymbol,
+    purchaseDigitContract,
+    subscribeToContractSettlement,
+} from '../digit-trading-lab/digit-trading-engine';
+import { APDExecutionArbiter } from './engine/execution-arbiter';
+import { APDPatternEngine } from './engine/pattern-engine';
+import { APDRecoveryLedgerStore, makeRecoveryKey } from './engine/recovery-ledger';
+import {
+    contractTypeForPrediction,
+    getEffectiveAPDBaseStake,
+    getEnabledPredictions,
+    validateAPDConfig,
+} from './configuration';
+import type {
+    APDConfig,
+    APDEvent,
+    APDMarketSnapshot,
+    APDPredictionTarget,
+    APDRecoveryLedger,
+    APDSessionSummary,
+    APDSignal,
+    APDTick,
+} from './types';
+
+type APDRawTick = {
+    quote: number | string;
+    epoch: number | string;
+    symbol?: string;
+};
+
+type DerivResponse = {
+    error?: { message?: string };
+    history?: { prices?: Array<number | string>; times?: Array<number | string> };
+    subscription?: { id?: string | number };
+    tick?: APDRawTick;
+};
+
+type DerivSocketPayload = DerivResponse & { msg_type?: string };
+type DerivMessage = DerivSocketPayload & { data?: DerivSocketPayload };
+
+export type DerivApi = {
+    send: (request: Record<string, unknown>) => Promise<DerivResponse>;
+    onMessage?: () => {
+        subscribe: (callback: (message: DerivMessage) => void) => { unsubscribe?: () => void };
+    };
+    connection?: {
+        addEventListener?: (event: string, callback: () => void) => void;
+        removeEventListener?: (event: string, callback: () => void) => void;
+    };
+};
+
+type APDRuntimeDependencies = {
+    api: () => DerivApi | null | undefined;
+    getBalance: () => number;
+    getCurrency: () => string;
+    getLoginId: () => string;
+    onSummary: (summary: APDSessionSummary) => void;
+    onEvent: (event: APDEvent) => void;
+    onContract: (contract: Record<string, unknown>) => void;
+    onContractStatus: (contract: Record<string, unknown>) => void;
+};
+
+type MarketWorker = {
+    symbol: string;
+    displayName: string;
+    engine: APDPatternEngine;
+    subscriptionId: string | null;
+    generation: number;
+    state: APDMarketSnapshot['state'];
+    latestDigit: number | null;
+    lastUpdatedAt: number;
+};
+
+type ActiveExecution = {
+    signal: APDSignal;
+    round: number;
+    reservationRelease: () => void;
+    contractId: string | null;
+};
+
+type PendingImmediateRecovery = {
+    source: APDSignal;
+    ledger: APDRecoveryLedger;
+};
+
+const HISTORY_BATCH_LIMIT = 1_000;
+const HISTORY_BATCH_DELAY_MS = 250;
+const WARMUP_CONCURRENCY = 4;
+const SIGNAL_BATCH_DELAY_MS = 35;
+const SUMMARY_RENDER_INTERVAL_MS = 250;
+const MARKET_RETRY_DELAY_MS = 3_000;
+const RECOVERY_RETRY_DELAY_MS = 750;
+
+const yieldToRenderer = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0));
+
+const waitForAbortableDelay = (milliseconds: number, signal?: AbortSignal): Promise<void> =>
+    new Promise(resolve => {
+        if (signal?.aborted) {
+            resolve();
+            return;
+        }
+        const finish = () => {
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', finish);
+            resolve();
+        };
+        const timer = setTimeout(finish, milliseconds);
+        signal?.addEventListener('abort', finish, { once: true });
+    });
+
+const makeSessionId = (): string => `apd-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+const roundMoney = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100;
+
+const cloneSummary = (summary: APDSessionSummary): APDSessionSummary => ({
+    ...summary,
+    markets: summary.markets.map(market => ({
+        ...market,
+        patterns: market.patterns.map(pattern => ({
+            ...pattern,
+            context: [...pattern.context],
+            distribution: [...pattern.distribution],
+        })),
+    })),
+});
+
+export class APDRuntime {
+    private config: APDConfig | null = null;
+    private sessionId: string | null = null;
+    private controller: AbortController | null = null;
+    private readonly workers = new Map<string, MarketWorker>();
+    private readonly arbiter = new APDExecutionArbiter();
+    private readonly recovery = new APDRecoveryLedgerStore();
+    private readonly predictionById = new Map<string, APDPredictionTarget>();
+    private readonly activeExecutions = new Map<string, ActiveExecution>();
+    private readonly pendingImmediateRecoveries = new Map<string, PendingImmediateRecovery>();
+    private readonly settlementUnsubscribers = new Map<string, () => void>();
+    private messageSubscription: { unsubscribe?: () => void } | null = null;
+    private signalQueue: APDSignal[] = [];
+    private signalQueueTimer: ReturnType<typeof setTimeout> | null = null;
+    private retryTimers = new Set<ReturnType<typeof setTimeout>>();
+    private publishTimer: ReturnType<typeof setTimeout> | null = null;
+    private lastPublishedAt = 0;
+    private connectionOpenHandler: (() => void) | null = null;
+    private connectionCloseHandler: (() => void) | null = null;
+    private summary: APDSessionSummary = {
+        runState: 'stopped',
+        sessionId: null,
+        startedAt: null,
+        stoppedAt: null,
+        stopReason: null,
+        markets: [],
+        activeTrades: 0,
+        totalTrades: 0,
+        wins: 0,
+        losses: 0,
+        sessionPnl: 0,
+    };
+
+    constructor(private readonly dependencies: APDRuntimeDependencies) {}
+
+    async start(config: APDConfig): Promise<void> {
+        const errors = validateAPDConfig(config);
+        if (errors.length) throw new Error(errors.join(' '));
+        if (!this.dependencies.api()) throw new Error('Deriv connection is not ready.');
+        if (!this.dependencies.getLoginId()) throw new Error('Connect a Deriv account before starting APD.');
+
+        this.stop('Starting a new APD session.', false);
+        this.config = JSON.parse(JSON.stringify(config)) as APDConfig;
+        this.sessionId = makeSessionId();
+        this.controller = new AbortController();
+        this.workers.clear();
+        this.recovery.clear();
+        this.predictionById.clear();
+        getEnabledPredictions(this.config).forEach(target => this.predictionById.set(target.id, target));
+        this.arbiter.start(this.sessionId);
+        this.summary = {
+            runState: 'starting',
+            sessionId: this.sessionId,
+            startedAt: Date.now(),
+            stoppedAt: null,
+            stopReason: null,
+            markets: [],
+            activeTrades: 0,
+            totalTrades: 0,
+            wins: 0,
+            losses: 0,
+            sessionPnl: 0,
+        };
+        this.publishSummary(true);
+
+        this.installTransportHandlers();
+        const markets = await discoverDigitMarkets();
+        if (!this.isSessionActive(this.sessionId)) return;
+        if (!markets.length) throw new Error('No supported digit markets are currently available.');
+
+        markets.forEach(market => {
+            const engine = new APDPatternEngine({
+                sessionId: this.sessionId!,
+                symbol: market.symbol,
+                displayName: market.display_name,
+                historySize: this.config!.historySize,
+                duration: this.config!.duration,
+                maximumNormalRounds: this.config!.maximumNormalRounds,
+                targets: getEnabledPredictions(this.config!),
+                detector: this.config!.detector,
+                onEvent: event => this.emit(event),
+            });
+            this.workers.set(market.symbol, {
+                symbol: market.symbol,
+                displayName: market.display_name,
+                engine,
+                subscriptionId: null,
+                generation: 0,
+                state: 'warming_up',
+                latestDigit: null,
+                lastUpdatedAt: Date.now(),
+            });
+        });
+        this.syncMarketSummaries();
+        this.summary.runState = 'warming_up';
+        this.publishSummary(true);
+        await this.warmWorkers(this.sessionId);
+        if (!this.isSessionActive(this.sessionId)) return;
+        this.summary.runState = 'scanning';
+        this.publishSummary(true);
+        this.emit({
+            name: 'APD_MARKET_WARMED',
+            timestamp: Date.now(),
+            sessionId: this.sessionId,
+            message: `APD is scanning ${this.workers.size} supported digit markets independently.`,
+            details: { markets: this.workers.size },
+        });
+    }
+
+    stop(reason = 'Stopped by user.', publish = true): void {
+        const stoppedSessionId = this.sessionId;
+        if (this.summary.runState !== 'stopped') this.summary.runState = 'stopping';
+        this.controller?.abort();
+        this.controller = null;
+        this.arbiter.stop();
+        this.clearSignalQueue();
+        this.pendingImmediateRecoveries.clear();
+        this.retryTimers.forEach(timer => clearTimeout(timer));
+        this.retryTimers.clear();
+        this.messageSubscription?.unsubscribe?.();
+        this.messageSubscription = null;
+        this.removeTransportHandlers();
+
+        const api = this.dependencies.api();
+        this.workers.forEach(worker => {
+            worker.generation += 1;
+            worker.state = 'disconnected';
+            if (worker.subscriptionId && api) {
+                try {
+                    void api.send({ forget: worker.subscriptionId });
+                } catch {
+                    /* best effort */
+                }
+            }
+            worker.subscriptionId = null;
+        });
+        this.workers.clear();
+        this.signalQueue = [];
+        this.sessionId = null;
+        this.config = null;
+        this.predictionById.clear();
+        this.recovery.clear();
+        this.summary.runState = 'stopped';
+        this.summary.sessionId = null;
+        this.summary.stoppedAt = Date.now();
+        this.summary.stopReason = reason;
+        this.summary.markets = [];
+        this.summary.activeTrades = 0;
+        if (publish) {
+            this.emit({
+                name: 'APD_SESSION_STOPPED',
+                timestamp: Date.now(),
+                sessionId: stoppedSessionId || undefined,
+                message: reason,
+            });
+            this.publishSummary(true);
+        }
+    }
+
+    dispose(): void {
+        this.stop('APD workspace closed.', false);
+        this.settlementUnsubscribers.forEach(unsubscribe => unsubscribe());
+        this.settlementUnsubscribers.clear();
+        if (this.publishTimer) clearTimeout(this.publishTimer);
+        this.publishTimer = null;
+    }
+
+    getSummary(): APDSessionSummary {
+        return cloneSummary(this.summary);
+    }
+
+    private isSessionActive(sessionId: string | null): boolean {
+        return Boolean(
+            sessionId &&
+                this.sessionId === sessionId &&
+                this.controller &&
+                !this.controller.signal.aborted &&
+                this.summary.runState !== 'stopped' &&
+                this.summary.runState !== 'stopping'
+        );
+    }
+
+    private installTransportHandlers(): void {
+        const api = this.dependencies.api();
+        if (!api) return;
+        this.messageSubscription =
+            api.onMessage?.()?.subscribe(message => this.handleTransportMessage(message)) || null;
+        this.connectionCloseHandler = () => this.handleDisconnect();
+        this.connectionOpenHandler = () => this.handleReconnect();
+        api.connection?.addEventListener?.('close', this.connectionCloseHandler);
+        api.connection?.addEventListener?.('open', this.connectionOpenHandler);
+    }
+
+    private removeTransportHandlers(): void {
+        const api = this.dependencies.api();
+        if (this.connectionCloseHandler) api?.connection?.removeEventListener?.('close', this.connectionCloseHandler);
+        if (this.connectionOpenHandler) api?.connection?.removeEventListener?.('open', this.connectionOpenHandler);
+        this.connectionCloseHandler = null;
+        this.connectionOpenHandler = null;
+    }
+
+    private handleDisconnect(): void {
+        if (!this.sessionId) return;
+        this.clearSignalQueue();
+        this.workers.forEach(worker => {
+            worker.generation += 1;
+            worker.subscriptionId = null;
+            worker.state = 'disconnected';
+            worker.engine.reset();
+        });
+        this.syncMarketSummaries();
+        this.publishSummary(true);
+    }
+
+    private handleReconnect(): void {
+        const sessionId = this.sessionId;
+        if (!this.isSessionActive(sessionId)) return;
+        this.summary.runState = 'warming_up';
+        this.publishSummary(true);
+        void this.warmWorkers(sessionId!).then(() => {
+            if (!this.isSessionActive(sessionId)) return;
+            this.summary.runState = 'scanning';
+            this.publishSummary(true);
+        });
+    }
+
+    private async warmWorkers(sessionId: string): Promise<void> {
+        const workers = Array.from(this.workers.values());
+        for (let index = 0; index < workers.length; index += WARMUP_CONCURRENCY) {
+            if (!this.isSessionActive(sessionId)) return;
+            await Promise.all(
+                workers.slice(index, index + WARMUP_CONCURRENCY).map(worker => this.warmWorker(worker, sessionId))
+            );
+        }
+    }
+
+    private async warmWorker(worker: MarketWorker, sessionId: string): Promise<void> {
+        const generation = ++worker.generation;
+        worker.state = 'warming_up';
+        try {
+            const history = await this.fetchHistory(worker.symbol, this.config!.historySize, sessionId, generation);
+            if (!this.isWorkerCurrent(worker, sessionId, generation)) return;
+            await yieldToRenderer();
+            if (!this.isWorkerCurrent(worker, sessionId, generation)) return;
+            worker.engine.seed(history);
+            await yieldToRenderer();
+            if (!this.isWorkerCurrent(worker, sessionId, generation)) return;
+            worker.latestDigit = history.at(-1)?.digit ?? null;
+            worker.state = 'scanning';
+            worker.lastUpdatedAt = Date.now();
+            await this.subscribeWorker(worker, sessionId, generation);
+        } catch (error) {
+            if (!this.isWorkerCurrent(worker, sessionId, generation)) return;
+            worker.state = 'disconnected';
+            this.scheduleWorkerRetry(worker, sessionId);
+            this.emit({
+                name: 'APD_EXECUTION_REJECTED',
+                timestamp: Date.now(),
+                sessionId,
+                market: worker.symbol,
+                message: `${worker.displayName} is temporarily unavailable; APD will retry it.`,
+                details: { reason: error instanceof Error ? error.message : String(error) },
+            });
+        } finally {
+            this.syncMarketSummaries();
+            this.publishSummary();
+        }
+    }
+
+    private async fetchHistory(
+        symbol: string,
+        count: number,
+        sessionId: string,
+        generation: number
+    ): Promise<APDTick[]> {
+        const rows: APDTick[] = [];
+        let end: number | 'latest' = 'latest';
+        while (rows.length < count) {
+            const worker = this.workers.get(symbol);
+            if (!worker || !this.isWorkerCurrent(worker, sessionId, generation))
+                throw new Error('History request cancelled.');
+            const response = await this.dependencies.api()?.send({
+                ticks_history: symbol,
+                end,
+                style: 'ticks',
+                count: Math.min(HISTORY_BATCH_LIMIT, count - rows.length),
+                adjust_start_time: 1,
+            });
+            if (response?.error) throw new Error(response.error.message || 'Tick history request failed.');
+            const prices = response?.history?.prices || [];
+            const times = response?.history?.times || [];
+            if (!prices.length || prices.length !== times.length) break;
+            for (let index = 0; index < prices.length; index += 1) {
+                const digit = getLastDigitForSymbol(prices[index], symbol);
+                const epoch = Number(times[index]);
+                const price = Number(prices[index]);
+                if (digit === null || !Number.isFinite(epoch) || !Number.isFinite(price)) continue;
+                rows.push({ digit, epoch, price });
+            }
+            const earliest = Math.min(...times.map(Number).filter(Number.isFinite));
+            if (!Number.isFinite(earliest)) break;
+            end = earliest - 1;
+            if (rows.length < count) await waitForAbortableDelay(HISTORY_BATCH_DELAY_MS, this.controller?.signal);
+        }
+        const unique = new Map<string, APDTick>();
+        rows.forEach(tick => unique.set(`${tick.epoch}|${tick.price}`, tick));
+        const ticks = Array.from(unique.values())
+            .sort((left, right) => left.epoch - right.epoch)
+            .slice(-count);
+        if (ticks.length < Math.min(count, this.config!.detector.minimumObservations * 3)) {
+            throw new Error(`Only ${ticks.length} valid ticks were available.`);
+        }
+        return ticks;
+    }
+
+    private async subscribeWorker(worker: MarketWorker, sessionId: string, generation: number): Promise<void> {
+        const api = this.dependencies.api();
+        if (!api || !this.isWorkerCurrent(worker, sessionId, generation)) return;
+        const response = await api.send({ ticks: worker.symbol, subscribe: 1 });
+        const subscriptionId = response?.subscription?.id ? String(response.subscription.id) : null;
+        if (!this.isWorkerCurrent(worker, sessionId, generation) || response?.error) {
+            if (subscriptionId) void api.send({ forget: subscriptionId });
+            if (response?.error) throw new Error(response.error.message || 'Tick subscription failed.');
+            return;
+        }
+        worker.subscriptionId = subscriptionId;
+        if (response?.tick?.quote !== undefined) this.processWorkerTick(worker, response.tick, sessionId, generation);
+    }
+
+    private handleTransportMessage(message: DerivMessage): void {
+        const data = message?.data || message;
+        if (data?.msg_type !== 'tick' || !data?.tick?.symbol) return;
+        const worker = this.workers.get(String(data.tick.symbol));
+        if (!worker || !this.sessionId || !this.isSessionActive(this.sessionId)) return;
+        if (worker.subscriptionId && String(data?.subscription?.id || '') !== worker.subscriptionId) return;
+        this.processWorkerTick(worker, data.tick, this.sessionId, worker.generation);
+    }
+
+    private processWorkerTick(worker: MarketWorker, rawTick: APDRawTick, sessionId: string, generation: number): void {
+        if (!this.isWorkerCurrent(worker, sessionId, generation)) return;
+        const digit = getLastDigitForSymbol(rawTick.quote, worker.symbol);
+        const epoch = Number(rawTick.epoch);
+        const price = Number(rawTick.quote);
+        if (digit === null || !Number.isFinite(epoch) || !Number.isFinite(price)) return;
+        worker.latestDigit = digit;
+        worker.lastUpdatedAt = Date.now();
+        const signals = worker.engine.ingest({ digit, epoch, price });
+        worker.state = worker.engine.getPatterns().some(pattern => pattern.state === 'armed') ? 'armed' : 'scanning';
+        signals.forEach(signal => this.queueSignal(signal));
+        this.syncMarketSummaries();
+        this.publishSummary();
+    }
+
+    private isWorkerCurrent(worker: MarketWorker, sessionId: string, generation: number): boolean {
+        return (
+            this.isSessionActive(sessionId) &&
+            worker.generation === generation &&
+            this.workers.get(worker.symbol) === worker
+        );
+    }
+
+    private scheduleWorkerRetry(worker: MarketWorker, sessionId: string): void {
+        const timer = setTimeout(() => {
+            this.retryTimers.delete(timer);
+            if (!this.isSessionActive(sessionId) || this.workers.get(worker.symbol) !== worker) return;
+            void this.warmWorker(worker, sessionId);
+        }, MARKET_RETRY_DELAY_MS);
+        this.retryTimers.add(timer);
+    }
+
+    private queueSignal(signal: APDSignal): void {
+        if (!this.isSessionActive(signal.sessionId)) return;
+        this.signalQueue.push(signal);
+        if (this.signalQueueTimer) return;
+        this.signalQueueTimer = setTimeout(() => {
+            this.signalQueueTimer = null;
+            this.flushSignalQueue();
+        }, SIGNAL_BATCH_DELAY_MS);
+    }
+
+    private clearSignalQueue(): void {
+        if (this.signalQueueTimer) clearTimeout(this.signalQueueTimer);
+        this.signalQueueTimer = null;
+        this.signalQueue = [];
+    }
+
+    private flushSignalQueue(): void {
+        const signals = this.signalQueue
+            .splice(0)
+            .filter(signal => this.isSessionActive(signal.sessionId))
+            .sort(
+                (left, right) =>
+                    this.signalPriority(right) - this.signalPriority(left) || right.createdAt - left.createdAt
+            );
+        signals.forEach(signal => void this.executeSignal(signal, 1));
+    }
+
+    private signalPriority(signal: APDSignal): number {
+        const sampleStrength = Math.min(1, signal.sampleSize / 250);
+        const freshness = Math.max(0, 1 - (Date.now() - signal.createdAt) / 5_000);
+        return signal.confidence * 0.55 + signal.hitRate * 0.25 + sampleStrength * 0.15 + freshness * 0.05;
+    }
+
+    private async executeSignal(signal: APDSignal, round: number): Promise<void> {
+        const config = this.config;
+        if (!config || !this.isSessionActive(signal.sessionId)) return;
+        const worker = this.workers.get(signal.market);
+        const prediction = this.predictionById.get(signal.target.targetId);
+        if (!worker || !prediction) return;
+        const recoveryKey = makeRecoveryKey(signal.market, signal.target);
+        const existingRecovery = this.recovery.get(recoveryKey);
+        const effectiveSignal =
+            existingRecovery?.active && config.recoveryMode === 'matching_signal'
+                ? { ...signal, isRecovery: true, recoveryKey }
+                : signal;
+        const reservationResult = this.arbiter.reserve(
+            effectiveSignal,
+            config,
+            this.summary.sessionPnl,
+            this.summary.totalTrades,
+            candidate => Boolean(worker.engine.isPatternCurrent(candidate.patternId, candidate.patternVersion))
+        );
+        if (!reservationResult.accepted) {
+            this.emit({
+                name: 'APD_EXECUTION_REJECTED',
+                timestamp: Date.now(),
+                sessionId: signal.sessionId,
+                market: signal.market,
+                targetId: signal.target.targetId,
+                activationId: signal.activationId,
+                message: `${signal.marketName}: ${reservationResult.reason}`,
+            });
+            if (
+                effectiveSignal.isRecovery &&
+                existingRecovery?.active &&
+                config.recoveryMode === 'immediate' &&
+                reservationResult.reason === 'Maximum active trades reached.'
+            ) {
+                this.queueImmediateRecovery(effectiveSignal, existingRecovery);
+            }
+            if (/Take Profit|Stop Loss|Trade limit/.test(reservationResult.reason)) this.stop(reservationResult.reason);
+            return;
+        }
+
+        const reservation = reservationResult.reservation;
+        const balance = this.dependencies.getBalance();
+        const ledger = this.recovery.getOrCreate(signal.market, signal.target, prediction, config, balance);
+        const stake =
+            ledger.session.totalTrades === 0 ? getEffectiveAPDBaseStake(config, balance) : ledger.session.currentStake;
+        this.emit({
+            name: 'APD_EXECUTION_REQUESTED',
+            timestamp: Date.now(),
+            sessionId: signal.sessionId,
+            market: signal.market,
+            targetId: signal.target.targetId,
+            activationId: signal.activationId,
+            message: `${signal.marketName}: executing ${signal.target.label}, round ${round}/${signal.allowedRounds}.`,
+            details: { stake, duration: config.duration, recovery: Boolean(effectiveSignal.isRecovery) },
+        });
+
+        if (config.dryRun) {
+            reservation.release();
+            this.emit({
+                name: 'APD_EXECUTION_REJECTED',
+                timestamp: Date.now(),
+                sessionId: signal.sessionId,
+                market: signal.market,
+                targetId: signal.target.targetId,
+                activationId: signal.activationId,
+                message: `${signal.marketName}: dry run recorded ${signal.target.label}; no purchase was sent.`,
+                details: { dryRun: true },
+            });
+            return;
+        }
+
+        worker.state = effectiveSignal.isRecovery ? 'recovery' : 'executing';
+        this.summary.runState = 'executing';
+        this.activeExecutions.set(signal.activationId, {
+            signal: effectiveSignal,
+            round,
+            reservationRelease: reservation.release,
+            contractId: null,
+        });
+        this.summary.activeTrades = this.arbiter.getActiveCount();
+        this.syncMarketSummaries();
+        this.publishSummary(true);
+
+        const result = await purchaseDigitContract(
+            {
+                symbol: signal.market,
+                currency: this.dependencies.getCurrency(),
+                stake,
+                contractType: contractTypeForPrediction(signal.target),
+                barrier: signal.target.barrier,
+                duration: config.duration,
+                durationUnit: 't',
+            },
+            {
+                signal: this.controller?.signal,
+                shouldContinue: () =>
+                    this.isSessionActive(signal.sessionId) &&
+                    this.arbiter.isCurrent(signal.sessionId, signal.activationId) &&
+                    (Boolean(effectiveSignal.isRecovery) ||
+                        worker.engine.isPatternCurrent(signal.patternId, signal.patternVersion)),
+            }
+        );
+
+        if (!result?.contract_id) {
+            reservation.release();
+            this.activeExecutions.delete(signal.activationId);
+            this.summary.activeTrades = this.arbiter.getActiveCount();
+            if (this.isSessionActive(signal.sessionId)) {
+                worker.state = 'scanning';
+                this.summary.runState = 'scanning';
+                this.emitPurchaseFailure(signal, result);
+                if (effectiveSignal.isRecovery && ledger.active && config.recoveryMode === 'immediate') {
+                    this.scheduleImmediateRecoveryRetry(effectiveSignal, ledger);
+                }
+                this.publishSummary(true);
+            }
+            return;
+        }
+        this.registerPurchasedContract(effectiveSignal, result, round, stake, reservation.release);
+    }
+
+    private emitPurchaseFailure(signal: APDSignal, result: DigitContractPurchaseResult | null): void {
+        this.emit({
+            name: 'APD_EXECUTION_REJECTED',
+            timestamp: Date.now(),
+            sessionId: signal.sessionId,
+            market: signal.market,
+            targetId: signal.target.targetId,
+            activationId: signal.activationId,
+            message: `${signal.marketName}: purchase was not accepted; scanning continues.`,
+            details: { reason: result?.error || 'No contract was purchased.' },
+        });
+    }
+
+    private registerPurchasedContract(
+        signal: APDSignal,
+        result: DigitContractPurchaseResult,
+        round: number,
+        stake: number,
+        reservationRelease: () => void
+    ): void {
+        const contractId = String(result.contract_id);
+        const execution = this.activeExecutions.get(signal.activationId);
+        if (execution) execution.contractId = contractId;
+        const longcode = `APD ${signal.target.label} on ${signal.marketName}; detected trigger ${signal.trigger}; round ${round}/${signal.allowedRounds}`;
+        this.dependencies.onContract({
+            contract_id: contractId,
+            id: contractId,
+            accountID: this.dependencies.getLoginId(),
+            contract_type: contractTypeForPrediction(signal.target),
+            shortcode: contractTypeForPrediction(signal.target),
+            longcode,
+            underlying_symbol: signal.market,
+            display_name: signal.marketName,
+            purchase_time: result.buy_time,
+            date_start: result.buy_time,
+            tick_count: this.config?.duration,
+            is_sold: 0,
+            status: 'open',
+            buy_price: result.buy_price,
+            payout: result.payout,
+            profit: 0,
+            currency: this.dependencies.getCurrency(),
+            transaction_ids: result.transaction_ids,
+        });
+        this.emit({
+            name: 'APD_EXECUTION_PURCHASED',
+            timestamp: Date.now(),
+            sessionId: signal.sessionId,
+            market: signal.market,
+            targetId: signal.target.targetId,
+            activationId: signal.activationId,
+            message: `${signal.marketName}: ${signal.target.label} purchased at ${stake.toFixed(2)}.`,
+            details: { contractId, round, stake },
+        });
+
+        const settlement = subscribeToContractSettlement(
+            contractId,
+            (profit, contractData) => {
+                this.settlementUnsubscribers.delete(contractId);
+                reservationRelease();
+                this.activeExecutions.delete(signal.activationId);
+                this.handleSettlement(signal, round, contractId, profit, contractData);
+            },
+            1_000,
+            contractData => this.dependencies.onContractStatus(contractData)
+        );
+        this.settlementUnsubscribers.set(contractId, settlement.unsubscribe);
+    }
+
+    private handleSettlement(
+        signal: APDSignal,
+        round: number,
+        contractId: string,
+        profit: number,
+        contractData: Record<string, unknown> | null
+    ): void {
+        this.dependencies.onContractStatus(
+            contractData || {
+                contract_id: contractId,
+                is_sold: 1,
+                status: profit > 0 ? 'won' : 'lost',
+                profit,
+            }
+        );
+        const isCurrentSession = this.isSessionActive(signal.sessionId);
+        if (!isCurrentSession) return;
+        const config = this.config!;
+        const prediction = this.predictionById.get(signal.target.targetId);
+        if (!prediction) return;
+        this.summary.activeTrades = this.arbiter.getActiveCount();
+        this.summary.totalTrades += 1;
+        this.summary.sessionPnl = roundMoney(this.summary.sessionPnl + profit);
+        if (profit > 0) this.summary.wins += 1;
+        else this.summary.losses += 1;
+        const recoveryResult = this.recovery.recordSettlement(
+            signal.market,
+            signal.target,
+            prediction,
+            config,
+            profit,
+            this.dependencies.getBalance()
+        );
+        this.emit({
+            name: 'APD_TRADE_SETTLED',
+            timestamp: Date.now(),
+            sessionId: signal.sessionId,
+            market: signal.market,
+            targetId: signal.target.targetId,
+            activationId: signal.activationId,
+            message: `${signal.marketName}: ${signal.target.label} ${profit > 0 ? 'won' : profit < 0 ? 'lost' : 'finished at break-even'} (${profit.toFixed(2)}).`,
+            details: { profit, sessionPnl: this.summary.sessionPnl, recoveryPnl: recoveryResult.ledger.cyclePnl },
+        });
+        if (recoveryResult.activated) {
+            this.emitRecoveryEvent(
+                'APD_RECOVERY_ACTIVATED',
+                recoveryResult.ledger,
+                'Recovery activated for this exact market and prediction.'
+            );
+        }
+        if (recoveryResult.completed) {
+            this.emitRecoveryEvent(
+                'APD_RECOVERY_CLEARED',
+                recoveryResult.ledger,
+                'Recovery completed; the next stake is back at base.'
+            );
+        }
+
+        const hardStopReason = this.getHardStopReason();
+        if (hardStopReason) {
+            this.stop(hardStopReason);
+            return;
+        }
+
+        const worker = this.workers.get(signal.market);
+        if (worker) worker.state = recoveryResult.ledger.active ? 'recovery' : 'scanning';
+        this.summary.runState = 'scanning';
+        this.syncMarketSummaries();
+        this.publishSummary(true);
+
+        if (recoveryResult.ledger.active && config.recoveryMode === 'immediate') {
+            this.queueImmediateRecovery(signal, recoveryResult.ledger);
+            return;
+        }
+        if (
+            !signal.isRecovery &&
+            profit > 0 &&
+            round < signal.allowedRounds &&
+            worker?.engine.isPatternCurrent(signal.patternId, signal.patternVersion)
+        ) {
+            const nextRound = round + 1;
+            const nextSignal: APDSignal = {
+                ...signal,
+                id: `${signal.id}:round:${nextRound}`,
+                activationId: `${signal.activationId}:round:${nextRound}`,
+                createdAt: Date.now(),
+            };
+            queueMicrotask(() => void this.executeSignal(nextSignal, nextRound));
+        }
+        this.flushImmediateRecoveries();
+    }
+
+    private queueImmediateRecovery(source: APDSignal, ledger: APDRecoveryLedger): void {
+        const activeLedger = this.recovery.get(ledger.key);
+        if (!this.isSessionActive(source.sessionId) || !activeLedger?.active) return;
+        this.pendingImmediateRecoveries.set(activeLedger.key, { source, ledger: activeLedger });
+        queueMicrotask(() => this.flushImmediateRecoveries());
+    }
+
+    private flushImmediateRecoveries(): void {
+        const config = this.config;
+        if (!config || !this.sessionId || !this.isSessionActive(this.sessionId)) return;
+        const availableSlots =
+            config.maximumActiveTrades > 0
+                ? Math.max(0, config.maximumActiveTrades - this.arbiter.getActiveCount())
+                : this.pendingImmediateRecoveries.size;
+        if (availableSlots === 0) return;
+
+        Array.from(this.pendingImmediateRecoveries.entries())
+            .slice(0, availableSlots)
+            .forEach(([key, pending]) => {
+                this.pendingImmediateRecoveries.delete(key);
+                const activeLedger = this.recovery.get(key);
+                if (activeLedger?.active) this.executeImmediateRecovery(pending.source, activeLedger);
+            });
+    }
+
+    private scheduleImmediateRecoveryRetry(source: APDSignal, ledger: APDRecoveryLedger): void {
+        const timer = setTimeout(() => {
+            this.retryTimers.delete(timer);
+            this.queueImmediateRecovery(source, ledger);
+        }, RECOVERY_RETRY_DELAY_MS);
+        this.retryTimers.add(timer);
+    }
+
+    private executeImmediateRecovery(source: APDSignal, ledger: APDRecoveryLedger): void {
+        if (!this.isSessionActive(source.sessionId) || !ledger.active) return;
+        const recoverySequence = `${source.sessionId}:recovery:${ledger.key}:${ledger.recoveryTrades + 1}:${Date.now()}`;
+        const recoverySignal: APDSignal = {
+            ...source,
+            id: recoverySequence,
+            activationId: recoverySequence,
+            patternId: 'recovery',
+            patternVersion: 0,
+            confidence: 1,
+            hitRate: 0,
+            sampleSize: 0,
+            allowedRounds: 1,
+            createdAt: Date.now(),
+            isRecovery: true,
+            recoveryKey: ledger.key,
+        };
+        void this.executeSignal(recoverySignal, 1);
+    }
+
+    private getHardStopReason(): string | null {
+        const config = this.config;
+        if (!config) return 'APD session ended.';
+        if (config.takeProfit > 0 && this.summary.sessionPnl >= config.takeProfit) return 'Take Profit reached.';
+        if (config.stopLoss > 0 && this.summary.sessionPnl <= -config.stopLoss) return 'Stop Loss reached.';
+        if (config.tradeLimit > 0 && this.summary.totalTrades >= config.tradeLimit) return 'Trade limit reached.';
+        return null;
+    }
+
+    private emitRecoveryEvent(
+        name: 'APD_RECOVERY_ACTIVATED' | 'APD_RECOVERY_CLEARED',
+        ledger: APDRecoveryLedger,
+        message: string
+    ): void {
+        this.emit({
+            name,
+            timestamp: Date.now(),
+            sessionId: this.sessionId || undefined,
+            market: ledger.market,
+            targetId: ledger.target.targetId,
+            message: `${ledger.market} ${ledger.target.label}: ${message}`,
+            details: { recoveryKey: ledger.key, cyclePnl: ledger.cyclePnl, nextStake: ledger.session.currentStake },
+        });
+    }
+
+    private syncMarketSummaries(): void {
+        this.summary.markets = Array.from(this.workers.values()).map(worker => ({
+            symbol: worker.symbol,
+            displayName: worker.displayName,
+            tickCount: worker.engine.getTickCount(),
+            latestDigit: worker.latestDigit,
+            state: worker.state,
+            patterns: worker.engine.getPatterns(),
+            lastUpdatedAt: worker.lastUpdatedAt,
+        }));
+    }
+
+    private publishSummary(immediate = false): void {
+        const now = Date.now();
+        if (immediate || now - this.lastPublishedAt >= SUMMARY_RENDER_INTERVAL_MS) {
+            if (this.publishTimer) clearTimeout(this.publishTimer);
+            this.publishTimer = null;
+            this.lastPublishedAt = now;
+            this.dependencies.onSummary(cloneSummary(this.summary));
+            return;
+        }
+        if (this.publishTimer) return;
+        this.publishTimer = setTimeout(
+            () => {
+                this.publishTimer = null;
+                this.lastPublishedAt = Date.now();
+                this.dependencies.onSummary(cloneSummary(this.summary));
+            },
+            SUMMARY_RENDER_INTERVAL_MS - (now - this.lastPublishedAt)
+        );
+    }
+
+    private emit(event: APDEvent): void {
+        this.dependencies.onEvent(event);
+    }
+}
