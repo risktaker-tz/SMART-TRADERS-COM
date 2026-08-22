@@ -267,7 +267,7 @@ const RunPanel = observer(() => {
     const { statistics } = transactions;
     const { active_tour, active_tab } = dashboard;
     const { total_payout, total_profit, total_stake, won_contracts, lost_contracts, number_of_runs } = statistics;
-    const { BOT_BUILDER, ANALYSIS_TOOL, ANALYSIS, CHART, DIGIT_TRADING_LAB } = DBOT_TABS;
+    const { BOT_BUILDER, ANALYSIS_TOOL, ANALYSIS, CHART, DIGIT_TRADING_LAB, AUTO_PATTERN_DETECTOR } = DBOT_TABS;
 
     React.useEffect(() => {
         onMount();
@@ -310,7 +310,14 @@ const RunPanel = observer(() => {
         />
     );
 
-    const show_run_panel = [BOT_BUILDER, ANALYSIS_TOOL, ANALYSIS, CHART, DIGIT_TRADING_LAB].includes(active_tab) || active_tour;
+    const show_run_panel = [
+        BOT_BUILDER,
+        ANALYSIS_TOOL,
+        ANALYSIS,
+        CHART,
+        DIGIT_TRADING_LAB,
+        AUTO_PATTERN_DETECTOR,
+    ].includes(active_tab) || active_tour;
     if ((!show_run_panel && isDesktop) || active_tour === 'bot_builder') return null;
 
     return (
@@ -320,6 +327,8 @@ const RunPanel = observer(() => {
                     anchor='right'
                     className={classNames('run-panel', {
                         'run-panel__container': isDesktop,
+                        'run-panel__container--auto-pattern-detector':
+                            isDesktop && active_tab === AUTO_PATTERN_DETECTOR,
                         'run-panel__container--tour-active': isDesktop && active_tour,
                     })}
                     contentClassName='run-panel__content'

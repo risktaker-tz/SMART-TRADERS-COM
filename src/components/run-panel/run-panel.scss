@@ -12,6 +12,11 @@
         width: 36.6rem !important;
         right: 0;
 
+        &--auto-pattern-detector {
+            height: calc(var(--bot-content-height) - 4.8rem) !important;
+            top: calc(10.4rem + 4.8rem) !important;
+        }
+
         &--mobile {
             position: absolute;
             top: 0;
