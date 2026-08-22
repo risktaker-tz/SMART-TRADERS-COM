@@ -1,4 +1,5 @@
 import classNames from 'classnames';
+import { getBlockMeta } from '@/utils/block-meta';
 import { browserOptimizer } from '@/utils/browser-performance-optimizer';
 import { clickRateLimiter } from '@/utils/click-rate-limiter';
 import { LabelPairedPlusLgFillIcon } from '@deriv/quill-icons/LabelPaired';
@@ -16,7 +17,7 @@ type TFlyoutBlockGroup = {
 
 const FlyoutBlockGroup = ({ onInfoClick, block_node, is_active, should_hide_display_name }: TFlyoutBlockGroup) => {
     const block_type = (block_node.getAttribute('type') || '') as string;
-    const block_meta = window.Blockly.Blocks[block_type].meta();
+    const block_meta = getBlockMeta(block_type);
     const is_variables_get = block_type === 'variables_get';
     const is_variables_set = block_type === 'variables_set';
     const { display_name, description } = block_meta;

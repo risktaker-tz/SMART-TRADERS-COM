@@ -1,4 +1,5 @@
 import { action, makeObservable, observable, runInAction } from 'mobx';
+import { getBlockMeta } from '@/utils/block-meta';
 import { help_content_config } from '@/utils/help-content/help-content.config';
 import * as help_strings from '@/utils/help-content/help-strings';
 import RootStore from './root-store';
@@ -42,7 +43,7 @@ export default class FlyoutHelpStore {
 
     setHelpContent = async block_node => {
         const block_type: keyof typeof help_strings | '' = block_node.getAttribute('type');
-        const title = window.Blockly.Blocks[block_type].meta().display_name;
+        const title = getBlockMeta(block_type).display_name;
         if (block_type !== '') {
             this.active_helper = block_type;
         }
@@ -136,7 +137,7 @@ export default class FlyoutHelpStore {
             try {
                 await import(/* webpackChunkName: `[request]` */ '@/external/bot-skeleton');
                 return next_block_type;
-            } catch (e) {
+            } catch {
                 return getNextBlock(xml, next_index, is_next);
             }
         };
