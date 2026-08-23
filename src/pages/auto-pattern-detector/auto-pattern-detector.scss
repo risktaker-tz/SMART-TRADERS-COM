@@ -369,20 +369,8 @@
         font-weight: 700;
     }
 
-    > div {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(14rem, 1fr));
-        gap: 0.8rem 1.2rem;
-    }
-
-    label {
-        display: inline-flex;
-        min-width: 0;
-        align-items: center;
-        gap: 0.7rem;
-        color: var(--apd-text);
-        font-size: 1.2rem;
-        font-weight: 600;
+    &__header {
+        margin-bottom: 0.8rem;
     }
 }
 
@@ -534,10 +522,6 @@
         grid-template-columns: repeat(3, minmax(13rem, 1fr));
     }
 
-    .apd-market-groups > div {
-        grid-template-columns: repeat(2, minmax(13rem, 1fr));
-    }
-
     .apd-target__identity {
         grid-column: 1 / -1;
     }
@@ -581,10 +565,6 @@
 
     .apd-target-add > * {
         max-width: 100%;
-    }
-
-    .apd-market-groups > div {
-        grid-template-columns: minmax(0, 1fr);
     }
 
     .apd-workspace__run-controls .apd-status {

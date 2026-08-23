@@ -3,6 +3,7 @@ import { Activity, Plus, Radar, RotateCcw, ShieldCheck, Square, Trash2, X } from
 import { reaction } from 'mobx';
 import { observer as mobxObserver } from 'mobx-react-lite';
 import { contract_stages } from '@/constants/contract-stage';
+import Text from '@/components/shared_ui/text';
 import { LogTypes } from '@/external/bot-skeleton/constants/messages';
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import { observer } from '@/external/bot-skeleton/utils';
@@ -38,6 +39,7 @@ import type {
     APDPredictionTarget,
     APDSessionSummary,
 } from './types';
+import '../analysis-tool/tabs/advanced-candle-master-filters/advanced-candle-master-filters.scss';
 import './auto-pattern-detector.scss';
 
 const INITIAL_SUMMARY: APDSessionSummary = {
@@ -635,24 +637,39 @@ const AutoPatternDetector = mobxObserver(() => {
                 </div>
                 <fieldset className='apd-market-groups'>
                     <legend>Markets to monitor</legend>
-                    <div>
-                        {APD_MARKET_GROUP_OPTIONS.map(option => (
-                            <label className='apd-toggle apd-toggle--compact' key={option.value}>
-                                <input
-                                    type='checkbox'
-                                    checked={config.marketGroups?.[option.value] !== false}
-                                    disabled={isRunning}
-                                    onChange={event =>
-                                        updateConfig('marketGroups', {
-                                            ...DEFAULT_APD_CONFIG.marketGroups,
-                                            ...(config.marketGroups || {}),
-                                            [option.value]: event.target.checked,
-                                        })
-                                    }
-                                />
-                                <span>{option.label}</span>
-                            </label>
-                        ))}
+                    <div className='apd-market-groups__header'>
+                        <Text size='xxs' color='less-prominent'>
+                            {APD_MARKET_GROUP_OPTIONS.filter(option => config.marketGroups?.[option.value] !== false).length}
+                            {' '}of {APD_MARKET_GROUP_OPTIONS.length} market groups monitored — uncheck a group to exclude
+                            its markets.
+                        </Text>
+                    </div>
+                    <div className='acf-panel__group-list'>
+                        {APD_MARKET_GROUP_OPTIONS.map(option => {
+                            const isChecked = config.marketGroups?.[option.value] !== false;
+                            return (
+                                <div
+                                    key={option.value}
+                                    className={`acf-panel__group ${isChecked ? 'acf-panel__group--checked' : ''}`}
+                                >
+                                    <label className='acf-panel__toggle'>
+                                        <input
+                                            type='checkbox'
+                                            checked={isChecked}
+                                            disabled={isRunning}
+                                            onChange={event =>
+                                                updateConfig('marketGroups', {
+                                                    ...DEFAULT_APD_CONFIG.marketGroups,
+                                                    ...(config.marketGroups || {}),
+                                                    [option.value]: event.target.checked,
+                                                })
+                                            }
+                                        />
+                                        <span>{option.label}</span>
+                                    </label>
+                                </div>
+                            );
+                        })}
                     </div>
                 </fieldset>
             </section>
