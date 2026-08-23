@@ -54,3 +54,4 @@ upload/
 
 .vercel
 .env*
+playwright.config.ts
