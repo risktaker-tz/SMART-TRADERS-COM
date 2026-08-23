@@ -292,6 +292,11 @@
 
 .apd-toggle {
     display: inline-flex;
+    // Anchor the visually-hidden checkbox to its own label. Without this, the
+    // absolute-positioned input resolves against a distant positioned ancestor
+    // (.dc-tabs), so the browser's focus-scroll shifts the overflow:hidden .main
+    // container and blanks the workspace until a full reload.
+    position: relative;
     align-items: center;
     flex-direction: row;
     gap: 0.7rem;
