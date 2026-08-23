@@ -19,10 +19,7 @@ export const APD_MIN_STAKE = 0.35;
 export const APD_MARKET_GROUP_OPTIONS: Array<{ value: APDMarketGroup; label: string }> = [
     { value: 'continuous_indices', label: 'Continuous indices' },
     { value: 'daily_reset_indices', label: 'Daily reset indices' },
-    { value: 'crash_boom', label: 'Crash & Boom indices' },
     { value: 'jump_indices', label: 'Jump indices' },
-    { value: 'range_break_indices', label: 'Range Break indices' },
-    { value: 'step_indices', label: 'Step indices' },
     { value: 'include_1s_indices', label: 'Include 1-second indices' },
 ];
 
