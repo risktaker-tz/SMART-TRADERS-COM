@@ -729,4 +729,42 @@ describe('APDRuntime safety boundaries', () => {
         });
         runtime.dispose();
     });
+
+    it('qualifies Over 2 through the cross-direction Under 4 path while purchasing Over 2', async () => {
+        const { runtime, api, getMessageHandler } = createHarness();
+        mockedDiscover.mockResolvedValueOnce([
+            { symbol: 'R_10', display_name: 'Volatility 10 Index', contractTypes: ['DIGITOVER', 'DIGITUNDER'] },
+        ]);
+        api.send.mockImplementation(async (request: Record<string, unknown>) => {
+            if (request.ticks_history) {
+                return {
+                    history: {
+                        prices: digitCyclePrices([9, 9, 9, 1, 1, 1, 0], Number(request.count) || 100),
+                        times: Array.from({ length: Number(request.count) || 100 }, (_, index) => 1_000 + index),
+                    },
+                };
+            }
+            if (request.ticks) return { subscription: { id: `ticks-${request.ticks}` } };
+            return {};
+        });
+
+        await runtime.start(
+            singleTargetConfig({
+                id: 'over:2',
+                kind: 'over',
+                barrier: 2,
+                signalQualificationDigit: 4,
+                signalQualificationKind: 'under',
+            })
+        );
+        await feedLiveTicks(getMessageHandler, 'R_10', [0, 9, 9, 9, 1, 1, 1, 0, 9, 9, 9, 1, 1, 1]);
+
+        expect(mockedPurchase).toHaveBeenCalledTimes(1);
+        expect(mockedPurchase.mock.calls[0][0]).toMatchObject({
+            symbol: 'R_10',
+            contractType: 'DIGITOVER',
+            barrier: 2,
+        });
+        runtime.dispose();
+    });
 });

@@ -819,22 +819,41 @@ const AutoPatternDetector = mobxObserver(() => {
                                     <label>
                                         Signal qualification digit
                                         <select
-                                            value={target.signalQualificationDigit ?? ''}
+                                            value={
+                                                target.signalQualificationDigit !== undefined
+                                                    ? `${target.signalQualificationKind ?? target.kind}:${target.signalQualificationDigit}`
+                                                    : ''
+                                            }
                                             disabled={isRunning}
                                             onChange={event => {
                                                 const raw = event.target.value;
+                                                const [qualificationKind, qualificationDigit] = raw.split(':');
                                                 updatePrediction(index, item => ({
                                                     ...item,
+                                                    signalQualificationKind:
+                                                        raw === ''
+                                                            ? undefined
+                                                            : (qualificationKind as 'over' | 'under'),
                                                     signalQualificationDigit:
-                                                        raw === '' ? undefined : numericValue(raw),
+                                                        raw === '' ? undefined : numericValue(qualificationDigit),
                                                 }));
                                             }}
                                         >
                                             <option value=''>Same as prediction</option>
-                                            {getSignalQualificationOptions(target).map(digit => (
-                                                <option value={digit} key={digit}>
-                                                    {target.kind === 'over' ? 'Over' : 'Under'} {digit}
-                                                </option>
+                                            {(['over', 'under'] as const).map(kind => (
+                                                <optgroup label={kind === 'over' ? 'Over' : 'Under'} key={kind}>
+                                                    {getSignalQualificationOptions(target)
+                                                        .filter(option => option.kind === kind)
+                                                        .map(option => (
+                                                            <option
+                                                                value={`${option.kind}:${option.digit}`}
+                                                                key={`${option.kind}:${option.digit}`}
+                                                            >
+                                                                {option.kind === 'over' ? 'Over' : 'Under'}{' '}
+                                                                {option.digit}
+                                                            </option>
+                                                        ))}
+                                                </optgroup>
                                             ))}
                                         </select>
                                     </label>

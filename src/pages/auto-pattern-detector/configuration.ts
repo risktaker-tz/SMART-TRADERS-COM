@@ -108,35 +108,62 @@ const normalizeRank = (rank: unknown): APDDiffersRank => {
     return `${match?.[1] === 'most' ? 'most' : 'least'}_${position}` as APDDiffersRank;
 };
 
-export const isSignalQualificationDigitValid = (
-    kind: APDPredictionKind,
-    digit: unknown,
-    barrier?: number
-): digit is number => {
-    if (kind !== 'over' && kind !== 'under') return false;
-    if (!Number.isInteger(digit)) return false;
-    if (digit === barrier) return false;
-    return kind === 'over' ? digit >= 0 && digit <= 8 : digit >= 1 && digit <= 9;
+export const isSignalQualificationDigitInRange = (kind: 'over' | 'under', digit: number): boolean =>
+    kind === 'over' ? digit >= 0 && digit <= 8 : digit >= 1 && digit <= 9;
+
+export const resolveSignalQualificationKind = (
+    target: Pick<APDPredictionTarget, 'kind' | 'signalQualificationKind'>
+): 'over' | 'under' | undefined => {
+    if (target.signalQualificationKind === 'over' || target.signalQualificationKind === 'under') {
+        return target.signalQualificationKind;
+    }
+    return target.kind === 'over' || target.kind === 'under' ? target.kind : undefined;
 };
 
-export const getSignalQualificationOptions = (target: APDPredictionTarget): number[] => {
-    if (target.kind === 'over') {
-        return Array.from({ length: 9 }, (_, digit) => digit).filter(digit => digit !== target.barrier);
-    }
-    if (target.kind === 'under') {
-        return Array.from({ length: 9 }, (_, index) => index + 1).filter(digit => digit !== target.barrier);
-    }
-    return [];
+export const getSignalQualificationOptions = (
+    target: APDPredictionTarget
+): Array<{ kind: 'over' | 'under'; digit: number }> => {
+    if (target.kind !== 'over' && target.kind !== 'under') return [];
+    const options: Array<{ kind: 'over' | 'under'; digit: number }> = [];
+    (['over', 'under'] as const).forEach(kind => {
+        const digits =
+            kind === 'over'
+                ? Array.from({ length: 9 }, (_, digit) => digit)
+                : Array.from({ length: 9 }, (_, index) => index + 1);
+        digits.forEach(digit => {
+            if (kind === target.kind && digit === target.barrier) return;
+            options.push({ kind, digit });
+        });
+    });
+    return options;
 };
 
-export const resolveSignalQualificationDigit = (target: APDPredictionTarget): number | undefined =>
-    isSignalQualificationDigitValid(target.kind, target.signalQualificationDigit, target.barrier)
-        ? target.signalQualificationDigit
-        : undefined;
+export const resolveSignalQualificationDigit = (target: APDPredictionTarget): number | undefined => {
+    const qualificationKind = resolveSignalQualificationKind(target);
+    const digit = target.signalQualificationDigit;
+    if (!qualificationKind || !Number.isInteger(digit)) return undefined;
+    if (!isSignalQualificationDigitInRange(qualificationKind, digit)) return undefined;
+    if (qualificationKind === target.kind && digit === target.barrier) return undefined;
+    return digit;
+};
 
 export const getSignalQualificationTargetId = (target: APDPredictionTarget): string => {
+    const qualificationKind = resolveSignalQualificationKind(target);
     const digit = resolveSignalQualificationDigit(target);
-    return digit === undefined ? target.id : `${target.kind}:${digit}`;
+    return qualificationKind && digit !== undefined ? `${qualificationKind}:${digit}` : target.id;
+};
+
+const resolveStoredSignalQualification = (
+    storedKind: APDPredictionKind,
+    stored?: Partial<APDPredictionTarget>
+): { kind?: 'over' | 'under'; digit?: number } => {
+    const kind = resolveSignalQualificationKind({
+        kind: storedKind,
+        signalQualificationKind: stored?.signalQualificationKind,
+    });
+    const digit = stored?.signalQualificationDigit;
+    if (!kind || !Number.isInteger(digit) || !isSignalQualificationDigitInRange(kind, digit)) return {};
+    return { kind, digit };
 };
 
 const normalizePrediction = (
@@ -151,9 +178,17 @@ const normalizePrediction = (
     const rank = kind === 'differs' ? normalizeRank(stored.rank ?? fallback.rank) : undefined;
     const id =
         kind === 'over' || kind === 'under' ? `${kind}:${barrier}` : kind === 'differs' ? `differs:${rank}` : kind;
-    const signalQualificationDigit = isSignalQualificationDigitValid(kind, stored.signalQualificationDigit, barrier)
-        ? stored.signalQualificationDigit
-        : undefined;
+    const storedQualification = resolveStoredSignalQualification(kind, stored);
+    const explicitQualificationKind =
+        stored?.signalQualificationKind === 'over' || stored?.signalQualificationKind === 'under'
+            ? stored.signalQualificationKind
+            : undefined;
+    const qualificationIsOwnEquivalent = storedQualification.kind === kind && storedQualification.digit === barrier;
+    const signalQualificationDigit =
+        storedQualification.digit !== undefined && !qualificationIsOwnEquivalent
+            ? storedQualification.digit
+            : undefined;
+    const signalQualificationKind = signalQualificationDigit === undefined ? undefined : explicitQualificationKind;
     return {
         ...fallback,
         ...stored,
@@ -162,6 +197,7 @@ const normalizePrediction = (
         barrier,
         rank,
         signalQualificationDigit,
+        signalQualificationKind,
         enabled: stored.enabled ?? fallback.enabled,
         moneyManagement: {
             ...fallback.moneyManagement,

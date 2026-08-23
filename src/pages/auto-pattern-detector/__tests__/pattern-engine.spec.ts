@@ -159,6 +159,42 @@ describe('APD pattern engine', () => {
         });
     });
 
+    it('executes Over 2 while qualification runs on the cross-direction Under 4 path', () => {
+        const prediction = {
+            ...DEFAULT_APD_CONFIG.predictions[0],
+            id: 'over:2',
+            kind: 'over' as const,
+            barrier: 2,
+            enabled: true,
+            signalQualificationDigit: 4,
+            signalQualificationKind: 'under' as const,
+        };
+        const qualificationTarget = {
+            ...prediction,
+            id: 'under:4',
+            kind: 'under' as const,
+            barrier: 4,
+            signalQualificationDigit: undefined,
+            signalQualificationKind: undefined,
+        };
+        const engine = createEngine('MARKET_A', overThreeConfig(), {
+            targets: [prediction, qualificationTarget],
+            signalBindings: new Map([['under:4', ['over:2']]]),
+        });
+        engine.seed(ticksFromDigits(Array.from({ length: 84 }, () => [9, 9, 9, 1, 1, 1, 0]).flat()));
+        expect(engine.getPatterns().some(pattern => pattern.targetId === 'under:4' && pattern.state === 'armed')).toBe(
+            true
+        );
+        const signals = ticksFromDigits(Array.from({ length: 14 }, () => [0, 9, 9, 9, 1, 1, 1]).flat(), 60_000).flatMap(
+            tick => engine.ingest(tick)
+        );
+        expect(signals.length).toBeGreaterThan(0);
+        signals.forEach(signal => {
+            expect(signal.patternId).toContain('under:4|');
+            expect(signal.target).toMatchObject({ targetId: 'over:2', kind: 'over', barrier: 2 });
+        });
+    });
+
     it('fans one qualified trigger out to every contract bound to that qualification digit without cross-talk', () => {
         const makeOverPrediction = (barrier: number) => ({
             ...DEFAULT_APD_CONFIG.predictions[0],

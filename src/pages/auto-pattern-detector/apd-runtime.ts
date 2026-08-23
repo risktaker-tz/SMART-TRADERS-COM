@@ -158,6 +158,7 @@ const collectSignalRouting = (
                 barrier: Number(digit),
                 rank: undefined,
                 signalQualificationDigit: undefined,
+                signalQualificationKind: undefined,
                 enabled: true,
                 moneyManagement: { ...target.moneyManagement },
             });

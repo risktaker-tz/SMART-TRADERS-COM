@@ -38,6 +38,7 @@ export interface APDPredictionTarget {
     barrier?: number;
     rank?: APDDiffersRank;
     signalQualificationDigit?: number;
+    signalQualificationKind?: 'over' | 'under';
     moneyManagement: APDMoneyManagementConfig;
 }
 
