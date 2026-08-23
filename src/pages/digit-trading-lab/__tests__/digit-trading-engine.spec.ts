@@ -132,6 +132,7 @@ describe('Trading Lab digit barrier count trigger', () => {
         expect(checkBarrierCountCondition([8, 1], exactSettings).matched).toBe(false);
         expect(checkBarrierCountCondition([8, 1, 2], exactSettings).matched).toBe(true);
         expect(checkBarrierCountCondition([8, 1, 2, 0], exactSettings).matched).toBe(false);
+        expect(checkBarrierCountCondition([8, 1, 2, 7], exactSettings).matched).toBe(false);
         expect(checkBarrierCountCondition([8, 3, 1], exactSettings).matched).toBe(false);
     });
 
@@ -150,6 +151,15 @@ describe('Trading Lab digit barrier count trigger', () => {
         expect(breakout.qualifyingCount).toBe(3);
         expect(checkBarrierCountCondition([8, 2, 1, 0, 6, 4], settings()).matched).toBe(false);
         expect(checkBarrierCountCondition([8, 2, 1, 0, 6, 1], settings()).matched).toBe(false);
+
+        const longRun = settings({ required: 3, barrier: 4 });
+
+        expect(checkBarrierCountCondition([9, 2, 1, 3, 0, 2], longRun).matched).toBe(false);
+        const confirmedLongRun = checkBarrierCountCondition([9, 2, 1, 3, 0, 2, 8], longRun);
+
+        expect(confirmedLongRun.matched).toBe(true);
+        expect(confirmedLongRun.qualifyingCount).toBe(5);
+        expect(checkBarrierCountCondition([9, 2, 1, 3, 0, 2, 8, 5], longRun).matched).toBe(false);
     });
 
     it('Test E — a breakout before the minimum never qualifies and the lifecycle re-arms', () => {
@@ -176,6 +186,46 @@ describe('Trading Lab digit barrier count trigger', () => {
         expect(breakout.matched).toBe(true);
         expect(breakout.qualifyingCount).toBe(2);
         expect(checkBarrierCountCondition([3, 7, 6], settings({ matchMode: 'exact', direction: 'above', barrier: 6 })).matched).toBe(false);
+    });
+
+    it('Test G — exact fires immediately on the Xth qualifying digit for ABOVE with no breakout', () => {
+        const exactAbove = settings({ matchMode: 'exact', direction: 'above', barrier: 6 });
+
+        expect(checkBarrierCountCondition([4, 8], exactAbove).matched).toBe(false);
+        expect(checkBarrierCountCondition([4, 8, 7], exactAbove).matched).toBe(true);
+        expect(checkBarrierCountCondition([4, 8, 7, 9], exactAbove).matched).toBe(false);
+    });
+
+    it('Timeline — Exact 2 BELOW 3 executes on the very tick the second qualifying digit lands', () => {
+        const exactSettings = settings({ matchMode: 'exact' });
+        const ticks = [8, 5, 2, 6, 2, 1];
+        let stream: number[] = [];
+        const qualificationTicks: number[] = [];
+
+        ticks.forEach((tick, index) => {
+            stream = [...stream, tick];
+            if (checkBarrierCountCondition(stream, exactSettings).matched) {
+                qualificationTicks.push(index);
+            }
+        });
+
+        expect(qualificationTicks).toEqual([5]);
+    });
+
+    it('Timeline — Or More 2 BELOW 3 stays silent through the run and releases only at the breakout', () => {
+        const orMoreSettings = settings();
+        const ticks = [2, 1, 0, 7];
+        let stream: number[] = [];
+        const qualificationTicks: number[] = [];
+
+        ticks.forEach((tick, index) => {
+            stream = [...stream, tick];
+            if (checkBarrierCountCondition(stream, orMoreSettings).matched) {
+                qualificationTicks.push(index);
+            }
+        });
+
+        expect(qualificationTicks).toEqual([3]);
     });
 });
 
