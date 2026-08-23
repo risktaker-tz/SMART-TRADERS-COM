@@ -4,9 +4,11 @@ import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import {
     calculateNextStake,
     canOpenBeforeSettlement,
+    checkBarrierCountCondition,
     checkSecondLeastToLeastCondition,
     clearHotProposalSubscriptions,
     ContractTypeConfig,
+    countDigitsRelativeToBarrier,
     DEFAULT_CONFIG,
     DEFAULT_SESSION,
     discoverDigitMarkets,
@@ -17,6 +19,7 @@ import {
     getTickDelay,
     isContinuousExecutionMode,
     isPurchaseBlocked,
+    loadAllConfigs,
     processTradeResult,
     purchaseDigitContract,
     purchaseDigitContractsBatch,
@@ -77,6 +80,84 @@ describe('Trading Lab entry condition', () => {
         const repeated = checkSecondLeastToLeastCondition(shifted, 100, triggered.newSnapshot);
 
         expect(repeated.triggered).toBe(false);
+    });
+});
+
+describe('Trading Lab digit barrier count trigger', () => {
+    const settings = (overrides: Partial<Parameters<typeof checkBarrierCountCondition>[2]> = {}) => ({
+        required: 3,
+        matchMode: 'or_more' as const,
+        direction: 'below' as const,
+        barrier: 4,
+        ...overrides,
+    });
+
+    it('ships backward-compatible defaults that never hijack the contract prediction', () => {
+        expect(DEFAULT_CONFIG.entryPoint.digitTrigger).toBe('exact');
+        expect(DEFAULT_CONFIG.entryPoint.barrierCountRequired).toBe(2);
+        expect(DEFAULT_CONFIG.entryPoint.barrierCountMatch).toBe('exact');
+        expect(DEFAULT_CONFIG.entryPoint.barrierCountDirection).toBe('below');
+        expect(DEFAULT_CONFIG.entryPoint.barrierDigit).toBe(4);
+    });
+
+    it('restores legacy saved strategies without barrier-count fields using safe defaults', () => {
+        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
+            over_under: {
+                prediction: 'over',
+                entryPoint: { enabled: true, digitTrigger: 'most_1', lookback: 500 },
+            },
+        }));
+
+        const restored = loadAllConfigs().over_under;
+
+        expect(restored.entryPoint.enabled).toBe(true);
+        expect(restored.entryPoint.digitTrigger).toBe('most_1');
+        expect(restored.entryPoint.lookback).toBe(500);
+        expect(restored.entryPoint.barrierCountRequired).toBe(2);
+        expect(restored.entryPoint.barrierCountMatch).toBe('exact');
+        expect(restored.entryPoint.barrierCountDirection).toBe('below');
+        expect(restored.entryPoint.barrierDigit).toBe(4);
+    });
+
+    it('counts only digits strictly below the barrier — the barrier itself never qualifies', () => {
+        const count = countDigitsRelativeToBarrier([9, 4, 3, 2, 1, 0, 4, 7], 'below', 4);
+
+        expect(count).toBe(4);
+        expect(checkBarrierCountCondition([9, 4, 3, 2, 1, 0, 4, 7], 100, settings({ required: 4 })).matched).toBe(true);
+        expect(checkBarrierCountCondition([9, 4, 3, 2, 1, 0, 4, 7], 100, settings({ required: 5 })).matched).toBe(false);
+    });
+
+    it('counts only digits strictly above the barrier — the barrier itself never qualifies', () => {
+        const sample = [4, 5, 6, 7, 8, 9, 4, 3];
+
+        expect(countDigitsRelativeToBarrier(sample, 'above', 4)).toBe(5);
+        expect(checkBarrierCountCondition(sample, 100, settings({ direction: 'above', required: 5 })).matched).toBe(true);
+        expect(checkBarrierCountCondition(sample, 100, settings({ direction: 'above', required: 6 })).matched).toBe(false);
+    });
+
+    it("'or more' qualifies as soon as the threshold is reached or exceeded", () => {
+        const sample = [0, 1, 2, 3, 5];
+
+        expect(checkBarrierCountCondition(sample, 100, settings({ required: 3 })).qualifyingCount).toBe(4);
+        expect(checkBarrierCountCondition(sample, 100, settings({ required: 3 })).matched).toBe(true);
+        expect(checkBarrierCountCondition(sample, 100, settings({ required: 4 })).matched).toBe(true);
+        expect(checkBarrierCountCondition(sample, 100, settings({ required: 5 })).matched).toBe(false);
+    });
+
+    it("'exact' qualifies only on precisely the configured count", () => {
+        const exactSettings = settings({ matchMode: 'exact' });
+
+        expect(checkBarrierCountCondition([0, 1, 2, 8], 100, exactSettings).matched).toBe(true);
+        expect(checkBarrierCountCondition([0, 1, 2, 3, 8], 100, exactSettings).matched).toBe(false);
+        expect(checkBarrierCountCondition([0, 1, 8], 100, exactSettings).matched).toBe(false);
+    });
+
+    it('evaluates only the configured trailing distribution window', () => {
+        const sample = [0, 0, 0, 0, 9, 9, 9, 9, 9, 9];
+
+        expect(checkBarrierCountCondition(sample, 10, settings()).qualifyingCount).toBe(4);
+        expect(checkBarrierCountCondition(sample, 7, settings()).qualifyingCount).toBe(1);
+        expect(checkBarrierCountCondition(sample, 6, settings()).qualifyingCount).toBe(0);
     });
 });
 

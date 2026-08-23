@@ -17,10 +17,13 @@ export type FixedDigitTrigger =
     | 'exact'
     | 'even'
     | 'odd'
+    | 'barrier_count'
     | `most_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10}`
     | `least_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10}`
     | `top_${2 | 3 | 4 | 5}`
     | `bottom_${2 | 3 | 4 | 5}`;
+export type BarrierCountMatchMode = 'exact' | 'or_more';
+export type BarrierCountDirection = 'above' | 'below';
 
 export interface FixedEntryPointConfig {
     enabled: boolean;
@@ -30,6 +33,10 @@ export interface FixedEntryPointConfig {
     digitValue: number;
     digitCount: number;
     lookback: number;
+    barrierCountRequired: number; // Digit Barrier Count trigger: how many qualifying digits are needed
+    barrierCountMatch: BarrierCountMatchMode; // Digit Barrier Count trigger: exact count or threshold
+    barrierCountDirection: BarrierCountDirection; // Digit Barrier Count trigger: which side of the barrier counts
+    barrierDigit: number; // Digit Barrier Count trigger: the barrier digit itself (never qualifies)
     movementDirection: 'rise' | 'fall';
     movementCount: number;
     candleDirection: 'bullish' | 'bearish';
@@ -125,6 +132,10 @@ export const DEFAULT_ENTRY_POINT: FixedEntryPointConfig = {
     digitValue: 5,
     digitCount: 1,
     lookback: 1000,
+    barrierCountRequired: 2,
+    barrierCountMatch: 'exact',
+    barrierCountDirection: 'below',
+    barrierDigit: 4,
     movementDirection: 'rise',
     movementCount: 2,
     candleDirection: 'bullish',
@@ -946,6 +957,58 @@ export function processTradeResult(
     newSession.currentStake = nextStake;
 
     return { session: newSession, shouldStop: false, stopReason: null, nextStake, mmCycleJustReset };
+}
+
+// ───────────── Entry Trigger: Digit Barrier Count ─────────────
+
+export interface BarrierCountTriggerSettings {
+    required: number;
+    matchMode: BarrierCountMatchMode;
+    direction: BarrierCountDirection;
+    barrier: number;
+}
+
+export interface BarrierCountEvaluation {
+    matched: boolean;
+    qualifyingCount: number;
+    sampleSize: number;
+}
+
+/**
+ * Count the digits in the sample that sit strictly above/below the barrier.
+ * The barrier digit itself never qualifies for either direction.
+ */
+export function countDigitsRelativeToBarrier(
+    digits: number[],
+    direction: BarrierCountDirection,
+    barrier: number,
+): number {
+    return digits.filter(digit =>
+        direction === 'above' ? digit > barrier : digit < barrier,
+    ).length;
+}
+
+/**
+ * Digit Barrier Count entry trigger.
+ *
+ * Answers one question over the observed digit window:
+ * "Has the configured number of digits satisfied the ABOVE/BELOW barrier condition?"
+ *
+ * matchMode 'exact'   → qualifies only when the qualifying count equals the requirement
+ * matchMode 'or_more' → qualifies once the qualifying count reaches or exceeds it
+ */
+export function checkBarrierCountCondition(
+    digits: number[],
+    windowSize: number,
+    settings: BarrierCountTriggerSettings,
+): BarrierCountEvaluation {
+    const relevant = digits.slice(-Math.max(1, Math.floor(windowSize || 1)));
+    const qualifyingCount = countDigitsRelativeToBarrier(relevant, settings.direction, settings.barrier);
+    const required = Math.max(1, Math.floor(settings.required || 1));
+    const matched = settings.matchMode === 'or_more'
+        ? qualifyingCount >= required
+        : qualifyingCount === required;
+    return { matched, qualifyingCount, sampleSize: relevant.length };
 }
 
 // ───────────── Entry Condition: Digit Distribution Analysis ─────────────

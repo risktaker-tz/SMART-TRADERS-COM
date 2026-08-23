@@ -25,9 +25,12 @@ import {
 import {
     ACTIVATION_OPTIONS,
     ActivationTrigger,
+    BarrierCountDirection,
+    BarrierCountMatchMode,
     BarrierMode,
     canOpenBeforeSettlement,
     calculateNextStake,
+    checkBarrierCountCondition,
     checkSecondLeastToLeastCondition,
     clearHotProposalSubscriptions,
     computeExpiryEpoch,
@@ -1447,6 +1450,13 @@ const DigitTradingLabInner = () => {
                     const rank = entry.source === 'percentage' && !entry.digitTrigger.includes('_') ? 'most_1' : entry.digitTrigger;
                     const ranked = getRankedDigitsFromDigits(digitsRef.current, entry.lookback, rank as PercentageRank);
                     matched = ranked?.[0] === latestDigit;
+                } else if (entry.digitTrigger === 'barrier_count') {
+                    matched = checkBarrierCountCondition(liveDigits, entry.lookback, {
+                        required: entry.barrierCountRequired,
+                        matchMode: entry.barrierCountMode,
+                        direction: entry.barrierCountDirection,
+                        barrier: entry.barrierDigit,
+                    }).matched;
                 } else {
                     matched = entry.digitTrigger === 'exact' ? latestDigit === entry.digitValue
                         : entry.digitTrigger === 'even' ? latestDigit % 2 === 0
@@ -7062,6 +7072,7 @@ const FixedEntryPointEditor: React.FC<{
     const rankedTriggerOptions = PERCENTAGE_RANK_OPTIONS.filter(option =>
         option.value.startsWith('most_') || option.value.startsWith('least_'),
     );
+    const supportsBarrierCountTrigger = contractType === 'over_under';
     const update = (patch: Partial<ContractTypeConfig['entryPoint']>) => onChange({ ...entry, ...patch });
 
     return (
@@ -7096,6 +7107,7 @@ const FixedEntryPointEditor: React.FC<{
                                 value={entry.digitTrigger}
                                 options={[
                                     { value: 'exact', label: 'Exact Digit' },
+                                    ...(supportsBarrierCountTrigger ? [{ value: 'barrier_count', label: 'Digit Barrier Count' }] : []),
                                     ...rankedTriggerOptions,
                                 ]}
                                 onChange={value => update({ digitTrigger: value as ContractTypeConfig['entryPoint']['digitTrigger'] })}
@@ -7105,6 +7117,38 @@ const FixedEntryPointEditor: React.FC<{
                             )}
                             {(entry.digitTrigger.includes('_')) && (
                                 <NumberField label='Distribution Ticks' value={entry.lookback} onChange={value => update({ lookback: Math.max(10, Math.min(20000, Math.round(value))) })} min={10} max={20000} step={1} />
+                            )}
+                            {entry.digitTrigger === 'barrier_count' && (
+                                <>
+                                    <NumberField
+                                        label='Required Count'
+                                        value={entry.barrierCountRequired}
+                                        onChange={value => update({ barrierCountRequired: Math.max(1, Math.min(100, Math.round(value))) })}
+                                        min={1}
+                                        max={100}
+                                        step={1}
+                                    />
+                                    <DropdownField
+                                        label='Count Matching'
+                                        value={entry.barrierCountMatch}
+                                        options={[{ value: 'exact', label: 'Exact' }, { value: 'or_more', label: 'Or More' }]}
+                                        onChange={value => update({ barrierCountMatch: value as BarrierCountMatchMode })}
+                                    />
+                                    <DropdownField
+                                        label='Barrier Direction'
+                                        value={entry.barrierCountDirection}
+                                        options={[{ value: 'below', label: 'Below' }, { value: 'above', label: 'Above' }]}
+                                        onChange={value => update({ barrierCountDirection: value as BarrierCountDirection })}
+                                    />
+                                    <NumberField
+                                        label='Digit Barrier'
+                                        value={entry.barrierDigit}
+                                        onChange={value => update({ barrierDigit: Math.round(value) })}
+                                        min={0}
+                                        max={9}
+                                        step={1}
+                                    />
+                                </>
                             )}
                         </>
                     )}
