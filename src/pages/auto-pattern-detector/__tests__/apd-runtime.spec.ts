@@ -5,7 +5,7 @@ import {
 } from '../../digit-trading-lab/digit-trading-engine';
 import { APDRuntime } from '../apd-runtime';
 import { DEFAULT_APD_CONFIG } from '../configuration';
-import type { APDConfig, APDSignal } from '../types';
+import type { APDConfig, APDPredictionTarget, APDSignal } from '../types';
 
 jest.mock('../../digit-trading-lab/digit-trading-engine', () => {
     const defaultSession = {
@@ -586,6 +586,147 @@ describe('APDRuntime safety boundaries', () => {
 
         await access.executeSignal({ ...makeNormalSignal(sessionId, 'quality-minimum'), confidence: 0.75 }, 1);
         expect(mockedPurchase).toHaveBeenCalledTimes(1);
+        runtime.dispose();
+    });
+
+    const digitCyclePrices = (digits: number[], count: number): number[] =>
+        Array.from({ length: count }, (_, index) => 100 + digits[index % digits.length] / 100);
+
+    const feedLiveTicks = async (
+        getMessageHandler: () => ((message: unknown) => void) | null,
+        symbol: string,
+        digits: number[],
+        startEpoch = 5_000
+    ): Promise<void> => {
+        const handler = getMessageHandler();
+        if (!handler) throw new Error('missing transport handler');
+        for (let index = 0; index < digits.length; index += 1) {
+            handler({
+                data: {
+                    msg_type: 'tick',
+                    subscription: { id: `ticks-${symbol}` },
+                    tick: { symbol, quote: 100 + digits[index % digits.length] / 100, epoch: startEpoch + index },
+                },
+            });
+            await new Promise(resolve => setTimeout(resolve, 0));
+        }
+        await new Promise(resolve => setTimeout(resolve, 150));
+    };
+
+    const singleTargetConfig = (
+        target: Partial<APDPredictionTarget> & Pick<APDPredictionTarget, 'id' | 'kind' | 'barrier'>
+    ): APDConfig => {
+        const config = makeConfig();
+        config.predictions = [
+            {
+                ...target,
+                enabled: true,
+                moneyManagement: { ...DEFAULT_APD_CONFIG.predictions[0].moneyManagement },
+            } as APDPredictionTarget,
+        ];
+        config.detector = { ...DEFAULT_APD_CONFIG.detector, minimumObservations: 10, confidenceThreshold: 0.55 };
+        return config;
+    };
+
+    it('executes the prediction digit itself when no qualification override is configured', async () => {
+        const { runtime, api, getMessageHandler } = createHarness();
+        mockedDiscover.mockResolvedValueOnce([
+            { symbol: 'R_10', display_name: 'Volatility 10 Index', contractTypes: ['DIGITOVER', 'DIGITUNDER'] },
+        ]);
+        api.send.mockImplementation(async (request: Record<string, unknown>) => {
+            if (request.ticks_history) {
+                return {
+                    history: {
+                        prices: digitCyclePrices([1, 9, 1, 0], Number(request.count) || 100),
+                        times: Array.from({ length: Number(request.count) || 100 }, (_, index) => 1_000 + index),
+                    },
+                };
+            }
+            if (request.ticks) return { subscription: { id: `ticks-${request.ticks}` } };
+            return {};
+        });
+
+        await runtime.start(singleTargetConfig({ id: 'over:4', kind: 'over', barrier: 4 }));
+        await feedLiveTicks(getMessageHandler, 'R_10', [8, 1, 9, 1, 0, 1, 9, 1]);
+
+        expect(mockedPurchase).toHaveBeenCalledTimes(1);
+        expect(mockedPurchase.mock.calls[0][0]).toMatchObject({
+            symbol: 'R_10',
+            contractType: 'DIGITOVER',
+            barrier: 4,
+        });
+        runtime.dispose();
+    });
+
+    it('qualifies Over 2 through the Over 4 path while purchasing Over 2', async () => {
+        const { runtime, api, onEvent, getMessageHandler } = createHarness();
+        mockedDiscover.mockResolvedValueOnce([
+            { symbol: 'R_10', display_name: 'Volatility 10 Index', contractTypes: ['DIGITOVER', 'DIGITUNDER'] },
+        ]);
+        api.send.mockImplementation(async (request: Record<string, unknown>) => {
+            if (request.ticks_history) {
+                return {
+                    history: {
+                        prices: digitCyclePrices([1, 9, 1, 0], Number(request.count) || 100),
+                        times: Array.from({ length: Number(request.count) || 100 }, (_, index) => 1_000 + index),
+                    },
+                };
+            }
+            if (request.ticks) return { subscription: { id: `ticks-${request.ticks}` } };
+            return {};
+        });
+
+        await runtime.start(
+            singleTargetConfig({ id: 'over:2', kind: 'over', barrier: 2, signalQualificationDigit: 4 })
+        );
+        await feedLiveTicks(getMessageHandler, 'R_10', [8, 1, 9, 1, 0, 1, 9, 1]);
+
+        expect(mockedPurchase).toHaveBeenCalledTimes(1);
+        expect(mockedPurchase.mock.calls[0][0]).toMatchObject({
+            symbol: 'R_10',
+            contractType: 'DIGITOVER',
+            barrier: 2,
+        });
+        const eventNames = onEvent.mock.calls.map(([event]) => event.name);
+        expect(eventNames).toContain('APD_PATTERN_ARMED');
+        const armedMessages = onEvent.mock.calls
+            .filter(([event]) => event.name === 'APD_PATTERN_ARMED')
+            .map(([event]) => event.message as string);
+        expect(armedMessages.some(message => message.includes('Over 4'))).toBe(true);
+        const triggerMessage = onEvent.mock.calls.find(([event]) => event.name === 'APD_TRIGGER_HIT')?.[0].message;
+        expect(triggerMessage).toContain('Over 2');
+        runtime.dispose();
+    });
+
+    it('qualifies Under 7 through the Under 4 path while purchasing Under 7', async () => {
+        const { runtime, api, getMessageHandler } = createHarness();
+        mockedDiscover.mockResolvedValueOnce([
+            { symbol: 'R_10', display_name: 'Volatility 10 Index', contractTypes: ['DIGITOVER', 'DIGITUNDER'] },
+        ]);
+        api.send.mockImplementation(async (request: Record<string, unknown>) => {
+            if (request.ticks_history) {
+                return {
+                    history: {
+                        prices: digitCyclePrices([8, 0, 8, 9], Number(request.count) || 100),
+                        times: Array.from({ length: Number(request.count) || 100 }, (_, index) => 1_000 + index),
+                    },
+                };
+            }
+            if (request.ticks) return { subscription: { id: `ticks-${request.ticks}` } };
+            return {};
+        });
+
+        await runtime.start(
+            singleTargetConfig({ id: 'under:7', kind: 'under', barrier: 7, signalQualificationDigit: 4 })
+        );
+        await feedLiveTicks(getMessageHandler, 'R_10', [9, 8, 0, 8, 9, 8, 0, 8]);
+
+        expect(mockedPurchase).toHaveBeenCalledTimes(1);
+        expect(mockedPurchase.mock.calls[0][0]).toMatchObject({
+            symbol: 'R_10',
+            contractType: 'DIGITUNDER',
+            barrier: 7,
+        });
         runtime.dispose();
     });
 });

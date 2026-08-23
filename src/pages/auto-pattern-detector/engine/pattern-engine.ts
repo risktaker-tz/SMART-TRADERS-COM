@@ -27,6 +27,7 @@ type PatternEngineOptions = {
     maximumNormalRounds: number;
     targets: APDPredictionTarget[];
     detector: APDDetectorConfig;
+    signalBindings?: Map<string, string[]>;
     onEvent?: (event: APDEvent) => void;
 };
 
@@ -485,47 +486,62 @@ export class APDPatternEngine {
             )
                 return;
             if (this.lastSignalTickByPattern.get(pattern.id) === this.tickIndex) return;
-            const targetConfig = this.targetById.get(pattern.targetId);
-            if (!targetConfig) return;
-            const currentTarget = resolvePredictionTarget(targetConfig, this.counts);
-            const activationId = [
-                this.options.sessionId,
-                this.options.symbol,
-                pattern.id,
-                pattern.version,
-                this.tickIndex,
-            ].join(':');
-            const signal: APDSignal = {
-                id: activationId,
-                activationId,
-                sessionId: this.options.sessionId,
-                market: this.options.symbol,
-                marketName: this.options.displayName,
-                patternId: pattern.id,
-                patternVersion: pattern.version,
-                target: currentTarget,
-                trigger: tick.digit,
-                context: [...pattern.context],
-                confidence: pattern.confidence,
-                hitRate: pattern.hitRate,
-                sampleSize: pattern.sampleSize,
-                allowedRounds: pattern.allowedRounds,
-                tickIndex: this.tickIndex,
-                epoch: tick.epoch,
-                createdAt: Date.now(),
-            };
-            this.lastSignalTickByPattern.set(pattern.id, this.tickIndex);
-            signals.push(signal);
-            this.emit(
-                'APD_TRIGGER_HIT',
-                `${this.options.displayName} detected trigger ${tick.digit} for ${currentTarget.label}.`,
-                {
+            const executorIds = this.options.signalBindings
+                ? this.options.signalBindings.get(pattern.targetId) || []
+                : [pattern.targetId];
+            executorIds.forEach(executorId => {
+                const targetConfig = this.targetById.get(executorId);
+                if (!targetConfig) return;
+                const currentTarget = resolvePredictionTarget(targetConfig, this.counts);
+                const activationId =
+                    executorId === pattern.targetId
+                        ? [
+                              this.options.sessionId,
+                              this.options.symbol,
+                              pattern.id,
+                              pattern.version,
+                              this.tickIndex,
+                          ].join(':')
+                        : [
+                              this.options.sessionId,
+                              this.options.symbol,
+                              pattern.id,
+                              pattern.version,
+                              this.tickIndex,
+                              executorId,
+                          ].join(':');
+                const signal: APDSignal = {
+                    id: activationId,
+                    activationId,
+                    sessionId: this.options.sessionId,
+                    market: this.options.symbol,
+                    marketName: this.options.displayName,
+                    patternId: pattern.id,
+                    patternVersion: pattern.version,
+                    target: currentTarget,
+                    trigger: tick.digit,
+                    context: [...pattern.context],
                     confidence: pattern.confidence,
+                    hitRate: pattern.hitRate,
                     sampleSize: pattern.sampleSize,
-                },
-                pattern,
-                activationId
-            );
+                    allowedRounds: pattern.allowedRounds,
+                    tickIndex: this.tickIndex,
+                    epoch: tick.epoch,
+                    createdAt: Date.now(),
+                };
+                signals.push(signal);
+                this.emit(
+                    'APD_TRIGGER_HIT',
+                    `${this.options.displayName} detected trigger ${tick.digit} for ${currentTarget.label}.`,
+                    {
+                        confidence: pattern.confidence,
+                        sampleSize: pattern.sampleSize,
+                    },
+                    pattern,
+                    activationId
+                );
+            });
+            this.lastSignalTickByPattern.set(pattern.id, this.tickIndex);
         });
         return signals.sort((left, right) => right.confidence - left.confidence || right.sampleSize - left.sampleSize);
     }

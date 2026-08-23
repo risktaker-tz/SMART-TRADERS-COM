@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, Plus, Radar, RotateCcw, ShieldCheck, Square, Trash2, X } from 'lucide-react';
 import { reaction } from 'mobx';
 import { observer as mobxObserver } from 'mobx-react-lite';
-import { contract_stages } from '@/constants/contract-stage';
 import Text from '@/components/shared_ui/text';
+import { contract_stages } from '@/constants/contract-stage';
 import { LogTypes } from '@/external/bot-skeleton/constants/messages';
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import { observer } from '@/external/bot-skeleton/utils';
@@ -25,6 +25,7 @@ import {
     APD_MIN_STAKE,
     DEFAULT_APD_CONFIG,
     DEFAULT_APD_PREDICTIONS,
+    getSignalQualificationOptions,
     loadAPDConfig,
     mergeAPDConfig,
     predictionLabel,
@@ -639,8 +640,11 @@ const AutoPatternDetector = mobxObserver(() => {
                     <legend>Markets to monitor</legend>
                     <div className='apd-market-groups__header'>
                         <Text size='xxs' color='less-prominent'>
-                            {APD_MARKET_GROUP_OPTIONS.filter(option => config.marketGroups?.[option.value] !== false).length}
-                            {' '}of {APD_MARKET_GROUP_OPTIONS.length} market groups monitored — uncheck a group to exclude
+                            {
+                                APD_MARKET_GROUP_OPTIONS.filter(option => config.marketGroups?.[option.value] !== false)
+                                    .length
+                            }{' '}
+                            of {APD_MARKET_GROUP_OPTIONS.length} market groups monitored — uncheck a group to exclude
                             its markets.
                         </Text>
                     </div>
@@ -793,24 +797,48 @@ const AutoPatternDetector = mobxObserver(() => {
                                 </button>
                             </div>
                             {target.kind === 'over' || target.kind === 'under' ? (
-                                <label>
-                                    Barrier
-                                    <APDNumericInput
-                                        min={target.kind === 'over' ? 0 : 1}
-                                        max={target.kind === 'over' ? 8 : 9}
-                                        step='1'
-                                        value={target.barrier}
-                                        disabled={isRunning}
-                                        onChange={event => {
-                                            const barrier = numericValue(event.target.value);
-                                            updatePrediction(index, item => ({
-                                                ...item,
-                                                barrier,
-                                                id: `${item.kind}:${barrier}`,
-                                            }));
-                                        }}
-                                    />
-                                </label>
+                                <>
+                                    <label>
+                                        Barrier
+                                        <APDNumericInput
+                                            min={target.kind === 'over' ? 0 : 1}
+                                            max={target.kind === 'over' ? 8 : 9}
+                                            step='1'
+                                            value={target.barrier}
+                                            disabled={isRunning}
+                                            onChange={event => {
+                                                const barrier = numericValue(event.target.value);
+                                                updatePrediction(index, item => ({
+                                                    ...item,
+                                                    barrier,
+                                                    id: `${item.kind}:${barrier}`,
+                                                }));
+                                            }}
+                                        />
+                                    </label>
+                                    <label>
+                                        Signal qualification digit
+                                        <select
+                                            value={target.signalQualificationDigit ?? ''}
+                                            disabled={isRunning}
+                                            onChange={event => {
+                                                const raw = event.target.value;
+                                                updatePrediction(index, item => ({
+                                                    ...item,
+                                                    signalQualificationDigit:
+                                                        raw === '' ? undefined : numericValue(raw),
+                                                }));
+                                            }}
+                                        >
+                                            <option value=''>Same as prediction</option>
+                                            {getSignalQualificationOptions(target).map(digit => (
+                                                <option value={digit} key={digit}>
+                                                    {target.kind === 'over' ? 'Over' : 'Under'} {digit}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </label>
+                                </>
                             ) : target.kind === 'differs' ? (
                                 <label>
                                     Ranked digit

@@ -108,6 +108,37 @@ const normalizeRank = (rank: unknown): APDDiffersRank => {
     return `${match?.[1] === 'most' ? 'most' : 'least'}_${position}` as APDDiffersRank;
 };
 
+export const isSignalQualificationDigitValid = (
+    kind: APDPredictionKind,
+    digit: unknown,
+    barrier?: number
+): digit is number => {
+    if (kind !== 'over' && kind !== 'under') return false;
+    if (!Number.isInteger(digit)) return false;
+    if (digit === barrier) return false;
+    return kind === 'over' ? digit >= 0 && digit <= 8 : digit >= 1 && digit <= 9;
+};
+
+export const getSignalQualificationOptions = (target: APDPredictionTarget): number[] => {
+    if (target.kind === 'over') {
+        return Array.from({ length: 9 }, (_, digit) => digit).filter(digit => digit !== target.barrier);
+    }
+    if (target.kind === 'under') {
+        return Array.from({ length: 9 }, (_, index) => index + 1).filter(digit => digit !== target.barrier);
+    }
+    return [];
+};
+
+export const resolveSignalQualificationDigit = (target: APDPredictionTarget): number | undefined =>
+    isSignalQualificationDigitValid(target.kind, target.signalQualificationDigit, target.barrier)
+        ? target.signalQualificationDigit
+        : undefined;
+
+export const getSignalQualificationTargetId = (target: APDPredictionTarget): string => {
+    const digit = resolveSignalQualificationDigit(target);
+    return digit === undefined ? target.id : `${target.kind}:${digit}`;
+};
+
 const normalizePrediction = (
     stored: Partial<APDPredictionTarget>,
     fallback: APDPredictionTarget
@@ -120,6 +151,9 @@ const normalizePrediction = (
     const rank = kind === 'differs' ? normalizeRank(stored.rank ?? fallback.rank) : undefined;
     const id =
         kind === 'over' || kind === 'under' ? `${kind}:${barrier}` : kind === 'differs' ? `differs:${rank}` : kind;
+    const signalQualificationDigit = isSignalQualificationDigitValid(kind, stored.signalQualificationDigit, barrier)
+        ? stored.signalQualificationDigit
+        : undefined;
     return {
         ...fallback,
         ...stored,
@@ -127,6 +161,7 @@ const normalizePrediction = (
         kind,
         barrier,
         rank,
+        signalQualificationDigit,
         enabled: stored.enabled ?? fallback.enabled,
         moneyManagement: {
             ...fallback.moneyManagement,

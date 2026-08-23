@@ -2,7 +2,7 @@ jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: {}
 
 import { DEFAULT_APD_CONFIG } from '../configuration';
 import { APDPatternEngine } from '../engine/pattern-engine';
-import type { APDConfig, APDTick } from '../types';
+import type { APDConfig, APDPredictionTarget, APDTick } from '../types';
 
 const ticksFromDigits = (digits: number[], startEpoch = 1_000): APDTick[] =>
     digits.map((digit, index) => ({ epoch: startEpoch + index, price: 100 + digit / 100, digit }));
@@ -26,7 +26,11 @@ const overThreeConfig = (): APDConfig => ({
     },
 });
 
-const createEngine = (symbol: string, config = overThreeConfig()) =>
+const createEngine = (
+    symbol: string,
+    config = overThreeConfig(),
+    options: { targets?: APDPredictionTarget[]; signalBindings?: Map<string, string[]> } = {}
+) =>
     new APDPatternEngine({
         sessionId: 'run-1',
         symbol,
@@ -34,8 +38,9 @@ const createEngine = (symbol: string, config = overThreeConfig()) =>
         historySize: config.historySize,
         duration: config.duration,
         maximumNormalRounds: config.maximumNormalRounds,
-        targets: config.predictions.filter(target => target.enabled),
+        targets: options.targets ?? config.predictions.filter(target => target.enabled),
         detector: config.detector,
+        signalBindings: options.signalBindings,
     });
 
 describe('APD pattern engine', () => {
@@ -81,5 +86,112 @@ describe('APD pattern engine', () => {
             engine.ingest(tick)
         );
         expect(engine.getPatterns().some(pattern => pattern.state === 'armed')).toBe(false);
+    });
+
+    it('emits identical self signals when a contract explicitly binds to its own qualification path', () => {
+        const engine = createEngine('MARKET_A', overThreeConfig(), {
+            signalBindings: new Map([['over:3', ['over:3']]]),
+        });
+        engine.seed(ticksFromDigits(Array.from({ length: 60 }, () => [0, 9, 8, 7]).flat()));
+        const signals = ticksFromDigits(Array.from({ length: 5 }, () => [0, 9, 8, 7]).flat(), 20_000).flatMap(tick =>
+            engine.ingest(tick)
+        );
+        expect(signals.length).toBeGreaterThan(0);
+        signals.forEach(signal => {
+            expect(signal.target.targetId).toBe('over:3');
+            expect(signal.target.barrier).toBe(3);
+        });
+    });
+
+    it('executes Over 2 while qualification runs on the Over 4 path', () => {
+        const prediction = {
+            ...DEFAULT_APD_CONFIG.predictions[0],
+            id: 'over:2',
+            kind: 'over' as const,
+            barrier: 2,
+            enabled: true,
+            signalQualificationDigit: 4,
+        };
+        const qualificationTarget = { ...prediction, id: 'over:4', barrier: 4, signalQualificationDigit: undefined };
+        const engine = createEngine('MARKET_A', overThreeConfig(), {
+            targets: [prediction, qualificationTarget],
+            signalBindings: new Map([['over:4', ['over:2']]]),
+        });
+        engine.seed(ticksFromDigits(Array.from({ length: 84 }, () => [0, 0, 0, 7, 7, 7, 9]).flat()));
+        expect(engine.getPatterns().some(pattern => pattern.targetId === 'over:4' && pattern.state === 'armed')).toBe(
+            true
+        );
+        const signals = ticksFromDigits(Array.from({ length: 14 }, () => [9, 0, 0, 0, 7, 7, 7]).flat(), 50_000).flatMap(
+            tick => engine.ingest(tick)
+        );
+        expect(signals.length).toBeGreaterThan(0);
+        signals.forEach(signal => {
+            expect(signal.patternId).toContain('over:4|');
+            expect(signal.target).toMatchObject({ targetId: 'over:2', kind: 'over', barrier: 2 });
+        });
+    });
+
+    it('executes Under 7 while qualification runs on the Under 4 path', () => {
+        const prediction = {
+            ...DEFAULT_APD_CONFIG.predictions[0],
+            id: 'under:7',
+            kind: 'under' as const,
+            barrier: 7,
+            enabled: true,
+            signalQualificationDigit: 4,
+        };
+        const qualificationTarget = { ...prediction, id: 'under:4', barrier: 4, signalQualificationDigit: undefined };
+        const engine = createEngine('MARKET_B', overThreeConfig(), {
+            targets: [prediction, qualificationTarget],
+            signalBindings: new Map([['under:4', ['under:7']]]),
+        });
+        engine.seed(ticksFromDigits(Array.from({ length: 84 }, () => [9, 9, 9, 1, 1, 1, 0]).flat()));
+        expect(engine.getPatterns().some(pattern => pattern.targetId === 'under:4' && pattern.state === 'armed')).toBe(
+            true
+        );
+        const signals = ticksFromDigits(Array.from({ length: 14 }, () => [0, 9, 9, 9, 1, 1, 1]).flat(), 70_000).flatMap(
+            tick => engine.ingest(tick)
+        );
+        expect(signals.length).toBeGreaterThan(0);
+        signals.forEach(signal => {
+            expect(signal.patternId).toContain('under:4|');
+            expect(signal.target).toMatchObject({ targetId: 'under:7', kind: 'under', barrier: 7 });
+        });
+    });
+
+    it('fans one qualified trigger out to every contract bound to that qualification digit without cross-talk', () => {
+        const makeOverPrediction = (barrier: number) => ({
+            ...DEFAULT_APD_CONFIG.predictions[0],
+            id: `over:${barrier}`,
+            kind: 'over' as const,
+            barrier,
+            enabled: true,
+            signalQualificationDigit: 4,
+        });
+        const overTwo = makeOverPrediction(2);
+        const overSix = makeOverPrediction(6);
+        const qualificationTarget = { ...overTwo, id: 'over:4', barrier: 4, signalQualificationDigit: undefined };
+        const engine = createEngine('MARKET_A', overThreeConfig(), {
+            targets: [overTwo, overSix, qualificationTarget],
+            signalBindings: new Map([['over:4', ['over:2', 'over:6']]]),
+        });
+        engine.seed(ticksFromDigits(Array.from({ length: 84 }, () => [0, 0, 0, 7, 7, 7, 9]).flat()));
+        const signals = ticksFromDigits(Array.from({ length: 7 }, () => [9, 0, 0, 0, 7, 7, 7]).flat(), 90_000).flatMap(
+            tick => engine.ingest(tick)
+        );
+        expect(signals.length).toBeGreaterThanOrEqual(2);
+        const executedIds = new Set(signals.map(signal => signal.target.targetId));
+        expect(Array.from(executedIds).sort()).toEqual(['over:2', 'over:6']);
+        signals.forEach(signal => {
+            expect(['over:2', 'over:6']).toContain(signal.target.targetId);
+            expect(signal.patternId).toContain('over:4|');
+        });
+        const activationIds = new Set(signals.map(signal => signal.activationId));
+        expect(activationIds.size).toBe(signals.length);
+        [overTwo, overSix].forEach(target => {
+            expect(target.id).toBe(`over:${target.barrier}`);
+            expect(target.barrier).not.toBe(4);
+            expect(target.signalQualificationDigit).toBe(4);
+        });
     });
 });

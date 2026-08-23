@@ -37,6 +37,7 @@ export interface APDPredictionTarget {
     kind: APDPredictionKind;
     barrier?: number;
     rank?: APDDiffersRank;
+    signalQualificationDigit?: number;
     moneyManagement: APDMoneyManagementConfig;
 }
 

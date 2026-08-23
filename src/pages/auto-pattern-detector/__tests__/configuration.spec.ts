@@ -5,6 +5,8 @@ import {
     evaluatePrediction,
     getAPDMarketGroup,
     getEnabledPredictions,
+    getSignalQualificationOptions,
+    getSignalQualificationTargetId,
     isAPDMarketEnabled,
     isAPDSignalQualityEligible,
     mergeAPDConfig,
@@ -103,6 +105,56 @@ describe('APD configuration', () => {
         expect(resolveRankedDigit(counts, 'least_2')).toBe(1);
         expect(resolveRankedDigit(counts, 'most_1')).toBe(2);
         expect(resolveRankedDigit(counts, 'most_2')).toBe(3);
+    });
+
+    it('links signal qualification to the prediction digit by default', () => {
+        DEFAULT_APD_CONFIG.predictions.forEach(target => {
+            expect(target.signalQualificationDigit).toBeUndefined();
+            expect(getSignalQualificationTargetId(target)).toBe(target.id);
+        });
+        const migrated = mergeAPDConfig({ predictions: [{ id: 'over:4', kind: 'over', barrier: 4, enabled: true }] });
+        expect(getSignalQualificationTargetId(migrated.predictions[0])).toBe('over:4');
+    });
+
+    it('keeps a valid custom signal qualification digit and strips invalid ones', () => {
+        const customOver = mergeAPDConfig({
+            predictions: [
+                {
+                    id: 'over:2',
+                    kind: 'over',
+                    barrier: 2,
+                    enabled: true,
+                    signalQualificationDigit: 4,
+                    moneyManagement: { ...DEFAULT_APD_CONFIG.predictions[0].moneyManagement },
+                },
+            ],
+        });
+        expect(customOver.predictions[0].signalQualificationDigit).toBe(4);
+        expect(customOver.predictions[0]).toMatchObject({ id: 'over:2', barrier: 2 });
+        expect(getSignalQualificationTargetId(customOver.predictions[0])).toBe('over:4');
+
+        const stripped = mergeAPDConfig({
+            predictions: [
+                {
+                    id: 'under:7',
+                    kind: 'under',
+                    barrier: 7,
+                    enabled: true,
+                    signalQualificationDigit: 0,
+                    moneyManagement: { ...DEFAULT_APD_CONFIG.predictions[0].moneyManagement },
+                },
+            ],
+        });
+        expect(stripped.predictions[0].signalQualificationDigit).toBeUndefined();
+        expect(getSignalQualificationTargetId(stripped.predictions[0])).toBe('under:7');
+    });
+
+    it('offers only same-direction qualification digits and never the prediction barrier itself', () => {
+        const overTwo = { ...DEFAULT_APD_CONFIG.predictions[0], id: 'over:2', kind: 'over' as const, barrier: 2 };
+        const underSeven = { ...DEFAULT_APD_CONFIG.predictions[0], id: 'under:7', kind: 'under' as const, barrier: 7 };
+        expect(getSignalQualificationOptions(overTwo)).toEqual([0, 1, 3, 4, 5, 6, 7, 8]);
+        expect(getSignalQualificationOptions(underSeven)).toEqual([1, 2, 3, 4, 5, 6, 8, 9]);
+        expect(getSignalQualificationOptions(DEFAULT_APD_CONFIG.predictions.find(t => t.id === 'even')!)).toEqual([]);
     });
 
     it('evaluates every supported prediction with exact digit semantics', () => {

@@ -13,6 +13,7 @@ import {
     contractTypeForPrediction,
     getEffectiveAPDBaseStake,
     getEnabledPredictions,
+    getSignalQualificationTargetId,
     isAPDMarketEnabled,
     isAPDSignalQualityEligible,
     validateAPDConfig,
@@ -136,6 +137,35 @@ const makeSessionId = (): string => `apd-${Date.now()}-${Math.random().toString(
 
 const roundMoney = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100;
 
+const collectSignalRouting = (
+    predictions: APDPredictionTarget[]
+): { targets: APDPredictionTarget[]; bindings: Map<string, string[]> } => {
+    const targets = [...predictions];
+    const knownIds = new Set(predictions.map(target => target.id));
+    const bindings = new Map<string, string[]>();
+    predictions.forEach(target => {
+        const qualificationId = getSignalQualificationTargetId(target);
+        const executors = bindings.get(qualificationId);
+        if (executors) executors.push(target.id);
+        else bindings.set(qualificationId, [target.id]);
+        if (qualificationId !== target.id && !knownIds.has(qualificationId)) {
+            knownIds.add(qualificationId);
+            const [kind, digit] = qualificationId.split(':');
+            targets.push({
+                ...target,
+                id: qualificationId,
+                kind: kind as APDPredictionTarget['kind'],
+                barrier: Number(digit),
+                rank: undefined,
+                signalQualificationDigit: undefined,
+                enabled: true,
+                moneyManagement: { ...target.moneyManagement },
+            });
+        }
+    });
+    return { targets, bindings };
+};
+
 const cloneSummary = (summary: APDSessionSummary): APDSessionSummary => ({
     ...summary,
     markets: summary.markets.map(market => ({
@@ -221,6 +251,7 @@ export class APDRuntime {
 
         this.installTransportHandlers();
         const enabledPredictions = getEnabledPredictions(this.config);
+        const { targets: enginePredictions, bindings: signalBindings } = collectSignalRouting(enabledPredictions);
         const discoveredMarkets = await discoverStrategyMarkets(
             Array.from(new Set(enabledPredictions.map(target => target.kind as PredictionSide)))
         );
@@ -229,15 +260,8 @@ export class APDRuntime {
         if (!markets.length) throw new Error('No supported digit markets are currently available.');
 
         markets.forEach(market => {
-            const supportedPredictions = enabledPredictions.filter(target =>
-                market.contractTypes.includes(
-                    contractTypeForPrediction({
-                        targetId: target.id,
-                        kind: target.kind,
-                        barrier: target.barrier,
-                        label: target.id,
-                    })
-                )
+            const supportedPredictions = enginePredictions.filter(target =>
+                market.contractTypes.includes(contractTypeForPrediction(target))
             );
             if (!supportedPredictions.length) return;
             const engine = new APDPatternEngine({
@@ -249,6 +273,7 @@ export class APDRuntime {
                 maximumNormalRounds: this.config!.maximumNormalRounds,
                 targets: supportedPredictions,
                 detector: this.config!.detector,
+                signalBindings,
                 onEvent: event => this.emit(event),
             });
             this.workers.set(market.symbol, {
