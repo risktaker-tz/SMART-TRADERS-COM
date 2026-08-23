@@ -8,7 +8,6 @@ import {
     checkSecondLeastToLeastCondition,
     clearHotProposalSubscriptions,
     ContractTypeConfig,
-    countDigitsRelativeToBarrier,
     DEFAULT_CONFIG,
     DEFAULT_SESSION,
     discoverDigitMarkets,
@@ -17,6 +16,7 @@ import {
     getLastDigitForSymbol,
     getPreferredAutoMarketCandidateIndex,
     getTickDelay,
+    getTrailingBarrierRunLength,
     isContinuousExecutionMode,
     isPurchaseBlocked,
     loadAllConfigs,
@@ -84,11 +84,11 @@ describe('Trading Lab entry condition', () => {
 });
 
 describe('Trading Lab digit barrier count trigger', () => {
-    const settings = (overrides: Partial<Parameters<typeof checkBarrierCountCondition>[2]> = {}) => ({
-        required: 3,
+    const settings = (overrides: Partial<Parameters<typeof checkBarrierCountCondition>[1]> = {}) => ({
+        required: 2,
         matchMode: 'or_more' as const,
         direction: 'below' as const,
-        barrier: 4,
+        barrier: 3,
         ...overrides,
     });
 
@@ -119,45 +119,63 @@ describe('Trading Lab digit barrier count trigger', () => {
         expect(restored.entryPoint.barrierDigit).toBe(4);
     });
 
-    it('counts only digits strictly below the barrier — the barrier itself never qualifies', () => {
-        const count = countDigitsRelativeToBarrier([9, 4, 3, 2, 1, 0, 4, 7], 'below', 4);
-
-        expect(count).toBe(4);
-        expect(checkBarrierCountCondition([9, 4, 3, 2, 1, 0, 4, 7], 100, settings({ required: 4 })).matched).toBe(true);
-        expect(checkBarrierCountCondition([9, 4, 3, 2, 1, 0, 4, 7], 100, settings({ required: 5 })).matched).toBe(false);
+    it('counts only digits strictly above/below the barrier — the barrier itself terminates the run', () => {
+        expect(getTrailingBarrierRunLength([9, 2, 1, 0], 'below', 3)).toBe(3);
+        expect(getTrailingBarrierRunLength([9, 2, 3, 1, 0], 'below', 3)).toBe(2);
+        expect(getTrailingBarrierRunLength([3, 7, 8, 9], 'above', 6)).toBe(3);
+        expect(getTrailingBarrierRunLength([7, 6, 9], 'above', 6)).toBe(1);
     });
 
-    it('counts only digits strictly above the barrier — the barrier itself never qualifies', () => {
-        const sample = [4, 5, 6, 7, 8, 9, 4, 3];
-
-        expect(countDigitsRelativeToBarrier(sample, 'above', 4)).toBe(5);
-        expect(checkBarrierCountCondition(sample, 100, settings({ direction: 'above', required: 5 })).matched).toBe(true);
-        expect(checkBarrierCountCondition(sample, 100, settings({ direction: 'above', required: 6 })).matched).toBe(false);
-    });
-
-    it("'or more' qualifies as soon as the threshold is reached or exceeded", () => {
-        const sample = [0, 1, 2, 3, 5];
-
-        expect(checkBarrierCountCondition(sample, 100, settings({ required: 3 })).qualifyingCount).toBe(4);
-        expect(checkBarrierCountCondition(sample, 100, settings({ required: 3 })).matched).toBe(true);
-        expect(checkBarrierCountCondition(sample, 100, settings({ required: 4 })).matched).toBe(true);
-        expect(checkBarrierCountCondition(sample, 100, settings({ required: 5 })).matched).toBe(false);
-    });
-
-    it("'exact' qualifies only on precisely the configured count", () => {
+    it("Test A — exact qualifies on the tick the running count reaches the user's threshold", () => {
         const exactSettings = settings({ matchMode: 'exact' });
 
-        expect(checkBarrierCountCondition([0, 1, 2, 8], 100, exactSettings).matched).toBe(true);
-        expect(checkBarrierCountCondition([0, 1, 2, 3, 8], 100, exactSettings).matched).toBe(false);
-        expect(checkBarrierCountCondition([0, 1, 8], 100, exactSettings).matched).toBe(false);
+        expect(checkBarrierCountCondition([8, 1], exactSettings).matched).toBe(false);
+        expect(checkBarrierCountCondition([8, 1, 2], exactSettings).matched).toBe(true);
+        expect(checkBarrierCountCondition([8, 1, 2, 0], exactSettings).matched).toBe(false);
+        expect(checkBarrierCountCondition([8, 3, 1], exactSettings).matched).toBe(false);
     });
 
-    it('evaluates only the configured trailing distribution window', () => {
-        const sample = [0, 0, 0, 0, 9, 9, 9, 9, 9, 9];
+    it('Test B — or-more stays armed once the minimum is reached but the run has not broken out', () => {
+        expect(checkBarrierCountCondition([8, 2, 1], settings()).matched).toBe(false);
+    });
 
-        expect(checkBarrierCountCondition(sample, 10, settings()).qualifyingCount).toBe(4);
-        expect(checkBarrierCountCondition(sample, 7, settings()).qualifyingCount).toBe(1);
-        expect(checkBarrierCountCondition(sample, 6, settings()).qualifyingCount).toBe(0);
+    it('Test C — or-more keeps tracking while the run continues beyond the minimum', () => {
+        expect(checkBarrierCountCondition([8, 2, 1, 0, 2], settings()).matched).toBe(false);
+    });
+
+    it('Test D — or-more qualifies exactly once when the breakout confirms a sufficient run', () => {
+        const breakout = checkBarrierCountCondition([8, 2, 1, 0, 6], settings());
+
+        expect(breakout.matched).toBe(true);
+        expect(breakout.qualifyingCount).toBe(3);
+        expect(checkBarrierCountCondition([8, 2, 1, 0, 6, 4], settings()).matched).toBe(false);
+        expect(checkBarrierCountCondition([8, 2, 1, 0, 6, 1], settings()).matched).toBe(false);
+    });
+
+    it('Test E — a breakout before the minimum never qualifies and the lifecycle re-arms', () => {
+        const insufficient = settings({ required: 3 });
+
+        expect(checkBarrierCountCondition([8, 1, 2, 7], insufficient).matched).toBe(false);
+        expect(checkBarrierCountCondition([8, 1, 2, 7, 5], insufficient).matched).toBe(false);
+        expect(checkBarrierCountCondition([8, 1, 2, 7, 1, 0, 2], insufficient).matched).toBe(false);
+
+        const confirmed = checkBarrierCountCondition([8, 1, 2, 7, 1, 0, 2, 9], insufficient);
+
+        expect(confirmed.matched).toBe(true);
+        expect(confirmed.qualifyingCount).toBe(3);
+    });
+
+    it('Test F — the same run/breakout lifecycle works symmetrically for ABOVE conditions', () => {
+        const aboveSettings = settings({ direction: 'above', barrier: 6 });
+
+        expect(checkBarrierCountCondition([3, 7], aboveSettings).matched).toBe(false);
+        expect(checkBarrierCountCondition([3, 7, 9], aboveSettings).matched).toBe(false);
+
+        const breakout = checkBarrierCountCondition([3, 7, 9, 4], aboveSettings);
+
+        expect(breakout.matched).toBe(true);
+        expect(breakout.qualifyingCount).toBe(2);
+        expect(checkBarrierCountCondition([3, 7, 6], settings({ matchMode: 'exact', direction: 'above', barrier: 6 })).matched).toBe(false);
     });
 });
 

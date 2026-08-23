@@ -971,44 +971,75 @@ export interface BarrierCountTriggerSettings {
 export interface BarrierCountEvaluation {
     matched: boolean;
     qualifyingCount: number;
-    sampleSize: number;
 }
 
 /**
- * Count the digits in the sample that sit strictly above/below the barrier.
- * The barrier digit itself never qualifies for either direction.
+ * Length of the trailing run of consecutive digits sitting strictly
+ * above/below the barrier. The barrier digit itself never qualifies for
+ * either direction, so it always terminates a run.
  */
-export function countDigitsRelativeToBarrier(
+export function getTrailingBarrierRunLength(
     digits: number[],
     direction: BarrierCountDirection,
     barrier: number,
 ): number {
-    return digits.filter(digit =>
-        direction === 'above' ? digit > barrier : digit < barrier,
-    ).length;
+    const qualifies = (digit: number): boolean =>
+        direction === 'above' ? digit > barrier : digit < barrier;
+    let run = 0;
+    for (let index = digits.length - 1; index >= 0 && qualifies(digits[index]); index -= 1) {
+        run += 1;
+    }
+    return run;
 }
 
 /**
  * Digit Barrier Count entry trigger.
  *
- * Answers one question over the observed digit window:
- * "Has the configured number of digits satisfied the ABOVE/BELOW barrier condition?"
+ * Tracks the live run of consecutive qualifying digits in the existing digit
+ * stream and answers one question per tick:
+ * "Has the configured ABOVE/BELOW count condition qualified for entry?"
  *
- * matchMode 'exact'   → qualifies only when the qualifying count equals the requirement
- * matchMode 'or_more' → qualifies once the qualifying count reaches or exceeds it
+ * matchMode 'exact'   → qualifies on the tick the ongoing run reaches the
+ *                       user's exact configured threshold.
+ * matchMode 'or_more' → reaching the threshold only arms the trigger; it
+ *                       qualifies when that same run breaks out of the
+ *                       barrier condition and the completed run length is
+ *                       greater than or equal to the threshold. The breakout
+ *                       digit itself never counts toward the run.
+ *
+ * Qualification is evaluated purely from the digit stream, so each completed
+ * sequence can produce at most one trigger event and the next qualification
+ * requires a fresh qualifying run.
  */
 export function checkBarrierCountCondition(
     digits: number[],
-    windowSize: number,
     settings: BarrierCountTriggerSettings,
 ): BarrierCountEvaluation {
-    const relevant = digits.slice(-Math.max(1, Math.floor(windowSize || 1)));
-    const qualifyingCount = countDigitsRelativeToBarrier(relevant, settings.direction, settings.barrier);
     const required = Math.max(1, Math.floor(settings.required || 1));
-    const matched = settings.matchMode === 'or_more'
-        ? qualifyingCount >= required
-        : qualifyingCount === required;
-    return { matched, qualifyingCount, sampleSize: relevant.length };
+    if (!digits.length) return { matched: false, qualifyingCount: 0 };
+
+    if (settings.matchMode === 'exact') {
+        const runLength = getTrailingBarrierRunLength(digits, settings.direction, settings.barrier);
+        return { matched: runLength === required, qualifyingCount: runLength };
+    }
+
+    // 'or_more': an ongoing run never qualifies — only a completed (broken-out) one can.
+    const latestDigit = digits[digits.length - 1];
+    const latestQualifies = settings.direction === 'above'
+        ? latestDigit > settings.barrier
+        : latestDigit < settings.barrier;
+    if (latestQualifies) {
+        return {
+            matched: false,
+            qualifyingCount: getTrailingBarrierRunLength(digits, settings.direction, settings.barrier),
+        };
+    }
+    const completedRun = getTrailingBarrierRunLength(
+        digits.slice(0, -1),
+        settings.direction,
+        settings.barrier,
+    );
+    return { matched: completedRun >= required, qualifyingCount: completedRun };
 }
 
 // ───────────── Entry Condition: Digit Distribution Analysis ─────────────

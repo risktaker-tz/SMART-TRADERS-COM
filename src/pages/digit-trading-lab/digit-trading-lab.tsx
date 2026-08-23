@@ -1451,7 +1451,7 @@ const DigitTradingLabInner = () => {
                     const ranked = getRankedDigitsFromDigits(digitsRef.current, entry.lookback, rank as PercentageRank);
                     matched = ranked?.[0] === latestDigit;
                 } else if (entry.digitTrigger === 'barrier_count') {
-                    matched = checkBarrierCountCondition(liveDigits, entry.lookback, {
+                    matched = checkBarrierCountCondition(liveDigits, {
                         required: entry.barrierCountRequired,
                         matchMode: entry.barrierCountMode,
                         direction: entry.barrierCountDirection,
@@ -7115,7 +7115,7 @@ const FixedEntryPointEditor: React.FC<{
                             {entry.digitTrigger === 'exact' && (
                                 <NumberField label='Trigger Digit' value={entry.digitValue} onChange={value => update({ digitValue: Math.round(value) })} min={0} max={9} step={1} />
                             )}
-                            {(entry.digitTrigger.includes('_')) && (
+                            {(entry.digitTrigger.includes('_') && entry.digitTrigger !== 'barrier_count') && (
                                 <NumberField label='Distribution Ticks' value={entry.lookback} onChange={value => update({ lookback: Math.max(10, Math.min(20000, Math.round(value))) })} min={10} max={20000} step={1} />
                             )}
                             {entry.digitTrigger === 'barrier_count' && (
