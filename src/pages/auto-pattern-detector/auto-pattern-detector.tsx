@@ -407,6 +407,10 @@ const AutoPatternDetector = mobxObserver(() => {
      * markets are never duplicated or rehydrated.
      */
     const marketGroupsKey = useMemo(() => JSON.stringify(config.marketGroups), [config.marketGroups]);
+    const summaryRef = useRef(summary);
+    useEffect(() => {
+        summaryRef.current = summary;
+    }, [summary]);
     useEffect(() => {
         if (!intelligenceReport.enabled) return; // disabled ⇒ deactivateLearning already ran
         let cancelled = false;
@@ -420,7 +424,12 @@ const AutoPatternDetector = mobxObserver(() => {
                         .filter(symbol => isAPDMarketEnabled(config, symbol));
                     if (markets.length) {
                         if (client.loginid) intelligenceService.setAuthenticatedUser(client.loginid);
-                        intelligenceService.activateMarkets(markets);
+                        // Symbols a LIVE session is already streaming must never
+                        // receive standalone subscriptions (no socket pressure).
+                        const apdStreamed = summaryRef.current.markets
+                            .filter(market => market.state !== 'disconnected')
+                            .map(market => market.symbol);
+                        intelligenceService.activateMarkets(markets, apdStreamed);
                         return;
                     }
                 } catch {

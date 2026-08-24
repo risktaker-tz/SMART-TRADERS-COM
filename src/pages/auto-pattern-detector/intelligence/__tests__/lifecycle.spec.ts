@@ -167,6 +167,27 @@ describe('continuous learning lifecycle', () => {
         expect(report.statusLabel.startsWith('Learning')).toBe(true);
     });
 
+    it('never duplicates subscriptions when AMI is enabled WHILE a session is already streaming', () => {
+        const stream = makeStream();
+        const service = new AdaptiveIntelligenceService({ marketStream: stream.marketStream });
+        // Trading started FIRST with learning OFF: the APD is already
+        // streaming both markets and no hand-off hooks ever ran.
+        service.setEnabled(true);
+        const controller = service.getController();
+        controller.hydrateMarket?.('R_10', 'V10', [], 4_000);
+        controller.hydrateMarket?.('R_100', 'V100', [], 4_000);
+
+        // NOW the user enables Adaptive Market Intelligence mid-session.
+        service.activateMarkets(['R_10', 'R_100'], ['R_10', 'R_100']);
+
+        // Zero standalone subscriptions for anything the session streams.
+        expect(stream.log.subscribe).toHaveLength(0);
+
+        // Ticks keep arriving through the session-shared path only.
+        minuteOfTicks(epochCursor).forEach(tick => stream.deliver('R_10', tick));
+        void controller;
+    });
+
     it('learns strictly inside the monitored-group scope and ignores out-of-scope markets', () => {
         const stream = makeStream();
         const service = new AdaptiveIntelligenceService({ marketStream: stream.marketStream });

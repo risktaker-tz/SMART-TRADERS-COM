@@ -179,9 +179,25 @@ export class AdaptiveIntelligenceService {
      * created once; standalone streams are opened only for symbols the APD is
      * not already feeding.
      */
-    activateMarkets(symbols: string[]): void {
+    /**
+     * Ensure continuous learning for the given markets. Called whenever the
+     * user enables Adaptive Market Intelligence or changes market selection —
+     * regardless of whether the APD trading session is running. Workers are
+     * created once; standalone streams are opened ONLY for symbols the APD
+     * session is not already streaming, so an active trading session can
+     * never receive duplicate subscriptions or added socket pressure.
+     */
+    activateMarkets(symbols: string[], apdStreamedSymbols: string[] = []): void {
         if (!this.enabled) return;
         try {
+            // Symbols currently streamed by a live APD session belong to the
+            // session's own subscriptions — mark them fed up-front so this
+            // layer never doubles-subscribes, whatever the enable order was.
+            apdStreamedSymbols.forEach(symbol => {
+                if (!symbols.includes(symbol)) return;
+                this.apdFedSymbols.add(symbol);
+                this.markApdFed(symbol);
+            });
             this.targetSymbols = new Set(symbols);
             this.learningScopeActive = true;
             symbols.forEach(symbol => {
