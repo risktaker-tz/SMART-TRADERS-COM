@@ -28,6 +28,12 @@ type PatternEngineOptions = {
     targets: APDPredictionTarget[];
     detector: APDDetectorConfig;
     signalBindings?: Map<string, string[]>;
+    /**
+     * Contract configurations for bound executors that are deliberately NOT
+     * analysis roots (advanced signal qualification). Used only to resolve the
+     * executed contract at trigger time — they never discover patterns.
+     */
+    executorTargetsById?: Map<string, APDPredictionTarget>;
     onEvent?: (event: APDEvent) => void;
 };
 
@@ -490,7 +496,8 @@ export class APDPatternEngine {
                 ? this.options.signalBindings.get(pattern.targetId) || []
                 : [pattern.targetId];
             executorIds.forEach(executorId => {
-                const targetConfig = this.targetById.get(executorId);
+                const targetConfig =
+                    this.targetById.get(executorId) ?? this.options.executorTargetsById?.get(executorId);
                 if (!targetConfig) return;
                 const currentTarget = resolvePredictionTarget(targetConfig, this.counts);
                 const activationId =

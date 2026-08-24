@@ -137,34 +137,75 @@ const makeSessionId = (): string => `apd-${Date.now()}-${Math.random().toString(
 
 const roundMoney = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100;
 
-const collectSignalRouting = (
+/**
+ * Builds the pattern engine's analysis plan.
+ *
+ * Baseline (commit a37c6ada behaviour): every prediction analyses its own
+ * user-configured barrier and executes itself.
+ *
+ * Advanced signal qualification: when a prediction carries an explicit
+ * qualification digit, the QUALIFICATION boundary becomes the sole analysis
+ * root for it — the prediction barrier is never self-analysed — while the
+ * trigger still purchases the user's own prediction contract. Executors are
+ * therefore returned separately so the engine can resolve their contract
+ * configuration at signal time without analysing them.
+ */
+export const collectSignalRouting = (
     predictions: APDPredictionTarget[]
-): { targets: APDPredictionTarget[]; bindings: Map<string, string[]> } => {
-    const targets = [...predictions];
-    const knownIds = new Set(predictions.map(target => target.id));
+): {
+    targets: APDPredictionTarget[];
+    bindings: Map<string, string[]>;
+    executorTargets: Map<string, APDPredictionTarget>;
+} => {
+    const targets: APDPredictionTarget[] = [];
+    const rootIds = new Set<string>();
     const bindings = new Map<string, string[]>();
+    const executorTargets = new Map<string, APDPredictionTarget>();
+    const synthesizedRoots = new Map<string, APDPredictionTarget>();
     predictions.forEach(target => {
         const qualificationId = getSignalQualificationTargetId(target);
         const executors = bindings.get(qualificationId);
         if (executors) executors.push(target.id);
         else bindings.set(qualificationId, [target.id]);
-        if (qualificationId !== target.id && !knownIds.has(qualificationId)) {
-            knownIds.add(qualificationId);
-            const [kind, digit] = qualificationId.split(':');
-            targets.push({
-                ...target,
-                id: qualificationId,
-                kind: kind as APDPredictionTarget['kind'],
-                barrier: Number(digit),
-                rank: undefined,
-                signalQualificationDigit: undefined,
-                signalQualificationKind: undefined,
-                enabled: true,
-                moneyManagement: { ...target.moneyManagement },
-            });
+        if (qualificationId !== target.id) {
+            // Advanced mode: this prediction is executed from its
+            // qualification analysis; it must never analyse itself.
+            executorTargets.set(target.id, target);
+            if (!rootIds.has(qualificationId)) {
+                if (!synthesizedRoots.has(qualificationId)) {
+                    const [kind, digit] = qualificationId.split(':');
+                    synthesizedRoots.set(qualificationId, {
+                        ...target,
+                        id: qualificationId,
+                        kind: kind as APDPredictionTarget['kind'],
+                        barrier: Number(digit),
+                        rank: undefined,
+                        signalQualificationDigit: undefined,
+                        signalQualificationKind: undefined,
+                        enabled: true,
+                        moneyManagement: { ...target.moneyManagement },
+                    });
+                }
+            }
         }
     });
-    return { targets, bindings };
+    predictions.forEach(target => {
+        const qualificationId = getSignalQualificationTargetId(target);
+        if (qualificationId === target.id) {
+            // Plain prediction — analyses its own barrier exactly as before.
+            if (!rootIds.has(target.id)) {
+                rootIds.add(target.id);
+                targets.push(target);
+            }
+        }
+    });
+    synthesizedRoots.forEach((root, id) => {
+        if (!rootIds.has(id)) {
+            rootIds.add(id);
+            targets.push(root);
+        }
+    });
+    return { targets, bindings, executorTargets };
 };
 
 const cloneSummary = (summary: APDSessionSummary): APDSessionSummary => ({
@@ -252,7 +293,11 @@ export class APDRuntime {
 
         this.installTransportHandlers();
         const enabledPredictions = getEnabledPredictions(this.config);
-        const { targets: enginePredictions, bindings: signalBindings } = collectSignalRouting(enabledPredictions);
+        const {
+            targets: enginePredictions,
+            bindings: signalBindings,
+            executorTargets,
+        } = collectSignalRouting(enabledPredictions);
         const discoveredMarkets = await discoverStrategyMarkets(
             Array.from(new Set(enabledPredictions.map(target => target.kind as PredictionSide)))
         );
@@ -261,10 +306,23 @@ export class APDRuntime {
         if (!markets.length) throw new Error('No supported digit markets are currently available.');
 
         markets.forEach(market => {
+            const marketContractTypes = new Set(market.contractTypes);
             const supportedPredictions = enginePredictions.filter(target =>
-                market.contractTypes.includes(contractTypeForPrediction(target))
+                marketContractTypes.has(contractTypeForPrediction(target))
             );
             if (!supportedPredictions.length) return;
+            const supportedRootIds = new Set(supportedPredictions.map(target => target.id));
+            // Executors may only ride on a root this market actually analyses,
+            // and their own contract type must be tradable on it as well.
+            const marketExecutorTargets = new Map<string, APDPredictionTarget>();
+            executorTargets.forEach((config, executorId) => {
+                if (
+                    supportedRootIds.has(getSignalQualificationTargetId(config)) &&
+                    marketContractTypes.has(contractTypeForPrediction(config))
+                ) {
+                    marketExecutorTargets.set(executorId, config);
+                }
+            });
             const engine = new APDPatternEngine({
                 sessionId: this.sessionId!,
                 symbol: market.symbol,
@@ -275,6 +333,7 @@ export class APDRuntime {
                 targets: supportedPredictions,
                 detector: this.config!.detector,
                 signalBindings,
+                executorTargetsById: marketExecutorTargets,
                 onEvent: event => this.emit(event),
             });
             this.workers.set(market.symbol, {
