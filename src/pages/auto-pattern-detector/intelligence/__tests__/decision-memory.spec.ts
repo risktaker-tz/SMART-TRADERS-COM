@@ -206,7 +206,9 @@ describe('Adaptive Decision Memory', () => {
 
         service.flush();
         const persisted = JSON.parse(window.localStorage.getItem(dataKeyFor(loginId)) || 'null');
-        const bucketEntries = Object.values(persisted.knowledge.R_10.buckets as Record<string, { outcomes: Array<{ k: string }> }>).flatMap(bucket => bucket.outcomes);
+        const bucketEntries = Object.values(
+            persisted.knowledge.R_10.buckets as Record<string, { outcomes: Array<{ k: string }> }>
+        ).flatMap(bucket => bucket.outcomes);
         expect(bucketEntries.some(entry => entry.k === 'shadow')).toBe(true);
     });
 
@@ -227,7 +229,9 @@ describe('Adaptive Decision Memory', () => {
 
         service.flush();
         const persisted = JSON.parse(window.localStorage.getItem(dataKeyFor(loginId)) || 'null');
-        const bucketEntries = Object.values(persisted.knowledge.R_10.buckets as Record<string, { outcomes: Array<{ k: string }> }>).flatMap(bucket => bucket.outcomes);
+        const bucketEntries = Object.values(
+            persisted.knowledge.R_10.buckets as Record<string, { outcomes: Array<{ k: string }> }>
+        ).flatMap(bucket => bucket.outcomes);
         expect(bucketEntries.filter(entry => entry.k === 'real').length).toBeGreaterThan(0);
     });
 
@@ -286,6 +290,25 @@ describe('Adaptive Decision Memory', () => {
         // 1000 hook invocations across 500 decisions must stay well under a
         // trading-critical budget; this is a loose CI-safe upper bound.
         expect(elapsed).toBeLessThan(2_000);
+    });
+
+    it('surfaces current executed-candidate activity and adapts time to server ticks', () => {
+        const { service } = startServiceWithMemory(seedNeutral);
+        const controller = service.getController();
+        const id = `act-${nextActivation++}`;
+        const epoch = START_EPOCH + 40;
+        controller.observeTick?.({ symbol: 'R_10', displayName: 'V10', tick: liveTick(epoch) });
+        const signal = makeSignal(epoch, id);
+        controller.observeSignals?.([signal]); // candidate seen
+        controller.assessSignal?.(signal); // allowed (neutral)
+        controller.executionStarted?.(signal, 0.35);
+        controller.settlementRecorded?.(signal, 0.6, 'contract-act');
+
+        const report = service.getStatusReport();
+        const kinds = report.markets[0].recentActivity.map(event => event.kind);
+        expect(kinds).toEqual(['signal_seen', 'executed', 'won']);
+        // Smart clock: derived from live exchange ticks, not the device clock.
+        expect(service.estimateServerNow()).toBeGreaterThanOrEqual(epoch * 1_000);
     });
 
     it('keeps four-hour reporting clean and exports one logical daily snapshot without mutating memory', () => {

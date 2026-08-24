@@ -218,6 +218,12 @@ export interface SignalAssessment {
     reasons: string[];
 }
 
+export interface MarketActivityEvent {
+    kind: 'signal_seen' | 'executed' | 'skipped' | 'won' | 'lost';
+    label: string;
+    at: number;
+}
+
 export interface MarketInsight {
     symbol: string;
     observations: number;
@@ -234,6 +240,8 @@ export interface MarketInsight {
         reliability: number;
         stance: AssessmentStance;
     }>;
+    /** Live trade/signal activity inside the current/latest minute window. */
+    recentActivity: MarketActivityEvent[];
 }
 
 // ── Decision audit & reporting ──

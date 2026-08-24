@@ -169,6 +169,37 @@ const intelligenceService = new AdaptiveIntelligenceService({
 });
 const intelligenceController = intelligenceService.getController();
 
+/**
+ * Relative age against the exchange-adjusted clock (document requirement):
+ * timestamps always render through the user's own timezone via standard
+ * locale APIs, while "ago" values are computed from live server tick time —
+ * so a wrong device clock can never make learning look stale or futuristic.
+ */
+const formatRelativeAge = (epochSeconds: number, nowMs: number): string => {
+    const ageSeconds = Math.max(0, Math.round(nowMs / 1_000 - epochSeconds));
+    if (ageSeconds < 90) return `${ageSeconds}s ago`;
+    const minutes = Math.round(ageSeconds / 60);
+    if (minutes < 90) return `${minutes}m ago`;
+    return `${Math.round(minutes / 60)}h ago`;
+};
+
+const describeActivity = (event: { kind: string; label: string }): string => {
+    switch (event.kind) {
+        case 'signal_seen':
+            return `APD candidate seen · ${event.label}`;
+        case 'executed':
+            return `Executed · ${event.label}`;
+        case 'skipped':
+            return `Skipped by Decision Control · ${event.label}`;
+        case 'won':
+            return `Settled · ${event.label}`;
+        case 'lost':
+            return `Settled · ${event.label}`;
+        default:
+            return event.label;
+    }
+};
+
 const INITIAL_SUMMARY: APDSessionSummary = {
     runState: 'stopped',
     sessionId: null,
@@ -396,6 +427,14 @@ const AutoPatternDetector = mobxObserver(() => {
             setSelectedIntelligenceMarket(intelligenceReport.markets[0].symbol);
         }
     }, [intelligenceReport.markets, selectedIntelligenceMarket]);
+
+    // Lightweight 1 Hz refresh so relative ages stay honest while visible.
+    const [, setAgeTick] = useState(0);
+    useEffect(() => {
+        if (!intelligenceReport.enabled) return;
+        const timer = setInterval(() => setAgeTick(value => value + 1), 1_000);
+        return () => clearInterval(timer);
+    }, [intelligenceReport.enabled]);
 
     /**
      * Continuous-learning lifecycle (document sections 5/9/35): the toggle —
@@ -1490,9 +1529,25 @@ const AutoPatternDetector = mobxObserver(() => {
                                 <>
                                     <time>
                                         Minute closed{' '}
-                                        {new Date(selectedMarketInsight.latestMinuteAt ?? 0).toLocaleTimeString()}
+                                        {new Date(selectedMarketInsight.latestMinuteAt ?? 0).toLocaleTimeString()} ·{' '}
+                                        {formatRelativeAge(
+                                            selectedMarketInsight.latestMinuteAt ?? 0,
+                                            intelligenceService.estimateServerNow()
+                                        )}
                                     </time>
                                     <p>{selectedMarketInsight.latestMinuteText}</p>
+                                    {selectedMarketInsight.recentActivity.length > 0 && (
+                                        <ul className='apd-intel__activity'>
+                                            {selectedMarketInsight.recentActivity.map((event, index) => (
+                                                <li
+                                                    key={`${event.kind}:${event.at}:${index}`}
+                                                    className={`apd-intel__activity-item apd-intel__activity-item--${event.kind}`}
+                                                >
+                                                    {describeActivity(event)}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    )}
                                 </>
                             ) : (
                                 <p className='apd-empty'>

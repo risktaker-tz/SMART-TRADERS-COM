@@ -20,6 +20,7 @@ import type {
     IntelligenceSnapshotFile,
     IntelligenceStatus,
     IntelligenceStatusReport,
+    MarketActivityEvent,
     MarketInsight,
     MinuteLearningSnapshot,
     SignalAssessment,
@@ -88,6 +89,10 @@ export class AdaptiveIntelligenceService {
     private learningScopeActive = false;
     private decisionLog: DecisionAuditEntry[] = [];
     private daily: DailyIntelligenceSnapshot | null = null;
+    private readonly liveActivity = new Map<string, MarketActivityEvent[]>();
+    /** Exchange-time estimate: last tick epoch + elapsed wall time since it. */
+    private lastServerTickEpochMs: number | null = null;
+    private lastServerTickWallClock = 0;
     private outcomesThisSession = 0;
     private conclusionsThisSession = 0;
     private dataIssue = false;
@@ -113,7 +118,14 @@ export class AdaptiveIntelligenceService {
             observeTick: input => this.guarded(() => this.handleTick(input.symbol, input.displayName, input.tick)),
             observeSignals: signals => this.guarded(() => this.handleSignals(signals)),
             assessSignal: signal => this.guarded(() => this.handleAssess(signal)) ?? null,
-            executionStarted: () => this.guarded(() => undefined),
+            executionStarted: signal =>
+                this.guarded(() => {
+                    this.pushActivity(signal.market, {
+                        kind: 'executed',
+                        label: signal.target.label,
+                        at: Date.now(),
+                    });
+                }),
             settlementRecorded: (signal, profit, contractId) =>
                 this.guarded(() => this.handleSettlement(signal, profit, contractId)),
         };
@@ -323,6 +335,7 @@ export class AdaptiveIntelligenceService {
 
     getStatusReport(): IntelligenceStatusReport {
         const status = this.computeStatus();
+        const now = this.estimateServerNow();
         const markets: MarketInsight[] = Array.from(this.workers.values()).map(worker => {
             const insight = this.knowledge.buildInsights(worker.symbol);
             const timeline = this.timelines.get(worker.symbol) ?? [];
@@ -335,6 +348,7 @@ export class AdaptiveIntelligenceService {
                 latestMinuteText: latest?.text ?? null,
                 timeline: [...timeline].reverse().slice(0, 10),
                 topRelationships: insight.topRelationships,
+                recentActivity: this.recentActivityFor(worker.symbol, now),
             };
         });
         return {
@@ -464,6 +478,41 @@ export class AdaptiveIntelligenceService {
         if (!this.isWithinLearningScope(symbol)) return; // unchecked group ⇒ ignore immediately
         const worker = this.ensureWorker(symbol, displayName);
         worker.ingestTick(tick);
+        // Exchange-time tracking (document requirement): the newest tick epoch
+        // is authoritative server truth. Ages render against this adjusted
+        // clock so a wrong device clock can never mislead the user.
+        const tickMs = tick.epoch * 1_000;
+        if (!this.lastServerTickEpochMs || tickMs > this.lastServerTickEpochMs) {
+            this.lastServerTickEpochMs = tickMs;
+            this.lastServerTickWallClock = Date.now();
+        }
+    }
+
+    /** Smart "now": exchange-derived when ticks flow, wall-clock otherwise. */
+    estimateServerNow(): number {
+        if (this.lastServerTickEpochMs === null) return Date.now();
+        const drift = Math.max(0, Date.now() - this.lastServerTickWallClock);
+        return this.lastServerTickEpochMs + drift;
+    }
+
+    private pushActivity(symbol: string, event: MarketActivityEvent): void {
+        const list = this.liveActivity.get(symbol) ?? [];
+        list.push(event);
+        while (list.length > 20) list.shift();
+        this.liveActivity.set(symbol, list);
+    }
+
+    private recentActivityFor(symbol: string, now: number): MarketActivityEvent[] {
+        const cutoff = now - 150_000; // current/latest minute window
+        return (this.liveActivity.get(symbol) ?? []).filter(event => event.at >= cutoff).slice(-6);
+    }
+
+    private noteSignalActivity(signal: APDSignal): void {
+        this.pushActivity(signal.market, {
+            kind: 'signal_seen',
+            label: signal.target.label,
+            at: Date.now(),
+        });
     }
 
     private handleSignals(signals: APDSignal[]): void {
@@ -473,6 +522,7 @@ export class AdaptiveIntelligenceService {
             const worker = this.workers.get(signal.market);
             if (!worker) return;
             this.knowledge.recordObservation(signal.market);
+            this.noteSignalActivity(signal);
             worker.observeSignals([signal]);
             const contextKey = worker.currentContextKey();
             const barrier = Number.isFinite(signal.target.barrier) ? Number(signal.target.barrier) : null;
@@ -527,6 +577,13 @@ export class AdaptiveIntelligenceService {
         }
 
         this.recordAudit(signal, context, evaluation);
+        if (evaluation.state === 'avoid') {
+            this.pushActivity(signal.market, {
+                kind: 'skipped',
+                label: signal.target.label,
+                at: Date.now(),
+            });
+        }
 
         if (evaluation.state === 'avoid' && context && !this.shadowRecorded.has(activationId)) {
             // Shadow observation with identical contract semantics (§17/18).
@@ -593,6 +650,11 @@ export class AdaptiveIntelligenceService {
                 'real'
             );
             this.outcomesThisSession += 1;
+            this.pushActivity(context.symbol, {
+                kind: profit > 0 ? 'won' : 'lost',
+                label: `${signal.target.label} (${profit >= 0 ? '+' : ''}${profit.toFixed(2)})`,
+                at: Date.now(),
+            });
             this.bumpDailyWindow(window => {
                 window.realOutcomes += 1;
             });

@@ -554,6 +554,30 @@
         margin-top: -0.6rem;
     }
 
+    &__activity {
+        margin: 0.4rem 0 0;
+        padding: 0.8rem;
+        list-style: none;
+        border: 1px solid var(--apd-border);
+        border-radius: 5px;
+        background: var(--apd-soft);
+
+        li {
+            padding: 0.25rem 0;
+            font-size: 1.2rem;
+        }
+    }
+
+    &__activity-item--executed,
+    &__activity-item--won {
+        color: #12805c;
+    }
+
+    &__activity-item--lost,
+    &__activity-item--skipped {
+        color: var(--apd-danger);
+    }
+
     &__latest {
         display: grid;
         gap: 0.8rem;
