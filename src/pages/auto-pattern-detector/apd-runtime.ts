@@ -9,7 +9,6 @@ import {
 import { APDExecutionArbiter } from './engine/execution-arbiter';
 import { APDPatternEngine } from './engine/pattern-engine';
 import { APDRecoveryLedgerStore, calculateSystematicRecoveryStake, makeRecoveryKey } from './engine/recovery-ledger';
-import type { APDIntelligenceController } from './intelligence/types';
 import {
     contractTypeForPrediction,
     getEffectiveAPDBaseStake,
@@ -66,12 +65,6 @@ type APDRuntimeDependencies = {
     onEvent: (event: APDEvent) => void;
     onContract: (contract: Record<string, unknown>) => void;
     onContractStatus: (contract: Record<string, unknown>) => void;
-    /**
-     * Optional Adaptive Market Intelligence observer. Absent, disabled or
-     * failing hooks leave every code path byte-identical to the protected
-     * baseline behaviour.
-     */
-    intelligence?: APDIntelligenceController;
 };
 
 type MarketWorker = {
@@ -235,10 +228,6 @@ export class APDRuntime {
         this.config = JSON.parse(JSON.stringify(config)) as APDConfig;
         this.sessionId = makeSessionId();
         this.controller = new AbortController();
-        this.dependencies.intelligence?.sessionStarted?.(
-            { historySize: this.config.historySize, duration: this.config.duration },
-            this.dependencies.getLoginId()
-        );
         this.workers.clear();
         this.recovery.clear();
         this.systematicRecovery = makeSystematicRecoveryState();
@@ -320,7 +309,6 @@ export class APDRuntime {
         if (this.summary.runState !== 'stopped') this.summary.runState = 'stopping';
         this.controller?.abort();
         this.controller = null;
-        this.dependencies.intelligence?.sessionStopped?.();
         this.arbiter.stop();
         this.clearSignalQueue();
         this.pendingImmediateRecoveries.clear();
@@ -452,14 +440,6 @@ export class APDRuntime {
         try {
             const history = await this.fetchHistory(worker.symbol, this.config!.historySize, sessionId, generation);
             if (!this.isWorkerCurrent(worker, sessionId, generation)) return;
-            // Share the already-fetched window with the optional learning
-            // observer so it never needs its own historical API requests.
-            this.dependencies.intelligence?.hydrateMarket?.(
-                worker.symbol,
-                worker.displayName,
-                history,
-                this.config!.historySize
-            );
             await yieldToRenderer();
             if (!this.isWorkerCurrent(worker, sessionId, generation)) return;
             worker.engine.seed(history);
@@ -564,13 +544,7 @@ export class APDRuntime {
         if (digit === null || !Number.isFinite(epoch) || !Number.isFinite(price)) return;
         worker.latestDigit = digit;
         worker.lastUpdatedAt = Date.now();
-        this.dependencies.intelligence?.observeTick?.({
-            symbol: worker.symbol,
-            displayName: worker.displayName,
-            tick: { digit, epoch, price },
-        });
         const signals = worker.engine.ingest({ digit, epoch, price });
-        if (signals.length) this.dependencies.intelligence?.observeSignals?.(signals);
         worker.state = worker.engine.getPatterns().some(pattern => pattern.state === 'armed') ? 'armed' : 'scanning';
         signals.forEach(signal => this.queueSignal(signal));
         this.syncMarketSummaries();
@@ -650,27 +624,6 @@ export class APDRuntime {
                 },
             });
             return;
-        }
-        if (!signal.isRecovery) {
-            const assessment = this.dependencies.intelligence?.assessSignal?.(signal);
-            if (assessment?.stance === 'cautionary') {
-                this.emit({
-                    name: 'APD_EXECUTION_REJECTED',
-                    timestamp: Date.now(),
-                    sessionId: signal.sessionId,
-                    market: signal.market,
-                    targetId: signal.target.targetId,
-                    activationId: signal.activationId,
-                    message:
-                        `${signal.marketName}: Adaptive Market Intelligence advises caution and held this setup back; normal scanning continues. ${assessment.reasons[0] || ''}`.trim(),
-                    details: {
-                        adaptiveStance: assessment.stance,
-                        adaptiveReliability: assessment.reliability,
-                        adaptiveSampleCount: assessment.sampleCount,
-                    },
-                });
-                return;
-            }
         }
         const recoveryKey = signal.recoveryKey || makeRecoveryKey(signal.market, signal.target);
         if (config.recoveryMode === 'immediate' && signal.isRecovery && !this.immediateRecoveryOwnerKey) {
@@ -938,7 +891,6 @@ export class APDRuntime {
             transaction_ids: result.transaction_ids,
         };
         this.dependencies.onContract(initialContract);
-        this.dependencies.intelligence?.executionStarted?.(signal, stake);
         this.emit({
             name: 'APD_EXECUTION_PURCHASED',
             timestamp: Date.now(),
@@ -1004,7 +956,6 @@ export class APDRuntime {
         };
         this.dependencies.onContract(settledContract);
         this.dependencies.onContractStatus(settledContract);
-        this.dependencies.intelligence?.settlementRecorded?.(signal, profit, contractId);
         const isCurrentSession = this.isSessionActive(signal.sessionId);
         if (!isCurrentSession) return;
         const config = this.config!;

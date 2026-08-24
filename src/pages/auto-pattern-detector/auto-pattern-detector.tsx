@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, BrainCircuit, Download, Plus, Radar, RotateCcw, ShieldCheck, Square, Trash2, X } from 'lucide-react';
+import { Activity, Plus, Radar, RotateCcw, ShieldCheck, Square, Trash2, X } from 'lucide-react';
 import { reaction } from 'mobx';
 import { observer as mobxObserver } from 'mobx-react-lite';
 import Text from '@/components/shared_ui/text';
@@ -13,13 +13,10 @@ import {
     CWR_RECOVERY_OPTIONS,
     getCwrRecoveryDefaultParam,
     getCwrRecoveryParamLabel,
-    getLastDigitForSymbol,
     getMmDefaultParam,
     getMmParamLabel,
     MM_TYPE_OPTIONS,
 } from '../digit-trading-lab/digit-trading-engine';
-import { AdaptiveIntelligenceService } from './intelligence/service';
-import type { IntelligenceStatusReport } from './intelligence/types';
 import { APDRuntime, type DerivApi } from './apd-runtime';
 import {
     APD_MARKET_GROUP_OPTIONS,
@@ -42,40 +39,9 @@ import type {
     APDPredictionKind,
     APDPredictionTarget,
     APDSessionSummary,
-    APDTick,
 } from './types';
 import '../analysis-tool/tabs/advanced-candle-master-filters/advanced-candle-master-filters.scss';
 import './auto-pattern-detector.scss';
-
-/**
- * Bounded, rate-safe historical fetch used only when Adaptive Market
- * Intelligence is switched on mid-session without an APD-provided snapshot.
- * One request per market, deduplicated and spaced by the service governor.
- */
-const intelligenceHydrator = async (symbol: string, count: number): Promise<APDTick[]> => {
-    const api = api_base.api as unknown as DerivApi | undefined;
-    if (!api) return [];
-    const response = await api.send({
-        ticks_history: symbol,
-        end: 'latest',
-        style: 'ticks',
-        count: Math.min(1_000, Math.max(100, count)),
-        adjust_start_time: 1,
-    });
-    if (response?.error || !response?.history?.prices?.length) return [];
-    const times = response.history.times || [];
-    const rows: APDTick[] = [];
-    response.history.prices.forEach((quote, index) => {
-        const digit = getLastDigitForSymbol(quote, symbol);
-        const epoch = Number(times[index]);
-        const price = Number(quote);
-        if (digit !== null && Number.isFinite(epoch) && Number.isFinite(price)) rows.push({ digit, epoch, price });
-    });
-    return rows.sort((left, right) => left.epoch - right.epoch);
-};
-
-const intelligenceService = new AdaptiveIntelligenceService({ hydrator: intelligenceHydrator });
-const intelligenceController = intelligenceService.getController();
 
 const INITIAL_SUMMARY: APDSessionSummary = {
     runState: 'stopped',
@@ -175,9 +141,6 @@ const AutoPatternDetector = mobxObserver(() => {
     const [newBarrier, setNewBarrier] = useState(4);
     const [newRank, setNewRank] = useState<APDDiffersRank>('least_2');
     const [isContractPickerOpen, setIsContractPickerOpen] = useState(false);
-    const [intelligenceReport, setIntelligenceReport] = useState<IntelligenceStatusReport>(() =>
-        intelligenceService.getStatusReport()
-    );
     const runtimeRef = useRef<APDRuntime | null>(null);
     const runningRef = useRef(false);
 
@@ -243,7 +206,6 @@ const AutoPatternDetector = mobxObserver(() => {
             },
             onContract: contract => safeEmit('bot.contract', contract),
             onContractStatus: contract => safeEmit('contract.status', contract),
-            intelligence: intelligenceController,
         });
         runtimeRef.current = runtime;
         return () => {
@@ -281,49 +243,6 @@ const AutoPatternDetector = mobxObserver(() => {
             stopFromStage();
         };
     }, [run_panel]);
-
-    useEffect(() => {
-        const unsubscribe = intelligenceService.subscribe(() =>
-            setIntelligenceReport(intelligenceService.getStatusReport())
-        );
-        intelligenceService.onNotice(message => {
-            setEvents(previous =>
-                [{ name: 'APD_INTELLIGENCE', timestamp: Date.now(), message }, ...previous].slice(0, 200)
-            );
-        });
-        return () => {
-            unsubscribe();
-            intelligenceService.onNotice(null);
-            intelligenceService.flush();
-        };
-    }, []);
-
-    const handleIntelligenceToggle = (checked: boolean) => {
-        intelligenceService.setEnabled(checked);
-        setIntelligenceReport(intelligenceService.getStatusReport());
-    };
-
-    const handleIntelligenceExport = () => {
-        try {
-            const blob = new Blob([JSON.stringify(intelligenceService.exportSnapshot(), null, 4)], {
-                type: 'application/json',
-            });
-            const url = URL.createObjectURL(blob);
-            const anchor = document.createElement('a');
-            anchor.href = url;
-            anchor.download = `apd-intelligence-snapshot-${new Date().toISOString().slice(0, 10)}.json`;
-            anchor.click();
-            URL.revokeObjectURL(url);
-        } catch {
-            /* export is best-effort */
-        }
-    };
-
-    const handleIntelligenceClear = () => {
-        if (!window.confirm('Clear all learned Adaptive Market Intelligence data? This cannot be undone.')) return;
-        intelligenceService.clearLearnedData();
-        setIntelligenceReport(intelligenceService.getStatusReport());
-    };
 
     const updateConfig = <K extends keyof APDConfig>(key: K, value: APDConfig[K]) => {
         if (isRunning) return;
@@ -1206,119 +1125,6 @@ const AutoPatternDetector = mobxObserver(() => {
                             }
                         />
                     </label>
-                </div>
-            </details>
-
-            <details className='apd-section apd-intel'>
-                <summary>
-                    <span>
-                        <BrainCircuit size={20} />
-                        Adaptive Market Intelligence
-                    </span>
-                    <strong>{intelligenceReport.enabled ? intelligenceReport.statusLabel : 'Off'}</strong>
-                </summary>
-                <div className='apd-intel__body'>
-                    <div className='apd-intel__controls'>
-                        <label className='apd-toggle'>
-                            <input
-                                type='checkbox'
-                                checked={intelligenceReport.enabled}
-                                onChange={event => handleIntelligenceToggle(event.target.checked)}
-                            />
-                            <span />
-                            Learn from live markets
-                        </label>
-                        <div className='apd-intel__actions'>
-                            <button
-                                type='button'
-                                className='apd-button apd-button--quiet'
-                                disabled={!intelligenceReport.enabled}
-                                onClick={handleIntelligenceExport}
-                            >
-                                <Download size={15} /> Export snapshot
-                            </button>
-                            <button
-                                type='button'
-                                className='apd-button apd-button--quiet'
-                                disabled={!intelligenceReport.enabled}
-                                onClick={handleIntelligenceClear}
-                            >
-                                <Trash2 size={15} /> Clear learned data
-                            </button>
-                        </div>
-                    </div>
-                    <p className='apd-intel__headline'>{intelligenceReport.headline}</p>
-                    {intelligenceReport.markets.length ? (
-                        <div className='apd-market-table apd-intel__markets' role='table'>
-                            <div className='apd-market-table__head' role='row'>
-                                <span>Market</span>
-                                <span>Observations</span>
-                                <span>Outcomes</span>
-                                <span>Ticks</span>
-                                <span>What was learned</span>
-                            </div>
-                            {intelligenceReport.markets.map(market => (
-                                <div className='apd-market-table__row' role='row' key={market.symbol}>
-                                    <span>
-                                        <strong>{market.symbol}</strong>
-                                        <small>
-                                            {market.topBuckets.length} learned setup
-                                            {market.topBuckets.length === 1 ? '' : 's'}
-                                        </small>
-                                    </span>
-                                    <span>{market.observationCount}</span>
-                                    <span>{market.resolvedOutcomeCount}</span>
-                                    <span>{market.tickCount}</span>
-                                    <span>
-                                        {market.topBuckets.length ? (
-                                            <ul className='apd-intel__insights'>
-                                                {market.topBuckets.slice(0, 2).map(bucket => (
-                                                    <li
-                                                        key={bucket.key}
-                                                        className={`apd-intel__insight apd-intel__insight--${bucket.stance}`}
-                                                    >
-                                                        {bucket.summary} · {(bucket.recentWinRate * 100).toFixed(0)}%
-                                                        recent across ~{bucket.sampleCount} outcomes.
-                                                    </li>
-                                                ))}
-                                            </ul>
-                                        ) : (
-                                            'Collecting evidence for this market.'
-                                        )}
-                                    </span>
-                                </div>
-                            ))}
-                        </div>
-                    ) : (
-                        <div className='apd-empty'>
-                            Start APD with this feature enabled to begin observing your markets independently.
-                        </div>
-                    )}
-                    <details className='apd-intel__advanced'>
-                        <summary>Advanced details</summary>
-                        {(() => {
-                            const settlements = intelligenceService.getRecentSettlements();
-                            return settlements.length ? (
-                                <ul className='apd-intel__settlements'>
-                                    {settlements.slice(0, 10).map(settlement => (
-                                        <li key={`${settlement.contractId}:${settlement.timestamp}`}>
-                                            <time>{new Date(settlement.timestamp).toLocaleTimeString()}</time>
-                                            {settlement.market} · {settlement.label} ·{' '}
-                                            <strong className={settlement.win ? 'is-positive' : 'is-negative'}>
-                                                {settlement.profit.toFixed(2)}
-                                            </strong>
-                                        </li>
-                                    ))}
-                                </ul>
-                            ) : (
-                                <p>No settled trades recorded for this session yet.</p>
-                            );
-                        })()}
-                        <p>
-                            Evidence is scored with recency-decayed statistics: consistently performing setups keep a
-                            stronger voice, while setups whose recent results deteriorate gradually lose influence.
-                        </p>
-                    </details>
                 </div>
             </details>
 

@@ -150,8 +150,7 @@ export type APDEventName =
     | 'APD_TRADE_SETTLED'
     | 'APD_RECOVERY_ACTIVATED'
     | 'APD_RECOVERY_CLEARED'
-    | 'APD_SESSION_STOPPED'
-    | 'APD_INTELLIGENCE';
+    | 'APD_SESSION_STOPPED';
 
 export interface APDEvent {
     name: APDEventName;
