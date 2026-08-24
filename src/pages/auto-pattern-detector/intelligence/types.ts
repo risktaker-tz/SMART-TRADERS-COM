@@ -242,6 +242,8 @@ export interface MarketInsight {
     }>;
     /** Live trade/signal activity inside the current/latest minute window. */
     recentActivity: MarketActivityEvent[];
+    /** Last known REAL execution on this market (epoch ms) — survives beyond the current minute. */
+    lastExecutedAt: number | null;
 }
 
 // ── Decision audit & reporting ──

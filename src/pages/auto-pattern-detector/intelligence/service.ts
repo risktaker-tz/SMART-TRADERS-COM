@@ -90,6 +90,8 @@ export class AdaptiveIntelligenceService {
     private decisionLog: DecisionAuditEntry[] = [];
     private daily: DailyIntelligenceSnapshot | null = null;
     private readonly liveActivity = new Map<string, MarketActivityEvent[]>();
+    /** Last known real execution per market — the card's preferred focus. */
+    private readonly lastExecutedBySymbol = new Map<string, number>();
     /** Exchange-time estimate: last tick epoch + elapsed wall time since it. */
     private lastServerTickEpochMs: number | null = null;
     private lastServerTickWallClock = 0;
@@ -120,6 +122,7 @@ export class AdaptiveIntelligenceService {
             assessSignal: signal => this.guarded(() => this.handleAssess(signal)) ?? null,
             executionStarted: signal =>
                 this.guarded(() => {
+                    this.lastExecutedBySymbol.set(signal.market, Date.now());
                     this.pushActivity(signal.market, {
                         kind: 'executed',
                         label: signal.target.label,
@@ -349,6 +352,7 @@ export class AdaptiveIntelligenceService {
                 timeline: [...timeline].reverse().slice(0, 10),
                 topRelationships: insight.topRelationships,
                 recentActivity: this.recentActivityFor(worker.symbol, now),
+                lastExecutedAt: this.lastExecutedBySymbol.get(worker.symbol) ?? null,
             };
         });
         return {
@@ -642,6 +646,7 @@ export class AdaptiveIntelligenceService {
         const context = this.activationContexts.get(signal.activationId);
         if (context && this.isWithinLearningScope(context.symbol) && !this.realSettled.has(signal.activationId)) {
             this.realSettled.add(signal.activationId);
+            this.lastExecutedBySymbol.set(context.symbol, Date.now());
             this.knowledge.recordOutcome(
                 context.symbol,
                 `${context.contextKey}|${context.setupKey}`,

@@ -554,6 +554,13 @@
         margin-top: -0.6rem;
     }
 
+    .apd-intel__stale,
+    time.apd-intel__stale {
+        display: block;
+        color: var(--apd-muted);
+        font-style: italic;
+    }
+
     &__activity {
         margin: 0.4rem 0 0;
         padding: 0.8rem;

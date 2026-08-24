@@ -548,6 +548,32 @@ const AutoPatternDetector = mobxObserver(() => {
         intelligenceReport.markets[0] ??
         null;
 
+    /**
+     * Prefer the market with the LATEST KNOWN EXECUTED candidate: while the
+     * intelligence keeps learning continuously, executions may be sparse — so
+     * when the current minute has no execution, the card follows the most
+     * recent executed market on record instead of an unrelated one. Manual
+     * selection still wins until another execution occurs elsewhere.
+     */
+    const lastFollowedActivityRef = useRef(0);
+    useEffect(() => {
+        let newest: { symbol: string; at: number } | null = null;
+        intelligenceReport.markets.forEach(market => {
+            if (market.lastExecutedAt && (!newest || market.lastExecutedAt > newest.at)) {
+                newest = { symbol: market.symbol, at: market.lastExecutedAt };
+            }
+            market.recentActivity.forEach(event => {
+                if (event.kind === 'signal_seen') return; // executions matter most
+                if (!newest || event.at > newest.at) newest = { symbol: market.symbol, at: event.at };
+            });
+        });
+        const latestExecution = newest as { symbol: string; at: number } | null;
+        if (latestExecution && latestExecution.at > lastFollowedActivityRef.current) {
+            lastFollowedActivityRef.current = latestExecution.at;
+            setSelectedIntelligenceMarket(latestExecution.symbol);
+        }
+    }, [intelligenceReport.markets]);
+
     const updateConfig = <K extends keyof APDConfig>(key: K, value: APDConfig[K]) => {
         if (isRunning) return;
         setConfig(previous => mergeAPDConfig({ ...previous, [key]: value }));
@@ -1525,36 +1551,54 @@ const AutoPatternDetector = mobxObserver(() => {
                                 </small>
                             </div>
                             <h4>Latest Minute Intelligence</h4>
-                            {selectedMarketInsight.latestMinuteText ? (
-                                <>
-                                    <time>
-                                        Minute closed{' '}
-                                        {new Date(selectedMarketInsight.latestMinuteAt ?? 0).toLocaleTimeString()} ·{' '}
-                                        {formatRelativeAge(
-                                            selectedMarketInsight.latestMinuteAt ?? 0,
-                                            intelligenceService.estimateServerNow()
+                            {(() => {
+                                // Exchange-adjusted clock: the authoritative
+                                // "now" per user timezone, immune to wrong
+                                // device clocks (document requirement).
+                                const serverNow = intelligenceService.estimateServerNow();
+                                const currentMinuteStart = Math.floor(serverNow / 60_000) * 60_000;
+                                const closesIn = Math.max(
+                                    0,
+                                    Math.round((currentMinuteStart + 60_000 - serverNow) / 1_000)
+                                );
+                                const latestAt = selectedMarketInsight.latestMinuteAt ?? null;
+                                const isFresh = latestAt !== null && serverNow / 1_000 - latestAt <= 120;
+                                return (
+                                    <>
+                                        <time>
+                                            Current minute {new Date(currentMinuteStart).toLocaleTimeString()} · closes
+                                            in {closesIn}s
+                                        </time>
+                                        {selectedMarketInsight.latestMinuteText ? (
+                                            <>
+                                                <time className={isFresh ? '' : 'apd-intel__stale'}>
+                                                    {isFresh
+                                                        ? `Minute closed ${new Date(latestAt ?? 0).toLocaleTimeString()} · ${formatRelativeAge(latestAt ?? 0, serverNow)}`
+                                                        : `Saved intelligence from ${new Date(latestAt ?? 0).toLocaleTimeString()} (${formatRelativeAge(latestAt ?? 0, serverNow)}) — live minute building above`}
+                                                </time>
+                                                <p>{selectedMarketInsight.latestMinuteText}</p>
+                                            </>
+                                        ) : (
+                                            <p className='apd-empty'>
+                                                No completed minute yet — conclusions appear here at every one-minute
+                                                close while learning is on.
+                                            </p>
                                         )}
-                                    </time>
-                                    <p>{selectedMarketInsight.latestMinuteText}</p>
-                                    {selectedMarketInsight.recentActivity.length > 0 && (
-                                        <ul className='apd-intel__activity'>
-                                            {selectedMarketInsight.recentActivity.map((event, index) => (
-                                                <li
-                                                    key={`${event.kind}:${event.at}:${index}`}
-                                                    className={`apd-intel__activity-item apd-intel__activity-item--${event.kind}`}
-                                                >
-                                                    {describeActivity(event)}
-                                                </li>
-                                            ))}
-                                        </ul>
-                                    )}
-                                </>
-                            ) : (
-                                <p className='apd-empty'>
-                                    No completed minute yet — conclusions appear here at every one-minute close while
-                                    learning is on.
-                                </p>
-                            )}
+                                        {selectedMarketInsight.recentActivity.length > 0 && (
+                                            <ul className='apd-intel__activity'>
+                                                {selectedMarketInsight.recentActivity.map((event, index) => (
+                                                    <li
+                                                        key={`${event.kind}:${event.at}:${index}`}
+                                                        className={`apd-intel__activity-item apd-intel__activity-item--${event.kind}`}
+                                                    >
+                                                        {describeActivity(event)}
+                                                    </li>
+                                                ))}
+                                            </ul>
+                                        )}
+                                    </>
+                                );
+                            })()}
                             {selectedMarketInsight.timeline.length > 1 && (
                                 <details className='apd-intel__timeline'>
                                     <summary>Minute timeline ({selectedMarketInsight.timeline.length})</summary>

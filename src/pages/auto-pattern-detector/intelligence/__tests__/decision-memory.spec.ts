@@ -311,6 +311,25 @@ describe('Adaptive Decision Memory', () => {
         expect(service.estimateServerNow()).toBeGreaterThanOrEqual(epoch * 1_000);
     });
 
+    it('remembers the latest known executed market even after the current minute passes', () => {
+        const { service } = startServiceWithMemory(seedNeutral);
+        const controller = service.getController();
+        const executedOnR_100 = makeSignal(START_EPOCH, `last-exec-${nextActivation++}`);
+        (executedOnR_100 as unknown as { market: string }).market = 'R_100';
+        controller.observeTick?.({ symbol: 'R_100', displayName: 'V100', tick: liveTick(START_EPOCH) });
+        controller.executionStarted?.(executedOnR_100, 0.35);
+        controller.settlementRecorded?.(executedOnR_100, -0.35, 'contract-old');
+
+        // Long after that minute: a fresh signal on another market must NOT
+        // outrank the last known execution for card focus.
+        controller.observeSignals?.([makeSignal(START_EPOCH + 9_000, 'later-signal')]);
+
+        const r100 = service.getStatusReport().markets.find(market => market.symbol === 'R_100');
+        expect(r100?.lastExecutedAt ?? 0).toBeGreaterThan(0);
+        const r10 = service.getStatusReport().markets.find(market => market.symbol === 'R_10');
+        expect(r10?.lastExecutedAt ?? 0).toBe(0);
+    });
+
     it('keeps four-hour reporting clean and exports one logical daily snapshot without mutating memory', () => {
         const { service } = startServiceWithMemory();
         const controller = service.getController();
