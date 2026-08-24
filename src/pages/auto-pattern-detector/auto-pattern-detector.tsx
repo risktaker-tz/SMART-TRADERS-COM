@@ -1564,12 +1564,13 @@ const AutoPatternDetector = mobxObserver(() => {
                                 // The last closed candle is, by definition, the
                                 // minute boundary immediately before the live
                                 // one — always exchange time, rendered in the
-                                // user's timezone. Its age shows ONLY the
-                                // seconds since that close.
+                                // user's timezone. Its age counts ONLY the
+                                // seconds elapsed inside the current minute
+                                // (0–59, since each candle is 60 seconds).
                                 const lastClosedMs = currentMinuteStart - 60_000;
-                                const secondsSinceClose = Math.max(
-                                    0,
-                                    Math.round((serverNow - lastClosedMs) / 1_000)
+                                const secondsSinceClose = Math.min(
+                                    59,
+                                    Math.max(0, Math.round((serverNow - currentMinuteStart) / 1_000))
                                 );
                                 const latestSec = selectedMarketInsight.latestMinuteAt ?? null;
                                 const latestMs = latestSec !== null ? latestSec * 1_000 : null;
