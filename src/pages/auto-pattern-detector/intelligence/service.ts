@@ -29,13 +29,23 @@ import { INTELLIGENCE_STATUS_LABELS } from './types';
 const TIMELINE_CAP = 30;
 const DECISION_LOG_CAP = 200;
 const ACTIVATION_CONTEXT_CAP = 600;
-const FEATURE_WARMUP_MINUTES = 60;
 const SAVE_DEBOUNCE_MS = 2_000;
 const FOUR_HOUR_MS = 4 * 60 * 60 * 1_000;
 
 export interface ServiceDependencies {
     /** Optional bounded hydrator for mid-session enablement (rate-governed). */
     hydrator?: (symbol: string, count: number) => Promise<APDTick[]>;
+    /**
+     * Optional standalone market-stream dependency used when learning is
+     * active while the APD trading session is stopped. Implemented over the
+     * application's existing shared WebSocket by the host component — never a
+     * new connection per market. The service hands symbols off to (and reclaims
+     * them from) the APD-owned stream so any symbol is subscribed at most once.
+     */
+    marketStream?: {
+        subscribe: (symbol: string, onTick: (tick: APDTick) => void) => void;
+        unsubscribe: (symbol: string) => void;
+    };
 }
 
 interface ActivationContext {
@@ -68,6 +78,14 @@ export class AdaptiveIntelligenceService {
     private readonly decidedEvaluations = new Map<string, SignalAssessment>();
     private readonly realSettled = new Set<string>();
     private readonly shadowRecorded = new Set<string>();
+    /** Symbols currently streamed by the APD trading session (shared feed). */
+    private readonly apdFedSymbols = new Set<string>();
+    /** Symbols this service feeds standalone while APD is not streaming them. */
+    private readonly standaloneFedSymbols = new Set<string>();
+    /** Markets the user's current configuration wants under continuous learning. */
+    private targetSymbols = new Set<string>();
+    /** True once the user's group selection has defined a learning scope. */
+    private learningScopeActive = false;
     private decisionLog: DecisionAuditEntry[] = [];
     private daily: DailyIntelligenceSnapshot | null = null;
     private outcomesThisSession = 0;
@@ -152,6 +170,118 @@ export class AdaptiveIntelligenceService {
         return this.daily;
     }
 
+    // ── Continuous-learning lifecycle (independent of APD Start/Stop) ──
+
+    /**
+     * Ensure continuous learning for the given markets. Called whenever the
+     * user enables Adaptive Market Intelligence or changes market selection —
+     * regardless of whether the APD trading session is running. Workers are
+     * created once; standalone streams are opened only for symbols the APD is
+     * not already feeding.
+     */
+    activateMarkets(symbols: string[]): void {
+        if (!this.enabled) return;
+        try {
+            this.targetSymbols = new Set(symbols);
+            this.learningScopeActive = true;
+            symbols.forEach(symbol => {
+                this.ensureWorker(symbol, symbol);
+                if (!this.apdFedSymbols.has(symbol)) this.ensureStandaloneFeed(symbol);
+            });
+            // Release feeds for markets that left the user's selection.
+            Array.from(this.standaloneFedSymbols).forEach(symbol => {
+                if (!this.targetSymbols.has(symbol)) this.releaseStandaloneFeed(symbol);
+            });
+            this.lastUpdatedAt = Date.now();
+            this.notifyReportListeners();
+        } catch {
+            this.dataIssue = true;
+            this.notifyReportListeners();
+        }
+    }
+
+    /**
+     * Stop the optional learning lifecycle entirely (document section 4/35):
+     * release standalone streams and drop active workers safely while
+     * flushing and preserving all stored learned memory.
+     */
+    deactivateLearning(): void {
+        try {
+            Array.from(this.standaloneFedSymbols).forEach(symbol => this.releaseStandaloneFeed(symbol));
+            this.standaloneFedSymbols.clear();
+            this.apdFedSymbols.clear();
+            this.targetSymbols.clear();
+            this.learningScopeActive = false;
+            this.flush();
+            this.workers.clear();
+            this.notify('Adaptive Market Intelligence disabled — learning stopped; stored learning preserved.');
+        } catch {
+            /* teardown must never throw into UI */
+        }
+        this.notifyReportListeners();
+    }
+
+    /**
+     * Strict learning scope (document requirement): only markets inside the
+     * user's checked APD "Markets to monitor" groups may produce adaptive
+     * learning. Unchecked groups stop feeding learning immediately while all
+     * previously stored intelligence is preserved untouched.
+     */
+    private isWithinLearningScope(symbol: string): boolean {
+        return !this.learningScopeActive || this.targetSymbols.has(symbol);
+    }
+
+    /**
+     * Attach the authenticated account so learning persists and resumes
+     * independently of the trading session (document section 9).
+     */
+    setAuthenticatedUser(loginId: string): void {
+        this.guarded(() => {
+            this.setAuthenticatedUserInternal(loginId);
+            this.lastUpdatedAt = Date.now();
+            this.notifyReportListeners();
+        });
+    }
+
+    /** Mark a symbol as streamed by the APD session and reclaim our feed. */
+    private markApdFed(symbol: string): void {
+        this.apdFedSymbols.add(symbol);
+        if (this.standaloneFedSymbols.has(symbol)) {
+            this.releaseStandaloneFeed(symbol);
+        }
+    }
+
+    private ensureStandaloneFeed(symbol: string): void {
+        if (!this.dependencies.marketStream || this.standaloneFedSymbols.has(symbol) || this.apdFedSymbols.has(symbol))
+            return;
+        const worker = this.workers.get(symbol);
+        this.dependencies.marketStream.subscribe(symbol, tick => {
+            if (!this.enabled) return; // toggle-off mid-flight safety
+            this.handleTick(symbol, worker?.displayName ?? symbol, tick);
+        });
+        this.standaloneFedSymbols.add(symbol);
+    }
+
+    private releaseStandaloneFeed(symbol: string): void {
+        if (!this.dependencies.marketStream || !this.standaloneFedSymbols.has(symbol)) return;
+        try {
+            this.dependencies.marketStream.unsubscribe(symbol);
+        } catch {
+            /* best-effort teardown */
+        }
+        this.standaloneFedSymbols.delete(symbol);
+    }
+
+    private ensureWorker(symbol: string, displayName: string): IntelligenceMarketWorker {
+        let worker = this.workers.get(symbol);
+        if (!worker) {
+            worker = this.createWorker(symbol, displayName);
+            this.workers.set(symbol, worker);
+            this.maybeRequestMidSessionHydration(symbol, worker);
+        }
+        return worker;
+    }
+
     setEnabled(nextEnabled: boolean): void {
         if (this.enabled === nextEnabled) return;
         this.enabled = nextEnabled;
@@ -159,14 +289,10 @@ export class AdaptiveIntelligenceService {
             // Dependency rule: turning learning OFF immediately suspends
             // Decision Control (persisted), never clears memory.
             this.decisionControlActive = false;
+            this.deactivateLearning();
         }
         writeSettings({ enabled: this.enabled, decisionControl: this.decisionControlActive });
-        this.notify(nextEnabled ? 'Adaptive Market Intelligence enabled.' : 'Adaptive Market Intelligence disabled.');
-        if (!nextEnabled) {
-            // OFF stops all learning and influence immediately; stored learning
-            // is retained so a later re-enable can restore it.
-            this.flush();
-        }
+        if (nextEnabled) this.notify('Adaptive Market Intelligence enabled — continuous learning is active.');
         this.notifyReportListeners();
     }
 
@@ -246,6 +372,13 @@ export class AdaptiveIntelligenceService {
     private handleSessionStarted(config: Pick<APDConfig, 'historySize' | 'duration'>, loginId: string): void {
         this.historyCap = Math.max(100, Math.floor(config.historySize) || 1_000);
         this.durationTicks = Math.max(1, Math.floor(config.duration) || 1);
+        // Trading session starting never resets the learning lifecycle; it only
+        // binds identity/persistence and hands symbol feeds over to the APD
+        // stream as its workers warm up (markApdFed via hydrateMarket).
+        this.setAuthenticatedUserInternal(loginId);
+    }
+
+    private setAuthenticatedUserInternal(loginId: string): void {
         const previousLoginId = this.loginId;
         this.loginId = loginId || '';
         if (previousLoginId && previousLoginId !== this.loginId) {
@@ -253,7 +386,13 @@ export class AdaptiveIntelligenceService {
             this.knowledge.clear();
             this.timelines.clear();
             this.workers.clear();
+            this.decisionLog = [];
+            this.daily = null;
         }
+        this.restorePersistedLearning();
+    }
+
+    private restorePersistedLearning(): void {
         const restored = loadIntelligenceSnapshot(this.loginId);
         const restoredValid = restored ? this.knowledge.loadSnapshot(restored) : true;
         if (restored && !restoredValid) {
@@ -261,34 +400,43 @@ export class AdaptiveIntelligenceService {
             archiveIncompatibleSnapshot(this.loginId);
             this.dataIssue = true;
             this.notify('Previously saved intelligence could not be validated; starting a clean learning state.');
-        } else if (restored) {
-            Object.entries(restored.timelines ?? {}).forEach(([symbol, entries]) => {
-                if (Array.isArray(entries)) this.timelines.set(symbol, entries.slice(-TIMELINE_CAP));
-            });
-            this.decisionLog = (restored.decisions?.log ?? [])
-                .filter(entry => entry && typeof entry.activationId === 'string')
-                .slice(-DECISION_LOG_CAP);
-            this.daily =
-                restored.daily && restored.daily.date && Array.isArray(restored.daily.windows) ? restored.daily : null;
-            if (Object.keys(restored.knowledge ?? {}).length) {
-                this.notify('Previous Adaptive Market Intelligence was restored.');
-            }
+            return;
         }
-        this.lastUpdatedAt = Date.now();
-        this.notifyReportListeners();
+        if (!restored) return;
+        Object.entries(restored.timelines ?? {}).forEach(([symbol, entries]) => {
+            if (Array.isArray(entries)) this.timelines.set(symbol, entries.slice(-TIMELINE_CAP));
+        });
+        this.decisionLog = (restored.decisions?.log ?? [])
+            .filter(entry => entry && typeof entry.activationId === 'string')
+            .slice(-DECISION_LOG_CAP);
+        this.daily =
+            restored.daily && restored.daily.date && Array.isArray(restored.daily.windows) ? restored.daily : null;
+        if (Object.keys(restored.knowledge ?? {}).length) {
+            this.notify('Previous Adaptive Market Intelligence was restored.');
+        }
     }
 
+    /**
+     * Trading stopping must NOT stop learning (document section 8). The APD
+     * tears its subscriptions down; we reclaim standalone streams for every
+     * continuously-learned market so minute learning continues seamlessly.
+     */
     private handleSessionStopped(): void {
+        this.apdFedSymbols.clear();
+        this.targetSymbols.forEach(symbol => {
+            const worker = this.workers.get(symbol);
+            if (worker) this.ensureStandaloneFeed(symbol);
+        });
         this.flush();
         this.notifyReportListeners();
     }
 
     private handleHydrate(symbol: string, displayName: string, ticks: APDTick[], cap: number): void {
-        let worker = this.workers.get(symbol);
-        if (!worker) {
-            worker = this.createWorker(symbol, displayName);
-            this.workers.set(symbol, worker);
-        }
+        if (!this.isWithinLearningScope(symbol)) return; // unchecked group ⇒ no learning state
+        const worker = this.ensureWorker(symbol, displayName);
+        // The APD session now streams this market — hand our feed back so the
+        // symbol is never subscribed twice.
+        this.markApdFed(symbol);
         worker.setHistoryCap(Math.min(cap, this.historyCap));
         if (!worker.isHydrated() && ticks.length) worker.hydrate(ticks.slice(-Math.min(cap, this.historyCap)));
         this.maybeRequestMidSessionHydration(symbol, worker);
@@ -297,18 +445,15 @@ export class AdaptiveIntelligenceService {
     }
 
     private handleTick(symbol: string, displayName: string, tick: APDTick): void {
-        let worker = this.workers.get(symbol);
-        if (!worker) {
-            worker = this.createWorker(symbol, displayName);
-            this.workers.set(symbol, worker);
-            this.maybeRequestMidSessionHydration(symbol, worker);
-        }
+        if (!this.isWithinLearningScope(symbol)) return; // unchecked group ⇒ ignore immediately
+        const worker = this.ensureWorker(symbol, displayName);
         worker.ingestTick(tick);
     }
 
     private handleSignals(signals: APDSignal[]): void {
         if (!signals.length) return;
         signals.forEach(signal => {
+            if (!this.isWithinLearningScope(signal.market)) return; // unchecked group ⇒ no observation
             const worker = this.workers.get(signal.market);
             if (!worker) return;
             this.knowledge.recordObservation(signal.market);
@@ -422,7 +567,7 @@ export class AdaptiveIntelligenceService {
         // result to the exact signal-time context, exactly once. Avoided
         // signals never settle, so real and shadow can never collide.
         const context = this.activationContexts.get(signal.activationId);
-        if (context && !this.realSettled.has(signal.activationId)) {
+        if (context && this.isWithinLearningScope(context.symbol) && !this.realSettled.has(signal.activationId)) {
             this.realSettled.add(signal.activationId);
             this.knowledge.recordOutcome(
                 context.symbol,
@@ -466,6 +611,7 @@ export class AdaptiveIntelligenceService {
         if (!durable.length) return;
         durable.forEach(resolution => {
             if (this.realSettled.has(resolution.activationId)) return; // real wins, never double-count
+            if (!this.isWithinLearningScope(resolution.symbol)) return; // unchecked group ⇒ drop
             this.knowledge.recordOutcome(
                 resolution.symbol,
                 `${resolution.contextKey}|${resolution.setupKey}`,
@@ -624,10 +770,9 @@ export class AdaptiveIntelligenceService {
         if (this.dataIssue) return 'data_issue';
         const workers = Array.from(this.workers.values());
         if (!workers.length) return 'initializing';
-        const featureReady = workers.filter(
-            worker => worker.getClosedMinuteCount() >= FEATURE_WARMUP_MINUTES || worker.currentHierarchy().h1 !== null
-        );
-        if (!featureReady.length) return 'initializing';
+        // Lifecycle rule (document sections 10/36): while workers are active
+        // the layer is Learning — cold indicators are a maturity nuance, not
+        // an idle state.
         const readyMarkets = workers.filter(worker => this.knowledge.isMarketReady(worker.symbol)).length;
         if (readyMarkets > 0) return this.outcomesThisSession > 0 ? 'learning_and_adapting' : 'ready';
         const totalOutcomes = workers.reduce(

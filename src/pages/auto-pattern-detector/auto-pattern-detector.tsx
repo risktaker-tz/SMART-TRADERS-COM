@@ -11,6 +11,7 @@ import { useStore } from '@/hooks/useStore';
 import {
     ACTIVATION_OPTIONS,
     CWR_RECOVERY_OPTIONS,
+    discoverDigitMarkets,
     getCwrRecoveryDefaultParam,
     getCwrRecoveryParamLabel,
     getLastDigitForSymbol,
@@ -30,6 +31,7 @@ import {
     DEFAULT_APD_CONFIG,
     DEFAULT_APD_PREDICTIONS,
     getSignalQualificationOptions,
+    isAPDMarketEnabled,
     loadAPDConfig,
     mergeAPDConfig,
     predictionLabel,
@@ -49,10 +51,96 @@ import '../analysis-tool/tabs/advanced-candle-master-filters/advanced-candle-mas
 import './auto-pattern-detector.scss';
 
 /**
- * Bounded, rate-safe historical fetch used only when Adaptive Market
- * Intelligence is switched on without an APD-provided snapshot. One request
- * per market, deduplicated and spaced by the service governor.
+ * Standalone market-stream manager for continuous learning while the APD
+ * trading session is stopped. Implemented over the application's existing
+ * shared WebSocket: at most ONE subscription per symbol, deduplicated, with
+ * best-effort resubscription on reconnect. When the APD session streams a
+ * symbol itself, the service hands the feed back via markApdFed and this
+ * manager releases it — a symbol is never subscribed twice.
  */
+const marketStreamManager = (() => {
+    const subscriptions = new Map<string, { id: string | null; onTick: (tick: APDTick) => void }>();
+    let messageHandler: ((message: unknown) => void) | null = null;
+    let openHandler: (() => void) | null = null;
+
+    const extract = (message: unknown): { symbol: string; epoch: number; quote: number } | null => {
+        const data = (message as { data?: Record<string, unknown> })?.data ?? (message as Record<string, unknown>);
+        if ((data as { msg_type?: string })?.msg_type !== 'tick') return null;
+        const tick = data?.tick as { symbol?: string; epoch?: number | string; quote?: number | string } | undefined;
+        if (!tick?.symbol) return null;
+        return { symbol: tick.symbol, epoch: Number(tick.epoch), quote: Number(tick.quote) };
+    };
+
+    const ensureListener = () => {
+        if (messageHandler) return;
+        const api = api_base.api as unknown as DerivApi | undefined;
+        messageHandler = message => {
+            const parsed = extract(message);
+            if (!parsed) return;
+            const subscription = subscriptions.get(parsed.symbol);
+            if (!subscription?.id) return;
+            const digit = getLastDigitForSymbol(parsed.quote, parsed.symbol);
+            if (digit === null || !Number.isFinite(parsed.epoch)) return;
+            subscription.onTick({ epoch: parsed.epoch, price: parsed.quote, digit });
+        };
+        api?.onMessage?.()?.subscribe(messageHandler as never);
+        openHandler = () => {
+            // Reconnect safety: re-establish managed feeds once the shared
+            // socket is back (ids are reset server-side).
+            const current = Array.from(subscriptions.keys());
+            current.forEach(symbol => {
+                const entry = subscriptions.get(symbol)!;
+                if (entry.id) {
+                    try {
+                        void api_base.api.send({ forget: entry.id });
+                    } catch {
+                        /* best-effort */
+                    }
+                }
+                entry.id = null;
+                subscribeInternal(symbol);
+            });
+        };
+        api?.connection?.addEventListener?.('open', openHandler as never);
+    };
+
+    const subscribeInternal = (symbol: string) => {
+        const api = api_base.api as unknown as DerivApi | undefined;
+        if (!api) return;
+        void Promise.resolve(api.send({ ticks: symbol, subscribe: 1 }))
+            .then((response: unknown) => {
+                const subId = (response as { subscription?: { id?: string | number } })?.subscription?.id;
+                const entry = subscriptions.get(symbol);
+                if (!entry) return;
+                entry.id = subId !== undefined ? String(subId) : null;
+            })
+            .catch(() => {
+                /* bounded governor-free single attempt; reconnect handler retries */
+            });
+    };
+
+    return {
+        subscribe: (symbol: string, onTick: (tick: APDTick) => void) => {
+            if (subscriptions.has(symbol)) return;
+            subscriptions.set(symbol, { id: null, onTick });
+            ensureListener();
+            subscribeInternal(symbol);
+        },
+        unsubscribe: (symbol: string) => {
+            const entry = subscriptions.get(symbol);
+            if (!entry) return;
+            if (entry.id) {
+                try {
+                    void api_base.api.send({ forget: entry.id });
+                } catch {
+                    /* best-effort */
+                }
+            }
+            subscriptions.delete(symbol);
+        },
+    };
+})();
+
 const intelligenceHydrator = async (symbol: string, count: number): Promise<APDTick[]> => {
     const api = api_base.api as unknown as DerivApi | undefined;
     if (!api) return [];
@@ -75,7 +163,10 @@ const intelligenceHydrator = async (symbol: string, count: number): Promise<APDT
     return rows.sort((left, right) => left.epoch - right.epoch);
 };
 
-const intelligenceService = new AdaptiveIntelligenceService({ hydrator: intelligenceHydrator });
+const intelligenceService = new AdaptiveIntelligenceService({
+    hydrator: intelligenceHydrator,
+    marketStream: marketStreamManager,
+});
 const intelligenceController = intelligenceService.getController();
 
 const INITIAL_SUMMARY: APDSessionSummary = {
@@ -305,6 +396,44 @@ const AutoPatternDetector = mobxObserver(() => {
             setSelectedIntelligenceMarket(intelligenceReport.markets[0].symbol);
         }
     }, [intelligenceReport.markets, selectedIntelligenceMarket]);
+
+    /**
+     * Continuous-learning lifecycle (document sections 5/9/35): the toggle —
+     * not the APD Start button — owns learning. Whenever Adaptive Market
+     * Intelligence is enabled (including straight after a reload), resolve
+     * the configured digit markets and activate/resume their learning workers
+     * with standalone shared-socket streams. Bounded readiness retries cover
+     * the authenticated/API environment still warming up. Idempotent: running
+     * markets are never duplicated or rehydrated.
+     */
+    const marketGroupsKey = useMemo(() => JSON.stringify(config.marketGroups), [config.marketGroups]);
+    useEffect(() => {
+        if (!intelligenceReport.enabled) return; // disabled ⇒ deactivateLearning already ran
+        let cancelled = false;
+        let attempts = 0;
+        const activate = async () => {
+            while (!cancelled && attempts < 12) {
+                attempts += 1;
+                try {
+                    const markets = (await discoverDigitMarkets())
+                        .map(market => market.symbol)
+                        .filter(symbol => isAPDMarketEnabled(config, symbol));
+                    if (markets.length) {
+                        if (client.loginid) intelligenceService.setAuthenticatedUser(client.loginid);
+                        intelligenceService.activateMarkets(markets);
+                        return;
+                    }
+                } catch {
+                    /* environment not ready yet — bounded retry */
+                }
+                await new Promise(resolve => setTimeout(resolve, 5_000));
+            }
+        };
+        void activate();
+        return () => {
+            cancelled = true;
+        };
+    }, [intelligenceReport.enabled, client.loginid, marketGroupsKey]);
 
     const handleIntelligenceToggle = (checked: boolean) => {
         intelligenceService.setEnabled(checked);
@@ -1261,7 +1390,7 @@ const AutoPatternDetector = mobxObserver(() => {
                         <BrainCircuit size={20} />
                         APD Intelligence
                     </span>
-                    <strong>{intelligenceReport.enabled ? intelligenceReport.statusLabel : 'Off'}</strong>
+                    <strong>{intelligenceReport.enabled ? 'Learning' : 'Off'}</strong>
                 </summary>
                 <div className='apd-intel__body'>
                     <div className='apd-intel__controls'>
@@ -1319,6 +1448,12 @@ const AutoPatternDetector = mobxObserver(() => {
                     </div>
 
                     <p className='apd-intel__headline'>{intelligenceReport.headline}</p>
+                    {intelligenceReport.enabled && (
+                        <small className='apd-intel__status-detail'>
+                            Status: {intelligenceReport.statusLabel}
+                            {client.loginid ? '' : ' · waiting for authenticated session to persist learning'}
+                        </small>
+                    )}
 
                     {selectedMarketInsight && (
                         <div className='apd-intel__latest'>

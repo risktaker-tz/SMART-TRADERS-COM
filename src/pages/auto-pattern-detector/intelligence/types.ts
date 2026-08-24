@@ -25,9 +25,11 @@ export type IntelligenceStatus =
 
 export const INTELLIGENCE_STATUS_LABELS: Record<IntelligenceStatus, string> = {
     disabled: 'Disabled',
-    initializing: 'Initializing',
-    learning_insufficient_data: 'Learning — Insufficient Data',
-    building_confidence: 'Learning — Building Confidence',
+    // Lifecycle rule (document sections 10/36): initialization is internal and
+    // brief — the user-facing family always reads "Learning".
+    initializing: 'Learning · Building Context',
+    learning_insufficient_data: 'Learning · Insufficient Data',
+    building_confidence: 'Learning · Building Confidence',
     ready: 'Adaptive Intelligence Ready',
     learning_and_adapting: 'Learning and Adapting',
     data_issue: 'Data Issue / Fallback Active',
