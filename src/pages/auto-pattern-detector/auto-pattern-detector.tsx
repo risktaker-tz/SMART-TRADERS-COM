@@ -1561,20 +1561,35 @@ const AutoPatternDetector = mobxObserver(() => {
                                     0,
                                     Math.round((currentMinuteStart + 60_000 - serverNow) / 1_000)
                                 );
-                                const latestAt = selectedMarketInsight.latestMinuteAt ?? null;
-                                const isFresh = latestAt !== null && serverNow / 1_000 - latestAt <= 120;
+                                // The last closed candle is, by definition, the
+                                // minute boundary immediately before the live
+                                // one — always exchange time, rendered in the
+                                // user's timezone. Its age shows ONLY the
+                                // seconds since that close.
+                                const lastClosedMs = currentMinuteStart - 60_000;
+                                const secondsSinceClose = Math.max(
+                                    0,
+                                    Math.round((serverNow - lastClosedMs) / 1_000)
+                                );
+                                const latestSec = selectedMarketInsight.latestMinuteAt ?? null;
+                                const latestMs = latestSec !== null ? latestSec * 1_000 : null;
+                                const isFresh = latestSec !== null && serverNow / 1_000 - latestSec <= 120;
                                 return (
                                     <>
                                         <time>
                                             Current minute {new Date(currentMinuteStart).toLocaleTimeString()} · closes
                                             in {closesIn}s
                                         </time>
+                                        <time>
+                                            Last closed candle {new Date(lastClosedMs).toLocaleTimeString()} ·{' '}
+                                            {secondsSinceClose}s since close
+                                        </time>
                                         {selectedMarketInsight.latestMinuteText ? (
                                             <>
                                                 <time className={isFresh ? '' : 'apd-intel__stale'}>
                                                     {isFresh
-                                                        ? `Minute closed ${new Date(latestAt ?? 0).toLocaleTimeString()} · ${formatRelativeAge(latestAt ?? 0, serverNow)}`
-                                                        : `Saved intelligence from ${new Date(latestAt ?? 0).toLocaleTimeString()} (${formatRelativeAge(latestAt ?? 0, serverNow)}) — live minute building above`}
+                                                        ? 'Minute intelligence for the candle above'
+                                                        : `Saved intelligence from ${latestMs ? new Date(latestMs).toLocaleTimeString() : '—'} (${formatRelativeAge(latestSec ?? 0, serverNow)}) — live minute building above`}
                                                 </time>
                                                 <p>{selectedMarketInsight.latestMinuteText}</p>
                                             </>
@@ -1606,7 +1621,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                         {selectedMarketInsight.timeline.map(entry => (
                                             <li key={`${entry.minuteEndEpoch}:${entry.recordedAt}`}>
                                                 <time>
-                                                    {new Date(entry.minuteEndEpoch).toLocaleTimeString()}
+                                                    {new Date(entry.minuteEndEpoch * 1_000).toLocaleTimeString()}
                                                     {entry.partial ? ' · partial (excluded)' : ''}
                                                 </time>
                                                 <span>{entry.text}</span>
