@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, Plus, Radar, RotateCcw, ShieldCheck, Square, Trash2, X } from 'lucide-react';
+import { Activity, BrainCircuit, Download, Plus, Radar, RotateCcw, ShieldCheck, Square, Trash2, X } from 'lucide-react';
 import { reaction } from 'mobx';
 import { observer as mobxObserver } from 'mobx-react-lite';
 import Text from '@/components/shared_ui/text';
@@ -13,10 +13,14 @@ import {
     CWR_RECOVERY_OPTIONS,
     getCwrRecoveryDefaultParam,
     getCwrRecoveryParamLabel,
+    getLastDigitForSymbol,
     getMmDefaultParam,
     getMmParamLabel,
     MM_TYPE_OPTIONS,
 } from '../digit-trading-lab/digit-trading-engine';
+import { buildMarkdownDailySnapshot } from './intelligence/reporting';
+import { AdaptiveIntelligenceService } from './intelligence/service';
+import type { IntelligenceStatusReport } from './intelligence/types';
 import { APDRuntime, type DerivApi } from './apd-runtime';
 import {
     APD_MARKET_GROUP_OPTIONS,
@@ -39,9 +43,40 @@ import type {
     APDPredictionKind,
     APDPredictionTarget,
     APDSessionSummary,
+    APDTick,
 } from './types';
 import '../analysis-tool/tabs/advanced-candle-master-filters/advanced-candle-master-filters.scss';
 import './auto-pattern-detector.scss';
+
+/**
+ * Bounded, rate-safe historical fetch used only when Adaptive Market
+ * Intelligence is switched on without an APD-provided snapshot. One request
+ * per market, deduplicated and spaced by the service governor.
+ */
+const intelligenceHydrator = async (symbol: string, count: number): Promise<APDTick[]> => {
+    const api = api_base.api as unknown as DerivApi | undefined;
+    if (!api) return [];
+    const response = await api.send({
+        ticks_history: symbol,
+        end: 'latest',
+        style: 'ticks',
+        count: Math.min(1_000, Math.max(100, count)),
+        adjust_start_time: 1,
+    });
+    if (response?.error || !response?.history?.prices?.length) return [];
+    const times = response.history.times || [];
+    const rows: APDTick[] = [];
+    response.history.prices.forEach((quote, index) => {
+        const digit = getLastDigitForSymbol(quote, symbol);
+        const epoch = Number(times[index]);
+        const price = Number(quote);
+        if (digit !== null && Number.isFinite(epoch) && Number.isFinite(price)) rows.push({ digit, epoch, price });
+    });
+    return rows.sort((left, right) => left.epoch - right.epoch);
+};
+
+const intelligenceService = new AdaptiveIntelligenceService({ hydrator: intelligenceHydrator });
+const intelligenceController = intelligenceService.getController();
 
 const INITIAL_SUMMARY: APDSessionSummary = {
     runState: 'stopped',
@@ -141,6 +176,10 @@ const AutoPatternDetector = mobxObserver(() => {
     const [newBarrier, setNewBarrier] = useState(4);
     const [newRank, setNewRank] = useState<APDDiffersRank>('least_2');
     const [isContractPickerOpen, setIsContractPickerOpen] = useState(false);
+    const [intelligenceReport, setIntelligenceReport] = useState<IntelligenceStatusReport>(() =>
+        intelligenceService.getStatusReport()
+    );
+    const [selectedIntelligenceMarket, setSelectedIntelligenceMarket] = useState<string>('');
     const runtimeRef = useRef<APDRuntime | null>(null);
     const runningRef = useRef(false);
 
@@ -206,6 +245,7 @@ const AutoPatternDetector = mobxObserver(() => {
             },
             onContract: contract => safeEmit('bot.contract', contract),
             onContractStatus: contract => safeEmit('contract.status', contract),
+            intelligence: intelligenceController,
         });
         runtimeRef.current = runtime;
         return () => {
@@ -243,6 +283,93 @@ const AutoPatternDetector = mobxObserver(() => {
             stopFromStage();
         };
     }, [run_panel]);
+
+    useEffect(() => {
+        const unsubscribe = intelligenceService.subscribe(() =>
+            setIntelligenceReport(intelligenceService.getStatusReport())
+        );
+        intelligenceService.onNotice(message => {
+            setEvents(previous =>
+                [{ name: 'APD_INTELLIGENCE', timestamp: Date.now(), message }, ...previous].slice(0, 200)
+            );
+        });
+        return () => {
+            unsubscribe();
+            intelligenceService.onNotice(null);
+            intelligenceService.flush();
+        };
+    }, []);
+
+    useEffect(() => {
+        if (!selectedIntelligenceMarket && intelligenceReport.markets.length) {
+            setSelectedIntelligenceMarket(intelligenceReport.markets[0].symbol);
+        }
+    }, [intelligenceReport.markets, selectedIntelligenceMarket]);
+
+    const handleIntelligenceToggle = (checked: boolean) => {
+        intelligenceService.setEnabled(checked);
+        setIntelligenceReport(intelligenceService.getStatusReport());
+    };
+
+    const [decisionControlEnabled, setDecisionControlEnabled] = useState(() =>
+        intelligenceService.isDecisionControlEnabled()
+    );
+
+    const handleDecisionControlToggle = (checked: boolean) => {
+        const accepted = intelligenceService.setDecisionControl(checked);
+        if (accepted) {
+            setDecisionControlEnabled(intelligenceService.isDecisionControlEnabled());
+        } else {
+            setError('Enable Adaptive Market Intelligence before enabling Adaptive Decision Control.');
+        }
+        setIntelligenceReport(intelligenceService.getStatusReport());
+    };
+
+    const handleDailySnapshotDownload = () => {
+        try {
+            const markdown = buildMarkdownDailySnapshot(
+                intelligenceService.getDailySnapshot(),
+                intelligenceReport,
+                intelligenceService.getDecisionLog()
+            );
+            const blob = new Blob([markdown], { type: 'text/markdown' });
+            const url = URL.createObjectURL(blob);
+            const anchor = document.createElement('a');
+            anchor.href = url;
+            anchor.download = `apd-intelligence-${intelligenceService.getDailySnapshot()?.date ?? new Date().toISOString().slice(0, 10)}.md`;
+            anchor.click();
+            URL.revokeObjectURL(url);
+        } catch {
+            /* export is best-effort and never affects memory */
+        }
+    };
+
+    const handleIntelligenceExport = () => {
+        try {
+            const blob = new Blob([JSON.stringify(intelligenceService.exportSnapshot(), null, 4)], {
+                type: 'application/json',
+            });
+            const url = URL.createObjectURL(blob);
+            const anchor = document.createElement('a');
+            anchor.href = url;
+            anchor.download = `apd-intelligence-snapshot-${new Date().toISOString().slice(0, 10)}.json`;
+            anchor.click();
+            URL.revokeObjectURL(url);
+        } catch {
+            /* export is best-effort */
+        }
+    };
+
+    const handleIntelligenceClear = () => {
+        if (!window.confirm('Clear all learned Adaptive Market Intelligence data? This cannot be undone.')) return;
+        intelligenceService.clearLearnedData();
+        setIntelligenceReport(intelligenceService.getStatusReport());
+    };
+
+    const selectedMarketInsight =
+        intelligenceReport.markets.find(market => market.symbol === selectedIntelligenceMarket) ??
+        intelligenceReport.markets[0] ??
+        null;
 
     const updateConfig = <K extends keyof APDConfig>(key: K, value: APDConfig[K]) => {
         if (isRunning) return;
@@ -1125,6 +1252,194 @@ const AutoPatternDetector = mobxObserver(() => {
                             }
                         />
                     </label>
+                </div>
+            </details>
+
+            <details className='apd-section apd-intel'>
+                <summary>
+                    <span>
+                        <BrainCircuit size={20} />
+                        APD Intelligence
+                    </span>
+                    <strong>{intelligenceReport.enabled ? intelligenceReport.statusLabel : 'Off'}</strong>
+                </summary>
+                <div className='apd-intel__body'>
+                    <div className='apd-intel__controls'>
+                        <label className='apd-toggle'>
+                            <input
+                                type='checkbox'
+                                checked={intelligenceReport.enabled}
+                                onChange={event => handleIntelligenceToggle(event.target.checked)}
+                            />
+                            <span />
+                            Adaptive Market Intelligence
+                        </label>
+                        <div className='apd-intel__actions'>
+                            <button
+                                type='button'
+                                className='apd-button apd-button--quiet'
+                                disabled={!intelligenceReport.enabled}
+                                onClick={handleIntelligenceExport}
+                            >
+                                <Download size={15} /> Export snapshot
+                            </button>
+                            <button
+                                type='button'
+                                className='apd-button apd-button--quiet'
+                                disabled={!intelligenceReport.enabled}
+                                onClick={handleIntelligenceClear}
+                            >
+                                <Trash2 size={15} /> Clear learned data
+                            </button>
+                        </div>
+                    </div>
+
+                    <div className={`apd-intel__decision ${decisionControlEnabled ? 'is-active' : ''}`}>
+                        <label className='apd-toggle'>
+                            <input
+                                type='checkbox'
+                                disabled={!intelligenceReport.enabled}
+                                checked={decisionControlEnabled}
+                                onChange={event => handleDecisionControlToggle(event.target.checked)}
+                            />
+                            <span />
+                            Adaptive Decision Control
+                        </label>
+                        <strong className='apd-intel__decision-status'>
+                            {decisionControlEnabled
+                                ? 'Adaptive Decision Control: ACTIVE'
+                                : 'Adaptive Decision Control: OFF — APD baseline execution'}
+                        </strong>
+                        {decisionControlEnabled && (
+                            <small>
+                                Mature learned evidence may now hold back qualified signals; contexts without mature
+                                evidence still use baseline APD execution.
+                            </small>
+                        )}
+                    </div>
+
+                    <p className='apd-intel__headline'>{intelligenceReport.headline}</p>
+
+                    {selectedMarketInsight && (
+                        <div className='apd-intel__latest'>
+                            <div className='apd-intel__market-picker'>
+                                <label>
+                                    Market
+                                    <select
+                                        value={selectedMarketInsight.symbol}
+                                        onChange={event => setSelectedIntelligenceMarket(event.target.value)}
+                                    >
+                                        {intelligenceReport.markets.map(market => (
+                                            <option value={market.symbol} key={market.symbol}>
+                                                {market.symbol}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </label>
+                                <small>
+                                    {selectedMarketInsight.observations} observations · {selectedMarketInsight.outcomes}{' '}
+                                    completed outcomes
+                                </small>
+                            </div>
+                            <h4>Latest Minute Intelligence</h4>
+                            {selectedMarketInsight.latestMinuteText ? (
+                                <>
+                                    <time>
+                                        Minute closed{' '}
+                                        {new Date(selectedMarketInsight.latestMinuteAt ?? 0).toLocaleTimeString()}
+                                    </time>
+                                    <p>{selectedMarketInsight.latestMinuteText}</p>
+                                </>
+                            ) : (
+                                <p className='apd-empty'>
+                                    No completed minute yet — conclusions appear here at every one-minute close while
+                                    learning is on.
+                                </p>
+                            )}
+                            {selectedMarketInsight.timeline.length > 1 && (
+                                <details className='apd-intel__timeline'>
+                                    <summary>Minute timeline ({selectedMarketInsight.timeline.length})</summary>
+                                    <ul>
+                                        {selectedMarketInsight.timeline.map(entry => (
+                                            <li key={`${entry.minuteEndEpoch}:${entry.recordedAt}`}>
+                                                <time>
+                                                    {new Date(entry.minuteEndEpoch).toLocaleTimeString()}
+                                                    {entry.partial ? ' · partial (excluded)' : ''}
+                                                </time>
+                                                <span>{entry.text}</span>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </details>
+                            )}
+                            {selectedMarketInsight.topRelationships.length > 0 && (
+                                <ul className='apd-intel__insights'>
+                                    {selectedMarketInsight.topRelationships.slice(0, 3).map(relationship => (
+                                        <li
+                                            key={relationship.key}
+                                            className={`apd-intel__insight apd-intel__insight--${relationship.stance}`}
+                                        >
+                                            {relationship.summary} · {(relationship.recentWinRate * 100).toFixed(0)}%
+                                            recent across ~{relationship.sampleCount} outcomes.
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
+
+                            {decisionControlEnabled && (
+                                <details className='apd-intel__decisions' open>
+                                    <summary>Decision Memory</summary>
+                                    {(() => {
+                                        const decisions = intelligenceService.getDecisionLog().slice(0, 8);
+                                        return decisions.length ? (
+                                            <ul className='apd-intel__decision-log'>
+                                                {decisions.map(entry => (
+                                                    <li
+                                                        key={`${entry.activationId}:${entry.recordedAt}`}
+                                                        className={`apd-intel__decision-item apd-intel__decision-item--${entry.state}`}
+                                                    >
+                                                        <time>{new Date(entry.recordedAt).toLocaleTimeString()}</time>
+                                                        <span>
+                                                            {entry.symbol} ·{' '}
+                                                            <strong>{entry.state.toUpperCase()}</strong>
+                                                            {entry.source !== 'none' ? ` (${entry.source})` : ''} · ~
+                                                            {entry.sampleCount} outcomes — {entry.reason}
+                                                        </span>
+                                                    </li>
+                                                ))}
+                                            </ul>
+                                        ) : (
+                                            <p className='apd-empty'>
+                                                No qualified signals evaluated yet while Decision Control is active.
+                                            </p>
+                                        );
+                                    })()}
+                                </details>
+                            )}
+                        </div>
+                    )}
+
+                    {intelligenceReport.enabled && (
+                        <div className='apd-intel__daily'>
+                            <button
+                                type='button'
+                                className='apd-button apd-button--quiet'
+                                onClick={handleDailySnapshotDownload}
+                            >
+                                <Download size={15} /> Download Intelligence Snapshot
+                            </button>
+                            <small>
+                                One clean daily snapshot with four-hour sections. Downloading never alters learning.
+                            </small>
+                        </div>
+                    )}
+
+                    {!intelligenceReport.enabled && (
+                        <div className='apd-empty'>
+                            Enable Adaptive Market Intelligence to observe your markets minute by minute. While off, the
+                            APD runs exactly as before.
+                        </div>
+                    )}
                 </div>
             </details>
 

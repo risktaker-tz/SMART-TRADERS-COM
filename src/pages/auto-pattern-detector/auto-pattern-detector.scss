@@ -518,6 +518,205 @@
     text-align: center;
 }
 
+.apd-intel {
+    &__body {
+        display: grid;
+        gap: 1.2rem;
+        font-size: 1.25rem;
+    }
+
+    &__controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1rem;
+        align-items: center;
+        justify-content: space-between;
+        padding: 1.2rem;
+        border: 1px solid var(--apd-border);
+        border-radius: 6px;
+        background: var(--apd-soft);
+    }
+
+    &__actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.8rem;
+    }
+
+    &__headline {
+        margin: 0;
+        line-height: 1.5;
+    }
+
+    &__latest {
+        display: grid;
+        gap: 0.8rem;
+        padding: 1.2rem;
+        border: 1px solid var(--apd-border);
+        border-radius: 6px;
+
+        h4 {
+            margin: 0.4rem 0 0;
+            font-size: 1.3rem;
+            letter-spacing: 0;
+        }
+
+        p {
+            margin: 0;
+            line-height: 1.55;
+        }
+    }
+
+    &__market-picker {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: end;
+        justify-content: space-between;
+        gap: 1rem;
+
+        label {
+            display: flex;
+            min-width: min(20rem, 100%);
+            flex: 1 1 20rem;
+            flex-direction: column;
+            gap: 0.6rem;
+            color: var(--apd-muted);
+            font-size: 1.15rem;
+            font-weight: 600;
+        }
+
+        small {
+            color: var(--apd-muted);
+        }
+    }
+
+    &__timeline {
+        ul {
+            margin: 0.8rem 0 0;
+            padding: 0;
+            list-style: none;
+            max-height: 24rem;
+            overflow-y: auto;
+        }
+
+        li {
+            display: grid;
+            grid-template-columns: 10rem minmax(0, 1fr);
+            gap: 1rem;
+            padding: 0.6rem 0;
+            border-bottom: 1px solid var(--apd-border);
+            font-size: 1.2rem;
+        }
+
+        time {
+            color: var(--apd-muted);
+        }
+    }
+
+    summary {
+        cursor: pointer;
+        color: var(--apd-muted);
+        font-weight: 700;
+    }
+
+    &__insights {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+
+        li {
+            margin-bottom: 0.4rem;
+            line-height: 1.45;
+
+            &:last-child {
+                margin-bottom: 0;
+            }
+        }
+    }
+
+    &__insight--supportive {
+        color: #12805c;
+    }
+
+    &__insight--cautionary {
+        color: var(--apd-danger);
+    }
+
+    &__decision {
+        display: grid;
+        gap: 0.6rem;
+        padding: 1.2rem;
+        border: 1px dashed var(--apd-border);
+        border-radius: 6px;
+
+        &.is-active {
+            border-color: var(--apd-accent);
+            border-style: solid;
+            background: color-mix(in srgb, var(--apd-accent) 5%, var(--apd-surface));
+        }
+
+        small {
+            color: var(--apd-muted);
+        }
+    }
+
+    &__decision-status {
+        font-size: 1.2rem;
+
+        .is-active & {
+            color: var(--apd-accent);
+        }
+    }
+
+    &__decision-log {
+        margin: 0.8rem 0 0;
+        padding: 0;
+        list-style: none;
+        max-height: 22rem;
+        overflow-y: auto;
+    }
+
+    &__decision-item {
+        display: grid;
+        grid-template-columns: 9rem minmax(0, 1fr);
+        gap: 1rem;
+        padding: 0.6rem 0;
+        border-bottom: 1px solid var(--apd-border);
+        font-size: 1.2rem;
+
+        time {
+            color: var(--apd-muted);
+        }
+
+        strong {
+            letter-spacing: 0.03rem;
+        }
+
+        &--avoid strong {
+            color: var(--apd-danger);
+        }
+
+        &--caution strong {
+            color: #b8860b;
+        }
+
+        &--support strong {
+            color: #12805c;
+        }
+    }
+
+    &__daily {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 1rem;
+
+        small {
+            color: var(--apd-muted);
+        }
+    }
+}
+
 @media (width <= 1100px) {
     .apd-form-grid {
         grid-template-columns: repeat(3, minmax(13rem, 1fr));
