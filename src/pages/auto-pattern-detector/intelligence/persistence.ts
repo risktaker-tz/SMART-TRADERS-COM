@@ -15,21 +15,29 @@ export interface IntelligenceSettings {
     enabled: boolean;
     /** Control B — Adaptive Decision Control (depends on `enabled`). */
     decisionControl: boolean;
+    /** Differs Adapter — learning toggle (depends on `enabled`). */
+    differsLearning: boolean;
+    /** Differs Adapter — decision control (depends on `differsLearning`). */
+    differsDecision: boolean;
 }
 
 export const readSettings = (): IntelligenceSettings => {
     try {
         const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
-        if (!raw) return { enabled: false, decisionControl: false };
+        if (!raw) return { enabled: false, decisionControl: false, differsLearning: false, differsDecision: false };
         const parsed = JSON.parse(raw) as Partial<IntelligenceSettings>;
+        const enabled = parsed.enabled === true;
+        const differsLearning = enabled ? parsed.differsLearning === true : false;
         return {
-            enabled: parsed.enabled === true,
+            enabled,
             // Decision control can only ever persist while learning is enabled;
             // disabling learning always suspends it.
-            decisionControl: parsed.enabled === true ? parsed.decisionControl === true : false,
+            decisionControl: enabled ? parsed.decisionControl === true : false,
+            differsLearning,
+            differsDecision: differsLearning ? parsed.differsDecision === true : false,
         };
     } catch {
-        return { enabled: false, decisionControl: false };
+        return { enabled: false, decisionControl: false, differsLearning: false, differsDecision: false };
     }
 };
 

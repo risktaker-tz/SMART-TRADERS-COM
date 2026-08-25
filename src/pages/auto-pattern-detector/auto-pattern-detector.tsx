@@ -1521,6 +1521,65 @@ const AutoPatternDetector = mobxObserver(() => {
                         )}
                     </div>
 
+                    {(() => {
+                        const differsReport = intelligenceReport.enabled
+                            ? intelligenceService.getDiffersReport()
+                            : null;
+                        if (!differsReport) return null;
+                        return (
+                            <div
+                                className={`apd-intel__decision apd-intel__differs ${
+                                    differsReport.learningEnabled ? 'is-active' : ''
+                                }`}
+                            >
+                                <label className='apd-toggle'>
+                                    <input
+                                        type='checkbox'
+                                        disabled={!intelligenceReport.enabled}
+                                        checked={differsReport.learningEnabled}
+                                        onChange={event => {
+                                            intelligenceService.setDiffersLearning(event.target.checked);
+                                            setIntelligenceReport(intelligenceService.getStatusReport());
+                                        }}
+                                    />
+                                    <span />
+                                    Differs Intelligence Learning
+                                </label>
+                                <label className='apd-toggle'>
+                                    <input
+                                        type='checkbox'
+                                        disabled={!differsReport.learningEnabled}
+                                        checked={differsReport.decisionEnabled}
+                                        onChange={event => {
+                                            intelligenceService.setDiffersDecision(event.target.checked);
+                                            setIntelligenceReport(intelligenceService.getStatusReport());
+                                        }}
+                                    />
+                                    <span />
+                                    Differs Decision Control
+                                </label>
+                                <strong className='apd-intel__decision-status'>
+                                    {differsReport.decisionEnabled
+                                        ? 'Differs Decision Control: ACTIVE'
+                                        : differsReport.learningEnabled
+                                          ? 'Differs learning active — baseline execution for Differs signals'
+                                          : 'Differs Adapter: OFF — baseline APD behaviour'}
+                                </strong>
+                                <small>
+                                    {differsReport.experiences} Differs experiences · {differsReport.wins}W /{' '}
+                                    {differsReport.losses}L
+                                    {differsReport.lastInsight ? ` · ${differsReport.lastInsight}` : ''}
+                                </small>
+                                {differsReport.learningEnabled && !differsReport.decisionEnabled && (
+                                    <small>
+                                        Learning without filtering — enable Differs Decision Control when the evidence
+                                        is mature enough for you.
+                                    </small>
+                                )}
+                            </div>
+                        );
+                    })()}
+
                     <p className='apd-intel__headline'>{intelligenceReport.headline}</p>
                     {intelligenceReport.enabled && (
                         <small className='apd-intel__status-detail'>

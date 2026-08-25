@@ -252,6 +252,26 @@ export class IntelligenceMarketWorker {
         return hierarchyContextKey(this.currentHierarchy());
     }
 
+    /**
+     * Bounded recent digit window for Differs Adapter snapshots (document
+     * sections 5-7): reads the market's existing 1M raw-tick buffer only —
+     * never a second history system. Returns the ascending sequence plus
+     * exact 0-9 counts over that window.
+     */
+    recentDigitWindow(windowSize = 60): { sequence: number[]; counts: number[]; sampleSize: number } {
+        const history = this.rawTicks.toArray();
+        const slice = history.slice(-Math.max(1, Math.floor(windowSize)));
+        const counts = new Array(10).fill(0) as number[];
+        slice.forEach(tick => {
+            counts[tick.digit] = (counts[tick.digit] ?? 0) + 1;
+        });
+        return {
+            sequence: slice.map(tick => tick.digit),
+            counts,
+            sampleSize: slice.length,
+        };
+    }
+
     clearLearning(): void {
         this.pending.length = 0;
         this.resolvedActivationIds.clear();

@@ -1,5 +1,13 @@
 import { evaluatePrediction } from '../configuration';
 import type { APDConfig, APDSignal, APDTick } from '../types';
+import {
+    buildBehaviourKey,
+    classifyDiffersDecision,
+    computeDigitDistribution,
+    DiffersAdapterStore,
+    maxRepeatRun,
+    topThreeShare,
+} from './differs-adapter';
 import { RateGovernor } from './governor';
 import { KnowledgeEngine } from './knowledge';
 import { IntelligenceMarketWorker, type MinuteFinalizedInput, type OutcomeResolution } from './market-worker';
@@ -25,7 +33,7 @@ import type {
     MinuteLearningSnapshot,
     SignalAssessment,
 } from './types';
-import { INTELLIGENCE_STATUS_LABELS } from './types';
+import { DIFFERS_POLICY, INTELLIGENCE_STATUS_LABELS } from './types';
 
 const TIMELINE_CAP = 30;
 const DECISION_LOG_CAP = 200;
@@ -67,6 +75,12 @@ interface ActivationContext {
 export class AdaptiveIntelligenceService {
     private enabled = false;
     private decisionControlActive = false;
+    private differsLearningEnabled = false;
+    private differsDecisionEnabled = false;
+    private readonly differsStore = new DiffersAdapterStore();
+    private readonly pendingDiffers = new Map<string, import('./types').DiffersExperience>();
+    /** Behaviour keys of adaptively-skipped Differs signals, for shadow routing. */
+    private readonly pendingDiffersShadows = new Map<string, { symbol: string; behaviourKey: string }>();
     private loginId = '';
     private historyCap = 1_000;
     private durationTicks = 1;
@@ -107,6 +121,8 @@ export class AdaptiveIntelligenceService {
         const settings = readSettings();
         this.enabled = settings.enabled;
         this.decisionControlActive = settings.enabled ? settings.decisionControl : false;
+        this.differsLearningEnabled = settings.enabled ? settings.differsLearning : false;
+        this.differsDecisionEnabled = this.differsLearningEnabled ? settings.differsDecision : false;
     }
 
     getController(): APDIntelligenceController {
@@ -128,6 +144,7 @@ export class AdaptiveIntelligenceService {
                         label: signal.target.label,
                         at: Date.now(),
                     });
+                    this.captureDiffersSnapshot(signal);
                 }),
             settlementRecorded: (signal, profit, contractId) =>
                 this.guarded(() => this.handleSettlement(signal, profit, contractId)),
@@ -155,6 +172,91 @@ export class AdaptiveIntelligenceService {
         return this.enabled && this.decisionControlActive;
     }
 
+    // ── Differs Adapter controls (independent from Over/Under intelligence) ──
+
+    isDiffersLearningEnabled(): boolean {
+        return this.enabled && this.differsLearningEnabled;
+    }
+
+    isDiffersDecisionEnabled(): boolean {
+        return this.isDiffersLearningEnabled() && this.differsDecisionEnabled;
+    }
+
+    /** Toggle A — Differs Intelligence Learning (requires master AMI enabled). */
+    setDiffersLearning(nextEnabled: boolean): boolean {
+        if (nextEnabled && !this.enabled) return false;
+        this.differsLearningEnabled = nextEnabled;
+        if (!nextEnabled) {
+            // Dependency: Differs Decision Control cannot outlive its memory source.
+            this.differsDecisionEnabled = false;
+        }
+        this.persistSettings();
+        this.notify(
+            nextEnabled
+                ? 'Differs Intelligence Learning enabled.'
+                : 'Differs Intelligence Learning disabled — stored Differs memory preserved.'
+        );
+        this.notifyReportListeners();
+        return true;
+    }
+
+    /** Toggle B — Differs Decision Control (requires Differs Learning enabled). */
+    setDiffersDecision(nextEnabled: boolean): boolean {
+        if (nextEnabled && !this.isDiffersLearningEnabled()) return false;
+        this.differsDecisionEnabled = nextEnabled;
+        this.persistSettings();
+        this.notify(
+            nextEnabled
+                ? 'Differs Decision Control enabled — mature Differs memory may review qualified Differs signals.'
+                : 'Differs Decision Control disabled — baseline APD behaviour for Differs signals.'
+        );
+        this.notifyReportListeners();
+        return true;
+    }
+
+    private persistSettings(): void {
+        writeSettings({
+            enabled: this.enabled,
+            decisionControl: this.decisionControlActive,
+            differsLearning: this.differsLearningEnabled,
+            differsDecision: this.differsDecisionEnabled,
+        });
+    }
+
+    getDiffersReport() {
+        const symbols = new Set<string>([...this.workers.keys(), ...this.differsStore.knownMarkets()]);
+        let experiences = 0;
+        let wins = 0;
+        let losses = 0;
+        let lastInsight: string | null = null;
+        symbols.forEach(symbol => {
+            const counts = this.differsStore.counts(symbol);
+            experiences += counts.experiences;
+            wins += counts.wins;
+            losses += counts.losses;
+            const insight = this.differsStore.lastInsight(symbol);
+            if (insight) lastInsight = insight;
+        });
+        return {
+            learningEnabled: this.isDiffersLearningEnabled(),
+            decisionEnabled: this.isDiffersDecisionEnabled(),
+            experiences,
+            wins,
+            losses,
+            lastInsight,
+        };
+    }
+
+    /** Differs-specific clearing — never touches Over/Under intelligence. */
+    clearDiffersMemory(): void {
+        this.differsStore.clear();
+        this.pendingDiffers.clear();
+        this.pendingDiffersShadows.clear();
+        this.notify('Differs Adapter learned memory was cleared. Over/Under intelligence untouched.');
+        this.flush();
+        this.notifyReportListeners();
+    }
+
     /**
      * Control B — Adaptive Decision Control (document sections 3/4). It
      * depends on Adaptive Market Intelligence: it can only be enabled while
@@ -167,7 +269,7 @@ export class AdaptiveIntelligenceService {
         if (nextEnabled && !this.enabled) return false;
         if (this.decisionControlActive === nextEnabled) return true;
         this.decisionControlActive = nextEnabled;
-        writeSettings({ enabled: this.enabled, decisionControl: nextEnabled });
+        this.persistSettings();
         this.notify(
             nextEnabled
                 ? 'Adaptive Decision Control enabled — mature learned evidence may now hold back qualified signals.'
@@ -245,6 +347,8 @@ export class AdaptiveIntelligenceService {
             this.learningScopeActive = false;
             this.flush();
             this.workers.clear();
+            this.pendingDiffers.clear();
+            this.pendingDiffersShadows.clear();
             this.notify('Adaptive Market Intelligence disabled — learning stopped; stored learning preserved.');
         } catch {
             /* teardown must never throw into UI */
@@ -322,7 +426,7 @@ export class AdaptiveIntelligenceService {
             this.decisionControlActive = false;
             this.deactivateLearning();
         }
-        writeSettings({ enabled: this.enabled, decisionControl: this.decisionControlActive });
+        this.persistSettings();
         if (nextEnabled) this.notify('Adaptive Market Intelligence enabled — continuous learning is active.');
         this.notifyReportListeners();
     }
@@ -371,6 +475,7 @@ export class AdaptiveIntelligenceService {
         const snapshotFile = this.knowledge.exportSnapshot(timelines);
         snapshotFile.decisions = { log: this.decisionLog.slice(-DECISION_LOG_CAP) };
         snapshotFile.daily = this.daily;
+        snapshotFile.differs = this.differsStore.exportFile();
         return snapshotFile;
     }
 
@@ -385,6 +490,9 @@ export class AdaptiveIntelligenceService {
         this.shadowRecorded.clear();
         this.decisionLog = [];
         this.daily = null;
+        this.differsStore.clear();
+        this.pendingDiffers.clear();
+        this.pendingDiffersShadows.clear();
         this.outcomesThisSession = 0;
         this.conclusionsThisSession = 0;
         if (this.loginId) clearIntelligenceStorage(this.loginId);
@@ -445,6 +553,14 @@ export class AdaptiveIntelligenceService {
             .slice(-DECISION_LOG_CAP);
         this.daily =
             restored.daily && restored.daily.date && Array.isArray(restored.daily.windows) ? restored.daily : null;
+        // Differs Adapter memory restores independently; an incompatible
+        // Differs schema never contaminates Over/Under knowledge.
+        if (restored.differs) {
+            const differsRestored = this.differsStore.loadFile(restored.differs);
+            if (!differsRestored) {
+                this.notify('Stored Differs Adapter memory was incompatible and has been set aside.');
+            }
+        }
         if (Object.keys(restored.knowledge ?? {}).length) {
             this.notify('Previous Adaptive Market Intelligence was restored.');
         }
@@ -556,6 +672,78 @@ export class AdaptiveIntelligenceService {
      * INSUFFICIENT EVIDENCE semantics via guarded() (null ⇒ baseline).
      */
     private handleAssess(signal: APDSignal): SignalAssessment | null {
+        // Differs Adapter decision review (document sections 20/24): only an
+        // already-qualified Differs signal reaches this point, and only when
+        // Differs Decision Control is explicitly enabled. Over/Under signals
+        // keep the existing Adaptive Decision Memory path below — untouched.
+        if (signal.target.kind === 'differs') {
+            if (!this.isDiffersDecisionEnabled()) return null; // Toggle B OFF ⇒ baseline
+            const differsActivationId = signal.activationId;
+            const differsDecided = this.decidedEvaluations.get(differsActivationId);
+            if (differsDecided) return differsDecided;
+            const differsContext = this.activationContexts.get(differsActivationId);
+            const differsSymbol = differsContext?.symbol ?? signal.market;
+            const worker = this.workers.get(differsSymbol);
+            const digitWindow = worker?.recentDigitWindow(DIFFERS_POLICY.digitWindow) ?? {
+                sequence: [],
+                counts: new Array(10).fill(0) as number[],
+                sampleSize: 0,
+            };
+            const predictionDigit = Number.isFinite(signal.target.barrier) ? Number(signal.target.barrier) : -1;
+            const differsDistribution = computeDigitDistribution({
+                counts: digitWindow.counts,
+                sampleSize: digitWindow.sampleSize,
+                predictionDigit,
+            });
+            const concentrated = topThreeShare(digitWindow.counts, digitWindow.sampleSize) >= 0.45;
+            const behaviourKey = differsContext
+                ? buildBehaviourKey(
+                      differsContext.setupKey,
+                      differsContext.contextKey,
+                      differsDistribution,
+                      concentrated
+                  )
+                : null;
+            const aggregate = behaviourKey ? this.differsStore.aggregateFor(differsSymbol, behaviourKey) : null;
+            const shadowRecent = behaviourKey ? this.differsStore.shadowRecent(behaviourKey, Date.now()) : null;
+            const evaluation = classifyDiffersDecision({ aggregate, now: Date.now(), shadowRecent });
+            this.decidedEvaluations.set(differsActivationId, evaluation);
+            this.recordAudit(signal, differsContext, evaluation);
+            if (evaluation.state === 'avoid') {
+                this.pushActivity(differsSymbol, {
+                    kind: 'skipped',
+                    label: signal.target.label,
+                    at: Date.now(),
+                });
+                if (
+                    differsContext &&
+                    !this.shadowRecorded.has(differsActivationId) &&
+                    worker?.trackShadow({
+                        activationId: differsActivationId,
+                        kind: signal.target.kind,
+                        barrier: Number.isFinite(signal.target.barrier) ? Number(signal.target.barrier) : null,
+                        entryEpoch: signal.epoch,
+                        durationTicks: this.durationTicks,
+                        contextKey: differsContext.contextKey,
+                        setupKey: differsContext.setupKey,
+                    })
+                ) {
+                    this.shadowRecorded.add(differsActivationId);
+                    if (behaviourKey) {
+                        this.pendingDiffersShadows.set(differsActivationId, {
+                            symbol: differsSymbol,
+                            behaviourKey,
+                        });
+                    }
+                    this.bumpDailyWindow(window => {
+                        window.decisionsAvoided += 1;
+                    });
+                }
+            }
+            this.lastUpdatedAt = Date.now();
+            this.notifyReportListeners();
+            return evaluation;
+        }
         if (!this.decisionControlActive) return null; // Control B OFF ⇒ baseline
         const activationId = signal.activationId;
         // Idempotency: an activation keeps its decision. Replaying the stored
@@ -644,7 +832,14 @@ export class AdaptiveIntelligenceService {
         // result to the exact signal-time context, exactly once. Avoided
         // signals never settle, so real and shadow can never collide.
         const context = this.activationContexts.get(signal.activationId);
-        if (context && this.isWithinLearningScope(context.symbol) && !this.realSettled.has(signal.activationId)) {
+        // Differs settlements are owned exclusively by the Differs Adapter —
+        // they must never leak into Over/Under knowledge (document section 30).
+        if (
+            context &&
+            signal.target.kind !== 'differs' &&
+            this.isWithinLearningScope(context.symbol) &&
+            !this.realSettled.has(signal.activationId)
+        ) {
             this.realSettled.add(signal.activationId);
             this.lastExecutedBySymbol.set(context.symbol, Date.now());
             this.knowledge.recordOutcome(
@@ -664,11 +859,80 @@ export class AdaptiveIntelligenceService {
                 window.realOutcomes += 1;
             });
         }
+        // Differs Adapter: attach WIN/LOSS to the exact entry-time experience,
+        // exactly once (document sections 4/5/39). Over/Under learning above
+        // is completely untouched by this branch.
+        if (signal.target.kind === 'differs' && this.differsLearningEnabled) {
+            const experience = this.pendingDiffers.get(signal.activationId);
+            if (experience && experience.outcome === null) {
+                experience.outcome = { win: profit > 0, profit, contractId, settledAt: Date.now() };
+                this.differsStore.addExperience(signal.market, experience);
+                this.pendingDiffers.delete(signal.activationId);
+                this.persistSoon();
+            }
+        }
         this.lastUpdatedAt = Date.now();
         this.notifyReportListeners();
     }
 
     // ── Worker event handlers ──
+
+    /**
+     * Differs Adapter entry-time experience capture (document sections 4/5/36):
+     * immutable snapshot built strictly from information available at
+     * execution — recent digit window, exact 0-9 distribution, prediction
+     * digit, hierarchy states, quality flags. No future information.
+     */
+    private captureDiffersSnapshot(signal: APDSignal): void {
+        if (signal.target.kind !== 'differs') return; // Differs-only adapter
+        if (!this.differsLearningEnabled) return; // Toggle A OFF ⇒ no capture
+        if (!this.isWithinLearningScope(signal.market)) return; // Markets to Monitor boundary
+        if (this.pendingDiffers.has(signal.activationId)) return; // idempotent
+        const worker = this.workers.get(signal.market);
+        const context = this.activationContexts.get(signal.activationId);
+        if (!worker || !context) return;
+        const window = worker.recentDigitWindow(DIFFERS_POLICY.digitWindow);
+        const predictionDigit = Number.isFinite(signal.target.barrier) ? Number(signal.target.barrier) : -1;
+        if (predictionDigit < 0 || predictionDigit > 9) return;
+        const distribution = computeDigitDistribution({
+            counts: window.counts,
+            sampleSize: window.sampleSize,
+            predictionDigit,
+        });
+        const hierarchy = worker.currentHierarchy();
+        const experience: import('./types').DiffersExperience = {
+            differsSchemaVersion: 1,
+            activationId: signal.activationId,
+            loginId: this.loginId,
+            symbol: signal.market,
+            entryEpoch: signal.epoch,
+            recordedAt: Date.now(),
+            predictionDigit,
+            setupKey: context.setupKey,
+            recentSequence: window.sequence.slice(-30),
+            distribution,
+            maxRepeatRun: maxRepeatRun(window.sequence),
+            topThreeShare: topThreeShare(window.counts, window.sampleSize),
+            hierarchyKey: context.contextKey,
+            h1Direction: hierarchy.h1?.direction ?? 'forming',
+            m5Direction: hierarchy.m5?.direction ?? 'forming',
+            m1Momentum: hierarchy.m1?.momentum ?? 'forming',
+            volatility: hierarchy.m1?.volatility ?? 'forming',
+            apdPatternId: signal.patternId,
+            quality: {
+                sampleOk: window.sampleSize >= DIFFERS_POLICY.minDigitSample,
+                indicatorsWarm: Boolean(hierarchy.m1),
+                hydrationOk: worker.dataQualityIssues === 0,
+            },
+            outcome: null,
+        };
+        this.pendingDiffers.set(signal.activationId, experience);
+        while (this.pendingDiffers.size > ACTIVATION_CONTEXT_CAP) {
+            const oldest = this.pendingDiffers.keys().next().value as string | undefined;
+            if (oldest === undefined) break;
+            this.pendingDiffers.delete(oldest);
+        }
+    }
 
     private createWorker(symbol: string, displayName: string): IntelligenceMarketWorker {
         return new IntelligenceMarketWorker(
@@ -694,7 +958,20 @@ export class AdaptiveIntelligenceService {
         if (!durable.length) return;
         durable.forEach(resolution => {
             if (this.realSettled.has(resolution.activationId)) return; // real wins, never double-count
-            if (!this.isWithinLearningScope(resolution.symbol)) return; // unchecked group ⇒ drop
+            if (!this.isWithinLearningScope(resolution.symbol)) return; // unchecked group ? drop
+            // Differs shadows belong exclusively to the Differs Adapter —
+            // they must never enter Over/Under knowledge (document section 30).
+            if (resolution.setupKey.startsWith('differs:')) {
+                const shadow = this.pendingDiffersShadows.get(resolution.activationId);
+                const behaviourKey = shadow?.behaviourKey ?? `${resolution.contextKey}|${resolution.setupKey}`;
+                this.differsStore.recordShadow(behaviourKey, resolution.win, Date.now());
+                this.pendingDiffersShadows.delete(resolution.activationId);
+                this.outcomesThisSession += 1;
+                this.bumpDailyWindow(window => {
+                    window.shadowOutcomesResolved += 1;
+                });
+                return;
+            }
             this.knowledge.recordOutcome(
                 resolution.symbol,
                 `${resolution.contextKey}|${resolution.setupKey}`,

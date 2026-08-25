@@ -192,6 +192,8 @@ export interface IntelligenceSnapshotFile {
     timelines: Record<string, ConclusionTimelineEntry[]>;
     decisions?: Record<string, DecisionAuditEntry[]>;
     daily?: DailyIntelligenceSnapshot | null;
+    /** Differs Adapter memory — isolated from Over/Under knowledge. */
+    differs?: DiffersMemoryFile;
 }
 
 export type AssessmentStance = 'supportive' | 'neutral' | 'cautionary';
@@ -292,8 +294,106 @@ export interface IntelligenceStatusReport {
     lastUpdatedAt: number | null;
 }
 
-// ── Centralized decision policy (document section 13) ──
+// ── Differs Adapter (strictly isolated from Over/Under intelligence) ──
 
+export const DIFFERS_SCHEMA_VERSION = 1;
+
+/** Centralized, documented, testable Differs thresholds — no scattered magic numbers. */
+export const DIFFERS_POLICY = {
+    /** Minimum recent-digit window sample before a snapshot is trusted. */
+    minDigitSample: 30,
+    /** Digit-window length used for distribution/sequence capture. */
+    digitWindow: 60,
+    /** Behavioural maturity: minimum completed experiences per behaviour key. */
+    minSamples: 8,
+    /** Recency window (entries) used for the recent win/loss comparison. */
+    recentWindow: 20,
+    /** SUPPORT thresholds. */
+    supportMinWins: 3,
+    supportWinRate: 0.6,
+    /** AVOID thresholds — negative evidence must be mature AND dominant. */
+    avoidMinLosses: 3,
+    avoidLossRate: 0.6,
+    /** CAUTION threshold (measurable weakness, still allows). */
+    cautionLossRate: 0.5,
+    /** Experiences older than this no longer drive decisions. */
+    staleDays: 10,
+    /** Prediction-digit appearance bands vs the uniform 10% baseline. */
+    rarePredPct: 6,
+    frequentPredPct: 14,
+} as const;
+
+export interface DiffersDigitDistribution {
+    /** Percentage (0–100, one decimal) per digit 0–9; sums to ~100. */
+    percentages: number[];
+    sampleSize: number;
+    predictionDigitPct: number;
+    nonPredictionPct: number;
+    predictionBand: 'rare' | 'normal' | 'frequent';
+}
+
+export interface DiffersEntrySnapshot {
+    differsSchemaVersion: typeof DIFFERS_SCHEMA_VERSION;
+    activationId: string;
+    loginId: string;
+    symbol: string;
+    entryEpoch: number;
+    recordedAt: number;
+    predictionDigit: number;
+    setupKey: string;
+    recentSequence: number[];
+    distribution: DiffersDigitDistribution;
+    maxRepeatRun: number;
+    topThreeShare: number;
+    hierarchyKey: string;
+    h1Direction: string;
+    m5Direction: string;
+    m1Momentum: string;
+    volatility: string;
+    apdPatternId: string;
+    quality: { sampleOk: boolean; indicatorsWarm: boolean; hydrationOk: boolean };
+}
+
+export interface DiffersOutcome {
+    win: boolean;
+    profit: number;
+    contractId: string;
+    settledAt: number;
+}
+
+export interface DiffersExperience extends DiffersEntrySnapshot {
+    outcome: DiffersOutcome | null;
+}
+
+export interface DiffersBehaviourAggregate {
+    behaviourKey: string;
+    samples: number;
+    wins: number;
+    losses: number;
+    recentWins: number;
+    recentLosses: number;
+    lastAt: number;
+}
+
+export interface DiffersMarketMemory {
+    records: DiffersExperience[];
+}
+
+export interface DiffersMemoryFile {
+    differsSchemaVersion: typeof DIFFERS_SCHEMA_VERSION;
+    markets: Record<string, DiffersMarketMemory>;
+}
+
+export interface DiffersReport {
+    learningEnabled: boolean;
+    decisionEnabled: boolean;
+    experiences: number;
+    wins: number;
+    losses: number;
+    lastInsight: string | null;
+}
+
+// ── Centralized decision policy (document section 13) ──
 /**
  * Conservative, centrally configurable maturity/decision thresholds. All
  * decision gating flows through these values — no magic numbers in UI or
