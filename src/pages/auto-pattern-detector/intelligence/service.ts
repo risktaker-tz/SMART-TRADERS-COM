@@ -53,7 +53,7 @@ export interface ServiceDependencies {
      */
     marketStream?: {
         subscribe: (symbol: string, onTick: (tick: APDTick) => void) => void;
-        unsubscribe: (symbol: string) => void;
+        unsubscribe: (symbol: string, onTick: (tick: APDTick) => void) => void;
     };
 }
 
@@ -97,6 +97,8 @@ export class AdaptiveIntelligenceService {
     private readonly apdFedSymbols = new Set<string>();
     /** Symbols this service feeds standalone while APD is not streaming them. */
     private readonly standaloneFedSymbols = new Set<string>();
+    /** Identity of each standalone listener — release removes ONLY our own. */
+    private readonly standaloneHandlers = new Map<string, (tick: APDTick) => void>();
     /** Markets the user's current configuration wants under continuous learning. */
     private targetSymbols = new Set<string>();
     /** True once the user's group selection has defined a learning scope. */
@@ -390,20 +392,27 @@ export class AdaptiveIntelligenceService {
         if (!this.dependencies.marketStream || this.standaloneFedSymbols.has(symbol) || this.apdFedSymbols.has(symbol))
             return;
         const worker = this.workers.get(symbol);
-        this.dependencies.marketStream.subscribe(symbol, tick => {
+        // The handler reference is retained so release is IDENTITY-BASED:
+        // this consumer leaves with only its own listener and can never
+        // remove another layer's listener on a shared symbol feed.
+        const handler = (tick: APDTick): void => {
             if (!this.enabled) return; // toggle-off mid-flight safety
             this.handleTick(symbol, worker?.displayName ?? symbol, tick);
-        });
+        };
+        this.dependencies.marketStream.subscribe(symbol, handler);
+        this.standaloneHandlers.set(symbol, handler);
         this.standaloneFedSymbols.add(symbol);
     }
 
     private releaseStandaloneFeed(symbol: string): void {
         if (!this.dependencies.marketStream || !this.standaloneFedSymbols.has(symbol)) return;
+        const handler = this.standaloneHandlers.get(symbol);
         try {
-            this.dependencies.marketStream.unsubscribe(symbol);
+            if (handler) this.dependencies.marketStream.unsubscribe(symbol, handler);
         } catch {
             /* best-effort teardown */
         }
+        this.standaloneHandlers.delete(symbol);
         this.standaloneFedSymbols.delete(symbol);
     }
 
