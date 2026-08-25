@@ -22,6 +22,8 @@ import {
 import { buildMarkdownDailySnapshot } from './intelligence/reporting';
 import { AdaptiveIntelligenceService } from './intelligence/service';
 import type { IntelligenceStatusReport } from './intelligence/types';
+import { SuperIntelligenceService } from './super-intelligence/service';
+import type { SuperIntelligenceStatusReport } from './super-intelligence/types';
 import { APDRuntime, type DerivApi } from './apd-runtime';
 import {
     APD_MARKET_GROUP_OPTIONS,
@@ -38,6 +40,7 @@ import {
     saveAPDConfig,
     validateAPDConfig,
 } from './configuration';
+import { createMarketStreamManager } from './market-stream';
 import type {
     APDConfig,
     APDDiffersRank,
@@ -47,9 +50,10 @@ import type {
     APDSessionSummary,
     APDTick,
 } from './types';
-import { createMarketStreamManager } from './market-stream';
 import '../analysis-tool/tabs/advanced-candle-master-filters/advanced-candle-master-filters.scss';
 import './auto-pattern-detector.scss';
+
+
 
 const marketStreamManager = createMarketStreamManager();
 
@@ -80,6 +84,9 @@ const intelligenceService = new AdaptiveIntelligenceService({
     marketStream: marketStreamManager,
 });
 const intelligenceController = intelligenceService.getController();
+
+/** Optional higher-order research layer — operationally invisible while OFF. */
+const superIntelligenceService = new SuperIntelligenceService({ marketStream: marketStreamManager });
 
 /**
  * Relative age against the exchange-adjusted clock (document requirement):
@@ -213,6 +220,9 @@ const AutoPatternDetector = mobxObserver(() => {
     const [intelligenceReport, setIntelligenceReport] = useState<IntelligenceStatusReport>(() =>
         intelligenceService.getStatusReport()
     );
+    const [superReport, setSuperReport] = useState<SuperIntelligenceStatusReport>(() =>
+        superIntelligenceService.getStatusReport()
+    );
     const [selectedIntelligenceMarket, setSelectedIntelligenceMarket] = useState<string>('');
     const runtimeRef = useRef<APDRuntime | null>(null);
     const runningRef = useRef(false);
@@ -335,6 +345,22 @@ const AutoPatternDetector = mobxObserver(() => {
     }, []);
 
     useEffect(() => {
+        const unsubscribe = superIntelligenceService.subscribe(() =>
+            setSuperReport(superIntelligenceService.getStatusReport())
+        );
+        superIntelligenceService.onNotice(message => {
+            setEvents(previous =>
+                [{ name: 'APD_INTELLIGENCE', timestamp: Date.now(), message }, ...previous].slice(0, 200)
+            );
+        });
+        return () => {
+            unsubscribe();
+            superIntelligenceService.onNotice(null);
+            superIntelligenceService.flush();
+        };
+    }, []);
+
+    useEffect(() => {
         if (!selectedIntelligenceMarket && intelligenceReport.markets.length) {
             setSelectedIntelligenceMarket(intelligenceReport.markets[0].symbol);
         }
@@ -400,6 +426,64 @@ const AutoPatternDetector = mobxObserver(() => {
             cancelled = true;
         };
     }, [intelligenceReport.enabled, client.loginid, marketGroupsKey]);
+
+    // Super Intelligence continuous-learning lifecycle: owned by ITS OWN
+    // toggles, independent of APD Start/Stop (same law as AMI learning).
+    useEffect(() => {
+        if (!superReport.enabled || !superReport.learning) return;
+        let cancelled = false;
+        let attempts = 0;
+        const activate = async () => {
+            while (!cancelled && attempts < 12) {
+                attempts += 1;
+                try {
+                    const markets = (await discoverDigitMarkets())
+                        .map(market => market.symbol)
+                        .filter(symbol => isAPDMarketEnabled(config, symbol));
+                    if (markets.length) {
+                        if (client.loginid) superIntelligenceService.setAuthenticatedUser(client.loginid);
+                        const apdStreamed = summaryRef.current.markets
+                            .filter(market => market.state !== 'disconnected')
+                            .map(market => market.symbol);
+                        superIntelligenceService.syncScope(markets, new Set(apdStreamed));
+                        return;
+                    }
+                } catch {
+                    /* environment not ready yet — bounded retry */
+                }
+                await new Promise(resolve => setTimeout(resolve, 5_000));
+            }
+        };
+        void activate();
+        return () => {
+            cancelled = true;
+        };
+    }, [superReport.enabled, superReport.learning, client.loginid, marketGroupsKey]);
+
+    const refreshSuper = useCallback(() => {
+        setSuperReport(superIntelligenceService.getStatusReport());
+    }, []);
+
+    const handleSuperJournalDownload = () => {
+        const markdown = superIntelligenceService.getJournalMarkdown();
+        const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+        const anchor = document.createElement('a');
+        anchor.href = URL.createObjectURL(blob);
+        anchor.download = 'apd-super-intelligence-journal.md';
+        anchor.click();
+        URL.revokeObjectURL(anchor.href);
+    };
+
+    const handleSuperExport = () => {
+        const blob = new Blob([superIntelligenceService.exportSnapshotJson()], {
+            type: 'application/json;charset=utf-8',
+        });
+        const anchor = document.createElement('a');
+        anchor.href = URL.createObjectURL(blob);
+        anchor.download = 'apd-super-intelligence-snapshot.json';
+        anchor.click();
+        URL.revokeObjectURL(anchor.href);
+    };
 
     const handleIntelligenceToggle = (checked: boolean) => {
         intelligenceService.setEnabled(checked);
@@ -1674,6 +1758,248 @@ const AutoPatternDetector = mobxObserver(() => {
                         <div className='apd-empty'>
                             Enable Adaptive Market Intelligence to observe your markets minute by minute. While off, the
                             APD runs exactly as before.
+                        </div>
+                    )}
+                </div>
+            </details>
+
+            <details className='apd-section apd-intel'>
+                <summary>
+                    <span>
+                        <Radar size={20} />
+                        Super Intelligence
+                    </span>
+                    <strong>{superReport.statusLabel}</strong>
+                </summary>
+                <div className='apd-intel__body'>
+                    <div className='apd-intel__controls'>
+                        <label className='apd-toggle'>
+                            <input
+                                type='checkbox'
+                                checked={superReport.enabled}
+                                onChange={event => {
+                                    superIntelligenceService.setEnabled(event.target.checked);
+                                    setSuperReport(superIntelligenceService.getStatusReport());
+                                }}
+                            />
+                            <span />
+                            Super Intelligence
+                        </label>
+                    </div>
+
+                    <div className={`apd-intel__decision ${superReport.enabled ? 'is-active' : ''}`}>
+                        <label className='apd-toggle'>
+                            <input
+                                type='checkbox'
+                                disabled={!superReport.enabled}
+                                checked={superReport.learning}
+                                onChange={event => {
+                                    superIntelligenceService.setLearning(event.target.checked);
+                                    setSuperReport(superIntelligenceService.getStatusReport());
+                                }}
+                            />
+                            <span />
+                            Learning
+                        </label>
+                        <label className='apd-toggle'>
+                            <input
+                                type='checkbox'
+                                disabled={!superReport.learning}
+                                checked={superReport.research}
+                                onChange={event => {
+                                    superIntelligenceService.setResearch(event.target.checked);
+                                    setSuperReport(superIntelligenceService.getStatusReport());
+                                }}
+                            />
+                            <span />
+                            Research
+                        </label>
+                        <label className='apd-toggle'>
+                            <input
+                                type='checkbox'
+                                disabled={!superReport.learning}
+                                checked={superReport.decisionInfluence}
+                                onChange={event => {
+                                    superIntelligenceService.setDecisionInfluence(event.target.checked);
+                                    setSuperReport(superIntelligenceService.getStatusReport());
+                                }}
+                            />
+                            <span />
+                            Decision Influence
+                        </label>
+                        <label className='apd-toggle'>
+                            <input
+                                type='checkbox'
+                                disabled={!(superReport.research && superReport.decisionInfluence)}
+                                checked={superReport.autoPromotion}
+                                onChange={event => {
+                                    superIntelligenceService.setAutoPromotion(event.target.checked);
+                                    setSuperReport(superIntelligenceService.getStatusReport());
+                                }}
+                            />
+                            <span />
+                            Auto Promotion
+                        </label>
+                        <strong className='apd-intel__decision-status'>
+                            {superReport.autoPromotion
+                                ? 'Auto Promotion: ACTIVE'
+                                : superReport.decisionInfluence
+                                  ? 'Decision Influence armed — promoted knowledge may advise qualified opportunities'
+                                  : superReport.learning
+                                    ? 'Learning active — baseline APD execution untouched'
+                                    : 'Super Intelligence modes off — baseline APD behaviour'}
+                        </strong>
+                        {!superReport.enabled && (
+                            <small>
+                                Higher-order research environment. While off there is no learning, research or
+                                influence of any kind.
+                            </small>
+                        )}
+                    </div>
+
+                    {superReport.enabled &&
+                        (() => {
+                            const t = superIntelligenceService.getTransparencyReport();
+                            return (
+                                <>
+                                    <div className='apd-intel__decision'>
+                                        <strong className='apd-intel__decision-status'>
+                                            {`Intelligence Age ${t.intelligenceAgeText} · ${t.markets} market(s) · ${t.specialists} specialist(s)`}
+                                        </strong>
+                                        <small>{`Hypotheses: ${t.hypothesesTesting} testing · ${t.hypothesesSupported} supported · ${t.hypothesesRejected} rejected. Knowledge: ${t.promotedCount} promoted · ${t.demotedRetiredCount} demoted/retired.`}</small>
+                                        {t.journalWeek && <small>{`Journal week ${t.journalWeek}.`}</small>}
+                                        {t.lastDiscovery && <small>{t.lastDiscovery}</small>}
+                                    </div>
+
+                                    <div className='apd-intel__decision'>
+                                        <strong className='apd-intel__decision-status'>Virtual Research Account</strong>
+                                        <label>
+                                            Starting research capital
+                                            <APDNumericInput
+                                                min='1'
+                                                max='100000'
+                                                step='1'
+                                                value={t.wallet.configuredCapital}
+                                                onChange={event => {
+                                                    superIntelligenceService.setConfiguredCapital(
+                                                        numericValue(event.target.value)
+                                                    );
+                                                    refreshSuper();
+                                                }}
+                                            />
+                                        </label>
+                                        <small>
+                                            {`Balance ${t.wallet.cycle.balance.toFixed(2)} USD of ${t.wallet.configuredCapital.toFixed(
+                                                2
+                                            )} · HWM ${t.wallet.cycle.highWaterMark.toFixed(2)} · Max drawdown ${(
+                                                t.wallet.cycle.maxDrawdown * 100
+                                            ).toFixed(1)}%`}
+                                        </small>
+                                        <small>
+                                            {`Cycle #${t.wallet.cycle.cycleNumber} · ${t.wallet.cycle.wins}W / ${t.wallet.cycle.losses}L · lifetime ${t.wallet.lifetimeWins}W/${t.wallet.lifetimeLosses}L · stewardship ${t.stewardship.toFixed(2)}`}
+                                        </small>
+                                        <div className='apd-intel__actions'>
+                                            <button
+                                                type='button'
+                                                className='apd-button apd-button--quiet'
+                                                onClick={() => {
+                                                    superIntelligenceService.startNewResearchCycle();
+                                                    refreshSuper();
+                                                }}
+                                            >
+                                                <RotateCcw size={15} /> New research cycle
+                                            </button>
+                                            <button
+                                                type='button'
+                                                className='apd-button apd-button--quiet'
+                                                onClick={handleSuperJournalDownload}
+                                            >
+                                                <Download size={15} /> Download journal
+                                            </button>
+                                            <button
+                                                type='button'
+                                                className='apd-button apd-button--quiet'
+                                                onClick={handleSuperExport}
+                                            >
+                                                <Download size={15} /> Export JSON
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    {t.readyForPromotion.length > 0 && (
+                                        <div className='apd-intel__decision'>
+                                            <strong className='apd-intel__decision-status'>
+                                                Ready for promotion — your approval required
+                                            </strong>
+                                            {t.readyForPromotion.map(object => (
+                                                <small key={object.id}>
+                                                    {object.explanation}
+                                                    <button
+                                                        type='button'
+                                                        className='apd-button apd-button--quiet'
+                                                        onClick={() => {
+                                                            superIntelligenceService.promoteManually(object.id);
+                                                            refreshSuper();
+                                                        }}
+                                                    >
+                                                        Promote
+                                                    </button>
+                                                </small>
+                                            ))}
+                                        </div>
+                                    )}
+
+                                    <div className='apd-intel__actions'>
+                                        <button
+                                            type='button'
+                                            className='apd-button apd-button--quiet'
+                                            onClick={() => {
+                                                superIntelligenceService.clearResearchCandidates();
+                                                refreshSuper();
+                                            }}
+                                        >
+                                            <Trash2 size={15} /> Clear research candidates
+                                        </button>
+                                        <button
+                                            type='button'
+                                            className='apd-button apd-button--quiet'
+                                            onClick={() => {
+                                                if (!window.confirm('Reset Super Intelligence knowledge for this user?')) {
+                                                    return;
+                                                }
+                                                superIntelligenceService.resetKnowledge();
+                                                refreshSuper();
+                                            }}
+                                        >
+                                            <Trash2 size={15} /> Reset knowledge
+                                        </button>
+                                        <button
+                                            type='button'
+                                            className='apd-button apd-button--quiet'
+                                            onClick={() => {
+                                                if (
+                                                    !window.confirm(
+                                                        'FULL Super Intelligence reset: knowledge, research, journal and virtual account for this user will be cleared. Continue?'
+                                                    )
+                                                ) {
+                                                    return;
+                                                }
+                                                superIntelligenceService.fullReset();
+                                                refreshSuper();
+                                            }}
+                                        >
+                                            <Trash2 size={15} /> Full reset
+                                        </button>
+                                    </div>
+                                </>
+                            );
+                        })()}
+
+                    {!superReport.enabled && (
+                        <div className='apd-empty'>
+                            Enable Super Intelligence to let it observe markets and APD decisions, research ideas in a
+                            purely virtual sandbox and build explainable knowledge. The APD remains the execution
+                            engine at all times.
                         </div>
                     )}
                 </div>
