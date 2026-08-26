@@ -1,9 +1,4 @@
-import {
-    DERIV_PUBLIC_WS_URL,
-    DERIV_REST_BASE_URL,
-    getDerivAppIds,
-    getDerivWebSocketAppIds,
-} from './deriv-api-config';
+import { DERIV_PUBLIC_WS_URL, DERIV_REST_BASE_URL, getDerivAppIds, getDerivWebSocketAppIds } from './deriv-api-config';
 
 const READY_STATE = {
     CONNECTING: 0,
@@ -95,7 +90,9 @@ const normalizeProposalResponse = response => {
         (response?.data &&
         typeof response.data === 'object' &&
         (response.data.id || response.data.proposal_id) &&
-        (response.data.ask_price !== undefined || response.data.askPrice !== undefined || response.data.payout !== undefined)
+        (response.data.ask_price !== undefined ||
+            response.data.askPrice !== undefined ||
+            response.data.payout !== undefined)
             ? response.data
             : null);
 
@@ -164,9 +161,11 @@ const normalizeOpenContractResponse = response => {
     }
 
     const contract_id = raw_contract.contract_id || raw_contract.contractId || raw_contract.id;
-    const status = raw_contract.status || (raw_contract.is_sold ? 'sold' : raw_contract.is_expired ? 'expired' : 'open');
+    const status =
+        raw_contract.status || (raw_contract.is_sold ? 'sold' : raw_contract.is_expired ? 'expired' : 'open');
     const sell_price = raw_contract.sell_price ?? raw_contract.sellPrice ?? raw_contract.exit_price;
-    const buy_price = raw_contract.buy_price ?? raw_contract.buyPrice ?? raw_contract.purchase_price ?? raw_contract.stake;
+    const buy_price =
+        raw_contract.buy_price ?? raw_contract.buyPrice ?? raw_contract.purchase_price ?? raw_contract.stake;
     const bid_price = raw_contract.bid_price ?? raw_contract.bidPrice ?? sell_price;
 
     const transaction_ids = {
@@ -177,10 +176,7 @@ const normalizeOpenContractResponse = response => {
             raw_contract.buyTransactionId ||
             raw_contract.transaction_id ||
             raw_contract.transactionId,
-        sell:
-            raw_contract.transaction_ids?.sell ||
-            raw_contract.sell_transaction_id ||
-            raw_contract.sellTransactionId,
+        sell: raw_contract.transaction_ids?.sell || raw_contract.sell_transaction_id || raw_contract.sellTransactionId,
     };
 
     const proposal_open_contract = {
@@ -278,17 +274,8 @@ const isVirtualAccount = account => {
 };
 
 const getTicksHistoryCacheKey = request => {
-    const {
-        adjust_start_time,
-        count,
-        end,
-        granularity,
-        growth_rate,
-        start,
-        style,
-        subscribe,
-        ticks_history,
-    } = request || {};
+    const { adjust_start_time, count, end, granularity, growth_rate, start, style, subscribe, ticks_history } =
+        request || {};
 
     return JSON.stringify({
         adjust_start_time,
@@ -363,6 +350,10 @@ class DerivV1CompatibilityClient {
     }
 
     emitMessage(data) {
+        // A malformed or empty transport frame is not an application message.
+        // Drop it once here so every existing subscriber keeps its established
+        // contract and no single legacy listener can destabilize the socket.
+        if (!data || typeof data !== 'object') return;
         const message = toMessageEvent(data);
         this.connectionListeners.message.forEach(callback => callback(message));
         this.messageListeners.forEach(callback => callback(message));
@@ -876,7 +867,12 @@ class DerivV1CompatibilityClient {
             if (legacy_response && !normalizeError(legacy_response)) {
                 return legacy_response;
             }
-            throw this.makeRequestError(proposal_response, 'GetProposalFailure', 'Proposal request failed.', proposal_request);
+            throw this.makeRequestError(
+                proposal_response,
+                'GetProposalFailure',
+                'Proposal request failed.',
+                proposal_request
+            );
         }
 
         const proposal = proposal_response?.proposal || proposal_response?.data?.proposal || proposal_response?.data;
@@ -933,7 +929,8 @@ class DerivV1CompatibilityClient {
         for (const app_id of app_ids) {
             const proposal_response = await this.sendLegacyRequest(app_id, proposal_request, { authorize: true });
             const proposal_error = normalizeError(proposal_response);
-            const proposal = proposal_response?.proposal || proposal_response?.data?.proposal || proposal_response?.data;
+            const proposal =
+                proposal_response?.proposal || proposal_response?.data?.proposal || proposal_response?.data;
             const proposal_id = proposal?.id;
 
             if (proposal_error || !proposal_id) {
@@ -1137,14 +1134,17 @@ class DerivV1CompatibilityClient {
         }
 
         const account_id = getAccountId(account);
-        const otp_response = await this.fetchJson(`${DERIV_REST_BASE_URL}/trading/v1/options/accounts/${account_id}/otp`, {
-            method: 'POST',
-            headers: {
-                Authorization: `Bearer ${this.token}`,
-                'Deriv-App-ID': app_id,
-                'Content-Type': 'application/json',
-            },
-        });
+        const otp_response = await this.fetchJson(
+            `${DERIV_REST_BASE_URL}/trading/v1/options/accounts/${account_id}/otp`,
+            {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${this.token}`,
+                    'Deriv-App-ID': app_id,
+                    'Content-Type': 'application/json',
+                },
+            }
+        );
 
         const otp_error = normalizeError(otp_response);
         const websocket_url = otp_response?.data?.url || otp_response?.url;
@@ -1201,7 +1201,8 @@ class DerivV1CompatibilityClient {
         }));
 
         const preferred =
-            normalized_accounts.find(account => getAccountLoginId(account) === this.accountId) || normalized_accounts[0];
+            normalized_accounts.find(account => getAccountLoginId(account) === this.accountId) ||
+            normalized_accounts[0];
 
         return {
             ...preferred,

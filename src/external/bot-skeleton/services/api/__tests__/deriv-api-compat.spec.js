@@ -22,6 +22,19 @@ const request = {
 };
 
 describe('Deriv parameter purchase routing', () => {
+    it('drops empty transport frames before notifying message subscribers', () => {
+        const client = createClient();
+        client.messageListeners = new Set();
+        client.connectionListeners = { message: new Set() };
+        const listener = jest.fn();
+        client.messageListeners.add(listener);
+
+        client.emitMessage(undefined);
+        client.emitMessage(null);
+
+        expect(listener).not.toHaveBeenCalled();
+    });
+
     it('buys directly with one WebSocket request', async () => {
         const client = createClient();
         client.sendRaw.mockResolvedValue({
