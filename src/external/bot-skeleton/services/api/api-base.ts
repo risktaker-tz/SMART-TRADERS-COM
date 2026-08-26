@@ -19,6 +19,7 @@ import {
 import ApiHelpers from './api-helpers';
 import { generateDerivApiInstance, V2GetActiveClientId, V2GetActiveToken } from './appId';
 import chart_api from './chart-api';
+import { getMessageData } from './message-data';
 import price_display_api from './price-display-api';
 
 type CurrentSubscription = {
@@ -50,7 +51,7 @@ const normalizeAccount = (account: any) => {
         currency: getAccountCurrency(account),
         is_virtual: isVirtualAccount(account),
         is_disabled: Boolean(account?.is_disabled),
-        balance: typeof account?.balance === 'number' ? account.balance : account?.balance ?? 0,
+        balance: typeof account?.balance === 'number' ? account.balance : (account?.balance ?? 0),
     };
 };
 
@@ -253,26 +254,26 @@ class APIBase {
     // Method to trigger re-authorization when user logs in manually
     async reauthorizeOnLogin() {
         const token = V2GetActiveToken();
-        
+
         if (!token) {
             console.warn('reauthorizeOnLogin - No token found, cannot re-authorize');
             return;
         }
-        
+
         const activeAccountId = V2GetActiveClientId() ?? '';
 
         // If already authorized with the same token and same account, no need to re-authorize
         if (this.is_authorized && this.token === token && this.account_id === activeAccountId) {
             return;
         }
-        
+
         // Trigger authorization
         await this.authorizeAndSubscribe();
     }
 
     async authorizeAndSubscribe() {
         const token = V2GetActiveToken();
-        
+
         if (!token || !this.api) {
             return;
         }
@@ -283,7 +284,10 @@ class APIBase {
                 const checkConnection = () => {
                     if (this.api?.connection?.readyState === WebSocket.OPEN) {
                         resolve(true);
-                    } else if (this.api?.connection?.readyState === WebSocket.CLOSED || this.api?.connection?.readyState === WebSocket.CLOSING) {
+                    } else if (
+                        this.api?.connection?.readyState === WebSocket.CLOSED ||
+                        this.api?.connection?.readyState === WebSocket.CLOSING
+                    ) {
                         console.error('authorizeAndSubscribe - WebSocket connection failed');
                         reject(new Error('WebSocket connection failed'));
                     } else {
@@ -299,15 +303,15 @@ class APIBase {
         if (this.api && 'accountId' in this.api) {
             (this.api as any).accountId = this.account_id;
         }
-        
+
         const expectedActiveLoginid = localStorage.getItem('active_loginid');
         const isExplicitAccountSwitch = sessionStorage.getItem('explicit_account_switch') === 'true';
-        
+
         setIsAuthorizing(true);
 
         try {
             const { authorize, error } = await this.api.authorize(this.token);
-            
+
             if (error) {
                 console.error('authorizeAndSubscribe - Authorization failed:', error);
                 if (error.code === 'InvalidToken') {
@@ -325,7 +329,7 @@ class APIBase {
                 setIsAuthorizing(false);
                 return error;
             }
-            
+
             // CRITICAL: Verify authorized account matches expected account
             if (expectedActiveLoginid && authorize?.loginid !== expectedActiveLoginid) {
                 console.error('🚨 MISMATCH DETECTED ON PAGE LOAD!');
@@ -351,7 +355,7 @@ class APIBase {
             // Check if we have existing accounts in localStorage
             const existingAccountDetails = localStorage.getItem('client_account_details');
             let accountList = [];
-            
+
             // First, check if authorize response includes account_list (all user accounts)
             if (authorize?.account_list && Array.isArray(authorize.account_list) && authorize.account_list.length > 0) {
                 // Use the full account_list from authorize response (preferred method)
@@ -361,7 +365,7 @@ class APIBase {
                 try {
                     const existingAccounts = JSON.parse(existingAccountDetails);
                     accountList = Array.isArray(existingAccounts) ? existingAccounts : [];
-                    
+
                     // Update the current account in the existing list if it exists
                     const accountIndex = accountList.findIndex((acc: any) => acc.loginid === authorize?.loginid);
                     if (accountIndex >= 0) {
@@ -392,7 +396,7 @@ class APIBase {
                 console.error('  Expected account:', expectedActiveLoginid);
                 console.error('  But authorized:', authorize?.loginid);
                 console.error('  This indicates storage corruption - triggering cleanup');
-                
+
                 // Trigger storage corruption handler
                 try {
                     const { default: ClientStore } = await import('@/stores/client-store');
@@ -405,7 +409,11 @@ class APIBase {
                     window.location.href = window.location.origin;
                 }
                 return;
-            } else if (expectedActiveLoginid && authorize?.loginid !== expectedActiveLoginid && isExplicitAccountSwitch) {
+            } else if (
+                expectedActiveLoginid &&
+                authorize?.loginid !== expectedActiveLoginid &&
+                isExplicitAccountSwitch
+            ) {
                 console.warn('authorizeAndSubscribe - account mismatch ignored during explicit account switch', {
                     expectedActiveLoginid,
                     authorizedLoginid: authorize?.loginid,
@@ -425,11 +433,11 @@ class APIBase {
             setIsAuthorized(true);
             setIsAuthorizing(false); // CRITICAL: Reset authorizing state after successful login
             this.is_authorized = true;
-            
+
             // Store country and account details (READ-ONLY metadata, not auth tokens)
             localStorage.setItem('client_account_details', JSON.stringify(accountList));
             localStorage.setItem('client.country', authorize?.country);
-            
+
             // NOTE: NO token or active_loginid writes here!
             // ClientStore is the ONLY component that writes account state
 
@@ -441,14 +449,16 @@ class APIBase {
             this.subscribe();
         } catch (e) {
             console.error('authorizeAndSubscribe - Error during authorization:', e);
-            const storedAccountDetails = localStorage.getItem('client_account_details') || localStorage.getItem('client.accounts');
+            const storedAccountDetails =
+                localStorage.getItem('client_account_details') || localStorage.getItem('client.accounts');
             const storedActiveLoginid = localStorage.getItem('active_loginid');
 
             if (storedAccountDetails && storedActiveLoginid) {
                 try {
                     const storedAccounts = JSON.parse(storedAccountDetails);
                     const accountList = Array.isArray(storedAccounts) ? storedAccounts : Object.values(storedAccounts);
-                    const activeAccount = accountList.find((account: any) => account?.loginid === storedActiveLoginid) || accountList[0];
+                    const activeAccount =
+                        accountList.find((account: any) => account?.loginid === storedActiveLoginid) || accountList[0];
 
                     if (activeAccount) {
                         setAccountList(accountList);
@@ -519,7 +529,8 @@ class APIBase {
     bridgeAccountMessages() {
         if (!this.api || this.message_bridge_subscription) return;
 
-        this.message_bridge_subscription = this.api.onMessage().subscribe(({ data }: any) => {
+        this.message_bridge_subscription = this.api.onMessage().subscribe((message: unknown) => {
+            const data = getMessageData(message);
             if (!data?.msg_type) return;
 
             if (data.msg_type === 'balance' && data.balance) {
