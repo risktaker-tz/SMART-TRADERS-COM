@@ -1,4 +1,5 @@
 import type { APDConfig, APDSignal, APDTick } from '../types';
+import type { VirtualProposalResult } from '../virtual-proposal';
 import { makeLedgerEntry, VirtualLedger } from './sandbox/ledger';
 import { DEFAULT_RESEARCH_CAPITAL, VirtualResearchAccount } from './sandbox/virtual-account';
 import { createDecisionTrace } from './decision-trace';
@@ -70,15 +71,11 @@ interface PendingArm {
     knowledgeIds: string[];
     contextKey: string;
     appliedAt: number;
-    payoutRate: number | null;
+    quote: VirtualProposalResult | null;
     resolution: { win: boolean; excluded?: boolean } | null;
 }
 
-export interface VirtualProposalQuote {
-    payoutRate: number;
-    askPrice: number;
-    payout: number;
-}
+export type VirtualProposalQuote = VirtualProposalResult;
 
 export interface SuperIntelligenceServiceDependencies {
     /** Shared multi-listener stream manager — never a new WebSocket here. */
@@ -887,7 +884,7 @@ export class SuperIntelligenceService {
             knowledgeIds: [],
             contextKey: fingerprint?.key ?? '',
             appliedAt: Date.now(),
-            payoutRate: null,
+            quote: null,
             resolution: null,
         });
         const proposalGeneration = this.proposalGeneration;
@@ -909,11 +906,22 @@ export class SuperIntelligenceService {
         if (proposalGeneration !== this.proposalGeneration) return;
         const arm = this.pendingArms.get(armId);
         if (!arm) return;
-        if (!Number.isFinite(quote.payoutRate) || quote.payoutRate < 0) {
+        if (
+            quote.schemaVersion !== 2 ||
+            quote.symbol !== arm.symbol ||
+            quote.kind !== arm.kind ||
+            quote.barrier !== (typeof arm.subject === 'number' ? arm.subject : null) ||
+            !Number.isFinite(quote.askPrice) ||
+            quote.askPrice <= 0 ||
+            !Number.isFinite(quote.payout) ||
+            quote.payout < quote.askPrice ||
+            !Number.isFinite(quote.payoutRate) ||
+            quote.payoutRate < 0
+        ) {
             this.cancelUnquotedArm(armId, proposalGeneration);
             return;
         }
-        arm.payoutRate = quote.payoutRate;
+        arm.quote = quote;
         if (arm.resolution) this.settleSandboxArm(armId, arm.resolution.win, Boolean(arm.resolution.excluded));
     }
 
@@ -937,7 +945,9 @@ export class SuperIntelligenceService {
             }
         });
         if (this.pendingArms.size > 0) {
-            this.audit(`${reason}; pending virtual research cleared and ${refunded.toFixed(2)} USD refunded.`);
+            this.audit(
+                `${reason}; pending virtual research cleared and ${refunded.toFixed(2)} virtual units refunded.`
+            );
         }
         this.pendingArms.clear();
     }
@@ -978,7 +988,7 @@ export class SuperIntelligenceService {
             knowledgeIds: [],
             contextKey: fingerprint?.key ?? '',
             appliedAt: Date.now(),
-            payoutRate: null,
+            quote: null,
             resolution: null,
         });
     }
@@ -1022,7 +1032,7 @@ export class SuperIntelligenceService {
                 return;
             }
 
-            if (arm.payoutRate === null) {
+            if (arm.quote === null) {
                 arm.resolution = { win: resolution.win };
                 return;
             }
@@ -1034,14 +1044,14 @@ export class SuperIntelligenceService {
         const arm = this.pendingArms.get(armId);
         if (!arm) return;
         this.pendingArms.delete(armId);
-        if (excluded || arm.payoutRate === null) {
+        if (excluded || arm.quote === null) {
             if (arm.stake > 0) this.refundStake(arm.stake);
             return;
         }
 
         // Genuine sandbox trade — settle the virtual wallet from its
         // proposal-derived return ratio, never a fixed assumption.
-        const settlement = this.account.settle(win, arm.stake, arm.payoutRate);
+        const settlement = this.account.settle(win, arm.stake, arm.quote.payoutRate);
         const entry: LedgerEntry = makeLedgerEntry({
             cycleNumber: arm.cycleNumber,
             at: Date.now(),
@@ -1054,7 +1064,8 @@ export class SuperIntelligenceService {
             pnl: settlement.pnl,
             balanceAfter: settlement.balanceAfter,
             drawdown: settlement.drawdown,
-            payoutRate: arm.payoutRate,
+            payoutRate: arm.quote.payoutRate,
+            quote: arm.quote,
             baseline: arm.baseline === 'apd_original' ? 'apd_original' : 'candidate',
             knowledgeIds: arm.knowledgeIds,
         });

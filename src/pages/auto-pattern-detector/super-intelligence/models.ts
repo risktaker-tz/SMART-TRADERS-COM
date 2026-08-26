@@ -9,6 +9,7 @@
  */
 
 import type { APDPredictionKind } from '../types';
+import type { VirtualProposalResult } from '../virtual-proposal';
 
 // ── Caps (hard bounds, enforced everywhere) ──
 
@@ -214,6 +215,8 @@ export interface LedgerEntry {
     drawdown: number;
     /** Net profit per unit stake from the Deriv proposal used by this virtual arm. */
     payoutRate?: number | null;
+    /** Exact proposal-only quote terms used by the virtual arm. */
+    quote?: VirtualProposalResult | null;
     baselineArm: 'apd_original' | 'candidate' | 'shadow';
     knowledgeIds: string[];
 }

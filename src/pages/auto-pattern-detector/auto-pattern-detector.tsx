@@ -50,7 +50,11 @@ import type {
     APDSessionSummary,
     APDTick,
 } from './types';
-import { buildVirtualProposalRequest, parseVirtualProposalResult } from './virtual-proposal';
+import {
+    buildVirtualProposalRequest,
+    normalizeVirtualProposalCurrency,
+    parseVirtualProposalResult,
+} from './virtual-proposal';
 import '../analysis-tool/tabs/advanced-candle-master-filters/advanced-candle-master-filters.scss';
 import './auto-pattern-detector.scss';
 
@@ -100,8 +104,14 @@ const requestVirtualProposalQuote = async (input: {
 }) => {
     const api = api_base.api as unknown as DerivApi | undefined;
     if (!api) throw new Error('Proposal service unavailable.');
-    const response = await api.send(buildVirtualProposalRequest(input));
-    return parseVirtualProposalResult(response);
+    const accountInfo = api_base.account_info as { currency?: string; currency_code?: string };
+    const storedCurrency = typeof window === 'undefined' ? '' : window.localStorage.getItem('currency');
+    const currency = normalizeVirtualProposalCurrency(
+        accountInfo?.currency || accountInfo?.currency_code || storedCurrency
+    );
+    const proposalInput = { ...input, currency };
+    const response = await api.send(buildVirtualProposalRequest(proposalInput));
+    return parseVirtualProposalResult(response, proposalInput);
 };
 
 /** Optional higher-order research layer — operationally invisible while OFF. */
