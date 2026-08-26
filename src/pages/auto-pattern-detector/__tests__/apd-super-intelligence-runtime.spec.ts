@@ -156,6 +156,20 @@ describe('APD runtime — Super Intelligence integration points', () => {
         mockedSettlement.mockReturnValue({ unsubscribe: () => undefined } as never);
     });
 
+    it('passes the unique APD run ID into the Super Intelligence session boundary', async () => {
+        const sessionStarted = jest.fn();
+        const { runtime } = createHarness({ superIntelligence: { sessionStarted } });
+
+        await runtime.start(makeConfig());
+
+        expect(sessionStarted).toHaveBeenCalledWith(
+            expect.objectContaining({ historySize: 100, duration: expect.any(Number) }),
+            'VRTC1',
+            runtime.getSummary().sessionId
+        );
+        runtimeDispose(runtime);
+    });
+
     it('Super Intelligence OFF ⇒ byte-identical purchases and event flow to baseline', async () => {
         // Baseline run — no SI controller at all.
         const baseline = createHarness();
@@ -317,8 +331,7 @@ describe('APD runtime — Super Intelligence integration points', () => {
         const historyCalls = api.send.mock.calls.filter(call => 'ticks_history' in call[0]);
         expect(api.send).toHaveBeenCalledTimes(historyCalls.length + 1);
         runtime.dispose();
-    }
-);
+    });
 
     function onEventsOf(harness: { onEvent: jest.Mock }) {
         return harness.onEvent;

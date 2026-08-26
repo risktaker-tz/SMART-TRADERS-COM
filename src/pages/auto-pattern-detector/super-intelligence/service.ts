@@ -60,6 +60,7 @@ const MAX_OPEN_SANDBOX_ARMS_PER_MARKET = 12;
 const RESEARCH_STAKE_RATIO = 0.02;
 
 interface PendingArm {
+    state: 'quote_pending' | 'active';
     symbol: string;
     kind: APDSignal['target']['kind'];
     subject: number | 'family';
@@ -71,8 +72,24 @@ interface PendingArm {
     knowledgeIds: string[];
     contextKey: string;
     appliedAt: number;
+    sourceSessionId: string;
+    sourceActivationId: string;
+    sourcePatternId: string;
+    sourcePatternVersion: number;
+    workerGeneration: number;
+    quoteRequestSequence: number;
+    quoteRequestId: number | null;
     quote: VirtualProposalResult | null;
-    resolution: { win: boolean; excluded?: boolean } | null;
+}
+
+interface LatestSignalIdentity {
+    sessionId: string;
+    activationId: string;
+    patternId: string;
+    patternVersion: number;
+    tickIndex: number;
+    epoch: number;
+    createdAt: number;
 }
 
 export type VirtualProposalQuote = VirtualProposalResult;
@@ -126,6 +143,10 @@ export class SuperIntelligenceService {
     private strategyCandidates: StrategyCandidateRecord[] = [];
     private readonly pendingArms = new Map<string, PendingArm>();
     private proposalGeneration = 0;
+    private nextProposalRequestId = 0;
+    private activeSessionId: string | null = null;
+    private runtimeSessionState: 'legacy' | 'active' | 'stopped' = 'legacy';
+    private readonly latestSignalBySpecialist = new Map<string, LatestSignalIdentity>();
     private readonly dailyMarketSets = new Map<string, Set<string>>();
 
     private account = new VirtualResearchAccount();
@@ -399,6 +420,9 @@ export class SuperIntelligenceService {
         if (next === this.loginId) return;
         if (this.loginId) this.flushData();
         this.cancelAllPendingArms('Authenticated user changed');
+        this.activeSessionId = null;
+        this.runtimeSessionState = 'legacy';
+        this.latestSignalBySpecialist.clear();
         this.loginId = next;
         this.knowledge.clear();
         this.hypotheses.clear();
@@ -446,6 +470,7 @@ export class SuperIntelligenceService {
         // Drop workers that left the scope entirely.
         Array.from(this.workers.keys()).forEach(symbol => {
             if (!nextTargets.has(symbol)) {
+                this.cancelPendingArmsForSymbol(symbol, 'Market left the Super Intelligence scope');
                 this.releaseStandaloneFeed(symbol);
                 this.workers.delete(symbol);
             }
@@ -553,7 +578,8 @@ export class SuperIntelligenceService {
     getController(): APDSuperIntelligenceController {
         return {
             isEnabled: () => this.isEnabled(),
-            sessionStarted: (config, loginId) => this.handleSessionStarted(config, loginId).catch(() => undefined),
+            sessionStarted: (config, loginId, sessionId) =>
+                this.handleSessionStarted(config, loginId, sessionId).catch(() => undefined),
             sessionStopped: () => this.guarded(() => this.handleSessionStopped()),
             hydrateMarket: (symbol, displayName, ticks, cap) =>
                 this.guarded(() => this.handleHydrateMarket(symbol, displayName, ticks, cap)),
@@ -568,8 +594,12 @@ export class SuperIntelligenceService {
         };
     }
 
-    private async handleSessionStarted(config: Partial<APDConfig>, loginId: string): Promise<void> {
+    private async handleSessionStarted(config: Partial<APDConfig>, loginId: string, sessionId?: string): Promise<void> {
         this.handleUserChange(String(loginId || ''));
+        this.cancelAllPendingArms('A new APD session started');
+        this.activeSessionId = sessionId ? String(sessionId) : null;
+        this.runtimeSessionState = 'active';
+        this.latestSignalBySpecialist.clear();
         this.historyCap = Math.max(100, Math.floor(config.historySize ?? 1_000));
         this.durationTicks = Math.max(1, Math.floor(config.duration ?? 1));
         this.age.lastSessionStartedAt = Date.now();
@@ -582,17 +612,21 @@ export class SuperIntelligenceService {
         this.apdFedSymbols.clear();
         this.workers.forEach(worker => {
             worker.setHistoryCap(this.historyCap);
+            worker.beginStreamGeneration();
         });
         this.audit(`Session started — historyCap=${this.historyCap}, duration=${this.durationTicks}.`);
         this.emitChange();
     }
 
     private handleSessionStopped(): void {
+        this.cancelAllPendingArms('APD session stopped');
+        this.activeSessionId = null;
+        this.runtimeSessionState = 'stopped';
+        this.latestSignalBySpecialist.clear();
         // Learning continues independently of Start/Stop; reclaim standalone
         // feeds for scoped markets so observation never skips a beat.
         this.apdFedSymbols.clear();
-        if (!this.dependencies.marketStream) return;
-        if (this.isLearningEnabled()) {
+        if (this.dependencies.marketStream && this.isLearningEnabled()) {
             this.targetSymbols.forEach(symbol => {
                 if (!this.apdFedSymbols.has(symbol)) this.ensureStandaloneFeed(symbol);
             });
@@ -611,7 +645,8 @@ export class SuperIntelligenceService {
             });
             this.workers.set(symbol, worker);
         }
-        worker.hydrate(ticks);
+        this.cancelPendingArmsForSymbol(symbol, 'Market stream generation changed');
+        if (!worker.isHydrated()) worker.hydrate(ticks);
         this.scheduleDataSave();
     }
 
@@ -631,6 +666,7 @@ export class SuperIntelligenceService {
         if (!this.isLearningEnabled()) return;
         signals.forEach(signal => {
             if (!this.isWithinLearningScope(signal.market)) return;
+            if (!this.rememberLatestSignal(signal)) return;
             const worker = this.workers.get(signal.market);
             if (!worker) return;
             worker.observeSignals([signal]);
@@ -639,7 +675,51 @@ export class SuperIntelligenceService {
         });
     }
 
+    private signalIdentityKey(signal: Pick<APDSignal, 'market' | 'target'>): string {
+        return `${signal.market}|${signal.target.kind}`;
+    }
+
+    private rememberLatestSignal(signal: APDSignal): boolean {
+        if (this.runtimeSessionState === 'stopped') return false;
+        if (this.activeSessionId === null) this.activeSessionId = signal.sessionId;
+        if (signal.sessionId !== this.activeSessionId) return false;
+
+        const key = this.signalIdentityKey(signal);
+        const current = this.latestSignalBySpecialist.get(key);
+        if (current?.activationId === signal.activationId) return true;
+        if (current) {
+            const nextOrder = [signal.tickIndex, signal.epoch, signal.createdAt, signal.patternVersion];
+            const currentOrder = [current.tickIndex, current.epoch, current.createdAt, current.patternVersion];
+            for (let index = 0; index < nextOrder.length; index += 1) {
+                if (nextOrder[index] > currentOrder[index]) break;
+                if (nextOrder[index] < currentOrder[index]) return false;
+            }
+        }
+        this.latestSignalBySpecialist.set(key, {
+            sessionId: signal.sessionId,
+            activationId: signal.activationId,
+            patternId: signal.patternId,
+            patternVersion: signal.patternVersion,
+            tickIndex: signal.tickIndex,
+            epoch: signal.epoch,
+            createdAt: signal.createdAt,
+        });
+        return true;
+    }
+
+    private isArmSourceCurrent(arm: PendingArm): boolean {
+        if (this.runtimeSessionState === 'stopped' || arm.sourceSessionId !== this.activeSessionId) return false;
+        const current = this.latestSignalBySpecialist.get(`${arm.symbol}|${arm.kind}`);
+        return Boolean(
+            current &&
+                current.activationId === arm.sourceActivationId &&
+                current.patternId === arm.sourcePatternId &&
+                current.patternVersion === arm.sourcePatternVersion
+        );
+    }
+
     private handleAssessQualifiedSignal(signal: APDSignal, amiState: string | null): SuperRecommendation | null {
+        if (!this.rememberLatestSignal(signal)) return null;
         if (!this.isWithinLearningScope(signal.market)) return null;
         const worker = this.workers.get(signal.market);
         if (!worker) return null;
@@ -852,27 +932,19 @@ export class SuperIntelligenceService {
     ): void {
         if (barrier === null && signal.target.kind !== 'even' && signal.target.kind !== 'odd') return;
         if (!this.dependencies.quoteVirtualContract) return;
+        if (!this.rememberLatestSignal(signal)) return;
+        const suffix = baseline === 'apd_original' ? 'base' : 'cand';
+        const armId = `${signal.activationId}|si-${suffix}`;
+        if (this.pendingArms.has(armId)) return;
+        const cursor = worker.getStreamCursor();
+        if (cursor.streamGeneration <= 0) return;
         const stake = this.researchStake();
         const balanceBefore = this.account.getState().cycle.balance;
         if (!this.account.applyStake(stake)) return;
-        const suffix = baseline === 'apd_original' ? 'base' : 'cand';
-        const armId = `${signal.activationId}|si-${suffix}`;
         const fingerprint = worker.getFingerprint();
-        const tracked = worker.trackArm({
-            activationId: armId,
-            kind: signal.target.kind,
-            barrier,
-            entryEpoch: signal.epoch,
-            durationTicks: this.durationTicks,
-            contextKey: fingerprint?.key ?? '',
-            setupKey: `${signal.patternId}:v${signal.patternVersion}`,
-        });
-        if (!tracked) {
-            // Refund the reservation — deterministic and synchronous.
-            this.refundStake(stake);
-            return;
-        }
+        const quoteRequestId = ++this.nextProposalRequestId;
         this.pendingArms.set(armId, {
+            state: 'quote_pending',
             symbol: signal.market,
             kind: signal.target.kind,
             subject: barrier ?? 'family',
@@ -884,8 +956,14 @@ export class SuperIntelligenceService {
             knowledgeIds: [],
             contextKey: fingerprint?.key ?? '',
             appliedAt: Date.now(),
+            sourceSessionId: signal.sessionId,
+            sourceActivationId: signal.activationId,
+            sourcePatternId: signal.patternId,
+            sourcePatternVersion: signal.patternVersion,
+            workerGeneration: cursor.streamGeneration,
+            quoteRequestSequence: cursor.marketSequence,
+            quoteRequestId,
             quote: null,
-            resolution: null,
         });
         const proposalGeneration = this.proposalGeneration;
         void this.dependencies
@@ -896,16 +974,21 @@ export class SuperIntelligenceService {
                 durationTicks: this.durationTicks,
                 stake,
             })
-            .then(quote => this.handleSandboxQuote(armId, quote, proposalGeneration))
-            .catch(() => this.cancelUnquotedArm(armId, proposalGeneration));
+            .then(quote => this.handleSandboxQuote(armId, quote, proposalGeneration, quoteRequestId))
+            .catch(() => this.cancelUnquotedArm(armId, proposalGeneration, quoteRequestId));
         this.scheduleDataSave();
         this.emitChange();
     }
 
-    private handleSandboxQuote(armId: string, quote: VirtualProposalQuote, proposalGeneration: number): void {
+    private handleSandboxQuote(
+        armId: string,
+        quote: VirtualProposalQuote,
+        proposalGeneration: number,
+        quoteRequestId: number
+    ): void {
         if (proposalGeneration !== this.proposalGeneration) return;
         const arm = this.pendingArms.get(armId);
-        if (!arm) return;
+        if (!arm || arm.state !== 'quote_pending' || arm.quoteRequestId !== quoteRequestId) return;
         if (
             quote.schemaVersion !== 2 ||
             quote.symbol !== arm.symbol ||
@@ -918,27 +1001,59 @@ export class SuperIntelligenceService {
             !Number.isFinite(quote.payoutRate) ||
             quote.payoutRate < 0
         ) {
-            this.cancelUnquotedArm(armId, proposalGeneration);
+            this.cancelUnquotedArm(armId, proposalGeneration, quoteRequestId);
             return;
         }
+        const worker = this.workers.get(arm.symbol);
+        const cursor = worker?.getStreamCursor();
+        if (
+            !worker ||
+            !cursor ||
+            cursor.streamGeneration !== arm.workerGeneration ||
+            cursor.marketSequence !== arm.quoteRequestSequence ||
+            !this.isArmSourceCurrent(arm)
+        ) {
+            this.cancelUnquotedArm(armId, proposalGeneration, quoteRequestId, 'Sandbox signal expired before quote');
+            return;
+        }
+        const tracked = worker.trackArm({
+            activationId: armId,
+            kind: arm.kind,
+            barrier: typeof arm.subject === 'number' ? arm.subject : null,
+            durationTicks: this.durationTicks,
+            contextKey: arm.contextKey,
+            setupKey: `${arm.sourcePatternId}:v${arm.sourcePatternVersion}`,
+        });
+        if (!tracked) {
+            this.cancelUnquotedArm(armId, proposalGeneration, quoteRequestId, 'Sandbox activation was rejected');
+            return;
+        }
+        arm.state = 'active';
         arm.quote = quote;
-        if (arm.resolution) this.settleSandboxArm(armId, arm.resolution.win, Boolean(arm.resolution.excluded));
+        arm.appliedAt = Date.now();
     }
 
-    private cancelUnquotedArm(armId: string, proposalGeneration: number): void {
+    private cancelUnquotedArm(
+        armId: string,
+        proposalGeneration: number,
+        quoteRequestId: number,
+        reason = 'Sandbox proposal unavailable'
+    ): void {
         if (proposalGeneration !== this.proposalGeneration) return;
         const arm = this.pendingArms.get(armId);
-        if (!arm) return;
+        if (!arm || arm.quoteRequestId !== quoteRequestId) return;
         this.pendingArms.delete(armId);
+        this.workers.get(arm.symbol)?.dropArm(armId);
         if (arm.stake > 0) this.refundStake(arm.stake);
-        this.audit(`Sandbox proposal unavailable for ${arm.symbol} ${arm.kind}; virtual stake refunded.`);
+        this.audit(`${reason} for ${arm.symbol} ${arm.kind}; virtual stake refunded.`);
         this.emitChange();
     }
 
     private cancelAllPendingArms(reason: string): void {
         this.proposalGeneration += 1;
         let refunded = 0;
-        this.pendingArms.forEach(arm => {
+        this.pendingArms.forEach((arm, armId) => {
+            this.workers.get(arm.symbol)?.dropArm(armId);
             if (arm.stake > 0) {
                 this.refundStake(arm.stake);
                 refunded += arm.stake;
@@ -950,6 +1065,24 @@ export class SuperIntelligenceService {
             );
         }
         this.pendingArms.clear();
+    }
+
+    private cancelPendingArmsForSymbol(symbol: string, reason: string): void {
+        let refunded = 0;
+        let cancelled = 0;
+        this.pendingArms.forEach((arm, armId) => {
+            if (arm.symbol !== symbol) return;
+            this.pendingArms.delete(armId);
+            this.workers.get(symbol)?.dropArm(armId);
+            if (arm.stake > 0) {
+                this.refundStake(arm.stake);
+                refunded += arm.stake;
+            }
+            cancelled += 1;
+        });
+        if (cancelled > 0) {
+            this.audit(`${reason}; ${cancelled} virtual arm(s) cleared and ${refunded.toFixed(2)} refunded.`);
+        }
     }
 
     private refundStake(stake: number): void {
@@ -964,19 +1097,23 @@ export class SuperIntelligenceService {
         fingerprint: ContextFingerprint | null,
         baseline: 'avoid_shadow' | 'original_shadow'
     ): void {
+        if (!this.rememberLatestSignal(signal)) return;
         const barrier = Number(signal.target.barrier);
         const armId = `${signal.activationId}|si-${baseline === 'avoid_shadow' ? 'avoid' : 'orig'}`;
+        if (this.pendingArms.has(armId)) return;
+        const cursor = worker.getStreamCursor();
+        if (cursor.streamGeneration <= 0) return;
         const tracked = worker.trackArm({
             activationId: armId,
             kind: signal.target.kind,
             barrier: Number.isFinite(barrier) ? barrier : null,
-            entryEpoch: signal.epoch,
             durationTicks: this.durationTicks,
             contextKey: fingerprint?.key ?? '',
             setupKey: `${signal.patternId}:v${signal.patternVersion}`,
         });
         if (!tracked) return;
         this.pendingArms.set(armId, {
+            state: 'active',
             symbol: signal.market,
             kind: signal.target.kind,
             subject: Number.isFinite(barrier) ? barrier : 'family',
@@ -988,8 +1125,14 @@ export class SuperIntelligenceService {
             knowledgeIds: [],
             contextKey: fingerprint?.key ?? '',
             appliedAt: Date.now(),
+            sourceSessionId: signal.sessionId,
+            sourceActivationId: signal.activationId,
+            sourcePatternId: signal.patternId,
+            sourcePatternVersion: signal.patternVersion,
+            workerGeneration: cursor.streamGeneration,
+            quoteRequestSequence: cursor.marketSequence,
+            quoteRequestId: null,
             quote: null,
-            resolution: null,
         });
     }
 
@@ -998,6 +1141,8 @@ export class SuperIntelligenceService {
             activationId: string;
             win: boolean;
             resolvedAtEpoch: number;
+            resolvedAtSequence: number;
+            streamGeneration: number;
             contextKey: string;
             excluded?: boolean;
         }>
@@ -1005,6 +1150,17 @@ export class SuperIntelligenceService {
         resolutions.forEach(resolution => {
             const arm = this.pendingArms.get(resolution.activationId);
             if (!arm) return;
+            if (
+                arm.state !== 'active' ||
+                resolution.streamGeneration !== arm.workerGeneration ||
+                this.runtimeSessionState === 'stopped' ||
+                arm.sourceSessionId !== this.activeSessionId
+            ) {
+                this.pendingArms.delete(resolution.activationId);
+                this.workers.get(arm.symbol)?.dropArm(resolution.activationId);
+                if (arm.stake > 0) this.refundStake(arm.stake);
+                return;
+            }
             // Partial-interval rule: excluded resolutions never become evidence.
             if (resolution.excluded) {
                 this.pendingArms.delete(resolution.activationId);
@@ -1032,10 +1188,7 @@ export class SuperIntelligenceService {
                 return;
             }
 
-            if (arm.quote === null) {
-                arm.resolution = { win: resolution.win };
-                return;
-            }
+            if (arm.quote === null) return;
             this.settleSandboxArm(resolution.activationId, resolution.win, false);
         });
     }

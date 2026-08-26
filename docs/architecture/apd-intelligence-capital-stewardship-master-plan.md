@@ -575,6 +575,17 @@ Gate: every virtual result matches the shared APD evaluator and exact proposal a
 - Separate quote-pending, active, and settled state.
 - Add deterministic stop/session-change tests.
 
+Implementation status (2026-08-27): complete.
+
+- APD passes its unique run ID into the optional Super Intelligence session boundary.
+- Each Super market worker owns a run-local stream generation and monotonic sequence that advances only for accepted live ticks.
+- Stake-bearing sandbox arms remain quote-pending until an exact proposal is validated; activation is atomic and requires the run, market generation, signal identity, and tick sequence to remain current.
+- Pre-quote ticks, superseded signals, stops, user changes, market-scope removal, and new sessions cancel the pending arm and refund its virtual reservation exactly once.
+- Once activated, a simulated contract settles normally even when a newer signal appears, matching the non-cancellable lifecycle of a real purchased contract.
+- Existing hydrated history is not replayed into a persistent learning worker when APD restarts.
+- The Super worker adapts the shared APD contract evaluator with the correct target-object signature for Over, Under, Differs, Even, and Odd.
+- Validation evidence: 12 focused suites and 92 tests passed; changed-file lint had zero errors; production build passed. Existing repository-wide Sass deprecation warnings remain unrelated.
+
 Gate: no pre-quote ticks, duplicate arms, cross-market ticks, or stale sessions can settle a position.
 
 ### Phase 3 - Capital steward

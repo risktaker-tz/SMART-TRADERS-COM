@@ -314,7 +314,8 @@ export class APDRuntime {
                 safeSuper(() =>
                     this.dependencies.superIntelligence?.sessionStarted?.(
                         { historySize: this.config!.historySize, duration: this.config!.duration },
-                        this.dependencies.getLoginId()
+                        this.dependencies.getLoginId(),
+                        this.sessionId
                     )
                 )
             ).catch(() => undefined),

@@ -14,11 +14,7 @@
  */
 
 import { evaluatePrediction } from '../configuration';
-import {
-    IntelligenceMarketWorker,
-    type MinuteFinalizedInput,
-    type OutcomeResolution,
-} from '../intelligence/market-worker';
+import { IntelligenceMarketWorker, type MinuteFinalizedInput } from '../intelligence/market-worker';
 import type { APDPredictionKind, APDSignal, APDTick } from '../types';
 import { buildFingerprint, HtfAccumulator } from './context';
 import type { ContextFingerprint, DecisionTrace, DigitDistribution } from './models';
@@ -47,6 +43,32 @@ const BUCKET_KEY = (contextKey: string, subject: number | 'family'): string => `
 
 export const bucketKeyOf = BUCKET_KEY;
 
+export interface SuperArmRequest {
+    activationId: string;
+    kind: APDPredictionKind;
+    barrier: number | null;
+    durationTicks: number;
+    contextKey: string;
+    setupKey: string;
+}
+
+export interface SuperArmResolution {
+    symbol: string;
+    activationId: string;
+    win: boolean;
+    resolvedAtEpoch: number;
+    resolvedAtSequence: number;
+    streamGeneration: number;
+    contextKey: string;
+    setupKey: string;
+    excluded: false;
+}
+
+interface TrackedSuperArm extends SuperArmRequest {
+    entrySequence: number;
+    streamGeneration: number;
+}
+
 export class SuperMarketWorker {
     readonly worker: IntelligenceMarketWorker;
     readonly specialists = new Map<APDPredictionKind, SpecialistRuntime>();
@@ -58,6 +80,10 @@ export class SuperMarketWorker {
     private readonly recentMinuteCounts: Array<{ counts: number[]; ticks: number }> = [];
     private overallTicks = 0;
     private latestFingerprint: ContextFingerprint | null = null;
+    private streamGeneration = 0;
+    private marketSequence = 0;
+    private readonly virtualArms = new Map<string, TrackedSuperArm>();
+    private readonly resolvedArmIds = new Set<string>();
 
     constructor(
         readonly symbol: string,
@@ -65,20 +91,36 @@ export class SuperMarketWorker {
         historyCap: number,
         private readonly callbacks: {
             onMinuteCompleted?: (input: MinuteFinalizedInput) => void;
-            onOutcomesResolved?: (resolutions: OutcomeResolution[]) => void;
+            onOutcomesResolved?: (resolutions: SuperArmResolution[]) => void;
         } = {}
     ) {
         this.h4 = new HtfAccumulator({ bucketSeconds: 14_400, retained: 3 });
         this.d1 = new HtfAccumulator({ bucketSeconds: 86_400, retained: 3 });
-        this.worker = new IntelligenceMarketWorker(symbol, displayName, historyCap, evaluatePrediction, {
-            onMinuteCompleted: input => this.handleMinute(input),
-            onOutcomesResolved: resolutions => this.callbacks.onOutcomesResolved?.(resolutions),
-        });
+        this.worker = new IntelligenceMarketWorker(
+            symbol,
+            displayName,
+            historyCap,
+            (kind, barrier, digit) =>
+                evaluatePrediction(
+                    {
+                        targetId: `si-${kind}`,
+                        kind,
+                        barrier,
+                        label: `Super Intelligence ${kind}`,
+                    },
+                    digit
+                ),
+            {
+                onMinuteCompleted: input => this.handleMinute(input),
+            }
+        );
     }
 
     // ── Feeds (shared fan-out only — no extra subscriptions anywhere) ──
 
     hydrate(history: APDTick[]): void {
+        if (this.worker.isHydrated()) return;
+        if (this.streamGeneration === 0) this.beginStreamGeneration();
         // The shared worker consumes the bounded window without emitting
         // minute callbacks during initialization, so the compact HTF
         // accumulators are seeded here DIRECTLY from the same already-fetched
@@ -123,20 +165,56 @@ export class SuperMarketWorker {
         while (this.recentMinuteCounts.length > 30) this.recentMinuteCounts.shift();
     }
 
+    beginStreamGeneration(): void {
+        this.streamGeneration += 1;
+        this.marketSequence = 0;
+        this.virtualArms.clear();
+        this.resolvedArmIds.clear();
+    }
+
+    isHydrated(): boolean {
+        return this.worker.isHydrated();
+    }
+
     ingestTick(tick: APDTick): boolean {
-        return this.worker.ingestTick(tick);
+        const accepted = this.worker.ingestTick(tick);
+        if (!accepted) return false;
+        this.marketSequence += 1;
+        this.resolveVirtualArms(tick);
+        return true;
     }
 
     observeSignals(signals: APDSignal[]): void {
         this.worker.observeSignals(signals);
     }
 
-    trackArm(request: Parameters<IntelligenceMarketWorker['trackShadow']>[0]): boolean {
-        return this.worker.trackShadow(request);
+    trackArm(request: SuperArmRequest): boolean {
+        if (!this.worker.isHydrated() || this.streamGeneration <= 0) return false;
+        if (this.resolvedArmIds.has(request.activationId) || this.virtualArms.has(request.activationId)) return false;
+        this.virtualArms.set(request.activationId, {
+            ...request,
+            durationTicks: Math.max(1, Math.floor(request.durationTicks)),
+            entrySequence: this.marketSequence,
+            streamGeneration: this.streamGeneration,
+        });
+        while (this.virtualArms.size > 600) {
+            const oldest = this.virtualArms.keys().next();
+            if (oldest.done) break;
+            this.virtualArms.delete(oldest.value);
+        }
+        return true;
     }
 
     dropArm(activationId: string): void {
-        this.worker.dropPending(activationId);
+        this.virtualArms.delete(activationId);
+    }
+
+    getStreamCursor(): { streamGeneration: number; marketSequence: number } {
+        return { streamGeneration: this.streamGeneration, marketSequence: this.marketSequence };
+    }
+
+    activeArmCount(): number {
+        return this.virtualArms.size;
     }
 
     setHistoryCap(capacity: number): void {
@@ -154,7 +232,13 @@ export class SuperMarketWorker {
         return specialist;
     }
 
-    recordOutcome(kind: APDPredictionKind, contextKey: string, subject: number | 'family', win: boolean, at: number): void {
+    recordOutcome(
+        kind: APDPredictionKind,
+        contextKey: string,
+        subject: number | 'family',
+        win: boolean,
+        at: number
+    ): void {
         const specialist = this.specialistFor(kind);
         const key = BUCKET_KEY(contextKey, subject);
         let bucket = specialist.buckets.get(key);
@@ -259,5 +343,39 @@ export class SuperMarketWorker {
         this.recentMinuteCounts.push({ counts: input.counts, ticks: input.tickCount });
         while (this.recentMinuteCounts.length > 30) this.recentMinuteCounts.shift();
         this.callbacks.onMinuteCompleted?.(input);
+    }
+
+    private resolveVirtualArms(tick: APDTick): void {
+        if (!this.virtualArms.size) return;
+        const resolved: SuperArmResolution[] = [];
+        this.virtualArms.forEach((arm, activationId) => {
+            if (arm.streamGeneration !== this.streamGeneration) {
+                this.virtualArms.delete(activationId);
+                return;
+            }
+            if (this.marketSequence - arm.entrySequence < arm.durationTicks) return;
+            resolved.push({
+                symbol: this.symbol,
+                activationId,
+                win: evaluatePrediction(
+                    {
+                        targetId: `si-${arm.kind}`,
+                        kind: arm.kind,
+                        barrier: arm.barrier,
+                        label: `Super Intelligence ${arm.kind}`,
+                    },
+                    tick.digit
+                ),
+                resolvedAtEpoch: tick.epoch,
+                resolvedAtSequence: this.marketSequence,
+                streamGeneration: this.streamGeneration,
+                contextKey: arm.contextKey,
+                setupKey: arm.setupKey,
+                excluded: false,
+            });
+            this.resolvedArmIds.add(activationId);
+            this.virtualArms.delete(activationId);
+        });
+        if (resolved.length) this.callbacks.onOutcomesResolved?.(resolved);
     }
 }

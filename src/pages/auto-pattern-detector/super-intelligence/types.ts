@@ -90,7 +90,11 @@ import type { SuperRecommendation } from './models';
  */
 export interface APDSuperIntelligenceController {
     isEnabled?: () => boolean;
-    sessionStarted?: (config: { historySize: number; duration: number }, loginId: string) => void | Promise<void>;
+    sessionStarted?: (
+        config: { historySize: number; duration: number },
+        loginId: string,
+        sessionId?: string
+    ) => void | Promise<void>;
     sessionStopped?: () => void;
     /** Shares the runtime's OWN fetched history — zero extra requests. */
     hydrateMarket?: (symbol: string, displayName: string, ticks: APDTick[], historyCap: number) => void;
