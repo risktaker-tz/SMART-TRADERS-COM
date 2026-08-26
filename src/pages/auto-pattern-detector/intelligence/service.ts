@@ -54,6 +54,7 @@ export interface ServiceDependencies {
     marketStream?: {
         subscribe: (symbol: string, onTick: (tick: APDTick) => void) => void;
         unsubscribe: (symbol: string, onTick: (tick: APDTick) => void) => void;
+        unsubscribeForRuntime?: (symbol: string, onTick: (tick: APDTick) => void) => Promise<void>;
     };
 }
 
@@ -130,7 +131,7 @@ export class AdaptiveIntelligenceService {
     getController(): APDIntelligenceController {
         return {
             isEnabled: () => this.enabled,
-            sessionStarted: (config, loginId) => this.guarded(() => this.handleSessionStarted(config, loginId)),
+            sessionStarted: (config, loginId) => this.handleSessionStarted(config, loginId).catch(() => undefined),
             sessionStopped: () => this.guarded(() => this.handleSessionStopped()),
             hydrateMarket: (symbol, displayName, ticks, cap) =>
                 this.guarded(() => this.handleHydrate(symbol, displayName, ticks, cap)),
@@ -405,16 +406,20 @@ export class AdaptiveIntelligenceService {
         this.standaloneFedSymbols.add(symbol);
     }
 
-    private releaseStandaloneFeed(symbol: string): void {
+    private async releaseStandaloneFeed(symbol: string, forRuntime = false): Promise<void> {
         if (!this.dependencies.marketStream || !this.standaloneFedSymbols.has(symbol)) return;
         const handler = this.standaloneHandlers.get(symbol);
+        this.standaloneHandlers.delete(symbol);
+        this.standaloneFedSymbols.delete(symbol);
         try {
-            if (handler) this.dependencies.marketStream.unsubscribe(symbol, handler);
+            if (handler && forRuntime && this.dependencies.marketStream.unsubscribeForRuntime) {
+                await this.dependencies.marketStream.unsubscribeForRuntime(symbol, handler);
+            } else if (handler) {
+                this.dependencies.marketStream.unsubscribe(symbol, handler);
+            }
         } catch {
             /* best-effort teardown */
         }
-        this.standaloneHandlers.delete(symbol);
-        this.standaloneFedSymbols.delete(symbol);
     }
 
     private ensureWorker(symbol: string, displayName: string): IntelligenceMarketWorker {
@@ -521,11 +526,20 @@ export class AdaptiveIntelligenceService {
 
     // ── Runtime hook handlers ──
 
-    private handleSessionStarted(config: Pick<APDConfig, 'historySize' | 'duration'>, loginId: string): void {
+    private async handleSessionStarted(
+        config: Pick<APDConfig, 'historySize' | 'duration'>,
+        loginId: string
+    ): Promise<void> {
         this.historyCap = Math.max(100, Math.floor(config.historySize) || 1_000);
         this.durationTicks = Math.max(1, Math.floor(config.duration) || 1);
-        // Trading session starting never resets the learning lifecycle. Feed
-        // ownership changes only after each APD market subscription succeeds.
+        // The APD runtime owns all market transport for the duration of a live
+        // session. Release standalone listeners before history warm-up starts,
+        // otherwise each worker briefly competes with an existing subscription
+        // and can be pushed into a disconnect/retry loop by socket limits.
+        await Promise.all(
+            Array.from(this.standaloneFedSymbols).map(symbol => this.releaseStandaloneFeed(symbol, true))
+        );
+        this.apdFedSymbols.clear();
         this.setAuthenticatedUserInternal(loginId);
     }
 

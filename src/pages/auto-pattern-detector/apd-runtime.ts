@@ -300,16 +300,22 @@ export class APDRuntime {
         this.config = JSON.parse(JSON.stringify(config)) as APDConfig;
         this.sessionId = makeSessionId();
         this.controller = new AbortController();
-        this.dependencies.intelligence?.sessionStarted?.(
-            { historySize: this.config.historySize, duration: this.config.duration },
-            this.dependencies.getLoginId()
-        );
-        safeSuper(() =>
-            this.dependencies.superIntelligence?.sessionStarted?.(
-                { historySize: this.config.historySize, duration: this.config.duration },
-                this.dependencies.getLoginId()
-            )
-        );
+        await Promise.all([
+            Promise.resolve(
+                this.dependencies.intelligence?.sessionStarted?.(
+                    { historySize: this.config.historySize, duration: this.config.duration },
+                    this.dependencies.getLoginId()
+                )
+            ).catch(() => undefined),
+            Promise.resolve(
+                safeSuper(() =>
+                    this.dependencies.superIntelligence?.sessionStarted?.(
+                        { historySize: this.config!.historySize, duration: this.config!.duration },
+                        this.dependencies.getLoginId()
+                    )
+                )
+            ).catch(() => undefined),
+        ]);
         this.workers.clear();
         this.recovery.clear();
         this.systematicRecovery = makeSystematicRecoveryState();

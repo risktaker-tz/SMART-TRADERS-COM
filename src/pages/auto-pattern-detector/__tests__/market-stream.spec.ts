@@ -151,6 +151,29 @@ describe('Stabilization gates', () => {
         expect(amiListener).not.toHaveBeenCalled();
     });
 
+    it('S2: runtime hand-off waits for the final standalone subscription to be forgotten', async () => {
+        globalSocketScheduler.configureBaseSpacingForTests(5);
+        apiBase.pip_sizes = { R_50: 4 };
+        const manager = createMarketStreamManager();
+        const amiListener = jest.fn();
+        const siListener = jest.fn();
+
+        manager.subscribe('R_50', amiListener);
+        manager.subscribe('R_50', siListener);
+        await settle();
+        expect(tickSendCount()).toBe(1);
+
+        await manager.unsubscribeForRuntime('R_50', amiListener);
+        expect(forgetCount()).toBe(0);
+
+        const finalHandoff = manager.unsubscribeForRuntime('R_50', siListener);
+        jest.advanceTimersByTime(10);
+        await finalHandoff;
+
+        expect(manager.listenerCount('R_50')).toBe(0);
+        expect(forgetCount()).toBe(1);
+    });
+
     // ── S1 / P1 / P2 ──
 
     it('T1 (S1): double-open cannot orphan or duplicate a subscription (production 250 ms)', async () => {

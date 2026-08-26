@@ -429,7 +429,7 @@ export const DECISION_POLICY = {
  */
 export interface APDIntelligenceController {
     isEnabled?: () => boolean;
-    sessionStarted?: (config: { historySize: number; duration: number }, loginId: string) => void;
+    sessionStarted?: (config: { historySize: number; duration: number }, loginId: string) => void | Promise<void>;
     sessionStopped?: () => void;
     hydrateMarket?: (symbol: string, displayName: string, ticks: APDTick[], historyCap: number) => void;
     marketStreamReady?: (symbol: string) => void;

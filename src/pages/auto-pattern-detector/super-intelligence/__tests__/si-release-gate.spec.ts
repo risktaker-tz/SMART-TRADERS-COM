@@ -96,13 +96,13 @@ describe('Release gate — lifecycle, scope and coexistence', () => {
         service.syncScope(['R_10'], new Set());
         expect(stream.subscriptionCount).toBe(1); // standalone while not trading
 
-        // Session start alone is not proof that the runtime feed is ready.
+        // Session start hands transport ownership to APD before warm-up.
         service.getController().sessionStarted?.({ historySize: 1_000, duration: 1 }, 'CR-LIFE');
-        expect(stream.subscriptionCount).toBe(1);
+        expect(stream.subscriptionCount).toBe(0);
 
-        // Hydration alone still leaves the standalone feed intact.
+        // Hydration is supplied by APD and must not open another feed.
         service.getController().hydrateMarket?.('R_10', 'V10', makeHistory(70), 1_000);
-        expect(stream.subscriptionCount).toBe(1);
+        expect(stream.subscriptionCount).toBe(0);
 
         // A confirmed APD market subscription is the ownership handover point.
         service.getController().marketStreamReady?.('R_10');

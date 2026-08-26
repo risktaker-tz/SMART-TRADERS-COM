@@ -88,8 +88,11 @@ describe('continuous learning lifecycle', () => {
         expect(stream.log.subscribe).toEqual(['R_10']);
         const hydrationsBeforeStart = hydrator.mock.calls.length;
 
-        // APD session warms up and shares its own history for that symbol.
         const controller = service.getController();
+        controller.sessionStarted?.({ historySize: 1_000, duration: 1 }, 'CR-LIFE-2');
+        expect(stream.log.unsubscribe).toContain('R_10');
+
+        // APD session warms up and shares its own history for that symbol.
         controller.hydrateMarket?.(
             'R_10',
             'Volatility 10 Index',
@@ -101,9 +104,8 @@ describe('continuous learning lifecycle', () => {
             4_000
         );
 
-        expect(stream.log.unsubscribe).not.toContain('R_10');
         controller.marketStreamReady?.('R_10');
-        expect(stream.log.unsubscribe).toContain('R_10'); // standalone feed released
+        expect(stream.log.unsubscribe.filter(symbol => symbol === 'R_10')).toHaveLength(1);
         expect(stream.log.subscribe.filter(symbol => symbol === 'R_10')).toHaveLength(1);
         // No duplicate hydration was requested by the Start hand-off.
         expect(hydrator.mock.calls.length).toBe(hydrationsBeforeStart);

@@ -85,6 +85,7 @@ export interface SuperIntelligenceServiceDependencies {
     marketStream?: {
         subscribe: (symbol: string, onTick: (tick: APDTick) => void) => void;
         unsubscribe: (symbol: string, onTick: (tick: APDTick) => void) => void;
+        unsubscribeForRuntime?: (symbol: string, onTick: (tick: APDTick) => void) => Promise<void>;
     };
     /** Proposal-only quote source. It must never issue a buy request. */
     quoteVirtualContract?: (input: {
@@ -508,13 +509,17 @@ export class SuperIntelligenceService {
         this.dependencies.marketStream.subscribe(symbol, handler);
     }
 
-    private releaseStandaloneFeed(symbol: string): void {
+    private async releaseStandaloneFeed(symbol: string, forRuntime = false): Promise<void> {
         if (!this.standaloneFedSymbols.has(symbol)) return;
         this.standaloneFedSymbols.delete(symbol);
         const handler = this.standaloneHandlers.get(symbol);
         this.standaloneHandlers.delete(symbol);
         try {
-            if (handler) this.dependencies.marketStream?.unsubscribe(symbol, handler);
+            if (handler && forRuntime && this.dependencies.marketStream?.unsubscribeForRuntime) {
+                await this.dependencies.marketStream.unsubscribeForRuntime(symbol, handler);
+            } else if (handler) {
+                this.dependencies.marketStream?.unsubscribe(symbol, handler);
+            }
         } catch {
             /* best-effort */
         }
@@ -551,7 +556,7 @@ export class SuperIntelligenceService {
     getController(): APDSuperIntelligenceController {
         return {
             isEnabled: () => this.isEnabled(),
-            sessionStarted: (config, loginId) => this.guarded(() => this.handleSessionStarted(config, loginId)),
+            sessionStarted: (config, loginId) => this.handleSessionStarted(config, loginId).catch(() => undefined),
             sessionStopped: () => this.guarded(() => this.handleSessionStopped()),
             hydrateMarket: (symbol, displayName, ticks, cap) =>
                 this.guarded(() => this.handleHydrateMarket(symbol, displayName, ticks, cap)),
@@ -566,13 +571,18 @@ export class SuperIntelligenceService {
         };
     }
 
-    private handleSessionStarted(config: Partial<APDConfig>, loginId: string): void {
+    private async handleSessionStarted(config: Partial<APDConfig>, loginId: string): Promise<void> {
         this.handleUserChange(String(loginId || ''));
         this.historyCap = Math.max(100, Math.floor(config.historySize ?? 1_000));
         this.durationTicks = Math.max(1, Math.floor(config.duration ?? 1));
         this.age.lastSessionStartedAt = Date.now();
-        // Session start is not proof that every APD worker is streaming yet.
-        // Handover each market only after its live runtime subscription succeeds.
+        // A live APD session is the sole transport owner. Relinquish standalone
+        // listeners before worker warm-up so the socket never carries competing
+        // subscriptions for the same market during the handover window.
+        await Promise.all(
+            Array.from(this.standaloneFedSymbols).map(symbol => this.releaseStandaloneFeed(symbol, true))
+        );
+        this.apdFedSymbols.clear();
         this.workers.forEach(worker => {
             worker.setHistoryCap(this.historyCap);
         });

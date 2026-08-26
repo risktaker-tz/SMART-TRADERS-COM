@@ -19,6 +19,7 @@ interface StreamEntry {
     id: string | null;
     /** A subscribe request is in flight — further requests are suppressed. */
     pending: boolean;
+    pendingRequest: Promise<void> | null;
     /** Bumped on every dispatch so superseded responses are discarded safely. */
     generation: number;
     listeners: Set<(tick: APDTick) => void>;
@@ -175,7 +176,7 @@ export const createMarketStreamManager = (options: MarketStreamManagerOptions = 
         if (!entry || entry.pending || !api) return;
         entry.pending = true;
         const dispatchedGeneration = ++entry.generation;
-        void Promise.resolve(api.send({ ticks: symbol, subscribe: 1 }))
+        const pendingRequest = Promise.resolve(api.send({ ticks: symbol, subscribe: 1 }))
             .then((response: unknown) => {
                 const current = subscriptions.get(symbol);
                 if (!current || current.generation !== dispatchedGeneration) {
@@ -184,13 +185,18 @@ export const createMarketStreamManager = (options: MarketStreamManagerOptions = 
                     return;
                 }
                 current.pending = false;
+                current.pendingRequest = null;
                 const subId = (response as { subscription?: { id?: string | number } })?.subscription?.id;
                 current.id = subId !== undefined ? String(subId) : null;
             })
             .catch(() => {
                 const current = subscriptions.get(symbol);
-                if (current && current.generation === dispatchedGeneration) current.pending = false;
+                if (current && current.generation === dispatchedGeneration) {
+                    current.pending = false;
+                    current.pendingRequest = null;
+                }
             });
+        entry.pendingRequest = pendingRequest;
     };
 
     const ensureListener = () => {
@@ -242,6 +248,7 @@ export const createMarketStreamManager = (options: MarketStreamManagerOptions = 
             entry = {
                 id: null,
                 pending: false,
+                pendingRequest: null,
                 generation: 0,
                 listeners: new Set([onTick]),
                 pipBuffer: pipKnown(symbol) ? null : [],
@@ -262,6 +269,27 @@ export const createMarketStreamManager = (options: MarketStreamManagerOptions = 
                 if (!current || current.listeners.size) return; // re-subscribed meanwhile
                 if (current.id) sendForget(current.id);
                 subscriptions.delete(symbol);
+            });
+        },
+        unsubscribeForRuntime: async (symbol: string, onTick: (tick: APDTick) => void): Promise<void> => {
+            const entry = subscriptions.get(symbol);
+            if (!entry) return;
+            entry.listeners.delete(onTick);
+            if (entry.listeners.size) return;
+            const pendingRequest = entry.pendingRequest;
+            if (pendingRequest) await pendingRequest;
+            await globalSocketScheduler.enqueuePriority(async () => {
+                const current = subscriptions.get(symbol);
+                if (!current || current.listeners.size) return;
+                const subscriptionId = current.id;
+                current.id = null;
+                subscriptions.delete(symbol);
+                if (!subscriptionId) return;
+                try {
+                    await Promise.resolve(api_base.api.send({ forget: subscriptionId }));
+                } catch {
+                    /* socket teardown remains best-effort */
+                }
             });
         },
     };
