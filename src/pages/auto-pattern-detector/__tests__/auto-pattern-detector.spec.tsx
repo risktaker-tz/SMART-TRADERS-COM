@@ -4,6 +4,7 @@ import { APD_STORAGE_KEY, DEFAULT_APD_CONFIG } from '../configuration';
 
 const mockJournalError = jest.fn();
 const mockRuntimeDependencies = jest.fn();
+const mockRuntimeStop = jest.fn();
 
 jest.mock('@/hooks/useStore', () => ({
     useStore: () => ({
@@ -35,8 +36,39 @@ jest.mock('../apd-runtime', () => ({
             mockRuntimeDependencies(dependencies);
         }
         dispose() {}
-        stop() {}
+        stop(reason: string) {
+            mockRuntimeStop(reason);
+        }
+        getSummary() {
+            return {
+                runState: 'stopped',
+                sessionId: null,
+                startedAt: null,
+                stoppedAt: Date.now(),
+                stopReason: 'Stopped by user.',
+                markets: [],
+                activeTrades: 0,
+                totalTrades: 0,
+                wins: 0,
+                losses: 0,
+                sessionPnl: 0,
+            };
+        }
         start() {
+            const dependencies = mockRuntimeDependencies.mock.calls.at(-1)?.[0];
+            dependencies?.onSummary?.({
+                runState: 'scanning',
+                sessionId: 'apd-test-session',
+                startedAt: Date.now(),
+                stoppedAt: null,
+                stopReason: null,
+                markets: [],
+                activeTrades: 0,
+                totalTrades: 0,
+                wins: 0,
+                losses: 0,
+                sessionPnl: 0,
+            });
             return Promise.resolve();
         }
     },
@@ -49,6 +81,7 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         localStorage.clear();
         mockJournalError.mockClear();
         mockRuntimeDependencies.mockClear();
+        mockRuntimeStop.mockClear();
     });
 
     it('connects both optional intelligence controllers to the protected APD runtime', () => {
@@ -118,5 +151,15 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         expect(screen.queryByRole('checkbox', { name: 'Commodity basket' })).not.toBeInTheDocument();
         expect(screen.getByRole('checkbox', { name: 'Continuous indices' })).toBeChecked();
         expect(screen.getByRole('checkbox', { name: 'Include 1-second indices' })).toBeChecked();
+    });
+
+    it('stops the APD immediately from its header control', async () => {
+        render(<AutoPatternDetector />);
+
+        fireEvent.click(screen.getByRole('button', { name: 'Start APD' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Stop' }));
+
+        expect(mockRuntimeStop).toHaveBeenCalledWith('Stopped by user.');
+        expect(await screen.findByRole('button', { name: 'Start APD' })).toBeEnabled();
     });
 });

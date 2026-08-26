@@ -700,8 +700,15 @@ const AutoPatternDetector = mobxObserver(() => {
     };
 
     const handleStop = () => {
+        const reason = 'Stopped by user.';
         setIsStarting(false);
-        runtimeRef.current?.stop('Stopped by user.');
+        const runtime = runtimeRef.current;
+        runtime?.stop(reason);
+        if (runtime) setSummary(runtime.getSummary());
+        if (runningRef.current) {
+            runningRef.current = false;
+            stopDrawer(reason);
+        }
     };
 
     const handleResetActivity = () => {
