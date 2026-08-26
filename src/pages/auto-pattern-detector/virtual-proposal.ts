@@ -55,12 +55,34 @@ export const normalizeVirtualProposalCurrency = (currency: unknown): string => {
     return normalized;
 };
 
+export const isValidVirtualProposalBarrier = (kind: APDPredictionKind, barrier: number | null): boolean => {
+    if (kind === 'even' || kind === 'odd') return barrier === null;
+    if (!Number.isInteger(barrier)) return false;
+    if (kind === 'over') return Number(barrier) >= 0 && Number(barrier) <= 8;
+    if (kind === 'under') return Number(barrier) >= 1 && Number(barrier) <= 9;
+    return Number(barrier) >= 0 && Number(barrier) <= 9;
+};
+
+const assertValidVirtualProposalInput = (input: VirtualProposalInput): void => {
+    if (
+        !String(input.symbol || '').trim() ||
+        !Number.isFinite(input.stake) ||
+        input.stake <= 0 ||
+        !Number.isInteger(input.durationTicks) ||
+        input.durationTicks <= 0 ||
+        !isValidVirtualProposalBarrier(input.kind, input.barrier)
+    ) {
+        throw new Error('Invalid sandbox proposal parameters.');
+    }
+};
+
 const nullableFiniteNumber = (value: unknown): number | null => {
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : null;
 };
 
 export const buildVirtualProposalRequest = (input: VirtualProposalInput): Record<string, unknown> => {
+    assertValidVirtualProposalInput(input);
     const contractType = contractTypeForPrediction({
         targetId: `sandbox:${input.kind}`,
         kind: input.kind,
@@ -87,6 +109,7 @@ export const parseVirtualProposalResult = (
     input: VirtualProposalInput,
     receivedAt = Date.now()
 ): VirtualProposalResult => {
+    assertValidVirtualProposalInput(input);
     const proposal = response?.proposal;
     const proposalId = String(proposal?.id ?? '').trim();
     const askPrice = Number(proposal?.ask_price);

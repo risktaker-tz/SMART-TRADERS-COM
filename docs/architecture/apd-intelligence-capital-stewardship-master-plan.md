@@ -59,7 +59,7 @@ No intelligence layer may bypass a higher layer.
 7. A signal can be consumed at most once and only during its originating run, market, pattern version, and freshness window.
 8. Intelligence can recommend only contract families enabled by the user.
 9. Even/Odd research or influence is impossible unless Even/Odd is enabled.
-10. Over/Under barrier changes are conservative. Over 0-4 and Under 9-6 are the normal research range. Over 5 or Under 5 requires a separately proven, proposal-positive evidence tier.
+10. Research may study every valid Over barrier 0-8 and Under barrier 1-9. Over 9 and Under 0 are impossible and must never be quoted. Influence is conservative by default: Over 0-4 and Under 9-5 form the lower-risk band, with Over 1-3 and Under 8-6 preferred when evidence is otherwise comparable. Higher-risk influence requires both explicit user opt-in and a separately proven, proposal-positive evidence tier.
 11. Recovery and money-management research never mutates the user's live APD stake, recovery, or money-management state.
 12. One failed quote, stale signal, insufficient balance, or circuit breaker produces no virtual trade and no positive evidence.
 13. Capital refill is never automatic. A depleted cycle halts and requires an explicit governed reset.
@@ -228,8 +228,8 @@ The first implementation covers only APD's enabled digit families:
 
 | Family  | Deriv contract | Required input       | Virtual win rule                         |
 | ------- | -------------- | -------------------- | ---------------------------------------- |
-| Over    | `DIGITOVER`    | barrier 0-9          | settlement digit is greater than barrier |
-| Under   | `DIGITUNDER`   | barrier 0-9          | settlement digit is less than barrier    |
+| Over    | `DIGITOVER`    | barrier 0-8          | settlement digit is greater than barrier |
+| Under   | `DIGITUNDER`   | barrier 1-9          | settlement digit is less than barrier    |
 | Differs | `DIGITDIFF`    | prediction digit 0-9 | settlement digit differs from prediction |
 | Even    | `DIGITEVEN`    | none                 | settlement digit is even                 |
 | Odd     | `DIGITODD`     | none                 | settlement digit is odd                  |
@@ -237,6 +237,7 @@ The first implementation covers only APD's enabled digit families:
 Rules:
 
 - compatibility comes from the same current `contracts_for` capability data used by APD;
+- Over 9 and Under 0 are rejected before a proposal request because they have no possible winning settlement digit;
 - unsupported symbol/family combinations are excluded before research;
 - proposal construction uses the same adapter and parameter normalization as live APD proposals;
 - the sandbox stores the contract type and exact user/research barrier that was quoted;
@@ -446,9 +447,11 @@ Auto-promotion applies this same gate. It never lowers evidence requirements.
 
 ### 13.2 Conservative barrier policy
 
-- Over 0-4 and Under 9-6 may be researched under normal gates.
-- Over 5 and Under 5 require an elevated evidence tier with larger samples, stronger lower-bound expectancy, and stricter drawdown limits.
-- Other higher-risk Over/Under barriers are not auto-promoted.
+- Super Intelligence may research every valid Over 0-8 and Under 1-9 barrier so discovery is not artificially constrained.
+- Over 0-4 and Under 9-5 form the default lower-risk influence band. When evidence is otherwise comparable, prefer Over 1-3 and Under 8-6.
+- Over 5-8 and Under 1-4 are higher-risk influence bands. They require an explicit `Allow high-risk contract influence` user toggle, larger independent samples, stronger lower-bound expectancy, stricter drawdown limits, and current proposal-positive evidence.
+- The user toggle grants eligibility only. It never promotes a strategy, weakens evidence thresholds, or bypasses compatibility, freshness, capital, or circuit-breaker gates.
+- Over 9 and Under 0 are invalid and cannot be researched, quoted, promoted, or influenced.
 - Differs may discover its own prediction digit, subject to current proposal economics.
 - Even/Odd is researched only when the user enabled that family.
 
@@ -596,7 +599,7 @@ Gate: promotion decisions are invariant to event order and reject high-hit-rate 
 ### Phase 5 - Promotion governance
 
 - Implement V2 economic promotion gates.
-- Add elevated Over 5/Under 5 policy.
+- Add conservative/default barrier policy and the opt-in higher-risk influence gate.
 - Add continuous shadow review, demotion, and retirement.
 - Migrate legacy knowledge to `requires_v2_revalidation`.
 
@@ -633,7 +636,7 @@ Gate: all release criteria in Section 20 pass with documented evidence.
 
 ### Unit and property tests
 
-- exhaustive digits 0-9 for Over/Under barriers 0-9, Differs 0-9, Even, and Odd;
+- exhaustive digits 0-9 for valid Over barriers 0-8, valid Under barriers 1-9, Differs 0-9, Even, and Odd;
 - proposal arithmetic with varied ask prices, payouts, currencies, and decimal precision;
 - break-even and expected-value calculations;
 - wallet conservation: `endingCash + reservedExposure` reconciles with all debits and credits;
@@ -721,7 +724,7 @@ The goal is complete only when all of the following are proven:
 9. Auto-promotion uses the same strict gate as manual promotion.
 10. Only the latest non-expired signal can be influenced, and it is consumed once.
 11. Disabled contract families are never researched for influence or recommended.
-12. Over 5/Under 5 cannot be promoted without elevated evidence; higher-risk barriers cannot bypass policy.
+12. Higher-risk Over 5-8 and Under 1-4 cannot influence without explicit user opt-in and elevated evidence; Over 9 and Under 0 are always invalid.
 13. A depleted research account halts visibly and never silently refills.
 14. Every virtual trade and promotion decision is auditable from proposal through settlement.
 15. Replay, integration, soak, static, build, and browser gates have recorded evidence.
