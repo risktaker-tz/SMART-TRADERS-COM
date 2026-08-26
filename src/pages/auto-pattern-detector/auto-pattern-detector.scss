@@ -64,6 +64,38 @@
     }
 }
 
+.apd-intel__ledger {
+    width: 100%;
+    margin-top: 0.8rem;
+
+    summary {
+        cursor: pointer;
+        font-weight: 600;
+    }
+}
+
+.apd-intel__ledger-list {
+    display: grid;
+    gap: 0.6rem;
+    margin-top: 0.8rem;
+}
+
+.apd-intel__ledger-row {
+    display: grid;
+    grid-template-columns: minmax(10rem, 0.8fr) minmax(16rem, 1.4fr) minmax(14rem, 1fr);
+    gap: 0.8rem;
+    align-items: center;
+    padding: 0.7rem 0;
+    border-bottom: 1px solid var(--apd-border);
+
+    span,
+    small,
+    strong {
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+}
+
 .apd-button,
 .apd-icon-button {
     display: inline-flex;
@@ -815,5 +847,10 @@
 
     .apd-workspace__run-controls .apd-button {
         flex: 1 1 14rem;
+    }
+
+    .apd-intel__ledger-row {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 0.25rem;
     }
 }

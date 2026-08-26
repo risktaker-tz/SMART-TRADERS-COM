@@ -65,14 +65,15 @@ export const reliabilityScore = (input: {
     const weighted = input.discovery.weighted + input.validation.weighted;
     const base = weighted > 0 ? wins / weighted : 0;
     const coverage = Math.min(1, total / PROMOTION_MIN_TOTAL_SAMPLES);
-    const outOfSample = Math.min(1, (input.validation.wins + input.validation.losses) / PROMOTION_MIN_VALIDATION_SAMPLES);
+    const outOfSample = Math.min(
+        1,
+        (input.validation.wins + input.validation.losses) / PROMOTION_MIN_VALIDATION_SAMPLES
+    );
     return Math.max(0, Math.min(1, base * coverage * (1 - input.contradictionScore) * (0.5 + 0.5 * outOfSample)));
 };
 
 // ── Capital stewardship (document section 43 — anti-idle by construction) ──
 
-/** Research payout approximation for virtual settlements only. */
-export const VIRTUAL_PAYOUT = 0.95;
 /** Sandbox balance below this starts a fresh research cycle. */
 export const CAPITAL_FLOOR = 0.35;
 /** A cycle with fewer trades than this cannot earn a stewardship score at all. */

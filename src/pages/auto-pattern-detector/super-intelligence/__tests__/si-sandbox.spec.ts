@@ -1,6 +1,6 @@
 import { evaluatePrediction } from '../../configuration';
-import { CAPITAL_FLOOR, MIN_PARTICIPATION_TRADES, stewardshipScore, VIRTUAL_PAYOUT } from '../evidence';
-import { makeLedgerEntry,VirtualLedger } from '../sandbox/ledger';
+import { CAPITAL_FLOOR, MIN_PARTICIPATION_TRADES, stewardshipScore } from '../evidence';
+import { makeLedgerEntry, VirtualLedger } from '../sandbox/ledger';
 import {
     clampCapital,
     createWallet,
@@ -27,11 +27,11 @@ describe('Super Intelligence — virtual research sandbox', () => {
     it('settles virtual trades with exact contract outcomes and tracks drawdown', () => {
         const account = new VirtualResearchAccount();
         expect(account.applyStake(2)).toBe(true);
-        const result = account.settle(true, 2);
+        const result = account.settle(true, 2, 0.82);
         expect(result.win).toBe(true);
-        expect(result.pnl).toBeCloseTo(2 * VIRTUAL_PAYOUT, 2);
+        expect(result.pnl).toBeCloseTo(2 * 0.82, 2);
         // Stake debited at entry, full stake+payout credited on a win.
-        expect(result.balanceAfter).toBeCloseTo(100 - 2 + 2 + 2 * VIRTUAL_PAYOUT, 2);
+        expect(result.balanceAfter).toBeCloseTo(100 - 2 + 2 + 2 * 0.82, 2);
 
         expect(account.applyStake(10_000)).toBe(false); // insufficient funds
         expect(account.applyStake(-1)).toBe(false);
@@ -43,7 +43,7 @@ describe('Super Intelligence — virtual research sandbox', () => {
         let resets = 0;
         for (let round = 0; round < 500; round += 1) {
             if (!account.applyStake(Math.min(20, account.getState().cycle.balance))) break;
-            const settlement = account.settle(false, Math.min(20, 20));
+            const settlement = account.settle(false, Math.min(20, 20), 0.8);
             if (settlement.floorReset) {
                 resets += 1;
                 expect(settlement.cycleEnded).not.toBeNull();
@@ -65,7 +65,7 @@ describe('Super Intelligence — virtual research sandbox', () => {
     it('changing configured capital never rewrites a running cycle; explicit cycle start does', () => {
         const account = new VirtualResearchAccount();
         account.applyStake(5);
-        account.settle(true, 5);
+        account.settle(true, 5, 0.8);
         const balanceBefore = account.getState().cycle.balance;
         account.setConfiguredCapital(250);
         expect(account.getState().configuredCapital).toBe(250);
@@ -100,20 +100,50 @@ describe('Super Intelligence — virtual research sandbox', () => {
         ];
         // Barrier boundaries settled on the digit-9 tick (durationTicks 4):
         // Over 8 wins ONLY on a 9; Under 1 wins on anything below 1.
-        expect(resolveVirtualArms({ activationId: 'a', kind: 'over', barrier: 8, entryEpoch: 99, durationTicks: 4 }, ticks)?.win).toBe(true);
-        expect(resolveVirtualArms({ activationId: 'b', kind: 'under', barrier: 1, entryEpoch: 99, durationTicks: 1 }, ticks)?.win).toBe(true);
-        expect(resolveVirtualArms({ activationId: 'c', kind: 'differs', barrier: 4, entryEpoch: 99, durationTicks: 1 }, ticks)?.settlementDigit).toBe(0);
-        expect(resolveVirtualArms({ activationId: 'd', kind: 'even', barrier: null, entryEpoch: 99, durationTicks: 1 }, ticks)?.win).toBe(true);
+        expect(
+            resolveVirtualArms({ activationId: 'a', kind: 'over', barrier: 8, entryEpoch: 99, durationTicks: 4 }, ticks)
+                ?.win
+        ).toBe(true);
+        expect(
+            resolveVirtualArms(
+                { activationId: 'b', kind: 'under', barrier: 1, entryEpoch: 99, durationTicks: 1 },
+                ticks
+            )?.win
+        ).toBe(true);
+        expect(
+            resolveVirtualArms(
+                { activationId: 'c', kind: 'differs', barrier: 4, entryEpoch: 99, durationTicks: 1 },
+                ticks
+            )?.settlementDigit
+        ).toBe(0);
+        expect(
+            resolveVirtualArms(
+                { activationId: 'd', kind: 'even', barrier: null, entryEpoch: 99, durationTicks: 1 },
+                ticks
+            )?.win
+        ).toBe(true);
         // Settlement digit for duration 3 is 5 ⇒ odd wins.
-        expect(resolveVirtualArms({ activationId: 'e', kind: 'odd', barrier: null, entryEpoch: 99, durationTicks: 3 }, ticks)?.win).toBe(true);
+        expect(
+            resolveVirtualArms(
+                { activationId: 'e', kind: 'odd', barrier: null, entryEpoch: 99, durationTicks: 3 },
+                ticks
+            )?.win
+        ).toBe(true);
         // Cross-check parity with the engine evaluator itself.
         const settlementDigit = resolveVirtualArms(
             { activationId: 'f', kind: 'over', barrier: 3, entryEpoch: 99, durationTicks: 2 },
             ticks
         )!;
-        expect(settlementDigit.win).toBe(evaluatePrediction({ targetId: 'x', kind: 'over', barrier: 3, label: 'x' }, 5));
+        expect(settlementDigit.win).toBe(
+            evaluatePrediction({ targetId: 'x', kind: 'over', barrier: 3, label: 'x' }, 5)
+        );
         // Insufficient future data ⇒ null, never a guess.
-        expect(resolveVirtualArms({ activationId: 'g', kind: 'over', barrier: 3, entryEpoch: 102, durationTicks: 5 }, ticks)).toBeNull();
+        expect(
+            resolveVirtualArms(
+                { activationId: 'g', kind: 'over', barrier: 3, entryEpoch: 102, durationTicks: 5 },
+                ticks
+            )
+        ).toBeNull();
     });
 
     it('keeps the ledger bounded and strictly separate from any real trade surface', () => {

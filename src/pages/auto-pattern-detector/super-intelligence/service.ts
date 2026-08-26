@@ -1,5 +1,5 @@
 import type { APDConfig, APDSignal, APDTick } from '../types';
-import { makeLedgerEntry,VirtualLedger } from './sandbox/ledger';
+import { makeLedgerEntry, VirtualLedger } from './sandbox/ledger';
 import { DEFAULT_RESEARCH_CAPITAL, VirtualResearchAccount } from './sandbox/virtual-account';
 import { createDecisionTrace } from './decision-trace';
 import { CAPITAL_FLOOR, MIN_RECENT_SAMPLES, recencyWeight } from './evidence';
@@ -70,6 +70,14 @@ interface PendingArm {
     knowledgeIds: string[];
     contextKey: string;
     appliedAt: number;
+    payoutRate: number | null;
+    resolution: { win: boolean; excluded?: boolean } | null;
+}
+
+export interface VirtualProposalQuote {
+    payoutRate: number;
+    askPrice: number;
+    payout: number;
 }
 
 export interface SuperIntelligenceServiceDependencies {
@@ -78,6 +86,14 @@ export interface SuperIntelligenceServiceDependencies {
         subscribe: (symbol: string, onTick: (tick: APDTick) => void) => void;
         unsubscribe: (symbol: string, onTick: (tick: APDTick) => void) => void;
     };
+    /** Proposal-only quote source. It must never issue a buy request. */
+    quoteVirtualContract?: (input: {
+        symbol: string;
+        kind: APDSignal['target']['kind'];
+        barrier: number | null;
+        durationTicks: number;
+        stake: number;
+    }) => Promise<VirtualProposalQuote>;
 }
 
 /**
@@ -111,6 +127,7 @@ export class SuperIntelligenceService {
     private readonly hypotheses = new Map<string, HypothesisRecord[]>();
     private strategyCandidates: StrategyCandidateRecord[] = [];
     private readonly pendingArms = new Map<string, PendingArm>();
+    private proposalGeneration = 0;
     private readonly dailyMarketSets = new Map<string, Set<string>>();
 
     private account = new VirtualResearchAccount();
@@ -182,6 +199,7 @@ export class SuperIntelligenceService {
 
     setResearch(research: boolean): void {
         if (this.guarded(() => this.applySettings({ ...this.settings, research })) === null) return;
+        if (!research) this.cancelAllPendingArms('Research disabled');
         this.notify(
             research
                 ? 'Super Intelligence Research active — hypotheses are tested in the virtual sandbox only.'
@@ -275,6 +293,7 @@ export class SuperIntelligenceService {
         stewardship: number;
         currentCycleTrades: number;
         latestStrategyCandidate: StrategyCandidateRecord | null;
+        ledger: LedgerEntry[];
     } {
         let specialists = 0;
         this.workers.forEach(worker => {
@@ -325,10 +344,13 @@ export class SuperIntelligenceService {
             stewardship: this.account.stewardship(),
             currentCycleTrades: wallet.cycle.trades,
             latestStrategyCandidate: this.strategyCandidates[this.strategyCandidates.length - 1] ?? null,
+            ledger: this.ledger.all().slice(-20).reverse(),
         };
     }
 
-    private countSelfEvalField(field: 'triggersRecommended' | 'recommendedWins' | 'avoidsIssued' | 'avoidedWouldHaveWon'): number {
+    private countSelfEvalField(
+        field: 'triggersRecommended' | 'recommendedWins' | 'avoidsIssued' | 'avoidedWouldHaveWon'
+    ): number {
         let total = 0;
         Object.values(this.selfEval.all()).forEach(counters => {
             total += counters[field];
@@ -378,11 +400,11 @@ export class SuperIntelligenceService {
         const next = String(loginId || '');
         if (next === this.loginId) return;
         if (this.loginId) this.flushData();
+        this.cancelAllPendingArms('Authenticated user changed');
         this.loginId = next;
         this.knowledge.clear();
         this.hypotheses.clear();
         this.strategyCandidates = [];
-        this.pendingArms.clear();
         this.dailyMarketSets.clear();
         this.journalStore.current = null;
         this.journalStore.archived = [];
@@ -464,7 +486,11 @@ export class SuperIntelligenceService {
     }
 
     private ensureStandaloneFeed(symbol: string): void {
-        if (!this.dependencies.marketStream || this.standaloneFedSymbols.has(symbol) || this.apdFedSymbols.has(symbol)) {
+        if (
+            !this.dependencies.marketStream ||
+            this.standaloneFedSymbols.has(symbol) ||
+            this.apdFedSymbols.has(symbol)
+        ) {
             return;
         }
         const worker = this.workers.get(symbol);
@@ -495,6 +521,7 @@ export class SuperIntelligenceService {
     }
 
     private exitLearningInfrastructure(): void {
+        this.cancelAllPendingArms('Learning disabled');
         Array.from(this.standaloneFedSymbols).forEach(symbol => this.releaseStandaloneFeed(symbol));
         this.standaloneFedSymbols.clear();
         this.apdFedSymbols.clear();
@@ -629,8 +656,7 @@ export class SuperIntelligenceService {
             const evalKey = this.selfEval.keyFor(this.loginId, signal.market, signal.target.kind);
             this.selfEval.recordAvoidIssued(evalKey);
             this.trackEvidenceArm(worker, signal, fingerprint, 'avoid_shadow');
-            this.lastRecommendationSummary =
-                `AVOID ${signal.marketName} ${signal.target.label}: ${recommendation.reasons.join(' ')}`;
+            this.lastRecommendationSummary = `AVOID ${signal.marketName} ${signal.target.label}: ${recommendation.reasons.join(' ')}`;
             this.audit(`AVOID issued for ${signal.activationId} (${signal.market}).`);
             this.notify(this.lastRecommendationSummary);
             this.scheduleDataSave();
@@ -666,11 +692,7 @@ export class SuperIntelligenceService {
         }
         // A substituted trigger becomes a genuine sandbox trade: simulated
         // stake, simulated settlement — never an API purchase.
-        if (
-            this.isResearchEnabled() &&
-            appliedBarrier !== null &&
-            Number(signal.target.barrier) !== appliedBarrier
-        ) {
+        if (this.isResearchEnabled() && appliedBarrier !== null && Number(signal.target.barrier) !== appliedBarrier) {
             this.openSandboxArm(worker, signal, appliedBarrier, 'candidate', null);
         }
         this.scheduleDataSave();
@@ -794,7 +816,13 @@ export class SuperIntelligenceService {
         if (!contextKey) return;
 
         const originalBarrier = Number(signal.target.barrier);
-        this.openSandboxArm(worker, signal, Number.isFinite(originalBarrier) ? originalBarrier : null, 'apd_original', null);
+        this.openSandboxArm(
+            worker,
+            signal,
+            Number.isFinite(originalBarrier) ? originalBarrier : null,
+            'apd_original',
+            null
+        );
 
         const specialistKey = `${signal.market}|${signal.target.kind}`;
         const candidate = (this.hypotheses.get(specialistKey) ?? []).find(
@@ -815,8 +843,10 @@ export class SuperIntelligenceService {
         baseline: 'apd_original' | 'candidate',
         hypothesisId: string | null
     ): void {
-        if (barrier === null) return;
+        if (barrier === null && signal.target.kind !== 'even' && signal.target.kind !== 'odd') return;
+        if (!this.dependencies.quoteVirtualContract) return;
         const stake = this.researchStake();
+        const balanceBefore = this.account.getState().cycle.balance;
         if (!this.account.applyStake(stake)) return;
         const suffix = baseline === 'apd_original' ? 'base' : 'cand';
         const armId = `${signal.activationId}|si-${suffix}`;
@@ -838,17 +868,68 @@ export class SuperIntelligenceService {
         this.pendingArms.set(armId, {
             symbol: signal.market,
             kind: signal.target.kind,
-            subject: barrier,
+            subject: barrier ?? 'family',
             baseline,
             stake,
-            balanceBefore: this.account.getState().cycle.balance,
+            balanceBefore,
             cycleNumber: this.account.getState().cycle.cycleNumber,
             hypothesisId,
             knowledgeIds: [],
             contextKey: fingerprint?.key ?? '',
             appliedAt: Date.now(),
+            payoutRate: null,
+            resolution: null,
         });
+        const proposalGeneration = this.proposalGeneration;
+        void this.dependencies
+            .quoteVirtualContract({
+                symbol: signal.market,
+                kind: signal.target.kind,
+                barrier,
+                durationTicks: this.durationTicks,
+                stake,
+            })
+            .then(quote => this.handleSandboxQuote(armId, quote, proposalGeneration))
+            .catch(() => this.cancelUnquotedArm(armId, proposalGeneration));
         this.scheduleDataSave();
+        this.emitChange();
+    }
+
+    private handleSandboxQuote(armId: string, quote: VirtualProposalQuote, proposalGeneration: number): void {
+        if (proposalGeneration !== this.proposalGeneration) return;
+        const arm = this.pendingArms.get(armId);
+        if (!arm) return;
+        if (!Number.isFinite(quote.payoutRate) || quote.payoutRate < 0) {
+            this.cancelUnquotedArm(armId, proposalGeneration);
+            return;
+        }
+        arm.payoutRate = quote.payoutRate;
+        if (arm.resolution) this.settleSandboxArm(armId, arm.resolution.win, Boolean(arm.resolution.excluded));
+    }
+
+    private cancelUnquotedArm(armId: string, proposalGeneration: number): void {
+        if (proposalGeneration !== this.proposalGeneration) return;
+        const arm = this.pendingArms.get(armId);
+        if (!arm) return;
+        this.pendingArms.delete(armId);
+        if (arm.stake > 0) this.refundStake(arm.stake);
+        this.audit(`Sandbox proposal unavailable for ${arm.symbol} ${arm.kind}; virtual stake refunded.`);
+        this.emitChange();
+    }
+
+    private cancelAllPendingArms(reason: string): void {
+        this.proposalGeneration += 1;
+        let refunded = 0;
+        this.pendingArms.forEach(arm => {
+            if (arm.stake > 0) {
+                this.refundStake(arm.stake);
+                refunded += arm.stake;
+            }
+        });
+        if (this.pendingArms.size > 0) {
+            this.audit(`${reason}; pending virtual research cleared and ${refunded.toFixed(2)} USD refunded.`);
+        }
+        this.pendingArms.clear();
     }
 
     private refundStake(stake: number): void {
@@ -887,6 +968,8 @@ export class SuperIntelligenceService {
             knowledgeIds: [],
             contextKey: fingerprint?.key ?? '',
             appliedAt: Date.now(),
+            payoutRate: null,
+            resolution: null,
         });
     }
 
@@ -902,55 +985,85 @@ export class SuperIntelligenceService {
         resolutions.forEach(resolution => {
             const arm = this.pendingArms.get(resolution.activationId);
             if (!arm) return;
-            this.pendingArms.delete(resolution.activationId);
             // Partial-interval rule: excluded resolutions never become evidence.
-            if (resolution.excluded) return;
+            if (resolution.excluded) {
+                this.pendingArms.delete(resolution.activationId);
+                if (arm.stake > 0) this.refundStake(arm.stake);
+                return;
+            }
             const worker = this.workers.get(arm.symbol);
             const evalKey = this.selfEval.keyFor(this.loginId, arm.symbol, arm.kind);
 
             if (arm.baseline === 'avoid_shadow' || arm.baseline === 'original_shadow') {
+                this.pendingArms.delete(resolution.activationId);
                 if (arm.baseline === 'avoid_shadow') this.selfEval.recordAvoidShadow(evalKey, resolution.win);
                 else this.selfEval.recordOriginalTriggerShadow(evalKey, resolution.win);
                 if (worker && typeof arm.subject === 'number') {
                     worker.recordOutcome(arm.kind, arm.contextKey, arm.subject, resolution.win, Date.now());
-                    this.updateKnowledgeTallies(arm.symbol, arm.kind, arm.contextKey, arm.subject, resolution.win, Date.now());
+                    this.updateKnowledgeTallies(
+                        arm.symbol,
+                        arm.kind,
+                        arm.contextKey,
+                        arm.subject,
+                        resolution.win,
+                        Date.now()
+                    );
                 }
                 return;
             }
 
-            // Genuine sandbox trade — settle the virtual wallet.
-            const settlement = this.account.settle(resolution.win, arm.stake);
-            const entry: LedgerEntry = makeLedgerEntry({
-                cycleNumber: arm.cycleNumber,
-                at: Date.now(),
-                symbol: arm.symbol,
-                kind: arm.kind,
-                hypothesisId: arm.hypothesisId,
-                stake: arm.stake,
-                balanceBefore: arm.balanceBefore,
-                win: resolution.win,
-                pnl: settlement.pnl,
-                balanceAfter: settlement.balanceAfter,
-                drawdown: settlement.drawdown,
-                baseline: arm.baseline === 'apd_original' ? 'apd_original' : 'candidate',
-                knowledgeIds: arm.knowledgeIds,
-            });
-            this.ledger.append(entry);
-
-            if (arm.hypothesisId) this.creditHypothesisValidation(arm.symbol, arm.kind, arm.hypothesisId, resolution.win);
-            if (arm.baseline === 'candidate') this.creditStrategyCandidates(arm.symbol, arm.kind, resolution.win);
-
-            if (settlement.floorReset) {
-                this.timeline.add(
-                    'cycle_reset',
-                    `Research cycle ${arm.cycleNumber} ended below the USD ${CAPITAL_FLOOR.toFixed(2)} floor — a fresh cycle began at the configured capital.`,
-                    Date.now()
-                );
-                this.audit(`Sandbox floor reset after cycle ${arm.cycleNumber}.`);
+            if (arm.payoutRate === null) {
+                arm.resolution = { win: resolution.win };
+                return;
             }
-            this.refreshJournalVirtualSummary();
-            this.scheduleDataSave();
+            this.settleSandboxArm(resolution.activationId, resolution.win, false);
         });
+    }
+
+    private settleSandboxArm(armId: string, win: boolean, excluded: boolean): void {
+        const arm = this.pendingArms.get(armId);
+        if (!arm) return;
+        this.pendingArms.delete(armId);
+        if (excluded || arm.payoutRate === null) {
+            if (arm.stake > 0) this.refundStake(arm.stake);
+            return;
+        }
+
+        // Genuine sandbox trade — settle the virtual wallet from its
+        // proposal-derived return ratio, never a fixed assumption.
+        const settlement = this.account.settle(win, arm.stake, arm.payoutRate);
+        const entry: LedgerEntry = makeLedgerEntry({
+            cycleNumber: arm.cycleNumber,
+            at: Date.now(),
+            symbol: arm.symbol,
+            kind: arm.kind,
+            hypothesisId: arm.hypothesisId,
+            stake: arm.stake,
+            balanceBefore: arm.balanceBefore,
+            win,
+            pnl: settlement.pnl,
+            balanceAfter: settlement.balanceAfter,
+            drawdown: settlement.drawdown,
+            payoutRate: arm.payoutRate,
+            baseline: arm.baseline === 'apd_original' ? 'apd_original' : 'candidate',
+            knowledgeIds: arm.knowledgeIds,
+        });
+        this.ledger.append(entry);
+
+        if (arm.hypothesisId) this.creditHypothesisValidation(arm.symbol, arm.kind, arm.hypothesisId, win);
+        if (arm.baseline === 'candidate') this.creditStrategyCandidates(arm.symbol, arm.kind, win);
+
+        if (settlement.floorReset) {
+            this.timeline.add(
+                'cycle_reset',
+                `Research cycle ${arm.cycleNumber} ended below the USD ${CAPITAL_FLOOR.toFixed(2)} floor — a fresh cycle began at the configured capital.`,
+                Date.now()
+            );
+            this.audit(`Sandbox floor reset after cycle ${arm.cycleNumber}.`);
+        }
+        this.refreshJournalVirtualSummary();
+        this.scheduleDataSave();
+        this.emitChange();
     }
 
     private creditHypothesisValidation(symbol: string, kind: string, hypothesisId: string, win: boolean): void {
@@ -963,7 +1076,9 @@ export class SuperIntelligenceService {
 
     private creditStrategyCandidates(symbol: string, kind: string, win: boolean): void {
         this.strategyCandidates
-            .filter(candidate => candidate.symbol === symbol && candidate.kind === kind && candidate.status !== 'retired')
+            .filter(
+                candidate => candidate.symbol === symbol && candidate.kind === kind && candidate.status !== 'retired'
+            )
             .forEach(candidate => {
                 candidate.virtualTrades += 1;
                 if (win) candidate.virtualWins += 1;
@@ -986,7 +1101,8 @@ export class SuperIntelligenceService {
         if (!seen) {
             seen = new Set<string>();
             this.dailyMarketSets.set(dateKey, seen);
-            while (this.dailyMarketSets.size > 7) this.dailyMarketSets.delete(Array.from(this.dailyMarketSets.keys())[0]);
+            while (this.dailyMarketSets.size > 7)
+                this.dailyMarketSets.delete(Array.from(this.dailyMarketSets.keys())[0]);
         }
         seen.add(input.symbol);
 
@@ -1023,9 +1139,7 @@ export class SuperIntelligenceService {
             objects = [];
             this.knowledge.set(key, objects);
         }
-        let object = objects.find(
-            candidate => candidate.contextKey === contextKey && candidate.subject === subject
-        );
+        let object = objects.find(candidate => candidate.contextKey === contextKey && candidate.subject === subject);
         if (!object) {
             object = {
                 id: `kn:${symbol}:${kind}:${subject}:${objects.length + 1}:${at % 100_000}`,
@@ -1079,7 +1193,8 @@ export class SuperIntelligenceService {
         tally.weighted += recencyWeight(0);
         const total = tally.wins + tally.losses;
         object.contradictionScore = total > 0 ? Math.min(1, tally.losses / total) : 0;
-        object.driftState = total >= MIN_RECENT_SAMPLES ? (tally.wins / total < 0.45 ? 'weakening' : 'stable') : 'stable';
+        object.driftState =
+            total >= MIN_RECENT_SAMPLES ? (tally.wins / total < 0.45 ? 'weakening' : 'stable') : 'stable';
     }
 
     private rebuildKnowledgeFromBucket(
@@ -1109,8 +1224,7 @@ export class SuperIntelligenceService {
             target.weighted += weight;
         });
         const validationTotal = object.validation.wins + object.validation.losses;
-        object.contradictionScore =
-            validationTotal > 0 ? Math.min(1, object.validation.losses / validationTotal) : 0;
+        object.contradictionScore = validationTotal > 0 ? Math.min(1, object.validation.losses / validationTotal) : 0;
         return object;
     }
 
@@ -1140,7 +1254,9 @@ export class SuperIntelligenceService {
                 this.audit(`Hypothesis opened: ${record.id}`);
             });
             while (records.length > CAPS.HYPOTHESES_PER_SPECIALIST) {
-                const removableIndex = records.findIndex(record => ['rejected', 'dormant', 'demoted'].includes(record.status));
+                const removableIndex = records.findIndex(record =>
+                    ['rejected', 'dormant', 'demoted'].includes(record.status)
+                );
                 records.splice(removableIndex >= 0 ? removableIndex : 0, 1);
             }
 
@@ -1189,9 +1305,7 @@ export class SuperIntelligenceService {
         );
         if (!object) return;
         const journal = ensureCurrentWeek(this.journalStore, at);
-        touchDailySection(journal, at).discoveries.push(
-            `Validated: ${record.reason}`
-        );
+        touchDailySection(journal, at).discoveries.push(`Validated: ${record.reason}`);
         this.timeline.add('discovery', `Supported relationship confirmed for ${symbol} ${kind}.`, at);
         this.lastRecommendationSummary = record.reason;
     }
@@ -1307,7 +1421,6 @@ export class SuperIntelligenceService {
         journal.updatedAt = Date.now();
     }
 
-
     getJournalMarkdown(): string {
         return (
             this.guarded(() => {
@@ -1341,7 +1454,12 @@ export class SuperIntelligenceService {
             worker.specialists.forEach((_specialist, kind) => {
                 const objects = this.knowledge.get(`${symbol}|${kind}`) ?? [];
                 const samples = objects.reduce(
-                    (acc, object) => acc + object.discovery.wins + object.discovery.losses + object.validation.wins + object.validation.losses,
+                    (acc, object) =>
+                        acc +
+                        object.discovery.wins +
+                        object.discovery.losses +
+                        object.validation.wins +
+                        object.validation.losses,
                     0
                 );
                 if (samples < lowest) {
@@ -1394,7 +1512,7 @@ export class SuperIntelligenceService {
             this.hypotheses.clear();
             this.strategyCandidates = [];
             this.ledger.clear();
-            this.pendingArms.clear();
+            this.cancelAllPendingArms('Full reset');
             this.journalStore.current = null;
             this.journalStore.archived = [];
             this.timeline.restore([]);
@@ -1434,7 +1552,9 @@ export class SuperIntelligenceService {
             const cycle = this.account.startNewCycle('manual_new_cycle');
             if (cycle) {
                 this.timeline.add('cycle_reset', `Manual research cycle #${cycle.cycleNumber} started.`, Date.now());
-                this.notify(`New research cycle #${cycle.cycleNumber} started at ${cycle.startingCapital.toFixed(2)} USD.`);
+                this.notify(
+                    `New research cycle #${cycle.cycleNumber} started at ${cycle.startingCapital.toFixed(2)} USD.`
+                );
                 this.scheduleDataSave();
                 this.emitChange();
             }

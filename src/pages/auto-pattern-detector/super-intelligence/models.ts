@@ -212,6 +212,8 @@ export interface LedgerEntry {
     pnl: number;
     balanceAfter: number;
     drawdown: number;
+    /** Net profit per unit stake from the Deriv proposal used by this virtual arm. */
+    payoutRate?: number | null;
     baselineArm: 'apd_original' | 'candidate' | 'shadow';
     knowledgeIds: string[];
 }

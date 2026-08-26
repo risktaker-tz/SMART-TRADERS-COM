@@ -8,12 +8,7 @@
  * state and can never touch the real or demo account.
  */
 
-import {
-    CAPITAL_FLOOR,
-    MIN_PARTICIPATION_TRADES,
-    stewardshipScore,
-    VIRTUAL_PAYOUT,
-} from '../evidence';
+import { CAPITAL_FLOOR, MIN_PARTICIPATION_TRADES, stewardshipScore } from '../evidence';
 import type { ResearchCycle, WalletState } from '../models';
 
 export const DEFAULT_RESEARCH_CAPITAL = 100;
@@ -67,9 +62,8 @@ export const clampCapital = (value: number): number => {
 
 /**
  * The virtual account. Deterministic, synchronous, side-effect free apart
- * from its own state. Payouts use the documented fixed research approximation
- * (VIRTUAL_PAYOUT) — the win/loss determination itself is always resolved by
- * the exact contract semantics, never by this module.
+ * from its own state. The caller provides the proposal-derived net return
+ * ratio; this module never guesses a payout or reaches a trading endpoint.
  */
 export class VirtualResearchAccount {
     private wallet: WalletState;
@@ -121,10 +115,11 @@ export class VirtualResearchAccount {
      * authoritative resolver. Updates balances, drawdown, cycle statistics
      * and enforces the automatic reset floor.
      */
-    settle(win: boolean, stake: number, at = Date.now()): VirtualSettlementResult {
+    settle(win: boolean, stake: number, payoutRate: number, at = Date.now()): VirtualSettlementResult {
         const cycle = this.wallet.cycle;
         const cleanStake = Math.max(0, Math.round(stake * 100) / 100);
-        const pnl = win ? Math.round(cleanStake * VIRTUAL_PAYOUT * 100) / 100 : -cleanStake;
+        const cleanPayoutRate = Number.isFinite(payoutRate) && payoutRate >= 0 ? payoutRate : 0;
+        const pnl = win ? Math.round(cleanStake * cleanPayoutRate * 100) / 100 : -cleanStake;
         cycle.balance = Math.round((cycle.balance + cleanStake + pnl) * 100) / 100;
         cycle.realizedPnl = Math.round((cycle.realizedPnl + pnl) * 100) / 100;
         cycle.trades += 1;
@@ -156,9 +151,7 @@ export class VirtualResearchAccount {
 
     currentDrawdown(): number {
         const cycle = this.wallet.cycle;
-        return cycle.highWaterMark > 0
-            ? Math.max(0, (cycle.highWaterMark - cycle.balance) / cycle.highWaterMark)
-            : 0;
+        return cycle.highWaterMark > 0 ? Math.max(0, (cycle.highWaterMark - cycle.balance) / cycle.highWaterMark) : 0;
     }
 
     /**

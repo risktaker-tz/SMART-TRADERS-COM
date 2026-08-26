@@ -50,10 +50,9 @@ import type {
     APDSessionSummary,
     APDTick,
 } from './types';
+import { buildVirtualProposalRequest, parseVirtualProposalResult } from './virtual-proposal';
 import '../analysis-tool/tabs/advanced-candle-master-filters/advanced-candle-master-filters.scss';
 import './auto-pattern-detector.scss';
-
-
 
 const marketStreamManager = createMarketStreamManager({
     // P4 pip fallback: one governed, cached active-symbols refresh when a
@@ -92,8 +91,24 @@ const intelligenceService = new AdaptiveIntelligenceService({
 });
 const intelligenceController = intelligenceService.getController();
 
+const requestVirtualProposalQuote = async (input: {
+    symbol: string;
+    kind: APDPredictionKind;
+    barrier: number | null;
+    durationTicks: number;
+    stake: number;
+}) => {
+    const api = api_base.api as unknown as DerivApi | undefined;
+    if (!api) throw new Error('Proposal service unavailable.');
+    const response = await api.send(buildVirtualProposalRequest(input));
+    return parseVirtualProposalResult(response);
+};
+
 /** Optional higher-order research layer — operationally invisible while OFF. */
-const superIntelligenceService = new SuperIntelligenceService({ marketStream: marketStreamManager });
+const superIntelligenceService = new SuperIntelligenceService({
+    marketStream: marketStreamManager,
+    quoteVirtualContract: requestVirtualProposalQuote,
+});
 const superIntelligenceController = superIntelligenceService.getController();
 
 /**
@@ -1848,8 +1863,8 @@ const AutoPatternDetector = mobxObserver(() => {
                         </strong>
                         {!superReport.enabled && (
                             <small>
-                                Higher-order research environment. While off there is no learning, research or
-                                influence of any kind.
+                                Higher-order research environment. While off there is no learning, research or influence
+                                of any kind.
                             </small>
                         )}
                     </div>
@@ -1921,6 +1936,27 @@ const AutoPatternDetector = mobxObserver(() => {
                                                 <Download size={15} /> Export JSON
                                             </button>
                                         </div>
+                                        <details className='apd-intel__ledger'>
+                                            <summary>Virtual trade journal ({t.ledger.length})</summary>
+                                            {t.ledger.length ? (
+                                                <div className='apd-intel__ledger-list'>
+                                                    {t.ledger.map(entry => (
+                                                        <div className='apd-intel__ledger-row' key={entry.id}>
+                                                            <strong>{`${entry.symbol} · ${entry.kind.toUpperCase()}`}</strong>
+                                                            <span>{`${entry.win ? 'Won' : 'Lost'} · stake ${entry.stake.toFixed(2)} · P/L ${entry.pnl.toFixed(2)} USD`}</span>
+                                                            <small>
+                                                                {entry.payoutRate === undefined ||
+                                                                entry.payoutRate === null
+                                                                    ? `Legacy entry · balance ${entry.balanceAfter.toFixed(2)} USD`
+                                                                    : `Quoted return ${(entry.payoutRate * 100).toFixed(1)}% · balance ${entry.balanceAfter.toFixed(2)} USD`}
+                                                            </small>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            ) : (
+                                                <small>No settled virtual research trades yet.</small>
+                                            )}
+                                        </details>
                                     </div>
 
                                     {t.readyForPromotion.length > 0 && (
@@ -1961,7 +1997,9 @@ const AutoPatternDetector = mobxObserver(() => {
                                             type='button'
                                             className='apd-button apd-button--quiet'
                                             onClick={() => {
-                                                if (!window.confirm('Reset Super Intelligence knowledge for this user?')) {
+                                                if (
+                                                    !window.confirm('Reset Super Intelligence knowledge for this user?')
+                                                ) {
                                                     return;
                                                 }
                                                 superIntelligenceService.resetKnowledge();
@@ -1995,8 +2033,8 @@ const AutoPatternDetector = mobxObserver(() => {
                     {!superReport.enabled && (
                         <div className='apd-empty'>
                             Enable Super Intelligence to let it observe markets and APD decisions, research ideas in a
-                            purely virtual sandbox and build explainable knowledge. The APD remains the execution
-                            engine at all times.
+                            purely virtual sandbox and build explainable knowledge. The APD remains the execution engine
+                            at all times.
                         </div>
                     )}
                 </div>

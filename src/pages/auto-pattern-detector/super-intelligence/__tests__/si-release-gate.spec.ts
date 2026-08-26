@@ -6,14 +6,18 @@
 import { AdaptiveIntelligenceService } from '../../intelligence/service';
 import type { APDSignal, APDTick } from '../../types';
 import { CAPITAL_FLOOR } from '../evidence';
-import { createWallet,VirtualResearchAccount } from '../sandbox/virtual-account';
+import { createWallet, VirtualResearchAccount } from '../sandbox/virtual-account';
 import { SuperIntelligenceService } from '../service';
 
 const makeHistory = (minutes: number, startMinute = 1_000): APDTick[] => {
     const ticks: APDTick[] = [];
     for (let minute = 0; minute < minutes; minute += 1) {
         for (let second = 0; second < 60; second += 4) {
-            ticks.push({ epoch: (startMinute + minute) * 60 + second, price: 1_000 + second / 100, digit: (minute + second) % 10 });
+            ticks.push({
+                epoch: (startMinute + minute) * 60 + second,
+                price: 1_000 + second / 100,
+                digit: (minute + second) % 10,
+            });
         }
     }
     return ticks;
@@ -105,14 +109,18 @@ describe('Release gate — lifecycle, scope and coexistence', () => {
         expect(stream.subscriptionCount).toBe(0);
 
         // Live ticks flow through the runtime observer path.
-        service.getController().observeTick?.({ symbol: 'R_10', displayName: 'V10', tick: { epoch: 60_001, price: 1_000, digit: 3 } });
+        service
+            .getController()
+            .observeTick?.({ symbol: 'R_10', displayName: 'V10', tick: { epoch: 60_001, price: 1_000, digit: 3 } });
 
         // Trading stops → learning reclaims the standalone feed.
         service.getController().sessionStopped?.();
         expect(stream.subscriptionCount).toBe(1);
 
         // Standalone ticks still reach the worker after the reclaim.
-        const worker = (service as unknown as { workers: Map<string, { worker: { isHydrated(): boolean } }> }).workers.get('R_10');
+        const worker = (
+            service as unknown as { workers: Map<string, { worker: { isHydrated(): boolean } }> }
+        ).workers.get('R_10');
         stream.deliver('R_10', { epoch: 60_002, price: 1_000, digit: 4 });
         expect(worker).toBeDefined();
     });
@@ -213,24 +221,25 @@ describe('Release gate — USD 0.35 floor exact boundaries', () => {
         // Drive balance precisely via stake math: lose stakes until at target.
         const state = account.getState();
         const delta = state.cycle.balance - target;
-        account.applyStake(delta / (1)); // reserve
-        account.getState().cycle.balance = Math.round((account.getState().cycle.balance - delta / 1 - delta / 1) * 100) / 100;
+        account.applyStake(delta / 1); // reserve
+        account.getState().cycle.balance =
+            Math.round((account.getState().cycle.balance - delta / 1 - delta / 1) * 100) / 100;
         account.applyStake(0.01);
-        account.settle(false, 0.01);
+        account.settle(false, 0.01, 0.8);
     };
 
     it('balance 0.36 stays in cycle; 0.349999 resets; zero/negative reset safely', () => {
         const above = new VirtualResearchAccount(createWallet(100));
         (above.getState().cycle as { balance: number }).balance = 0.36;
         expect(above.applyStake(0.1)).toBe(true);
-        const resultAbove = above.settle(false, 0.1);
+        const resultAbove = above.settle(false, 0.1, 0.8);
         expect(resultAbove.floorReset).toBe(true); // 0.26 < floor after losing 0.1
         void settleToBalance;
 
         const exactFloor = new VirtualResearchAccount(createWallet(100));
         (exactFloor.getState().cycle as { balance: number }).balance = CAPITAL_FLOOR; // exactly 0.35
         expect(exactFloor.applyStake(0.01)).toBe(true);
-        const resultExact = exactFloor.settle(false, 0.01);
+        const resultExact = exactFloor.settle(false, 0.01, 0.8);
         // 0.35 − 0.01 = 0.34 < 0.35 ⇒ resets.
         expect(exactFloor.getState().cycle.cycleNumber).toBe(2);
         expect(resultExact.cycleEnded).not.toBeNull();
@@ -246,11 +255,11 @@ describe('Release gate — USD 0.35 floor exact boundaries', () => {
         const account = new VirtualResearchAccount(createWallet(50));
         account.setConfiguredCapital(75);
         account.applyStake(5);
-        account.settle(true, 5);
+        account.settle(true, 5, 0.8);
         const lifetimeTradesBefore = account.getState().lifetimeTrades;
         (account.getState().cycle as { balance: number }).balance = 0.1;
         account.applyStake(0.05);
-        const result = account.settle(false, 0.05);
+        const result = account.settle(false, 0.05, 0.8);
         expect(result.floorReset).toBe(true);
         const state = account.getState();
         expect(state.lifetimeTrades).toBe(lifetimeTradesBefore + 1);
