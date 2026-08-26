@@ -299,6 +299,10 @@ export class APDRuntime {
         this.config = JSON.parse(JSON.stringify(config)) as APDConfig;
         this.sessionId = makeSessionId();
         this.controller = new AbortController();
+        const enabledPredictions = getEnabledPredictions(this.config);
+        const marketDiscovery = discoverStrategyMarkets(
+            Array.from(new Set(enabledPredictions.map(target => target.kind as PredictionSide)))
+        );
         await Promise.all([
             Promise.resolve(
                 this.dependencies.intelligence?.sessionStarted?.(
@@ -314,6 +318,7 @@ export class APDRuntime {
                     )
                 )
             ).catch(() => undefined),
+            marketDiscovery,
         ]);
         this.workers.clear();
         this.recovery.clear();
@@ -338,15 +343,12 @@ export class APDRuntime {
         this.publishSummary(true);
 
         this.installTransportHandlers();
-        const enabledPredictions = getEnabledPredictions(this.config);
         const {
             targets: enginePredictions,
             bindings: signalBindings,
             executorTargets,
         } = collectSignalRouting(enabledPredictions);
-        const discoveredMarkets = await discoverStrategyMarkets(
-            Array.from(new Set(enabledPredictions.map(target => target.kind as PredictionSide)))
-        );
+        const discoveredMarkets = await marketDiscovery;
         if (!this.isSessionActive(this.sessionId)) return;
         const markets = discoveredMarkets.filter(market => isAPDMarketEnabled(this.config!, market.symbol));
         if (!markets.length) throw new Error('No supported digit markets are currently available.');
