@@ -1,0 +1,774 @@
+# APD Intelligence and Capital Stewardship Master Plan
+
+- Status: Proposed implementation source of truth
+- Scope: Auto Pattern Detector (APD), Adaptive Intelligence, Super Intelligence, and the Super Intelligence virtual research account
+- Safety classification: Production-critical financial decision support
+- Implementation state: Architecture and validation plan only; this document does not change runtime behavior
+
+## 1. Mission
+
+Strengthen the APD intelligence ecosystem so that it can learn, test, self-evaluate, and improve without destabilizing the working APD or risking a user's demo or real account.
+
+The completed system must:
+
+- keep the deterministic APD scanner and execution flow working exactly as it does when intelligence is disabled;
+- let Adaptive Intelligence learn from each market without owning tick subscriptions or mutating APD runtime state;
+- let Super Intelligence research APD behavior, test candidate strategies in a strictly virtual account, and promote only economically proven knowledge;
+- simulate every virtual contract from current Deriv proposal terms and the same market ticks used by APD;
+- protect the virtual research capital as a finite business asset;
+- reject expired, superseded, cross-market, and cross-session signals;
+- allow decision influence only after evidence, risk, freshness, compatibility, and user-configuration gates all pass;
+- remain explainable, deterministic, auditable, bounded, and reversible.
+
+Success is not defined as maximum trading frequency or raw win rate. Success is capital survival plus positive proposal-adjusted expectancy under current market evidence.
+
+## 2. Safety Position
+
+This plan corrects one unsafe interpretation of the product goal:
+
+> The intelligence must use the virtual capital productively, but it must never force a trade merely to avoid inactivity.
+
+No qualifying trade is a valid decision. A weak candidate may be retired, and a depleted research cycle may be halted, but the core intelligence service must continue observing safely. Inactivity does not earn promotion, while unsupported activity is forbidden.
+
+The implementation hierarchy is:
+
+```text
+STOP / SESSION VALIDITY / RISK LIMITS
+                |
+USER-ENABLED MARKETS AND CONTRACT FAMILIES
+                |
+CURRENT APD SIGNAL AND CURRENT PROPOSAL TERMS
+                |
+ECONOMIC AND STATISTICAL EVIDENCE
+                |
+OPTIONAL INTELLIGENCE INFLUENCE
+                |
+ATOMIC EXECUTION DECISION
+```
+
+No intelligence layer may bypass a higher layer.
+
+## 3. Non-Negotiable Invariants
+
+1. The base APD remains independently operational. Intelligence cannot own, restart, or disconnect APD market streams.
+2. Disabled intelligence performs no subscriptions, polling loops, proposal requests, or decision work.
+3. Learning and decision influence are separate switches. Learning may run while influence is off.
+4. Super Intelligence uses virtual funds only. It must never call a buy endpoint or debit a Deriv demo or real balance.
+5. A virtual quote uses the active account currency and authoritative proposal values. No payout table or guessed return is allowed.
+6. A market worker reads only its own bounded history, sequence number, patterns, candidates, proposals, positions, and evidence.
+7. A signal can be consumed at most once and only during its originating run, market, pattern version, and freshness window.
+8. Intelligence can recommend only contract families enabled by the user.
+9. Even/Odd research or influence is impossible unless Even/Odd is enabled.
+10. Over/Under barrier changes are conservative. Over 0-4 and Under 9-6 are the normal research range. Over 5 or Under 5 requires a separately proven, proposal-positive evidence tier.
+11. Recovery and money-management research never mutates the user's live APD stake, recovery, or money-management state.
+12. One failed quote, stale signal, insufficient balance, or circuit breaker produces no virtual trade and no positive evidence.
+13. Capital refill is never automatic. A depleted cycle halts and requires an explicit governed reset.
+14. Historical or persisted knowledge may provide context but can never execute without current-market revalidation.
+15. Every promoted decision is reproducible from stored inputs, model version, proposal terms, and market ticks.
+
+## 4. Current System Map
+
+The current repository already has valuable foundations that must be preserved:
+
+| Concern                    | Current implementation                                                           | Preserve                                                        |
+| -------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| APD orchestration          | `src/pages/auto-pattern-detector/apd-runtime.ts`                                 | Base scanner, run identity, market isolation, execution flow    |
+| Contract semantics         | `src/pages/auto-pattern-detector/configuration.ts`                               | Shared `evaluatePrediction` behavior                            |
+| Proposal-only quoting      | `src/pages/auto-pattern-detector/virtual-proposal.ts`                            | Proposal transport with no purchase call                        |
+| Super Intelligence service | `src/pages/auto-pattern-detector/super-intelligence/service.ts`                  | Lifecycle, persistence boundaries, timeline, worker integration |
+| Specialist workers         | `src/pages/auto-pattern-detector/super-intelligence/specialists.ts`              | Per-market research ownership                                   |
+| Hypothesis generation      | `src/pages/auto-pattern-detector/super-intelligence/hypothesis-engine.ts`        | Candidate discovery boundary                                    |
+| Promotion governance       | `src/pages/auto-pattern-detector/super-intelligence/promotion.ts`                | Explicit promotion/demotion lifecycle                           |
+| Influence                  | `src/pages/auto-pattern-detector/super-intelligence/influence.ts`                | Optional recommendation boundary                                |
+| Self-evaluation            | `src/pages/auto-pattern-detector/super-intelligence/self-eval.ts`                | Advice-outcome comparison boundary                              |
+| Virtual wallet             | `src/pages/auto-pattern-detector/super-intelligence/sandbox/virtual-account.ts`  | Separate virtual capital object                                 |
+| Virtual resolution         | `src/pages/auto-pattern-detector/super-intelligence/sandbox/virtual-resolver.ts` | Shared contract outcome semantics                               |
+| Virtual ledger             | `src/pages/auto-pattern-detector/super-intelligence/sandbox/ledger.ts`           | Auditable research history                                      |
+
+The target is an audited evolution of these boundaries, not a parallel replacement.
+
+## 5. Audit Findings
+
+### 5.1 Risk is based on configured capital, not current equity
+
+The current research stake is 2% of configured capital. After losses, the same nominal risk becomes a larger percentage of remaining equity. This creates accelerating relative risk during drawdown.
+
+Target correction:
+
+```text
+riskBudget = min(
+  currentEquity * policyRiskFraction,
+  availableExposureBudget,
+  perMarketExposureBudget
+)
+```
+
+The quoted ask price must fit that budget before a virtual position can open.
+
+### 5.2 Aggregate exposure is not governed at wallet level
+
+Baseline and candidate arms can run across many markets. A per-market pending-arm limit does not protect one shared wallet.
+
+Target correction: one capital steward reserves exposure atomically and enforces wallet-wide, per-market, per-family, and correlated-opportunity ceilings.
+
+### 5.3 Promotion evidence emphasizes hit rate, not profitability
+
+A high hit rate can lose money when the quoted payout is too small for the failure rate. Promotion must use proposal-adjusted economics.
+
+For each quote:
+
+```text
+cost = askPrice
+netWin = payout - askPrice
+netLoss = askPrice
+breakEvenWinRate = askPrice / payout
+expectedValue = estimatedWinProbability * payout - askPrice
+expectedReturn = expectedValue / askPrice
+```
+
+Promotion requires positive out-of-sample expected return after conservative uncertainty adjustment, not merely `winRate > threshold`.
+
+### 5.4 Exact proposal accounting is lost after quote creation
+
+The current pending arm primarily retains a derived payout rate. Wallet debits and ledger records must instead preserve exact `ask_price`, `payout`, currency, proposal time, entry spot, and proposal identity.
+
+Target correction: reserve the exact quoted cost and settle the exact quoted payout. Derived rates are display fields, not accounting truth.
+
+### 5.5 Virtual entry can begin before the quote is authoritative
+
+The current arm originates from the APD signal time, while the proposal arrives asynchronously. Ticks between those events can be counted as contract outcome ticks even though a real contract could not yet have started.
+
+Target correction: use a quote-first activation protocol. A position becomes active only after a fresh proposal is accepted by the sandbox coordinator. Outcome ticks must have a greater per-market sequence than the authoritative activation sequence.
+
+### 5.6 Epoch-only settlement is ambiguous
+
+Multiple ticks can share coarse timestamps, and asynchronous delivery can reorder callbacks.
+
+Target correction: every market worker assigns a strictly increasing run-local sequence. Resolution uses `(runId, symbol, streamGeneration, sequence)` and the exact configured duration.
+
+### 5.7 Automatic capital refill hides business failure
+
+Automatically creating a fresh full-capital cycle after reaching the minimum stake can turn repeated bankruptcy into apparently continuous research.
+
+Target correction: enter `capital_halted`, close or invalidate pending research safely, publish the failure, and require an explicit user or governed administrator reset. Lifetime drawdown and failed-cycle counts remain visible.
+
+### 5.8 Self-evaluation does not measure economic value added
+
+Advice accuracy alone cannot show whether the intelligence protected capital or improved APD decisions.
+
+Target correction: evaluate paired baseline and candidate outcomes using exact proposals, including PnL uplift, regret, drawdown impact, calibration, and stability by market regime.
+
+### 5.9 Quote currency is fixed to USD
+
+The proposal request currently hardcodes USD. Proposal currency must match the active account currency. The virtual account remains separate but is denominated in the same currency so quoted costs and payouts are comparable.
+
+### 5.10 Research activity can outrun proposal and market limits
+
+Every possible arm cannot request a proposal immediately across all markets.
+
+Target correction: deduplicate equivalent arms, rank candidates first, apply exposure gates before quoting, and use one bounded quote scheduler. Quote failure or staleness creates no outcome evidence.
+
+## 6. Required Intelligence Separation
+
+### 6.1 Base APD
+
+The base APD owns:
+
+- market discovery and compatibility;
+- historical warmup and live streams;
+- deterministic pattern extraction;
+- current signal lifecycle;
+- user-configured execution and recovery;
+- final live/demo purchase authority.
+
+It remains unchanged when intelligence is disabled.
+
+### 6.2 Adaptive Intelligence
+
+Adaptive Intelligence is a market-local observer and optional gate. It may:
+
+- learn current pattern reliability and regime behavior;
+- weaken, veto, or annotate a current APD candidate when its own evidence is current;
+- emit an explainable recommendation.
+
+It may not subscribe independently, restart a stream, create a stale candidate, or alter another market's state.
+
+### 6.3 Super Intelligence
+
+Super Intelligence is a research and governance layer. It may:
+
+- observe APD and Adaptive Intelligence decisions;
+- generate bounded hypotheses;
+- run paired virtual baseline/challenger experiments;
+- test contract and virtual money-management policies;
+- promote, demote, or retire knowledge;
+- optionally recommend a current eligible action.
+
+It may not directly buy, modify live stake, mutate recovery, or replace the current APD signal. Influence is a synchronous, bounded recommendation evaluated against the latest candidate.
+
+### 6.4 Shared feed, independent workers
+
+Both layers consume immutable APD tick events:
+
+```text
+APD market stream
+       |
+immutable tick event + run identity + market sequence
+       |--------------------|
+APD worker        intelligence observers
+       |                    |
+authoritative signal   research/advice only
+```
+
+No intelligence layer opens a second WebSocket for the same market. Enabling or disabling intelligence attaches or detaches observers without changing APD subscription state.
+
+## 7. Contract Truth Model
+
+The first implementation covers only APD's enabled digit families:
+
+| Family  | Deriv contract | Required input       | Virtual win rule                         |
+| ------- | -------------- | -------------------- | ---------------------------------------- |
+| Over    | `DIGITOVER`    | barrier 0-9          | settlement digit is greater than barrier |
+| Under   | `DIGITUNDER`   | barrier 0-9          | settlement digit is less than barrier    |
+| Differs | `DIGITDIFF`    | prediction digit 0-9 | settlement digit differs from prediction |
+| Even    | `DIGITEVEN`    | none                 | settlement digit is even                 |
+| Odd     | `DIGITODD`     | none                 | settlement digit is odd                  |
+
+Rules:
+
+- compatibility comes from the same current `contracts_for` capability data used by APD;
+- unsupported symbol/family combinations are excluded before research;
+- proposal construction uses the same adapter and parameter normalization as live APD proposals;
+- the sandbox stores the contract type and exact user/research barrier that was quoted;
+- settlement calls the shared authoritative prediction evaluator;
+- tests use exhaustive digits 0-9 for every family and barrier;
+- a contract family disabled by the user cannot be researched for influence or executed by recommendation.
+
+## 8. Quote-Accurate Virtual Contract Protocol
+
+### 8.1 Detect
+
+APD emits an immutable research opportunity containing:
+
+- run ID and stream generation;
+- symbol and market sequence;
+- APD pattern ID and version;
+- contract family, barrier, duration, and duration unit;
+- signal detection time and freshness deadline;
+- user-enabled capability snapshot;
+- model and policy versions.
+
+### 8.2 Validate before quote
+
+Reject if stopped, superseded, stale, incompatible, disabled, duplicated, exposure-blocked, or not supported by current market evidence.
+
+### 8.3 Request authoritative proposal
+
+Request a fresh proposal using the active account currency and the exact candidate terms. Store:
+
+- proposal ID;
+- ask price and payout;
+- currency;
+- spot and spot time;
+- date start and expiry metadata when supplied;
+- contract type, barrier, duration, symbol;
+- received-at monotonic time.
+
+### 8.4 Validate after quote
+
+Recheck run, stop, signal version, freshness, capability, and exposure. Reject stale or changed opportunities. A rejected quote creates no simulated trade result.
+
+### 8.5 Activate atomically
+
+The capital steward reserves `askPrice`, assigns an immutable virtual position ID, records the current market sequence, and marks the signal consumed in one transaction. Only one activation can win the race.
+
+### 8.6 Resolve
+
+Only later ticks from the same run, stream generation, and symbol count toward duration. The exact settlement digit is evaluated by the shared contract semantics.
+
+### 8.7 Settle
+
+```text
+win  -> wallet receives exact proposal payout
+loss -> reserved ask price remains spent
+PnL  -> received payout - exact ask price
+```
+
+Settlement records the before/after balance, equity high-water mark, drawdown, policy state, and evidence attribution.
+
+## 9. Sandbox Runtime State Machine
+
+```text
+observing
+   -> candidate_ranked
+   -> quote_pending
+   -> position_active
+   -> settling
+   -> observing
+
+Any pre-activation state -> rejected -> observing
+Any state -> session_stopped
+Risk breach -> defensive
+Capital floor / integrity failure -> capital_halted
+Explicit governed reset -> observing with a new cycle ID
+```
+
+State rules:
+
+- each transition is validated against the current run ID;
+- quote and active-position maps are separate;
+- stopping cancels quote tasks and prevents activation, while already active virtual positions may be marked cancelled/excluded rather than scored with incomplete data;
+- enabling influence does not restart research or market streams;
+- changing strategy or market eligibility invalidates pending candidates and proposals;
+- a stale callback cannot move a newer run's state.
+
+## 10. Capital Stewardship Model
+
+### 10.1 Wallet truth
+
+The default research capital is 100 units of the active account currency. For a USD account, the UI displays `$100.00`. It is not a Deriv balance and never funds a buy request.
+
+The wallet tracks:
+
+- starting capital, cash, reserved exposure, and equity;
+- realized PnL and pending maximum loss;
+- high-water mark, current drawdown, and maximum drawdown;
+- open exposure by market, family, hypothesis, and policy;
+- cycle number, failed cycles, and explicit resets;
+- defensive and halted reasons.
+
+### 10.2 Risk sizing
+
+Initial conservative defaults must be calibrated by replay before release. All limits are centralized and versioned.
+
+```text
+equity = cash + reservedCost
+riskBase = min(currentEquity, cycleStartingCapital)
+requestedRisk = riskBase * policyRiskFraction
+allowedRisk = min(requestedRisk, walletHeadroom, marketHeadroom, familyHeadroom)
+```
+
+The exact proposal ask price must be less than or equal to `allowedRisk`. The minimum contract stake never justifies exceeding a risk limit.
+
+### 10.3 Exposure limits
+
+At minimum enforce:
+
+- maximum total open risk as a percentage of equity;
+- maximum per-market risk;
+- maximum per-family risk;
+- maximum count of pending quotes and active positions;
+- one baseline/challenger experiment group per source signal;
+- duplicate and correlated-opportunity suppression.
+
+### 10.4 Defensive states
+
+The steward transitions from `active` to `defensive` when drawdown, consecutive losses, calibration drift, quote anomalies, or data integrity warnings cross configured limits. Defensive mode lowers research concurrency and risk but does not influence live decisions.
+
+It transitions to `capital_halted` when:
+
+- available capital cannot fund the minimum valid quote within risk limits;
+- a hard maximum drawdown is reached;
+- accounting invariants fail;
+- repeated quote/settlement mismatches indicate bad data.
+
+There is no automatic refill. Reset creates a new cycle only after explicit approval and retains lifetime history.
+
+## 11. Virtual Money-Management Research
+
+Money management is evaluated as a policy, separately from signal quality. The initial policy set may reuse pure, tested calculations from Trading Lab/APD where semantics match:
+
+- fixed risk from current virtual equity;
+- percentage of current virtual equity;
+- bounded add-after-loss;
+- bounded Martingale from the policy base stake;
+- compound win;
+- compound loss;
+- compound recovery/reset.
+
+Rules:
+
+- the baseline always includes a simple fixed-risk policy;
+- a strategy hypothesis and a money-management policy have separate IDs and evidence;
+- policy stakes derive from the virtual policy state, never from a user's live stake state;
+- percentage means percentage of current virtual balance/equity, not prior stake;
+- recovery cannot override wallet, drawdown, exposure, or stop limits;
+- the same signal outcomes are replayed through challenger policies where possible to avoid unfair comparisons;
+- promotion requires improved risk-adjusted PnL, not recovery frequency or stake growth;
+- no policy can manufacture positive evidence by resetting losses or automatically refilling capital.
+
+## 12. Self-Evaluation and Experience Growth
+
+Every eligible opportunity should support paired evaluation:
+
+```text
+champion = current APD action under fixed-risk virtual terms
+challenger = intelligence recommendation under equivalent quote timing and risk
+```
+
+The evaluator records:
+
+- sample count and effective sample size;
+- exact realized PnL and return;
+- proposal-adjusted expected value;
+- win probability and break-even probability;
+- Brier score or equivalent probability calibration;
+- profit factor;
+- maximum drawdown and return-to-drawdown ratio;
+- downside deviation;
+- PnL uplift versus APD baseline;
+- regret when an avoided baseline would have won;
+- benefit when an avoided baseline would have lost;
+- stability across recent and broader windows;
+- market, family, barrier, duration, regime, and policy slices;
+- stale/invalid/quote-failed exclusions.
+
+Experience growth means evidence becomes better calibrated and more selective. It does not mean accumulating opaque weights or preserving every historical conclusion forever.
+
+## 13. Promotion, Demotion, and Auto-Promotion
+
+### 13.1 Promotion gate
+
+A candidate may become `ready_for_promotion` only when all gates pass:
+
+1. minimum independent observations and effective sample size;
+2. positive conservative proposal-adjusted expected value;
+3. lower confidence bound above break-even, not just point-estimate hit rate;
+4. positive out-of-sample or forward-window PnL;
+5. acceptable drawdown and capital survival;
+6. stable recent-versus-broader performance;
+7. no unresolved data-integrity or quote anomalies;
+8. current contract compatibility and user-enabled family;
+9. no evidence of look-ahead bias or duplicate scoring;
+10. model, contract, and policy versions are current.
+
+Auto-promotion applies this same gate. It never lowers evidence requirements.
+
+### 13.2 Conservative barrier policy
+
+- Over 0-4 and Under 9-6 may be researched under normal gates.
+- Over 5 and Under 5 require an elevated evidence tier with larger samples, stronger lower-bound expectancy, and stricter drawdown limits.
+- Other higher-risk Over/Under barriers are not auto-promoted.
+- Differs may discover its own prediction digit, subject to current proposal economics.
+- Even/Odd is researched only when the user enabled that family.
+
+### 13.3 Demotion and retirement
+
+Promoted knowledge is continuously shadow-tested. It is demoted or retired when expectancy turns non-positive, calibration degrades, contradiction rises, drawdown breaches limits, market regime shifts, or its schema/model becomes obsolete.
+
+Promotion is reversible. Historical status is retained for audit, but retired knowledge cannot influence a signal.
+
+## 14. Decision Influence Contract
+
+Super Intelligence may influence only the latest current APD candidate. The request must include:
+
+- current run ID;
+- exact symbol and stream generation;
+- candidate ID, pattern ID, and pattern version;
+- detection and expiry sequence/time;
+- user-enabled contract snapshot;
+- current recovery/execution state;
+- latest market sequence.
+
+The response is one of:
+
+- `no_opinion`;
+- `support_baseline`;
+- `avoid_current_signal`;
+- `recommend_same_enabled_family` with exact evidence reference.
+
+Before accepting advice, APD rechecks freshness and all identifiers. Advice cannot revive, queue, or replay a stale signal. If research is slow, APD proceeds according to its existing behavior; no old advice is applied later.
+
+Influence is fail-closed:
+
+- missing proposal economics -> no opinion;
+- insufficient evidence -> no opinion;
+- disabled family -> no opinion;
+- circuit breaker -> no opinion;
+- stale/superseded signal -> discard and log;
+- any disagreement in run or market identity -> discard and log.
+
+## 15. Persistence and Schema V2
+
+Introduce a versioned schema rather than silently interpreting old records as new economic evidence.
+
+Required records:
+
+- `ResearchWalletV2`;
+- `ResearchCycleV2`;
+- `ResearchQuoteV2`;
+- `VirtualPositionV2`;
+- `VirtualSettlementV2`;
+- `HypothesisEvidenceV2`;
+- `PolicyEvidenceV2`;
+- `PromotionDecisionV2`;
+- `InfluenceDecisionV2`.
+
+Migration rules:
+
+- preserve old records as read-only legacy history;
+- do not use legacy payout-rate-only settlements for V2 promotion;
+- demote or mark prior promoted knowledge `requires_v2_revalidation`;
+- retain explainable discovery metadata where valid;
+- never restore a pending signal, quote, or virtual position into a new APD run;
+- validate persisted currency against the active account before a new research cycle.
+
+## 16. Journal and User Visibility
+
+The Super Intelligence panel must make virtual activity understandable without implying a real purchase.
+
+Each ledger entry shows:
+
+- `VIRTUAL` status prominently;
+- time, symbol, market, family, barrier, and duration;
+- baseline or challenger and hypothesis/policy name;
+- proposal ID/time, ask price, payout, return, and break-even win rate;
+- entry spot/sequence and settlement digit/sequence;
+- exact PnL and balance before/after;
+- current and maximum drawdown;
+- why the trade was admitted, rejected, settled, promoted, or demoted.
+
+Summary views show:
+
+- current virtual balance and equity;
+- reserved exposure;
+- realized PnL;
+- high-water mark and drawdown;
+- active/defensive/halted state;
+- champion/challenger comparison;
+- promotion readiness and blockers;
+- failed cycles and explicit reset history.
+
+Logs are structured, gated, and bounded. They must not force UI tab changes or create render loops.
+
+## 17. Implementation Phases
+
+Each phase is a small, reviewable commit. Do not begin a later phase until the prior phase passes its gate.
+
+### Phase 0 - Freeze and baseline
+
+- Capture current APD behavior with intelligence off, learning only, and influence on.
+- Add deterministic fixtures for every contract family and barrier.
+- Record current performance, subscription count, reconnect count, and render behavior.
+- Confirm no sandbox code can reach purchase transport.
+
+Gate: baseline evidence is reproducible and working APD tests remain unchanged.
+
+### Phase 1 - Contract and proposal truth
+
+- Centralize the shared contract descriptor and proposal adapter.
+- Use active account currency.
+- Preserve exact proposal fields.
+- Add exhaustive contract-semantics and quote-parsing tests.
+- Add bounded proposal scheduling and deduplication.
+
+Gate: every virtual result matches the shared APD evaluator and exact proposal arithmetic.
+
+### Phase 2 - Atomic virtual lifecycle
+
+- Add run-local market sequences.
+- Implement quote-first activation and signal consumption.
+- Reject stale callbacks at every async boundary.
+- Separate quote-pending, active, and settled state.
+- Add deterministic stop/session-change tests.
+
+Gate: no pre-quote ticks, duplicate arms, cross-market ticks, or stale sessions can settle a position.
+
+### Phase 3 - Capital steward
+
+- Replace configured-capital stake sizing with current-equity risk sizing.
+- Add atomic reservation and wallet-wide exposure limits.
+- Add defensive and capital-halted states.
+- Remove automatic refill.
+- Add accounting property tests and invariant checks.
+
+Gate: cash, reserve, payouts, PnL, and equity reconcile exactly after every generated sequence.
+
+### Phase 4 - Economic self-evaluation
+
+- Add paired champion/challenger experiments.
+- Add expectancy, break-even, calibration, drawdown, uplift, and regret metrics.
+- Separate strategy evidence from MM-policy evidence.
+- Add no-look-ahead replay tests.
+
+Gate: promotion decisions are invariant to event order and reject high-hit-rate negative-expectancy candidates.
+
+### Phase 5 - Promotion governance
+
+- Implement V2 economic promotion gates.
+- Add elevated Over 5/Under 5 policy.
+- Add continuous shadow review, demotion, and retirement.
+- Migrate legacy knowledge to `requires_v2_revalidation`.
+
+Gate: no candidate can influence without current V2 evidence and all user/risk gates.
+
+### Phase 6 - Optional influence integration
+
+- Add bounded synchronous influence requests against current APD candidates.
+- Revalidate all identifiers after advice.
+- Preserve APD behavior on timeout, no opinion, disabled intelligence, or failure.
+- Verify enabling/disabling intelligence never changes subscriptions.
+
+Gate: intelligence off is behaviorally identical to the baseline; stale advice can never execute.
+
+### Phase 7 - UI and journal
+
+- Add exact virtual economics, equity, drawdown, state, and ledger details.
+- Keep advanced evidence collapsed by default.
+- Validate mobile/desktop layout and bounded rendering.
+- Add clear virtual-only labels and no-guarantee language.
+
+Gate: users can audit every virtual balance movement and every influence decision.
+
+### Phase 8 - Controlled release
+
+- Release V2 sandbox behind an internal feature flag.
+- Run replay, long-duration soak, and Demo-account observation with live purchases disabled for sandbox.
+- Enable research for a small cohort before enabling influence.
+- Keep one-click rollback to the current APD path.
+
+Gate: all release criteria in Section 20 pass with documented evidence.
+
+## 18. Validation Matrix
+
+### Unit and property tests
+
+- exhaustive digits 0-9 for Over/Under barriers 0-9, Differs 0-9, Even, and Odd;
+- proposal arithmetic with varied ask prices, payouts, currencies, and decimal precision;
+- break-even and expected-value calculations;
+- wallet conservation: `endingCash + reservedExposure` reconciles with all debits and credits;
+- risk sizing through wins, losses, drawdowns, minimum stake, and insufficient funds;
+- no automatic refill at the capital floor;
+- policy isolation and resets;
+- promotion rejection for negative expectancy despite high hit rate;
+- demotion on drift and drawdown;
+- schema migration and legacy evidence exclusion.
+
+### Deterministic replay
+
+- no look-ahead bias;
+- identical input produces identical decisions;
+- late quote excludes pre-activation ticks;
+- stale/superseded signal cannot activate;
+- same-epoch ticks resolve by market sequence;
+- market A can never resolve market B's position;
+- stopped/new run callbacks cannot alter current state;
+- current live patterns outweigh historical calibration.
+
+### Integration tests
+
+- intelligence off: no observers, proposals, or behavior changes;
+- learning on/influence off: research occurs, APD decisions unchanged;
+- influence on: only current eligible signals can receive advice;
+- Even/Odd off: no Even/Odd research or influence;
+- incompatible markets: no proposal request;
+- proposal rejection/staleness: reservation released, no scored result;
+- quote scheduler respects rate and concurrency limits;
+- 20 parallel markets retain isolated state and stable subscriptions;
+- UI does not cause reconnects or arm/disarm loops.
+
+### Soak and fault tests
+
+- long-running 20-market session with both intelligence layers enabled;
+- network interruption and controlled reconnect;
+- delayed, duplicated, and out-of-order callbacks;
+- persistence reload with no pending-state restoration;
+- storage failure and malformed V1/V2 records;
+- quote anomalies and circuit breaker activation;
+- capital drawdown to defensive and halted states;
+- repeated enable/disable without listener or timer leaks.
+
+### Browser verification
+
+- hard refresh into Demo account;
+- start only from the APD Start button;
+- confirm live markets remain visible and connected;
+- confirm APD scans/arms/executes according to existing logic;
+- confirm intelligence learning does not flicker APD state;
+- confirm sandbox ledger and balance update without any Deriv buy;
+- confirm APD Stop and drawer Stop are absolute;
+- confirm navigation does not kill an intentionally running APD session;
+- verify desktop and mobile layouts and drawer access.
+
+## 19. Observability and Circuit Breakers
+
+Required structured events include:
+
+- `SI_RESEARCH_CANDIDATE_RANKED`;
+- `SI_QUOTE_REQUESTED`, `SI_QUOTE_ACCEPTED`, `SI_QUOTE_REJECTED`;
+- `SI_VIRTUAL_POSITION_OPENED`, `SI_VIRTUAL_POSITION_SETTLED`;
+- `SI_CANDIDATE_EXCLUDED_STALE`;
+- `SI_CAPITAL_DEFENSIVE`, `SI_CAPITAL_HALTED`, `SI_CYCLE_RESET`;
+- `SI_EVIDENCE_UPDATED`;
+- `SI_PROMOTION_READY`, `SI_PROMOTED`, `SI_DEMOTED`, `SI_RETIRED`;
+- `SI_INFLUENCE_ACCEPTED`, `SI_INFLUENCE_REJECTED`;
+- `SI_SESSION_CLEANUP`.
+
+Circuit breakers stop new virtual exposure and decision influence when accounting, sequence, quote, storage, or model-version integrity is uncertain. The base APD continues according to its existing safe behavior unless its own controls require stopping.
+
+## 20. Definition of Done
+
+The goal is complete only when all of the following are proven:
+
+1. With both intelligence layers disabled, APD behavior, timing, streams, execution, and UI match the frozen baseline.
+2. Enabling learning does not create extra tick subscriptions, reconnects, render loops, or APD state races.
+3. The sandbox makes zero purchase requests and cannot access demo or real funds.
+4. Every virtual debit and credit uses exact current proposal values in the active account currency.
+5. Virtual entry and settlement use the correct market, run, sequence, duration, barrier, and contract semantics.
+6. Wallet-wide exposure, drawdown, and capital-halt controls cannot be bypassed by workers or recovery policies.
+7. A high-win-rate but negative-expectancy strategy is rejected.
+8. A promoted strategy has positive conservative expectancy, forward evidence, acceptable drawdown, and capital survival.
+9. Auto-promotion uses the same strict gate as manual promotion.
+10. Only the latest non-expired signal can be influenced, and it is consumed once.
+11. Disabled contract families are never researched for influence or recommended.
+12. Over 5/Under 5 cannot be promoted without elevated evidence; higher-risk barriers cannot bypass policy.
+13. A depleted research account halts visibly and never silently refills.
+14. Every virtual trade and promotion decision is auditable from proposal through settlement.
+15. Replay, integration, soak, static, build, and browser gates have recorded evidence.
+16. Production rollout has a tested rollback path and introduces no unrelated application changes.
+
+## 21. Human Approval Gates
+
+Explicit approval is required before:
+
+- changing current live APD execution semantics;
+- enabling V2 decision influence for users;
+- changing initial virtual capital or risk ceilings;
+- allowing any new contract family or high-risk barrier tier;
+- accepting a new money-management policy for influence;
+- resetting a capital-halted research cycle automatically;
+- removing the V1 rollback path.
+
+## 22. Change Procedure
+
+Every future intelligence task must reference this document and state:
+
+1. which invariant it affects;
+2. which phase and gate it belongs to;
+3. whether it changes APD, learning, research, influence, or only UI;
+4. what exact evidence will prove it safe;
+5. how it rolls back without touching unrelated flows.
+
+If a request conflicts with an invariant, update this plan through an explicit reviewed decision before changing code.
+
+## 23. Official Contract References
+
+- Deriv proposal API: <https://developers.deriv.com/llms/proposal.md>
+- Deriv available contracts API: <https://developers.deriv.com/llms/contracts-for.md>
+- Deriv contract types: <https://developers.deriv.com/llms/contract-types.md>
+- Deriv open-contract stream: <https://developers.deriv.com/llms/proposal-open-contract.md>
+- Deriv documentation index: <https://developers.deriv.com/llms.txt>
+
+These references define current external contract and proposal behavior. The implementation must still use the repository's established Deriv transport adapter so legacy/new API parameter naming is normalized in one place rather than changed blindly.
+
+## 24. First Approved Implementation Slice
+
+After this plan is reviewed, the smallest safe code slice is Phase 1 only:
+
+1. introduce a versioned virtual proposal record containing exact ask price, payout, currency, spot, time, and contract terms;
+2. remove hardcoded USD in favor of active account currency;
+3. preserve proposal-only transport and prove no buy path is reachable;
+4. add exhaustive contract-semantics and proposal-arithmetic tests;
+5. do not alter promotion, influence, APD subscriptions, or live execution yet.
+
+That slice establishes economic truth before any attempt to make Super Intelligence more active.
