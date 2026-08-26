@@ -141,7 +141,6 @@ const safeSuper = <T,>(operation: () => T | undefined | null): T | null => {
 
 const HISTORY_BATCH_LIMIT = 1_000;
 const HISTORY_BATCH_DELAY_MS = 250;
-const WARMUP_CONCURRENCY = 4;
 const SIGNAL_BATCH_DELAY_MS = 35;
 const SUMMARY_RENDER_INTERVAL_MS = 250;
 const MARKET_RETRY_DELAY_MS = 3_000;
@@ -538,12 +537,11 @@ export class APDRuntime {
 
     private async warmWorkers(sessionId: string): Promise<void> {
         const workers = Array.from(this.workers.values());
-        for (let index = 0; index < workers.length; index += WARMUP_CONCURRENCY) {
-            if (!this.isSessionActive(sessionId)) return;
-            await Promise.all(
-                workers.slice(index, index + WARMUP_CONCURRENCY).map(worker => this.warmWorker(worker, sessionId))
-            );
-        }
+        if (!this.isSessionActive(sessionId)) return;
+        // Queue every independent worker immediately. The global socket
+        // scheduler still spaces all network operations, while one slow market
+        // can no longer prevent later markets from beginning their warm-up.
+        await Promise.all(workers.map(worker => this.warmWorker(worker, sessionId)));
     }
 
     private async warmWorker(worker: MarketWorker, sessionId: string): Promise<void> {

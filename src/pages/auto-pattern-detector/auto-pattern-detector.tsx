@@ -699,7 +699,10 @@ const AutoPatternDetector = mobxObserver(() => {
         }
     };
 
-    const handleStop = () => runtimeRef.current?.stop('Stopped by user.');
+    const handleStop = () => {
+        setIsStarting(false);
+        runtimeRef.current?.stop('Stopped by user.');
+    };
 
     const handleResetActivity = () => {
         if (isRunning || isStarting || summary.activeTrades > 0) return;
