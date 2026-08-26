@@ -432,6 +432,7 @@ export interface APDIntelligenceController {
     sessionStarted?: (config: { historySize: number; duration: number }, loginId: string) => void;
     sessionStopped?: () => void;
     hydrateMarket?: (symbol: string, displayName: string, ticks: APDTick[], historyCap: number) => void;
+    marketStreamReady?: (symbol: string) => void;
     removeMarket?: (symbol: string) => void;
     observeTick?: (input: { symbol: string; displayName: string; tick: APDTick }) => void;
     observeSignals?: (signals: APDSignal[]) => void;

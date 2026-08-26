@@ -666,7 +666,10 @@ export class APDRuntime {
             if (response?.error) throw new Error(response.error.message || 'Tick subscription failed.');
             return;
         }
+        if (!subscriptionId) throw new Error('Tick subscription did not return an identifier.');
         worker.subscriptionId = subscriptionId;
+        this.dependencies.intelligence?.marketStreamReady?.(worker.symbol);
+        safeSuper(() => this.dependencies.superIntelligence?.marketStreamReady?.(worker.symbol));
         if (response?.tick?.quote !== undefined) this.processWorkerTick(worker, response.tick, sessionId, generation);
     }
 
@@ -770,6 +773,22 @@ export class APDRuntime {
         const worker = this.workers.get(signal.market);
         const prediction = this.predictionById.get(signal.target.targetId);
         if (!worker || !prediction) return;
+        if (
+            !signal.isRecovery &&
+            (Date.now() - signal.createdAt > 5_000 ||
+                !worker.engine.isPatternCurrent(signal.patternId, signal.patternVersion))
+        ) {
+            this.emit({
+                name: 'APD_EXECUTION_REJECTED',
+                timestamp: Date.now(),
+                sessionId: signal.sessionId,
+                market: signal.market,
+                targetId: signal.target.targetId,
+                activationId: signal.activationId,
+                message: `${signal.marketName}: the signal expired before intelligence review; scanning continues for current evidence.`,
+            });
+            return;
+        }
         if (!signal.isRecovery && !isAPDSignalQualityEligible(config, signal.confidence)) {
             this.emit({
                 name: 'APD_EXECUTION_REJECTED',

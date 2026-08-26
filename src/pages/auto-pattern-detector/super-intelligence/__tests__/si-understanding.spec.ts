@@ -189,4 +189,29 @@ describe('Super Intelligence — understanding layer, traces and specialists', (
         expect(verdict?.trigger).toBeUndefined();
         if (verdict?.action === 'recommend_trigger') throw new Error('Even/Odd trigger recommendation must be impossible');
     });
+
+    it('keeps risky over barriers out and admits barrier 5 only with mature evidence', () => {
+        const worker = new SuperMarketWorker('R_10', 'V10', 1_000);
+        const now = Date.now();
+        for (let index = 0; index < 12; index += 1) {
+            worker.recordOutcome('over', 'ctx-edge', 5, true, now - (20 - index));
+            worker.recordOutcome('over', 'ctx-risky', 6, true, now - (20 - index));
+        }
+        const signal = makeSignal(1_070 * 60 + 30, 'edge-1');
+        const edge = classifyInfluence({
+            signal,
+            contextKey: 'ctx-edge',
+            specialist: worker.specialists.get('over'),
+            knowledge: [promotedOver(5, 'ctx-edge')],
+        });
+        const risky = classifyInfluence({
+            signal,
+            contextKey: 'ctx-risky',
+            specialist: worker.specialists.get('over'),
+            knowledge: [promotedOver(6, 'ctx-risky')],
+        });
+        expect(edge?.action).toBe('recommend_trigger');
+        expect(edge?.trigger?.recommendedBarrier).toBe(5);
+        expect(risky?.trigger).toBeUndefined();
+    });
 });

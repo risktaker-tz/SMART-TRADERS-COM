@@ -24,6 +24,8 @@ import type { KnowledgeObject, SuperRecommendation, TriggerRecommendation } from
 import type { SpecialistRuntime } from './specialists';
 
 const RECO_RELIABILITY_THRESHOLD = 0.55;
+const EDGE_BARRIER_RELIABILITY_THRESHOLD = 0.7;
+const EDGE_BARRIER_MIN_OUTCOMES = 50;
 
 export interface InfluenceInput {
     signal: APDSignal;
@@ -179,7 +181,31 @@ export const triggerRecommendation = (
     if (typeof recommended !== 'number') return null;
     if (!field.validRange.includes(recommended)) return null;
     if (recommended === originalBarrier) return null;
-    if (reliabilityOf(knowledge) < RECO_RELIABILITY_THRESHOLD) return null;
+    const reliability = reliabilityOf(knowledge);
+    const outcomes =
+        knowledge.validation.wins +
+        knowledge.validation.losses +
+        knowledge.discovery.wins +
+        knowledge.discovery.losses;
+    const isSupportedOverBarrier = signal.target.kind === 'over' && recommended <= 4;
+    const isSupportedUnderBarrier = signal.target.kind === 'under' && recommended >= 6;
+    const isEvidenceGatedEdge =
+        (signal.target.kind === 'over' || signal.target.kind === 'under') && recommended === 5;
+    if (
+        (signal.target.kind === 'over' || signal.target.kind === 'under') &&
+        !isSupportedOverBarrier &&
+        !isSupportedUnderBarrier &&
+        !isEvidenceGatedEdge
+    ) {
+        return null;
+    }
+    if (
+        isEvidenceGatedEdge
+            ? reliability < EDGE_BARRIER_RELIABILITY_THRESHOLD || outcomes < EDGE_BARRIER_MIN_OUTCOMES
+            : reliability < RECO_RELIABILITY_THRESHOLD
+    ) {
+        return null;
+    }
     reasons.push(`Recommending ${field.contractType} barrier ${recommended} instead of ${originalBarrier} — same contract family.`);
     return {
         kind: signal.target.kind,

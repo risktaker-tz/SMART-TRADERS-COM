@@ -3,6 +3,7 @@ import AutoPatternDetector from '../auto-pattern-detector';
 import { APD_STORAGE_KEY, DEFAULT_APD_CONFIG } from '../configuration';
 
 const mockJournalError = jest.fn();
+const mockRuntimeDependencies = jest.fn();
 
 jest.mock('@/hooks/useStore', () => ({
     useStore: () => ({
@@ -30,6 +31,9 @@ jest.mock('@/external/bot-skeleton/utils', () => ({
 
 jest.mock('../apd-runtime', () => ({
     APDRuntime: class {
+        constructor(dependencies: unknown) {
+            mockRuntimeDependencies(dependencies);
+        }
         dispose() {}
         stop() {}
         start() {
@@ -44,6 +48,17 @@ describe('<AutoPatternDetector /> prediction controls', () => {
     beforeEach(() => {
         localStorage.clear();
         mockJournalError.mockClear();
+        mockRuntimeDependencies.mockClear();
+    });
+
+    it('connects both optional intelligence controllers to the protected APD runtime', () => {
+        render(<AutoPatternDetector />);
+
+        expect(mockRuntimeDependencies).toHaveBeenCalledTimes(1);
+        const dependencies = mockRuntimeDependencies.mock.calls[0][0];
+        expect(dependencies.intelligence).toBeDefined();
+        expect(dependencies.superIntelligence).toBeDefined();
+        expect(dependencies.superIntelligence.assessQualifiedSignal).toEqual(expect.any(Function));
     });
 
     it('enables Even and Odd without crashing or blanking the workspace', () => {

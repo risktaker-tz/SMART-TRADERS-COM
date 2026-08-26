@@ -92,8 +92,16 @@ describe('Release gate — lifecycle, scope and coexistence', () => {
         service.syncScope(['R_10'], new Set());
         expect(stream.subscriptionCount).toBe(1); // standalone while not trading
 
-        // Trading starts → runtime feeds SI directly, standalone released.
+        // Session start alone is not proof that the runtime feed is ready.
         service.getController().sessionStarted?.({ historySize: 1_000, duration: 1 }, 'CR-LIFE');
+        expect(stream.subscriptionCount).toBe(1);
+
+        // Hydration alone still leaves the standalone feed intact.
+        service.getController().hydrateMarket?.('R_10', 'V10', makeHistory(70), 1_000);
+        expect(stream.subscriptionCount).toBe(1);
+
+        // A confirmed APD market subscription is the ownership handover point.
+        service.getController().marketStreamReady?.('R_10');
         expect(stream.subscriptionCount).toBe(0);
 
         // Live ticks flow through the runtime observer path.
@@ -157,6 +165,18 @@ describe('Release gate — lifecycle, scope and coexistence', () => {
         const siWorkerOk = (siService as unknown as { workers: Map<string, unknown> }).workers.has('R_10');
         expect(amiWorkerOk).toBe(true);
         expect(siWorkerOk).toBe(true);
+    });
+
+    it('does not add a standalone feed when learning is enabled during an already-live APD session', () => {
+        const stream = makeStream();
+        const service = new SuperIntelligenceService({ marketStream: stream });
+        service.getController().marketStreamReady?.('R_10');
+        service.setEnabled(true);
+        service.setLearning(true);
+        service.syncScope(['R_10'], new Set());
+
+        expect(stream.subscriptionCount).toBe(0);
+        expect(stream.sendCount).toBe(0);
     });
 
     it('serialized decision traces stay small and secret-free', () => {

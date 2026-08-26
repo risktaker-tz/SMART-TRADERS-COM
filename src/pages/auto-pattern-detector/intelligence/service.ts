@@ -134,6 +134,7 @@ export class AdaptiveIntelligenceService {
             sessionStopped: () => this.guarded(() => this.handleSessionStopped()),
             hydrateMarket: (symbol, displayName, ticks, cap) =>
                 this.guarded(() => this.handleHydrate(symbol, displayName, ticks, cap)),
+            marketStreamReady: symbol => this.guarded(() => this.markApdFed(symbol)),
             removeMarket: symbol => this.guarded(() => void this.workers.delete(symbol)),
             observeTick: input => this.guarded(() => this.handleTick(input.symbol, input.displayName, input.tick)),
             observeSignals: signals => this.guarded(() => this.handleSignals(signals)),
@@ -383,7 +384,7 @@ export class AdaptiveIntelligenceService {
     /** Mark a symbol as streamed by the APD session and reclaim our feed. */
     private markApdFed(symbol: string): void {
         this.apdFedSymbols.add(symbol);
-        if (this.standaloneFedSymbols.has(symbol)) {
+        if (this.enabled && this.standaloneFedSymbols.has(symbol)) {
             this.releaseStandaloneFeed(symbol);
         }
     }
@@ -523,9 +524,8 @@ export class AdaptiveIntelligenceService {
     private handleSessionStarted(config: Pick<APDConfig, 'historySize' | 'duration'>, loginId: string): void {
         this.historyCap = Math.max(100, Math.floor(config.historySize) || 1_000);
         this.durationTicks = Math.max(1, Math.floor(config.duration) || 1);
-        // Trading session starting never resets the learning lifecycle; it only
-        // binds identity/persistence and hands symbol feeds over to the APD
-        // stream as its workers warm up (markApdFed via hydrateMarket).
+        // Trading session starting never resets the learning lifecycle. Feed
+        // ownership changes only after each APD market subscription succeeds.
         this.setAuthenticatedUserInternal(loginId);
     }
 
@@ -593,9 +593,6 @@ export class AdaptiveIntelligenceService {
     private handleHydrate(symbol: string, displayName: string, ticks: APDTick[], cap: number): void {
         if (!this.isWithinLearningScope(symbol)) return; // unchecked group ⇒ no learning state
         const worker = this.ensureWorker(symbol, displayName);
-        // The APD session now streams this market — hand our feed back so the
-        // symbol is never subscribed twice.
-        this.markApdFed(symbol);
         worker.setHistoryCap(Math.min(cap, this.historyCap));
         if (!worker.isHydrated() && ticks.length) worker.hydrate(ticks.slice(-Math.min(cap, this.historyCap)));
         this.maybeRequestMidSessionHydration(symbol, worker);

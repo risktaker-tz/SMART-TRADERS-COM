@@ -101,6 +101,8 @@ describe('continuous learning lifecycle', () => {
             4_000
         );
 
+        expect(stream.log.unsubscribe).not.toContain('R_10');
+        controller.marketStreamReady?.('R_10');
         expect(stream.log.unsubscribe).toContain('R_10'); // standalone feed released
         expect(stream.log.subscribe.filter(symbol => symbol === 'R_10')).toHaveLength(1);
         // No duplicate hydration was requested by the Start hand-off.
@@ -176,9 +178,11 @@ describe('continuous learning lifecycle', () => {
         const controller = service.getController();
         controller.hydrateMarket?.('R_10', 'V10', [], 4_000);
         controller.hydrateMarket?.('R_100', 'V100', [], 4_000);
+        controller.marketStreamReady?.('R_10');
+        controller.marketStreamReady?.('R_100');
 
         // NOW the user enables Adaptive Market Intelligence mid-session.
-        service.activateMarkets(['R_10', 'R_100'], ['R_10', 'R_100']);
+        service.activateMarkets(['R_10', 'R_100']);
 
         // Zero standalone subscriptions for anything the session streams.
         expect(stream.log.subscribe).toHaveLength(0);

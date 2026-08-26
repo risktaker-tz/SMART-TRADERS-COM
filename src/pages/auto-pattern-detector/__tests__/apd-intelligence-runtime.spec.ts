@@ -149,10 +149,12 @@ describe('APD runtime — Adaptive Market Intelligence integration points', () =
 
     it('shares warmed history once with the observer and creates no extra requests or subscriptions', async () => {
         const hydrateMarket = jest.fn();
-        const { runtime, api } = createHarness({ isEnabled: () => true, hydrateMarket });
+        const marketStreamReady = jest.fn();
+        const { runtime, api } = createHarness({ isEnabled: () => true, hydrateMarket, marketStreamReady });
         await runtime.start(makeConfig());
 
         expect(hydrateMarket).toHaveBeenCalledWith('R_10', 'Volatility 10 Index', expect.any(Array), 100);
+        expect(marketStreamReady).toHaveBeenCalledWith('R_10');
         const historyCalls = api.send.mock.calls.filter(call => 'ticks_history' in call[0]);
         // One history fetch + one tick subscription for the market — the
         // observer reuses both instead of duplicating them.
@@ -184,6 +186,11 @@ describe('APD runtime — Adaptive Market Intelligence integration points', () =
         delete signal.recoveryKey;
         signal.patternId = 'pattern-1';
         signal.patternVersion = 1;
+        (
+            runtime as unknown as {
+                workers: Map<string, { engine: { isPatternCurrent: () => boolean } }>;
+            }
+        ).workers.get('R_10')!.engine.isPatternCurrent = () => true;
 
         await (runtime as unknown as RuntimeTestAccess).executeSignal(signal, 1);
 

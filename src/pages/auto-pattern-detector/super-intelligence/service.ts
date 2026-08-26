@@ -444,10 +444,12 @@ export class SuperIntelligenceService {
             }
         });
 
-        this.apdFedSymbols.clear();
+        const confirmedApdFeeds = new Set(this.apdFedSymbols);
         apdStreamed.forEach(symbol => {
-            if (nextTargets.has(symbol)) this.apdFedSymbols.add(symbol);
+            if (nextTargets.has(symbol)) confirmedApdFeeds.add(symbol);
         });
+        this.apdFedSymbols.clear();
+        confirmedApdFeeds.forEach(symbol => this.apdFedSymbols.add(symbol));
 
         if (this.dependencies.marketStream) {
             // Exactly ONE subscription per market at any moment.
@@ -526,6 +528,7 @@ export class SuperIntelligenceService {
             sessionStopped: () => this.guarded(() => this.handleSessionStopped()),
             hydrateMarket: (symbol, displayName, ticks, cap) =>
                 this.guarded(() => this.handleHydrateMarket(symbol, displayName, ticks, cap)),
+            marketStreamReady: symbol => this.guarded(() => this.handleMarketStreamReady(symbol)),
             observeTick: event => this.guarded(() => this.handleObserveTick(event.symbol, event.tick)),
             observeSignals: signals => this.guarded(() => this.handleObserveSignals(signals)),
             assessQualifiedSignal: (signal, amiState) =>
@@ -541,11 +544,10 @@ export class SuperIntelligenceService {
         this.historyCap = Math.max(100, Math.floor(config.historySize ?? 1_000));
         this.durationTicks = Math.max(1, Math.floor(config.duration ?? 1));
         this.age.lastSessionStartedAt = Date.now();
-        // While trading runs, the runtime itself feeds these markets.
-        this.targetSymbols.forEach(symbol => this.apdFedSymbols.add(symbol));
-        this.workers.forEach((worker, symbol) => {
+        // Session start is not proof that every APD worker is streaming yet.
+        // Handover each market only after its live runtime subscription succeeds.
+        this.workers.forEach(worker => {
             worker.setHistoryCap(this.historyCap);
-            if (this.standaloneFedSymbols.has(symbol)) this.releaseStandaloneFeed(symbol);
         });
         this.audit(`Session started — historyCap=${this.historyCap}, duration=${this.durationTicks}.`);
         this.emitChange();
@@ -577,6 +579,11 @@ export class SuperIntelligenceService {
         }
         worker.hydrate(ticks);
         this.scheduleDataSave();
+    }
+
+    private handleMarketStreamReady(symbol: string): void {
+        this.apdFedSymbols.add(symbol);
+        if (this.isLearningEnabled() && this.standaloneFedSymbols.has(symbol)) this.releaseStandaloneFeed(symbol);
     }
 
     private handleObserveTick(symbol: string, tick: APDTick): void {

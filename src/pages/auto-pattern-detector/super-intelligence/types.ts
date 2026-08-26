@@ -94,6 +94,8 @@ export interface APDSuperIntelligenceController {
     sessionStopped?: () => void;
     /** Shares the runtime's OWN fetched history — zero extra requests. */
     hydrateMarket?: (symbol: string, displayName: string, ticks: APDTick[], historyCap: number) => void;
+    /** Confirms that this market's APD tick subscription now owns delivery. */
+    marketStreamReady?: (symbol: string) => void;
     observeTick?: (event: { symbol: string; displayName: string; tick: APDTick }) => void;
     observeSignals?: (signals: APDSignal[]) => void;
     /**

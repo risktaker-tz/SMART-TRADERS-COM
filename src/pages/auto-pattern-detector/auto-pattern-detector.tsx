@@ -94,6 +94,7 @@ const intelligenceController = intelligenceService.getController();
 
 /** Optional higher-order research layer — operationally invisible while OFF. */
 const superIntelligenceService = new SuperIntelligenceService({ marketStream: marketStreamManager });
+const superIntelligenceController = superIntelligenceService.getController();
 
 /**
  * Relative age against the exchange-adjusted clock (document requirement):
@@ -297,6 +298,7 @@ const AutoPatternDetector = mobxObserver(() => {
             onContract: contract => safeEmit('bot.contract', contract),
             onContractStatus: contract => safeEmit('contract.status', contract),
             intelligence: intelligenceController,
+            superIntelligence: superIntelligenceController,
         });
         runtimeRef.current = runtime;
         return () => {
@@ -391,10 +393,6 @@ const AutoPatternDetector = mobxObserver(() => {
      * markets are never duplicated or rehydrated.
      */
     const marketGroupsKey = useMemo(() => JSON.stringify(config.marketGroups), [config.marketGroups]);
-    const summaryRef = useRef(summary);
-    useEffect(() => {
-        summaryRef.current = summary;
-    }, [summary]);
     // S4 reconnect coordination: once the trading session has finished
     // re-warming (or is simply not warming), standalone feeds may resume.
     useEffect(() => {
@@ -414,12 +412,7 @@ const AutoPatternDetector = mobxObserver(() => {
                         .filter(symbol => isAPDMarketEnabled(config, symbol));
                     if (markets.length) {
                         if (client.loginid) intelligenceService.setAuthenticatedUser(client.loginid);
-                        // Symbols a LIVE session is already streaming must never
-                        // receive standalone subscriptions (no socket pressure).
-                        const apdStreamed = summaryRef.current.markets
-                            .filter(market => market.state !== 'disconnected')
-                            .map(market => market.symbol);
-                        intelligenceService.activateMarkets(markets, apdStreamed);
+                        intelligenceService.activateMarkets(markets);
                         return;
                     }
                 } catch {
@@ -449,10 +442,7 @@ const AutoPatternDetector = mobxObserver(() => {
                         .filter(symbol => isAPDMarketEnabled(config, symbol));
                     if (markets.length) {
                         if (client.loginid) superIntelligenceService.setAuthenticatedUser(client.loginid);
-                        const apdStreamed = summaryRef.current.markets
-                            .filter(market => market.state !== 'disconnected')
-                            .map(market => market.symbol);
-                        superIntelligenceService.syncScope(markets, new Set(apdStreamed));
+                        superIntelligenceService.syncScope(markets, new Set());
                         return;
                     }
                 } catch {
