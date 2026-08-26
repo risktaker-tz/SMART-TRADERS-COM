@@ -21,6 +21,7 @@ import {
     isAPDSignalQualityEligible,
     validateAPDConfig,
 } from './configuration';
+import { globalSocketScheduler } from './socket-scheduler';
 import type {
     APDConfig,
     APDEvent,
@@ -502,6 +503,10 @@ export class APDRuntime {
 
     private handleDisconnect(): void {
         if (!this.sessionId) return;
+        // P2: report the chaos event to the shared scheduler so BOTH this
+        // runtime's retry pacing and the standalone manager's queue spacing
+        // stretch together — the close→refetch→close loop cannot sustain.
+        globalSocketScheduler.noteSocketClose();
         this.clearSignalQueue();
         this.workers.forEach(worker => {
             worker.generation += 1;
@@ -536,6 +541,15 @@ export class APDRuntime {
     }
 
     private async warmWorker(worker: MarketWorker, sessionId: string): Promise<void> {
+        // P1: the transport phase (history fetch + subscribe) runs through
+        // the GLOBAL governed scheduler's priority lane, so reconnects can
+        // never burst requests regardless of how many layers are active.
+        // Scheduling only changes WHEN bytes hit the wire — the warm
+        // sequence itself is byte-for-byte the protected baseline flow.
+        await globalSocketScheduler.enqueuePriority(() => this.performWarmWorker(worker, sessionId));
+    }
+
+    private async performWarmWorker(worker: MarketWorker, sessionId: string): Promise<void> {
         const generation = ++worker.generation;
         worker.state = 'warming_up';
         try {
@@ -633,6 +647,18 @@ export class APDRuntime {
     private async subscribeWorker(worker: MarketWorker, sessionId: string, generation: number): Promise<void> {
         const api = this.dependencies.api();
         if (!api || !this.isWorkerCurrent(worker, sessionId, generation)) return;
+        // P3 (F-D): never leave the previous server subscription orphaned —
+        // forget it BEFORE requesting a new one so only one live stream for
+        // this symbol can feed the null-id acceptance window below.
+        if (worker.subscriptionId) {
+            const staleId = worker.subscriptionId;
+            worker.subscriptionId = null;
+            try {
+                void api.send({ forget: staleId });
+            } catch {
+                /* best-effort */
+            }
+        }
         const response = await api.send({ ticks: worker.symbol, subscribe: 1 });
         const subscriptionId = response?.subscription?.id ? String(response.subscription.id) : null;
         if (!this.isWorkerCurrent(worker, sessionId, generation) || response?.error) {
@@ -693,11 +719,14 @@ export class APDRuntime {
     }
 
     private scheduleWorkerRetry(worker: MarketWorker, sessionId: string): void {
+        // P2: chaos-aware retry — repeated closes stretch the retry window
+        // (base 3 s × current backoff factor) so the loop cannot sustain.
+        const delay = MARKET_RETRY_DELAY_MS * Math.max(1, Math.round(globalSocketScheduler.chaosMultiplier()));
         const timer = setTimeout(() => {
             this.retryTimers.delete(timer);
             if (!this.isSessionActive(sessionId) || this.workers.get(worker.symbol) !== worker) return;
             void this.warmWorker(worker, sessionId);
-        }, MARKET_RETRY_DELAY_MS);
+        }, delay);
         this.retryTimers.add(timer);
     }
 

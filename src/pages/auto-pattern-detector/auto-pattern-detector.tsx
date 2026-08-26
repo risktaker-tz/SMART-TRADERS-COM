@@ -55,7 +55,14 @@ import './auto-pattern-detector.scss';
 
 
 
-const marketStreamManager = createMarketStreamManager();
+const marketStreamManager = createMarketStreamManager({
+    // P4 pip fallback: one governed, cached active-symbols refresh when a
+    // standalone symbol buffers without a known pip size. Never a new
+    // request pattern — getActiveSymbols dedupes internally.
+    ensurePipSizes: () => {
+        void api_base.getActiveSymbols();
+    },
+});
 
 const intelligenceHydrator = async (symbol: string, count: number): Promise<APDTick[]> => {
     const api = api_base.api as unknown as DerivApi | undefined;

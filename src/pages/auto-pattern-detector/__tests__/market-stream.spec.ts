@@ -1,14 +1,17 @@
 /**
- * Tick-stream stabilization gates (work orders S1–S4 / tests T1–T5):
- * governed socket ops, race-safe idempotent subscribe, identity-based
- * release, pip-size safety, reconnect hold.
+ * Tick-stream stabilization gates (work orders S1–S4 + P1–P5):
+ * governed GLOBAL socket ops (shared with the runtime), race-safe idempotent
+ * subscribe, identity-based release, pip-size buffering + bounded fallback,
+ * reconnect hold with shortened idle safety window.
  *
- * The api_base mock is created once; every test CLEARS its captured state
- * (sends/listener registries) so manager closures never see stale entries,
- * while each manager instance keeps its own isolated subscription map.
+ * The api_base mock is created once; every test CLEARS its captured state.
+ * Tests that need fast cycles lower the SHARED scheduler base spacing and
+ * restore it afterwards; T1/T2 deliberately run at the untouched production
+ * constant.
  */
 import { getLastDigitForSymbol } from '../../digit-trading-lab/digit-trading-engine';
-import { createMarketStreamManager, SOCKET_OP_SPACING_MS } from '../market-stream';
+import { createMarketStreamManager, RECONNECT_HOLD_TIMEOUT_MS,SOCKET_OP_SPACING_MS } from '../market-stream';
+import { globalSocketScheduler } from '../socket-scheduler';
 
 jest.mock('@/external/bot-skeleton/services/api/api-base', () => {
     const sends = [];
@@ -35,6 +38,7 @@ jest.mock('@/external/bot-skeleton/services/api/api-base', () => {
             },
         },
         pip_sizes: {},
+        getActiveSymbols: jest.fn(async () => []),
     };
     return { api_base, __test: { sends, messageListeners, openListeners, closeListeners } };
 });
@@ -51,7 +55,10 @@ const testHarness = (apiModule as unknown as {
 }).__test;
 
 const apiBase = (apiModule as unknown as {
-    api_base: { pip_sizes: Record<string, number> };
+    api_base: {
+        pip_sizes: Record<string, number>;
+        getActiveSymbols: jest.Mock;
+    };
 }).api_base;
 
 let idSeq = 0;
@@ -60,7 +67,6 @@ const flushMicrotasks = async (): Promise<void> => {
     for (let hop = 0; hop < 4; hop += 1) await Promise.resolve();
 };
 
-/** Resolve every outstanding tick-subscribe with a unique id, then flush. */
 const settle = async (): Promise<void> => {
     testHarness.sends.forEach(entry => {
         if ('ticks' in entry.request && !(entry.request as { __done?: boolean }).__done) {
@@ -83,18 +89,24 @@ const deliverTick = (symbol: string, quote: number, epoch: number): void => {
 describe('Stabilization gates', () => {
     beforeEach(() => {
         jest.useFakeTimers();
+        globalSocketScheduler.resetForTests();
         testHarness.sends.length = 0;
         testHarness.messageListeners.clear();
         testHarness.openListeners.clear();
         testHarness.closeListeners.clear();
     });
-    afterEach(() => jest.useRealTimers());
+    afterEach(() => {
+        globalSocketScheduler.configureBaseSpacingForTests(SOCKET_OP_SPACING_MS);
+        globalSocketScheduler.setStandaloneHold(false);
+        jest.useRealTimers();
+    });
 
     // ── S2 ──
 
     it('S2: releasing consumer B removes ONLY B; A keeps receiving; last out tears down', async () => {
+        globalSocketScheduler.configureBaseSpacingForTests(5);
         apiBase.pip_sizes = { R_10: 2 };
-        const manager = createMarketStreamManager({ spacingMs: 5 });
+        const manager = createMarketStreamManager();
         const a = jest.fn();
         const b = jest.fn();
 
@@ -107,7 +119,7 @@ describe('Stabilization gates', () => {
         manager.unsubscribe('R_10', b);
         jest.advanceTimersByTime(20);
         expect(manager.listenerCount('R_10')).toBe(1);
-        expect(forgetCount()).toBe(0); // feed still needed
+        expect(forgetCount()).toBe(0);
 
         deliverTick('R_10', 1044.44, 1000);
         expect(a).toHaveBeenCalledTimes(1);
@@ -117,32 +129,33 @@ describe('Stabilization gates', () => {
         jest.advanceTimersByTime(20);
         await flushMicrotasks();
         expect(manager.listenerCount('R_10')).toBe(0);
-        expect(forgetCount()).toBe(1); // last-out teardown
+        expect(forgetCount()).toBe(1);
     });
 
     it('S2: AMI-style hand-off can never starve SI on a shared symbol (F2 regression)', async () => {
+        globalSocketScheduler.configureBaseSpacingForTests(5);
         apiBase.pip_sizes = { R_25: 3 };
-        const manager = createMarketStreamManager({ spacingMs: 5 });
+        const manager = createMarketStreamManager();
         const siListener = jest.fn();
         const amiListener = jest.fn();
 
-        manager.subscribe('R_25', siListener); // SI enabled first
+        manager.subscribe('R_25', siListener);
         manager.subscribe('R_25', amiListener);
         await settle();
 
-        manager.unsubscribe('R_25', amiListener); // AMI passes its OWN handler
+        manager.unsubscribe('R_25', amiListener);
         jest.advanceTimersByTime(20);
 
         deliverTick('R_25', 2048.88, 1000);
-        expect(siListener).toHaveBeenCalledTimes(1); // survives — no starvation
+        expect(siListener).toHaveBeenCalledTimes(1);
         expect(amiListener).not.toHaveBeenCalled();
     });
 
-    // ── S1 ──
+    // ── S1 / P1 / P2 ──
 
-    it('T1 (S1): double-open cannot orphan or duplicate a subscription (PRODUCTION default 250 ms)', async () => {
+    it('T1 (S1): double-open cannot orphan or duplicate a subscription (production 250 ms)', async () => {
+        // Deliberately NO base override — production constant under test.
         apiBase.pip_sizes = { R_10: 2 };
-        // DEFAULT options — this test runs the exact production spacing.
         const manager = createMarketStreamManager();
         const listener = jest.fn();
 
@@ -151,7 +164,6 @@ describe('Stabilization gates', () => {
         const initialSubs = tickSendCount();
         expect(initialSubs).toBe(1);
 
-        // Deriv's notorious double-emit of 'open'.
         testHarness.openListeners.forEach(cb => cb());
         testHarness.openListeners.forEach(cb => cb());
 
@@ -162,18 +174,17 @@ describe('Stabilization gates', () => {
             resubscribes = tickSendCount() - initialSubs;
         }
 
-        expect(resubscribes).toBe(1); // exactly ONE resubscribe despite two opens
-        expect(forgetCount()).toBeGreaterThanOrEqual(1); // stale id forgotten
+        expect(resubscribes).toBe(1);
+        expect(forgetCount()).toBeGreaterThanOrEqual(1);
 
         deliverTick('R_10', 1044.44, 2000);
-        expect(listener).toHaveBeenCalledTimes(1); // exactly one live delivery
+        expect(listener).toHaveBeenCalledTimes(1);
     });
 
-    it('T2 (S1): 20-symbol reopen stays serialized at the PRODUCTION spacing — zero burst', async () => {
+    it('T2/P2 (S1): 20-symbol reopen stays serialized at production spacing; chaos escalates on closes', async () => {
         apiBase.pip_sizes = Object.fromEntries(
             Array.from({ length: 20 }, (_, index) => [`SYM_${index}`, 2])
         );
-        // DEFAULT options — production spacing constant under test.
         const manager = createMarketStreamManager();
         const symbols = Array.from({ length: 20 }, (_, index) => `SYM_${index}`);
         symbols.forEach(symbol => manager.subscribe(symbol, jest.fn()));
@@ -184,11 +195,20 @@ describe('Stabilization gates', () => {
         const initialSubs = tickSendCount();
         expect(initialSubs).toBe(20);
 
+        // Three closes spaced beyond the dedupe window inside the chaos
+        // window ⇒ backoff ×4.
+        harnessClose();
+        jest.advanceTimersByTime(60);
+        harnessClose();
+        jest.advanceTimersByTime(60);
+        harnessClose();
+        expect(globalSocketScheduler.chaosFactorNow()).toBe(4);
+
         testHarness.openListeners.forEach(cb => cb()); // ONE reopen event
 
         const stamps: number[] = [];
         let seenSends = tickSendCount();
-        for (let step = 0; step < 25 && !(forgetCount() >= 20 && tickSendCount() - initialSubs >= 20); step += 1) {
+        for (let step = 0; step < 120 && !(forgetCount() >= 20 && tickSendCount() - initialSubs >= 20); step += 1) {
             jest.advanceTimersByTime(SOCKET_OP_SPACING_MS);
             await flushMicrotasks();
             const nowSends = tickSendCount();
@@ -198,18 +218,165 @@ describe('Stabilization gates', () => {
         }
         await settle();
 
-        expect(tickSendCount() - initialSubs).toBe(20); // all resubscribed once
-        expect(forgetCount()).toBe(20); // every stale id forgotten exactly once (zero orphans)
+        expect(tickSendCount() - initialSubs).toBe(20);
+        expect(forgetCount()).toBe(20); // zero orphans
+        // Spacing ≥ production base × current chaos factor — the loop breaker.
+        const expectedGap = SOCKET_OP_SPACING_MS * globalSocketScheduler.chaosFactorNow();
         for (let index = 1; index < stamps.length; index += 1) {
-            expect(stamps[index] - stamps[index - 1]).toBeGreaterThanOrEqual(SOCKET_OP_SPACING_MS);
+            expect(stamps[index] - stamps[index - 1]).toBeGreaterThanOrEqual(expectedGap);
         }
+    });
+
+    // ── S2 three-consumer ──
+
+    it('S2: THREE consumers removed in non-registration order — only named listeners leave', async () => {
+        globalSocketScheduler.configureBaseSpacingForTests(5);
+        apiBase.pip_sizes = { R_10: 2 };
+        const manager = createMarketStreamManager();
+        const first = jest.fn();
+        const second = jest.fn();
+        const third = jest.fn();
+        manager.subscribe('R_10', first);
+        manager.subscribe('R_10', second);
+        manager.subscribe('R_10', third);
+        await settle();
+
+        manager.unsubscribe('R_10', second);
+        deliverTick('R_10', 1000.11, 1);
+        expect(first).toHaveBeenCalledTimes(1);
+        expect(third).toHaveBeenCalledTimes(1);
+        expect(second).not.toHaveBeenCalled();
+
+        manager.unsubscribe('R_10', first);
+        deliverTick('R_10', 1000.12, 2);
+        expect(third).toHaveBeenCalledTimes(2);
+        expect(first).toHaveBeenCalledTimes(1);
+
+        manager.unsubscribe('R_10', third);
+        jest.advanceTimersByTime(20);
+        await flushMicrotasks();
+        expect(forgetCount()).toBeGreaterThanOrEqual(1);
+    });
+
+    // ── S1 races ──
+
+    it('S1 race C: unsubscribe while subscribe pending — late response cannot resurrect', async () => {
+        globalSocketScheduler.configureBaseSpacingForTests(5);
+        apiBase.pip_sizes = { R_10: 2 };
+        const manager = createMarketStreamManager();
+        const listener = jest.fn();
+
+        manager.subscribe('R_10', listener);
+        await flushMicrotasks(); // dispatched, unresolved
+        manager.unsubscribe('R_10', listener);
+
+        jest.advanceTimersByTime(20);
+        await settle();
+
+        expect(manager.listenerCount('R_10')).toBe(0);
+        expect(tickSendCount()).toBe(1);
+        expect(forgetCount()).toBe(1);
+
+        manager.subscribe('R_10', listener);
+        await settle();
+        jest.advanceTimersByTime(20);
+        deliverTick('R_10', 1044.44, 3000);
+        expect(listener).toHaveBeenCalledTimes(1);
+    });
+
+    it('S1 race E: disconnect + reconnect while a subscribe is pending stays deterministic', async () => {
+        globalSocketScheduler.configureBaseSpacingForTests(5);
+        apiBase.pip_sizes = { R_10: 2 };
+        const manager = createMarketStreamManager();
+        const listener = jest.fn();
+
+        manager.subscribe('R_10', listener);
+        await flushMicrotasks();
+
+        testHarness.closeListeners.forEach(cb => cb());
+        testHarness.openListeners.forEach(cb => cb());
+        manager.endReconnect();
+        await settle();
+        jest.advanceTimersByTime(20);
+        await settle();
+
+        deliverTick('R_10', 1044.44, 4000);
+        expect(listener).toHaveBeenCalledTimes(1);
+    });
+
+    // ── S4 ──
+
+    it('T5 (S4): drop+open holds standalone resubscribes until endReconnect, then drains governed', async () => {
+        globalSocketScheduler.configureBaseSpacingForTests(5);
+        apiBase.pip_sizes = { R_10: 2 };
+        const manager = createMarketStreamManager();
+        manager.subscribe('R_10', jest.fn());
+        await settle();
+        const initialSubs = tickSendCount();
+
+        testHarness.closeListeners.forEach(cb => cb());
+        expect(manager.isReconnectHold()).toBe(true);
+        testHarness.openListeners.forEach(cb => cb());
+
+        jest.advanceTimersByTime(RECONNECT_HOLD_TIMEOUT_MS - 1000);
+        expect(tickSendCount() - initialSubs).toBe(0); // HELD
+        expect(manager.queuedOpCount()).toBeGreaterThan(0);
+
+        manager.endReconnect();
+        jest.advanceTimersByTime(10);
+        await settle();
+        expect(tickSendCount() - initialSubs).toBe(1);
+        expect(manager.isReconnectHold()).toBe(false);
+    });
+
+    it('S4: safety timeout releases the hold without host cooperation', async () => {
+        globalSocketScheduler.configureBaseSpacingForTests(5);
+        apiBase.pip_sizes = { R_10: 2 };
+        const manager = createMarketStreamManager();
+        manager.subscribe('R_10', jest.fn());
+        await settle();
+        const initialSubs = tickSendCount();
+
+        testHarness.closeListeners.forEach(cb => cb());
+        testHarness.openListeners.forEach(cb => cb());
+        jest.advanceTimersByTime(RECONNECT_HOLD_TIMEOUT_MS - 1000);
+        expect(tickSendCount() - initialSubs).toBe(0); // still held before window ends
+
+        jest.advanceTimersByTime(1100); // past the safety window
+        expect(manager.isReconnectHold()).toBe(false);
+        jest.advanceTimersByTime(10);
+        await settle();
+        expect(tickSendCount() - initialSubs).toBe(1);
+    });
+
+    it('S4: repeated close events re-arm the window — one deterministic release, no storm', async () => {
+        globalSocketScheduler.configureBaseSpacingForTests(5);
+        apiBase.pip_sizes = { R_10: 2 };
+        const manager = createMarketStreamManager();
+        manager.subscribe('R_10', jest.fn());
+        await settle();
+        const initialSubs = tickSendCount();
+
+        testHarness.closeListeners.forEach(cb => cb());
+        jest.advanceTimersByTime(RECONNECT_HOLD_TIMEOUT_MS - 1000);
+        testHarness.closeListeners.forEach(cb => cb()); // second close re-arms
+        jest.advanceTimersByTime(RECONNECT_HOLD_TIMEOUT_MS - 1000);
+        expect(manager.isReconnectHold()).toBe(true); // stacked timers would have released
+
+        harnessOpen(testHarness);
+        jest.advanceTimersByTime(1100);
+        expect(manager.isReconnectHold()).toBe(false);
+        jest.advanceTimersByTime(10);
+        await settle();
+        expect(tickSendCount() - initialSubs).toBe(1);
     });
 
     // ── S3 ──
 
     it('T4 (S3): unknown pip sizes buffer raw ticks; correct digits flow after load, in order', async () => {
-        delete apiBase.pip_sizes.R_10; // precision unknown at feed start
-        const manager = createMarketStreamManager({ spacingMs: 5 });
+        globalSocketScheduler.configureBaseSpacingForTests(5);
+        delete apiBase.pip_sizes.R_10;
+        const manager = createMarketStreamManager();
         const listener = jest.fn();
 
         manager.subscribe('R_10', listener);
@@ -217,9 +384,9 @@ describe('Stabilization gates', () => {
 
         deliverTick('R_10', 1044.446, 1000);
         deliverTick('R_10', 1044.457, 1001);
-        expect(listener).not.toHaveBeenCalled(); // ZERO wrong digits reach workers
+        expect(listener).not.toHaveBeenCalled();
 
-        apiBase.pip_sizes = { R_10: 2 }; // sizes arrive → watcher flushes
+        apiBase.pip_sizes = { R_10: 2 };
         jest.advanceTimersByTime(500);
         await flushMicrotasks();
 
@@ -229,196 +396,38 @@ describe('Stabilization gates', () => {
             price: 1044.446,
             digit: getLastDigitForSymbol(1044.446, 'R_10'),
         });
-        expect(listener.mock.calls[1][0].epoch).toBe(1001); // ordered
+        expect(listener.mock.calls[1][0].epoch).toBe(1001);
 
-        // Live ticks flow immediately afterwards.
         deliverTick('R_10', 1044.469, 1002);
         expect(listener).toHaveBeenCalledTimes(3);
         expect(listener.mock.calls[2][0].digit).toBe(getLastDigitForSymbol(1044.469, 'R_10'));
     });
 
-    // ── S4 ──
-
-    it('T5 (S4): drop+open holds standalone resubscribes until endReconnect, then drains governed', async () => {
-        apiBase.pip_sizes = { R_10: 2 };
-        const manager = createMarketStreamManager({ spacingMs: 5 });
-        manager.subscribe('R_10', jest.fn());
-        await settle();
-        const initialSubs = tickSendCount();
-
-        testHarness.closeListeners.forEach(cb => cb());
-        expect(manager.isReconnectHold()).toBe(true);
-        testHarness.openListeners.forEach(cb => cb());
-
-        jest.advanceTimersByTime(2000);
-        expect(tickSendCount() - initialSubs).toBe(0); // HELD
-        expect(manager.queuedOpCount()).toBeGreaterThan(0);
-
-        manager.endReconnect();
-        jest.advanceTimersByTime(10);
-        await settle();
-        expect(tickSendCount() - initialSubs).toBe(1); // drained after release
-        expect(manager.isReconnectHold()).toBe(false);
-    });
-
-    it('S4: safety timeout releases the hold even without host cooperation', async () => {
-        apiBase.pip_sizes = { R_10: 2 };
-        const manager = createMarketStreamManager({ spacingMs: 5 });
-        manager.subscribe('R_10', jest.fn());
-        await settle();
-        const initialSubs = tickSendCount();
-
-        testHarness.closeListeners.forEach(cb => cb());
-        testHarness.openListeners.forEach(cb => cb());
-        jest.advanceTimersByTime(9000);
-        expect(tickSendCount() - initialSubs).toBe(0); // still held at 9s
-
-        jest.advanceTimersByTime(1500); // past the 10s safety window
-        expect(manager.isReconnectHold()).toBe(false);
-        jest.advanceTimersByTime(10);
-        await settle();
-        expect(tickSendCount() - initialSubs).toBe(1); // drained after release
-    });
-
-    it('S4: repeated close events cannot stack hold timers — one deterministic release', async () => {
-        apiBase.pip_sizes = { R_10: 2 };
-        const manager = createMarketStreamManager({ spacingMs: 5 });
-        manager.subscribe('R_10', jest.fn());
-        await settle();
-        const initialSubs = tickSendCount();
-
-        testHarness.closeListeners.forEach(cb => cb());
-        jest.advanceTimersByTime(4000);
-        testHarness.closeListeners.forEach(cb => cb()); // second close RE-ARMS the window
-        jest.advanceTimersByTime(4000);
-        // A stacked/first-close timer would have released by 8s if buggy.
-        expect(manager.isReconnectHold()).toBe(true);
-
-        harnessOpen(testHarness); // reopen while still held — must wait
-
-        jest.advanceTimersByTime(6500); // past 10s measured from the SECOND close
-        expect(manager.isReconnectHold()).toBe(false); // released exactly once
-        jest.advanceTimersByTime(SOCKET_OP_SPACING_MS);
-        await settle();
-        expect(tickSendCount() - initialSubs).toBe(1); // single resubscribe, no storm
-    });
-
-    it('S2: THREE consumers on one symbol removed in non-registration order — only named listeners leave', async () => {
-        apiBase.pip_sizes = { R_10: 2 };
-        const manager = createMarketStreamManager({ spacingMs: 5 });
-        const first = jest.fn();
-        const second = jest.fn();
-        const third = jest.fn();
-        manager.subscribe('R_10', first);
-        manager.subscribe('R_10', second);
-        manager.subscribe('R_10', third);
-        await settle();
-
-        manager.unsubscribe('R_10', second); // middle out first
-        deliverTick('R_10', 1000.11, 1);
-        expect(first).toHaveBeenCalledTimes(1);
-        expect(third).toHaveBeenCalledTimes(1);
-        expect(second).not.toHaveBeenCalled();
-
-        manager.unsubscribe('R_10', first); // oldest out
-        deliverTick('R_10', 1000.12, 2);
-        expect(third).toHaveBeenCalledTimes(2);
-        expect(first).toHaveBeenCalledTimes(1);
-
-        manager.unsubscribe('R_10', third); // last out → teardown
-        jest.advanceTimersByTime(20);
-        await flushMicrotasks();
-        expect(forgetCount()).toBeGreaterThanOrEqual(1);
-    });
-
-    it('S1 race C: unsubscribe while subscribe pending — late response cannot resurrect', async () => {
-        apiBase.pip_sizes = { R_10: 2 };
-        const manager = createMarketStreamManager({ spacingMs: 5 });
-        const listener = jest.fn();
-
-        manager.subscribe('R_10', listener);
-        await flushMicrotasks(); // send dispatched but NOT resolved yet (pending)
-        manager.unsubscribe('R_10', listener); // leaves while request in flight
-
-        jest.advanceTimersByTime(20); // teardown forget executes
-        await settle(); // LATE response for the original request arrives here
-
-        expect(manager.listenerCount('R_10')).toBe(0);
-        // Late response must NOT set a canonical id on a dead entry: the only
-        // sends are the initial subscribe and exactly ONE teardown forget.
-        expect(tickSendCount()).toBe(1);
-        expect(forgetCount()).toBe(1);
-
-        // Re-subscribing later starts clean with its own fresh subscription.
-        manager.subscribe('R_10', listener);
-        await settle();
-        jest.advanceTimersByTime(20);
-        deliverTick('R_10', 1044.44, 3000);
-        expect(listener).toHaveBeenCalledTimes(1);
-    });
-
-    it('S1 race E: disconnect + reconnect while a subscribe is pending stays deterministic', async () => {
-        apiBase.pip_sizes = { R_10: 2 };
-        const manager = createMarketStreamManager({ spacingMs: SOCKET_OP_SPACING_MS });
-        const listener = jest.fn();
-
-        manager.subscribe('R_10', listener);
-        await flushMicrotasks(); // pending, unresolved
-
-        harnessClose(testHarness); // drop mid-request → hold armed
-        harnessOpen(testHarness); // reopen enqueues governed task (held)
-        manager.endReconnect();
-        await settle(); // original pending response resolves post-hold
-        jest.advanceTimersByTime(SOCKET_OP_SPACING_MS * 2);
-        await settle();
-
-        deliverTick('R_10', 1044.44, 4000);
-        expect(listener).toHaveBeenCalledTimes(1); // single live delivery
-    });
-
-    function harnessOpen(h: typeof testHarness): void {
-        h.openListeners.forEach(cb => cb());
-    }
-    function harnessClose(h: typeof testHarness): void {
-        h.closeListeners.forEach(cb => cb());
-    }
-});
-
-describe('S3 watcher lifecycle', () => {
-    beforeEach(() => jest.useFakeTimers());
-    afterEach(() => jest.useRealTimers());
-
-    it('pip watcher arms on first unknown-pip tick, disarms after drain or symbol removal', async () => {
+    it('P4: buffered symbols request pip sizes EXACTLY ONCE via the bounded fallback hook', async () => {
+        globalSocketScheduler.configureBaseSpacingForTests(5);
         delete apiBase.pip_sizes.R_10;
-        const manager = createMarketStreamManager({ spacingMs: 5 });
+        const ensurePipSizes = jest.fn();
+        const manager = createMarketStreamManager({ ensurePipSizes });
         const listener = jest.fn();
+
         manager.subscribe('R_10', listener);
         await settle();
 
         deliverTick('R_10', 1044.446, 1000);
-        expect(manager.isPipWatchActive()).toBe(true); // armed by buffered tick
+        deliverTick('R_10', 1044.457, 1001);
+        deliverTick('R_10', 1044.468, 1002);
+        expect(ensurePipSizes).toHaveBeenCalledTimes(1); // one-shot per symbol
 
-        // Symbol removed while ticks still buffered → entry dies with buffer;
-        // watcher disarms instead of polling forever.
-        manager.unsubscribe('R_10', listener);
-        jest.advanceTimersByTime(20);
-        await flushMicrotasks();
-        jest.advanceTimersByTime(500);
-        await flushMicrotasks();
-        expect(listener).not.toHaveBeenCalled();
-        expect(manager.isPipWatchActive()).toBe(false);
-
-        // Normal drain path also disarms.
-        manager.subscribe('R_10', listener);
-        await settle();
-        deliverTick('R_10', 1044.447, 1100);
-        expect(manager.isPipWatchActive()).toBe(true);
         apiBase.pip_sizes = { R_10: 2 };
         jest.advanceTimersByTime(500);
         await flushMicrotasks();
-        expect(listener).toHaveBeenCalledTimes(1);
-        jest.advanceTimersByTime(500);
-        await flushMicrotasks();
-        expect(manager.isPipWatchActive()).toBe(false);
+        expect(listener).toHaveBeenCalledTimes(3); // every buffered tick transformed exactly once
     });
+
+    function harnessClose(): void {
+        testHarness.closeListeners.forEach(cb => cb());
+    }
+    function harnessOpen(h: typeof testHarness): void {
+        h.openListeners.forEach(cb => cb());
+    }
 });
