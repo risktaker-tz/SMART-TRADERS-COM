@@ -532,6 +532,10 @@ export class AdaptiveIntelligenceService {
     ): Promise<void> {
         this.historyCap = Math.max(100, Math.floor(config.historySize) || 1_000);
         this.durationTicks = Math.max(1, Math.floor(config.duration) || 1);
+        // Establish the account boundary synchronously. Hydration and explicit
+        // flushes may follow immediately even when transport hand-off still
+        // has asynchronous cleanup to finish.
+        this.setAuthenticatedUserInternal(loginId);
         // The APD runtime owns all market transport for the duration of a live
         // session. Release standalone listeners before history warm-up starts,
         // otherwise each worker briefly competes with an existing subscription
@@ -540,7 +544,6 @@ export class AdaptiveIntelligenceService {
             Array.from(this.standaloneFedSymbols).map(symbol => this.releaseStandaloneFeed(symbol, true))
         );
         this.apdFedSymbols.clear();
-        this.setAuthenticatedUserInternal(loginId);
     }
 
     private setAuthenticatedUserInternal(loginId: string): void {

@@ -285,11 +285,10 @@ export const createMarketStreamManager = (options: MarketStreamManagerOptions = 
                 current.id = null;
                 subscriptions.delete(symbol);
                 if (!subscriptionId) return;
-                try {
-                    await Promise.resolve(api_base.api.send({ forget: subscriptionId }));
-                } catch {
-                    /* socket teardown remains best-effort */
-                }
+                // Runtime hand-off only needs the forget request dispatched
+                // before the APD becomes stream owner. Waiting for a remote
+                // acknowledgement can deadlock startup on a slow socket.
+                sendForget(subscriptionId);
             });
         },
     };
