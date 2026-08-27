@@ -1,5 +1,6 @@
 import type { APDConfig, APDSignal, APDTick } from '../types';
 import type { VirtualProposalResult } from '../virtual-proposal';
+import { CapitalSteward, type CapitalStewardConfig, type CapitalStewardSnapshot } from './sandbox/capital-steward';
 import { makeLedgerEntry, VirtualLedger } from './sandbox/ledger';
 import { DEFAULT_RESEARCH_CAPITAL, VirtualResearchAccount } from './sandbox/virtual-account';
 import { createDecisionTrace } from './decision-trace';
@@ -56,8 +57,18 @@ const DATA_SAVE_DEBOUNCE_MS = 5_000;
 const AGE_HEARTBEAT_MS = 30_000;
 const RESEARCH_TICK_MINUTES = 5;
 const MAX_OPEN_SANDBOX_ARMS_PER_MARKET = 12;
-/** Research-only money-management variant: flat share of configured capital. */
-const RESEARCH_STAKE_RATIO = 0.02;
+
+const capitalConfig = (initialCapital: number): CapitalStewardConfig => ({
+    initialCapital,
+    riskPercent: 2,
+    minimumRisk: CAPITAL_FLOOR,
+    maxTotalExposurePercent: 12,
+    maxPerMarketExposurePercent: 4,
+    maxPerFamilyExposurePercent: 8,
+    softDrawdownPercent: 10,
+    hardDrawdownPercent: 25,
+    defensiveRiskMultiplier: 0.5,
+});
 
 interface PendingArm {
     state: 'quote_pending' | 'active';
@@ -79,6 +90,7 @@ interface PendingArm {
     workerGeneration: number;
     quoteRequestSequence: number;
     quoteRequestId: number | null;
+    reservationId: string | null;
     quote: VirtualProposalResult | null;
 }
 
@@ -150,6 +162,7 @@ export class SuperIntelligenceService {
     private readonly dailyMarketSets = new Map<string, Set<string>>();
 
     private account = new VirtualResearchAccount();
+    private capital = new CapitalSteward(capitalConfig(DEFAULT_RESEARCH_CAPITAL));
     private readonly ledger = new VirtualLedger();
     private readonly selfEval = new SelfEvaluationLedger();
     private readonly journalStore: JournalStore = { current: null, archived: [] };
@@ -165,7 +178,9 @@ export class SuperIntelligenceService {
     private auditLog: string[] = [];
     private lastRecommendationSummary: string | null = null;
 
-    constructor(private readonly dependencies: SuperIntelligenceServiceDependencies = {}) {}
+    constructor(private readonly dependencies: SuperIntelligenceServiceDependencies = {}) {
+        this.rebuildCapitalSteward();
+    }
 
     // ── Guarded boundary ──
 
@@ -309,6 +324,7 @@ export class SuperIntelligenceService {
         recommendationAccuracy: number | null;
         avoidRegretShare: number | null;
         wallet: ReturnType<VirtualResearchAccount['getState']>;
+        capital: CapitalStewardSnapshot;
         stewardship: number;
         currentCycleTrades: number;
         latestStrategyCandidate: StrategyCandidateRecord | null;
@@ -360,6 +376,7 @@ export class SuperIntelligenceService {
             recommendationAccuracy: accuracyBase ? recoWins / Math.max(1, accuracyBase) : null,
             avoidRegretShare: avoids ? regret / avoids : null,
             wallet,
+            capital: this.capital.snapshot(),
             stewardship: this.account.stewardship(),
             currentCycleTrades: wallet.cycle.trades,
             latestStrategyCandidate: this.strategyCandidates[this.strategyCandidates.length - 1] ?? null,
@@ -447,6 +464,7 @@ export class SuperIntelligenceService {
         };
         const file = loadSuperIntelligenceData(this.loginId);
         if (file) this.restoreFromFile(file);
+        else this.rebuildCapitalSteward();
         this.emitChange();
     }
 
@@ -874,9 +892,36 @@ export class SuperIntelligenceService {
 
     // ── Sandbox arms ──
 
+    private rebuildCapitalSteward(): void {
+        const wallet = this.account.getState();
+        const startingCapital = wallet.cycle.startingCapital;
+        const reconciledPnl = Math.round((wallet.cycle.balance - startingCapital) * 100) / 100;
+        this.capital = new CapitalSteward(capitalConfig(startingCapital), {
+            cash: wallet.cycle.balance,
+            realizedPnl: reconciledPnl,
+            highWaterEquity: Math.max(wallet.cycle.highWaterMark, wallet.cycle.balance),
+            state: wallet.capitalState,
+            haltReason: wallet.capitalHaltReason,
+        });
+        this.account.syncCapitalSnapshot(this.capital.snapshot());
+    }
+
     private researchStake(): number {
-        const capital = this.account.getState().configuredCapital;
-        return Math.max(0.35, Math.round(capital * RESEARCH_STAKE_RATIO * 100) / 100);
+        return this.capital.currentRiskCents() / 100;
+    }
+
+    private releaseArmReservation(arm: PendingArm): number {
+        if (!arm.reservationId) return 0;
+        const released = this.capital.release(arm.reservationId);
+        arm.reservationId = null;
+        if (!released.ok) {
+            this.account.syncCapitalSnapshot(this.capital.reportAccountingFailure());
+            this.audit(`SI_CAPITAL_HALTED reservation release failed for ${arm.symbol} ${arm.kind}.`);
+            return 0;
+        }
+        this.account.releaseStake(released.value.askCents / 100);
+        this.account.syncCapitalSnapshot(released.snapshot);
+        return released.value.askCents / 100;
     }
 
     private openSandboxArmCount(symbol: string): number {
@@ -939,8 +984,17 @@ export class SuperIntelligenceService {
         const cursor = worker.getStreamCursor();
         if (cursor.streamGeneration <= 0) return;
         const stake = this.researchStake();
-        const balanceBefore = this.account.getState().cycle.balance;
-        if (!this.account.applyStake(stake)) return;
+        if (stake < CAPITAL_FLOOR) {
+            const capital = this.capital.snapshot();
+            if (capital.state === 'capital_halted') {
+                this.audit(
+                    `SI_CAPITAL_HALTED ${capital.haltReason ?? 'risk budget unavailable'}; no new virtual quote.`
+                );
+                this.account.syncCapitalSnapshot(capital);
+            }
+            return;
+        }
+        const balanceBefore = this.capital.snapshot().equityCents / 100;
         const fingerprint = worker.getFingerprint();
         const quoteRequestId = ++this.nextProposalRequestId;
         this.pendingArms.set(armId, {
@@ -963,6 +1017,7 @@ export class SuperIntelligenceService {
             workerGeneration: cursor.streamGeneration,
             quoteRequestSequence: cursor.marketSequence,
             quoteRequestId,
+            reservationId: null,
             quote: null,
         });
         const proposalGeneration = this.proposalGeneration;
@@ -1016,6 +1071,35 @@ export class SuperIntelligenceService {
             this.cancelUnquotedArm(armId, proposalGeneration, quoteRequestId, 'Sandbox signal expired before quote');
             return;
         }
+        const reserved = this.capital.reserve({
+            id: armId,
+            market: arm.symbol,
+            family: arm.kind,
+            ask: quote.askPrice,
+            payout: quote.payout,
+        });
+        if (!reserved.ok) {
+            this.pendingArms.delete(armId);
+            this.workers.get(arm.symbol)?.dropArm(armId);
+            this.account.syncCapitalSnapshot(reserved.snapshot);
+            this.audit(`SI_QUOTE_REJECTED ${arm.symbol} ${arm.kind}; capital gate: ${reserved.reason}.`);
+            this.emitChange();
+            return;
+        }
+        arm.reservationId = armId;
+        arm.stake = reserved.value.askCents / 100;
+        arm.balanceBefore = reserved.snapshot.equityCents / 100;
+        if (!this.account.applyStake(arm.stake)) {
+            this.capital.release(armId);
+            arm.reservationId = null;
+            this.account.syncCapitalSnapshot(this.capital.reportAccountingFailure());
+            this.pendingArms.delete(armId);
+            this.workers.get(arm.symbol)?.dropArm(armId);
+            this.audit(`SI_CAPITAL_HALTED virtual wallet mirror rejected ${arm.symbol} ${arm.kind}.`);
+            this.emitChange();
+            return;
+        }
+        this.account.syncCapitalSnapshot(reserved.snapshot);
         const tracked = worker.trackArm({
             activationId: armId,
             kind: arm.kind,
@@ -1031,6 +1115,9 @@ export class SuperIntelligenceService {
         arm.state = 'active';
         arm.quote = quote;
         arm.appliedAt = Date.now();
+        this.audit(
+            `SI_VIRTUAL_POSITION_OPENED ${arm.symbol} ${arm.kind}; exact ask ${arm.stake.toFixed(2)}, payout ${quote.payout.toFixed(2)}.`
+        );
     }
 
     private cancelUnquotedArm(
@@ -1044,8 +1131,10 @@ export class SuperIntelligenceService {
         if (!arm || arm.quoteRequestId !== quoteRequestId) return;
         this.pendingArms.delete(armId);
         this.workers.get(arm.symbol)?.dropArm(armId);
-        if (arm.stake > 0) this.refundStake(arm.stake);
-        this.audit(`${reason} for ${arm.symbol} ${arm.kind}; virtual stake refunded.`);
+        const released = this.releaseArmReservation(arm);
+        this.audit(
+            `${reason} for ${arm.symbol} ${arm.kind}; ${released > 0 ? `exact reservation ${released.toFixed(2)} released` : 'no capital was reserved'}.`
+        );
         this.emitChange();
     }
 
@@ -1054,10 +1143,7 @@ export class SuperIntelligenceService {
         let refunded = 0;
         this.pendingArms.forEach((arm, armId) => {
             this.workers.get(arm.symbol)?.dropArm(armId);
-            if (arm.stake > 0) {
-                this.refundStake(arm.stake);
-                refunded += arm.stake;
-            }
+            refunded += this.releaseArmReservation(arm);
         });
         if (this.pendingArms.size > 0) {
             this.audit(
@@ -1074,20 +1160,12 @@ export class SuperIntelligenceService {
             if (arm.symbol !== symbol) return;
             this.pendingArms.delete(armId);
             this.workers.get(symbol)?.dropArm(armId);
-            if (arm.stake > 0) {
-                this.refundStake(arm.stake);
-                refunded += arm.stake;
-            }
+            refunded += this.releaseArmReservation(arm);
             cancelled += 1;
         });
         if (cancelled > 0) {
             this.audit(`${reason}; ${cancelled} virtual arm(s) cleared and ${refunded.toFixed(2)} refunded.`);
         }
-    }
-
-    private refundStake(stake: number): void {
-        const cycle = this.account.getState().cycle;
-        cycle.balance = Math.round((cycle.balance + stake) * 100) / 100;
     }
 
     /** Counterfactual evidence arms (avoid shadows / original-trigger shadows) carry no stake. */
@@ -1132,6 +1210,7 @@ export class SuperIntelligenceService {
             workerGeneration: cursor.streamGeneration,
             quoteRequestSequence: cursor.marketSequence,
             quoteRequestId: null,
+            reservationId: null,
             quote: null,
         });
     }
@@ -1158,13 +1237,13 @@ export class SuperIntelligenceService {
             ) {
                 this.pendingArms.delete(resolution.activationId);
                 this.workers.get(arm.symbol)?.dropArm(resolution.activationId);
-                if (arm.stake > 0) this.refundStake(arm.stake);
+                this.releaseArmReservation(arm);
                 return;
             }
             // Partial-interval rule: excluded resolutions never become evidence.
             if (resolution.excluded) {
                 this.pendingArms.delete(resolution.activationId);
-                if (arm.stake > 0) this.refundStake(arm.stake);
+                this.releaseArmReservation(arm);
                 return;
             }
             const worker = this.workers.get(arm.symbol);
@@ -1198,13 +1277,24 @@ export class SuperIntelligenceService {
         if (!arm) return;
         this.pendingArms.delete(armId);
         if (excluded || arm.quote === null) {
-            if (arm.stake > 0) this.refundStake(arm.stake);
+            this.releaseArmReservation(arm);
+            return;
+        }
+        if (!arm.reservationId) {
+            this.account.syncCapitalSnapshot(this.capital.reportAccountingFailure());
+            this.audit(`SI_CAPITAL_HALTED active virtual position ${armId} had no reservation.`);
             return;
         }
 
-        // Genuine sandbox trade — settle the virtual wallet from its
-        // proposal-derived return ratio, never a fixed assumption.
-        const settlement = this.account.settle(win, arm.stake, arm.quote.payoutRate);
+        const capitalSettlement = this.capital.settle(arm.reservationId, win);
+        arm.reservationId = null;
+        if (!capitalSettlement.ok) {
+            this.account.syncCapitalSnapshot(this.capital.reportAccountingFailure());
+            this.audit(`SI_CAPITAL_HALTED settlement reconciliation failed for ${arm.symbol} ${arm.kind}.`);
+            return;
+        }
+        const settlement = this.account.settleExact(win, arm.stake, arm.quote.payout);
+        this.account.syncCapitalSnapshot(capitalSettlement.snapshot);
         const entry: LedgerEntry = makeLedgerEntry({
             cycleNumber: arm.cycleNumber,
             at: Date.now(),
@@ -1227,13 +1317,19 @@ export class SuperIntelligenceService {
         if (arm.hypothesisId) this.creditHypothesisValidation(arm.symbol, arm.kind, arm.hypothesisId, win);
         if (arm.baseline === 'candidate') this.creditStrategyCandidates(arm.symbol, arm.kind, win);
 
-        if (settlement.floorReset) {
+        if (capitalSettlement.snapshot.state === 'capital_halted') {
             this.timeline.add(
                 'cycle_reset',
-                `Research cycle ${arm.cycleNumber} ended below the USD ${CAPITAL_FLOOR.toFixed(2)} floor — a fresh cycle began at the configured capital.`,
+                `Research cycle ${arm.cycleNumber} halted to protect capital: ${capitalSettlement.snapshot.haltReason ?? 'risk limit reached'}.`,
                 Date.now()
             );
-            this.audit(`Sandbox floor reset after cycle ${arm.cycleNumber}.`);
+            this.audit(
+                `SI_CAPITAL_HALTED cycle ${arm.cycleNumber}; ${capitalSettlement.snapshot.haltReason ?? 'risk limit reached'}. Explicit reset required.`
+            );
+        } else {
+            this.audit(
+                `SI_VIRTUAL_POSITION_SETTLED ${arm.symbol} ${arm.kind}; ${win ? 'win' : 'loss'}, exact PnL ${(capitalSettlement.value.pnlCents / 100).toFixed(2)}.`
+            );
         }
         this.refreshJournalVirtualSummary();
         this.scheduleDataSave();
@@ -1691,7 +1787,8 @@ export class SuperIntelligenceService {
             this.journalStore.archived = [];
             this.timeline.restore([]);
             this.auditLog = [];
-            this.account = new VirtualResearchAccount(DEFAULT_RESEARCH_CAPITAL);
+            this.account = new VirtualResearchAccount();
+            this.rebuildCapitalSteward();
             this.workers.forEach(worker => {
                 worker.specialists.clear();
                 worker.traces.length = 0;
@@ -1723,8 +1820,10 @@ export class SuperIntelligenceService {
 
     startNewResearchCycle(): void {
         this.guarded(() => {
+            this.cancelAllPendingArms('Explicit research cycle reset');
             const cycle = this.account.startNewCycle('manual_new_cycle');
             if (cycle) {
+                this.rebuildCapitalSteward();
                 this.timeline.add('cycle_reset', `Manual research cycle #${cycle.cycleNumber} started.`, Date.now());
                 this.notify(
                     `New research cycle #${cycle.cycleNumber} started at ${cycle.startingCapital.toFixed(2)} USD.`
@@ -1807,6 +1906,7 @@ export class SuperIntelligenceService {
         });
         this.strategyCandidates = (file.strategyCandidates ?? []).slice(-CAPS.STRATEGY_CANDIDATES);
         this.account = new VirtualResearchAccount(file.wallet ?? null);
+        this.rebuildCapitalSteward();
         this.ledger.restore(file.ledgerTail ?? []);
         this.journalStore.current = file.journalCurrent ?? null;
         this.journalStore.archived = (file.journalArchived ?? []).slice(-CAPS.JOURNAL_ARCHIVED_WEEKS);

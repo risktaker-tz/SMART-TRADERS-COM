@@ -37,29 +37,33 @@ describe('Super Intelligence — virtual research sandbox', () => {
         expect(account.applyStake(-1)).toBe(false);
     });
 
-    it('starts a fresh research cycle below the USD 0.35 floor without erasing anything', () => {
+    it('halts below the USD 0.35 floor and starts a new cycle only after explicit reset', () => {
         const account = new VirtualResearchAccount();
-        // Lose repeatedly until the floor breaches.
-        let resets = 0;
+        let halted = false;
         for (let round = 0; round < 500; round += 1) {
-            if (!account.applyStake(Math.min(20, account.getState().cycle.balance))) break;
-            const settlement = account.settle(false, Math.min(20, 20), 0.8);
-            if (settlement.floorReset) {
-                resets += 1;
+            const stake = Math.min(20, account.getState().cycle.balance);
+            if (!account.applyStake(stake)) break;
+            const settlement = account.settle(false, stake, 0.8);
+            if (settlement.capitalHalted) {
+                halted = true;
                 expect(settlement.cycleEnded).not.toBeNull();
-                expect(settlement.cycleEnded!.endReason).toBe('floor_reset');
+                expect(settlement.cycleEnded!.endReason).toBe('capital_halted');
                 break;
             }
             if (account.getState().cycle.balance < CAPITAL_FLOOR) break;
         }
-        expect(resets).toBe(1);
-        const state = account.getState();
-        expect(state.cycle.cycleNumber).toBe(2);
-        expect(state.cycle.startingCapital).toBe(state.configuredCapital);
-        expect(state.archivedCycles).toHaveLength(1); // previous cycle visible
-        // Lifetime counters survive the reset — a reset is not amnesia.
-        expect(state.lifetimeTrades).toBeGreaterThan(0);
-        expect(state.lifetimeLosses).toBeGreaterThan(0);
+        expect(halted).toBe(true);
+        expect(account.getState()).toMatchObject({ capitalState: 'capital_halted' });
+        expect(account.getState().cycle.cycleNumber).toBe(1);
+        expect(account.applyStake(0.01)).toBe(false);
+
+        const cycle = account.startNewCycle('manual_new_cycle');
+        expect(cycle).not.toBeNull();
+        expect(account.getState().cycle.cycleNumber).toBe(2);
+        expect(account.getState().cycle.startingCapital).toBe(account.getState().configuredCapital);
+        expect(account.getState().archivedCycles).toHaveLength(1);
+        expect(account.getState().lifetimeTrades).toBeGreaterThan(0);
+        expect(account.getState().lifetimeLosses).toBeGreaterThan(0);
     });
 
     it('changing configured capital never rewrites a running cycle; explicit cycle start does', () => {

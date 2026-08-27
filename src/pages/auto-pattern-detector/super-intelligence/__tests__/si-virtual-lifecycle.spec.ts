@@ -1,7 +1,7 @@
 import type { APDSignal, APDTick } from '../../types';
 import type { VirtualProposalResult } from '../../virtual-proposal';
 import { SuperIntelligenceService, type SuperIntelligenceServiceDependencies } from '../service';
-import { type SuperArmResolution,SuperMarketWorker } from '../specialists';
+import { type SuperArmResolution, SuperMarketWorker } from '../specialists';
 
 const history = (): APDTick[] => [
     { epoch: 100, price: 1_000.01, digit: 1 },
@@ -138,8 +138,18 @@ describe('Super Intelligence atomic virtual lifecycle', () => {
         service.getController().observeSignals?.([signal('quoted-arm')]);
 
         expect(service.getTransparencyReport().ledger).toHaveLength(0);
+        expect(service.getTransparencyReport().capital).toMatchObject({
+            cashCents: 10_000,
+            reservedCents: 0,
+            equityCents: 10_000,
+        });
         pendingQuote.resolve(quote('proposal-1'));
         await flushPromises();
+        expect(service.getTransparencyReport().capital).toMatchObject({
+            cashCents: 9_800,
+            reservedCents: 200,
+            equityCents: 10_000,
+        });
         service
             .getController()
             .observeTick?.({ symbol: 'R_10', displayName: 'V10', tick: { epoch: 102, price: 1_000.09, digit: 9 } });
@@ -148,6 +158,13 @@ describe('Super Intelligence atomic virtual lifecycle', () => {
         expect(ledger).toHaveLength(1);
         expect(ledger[0]).toMatchObject({ symbol: 'R_10', kind: 'over', win: true });
         expect(ledger[0].quote?.proposalId).toBe('proposal-1');
+        expect(ledger[0].balanceAfter).toBe(101.8);
+        expect(service.getTransparencyReport().capital).toMatchObject({
+            cashCents: 10_180,
+            reservedCents: 0,
+            equityCents: 10_180,
+            realizedPnlCents: 180,
+        });
     });
 
     it('rejects a quote when a newer tick arrived before activation and refunds once', async () => {

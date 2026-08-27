@@ -228,20 +228,22 @@ describe('Release gate — USD 0.35 floor exact boundaries', () => {
         account.settle(false, 0.01, 0.8);
     };
 
-    it('balance 0.36 stays in cycle; 0.349999 resets; zero/negative reset safely', () => {
+    it('balance below the floor halts without refill; zero and negative cannot stake', () => {
         const above = new VirtualResearchAccount(createWallet(100));
         (above.getState().cycle as { balance: number }).balance = 0.36;
         expect(above.applyStake(0.1)).toBe(true);
         const resultAbove = above.settle(false, 0.1, 0.8);
-        expect(resultAbove.floorReset).toBe(true); // 0.26 < floor after losing 0.1
+        expect(resultAbove.capitalHalted).toBe(true); // 0.26 < floor after losing 0.1
+        expect(above.getState().cycle.cycleNumber).toBe(1);
         void settleToBalance;
 
         const exactFloor = new VirtualResearchAccount(createWallet(100));
         (exactFloor.getState().cycle as { balance: number }).balance = CAPITAL_FLOOR; // exactly 0.35
         expect(exactFloor.applyStake(0.01)).toBe(true);
         const resultExact = exactFloor.settle(false, 0.01, 0.8);
-        // 0.35 − 0.01 = 0.34 < 0.35 ⇒ resets.
-        expect(exactFloor.getState().cycle.cycleNumber).toBe(2);
+        // 0.35 - 0.01 = 0.34 < 0.35, so research halts without refill.
+        expect(exactFloor.getState().cycle.cycleNumber).toBe(1);
+        expect(resultExact.capitalHalted).toBe(true);
         expect(resultExact.cycleEnded).not.toBeNull();
 
         const zero = new VirtualResearchAccount(createWallet(100));
@@ -251,7 +253,7 @@ describe('Release gate — USD 0.35 floor exact boundaries', () => {
         expect(zero.applyStake(0.01)).toBe(false); // negative guarded
     });
 
-    it('floor reset preserves lifetime counters, archived cycles and configured capital', () => {
+    it('an explicit post-halt reset preserves lifetime counters and configured capital', () => {
         const account = new VirtualResearchAccount(createWallet(50));
         account.setConfiguredCapital(75);
         account.applyStake(5);
@@ -260,7 +262,9 @@ describe('Release gate — USD 0.35 floor exact boundaries', () => {
         (account.getState().cycle as { balance: number }).balance = 0.1;
         account.applyStake(0.05);
         const result = account.settle(false, 0.05, 0.8);
-        expect(result.floorReset).toBe(true);
+        expect(result.capitalHalted).toBe(true);
+        expect(account.getState().archivedCycles).toHaveLength(0);
+        account.startNewCycle('manual_new_cycle');
         const state = account.getState();
         expect(state.lifetimeTrades).toBe(lifetimeTradesBefore + 1);
         expect(state.archivedCycles).toHaveLength(1);

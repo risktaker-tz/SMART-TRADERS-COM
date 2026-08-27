@@ -188,7 +188,7 @@ export interface ResearchCycle {
     losses: number;
     startedAt: number;
     endedAt: number | null;
-    endReason: 'floor_reset' | 'manual_new_cycle' | null;
+    endReason: 'floor_reset' | 'manual_new_cycle' | 'capital_halted' | null;
 }
 
 export interface WalletState {
@@ -198,6 +198,16 @@ export interface WalletState {
     lifetimeTrades: number;
     lifetimeWins: number;
     lifetimeLosses: number;
+    /** Phase 3 capital state. Missing legacy values normalize to active. */
+    capitalState?: 'active' | 'defensive' | 'capital_halted';
+    capitalHaltReason?:
+        | 'hard_drawdown'
+        | 'insufficient_minimum_risk'
+        | 'accounting_failure'
+        | 'invalid_configuration'
+        | null;
+    failedCycles?: number;
+    explicitResets?: number;
 }
 
 export interface LedgerEntry {

@@ -596,6 +596,15 @@ Gate: no pre-quote ticks, duplicate arms, cross-market ticks, or stale sessions 
 - Remove automatic refill.
 - Add accounting property tests and invariant checks.
 
+Implementation status (2026-08-27): complete.
+
+- The sandbox now keeps pending quotes capital-neutral and reserves only an accepted proposal's exact ask price after all run, market, stream, sequence, and signal-freshness checks pass.
+- One integer-cent capital steward enforces current-equity risk, wallet-wide exposure, per-market exposure, per-family exposure, defensive drawdown, hard halt, and exact one-time release/settlement.
+- Virtual wins credit the exact quoted payout; losses retain the exact quoted ask. Derived payout rates are display evidence only.
+- Stale quotes, rejected activations, stops, scope changes, user changes, and explicit cycle changes release an existing reservation exactly once and never fabricate a settlement.
+- A depleted or risk-halted cycle never refills automatically. Starting a new cycle is an explicit user action and retains lifetime and failed-cycle history.
+- Validation evidence: 34 focused integration/accounting tests passed; touched-file ESLint passed; Prettier and `git diff --check` passed. Repository-wide TypeScript remains blocked by unrelated pre-existing syntax errors in `demo-accounts.tsx` and `copy-trading-api.js`.
+
 Gate: cash, reserve, payouts, PnL, and equity reconcile exactly after every generated sequence.
 
 ### Phase 4 - Economic self-evaluation
