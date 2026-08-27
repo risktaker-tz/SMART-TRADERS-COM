@@ -14,7 +14,6 @@ import type { SuperRecommendation } from './super-intelligence/models';
 import type { APDSuperIntelligenceController } from './super-intelligence/types';
 import {
     contractTypeForPrediction,
-    getEffectiveAPDBaseStake,
     getEnabledPredictions,
     getSignalQualificationTargetId,
     isAPDMarketEnabled,
@@ -973,7 +972,6 @@ export class APDRuntime {
         const reservation = reservationResult.reservation;
         if (systematicCycleId !== null) this.systematicRecovery.pendingActivationId = signal.activationId;
         const balance = this.dependencies.getBalance();
-        const ledger = this.recovery.getOrCreate(signal.market, signal.target, prediction, config, balance);
         const stake =
             config.recoveryMode === 'systematic' && this.systematicRecovery.active
                 ? calculateSystematicRecoveryStake(
@@ -983,9 +981,13 @@ export class APDRuntime {
                       this.systematicRecovery.lossCount,
                       this.systematicRecovery.cyclePnl
                   )
-                : ledger.session.totalTrades === 0
-                  ? getEffectiveAPDBaseStake(config, balance)
-                  : ledger.session.currentStake;
+                : this.recovery.getStakeForExecution(
+                      signal.market,
+                      signal.target,
+                      prediction,
+                      config,
+                      balance
+                  );
         // The ONLY sanctioned Super Intelligence execution touch point: a
         // same-family purchase-barrier substitution backed by promoted mature
         // knowledge. Locks, stake, duration and recovery were already derived

@@ -133,6 +133,22 @@ export class APDRecoveryLedgerStore {
         return ledger;
     }
 
+    getStakeForExecution(
+        market: string,
+        target: APDResolvedTarget,
+        prediction: APDPredictionTarget,
+        config: APDConfig,
+        balance: number
+    ): number {
+        const ledger = this.getOrCreate(market, target, prediction, config, balance);
+        const labConfig = makeTradingLabConfig(config, prediction);
+        const currentStake = calculateNextStake(labConfig, ledger.session, balance);
+        ledger.session.currentStake = currentStake;
+        ledger.lastUpdatedAt = Date.now();
+        this.ledgers.set(ledger.key, ledger);
+        return currentStake;
+    }
+
     recordSettlement(
         market: string,
         target: APDResolvedTarget,
@@ -146,6 +162,7 @@ export class APDRecoveryLedgerStore {
         const wasActive = ledger.active;
         const processed = processTradeResult(profit, labConfig, ledger.session, balance);
         ledger.session = processed.session;
+        ledger.session.currentStake = calculateNextStake(labConfig, ledger.session, balance);
         ledger.cyclePnl = roundMoney(ledger.cyclePnl + profit);
         ledger.lastUpdatedAt = Date.now();
 

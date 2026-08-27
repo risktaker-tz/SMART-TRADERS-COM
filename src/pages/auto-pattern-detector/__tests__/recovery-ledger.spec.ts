@@ -56,4 +56,51 @@ describe('APD prediction-specific recovery', () => {
         expect(calculateSystematicRecoveryStake(DEFAULT_APD_CONFIG, addPrediction, 100, 1, -0.35)).toBe(0.75);
         expect(calculateSystematicRecoveryStake(DEFAULT_APD_CONFIG, percentagePrediction, 100, 1, -0.35)).toBe(10);
     });
+
+    it('recalculates percentage base stake from the latest balance after every settlement and before execution', () => {
+        const store = new APDRecoveryLedgerStore();
+        const config = JSON.parse(JSON.stringify(DEFAULT_APD_CONFIG));
+        config.stakeMode = 'percentage';
+        config.percentageStake = 10;
+        const prediction = config.predictions.find((item: { id: string }) => item.id === 'over:3')!;
+        prediction.moneyManagement.type = 'none';
+        const target = { targetId: 'over:3', kind: 'over' as const, barrier: 3, label: 'Over 3' };
+
+        expect(store.getStakeForExecution('R_100', target, prediction, config, 1_000)).toBe(100);
+        const settled = store.recordSettlement('R_100', target, prediction, config, 1, 900);
+        expect(settled.nextStake).toBe(90);
+        expect(store.getStakeForExecution('R_100', target, prediction, config, 800)).toBe(80);
+    });
+
+    it('recalculates percentage money management from the latest balance when its trigger is active', () => {
+        const store = new APDRecoveryLedgerStore();
+        const config = JSON.parse(JSON.stringify(DEFAULT_APD_CONFIG));
+        const prediction = config.predictions.find((item: { id: string }) => item.id === 'over:3')!;
+        prediction.moneyManagement.type = 'percentage';
+        prediction.moneyManagement.parameter = 10;
+        prediction.moneyManagement.activationTrigger = 'loss';
+        prediction.moneyManagement.activationCount = 1;
+        const target = { targetId: 'over:3', kind: 'over' as const, barrier: 3, label: 'Over 3' };
+
+        const loss = store.recordSettlement('R_100', target, prediction, config, -0.35, 900);
+        expect(loss.activated).toBe(true);
+        expect(loss.nextStake).toBe(90);
+        expect(store.getStakeForExecution('R_100', target, prediction, config, 800)).toBe(80);
+    });
+
+    it('rebases martingale on the latest percentage-derived base stake', () => {
+        const store = new APDRecoveryLedgerStore();
+        const config = JSON.parse(JSON.stringify(DEFAULT_APD_CONFIG));
+        config.stakeMode = 'percentage';
+        config.percentageStake = 10;
+        const prediction = config.predictions.find((item: { id: string }) => item.id === 'over:3')!;
+        prediction.moneyManagement.type = 'martingale';
+        prediction.moneyManagement.parameter = 2;
+        prediction.moneyManagement.activationTrigger = 'loss';
+        prediction.moneyManagement.activationCount = 1;
+        const target = { targetId: 'over:3', kind: 'over' as const, barrier: 3, label: 'Over 3' };
+
+        expect(store.recordSettlement('R_100', target, prediction, config, -0.35, 900).nextStake).toBe(180);
+        expect(store.getStakeForExecution('R_100', target, prediction, config, 800)).toBe(160);
+    });
 });

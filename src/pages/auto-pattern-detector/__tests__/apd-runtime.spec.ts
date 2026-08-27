@@ -32,11 +32,21 @@ jest.mock('../../digit-trading-lab/digit-trading-engine', () => {
         DEFAULT_CONFIG: {},
         DEFAULT_SESSION: defaultSession,
         calculateNextStake: (
-            config: { baseStake?: number; mmType?: string; mmParam?: number; activationCount?: number },
+            config: {
+                baseStake?: number;
+                stakeMode?: string;
+                percentageStake?: number;
+                mmType?: string;
+                mmParam?: number;
+                activationCount?: number;
+            },
             session: typeof defaultSession,
             balance = 0
         ) => {
-            const baseStake = config.baseStake || 0.35;
+            const baseStake =
+                config.stakeMode === 'percentage'
+                    ? Math.max(0.35, (balance * (config.percentageStake || 0)) / 100)
+                    : config.baseStake || 0.35;
             const activationCount = Math.max(1, config.activationCount || 1);
             if (session.consecutiveLosses < activationCount) return baseStake;
             if (config.mmType === 'percentage') return (balance * (config.mmParam || 0)) / 100;
@@ -123,6 +133,7 @@ const makeNormalSignal = (sessionId: string, activationId = 'activation-1'): APD
 
 const createHarness = () => {
     let messageHandler: ((message: unknown) => void) | null = null;
+    let balance = 1_000;
     const api = {
         send: jest.fn(async (request: Record<string, unknown>) => {
             if (request.ticks_history) {
@@ -150,7 +161,7 @@ const createHarness = () => {
     const onContractStatus = jest.fn();
     const runtime = new APDRuntime({
         api: () => api,
-        getBalance: () => 1_000,
+        getBalance: () => balance,
         getCurrency: () => 'USD',
         getLoginId: () => 'VRTC1',
         onSummary,
@@ -158,7 +169,18 @@ const createHarness = () => {
         onContract,
         onContractStatus,
     });
-    return { runtime, api, onSummary, onEvent, onContract, onContractStatus, getMessageHandler: () => messageHandler };
+    return {
+        runtime,
+        api,
+        onSummary,
+        onEvent,
+        onContract,
+        onContractStatus,
+        getMessageHandler: () => messageHandler,
+        setBalance: (nextBalance: number) => {
+            balance = nextBalance;
+        },
+    };
 };
 
 describe('APDRuntime safety boundaries', () => {
@@ -301,6 +323,43 @@ describe('APDRuntime safety boundaries', () => {
                 }),
             })
         );
+        runtime.dispose();
+    });
+
+    it('recalculates percentage stake from the latest account balance before every purchase', async () => {
+        const { runtime, setBalance } = createHarness();
+        const settlements = new Map<string, (profit: number, contract: Record<string, unknown> | null) => void>();
+        let purchaseNumber = 0;
+        mockedPurchase.mockImplementation(async request => {
+            purchaseNumber += 1;
+            return {
+                contract_id: `contract-${purchaseNumber}`,
+                buy_price: request.stake,
+                payout: request.stake * 1.8,
+                buy_time: 2_000 + purchaseNumber,
+                transaction_ids: { buy: `buy-${purchaseNumber}` },
+            };
+        });
+        mockedSettlement.mockImplementation((contractId, callback) => {
+            settlements.set(String(contractId), callback);
+            return { unsubscribe: jest.fn() };
+        });
+
+        await runtime.start({ ...makeConfig(), stakeMode: 'percentage', percentageStake: 10 });
+        const sessionId = runtime.getSummary().sessionId!;
+        const access = runtime as unknown as RuntimeTestAccess;
+        access.workers.forEach(worker => jest.spyOn(worker.engine, 'isPatternCurrent').mockReturnValue(true));
+
+        await access.executeSignal(makeNormalSignal(sessionId, 'percentage-first'), 1);
+        expect(mockedPurchase).toHaveBeenNthCalledWith(1, expect.objectContaining({ stake: 100 }), expect.any(Object));
+
+        setBalance(900);
+        settlements.get('contract-1')?.(80, { contract_id: 'contract-1', is_sold: 1, status: 'won' });
+        await Promise.resolve();
+        setBalance(800);
+
+        await access.executeSignal(makeNormalSignal(sessionId, 'percentage-second'), 1);
+        expect(mockedPurchase).toHaveBeenNthCalledWith(2, expect.objectContaining({ stake: 80 }), expect.any(Object));
         runtime.dispose();
     });
 
