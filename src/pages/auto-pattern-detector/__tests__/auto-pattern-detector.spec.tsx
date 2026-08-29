@@ -18,6 +18,12 @@ const mockClient = {
 };
 const mockJournal = { onError: mockJournalError };
 
+const renderDetector = async () => {
+    const view = render(<AutoPatternDetector />);
+    await screen.findByRole('checkbox', { name: 'Super Intelligence' });
+    return view;
+};
+
 jest.mock('@/hooks/useStore', () => ({
     useStore: () => ({
         client: mockClient,
@@ -97,8 +103,8 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         mockGetReleaseAccess.mockClear();
     });
 
-    it('connects both optional intelligence controllers to the protected APD runtime', () => {
-        render(<AutoPatternDetector />);
+    it('connects both optional intelligence controllers to the protected APD runtime', async () => {
+        await renderDetector();
 
         expect(mockRuntimeDependencies).toHaveBeenCalledTimes(1);
         const dependencies = mockRuntimeDependencies.mock.calls[0][0];
@@ -107,11 +113,11 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         expect(dependencies.superIntelligence.assessQualifiedSignal).toEqual(expect.any(Function));
     });
 
-    it('enables Even and Odd without crashing or blanking the workspace', () => {
+    it('enables Even and Odd without crashing or blanking the workspace', async () => {
         const legacyConfig = JSON.parse(JSON.stringify(DEFAULT_APD_CONFIG));
         delete legacyConfig.marketGroups;
         localStorage.setItem(APD_STORAGE_KEY, JSON.stringify(legacyConfig));
-        render(<AutoPatternDetector />);
+        await renderDetector();
 
         const evenToggle = screen.getByRole('checkbox', { name: 'Enable Even' });
         fireEvent.click(evenToggle);
@@ -125,8 +131,8 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         expect(screen.getByText('Odd', { selector: 'strong' })).toBeVisible();
     });
 
-    it.each(['even', 'odd'])('selects and adds a new %s contract without blanking the workspace', kind => {
-        render(<AutoPatternDetector />);
+    it.each(['even', 'odd'])('selects and adds a new %s contract without blanking the workspace', async kind => {
+        await renderDetector();
 
         fireEvent.click(screen.getByRole('button', { name: 'Add contract' }));
         fireEvent.change(screen.getByRole('combobox', { name: 'Contract type' }), { target: { value: kind } });
@@ -137,13 +143,13 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         expect(screen.queryByRole('group', { name: 'Add contract configuration' })).not.toBeInTheDocument();
     });
 
-    it('enables and disables the signal quality filter from a legacy configuration', () => {
+    it('enables and disables the signal quality filter from a legacy configuration', async () => {
         const legacyConfig = JSON.parse(JSON.stringify(DEFAULT_APD_CONFIG));
         delete legacyConfig.signalQualityFilterEnabled;
         delete legacyConfig.signalQualityMinimumPercent;
         delete legacyConfig.signalQualityMaximumPercent;
         localStorage.setItem(APD_STORAGE_KEY, JSON.stringify(legacyConfig));
-        render(<AutoPatternDetector />);
+        await renderDetector();
 
         const qualityToggle = screen.getByRole('checkbox', { name: 'Signal quality filter' });
         fireEvent.click(qualityToggle);
@@ -157,8 +163,8 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         expect(screen.getByRole('heading', { name: 'Auto Pattern Detector' })).toBeVisible();
     });
 
-    it('shows only digit-compatible market controls as enabled toggles by default', () => {
-        render(<AutoPatternDetector />);
+    it('shows only digit-compatible market controls as enabled toggles by default', async () => {
+        await renderDetector();
 
         expect(screen.queryByRole('checkbox', { name: 'Forex basket' })).not.toBeInTheDocument();
         expect(screen.queryByRole('checkbox', { name: 'Commodity basket' })).not.toBeInTheDocument();
@@ -166,8 +172,8 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         expect(screen.getByRole('checkbox', { name: 'Include 1-second indices' })).toBeChecked();
     });
 
-    it('keeps money management in the compact type, value, trigger, and count format', () => {
-        render(<AutoPatternDetector />);
+    it('keeps money management in the compact type, value, trigger, and count format', async () => {
+        await renderDetector();
 
         const mmTypes = screen.getAllByRole('combobox', { name: 'MM type' }) as HTMLSelectElement[];
         expect(mmTypes).toHaveLength(DEFAULT_APD_CONFIG.predictions.length);
@@ -191,7 +197,7 @@ describe('<AutoPatternDetector /> prediction controls', () => {
     });
 
     it('stops the APD immediately from its header control', async () => {
-        render(<AutoPatternDetector />);
+        await renderDetector();
 
         fireEvent.click(screen.getByRole('button', { name: 'Start APD' }));
         fireEvent.click(await screen.findByRole('button', { name: 'Stop' }));
@@ -201,7 +207,7 @@ describe('<AutoPatternDetector /> prediction controls', () => {
     });
 
     it('labels the sandbox as virtual-only and keeps advanced evidence collapsed', async () => {
-        render(<AutoPatternDetector />);
+        await renderDetector();
 
         const superToggle = (await screen.findByRole('checkbox', {
             name: 'Super Intelligence',
