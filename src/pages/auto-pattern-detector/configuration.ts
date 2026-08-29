@@ -26,6 +26,7 @@ export const APD_MARKET_GROUP_OPTIONS: Array<{ value: APDMarketGroup; label: str
 export const DEFAULT_APD_MARKET_GROUPS = normalizeAutoMarketGroups() as Record<APDMarketGroup, boolean>;
 
 const DEFAULT_MM = (parameter: number): APDMoneyManagementConfig => ({
+    enabled: false,
     type: 'martingale',
     parameter,
     activationTrigger: 'loss',
@@ -202,6 +203,7 @@ const normalizePrediction = (
         moneyManagement: {
             ...fallback.moneyManagement,
             ...stored.moneyManagement,
+            enabled: stored.moneyManagement?.enabled === true,
         },
     };
 };
@@ -329,7 +331,10 @@ export const validateAPDConfig = (config: APDConfig): string[] => {
             errors.push('Over 9 cannot produce a valid digit contract.');
         if (target.kind === 'under' && target.barrier === 0)
             errors.push('Under 0 cannot produce a valid digit contract.');
-        if (!Number.isFinite(target.moneyManagement.parameter) || target.moneyManagement.parameter < 0) {
+        if (
+            target.moneyManagement.enabled &&
+            (!Number.isFinite(target.moneyManagement.parameter) || target.moneyManagement.parameter < 0)
+        ) {
             errors.push(`${target.id} money-management value cannot be negative.`);
         }
     });

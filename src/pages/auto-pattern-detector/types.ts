@@ -23,6 +23,7 @@ export type APDPatternState = 'discovering' | 'candidate' | 'validated' | 'armed
 export type APDRunState = 'stopped' | 'starting' | 'warming_up' | 'scanning' | 'executing' | 'stopping';
 
 export interface APDMoneyManagementConfig {
+    enabled: boolean;
     type: MmType;
     parameter: number;
     activationTrigger: ActivationTrigger;

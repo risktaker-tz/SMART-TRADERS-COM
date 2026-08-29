@@ -42,7 +42,7 @@ const makeTradingLabConfig = (config: APDConfig, target: APDPredictionTarget): C
     tradeLimit: 0,
     purchaseDuration: config.duration,
     durationUnit: 't',
-    mmType: target.moneyManagement.type,
+    mmType: target.moneyManagement.enabled ? target.moneyManagement.type : 'none',
     mmParam: target.moneyManagement.parameter,
     activationTrigger: target.moneyManagement.activationTrigger,
     activationCount: target.moneyManagement.activationCount,
@@ -169,6 +169,7 @@ export class APDRecoveryLedgerStore {
         const activated =
             !wasActive &&
             profit < 0 &&
+            prediction.moneyManagement.enabled &&
             prediction.moneyManagement.type !== 'none' &&
             isLossRecoveryActivationReached(prediction, ledger.session);
         if (activated) {

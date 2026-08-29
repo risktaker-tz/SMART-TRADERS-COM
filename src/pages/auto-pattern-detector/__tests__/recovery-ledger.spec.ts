@@ -10,7 +10,7 @@ describe('APD prediction-specific recovery', () => {
         config.stakeMode = 'fixed';
         config.baseStake = 1.25;
         const prediction = config.predictions.find((item: { id: string }) => item.id === 'over:3')!;
-        prediction.moneyManagement.type = 'none';
+        prediction.moneyManagement.enabled = false;
         const target = { targetId: 'over:3', kind: 'over' as const, barrier: 3, label: 'Over 3' };
 
         expect(store.getStakeForExecution('R_100', target, prediction, config, 1_000)).toBe(1.25);
@@ -26,6 +26,7 @@ describe('APD prediction-specific recovery', () => {
         config.stakeMode = 'fixed';
         config.baseStake = 1;
         const prediction = config.predictions.find((item: { id: string }) => item.id === 'over:3')!;
+        prediction.moneyManagement.enabled = true;
         prediction.moneyManagement.type = 'martingale';
         prediction.moneyManagement.parameter = 2;
         prediction.moneyManagement.activationTrigger = 'loss';
@@ -41,7 +42,10 @@ describe('APD prediction-specific recovery', () => {
 
     it('isolates recovery by market, prediction, and resolved barrier', () => {
         const store = new APDRecoveryLedgerStore();
-        const prediction = DEFAULT_APD_CONFIG.predictions.find(target => target.id === 'over:3')!;
+        const prediction = JSON.parse(
+            JSON.stringify(DEFAULT_APD_CONFIG.predictions.find(target => target.id === 'over:3'))
+        );
+        prediction.moneyManagement.enabled = true;
         const target = { targetId: 'over:3', kind: 'over' as const, barrier: 3, label: 'Over 3' };
         const loss = store.recordSettlement('R_100', target, prediction, DEFAULT_APD_CONFIG, -0.35, 1_000);
         expect(loss.activated).toBe(true);
@@ -52,7 +56,10 @@ describe('APD prediction-specific recovery', () => {
 
     it('hard-resets the next stake to base after the exact ledger recovers', () => {
         const store = new APDRecoveryLedgerStore();
-        const prediction = DEFAULT_APD_CONFIG.predictions.find(target => target.id === 'over:3')!;
+        const prediction = JSON.parse(
+            JSON.stringify(DEFAULT_APD_CONFIG.predictions.find(target => target.id === 'over:3'))
+        );
+        prediction.moneyManagement.enabled = true;
         const target = { targetId: 'over:3', kind: 'over' as const, barrier: 3, label: 'Over 3' };
         store.recordSettlement('R_100', target, prediction, DEFAULT_APD_CONFIG, -0.35, 1_000);
         const recovery = store.recordSettlement('R_100', target, prediction, DEFAULT_APD_CONFIG, 0.7, 1_000);
@@ -65,6 +72,7 @@ describe('APD prediction-specific recovery', () => {
         const store = new APDRecoveryLedgerStore();
         const config = JSON.parse(JSON.stringify(DEFAULT_APD_CONFIG));
         const prediction = config.predictions.find((target: { id: string }) => target.id === 'over:3')!;
+        prediction.moneyManagement.enabled = true;
         prediction.moneyManagement.activationCount = 2;
         const target = { targetId: 'over:3', kind: 'over' as const, barrier: 3, label: 'Over 3' };
 
@@ -81,11 +89,11 @@ describe('APD prediction-specific recovery', () => {
         const source = DEFAULT_APD_CONFIG.predictions.find(target => target.id === 'under:7')!;
         const addPrediction = {
             ...source,
-            moneyManagement: { ...source.moneyManagement, type: 'add' as const, parameter: 0.4 },
+            moneyManagement: { ...source.moneyManagement, enabled: true, type: 'add' as const, parameter: 0.4 },
         };
         const percentagePrediction = {
             ...source,
-            moneyManagement: { ...source.moneyManagement, type: 'percentage' as const, parameter: 10 },
+            moneyManagement: { ...source.moneyManagement, enabled: true, type: 'percentage' as const, parameter: 10 },
         };
 
         expect(calculateSystematicRecoveryStake(DEFAULT_APD_CONFIG, addPrediction, 100, 1, -0.35)).toBe(0.75);
@@ -98,7 +106,7 @@ describe('APD prediction-specific recovery', () => {
         config.stakeMode = 'percentage';
         config.percentageStake = 10;
         const prediction = config.predictions.find((item: { id: string }) => item.id === 'over:3')!;
-        prediction.moneyManagement.type = 'none';
+        prediction.moneyManagement.enabled = false;
         const target = { targetId: 'over:3', kind: 'over' as const, barrier: 3, label: 'Over 3' };
 
         expect(store.getStakeForExecution('R_100', target, prediction, config, 1_000)).toBe(100);
@@ -111,6 +119,7 @@ describe('APD prediction-specific recovery', () => {
         const store = new APDRecoveryLedgerStore();
         const config = JSON.parse(JSON.stringify(DEFAULT_APD_CONFIG));
         const prediction = config.predictions.find((item: { id: string }) => item.id === 'over:3')!;
+        prediction.moneyManagement.enabled = true;
         prediction.moneyManagement.type = 'percentage';
         prediction.moneyManagement.parameter = 10;
         prediction.moneyManagement.activationTrigger = 'loss';
@@ -129,6 +138,7 @@ describe('APD prediction-specific recovery', () => {
         config.stakeMode = 'percentage';
         config.percentageStake = 10;
         const prediction = config.predictions.find((item: { id: string }) => item.id === 'over:3')!;
+        prediction.moneyManagement.enabled = true;
         prediction.moneyManagement.type = 'martingale';
         prediction.moneyManagement.parameter = 2;
         prediction.moneyManagement.activationTrigger = 'loss';

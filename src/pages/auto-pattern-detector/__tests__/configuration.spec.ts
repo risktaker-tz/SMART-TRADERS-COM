@@ -27,6 +27,7 @@ describe('APD configuration', () => {
         ]);
         expect(DEFAULT_APD_CONFIG.predictions.find(target => target.id === 'even')?.enabled).toBe(false);
         expect(DEFAULT_APD_CONFIG.predictions.find(target => target.id === 'odd')?.enabled).toBe(false);
+        expect(DEFAULT_APD_CONFIG.predictions.every(target => target.moneyManagement.enabled === false)).toBe(true);
         expect(DEFAULT_APD_CONFIG.dryRun).toBe(false);
         expect(DEFAULT_APD_CONFIG.maximumImmediateRecoveryAttempts).toBe(1);
         expect(DEFAULT_APD_CONFIG.signalQualityFilterEnabled).toBe(false);
@@ -62,6 +63,32 @@ describe('APD configuration', () => {
         const migrated = mergeAPDConfig({ recoveryMode: 'immediate' });
         expect(migrated.maximumImmediateRecoveryAttempts).toBe(1);
         expect(Object.values(migrated.marketGroups).every(Boolean)).toBe(true);
+    });
+
+    it('fails closed when legacy money-management settings have no explicit enablement', () => {
+        const legacyMoneyManagement = { ...DEFAULT_APD_CONFIG.predictions[0].moneyManagement } as Partial<
+            (typeof DEFAULT_APD_CONFIG.predictions)[number]['moneyManagement']
+        >;
+        delete legacyMoneyManagement.enabled;
+        const migrated = mergeAPDConfig({
+            predictions: [
+                {
+                    id: 'over:1',
+                    kind: 'over',
+                    barrier: 1,
+                    enabled: true,
+                    moneyManagement: {
+                        ...legacyMoneyManagement,
+                        type: 'martingale',
+                        parameter: 4,
+                    } as (typeof DEFAULT_APD_CONFIG.predictions)[number]['moneyManagement'],
+                },
+            ],
+        });
+
+        expect(migrated.predictions[0].moneyManagement.enabled).toBe(false);
+        expect(migrated.predictions[0].moneyManagement.type).toBe('martingale');
+        expect(migrated.predictions[0].moneyManagement.parameter).toBe(4);
     });
 
     it('does not throw while validating an already-mounted legacy config without market groups', () => {

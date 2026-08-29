@@ -63,6 +63,7 @@ const plainPrediction = (id: string): APDPredictionTarget => {
         kind: kind as APDPredictionTarget['kind'],
         barrier: Number(rawBarrier),
         moneyManagement: {
+            enabled: false,
             type: 'martingale',
             parameter: 2,
             activationTrigger: 'loss',
