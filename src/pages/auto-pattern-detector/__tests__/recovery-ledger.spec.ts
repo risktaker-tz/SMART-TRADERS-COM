@@ -4,6 +4,41 @@ import { DEFAULT_APD_CONFIG } from '../configuration';
 import { APDRecoveryLedgerStore, calculateSystematicRecoveryStake, makeRecoveryKey } from '../engine/recovery-ledger';
 
 describe('APD prediction-specific recovery', () => {
+    it('keeps a fixed stake unchanged when money management is disabled', () => {
+        const store = new APDRecoveryLedgerStore();
+        const config = JSON.parse(JSON.stringify(DEFAULT_APD_CONFIG));
+        config.stakeMode = 'fixed';
+        config.baseStake = 1.25;
+        const prediction = config.predictions.find((item: { id: string }) => item.id === 'over:3')!;
+        prediction.moneyManagement.type = 'none';
+        const target = { targetId: 'over:3', kind: 'over' as const, barrier: 3, label: 'Over 3' };
+
+        expect(store.getStakeForExecution('R_100', target, prediction, config, 1_000)).toBe(1.25);
+        for (const profit of [-1.25, 1, -1.25, 1.5]) {
+            expect(store.recordSettlement('R_100', target, prediction, config, profit, 1_000).nextStake).toBe(1.25);
+            expect(store.getStakeForExecution('R_100', target, prediction, config, 1_000)).toBe(1.25);
+        }
+    });
+
+    it('does not move a fixed stake before the configured MM activation count', () => {
+        const store = new APDRecoveryLedgerStore();
+        const config = JSON.parse(JSON.stringify(DEFAULT_APD_CONFIG));
+        config.stakeMode = 'fixed';
+        config.baseStake = 1;
+        const prediction = config.predictions.find((item: { id: string }) => item.id === 'over:3')!;
+        prediction.moneyManagement.type = 'martingale';
+        prediction.moneyManagement.parameter = 2;
+        prediction.moneyManagement.activationTrigger = 'loss';
+        prediction.moneyManagement.activationCount = 3;
+        const target = { targetId: 'over:3', kind: 'over' as const, barrier: 3, label: 'Over 3' };
+
+        expect(store.recordSettlement('R_100', target, prediction, config, -1, 1_000).nextStake).toBe(1);
+        expect(store.recordSettlement('R_100', target, prediction, config, -1, 1_000).nextStake).toBe(1);
+        const activated = store.recordSettlement('R_100', target, prediction, config, -1, 1_000);
+        expect(activated.activated).toBe(true);
+        expect(activated.nextStake).toBe(2);
+    });
+
     it('isolates recovery by market, prediction, and resolved barrier', () => {
         const store = new APDRecoveryLedgerStore();
         const prediction = DEFAULT_APD_CONFIG.predictions.find(target => target.id === 'over:3')!;
