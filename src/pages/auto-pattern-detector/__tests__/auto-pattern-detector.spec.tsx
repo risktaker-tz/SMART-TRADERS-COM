@@ -162,4 +162,24 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         expect(mockRuntimeStop).toHaveBeenCalledWith('Stopped by user.');
         expect(await screen.findByRole('button', { name: 'Start APD' })).toBeEnabled();
     });
+
+    it('labels the sandbox as virtual-only and keeps advanced evidence collapsed', () => {
+        render(<AutoPatternDetector />);
+
+        const superToggle = screen.getByRole('checkbox', { name: 'Super Intelligence' }) as HTMLInputElement;
+        const superSection = superToggle.closest('details');
+        fireEvent.click(superSection?.querySelector('summary') as HTMLElement);
+        if (!superToggle.checked) fireEvent.click(superToggle);
+
+        expect(screen.getByText('Virtual Research Account · Simulation only')).toBeVisible();
+        expect(screen.getByText(/It never debits Demo or real accounts/)).toBeVisible();
+        expect(screen.getByText('Virtual cash')).toBeVisible();
+        expect(screen.getByText('Reserved exposure')).toBeVisible();
+        expect(screen.getByText('Virtual equity')).toBeVisible();
+
+        const advancedSummary = screen.getByText('Advanced research evidence');
+        expect(advancedSummary.closest('details')).not.toHaveAttribute('open');
+
+        if (superToggle.checked) fireEvent.click(superToggle);
+    });
 });

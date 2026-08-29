@@ -671,6 +671,17 @@ Gate: intelligence off is behaviorally identical to the baseline; stale advice c
 - Validate mobile/desktop layout and bounded rendering.
 - Add clear virtual-only labels and no-guarantee language.
 
+Implementation status (2026-08-29):
+
+- The Super Intelligence panel now reads its capital state directly from the authoritative Capital Steward snapshot and shows virtual cash, reserved exposure, equity, realized P/L, current drawdown, current risk budget, open virtual positions, policy state, halt reason, and accounting-invariant status.
+- The virtual trade journal now exposes the exact retained proposal economics for each bounded ledger entry: ask price, payout, net win, currency, balance before/after, P/L, and money-management policy. No assumed payout is presented as exact evidence.
+- Every qualified APD signal receives a bounded, immutable in-memory influence audit recording learning-only, baseline/no-opinion, avoid, allow, or trigger-advice decisions together with reasons, reliability, sample count, recommended barrier, execution status, and outcome.
+- Advanced research evidence is collapsed by default and bounded to the 20 most recent decisions, audit events, and ledger movements. The primary capital-steward values remain visible without opening advanced evidence.
+- The UI and generated weekly journal state clearly that the account is virtual research only, never debits Demo or real funds, and does not guarantee future performance.
+- The responsive capital grid uses four columns on wide screens and two columns at narrower widths; audit rows wrap their content instead of imposing fixed heights.
+- Verification evidence: the focused immutable-decision suite passed 9/9 tests; the complete APD folder suite passed 34/34 suites and 302/302 tests; the production build completed successfully; `git diff --check` is clean. Touched-file ESLint reported zero errors, with only the repository's two pre-existing APD hook-dependency warnings. The Jest runner still requires `--forceExit` after completed assertions because of the existing open-handle issue. Repository-wide TypeScript remains blocked by unrelated pre-existing syntax errors in `demo-accounts.tsx` and `copy-trading-api.js`.
+- Authenticated production desktop/mobile visual verification remains the final Phase 7 release check after this revision is deployed. No live purchase, Decision Influence, or account mutation is required for that check.
+
 Gate: users can audit every virtual balance movement and every influence decision.
 
 ### Phase 8 - Controlled release

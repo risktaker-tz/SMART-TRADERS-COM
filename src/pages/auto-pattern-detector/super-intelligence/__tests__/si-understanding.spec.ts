@@ -73,12 +73,45 @@ describe('Super Intelligence — understanding layer, traces and specialists', (
         const trace = worker.traces[0];
         expect(trace.schemaVersion).toBe(1);
         expect(trace.activationId).toBe('trace-1');
+        expect(trace.influenceDecision).toMatchObject({
+            action: 'learning_only',
+            state: 'learning_only',
+        });
         expect(Object.isFrozen(trace)).toBe(true);
+        expect(Object.isFrozen(trace.influenceDecision)).toBe(true);
+        expect(Object.isFrozen(trace.influenceDecision.reasons)).toBe(true);
         expect(() => ((trace as { confidence: number }).confidence = 0)).toThrow();
 
         // Same activation is never traced twice.
         controller.observeSignals?.([signal]);
         expect(worker.traces).toHaveLength(1);
+        expect(service.getTransparencyReport().recentDecisions).toEqual([trace]);
+    });
+
+    it('audits a no-opinion influence review without changing the APD signal', () => {
+        const service = enabledService();
+        service.setDecisionInfluence(true);
+        const controller = service.getController();
+        controller.sessionStarted?.(
+            { historySize: 1_000, duration: 1, enabledPredictions: [{ kind: 'over', barrier: 4 }] },
+            'CR-SI-U1B',
+            'session-si'
+        );
+        service.syncScope(['R_10'], new Set());
+        controller.hydrateMarket?.('R_10', 'V10', makeHistory(70), 1_000);
+
+        const signal = makeSignal(1_070 * 60 + 30, 'trace-no-opinion');
+        controller.observeSignals?.([signal]);
+        expect(controller.assessQualifiedSignal?.(signal, null)).toBeNull();
+
+        expect(service.getTransparencyReport().recentDecisions[0].influenceDecision).toEqual({
+            action: 'baseline',
+            state: 'no_opinion',
+            reasons: ['No current promoted evidence qualified to alter this APD signal.'],
+            reliability: null,
+            sampleCount: 0,
+            recommendedBarrier: null,
+        });
     });
 
     it('contract-semantic table matches the committed engine semantics exactly', () => {

@@ -263,10 +263,17 @@ describe('Super Intelligence — hypothesis engine and promotion governance', ()
             intelligenceAgeMs: 3_600_000,
             walletLine: 'balance 100.00 USD',
             researchPriorities: ['priority-1'],
+            capitalAudit: ['cash 100.00 USD'],
+            influenceAudit: ['baseline decision'],
+            balanceMovements: ['balance 100.00 -> 101.00'],
         });
         expect(markdown).toContain('# Super Intelligence Journal');
         expect(markdown).toContain('Archived weeks');
         expect(markdown).toContain('priority-1');
+        expect(markdown).toContain('No Demo or real account funds are used');
+        expect(markdown).toContain('## Virtual capital audit');
+        expect(markdown).toContain('## Recent influence decisions');
+        expect(markdown).toContain('## Recent virtual balance movements');
     });
 
     it('timeline milestones stay bounded', () => {

@@ -1936,6 +1936,9 @@ const AutoPatternDetector = mobxObserver(() => {
                     {superReport.enabled &&
                         (() => {
                             const t = superIntelligenceService.getTransparencyReport();
+                            const latestPolicy = [...t.policyPortfolio.records].sort(
+                                (left, right) => right.lastSelected - left.lastSelected
+                            )[0];
                             return (
                                 <>
                                     <div className='apd-intel__decision'>
@@ -1948,9 +1951,15 @@ const AutoPatternDetector = mobxObserver(() => {
                                     </div>
 
                                     <div className='apd-intel__decision'>
-                                        <strong className='apd-intel__decision-status'>Virtual Research Account</strong>
+                                        <strong className='apd-intel__decision-status'>
+                                            Virtual Research Account · Simulation only
+                                        </strong>
+                                        <small className='apd-intel__virtual-notice'>
+                                            Uses virtual funds only. It never debits Demo or real accounts. Research
+                                            results do not guarantee future performance.
+                                        </small>
                                         <label>
-                                            Starting research capital
+                                            Starting capital for the next research cycle
                                             <APDNumericInput
                                                 min='1'
                                                 max='100000'
@@ -1964,16 +1973,54 @@ const AutoPatternDetector = mobxObserver(() => {
                                                 }}
                                             />
                                         </label>
+                                        <div
+                                            className='apd-intel__capital-metrics'
+                                            aria-label='Virtual research capital'
+                                        >
+                                            <div>
+                                                <span>Policy state</span>
+                                                <strong>{t.capital.state.replace('_', ' ')}</strong>
+                                            </div>
+                                            <div>
+                                                <span>Virtual cash</span>
+                                                <strong>{`${(t.capital.cashCents / 100).toFixed(2)} USD`}</strong>
+                                            </div>
+                                            <div>
+                                                <span>Reserved exposure</span>
+                                                <strong>{`${(t.capital.reservedCents / 100).toFixed(2)} USD`}</strong>
+                                            </div>
+                                            <div>
+                                                <span>Virtual equity</span>
+                                                <strong>{`${(t.capital.equityCents / 100).toFixed(2)} USD`}</strong>
+                                            </div>
+                                            <div>
+                                                <span>Realized P/L</span>
+                                                <strong>{`${(t.capital.realizedPnlCents / 100).toFixed(2)} USD`}</strong>
+                                            </div>
+                                            <div>
+                                                <span>Current drawdown</span>
+                                                <strong>{`${(t.capital.drawdownBasisPoints / 100).toFixed(2)}%`}</strong>
+                                            </div>
+                                            <div>
+                                                <span>Current risk budget</span>
+                                                <strong>{`${(t.capital.riskBudgetCents / 100).toFixed(2)} USD`}</strong>
+                                            </div>
+                                            <div>
+                                                <span>Open virtual positions</span>
+                                                <strong>{t.capital.openReservations.length}</strong>
+                                            </div>
+                                        </div>
                                         <small>
-                                            {`Balance ${t.wallet.cycle.balance.toFixed(2)} USD of ${t.wallet.configuredCapital.toFixed(
-                                                2
-                                            )} · HWM ${t.wallet.cycle.highWaterMark.toFixed(2)} · Max drawdown ${(
-                                                t.wallet.cycle.maxDrawdown * 100
-                                            ).toFixed(1)}%`}
+                                            {`Cycle #${t.wallet.cycle.cycleNumber} · start ${t.wallet.cycle.startingCapital.toFixed(2)} USD · HWM ${t.wallet.cycle.highWaterMark.toFixed(2)} · max drawdown ${(t.wallet.cycle.maxDrawdown * 100).toFixed(1)}% · ${t.wallet.cycle.wins}W/${t.wallet.cycle.losses}L · stewardship ${t.stewardship.toFixed(2)}`}
                                         </small>
-                                        <small>
-                                            {`Cycle #${t.wallet.cycle.cycleNumber} · ${t.wallet.cycle.wins}W / ${t.wallet.cycle.losses}L · lifetime ${t.wallet.lifetimeWins}W/${t.wallet.lifetimeLosses}L · stewardship ${t.stewardship.toFixed(2)}`}
-                                        </small>
+                                        {t.capital.haltReason && (
+                                            <small className='apd-intel__capital-alert'>{`Virtual capital halted: ${t.capital.haltReason.replaceAll('_', ' ')}.`}</small>
+                                        )}
+                                        {!t.capital.invariants.valid && (
+                                            <small className='apd-intel__capital-alert'>
+                                                Virtual accounting invariant failed. New sandbox positions are blocked.
+                                            </small>
+                                        )}
                                         <div className='apd-intel__actions'>
                                             <button
                                                 type='button'
@@ -2000,6 +2047,64 @@ const AutoPatternDetector = mobxObserver(() => {
                                                 <Download size={15} /> Export JSON
                                             </button>
                                         </div>
+                                        <details className='apd-intel__advanced'>
+                                            <summary>Advanced research evidence</summary>
+                                            <div className='apd-intel__advanced-body'>
+                                                <small>
+                                                    {`Accounting: ${t.capital.invariants.valid ? 'valid' : 'failed'} · exposure ${(t.capital.exposure.totalCents / 100).toFixed(2)} USD across ${Object.keys(t.capital.exposure.byMarketCents).length} market(s).`}
+                                                </small>
+                                                <small>
+                                                    {latestPolicy
+                                                        ? `Latest sandbox policy: ${latestPolicy.kind} · stake ${latestPolicy.state.currentStake.toFixed(2)} · cycle ${latestPolicy.state.cycleNumber} · ${latestPolicy.state.inRecovery ? 'recovery active' : 'normal'} · ${latestPolicy.performance.trades} settled sample(s).`
+                                                        : 'No sandbox money-management policy has been selected yet.'}
+                                                </small>
+                                                <small>
+                                                    {`Exact economic evidence: ${t.economicEvidence.strategies.length} strategy record(s) · ${t.economicEvidence.policies.length} policy record(s).`}
+                                                </small>
+                                                {t.latestStrategyCandidate && (
+                                                    <small>{`Latest candidate: ${t.latestStrategyCandidate.symbol} ${t.latestStrategyCandidate.kind} · ${t.latestStrategyCandidate.status} · ${t.latestStrategyCandidate.virtualTrades} virtual trade(s) · return ${t.latestStrategyCandidate.virtualReturn.toFixed(2)} USD.`}</small>
+                                                )}
+
+                                                <details className='apd-intel__ledger'>
+                                                    <summary>
+                                                        Recent influence decisions ({t.recentDecisions.length})
+                                                    </summary>
+                                                    {t.recentDecisions.length ? (
+                                                        <div className='apd-intel__ledger-list'>
+                                                            {t.recentDecisions.map(trace => (
+                                                                <div
+                                                                    className='apd-intel__audit-row'
+                                                                    key={`${trace.activationId}:${trace.createdAt}`}
+                                                                >
+                                                                    <strong>{`${trace.symbol} · ${trace.kind.toUpperCase()} ${trace.proposedBarrier ?? ''}`}</strong>
+                                                                    <span>{`${trace.influenceDecision.action.replaceAll('_', ' ')} · ${trace.influenceDecision.state.replaceAll('_', ' ')} · ${trace.executed ? 'executed' : 'not executed'} · ${trace.outcome}`}</span>
+                                                                    <small>
+                                                                        {trace.influenceDecision.reasons.join(' ')}
+                                                                    </small>
+                                                                </div>
+                                                            ))}
+                                                        </div>
+                                                    ) : (
+                                                        <small>
+                                                            No qualified APD decisions have been reviewed yet.
+                                                        </small>
+                                                    )}
+                                                </details>
+
+                                                <details className='apd-intel__ledger'>
+                                                    <summary>System audit events ({t.auditLog.length})</summary>
+                                                    {t.auditLog.length ? (
+                                                        <div className='apd-intel__audit-log'>
+                                                            {t.auditLog.map((entry, index) => (
+                                                                <small key={`${entry}:${index}`}>{entry}</small>
+                                                            ))}
+                                                        </div>
+                                                    ) : (
+                                                        <small>No Super Intelligence audit events yet.</small>
+                                                    )}
+                                                </details>
+                                            </div>
+                                        </details>
                                         <details className='apd-intel__ledger'>
                                             <summary>Virtual trade journal ({t.ledger.length})</summary>
                                             {t.ledger.length ? (
@@ -2009,10 +2114,9 @@ const AutoPatternDetector = mobxObserver(() => {
                                                             <strong>{`${entry.symbol} · ${entry.kind.toUpperCase()}`}</strong>
                                                             <span>{`${entry.win ? 'Won' : 'Lost'} · stake ${entry.stake.toFixed(2)} · P/L ${entry.pnl.toFixed(2)} USD`}</span>
                                                             <small>
-                                                                {entry.payoutRate === undefined ||
-                                                                entry.payoutRate === null
+                                                                {!entry.quote
                                                                     ? `Legacy entry · balance ${entry.balanceAfter.toFixed(2)} USD`
-                                                                    : `Quoted return ${(entry.payoutRate * 100).toFixed(1)}% · balance ${entry.balanceAfter.toFixed(2)} USD`}
+                                                                    : `Exact proposal: ask ${entry.quote.askPrice.toFixed(2)} · payout ${entry.quote.payout.toFixed(2)} · net win ${entry.quote.netWin.toFixed(2)} ${entry.quote.currency} · balance ${entry.balanceBefore.toFixed(2)} → ${entry.balanceAfter.toFixed(2)} · policy ${entry.policyKind ?? 'fixed-risk'}`}
                                                             </small>
                                                         </div>
                                                     ))}

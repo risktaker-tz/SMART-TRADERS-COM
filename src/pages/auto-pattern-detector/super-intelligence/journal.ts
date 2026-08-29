@@ -93,6 +93,9 @@ export interface JournalRenderContext {
     intelligenceAgeMs: number;
     walletLine: string;
     researchPriorities: string[];
+    capitalAudit: string[];
+    influenceAudit: string[];
+    balanceMovements: string[];
 }
 
 export const renderWeeklyJournalMarkdown = (
@@ -105,6 +108,9 @@ export const renderWeeklyJournalMarkdown = (
     lines.push('');
     lines.push(`Status: ${context.statusLabel} · Active learning time: ${formatDuration(context.intelligenceAgeMs)}`);
     lines.push(`Virtual research account: ${context.walletLine}`);
+    lines.push(
+        'Virtual-only research. No Demo or real account funds are used, and simulated results do not guarantee future performance.'
+    );
     lines.push('');
     lines.push('## Table of contents');
     journal.sections.forEach(section => lines.push(`- ${section.date}`));
@@ -112,9 +118,13 @@ export const renderWeeklyJournalMarkdown = (
     lines.push('');
     journal.sections.forEach(section => {
         lines.push(`## ${section.date}`);
-        lines.push(`- Active learning: ${formatDuration(section.activeLearningMs)} across ${section.marketsObserved} market(s)`);
+        lines.push(
+            `- Active learning: ${formatDuration(section.activeLearningMs)} across ${section.marketsObserved} market(s)`
+        );
         lines.push(`- Hypotheses opened/rejected: ${section.hypothesesOpened}/${section.hypothesesRejected}`);
-        lines.push(`- Knowledge promoted/demoted-retired: ${section.knowledgePromoted}/${section.knowledgeDemotedRetired}`);
+        lines.push(
+            `- Knowledge promoted/demoted-retired: ${section.knowledgePromoted}/${section.knowledgeDemotedRetired}`
+        );
         if (section.discoveries.length) {
             lines.push('- Discoveries:');
             section.discoveries.forEach(discovery => lines.push(`  - ${discovery}`));
@@ -125,6 +135,21 @@ export const renderWeeklyJournalMarkdown = (
     if (context.researchPriorities.length) {
         lines.push('## Research priorities');
         context.researchPriorities.forEach(priority => lines.push(`- ${priority}`));
+        lines.push('');
+    }
+    if (context.capitalAudit.length) {
+        lines.push('## Virtual capital audit');
+        context.capitalAudit.forEach(item => lines.push(`- ${item}`));
+        lines.push('');
+    }
+    if (context.influenceAudit.length) {
+        lines.push('## Recent influence decisions');
+        context.influenceAudit.forEach(item => lines.push(`- ${item}`));
+        lines.push('');
+    }
+    if (context.balanceMovements.length) {
+        lines.push('## Recent virtual balance movements');
+        context.balanceMovements.forEach(item => lines.push(`- ${item}`));
         lines.push('');
     }
     return lines.join('\n');

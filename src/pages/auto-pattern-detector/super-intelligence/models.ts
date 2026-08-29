@@ -200,6 +200,15 @@ export interface SuperRecommendation {
     trigger?: TriggerRecommendation;
 }
 
+export interface InfluenceAuditDecision {
+    action: 'learning_only' | 'baseline' | SuperRecommendation['action'];
+    state: InfluenceState | 'learning_only' | 'no_opinion';
+    reasons: readonly string[];
+    reliability: number | null;
+    sampleCount: number;
+    recommendedBarrier: number | null;
+}
+
 // ── Virtual research account (document sections 39-47) ──
 
 export interface ResearchCycle {
@@ -346,6 +355,8 @@ export interface DecisionTrace {
     executed: boolean;
     recovery: boolean;
     appliedBarrier: number | null;
+    /** Bounded, in-memory explanation of what optional influence decided. */
+    influenceDecision: InfluenceAuditDecision;
     epoch: number;
     createdAt: number;
     outcome: 'win' | 'loss' | 'pending' | 'not_executed';

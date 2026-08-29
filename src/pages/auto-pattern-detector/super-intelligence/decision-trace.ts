@@ -61,9 +61,15 @@ export const DECISION_TRACE_SCHEMA_VERSION = SUPER_INTELLIGENCE_SCHEMA_VERSION;
  * the fact, which structurally enforces the no-look-ahead rule — outcomes
  * attach through explicit later updates of the two label fields only.
  */
-export const createDecisionTrace = (seed: Omit<DecisionTrace, 'schemaVersion' | 'createdAt' | 'outcome'>): DecisionTrace =>
+export const createDecisionTrace = (
+    seed: Omit<DecisionTrace, 'schemaVersion' | 'createdAt' | 'outcome'>
+): DecisionTrace =>
     Object.freeze({
         ...seed,
+        influenceDecision: Object.freeze({
+            ...seed.influenceDecision,
+            reasons: Object.freeze([...seed.influenceDecision.reasons]),
+        }),
         schemaVersion: DECISION_TRACE_SCHEMA_VERSION,
         createdAt: Date.now(),
         outcome: seed.executed ? 'pending' : 'not_executed',

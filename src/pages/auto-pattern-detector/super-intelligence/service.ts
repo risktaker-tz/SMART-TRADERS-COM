@@ -27,7 +27,9 @@ import {
 import {
     CAPS,
     type ContextFingerprint,
+    type DecisionTrace,
     type HypothesisRecord,
+    type InfluenceAuditDecision,
     type IntelligenceAgeState,
     type KnowledgeObject,
     type LedgerEntry,
@@ -352,6 +354,8 @@ export class SuperIntelligenceService {
         currentCycleTrades: number;
         latestStrategyCandidate: StrategyCandidateRecord | null;
         ledger: LedgerEntry[];
+        recentDecisions: DecisionTrace[];
+        auditLog: string[];
     } {
         let specialists = 0;
         this.workers.forEach(worker => {
@@ -406,6 +410,8 @@ export class SuperIntelligenceService {
             currentCycleTrades: wallet.cycle.trades,
             latestStrategyCandidate: this.strategyCandidates[this.strategyCandidates.length - 1] ?? null,
             ledger: this.ledger.all().slice(-20).reverse(),
+            recentDecisions: this.recentDecisionTraces(),
+            auditLog: this.auditLog.slice(-20).reverse(),
         };
     }
 
@@ -783,7 +789,17 @@ export class SuperIntelligenceService {
         const fingerprint = this.fingerprintFor(worker);
         this.captureTrace(worker, signal, amiState, true);
 
-        if (!this.isDecisionInfluenceEnabled()) return null;
+        if (!this.isDecisionInfluenceEnabled()) {
+            this.updateTraceInfluence(worker, signal.activationId, {
+                action: 'learning_only',
+                state: 'learning_only',
+                reasons: ['Decision Influence was off; the qualified APD signal remained unchanged.'],
+                reliability: null,
+                sampleCount: 0,
+                recommendedBarrier: null,
+            });
+            return null;
+        }
 
         const specialistKey = `${signal.market}|${signal.target.kind}`;
         const specialist = worker.specialists.get(signal.target.kind);
@@ -795,7 +811,26 @@ export class SuperIntelligenceService {
             allowHighRiskContractInfluence: this.settings.allowHighRiskContractInfluence,
             isUserEnabledTarget: (kind, barrier) => this.enabledPredictionKeys.has(`${kind}:${barrier ?? 'family'}`),
         });
-        if (!recommendation) return null;
+        if (!recommendation) {
+            this.updateTraceInfluence(worker, signal.activationId, {
+                action: 'baseline',
+                state: 'no_opinion',
+                reasons: ['No current promoted evidence qualified to alter this APD signal.'],
+                reliability: null,
+                sampleCount: 0,
+                recommendedBarrier: null,
+            });
+            return null;
+        }
+
+        this.updateTraceInfluence(worker, signal.activationId, {
+            action: recommendation.action,
+            state: recommendation.state,
+            reasons: [...recommendation.reasons],
+            reliability: recommendation.reliability,
+            sampleCount: recommendation.sampleCount,
+            recommendedBarrier: recommendation.trigger?.recommendedBarrier ?? null,
+        });
 
         if (recommendation.action === 'avoid_shadow') {
             const evalKey = this.selfEval.keyFor(this.loginId, signal.market, signal.target.kind);
@@ -902,10 +937,44 @@ export class SuperIntelligenceService {
             executed: false,
             recovery: Boolean(signal.isRecovery),
             appliedBarrier: null,
+            influenceDecision: {
+                action: this.isDecisionInfluenceEnabled() ? 'baseline' : 'learning_only',
+                state: this.isDecisionInfluenceEnabled() ? 'no_opinion' : 'learning_only',
+                reasons: [
+                    this.isDecisionInfluenceEnabled()
+                        ? 'Awaiting optional influence review.'
+                        : 'Decision Influence was off; this trace is learning-only.',
+                ],
+                reliability: null,
+                sampleCount: 0,
+                recommendedBarrier: null,
+            },
             epoch: signal.epoch,
         });
         worker.captureTrace(trace);
         return trace;
+    }
+
+    private updateTraceInfluence(
+        worker: SuperMarketWorker,
+        activationId: string,
+        influenceDecision: InfluenceAuditDecision
+    ): void {
+        const traceIndex = worker.traces.findIndex(candidate => candidate.activationId === activationId);
+        if (traceIndex < 0) return;
+        worker.traces[traceIndex] = Object.freeze({
+            ...worker.traces[traceIndex],
+            influenceDecision: Object.freeze({
+                ...influenceDecision,
+                reasons: Object.freeze([...influenceDecision.reasons]),
+            }),
+        });
+    }
+
+    private recentDecisionTraces(limit = 20): DecisionTrace[] {
+        const traces: DecisionTrace[] = [];
+        this.workers.forEach(worker => traces.push(...worker.traces));
+        return traces.sort((left, right) => right.createdAt - left.createdAt).slice(0, Math.max(0, limit));
     }
 
     private fingerprintFor(worker: SuperMarketWorker): ContextFingerprint | null {
@@ -1818,6 +1887,9 @@ export class SuperIntelligenceService {
             this.guarded(() => {
                 const journal = ensureCurrentWeek(this.journalStore, Date.now());
                 const wallet = this.account.getState();
+                const capital = this.capital.snapshot();
+                const decisions = this.recentDecisionTraces();
+                const movements = this.ledger.all().slice(-20).reverse();
                 return renderWeeklyJournalMarkdown(journal, this.journalStore.archived, {
                     statusLabel: this.getStatusReport().statusLabel,
                     intelligenceAgeMs: this.age.totalActiveMs,
@@ -1825,6 +1897,28 @@ export class SuperIntelligenceService {
                         `starting ${wallet.configuredCapital.toFixed(2)} USD · balance ${wallet.cycle.balance.toFixed(2)} USD · ` +
                         `cycle #${wallet.cycle.cycleNumber} · HWM ${wallet.cycle.highWaterMark.toFixed(2)} · max DD ${(wallet.cycle.maxDrawdown * 100).toFixed(1)}%`,
                     researchPriorities: this.researchPriorities(),
+                    capitalAudit: [
+                        `State ${capital.state}${capital.haltReason ? ` (${capital.haltReason})` : ''}`,
+                        `Cash ${(capital.cashCents / 100).toFixed(2)} USD · reserved ${(capital.reservedCents / 100).toFixed(2)} USD · equity ${(capital.equityCents / 100).toFixed(2)} USD`,
+                        `Realized P/L ${(capital.realizedPnlCents / 100).toFixed(2)} USD · current drawdown ${(capital.drawdownBasisPoints / 100).toFixed(2)}% · risk budget ${(capital.riskBudgetCents / 100).toFixed(2)} USD`,
+                        `Open virtual positions ${capital.openReservations.length} · accounting invariants ${capital.invariants.valid ? 'valid' : 'FAILED'}`,
+                    ],
+                    influenceAudit: decisions.map(trace => {
+                        const decision = trace.influenceDecision;
+                        const barrier = trace.proposedBarrier === null ? 'family' : String(trace.proposedBarrier);
+                        const recommendation =
+                            decision.recommendedBarrier === null
+                                ? ''
+                                : ` · recommended barrier ${decision.recommendedBarrier}`;
+                        return `${new Date(trace.createdAt).toISOString()} · ${trace.symbol} ${trace.kind} ${barrier} · ${decision.action}/${decision.state}${recommendation} · executed ${trace.executed ? 'yes' : 'no'} · outcome ${trace.outcome} · ${decision.reasons.join(' ')}`;
+                    }),
+                    balanceMovements: movements.map(entry => {
+                        const quote = entry.quote;
+                        const exactTerms = quote
+                            ? `ask ${quote.askPrice.toFixed(2)}, payout ${quote.payout.toFixed(2)}, net win ${quote.netWin.toFixed(2)} ${quote.currency}`
+                            : 'legacy entry without retained proposal terms';
+                        return `${new Date(entry.at).toISOString()} · ${entry.symbol} ${entry.kind} · ${exactTerms} · P/L ${entry.pnl.toFixed(2)} · balance ${entry.balanceBefore.toFixed(2)} -> ${entry.balanceAfter.toFixed(2)} · policy ${entry.policyKind ?? 'legacy'}`;
+                    }),
                 });
             }) ?? ''
         );
