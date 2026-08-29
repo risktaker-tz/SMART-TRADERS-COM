@@ -38,7 +38,11 @@ const marginFor = (samples: number): number => (samples >= 120 ? 0.08 : samples 
  * candidates: within a shared context, an alternative digit subject whose
  * Wilson lower bound beats the studied subject by a sample-size-aware margin.
  */
-export const generateHypothesisSeeds = (specialist: SpecialistRuntime, symbol: string, loginId: string): HypothesisSeed[] => {
+export const generateHypothesisSeeds = (
+    specialist: SpecialistRuntime,
+    symbol: string,
+    loginId: string
+): HypothesisSeed[] => {
     const seeds: HypothesisSeed[] = [];
     specialist.buckets.forEach(bucket => {
         if (bucket.subject === 'family') return;
@@ -100,15 +104,11 @@ export const challengeHypothesis = (
     at: number
 ): 'supported' | 'rejected' | null => {
     if (hypothesis.status === 'promoted' || hypothesis.status === 'retired') return null;
-    const candidateBucket = specialist.buckets.get(
-        bucketKeyOf(hypothesis.contextKey, hypothesis.proposedSubject)
-    );
+    const candidateBucket = specialist.buckets.get(bucketKeyOf(hypothesis.contextKey, hypothesis.proposedSubject));
     // The baseline arm may not exist yet (or was evicted) — absence simply
     // means the candidate must stand on its own validation evidence.
     if (!candidateBucket) return null;
-    const baselineBucket = specialist.buckets.get(
-        bucketKeyOf(hypothesis.contextKey, hypothesis.baselineSubject)
-    );
+    const baselineBucket = specialist.buckets.get(bucketKeyOf(hypothesis.contextKey, hypothesis.baselineSubject));
 
     const discovery = candidateBucket.recent.filter(entry => entry.at < hypothesis.createdAt);
     const validation = candidateBucket.recent.filter(entry => entry.at >= hypothesis.createdAt);
@@ -144,9 +144,7 @@ export const challengeHypothesis = (
     const rateOf = (window: typeof validation): number | null =>
         window.length ? window.filter(entry => entry.win).length / window.length : null;
     const stability =
-        firstHalf.length && secondHalf.length
-            ? 1 - Math.abs((rateOf(firstHalf) ?? 0) - (rateOf(secondHalf) ?? 0))
-            : 0;
+        firstHalf.length && secondHalf.length ? 1 - Math.abs((rateOf(firstHalf) ?? 0) - (rateOf(secondHalf) ?? 0)) : 0;
 
     const beatsBaseline = baselineRate === null || validationRate > baselineRate;
     if (
@@ -189,7 +187,9 @@ export const generateStrategyCandidates = (
         const field = FAMILY_TRIGGER_FIELDS[kind];
         if (!field.hasDigitField) return;
         const dominant = [...group].sort(
-            (left, right) => right.validationWins / Math.max(1, right.validationSamples) - left.validationWins / Math.max(1, left.validationSamples)
+            (left, right) =>
+                right.validationWins / Math.max(1, right.validationSamples) -
+                left.validationWins / Math.max(1, left.validationSamples)
         )[0];
         const id = `strategy:${symbol}:${kind}:${dominant.proposedSubject}`;
         if (existingIds.has(id)) return;
@@ -205,6 +205,7 @@ export const generateStrategyCandidates = (
             virtualTrades: 0,
             virtualWins: 0,
             virtualReturn: 0,
+            virtualPeakReturn: 0,
             maxDrawdown: 0,
             status: 'candidate',
             createdAt: at,

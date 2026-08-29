@@ -1,7 +1,9 @@
 import type { APDConfig, APDSignal, APDTick } from '../types';
 import type { VirtualProposalResult } from '../virtual-proposal';
 import { CapitalSteward, type CapitalStewardConfig, type CapitalStewardSnapshot } from './sandbox/capital-steward';
+import { SandboxEconomicEvaluator, type SandboxEconomicSnapshot } from './sandbox/economic-evaluator';
 import { makeLedgerEntry, VirtualLedger } from './sandbox/ledger';
+import { SandboxPolicyPortfolio, type SandboxPolicyPortfolioSnapshot } from './sandbox/policy-portfolio';
 import { DEFAULT_RESEARCH_CAPITAL, VirtualResearchAccount } from './sandbox/virtual-account';
 import { createDecisionTrace } from './decision-trace';
 import { CAPITAL_FLOOR, MIN_RECENT_SAMPLES, recencyWeight } from './evidence';
@@ -80,6 +82,11 @@ interface PendingArm {
     balanceBefore: number;
     cycleNumber: number;
     hypothesisId: string | null;
+    strategyId: string;
+    policyId: string | null;
+    policyKind: string | null;
+    policyRevision: number | null;
+    estimatedWinProbability: number;
     knowledgeIds: string[];
     contextKey: string;
     appliedAt: number;
@@ -163,6 +170,8 @@ export class SuperIntelligenceService {
 
     private account = new VirtualResearchAccount();
     private capital = new CapitalSteward(capitalConfig(DEFAULT_RESEARCH_CAPITAL));
+    private policyPortfolio = new SandboxPolicyPortfolio(DEFAULT_RESEARCH_CAPITAL);
+    private economicEvaluator = new SandboxEconomicEvaluator();
     private readonly ledger = new VirtualLedger();
     private readonly selfEval = new SelfEvaluationLedger();
     private readonly journalStore: JournalStore = { current: null, archived: [] };
@@ -325,6 +334,8 @@ export class SuperIntelligenceService {
         avoidRegretShare: number | null;
         wallet: ReturnType<VirtualResearchAccount['getState']>;
         capital: CapitalStewardSnapshot;
+        policyPortfolio: SandboxPolicyPortfolioSnapshot;
+        economicEvidence: SandboxEconomicSnapshot;
         stewardship: number;
         currentCycleTrades: number;
         latestStrategyCandidate: StrategyCandidateRecord | null;
@@ -377,6 +388,8 @@ export class SuperIntelligenceService {
             avoidRegretShare: avoids ? regret / avoids : null,
             wallet,
             capital: this.capital.snapshot(),
+            policyPortfolio: this.policyPortfolio.snapshot(),
+            economicEvidence: this.economicEvaluator.snapshot(),
             stewardship: this.account.stewardship(),
             currentCycleTrades: wallet.cycle.trades,
             latestStrategyCandidate: this.strategyCandidates[this.strategyCandidates.length - 1] ?? null,
@@ -448,6 +461,8 @@ export class SuperIntelligenceService {
         this.journalStore.current = null;
         this.journalStore.archived = [];
         this.account = new VirtualResearchAccount();
+        this.policyPortfolio = new SandboxPolicyPortfolio(DEFAULT_RESEARCH_CAPITAL);
+        this.economicEvaluator = new SandboxEconomicEvaluator();
         this.ledger.clear();
         this.auditLog = [];
         this.lastRecommendationSummary = null;
@@ -983,8 +998,8 @@ export class SuperIntelligenceService {
         if (this.pendingArms.has(armId)) return;
         const cursor = worker.getStreamCursor();
         if (cursor.streamGeneration <= 0) return;
-        const stake = this.researchStake();
-        if (stake < CAPITAL_FLOOR) {
+        const maxRisk = this.researchStake();
+        if (maxRisk < CAPITAL_FLOOR) {
             const capital = this.capital.snapshot();
             if (capital.state === 'capital_halted') {
                 this.audit(
@@ -994,7 +1009,26 @@ export class SuperIntelligenceService {
             }
             return;
         }
-        const balanceBefore = this.capital.snapshot().equityCents / 100;
+        const capitalBefore = this.capital.snapshot();
+        const strategyId =
+            baseline === 'apd_original'
+                ? `${signal.market}|${signal.target.kind}|apd-original`
+                : hypothesisId || `${signal.market}|${signal.target.kind}|candidate`;
+        const policy = this.policyPortfolio.select({
+            strategyId,
+            role: baseline === 'apd_original' ? 'champion' : 'challenger',
+            virtualEquity: capitalBefore.equityCents / 100,
+            maxRisk,
+            minStake: CAPITAL_FLOOR,
+        });
+        if (!policy.decision.allowed) {
+            this.audit(
+                `SI_POLICY_REJECTED ${strategyId} ${policy.kind}; ${policy.decision.reason}, available risk ${policy.decision.availableRisk.toFixed(2)}.`
+            );
+            return;
+        }
+        const stake = policy.decision.stake;
+        const balanceBefore = capitalBefore.equityCents / 100;
         const fingerprint = worker.getFingerprint();
         const quoteRequestId = ++this.nextProposalRequestId;
         this.pendingArms.set(armId, {
@@ -1007,6 +1041,11 @@ export class SuperIntelligenceService {
             balanceBefore,
             cycleNumber: this.account.getState().cycle.cycleNumber,
             hypothesisId,
+            strategyId,
+            policyId: policy.policyId,
+            policyKind: policy.kind,
+            policyRevision: policy.stateRevision,
+            estimatedWinProbability: Math.max(0, Math.min(1, signal.confidence)),
             knowledgeIds: [],
             contextKey: fingerprint?.key ?? '',
             appliedAt: Date.now(),
@@ -1049,6 +1088,9 @@ export class SuperIntelligenceService {
             quote.symbol !== arm.symbol ||
             quote.kind !== arm.kind ||
             quote.barrier !== (typeof arm.subject === 'number' ? arm.subject : null) ||
+            quote.durationTicks !== this.durationTicks ||
+            Math.abs(quote.requestedStake - arm.stake) > 0.001 ||
+            !quote.currency ||
             !Number.isFinite(quote.askPrice) ||
             quote.askPrice <= 0 ||
             !Number.isFinite(quote.payout) ||
@@ -1200,6 +1242,11 @@ export class SuperIntelligenceService {
             balanceBefore: 0,
             cycleNumber: this.account.getState().cycle.cycleNumber,
             hypothesisId: null,
+            strategyId: `${signal.market}|${signal.target.kind}|shadow`,
+            policyId: null,
+            policyKind: null,
+            policyRevision: null,
+            estimatedWinProbability: Math.max(0, Math.min(1, signal.confidence)),
             knowledgeIds: [],
             contextKey: fingerprint?.key ?? '',
             appliedAt: Date.now(),
@@ -1295,6 +1342,26 @@ export class SuperIntelligenceService {
         }
         const settlement = this.account.settleExact(win, arm.stake, arm.quote.payout);
         this.account.syncCapitalSnapshot(capitalSettlement.snapshot);
+        const exactPnl = capitalSettlement.value.pnlCents / 100;
+        const policyEvidence = arm.policyId ? this.policyPortfolio.settle(arm.policyId, win, exactPnl) : null;
+        if (arm.policyId && !policyEvidence) {
+            this.audit(`SI_POLICY_EVIDENCE_REJECTED missing policy ${arm.policyId}; capital settlement remains valid.`);
+        }
+        const economicEvidence = arm.policyId
+            ? this.economicEvaluator.record({
+                  experimentId: arm.sourceActivationId,
+                  role: arm.baseline === 'apd_original' ? 'champion' : 'challenger',
+                  strategyId: arm.strategyId,
+                  policyId: arm.policyId,
+                  estimatedWinProbability: arm.estimatedWinProbability,
+                  askPrice: arm.quote.askPrice,
+                  payout: arm.quote.payout,
+                  won: win,
+              })
+            : true;
+        if (!economicEvidence) {
+            this.audit(`SI_ECONOMIC_EVIDENCE_REJECTED invalid exact terms for ${arm.strategyId}.`);
+        }
         const entry: LedgerEntry = makeLedgerEntry({
             cycleNumber: arm.cycleNumber,
             at: Date.now(),
@@ -1309,13 +1376,19 @@ export class SuperIntelligenceService {
             drawdown: settlement.drawdown,
             payoutRate: arm.quote.payoutRate,
             quote: arm.quote,
+            strategyId: arm.strategyId,
+            policyId: arm.policyId ?? undefined,
+            policyKind: arm.policyKind ?? undefined,
+            policyRevision: arm.policyRevision ?? undefined,
             baseline: arm.baseline === 'apd_original' ? 'apd_original' : 'candidate',
             knowledgeIds: arm.knowledgeIds,
         });
         this.ledger.append(entry);
 
         if (arm.hypothesisId) this.creditHypothesisValidation(arm.symbol, arm.kind, arm.hypothesisId, win);
-        if (arm.baseline === 'candidate') this.creditStrategyCandidates(arm.symbol, arm.kind, win);
+        if (arm.baseline === 'candidate') {
+            this.creditExactStrategyCandidate(arm.strategyId, win, exactPnl);
+        }
 
         if (capitalSettlement.snapshot.state === 'capital_halted') {
             this.timeline.add(
@@ -1328,7 +1401,7 @@ export class SuperIntelligenceService {
             );
         } else {
             this.audit(
-                `SI_VIRTUAL_POSITION_SETTLED ${arm.symbol} ${arm.kind}; ${win ? 'win' : 'loss'}, exact PnL ${(capitalSettlement.value.pnlCents / 100).toFixed(2)}.`
+                `SI_VIRTUAL_POSITION_SETTLED ${arm.symbol} ${arm.kind}; ${win ? 'win' : 'loss'}, exact PnL ${exactPnl.toFixed(2)}, policy ${arm.policyKind ?? 'none'}.`
             );
         }
         this.refreshJournalVirtualSummary();
@@ -1344,16 +1417,24 @@ export class SuperIntelligenceService {
         if (win) record.validationWins += 1;
     }
 
-    private creditStrategyCandidates(symbol: string, kind: string, win: boolean): void {
-        this.strategyCandidates
-            .filter(
-                candidate => candidate.symbol === symbol && candidate.kind === kind && candidate.status !== 'retired'
-            )
-            .forEach(candidate => {
-                candidate.virtualTrades += 1;
-                if (win) candidate.virtualWins += 1;
-                candidate.updatedAt = Date.now();
-            });
+    private creditExactStrategyCandidate(strategyId: string, win: boolean, exactPnl: number): void {
+        if (!Number.isFinite(exactPnl)) return;
+        const candidate = this.strategyCandidates.find(
+            record => record.id === strategyId && record.status !== 'retired'
+        );
+        if (!candidate) return;
+        const previousPeak = Number.isFinite(candidate.virtualPeakReturn)
+            ? (candidate.virtualPeakReturn as number)
+            : Math.max(0, candidate.virtualReturn);
+        candidate.virtualTrades += 1;
+        if (win) candidate.virtualWins += 1;
+        candidate.virtualReturn = Math.round((candidate.virtualReturn + exactPnl + Number.EPSILON) * 100) / 100;
+        candidate.virtualPeakReturn = Math.max(previousPeak, candidate.virtualReturn);
+        candidate.maxDrawdown = Math.max(
+            candidate.maxDrawdown,
+            (candidate.virtualPeakReturn as number) - candidate.virtualReturn
+        );
+        candidate.updatedAt = Date.now();
     }
 
     // ── Minute pipeline ──
@@ -1789,6 +1870,8 @@ export class SuperIntelligenceService {
             this.auditLog = [];
             this.account = new VirtualResearchAccount();
             this.rebuildCapitalSteward();
+            this.policyPortfolio = new SandboxPolicyPortfolio(DEFAULT_RESEARCH_CAPITAL);
+            this.economicEvaluator = new SandboxEconomicEvaluator();
             this.workers.forEach(worker => {
                 worker.specialists.clear();
                 worker.traces.length = 0;
@@ -1824,6 +1907,7 @@ export class SuperIntelligenceService {
             const cycle = this.account.startNewCycle('manual_new_cycle');
             if (cycle) {
                 this.rebuildCapitalSteward();
+                this.policyPortfolio.startNewCapitalCycle(cycle.startingCapital);
                 this.timeline.add('cycle_reset', `Manual research cycle #${cycle.cycleNumber} started.`, Date.now());
                 this.notify(
                     `New research cycle #${cycle.cycleNumber} started at ${cycle.startingCapital.toFixed(2)} USD.`
@@ -1893,6 +1977,8 @@ export class SuperIntelligenceService {
             timeline: this.timeline.all(),
             age: { ...this.age },
             selfEval: this.selfEval.all(),
+            policyPortfolio: this.policyPortfolio.snapshot(),
+            economicEvidence: this.economicEvaluator.snapshot(),
         };
     }
 
@@ -1907,6 +1993,11 @@ export class SuperIntelligenceService {
         this.strategyCandidates = (file.strategyCandidates ?? []).slice(-CAPS.STRATEGY_CANDIDATES);
         this.account = new VirtualResearchAccount(file.wallet ?? null);
         this.rebuildCapitalSteward();
+        this.policyPortfolio = new SandboxPolicyPortfolio(
+            this.account.getState().cycle.startingCapital,
+            file.policyPortfolio ?? null
+        );
+        this.economicEvaluator = new SandboxEconomicEvaluator(file.economicEvidence ?? null);
         this.ledger.restore(file.ledgerTail ?? []);
         this.journalStore.current = file.journalCurrent ?? null;
         this.journalStore.archived = (file.journalArchived ?? []).slice(-CAPS.JOURNAL_ARCHIVED_WEEKS);

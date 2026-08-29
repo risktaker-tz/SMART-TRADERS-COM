@@ -1,5 +1,6 @@
 import type { APDSignal, APDTick } from '../../types';
 import type { VirtualProposalResult } from '../../virtual-proposal';
+import type { StrategyCandidateRecord } from '../models';
 import { SuperIntelligenceService, type SuperIntelligenceServiceDependencies } from '../service';
 import { type SuperArmResolution, SuperMarketWorker } from '../specialists';
 
@@ -164,6 +165,124 @@ describe('Super Intelligence atomic virtual lifecycle', () => {
             reservedCents: 0,
             equityCents: 10_180,
             realizedPnlCents: 180,
+        });
+    });
+
+    it('assigns candidate strategies an independent MM policy and records exact policy evidence', async () => {
+        const pendingQuote = deferred<VirtualProposalResult>();
+        const service = await makeService(() => pendingQuote.promise);
+        services.push(service);
+        const privateService = service as unknown as {
+            workers: Map<string, SuperMarketWorker>;
+            openSandboxArm: (
+                worker: SuperMarketWorker,
+                source: APDSignal,
+                barrier: number,
+                baseline: 'candidate',
+                hypothesisId: string
+            ) => void;
+        };
+        privateService.openSandboxArm(
+            privateService.workers.get('R_10')!,
+            signal('candidate-policy'),
+            4,
+            'candidate',
+            'hypothesis-independent'
+        );
+        pendingQuote.resolve(
+            quote('proposal-candidate', {
+                requestedStake: 1.25,
+                askPrice: 1.25,
+                payout: 2.25,
+                netWin: 1,
+                payoutRate: 0.8,
+                breakEvenWinRate: 1.25 / 2.25,
+            })
+        );
+        await flushPromises();
+        service
+            .getController()
+            .observeTick?.({ symbol: 'R_10', displayName: 'V10', tick: { epoch: 102, price: 1_000.09, digit: 9 } });
+
+        const ledger = service.getTransparencyReport().ledger;
+        expect(ledger).toHaveLength(1);
+        expect(ledger[0]).toMatchObject({
+            strategyId: 'hypothesis-independent',
+            policyKind: 'percentage-equity',
+            pnl: 1,
+        });
+        const policy = service
+            .getTransparencyReport()
+            .policyPortfolio.records.find(record => record.policyId === ledger[0].policyId);
+        expect(policy).toMatchObject({
+            strategyId: 'hypothesis-independent',
+            kind: 'percentage-equity',
+            performance: { trades: 1, wins: 1, losses: 0, pnl: 1 },
+        });
+        const report = service.getTransparencyReport();
+        expect(report.economicEvidence.strategies).toContainEqual(
+            expect.objectContaining({
+                strategyId: 'hypothesis-independent',
+                samples: 1,
+                normalizedReturn: 0.8,
+            })
+        );
+        expect(report.economicEvidence.policies).toContainEqual(
+            expect.objectContaining({
+                policyId: ledger[0].policyId,
+                samples: 1,
+                exactCost: 1.25,
+                exactPayoutCredited: 2.25,
+                realizedPnl: 1,
+            })
+        );
+    });
+
+    it('credits exact sandbox outcomes only to the strategy candidate that generated the arm', async () => {
+        const service = await makeService(async () => quote('unused'));
+        services.push(service);
+        const candidate = (id: string): StrategyCandidateRecord => ({
+            id,
+            loginId: 'CR-test',
+            symbol: 'R_10',
+            kind: 'over',
+            origin: 'innovation',
+            proposedSubject: 4,
+            policyVariant: 'sandbox',
+            hypothesisIds: [],
+            virtualTrades: 0,
+            virtualWins: 0,
+            virtualReturn: 0,
+            virtualPeakReturn: 0,
+            maxDrawdown: 0,
+            status: 'candidate',
+            createdAt: 1,
+            updatedAt: 1,
+            explanation: 'test candidate',
+        });
+        const exact = candidate('strategy-exact');
+        const sameMarketNeighbor = candidate('strategy-neighbor');
+        const privateService = service as unknown as {
+            strategyCandidates: StrategyCandidateRecord[];
+            creditExactStrategyCandidate: (strategyId: string, won: boolean, exactPnl: number) => void;
+        };
+        privateService.strategyCandidates = [exact, sameMarketNeighbor];
+
+        privateService.creditExactStrategyCandidate(exact.id, true, 0.8);
+        privateService.creditExactStrategyCandidate(exact.id, false, -1);
+
+        expect(exact).toMatchObject({
+            virtualTrades: 2,
+            virtualWins: 1,
+            virtualReturn: -0.2,
+            virtualPeakReturn: 0.8,
+            maxDrawdown: 1,
+        });
+        expect(sameMarketNeighbor).toMatchObject({
+            virtualTrades: 0,
+            virtualWins: 0,
+            virtualReturn: 0,
+            maxDrawdown: 0,
         });
     });
 

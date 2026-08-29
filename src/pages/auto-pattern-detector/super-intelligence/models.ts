@@ -10,6 +10,8 @@
 
 import type { APDPredictionKind } from '../types';
 import type { VirtualProposalResult } from '../virtual-proposal';
+import type { SandboxEconomicSnapshot } from './sandbox/economic-evaluator';
+import type { SandboxPolicyPortfolioSnapshot } from './sandbox/policy-portfolio';
 
 // ── Caps (hard bounds, enforced everywhere) ──
 
@@ -146,6 +148,8 @@ export interface StrategyCandidateRecord {
     virtualTrades: number;
     virtualWins: number;
     virtualReturn: number;
+    /** High-water mark for exact sandbox return; absent on legacy records. */
+    virtualPeakReturn?: number;
     maxDrawdown: number;
     status: HypothesisStatus;
     createdAt: number;
@@ -227,6 +231,11 @@ export interface LedgerEntry {
     payoutRate?: number | null;
     /** Exact proposal-only quote terms used by the virtual arm. */
     quote?: VirtualProposalResult | null;
+    /** Strategy and MM identities are deliberately independent. */
+    strategyId?: string;
+    policyId?: string;
+    policyKind?: string;
+    policyRevision?: number;
     baselineArm: 'apd_original' | 'candidate' | 'shadow';
     knowledgeIds: string[];
 }
@@ -291,6 +300,8 @@ export interface SuperIntelligenceDataFile {
     timeline: TimelineMilestone[];
     age: IntelligenceAgeState;
     selfEval?: Record<string, SelfEvalCounters>;
+    policyPortfolio?: SandboxPolicyPortfolioSnapshot;
+    economicEvidence?: SandboxEconomicSnapshot;
 }
 
 /** Compact in-memory-only decision trace (document section 8) — never persisted raw. */

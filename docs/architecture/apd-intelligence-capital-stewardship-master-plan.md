@@ -614,6 +614,16 @@ Gate: cash, reserve, payouts, PnL, and equity reconcile exactly after every gene
 - Separate strategy evidence from MM-policy evidence.
 - Add no-look-ahead replay tests.
 
+Implementation status (2026-08-29): complete.
+
+- Strategy quality and money-management performance now have separate stable identities and evidence records. Strategy returns are normalized by exact proposal cost; policy results retain exact-currency cost, credited payout, PnL, and drawdown.
+- Champion and challenger arms are paired by their originating experiment regardless of settlement order. The evaluator records uplift and regret without allowing an unresolved or duplicate arm to fabricate paired evidence.
+- Challenger policies are selected through a bounded deterministic portfolio covering percentage of current equity, add-after-loss, Martingale from base, compound win, compound loss, and compound recovery/reset. The capital steward's current-equity risk budget remains authoritative over every policy.
+- Percentage sizing is recalculated from current virtual equity for each selection. Add and Martingale derive from policy base stake, and compound recovery resets only after exact cycle PnL recovers.
+- Persisted policy and economic snapshots are strictly validated. Malformed identity, stake, recovery, counter, PnL, or drawdown records are discarded rather than trusted or silently repaired.
+- A settlement credits only the exact candidate and policy that generated the arm; candidates sharing a market or contract family receive no evidence.
+- Validation evidence: all 12 Super Intelligence suites passed with 96 tests. Focused policy/economic/accounting suites passed 51 tests. Touched-file ESLint, Prettier, and `git diff --check` passed.
+
 Gate: promotion decisions are invariant to event order and reject high-hit-rate negative-expectancy candidates.
 
 ### Phase 5 - Promotion governance
