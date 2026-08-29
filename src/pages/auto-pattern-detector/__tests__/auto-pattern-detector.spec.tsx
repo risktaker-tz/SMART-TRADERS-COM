@@ -166,6 +166,30 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         expect(screen.getByRole('checkbox', { name: 'Include 1-second indices' })).toBeChecked();
     });
 
+    it('keeps money management in the compact type, value, trigger, and count format', () => {
+        render(<AutoPatternDetector />);
+
+        const mmTypes = screen.getAllByRole('combobox', { name: 'MM type' }) as HTMLSelectElement[];
+        expect(mmTypes).toHaveLength(DEFAULT_APD_CONFIG.predictions.length);
+        expect(mmTypes.every(select => select.value === 'none')).toBe(true);
+        expect(screen.queryByRole('checkbox', { name: 'Apply money management' })).not.toBeInTheDocument();
+        expect(screen.queryByLabelText('Multiplier (X)')).not.toBeInTheDocument();
+        expect(screen.queryByLabelText('Apply')).not.toBeInTheDocument();
+        expect(screen.queryByLabelText('Activation count')).not.toBeInTheDocument();
+
+        fireEvent.change(mmTypes[0], { target: { value: 'martingale' } });
+
+        expect(screen.getByLabelText('Multiplier (X)')).toBeVisible();
+        expect(screen.getByLabelText('Apply')).toBeVisible();
+        expect(screen.getByLabelText('Activation count')).toBeVisible();
+
+        fireEvent.change(mmTypes[0], { target: { value: 'none' } });
+
+        expect(screen.queryByLabelText('Multiplier (X)')).not.toBeInTheDocument();
+        expect(screen.queryByLabelText('Apply')).not.toBeInTheDocument();
+        expect(screen.queryByLabelText('Activation count')).not.toBeInTheDocument();
+    });
+
     it('stops the APD immediately from its header control', async () => {
         render(<AutoPatternDetector />);
 
