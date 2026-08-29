@@ -691,6 +691,17 @@ Gate: users can audit every virtual balance movement and every influence decisio
 - Enable research for a small cohort before enabling influence.
 - Keep one-click rollback to the current APD path.
 
+Implementation status (2026-08-29):
+
+- Super Intelligence V2 is now release-controlled in the production APD host. The service starts fail-closed and preserves the prior unrestricted constructor behavior only for isolated library/test instances that do not opt into release control.
+- The release policy is administered through three existing `app_settings` values: a master sandbox switch, a research cohort and a separate influence cohort. The initial research cohort is restricted to the authorized Demo identity `DOT92632356` plus the `VRTC1` test fixture. The influence cohort is empty and must remain empty until the explicit human-approval gate in Section 21 is satisfied.
+- Cohort membership is evaluated by the same-origin `/api/apd-si-release` endpoint using the server's existing protected Supabase connection. The browser receives only normalized access booleans and never receives cohort lists. Service errors, invalid identities, rejected responses and network failures all fail closed.
+- The APD refreshes release access every 30 seconds while mounted and immediately after an in-app admin setting change. Turning off the master switch detaches Super Intelligence workers and shared-stream listeners, cancels pending virtual arms, clears runtime-only signal/session state and returns the user to baseline APD without deleting retained research evidence.
+- Research-only admission cannot enable Decision Influence, Auto Promotion or higher-risk influence even when older persisted toggles requested them. The visible controls are disabled and the status report reflects effective policy rather than persisted intent.
+- APD lifecycle bookkeeping remains available while the gate is closed so enabling Learning during an already-live APD session reuses the APD-owned canonical stream instead of opening a duplicate subscription. Hydration, tick analysis, signal analysis, virtual research and influence remain gated by their effective modes.
+- Deterministic soak evidence passed across 20 isolated markets and 1,200 ticks per market (24,000 delivered ticks): one subscription per market, no repeated subscription on scope refresh, no proposal request without a qualified signal, and zero remaining subscriptions/workers after rollback.
+- Verification evidence: the server release-policy suite passed 4/4 tests; the focused release/client/lifecycle suites passed 19/19 tests; the complete APD folder suite passed 37/37 suites and 309/309 tests; the production build completed successfully; `git diff --check` is clean. Touched-file ESLint reports zero errors with only the repository's two pre-existing APD hook-dependency warnings. Jest still reports the known open-handle warning after all assertions complete and therefore runs with `--forceExit`.
+
 Gate: all release criteria in Section 20 pass with documented evidence.
 
 ## 18. Validation Matrix

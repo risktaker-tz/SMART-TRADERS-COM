@@ -5,19 +5,31 @@ import { APD_STORAGE_KEY, DEFAULT_APD_CONFIG } from '../configuration';
 const mockJournalError = jest.fn();
 const mockRuntimeDependencies = jest.fn();
 const mockRuntimeStop = jest.fn();
+const mockGetReleaseAccess = jest.fn(async () => ({
+    sandboxAllowed: true,
+    researchAllowed: true,
+    influenceAllowed: false,
+    reason: 'available' as const,
+}));
+const mockClient = {
+    balance: 10000,
+    currency: 'USD',
+    loginid: 'VRTC1',
+};
+const mockJournal = { onError: mockJournalError };
 
 jest.mock('@/hooks/useStore', () => ({
     useStore: () => ({
-        client: {
-            balance: 10000,
-            currency: 'USD',
-            loginid: 'VRTC1',
-        },
-        journal: { onError: mockJournalError },
+        client: mockClient,
+        journal: mockJournal,
         run_panel: undefined,
         summary_card: undefined,
         transactions: undefined,
     }),
+}));
+
+jest.mock('../super-intelligence/release-client', () => ({
+    getSuperIntelligenceReleaseAccess: () => mockGetReleaseAccess(),
 }));
 
 jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: { api: undefined } }));
@@ -82,6 +94,7 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         mockJournalError.mockClear();
         mockRuntimeDependencies.mockClear();
         mockRuntimeStop.mockClear();
+        mockGetReleaseAccess.mockClear();
     });
 
     it('connects both optional intelligence controllers to the protected APD runtime', () => {
@@ -163,10 +176,12 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         expect(await screen.findByRole('button', { name: 'Start APD' })).toBeEnabled();
     });
 
-    it('labels the sandbox as virtual-only and keeps advanced evidence collapsed', () => {
+    it('labels the sandbox as virtual-only and keeps advanced evidence collapsed', async () => {
         render(<AutoPatternDetector />);
 
-        const superToggle = screen.getByRole('checkbox', { name: 'Super Intelligence' }) as HTMLInputElement;
+        const superToggle = (await screen.findByRole('checkbox', {
+            name: 'Super Intelligence',
+        })) as HTMLInputElement;
         const superSection = superToggle.closest('details');
         fireEvent.click(superSection?.querySelector('summary') as HTMLElement);
         if (!superToggle.checked) fireEvent.click(superToggle);

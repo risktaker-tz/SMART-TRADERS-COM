@@ -218,6 +218,27 @@ const PLATFORM_SETTING_GROUPS: TPlatformSettingGroup[] = [
                 description: 'Controls whether users can open Color Modes & Themes.',
                 inputType: 'checkbox',
             },
+            {
+                key: 'apd_si_v2_enabled',
+                label: 'APD Super Intelligence V2 sandbox',
+                description:
+                    'Master rollback switch. Turning this off immediately returns eligible users to baseline APD on their next policy refresh.',
+                inputType: 'checkbox',
+            },
+            {
+                key: 'apd_si_v2_research_cohort',
+                label: 'APD V2 research cohort',
+                description:
+                    'Comma-separated Deriv login IDs allowed to use the virtual research sandbox. Use * only for an intentional full release.',
+                placeholder: DEFAULT_APP_SETTINGS.apd_si_v2_research_cohort,
+            },
+            {
+                key: 'apd_si_v2_influence_cohort',
+                label: 'APD V2 influence cohort',
+                description:
+                    'Comma-separated subset of the research cohort allowed to arm Decision Influence. Keep empty until separately approved.',
+                placeholder: 'Disabled by default',
+            },
         ],
     },
     {

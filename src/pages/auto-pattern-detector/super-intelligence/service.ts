@@ -47,6 +47,12 @@ import {
     writeSuperIntelligenceSettings,
 } from './persistence';
 import { evaluatePromotionGate, promoteKnowledge, reviewPromotedKnowledge } from './promotion';
+import {
+    CLOSED_SUPER_INTELLIGENCE_RELEASE,
+    normalizeSuperIntelligenceReleaseAccess,
+    type SuperIntelligenceReleaseAccess,
+    UNRESTRICTED_SUPER_INTELLIGENCE_RELEASE,
+} from './release-policy';
 import { SelfEvaluationLedger } from './self-eval';
 import { SuperMarketWorker } from './specialists';
 import type {
@@ -131,6 +137,8 @@ export interface SuperIntelligenceServiceDependencies {
         durationTicks: number;
         stake: number;
     }) => Promise<VirtualProposalQuote>;
+    /** Production host starts fail-closed until its internal release policy resolves. */
+    releaseControlled?: boolean;
 }
 
 /**
@@ -190,8 +198,10 @@ export class SuperIntelligenceService {
     private lastResearchTickBySymbol = new Map<string, number>();
     private auditLog: string[] = [];
     private lastRecommendationSummary: string | null = null;
+    private releaseAccess: SuperIntelligenceReleaseAccess = { ...UNRESTRICTED_SUPER_INTELLIGENCE_RELEASE };
 
     constructor(private readonly dependencies: SuperIntelligenceServiceDependencies = {}) {
+        if (dependencies.releaseControlled) this.releaseAccess = { ...CLOSED_SUPER_INTELLIGENCE_RELEASE };
         this.rebuildCapitalSteward();
     }
 
@@ -213,6 +223,45 @@ export class SuperIntelligenceService {
     }
 
     // ── Mode transitions (Stage A contract preserved) ──
+
+    setReleaseAccess(access: SuperIntelligenceReleaseAccess): void {
+        const next = normalizeSuperIntelligenceReleaseAccess(access);
+        const previous = this.releaseAccess;
+        if (
+            previous.sandboxAllowed === next.sandboxAllowed &&
+            previous.researchAllowed === next.researchAllowed &&
+            previous.influenceAllowed === next.influenceAllowed &&
+            previous.reason === next.reason
+        ) {
+            return;
+        }
+
+        this.releaseAccess = next;
+        if (!next.sandboxAllowed) {
+            this.exitLearningInfrastructure();
+            this.cancelAllPendingArms('V2 release rollback');
+            this.workers.clear();
+            this.targetSymbols.clear();
+            this.learningScopeActive = false;
+            this.latestSignalBySpecialist.clear();
+            this.enabledPredictionKeys.clear();
+            this.activeSessionId = null;
+            this.runtimeSessionState = 'stopped';
+            this.audit('V2 release rollback applied — Super Intelligence runtime detached from APD.');
+        } else {
+            if (!next.researchAllowed) this.cancelAllPendingArms('Research cohort access removed');
+            if (!next.influenceAllowed) this.lastRecommendationSummary = null;
+            this.enterLearningInfrastructureIfEligible();
+            this.audit(
+                `V2 release access applied — research=${next.researchAllowed ? 'allowed' : 'blocked'}, influence=${next.influenceAllowed ? 'allowed' : 'blocked'}.`
+            );
+        }
+        this.emitChange();
+    }
+
+    getReleaseAccess(): SuperIntelligenceReleaseAccess {
+        return { ...this.releaseAccess };
+    }
 
     setEnabled(enabled: boolean): void {
         if (this.guarded(() => this.applySettings({ ...this.settings, enabled })) === null) return;
@@ -292,7 +341,13 @@ export class SuperIntelligenceService {
 
     getStatusReport(): SuperIntelligenceStatusReport {
         const report: SuperIntelligenceStatusReport = {
-            ...this.settings,
+            enabled: this.isEnabled(),
+            learning: this.isLearningEnabled(),
+            research: this.isResearchEnabled(),
+            decisionInfluence: this.isDecisionInfluenceEnabled(),
+            autoPromotion: this.isAutoPromotionEnabled(),
+            allowHighRiskContractInfluence:
+                this.isDecisionInfluenceEnabled() && this.settings.allowHighRiskContractInfluence,
             status: this.deriveStatus(),
             statusLabel: '',
         };
@@ -301,29 +356,29 @@ export class SuperIntelligenceService {
     }
 
     private deriveStatus(): SuperIntelligenceStatus {
-        if (!this.settings.enabled) return 'disabled';
+        if (!this.isEnabled()) return 'disabled';
         if (this.fallbackActive) return 'fallback_active';
         if (this.isAutoPromotionEnabled()) return 'auto_promotion_active';
         if (this.isDecisionInfluenceEnabled()) return 'decision_ready';
         if (this.isResearchEnabled()) return 'researching';
-        if (this.settings.learning) return 'learning';
+        if (this.isLearningEnabled()) return 'learning';
         return 'data_limited';
     }
 
     isEnabled(): boolean {
-        return this.settings.enabled;
+        return this.releaseAccess.sandboxAllowed && this.settings.enabled;
     }
 
     isLearningEnabled(): boolean {
-        return this.settings.enabled && this.settings.learning;
+        return this.isEnabled() && this.settings.learning;
     }
 
     isResearchEnabled(): boolean {
-        return this.isLearningEnabled() && this.settings.research;
+        return this.releaseAccess.researchAllowed && this.isLearningEnabled() && this.settings.research;
     }
 
     isDecisionInfluenceEnabled(): boolean {
-        return this.isLearningEnabled() && this.settings.decisionInfluence;
+        return this.releaseAccess.influenceAllowed && this.isLearningEnabled() && this.settings.decisionInfluence;
     }
 
     isAutoPromotionEnabled(): boolean {
@@ -634,15 +689,24 @@ export class SuperIntelligenceService {
                 this.handleSessionStarted(config, loginId, sessionId).catch(() => undefined),
             sessionStopped: () => this.guarded(() => this.handleSessionStopped()),
             hydrateMarket: (symbol, displayName, ticks, cap) =>
-                this.guarded(() => this.handleHydrateMarket(symbol, displayName, ticks, cap)),
+                this.isLearningEnabled()
+                    ? this.guarded(() => this.handleHydrateMarket(symbol, displayName, ticks, cap))
+                    : null,
             marketStreamReady: symbol => this.guarded(() => this.handleMarketStreamReady(symbol)),
-            observeTick: event => this.guarded(() => this.handleObserveTick(event.symbol, event.tick)),
-            observeSignals: signals => this.guarded(() => this.handleObserveSignals(signals)),
+            observeTick: event =>
+                this.isLearningEnabled() ? this.guarded(() => this.handleObserveTick(event.symbol, event.tick)) : null,
+            observeSignals: signals =>
+                this.isLearningEnabled() ? this.guarded(() => this.handleObserveSignals(signals)) : null,
             assessQualifiedSignal: (signal, amiState) =>
-                this.guarded(() => this.handleAssessQualifiedSignal(signal, amiState)),
+                this.isDecisionInfluenceEnabled()
+                    ? this.guarded(() => this.handleAssessQualifiedSignal(signal, amiState))
+                    : null,
             executionStarted: (signal, stake, appliedBarrier) =>
-                this.guarded(() => this.handleExecutionStarted(signal, stake, appliedBarrier)),
-            settlementRecorded: (signal, profit) => this.guarded(() => this.handleSettlementRecorded(signal, profit)),
+                this.isResearchEnabled()
+                    ? this.guarded(() => this.handleExecutionStarted(signal, stake, appliedBarrier))
+                    : null,
+            settlementRecorded: (signal, profit) =>
+                this.isResearchEnabled() ? this.guarded(() => this.handleSettlementRecorded(signal, profit)) : null,
         };
     }
 

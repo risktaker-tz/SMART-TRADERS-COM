@@ -8,6 +8,7 @@ import { LogTypes } from '@/external/bot-skeleton/constants/messages';
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import { observer } from '@/external/bot-skeleton/utils';
 import { useStore } from '@/hooks/useStore';
+import { APP_SETTINGS_CHANGED_EVENT } from '@/utils/supabase/appSettings';
 import {
     ACTIVATION_OPTIONS,
     CWR_RECOVERY_OPTIONS,
@@ -22,6 +23,12 @@ import {
 import { buildMarkdownDailySnapshot } from './intelligence/reporting';
 import { AdaptiveIntelligenceService } from './intelligence/service';
 import type { IntelligenceStatusReport } from './intelligence/types';
+import { getSuperIntelligenceReleaseAccess } from './super-intelligence/release-client';
+import {
+    APD_SI_RELEASE_SETTING_KEYS,
+    CLOSED_SUPER_INTELLIGENCE_RELEASE,
+    type SuperIntelligenceReleaseAccess,
+} from './super-intelligence/release-policy';
 import { SuperIntelligenceService } from './super-intelligence/service';
 import type { SuperIntelligenceStatusReport } from './super-intelligence/types';
 import { APDRuntime, type DerivApi } from './apd-runtime';
@@ -118,6 +125,7 @@ const requestVirtualProposalQuote = async (input: {
 const superIntelligenceService = new SuperIntelligenceService({
     marketStream: marketStreamManager,
     quoteVirtualContract: requestVirtualProposalQuote,
+    releaseControlled: true,
 });
 const superIntelligenceController = superIntelligenceService.getController();
 
@@ -256,6 +264,9 @@ const AutoPatternDetector = mobxObserver(() => {
     const [superReport, setSuperReport] = useState<SuperIntelligenceStatusReport>(() =>
         superIntelligenceService.getStatusReport()
     );
+    const [superReleaseAccess, setSuperReleaseAccess] = useState<SuperIntelligenceReleaseAccess>(() => ({
+        ...CLOSED_SUPER_INTELLIGENCE_RELEASE,
+    }));
     const [selectedIntelligenceMarket, setSelectedIntelligenceMarket] = useState<string>('');
     const runtimeRef = useRef<APDRuntime | null>(null);
     const runningRef = useRef(false);
@@ -285,6 +296,35 @@ const AutoPatternDetector = mobxObserver(() => {
         },
         [run_panel]
     );
+
+    useEffect(() => {
+        let cancelled = false;
+        const applyReleaseAccess = (access: SuperIntelligenceReleaseAccess) => {
+            if (cancelled) return;
+            superIntelligenceService.setReleaseAccess(access);
+            setSuperReleaseAccess(access);
+            setSuperReport(superIntelligenceService.getStatusReport());
+        };
+        const loadReleaseAccess = async () => {
+            applyReleaseAccess(await getSuperIntelligenceReleaseAccess(client.loginid || ''));
+        };
+        const handleSettingsChanged = (event: Event) => {
+            const key = (event as CustomEvent<{ key?: string }>).detail?.key;
+            if (!key || APD_SI_RELEASE_SETTING_KEYS.includes(key as (typeof APD_SI_RELEASE_SETTING_KEYS)[number])) {
+                void loadReleaseAccess();
+            }
+        };
+
+        applyReleaseAccess({ ...CLOSED_SUPER_INTELLIGENCE_RELEASE });
+        void loadReleaseAccess();
+        const refreshTimer = window.setInterval(loadReleaseAccess, 30_000);
+        window.addEventListener(APP_SETTINGS_CHANGED_EVENT, handleSettingsChanged);
+        return () => {
+            cancelled = true;
+            window.clearInterval(refreshTimer);
+            window.removeEventListener(APP_SETTINGS_CHANGED_EVENT, handleSettingsChanged);
+        };
+    }, [client.loginid]);
 
     useEffect(() => {
         const runtime = new APDRuntime({
@@ -1820,7 +1860,7 @@ const AutoPatternDetector = mobxObserver(() => {
                 </div>
             </details>
 
-            <details className='apd-section apd-intel'>
+            <details className='apd-section apd-intel' hidden={!superReleaseAccess.sandboxAllowed}>
                 <summary>
                     <span>
                         <Radar size={20} />
@@ -1874,7 +1914,7 @@ const AutoPatternDetector = mobxObserver(() => {
                         <label className='apd-toggle'>
                             <input
                                 type='checkbox'
-                                disabled={!superReport.learning}
+                                disabled={!superReport.learning || !superReleaseAccess.influenceAllowed}
                                 checked={superReport.decisionInfluence}
                                 onChange={event => {
                                     superIntelligenceService.setDecisionInfluence(event.target.checked);
@@ -1887,7 +1927,10 @@ const AutoPatternDetector = mobxObserver(() => {
                         <label className='apd-toggle'>
                             <input
                                 type='checkbox'
-                                disabled={!(superReport.research && superReport.decisionInfluence)}
+                                disabled={
+                                    !superReleaseAccess.influenceAllowed ||
+                                    !(superReport.research && superReport.decisionInfluence)
+                                }
                                 checked={superReport.autoPromotion}
                                 onChange={event => {
                                     superIntelligenceService.setAutoPromotion(event.target.checked);
@@ -1900,7 +1943,7 @@ const AutoPatternDetector = mobxObserver(() => {
                         <label className='apd-toggle'>
                             <input
                                 type='checkbox'
-                                disabled={!superReport.decisionInfluence}
+                                disabled={!superReleaseAccess.influenceAllowed || !superReport.decisionInfluence}
                                 checked={superReport.allowHighRiskContractInfluence}
                                 onChange={event => {
                                     superIntelligenceService.setAllowHighRiskContractInfluence(event.target.checked);
@@ -1914,6 +1957,11 @@ const AutoPatternDetector = mobxObserver(() => {
                             <small>
                                 Off keeps influence within Over 0-4 and Under 5-9. Turning it on still requires the
                                 selected barrier, stronger exact-proposal evidence, and current validation.
+                            </small>
+                        )}
+                        {!superReleaseAccess.influenceAllowed && (
+                            <small>
+                                Internal research release: Decision Influence remains unavailable for this cohort.
                             </small>
                         )}
                         <strong className='apd-intel__decision-status'>
