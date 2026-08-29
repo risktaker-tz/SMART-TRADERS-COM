@@ -6,12 +6,14 @@ export interface StrategyEconomicEvidence {
     normalizedReturn: number;
     expectedReturn: number;
     positiveExpectedValueSamples: number;
+    payoutMultipleTotal: number;
     brierTotal: number;
     peakReturn: number;
     maxDrawdown: number;
     pairedSamples: number;
     upliftVsChampion: number;
     regretVsChampion: number;
+    lastObservedAt: number;
 }
 
 export interface PolicyEconomicEvidence {
@@ -40,6 +42,7 @@ export interface SandboxEconomicObservation {
     askPrice: number;
     payout: number;
     won: boolean;
+    observedAt: number;
 }
 
 interface PairResult {
@@ -65,12 +68,14 @@ const emptyStrategy = (strategyId: string): StrategyEconomicEvidence => ({
     normalizedReturn: 0,
     expectedReturn: 0,
     positiveExpectedValueSamples: 0,
+    payoutMultipleTotal: 0,
     brierTotal: 0,
     peakReturn: 0,
     maxDrawdown: 0,
     pairedSamples: 0,
     upliftVsChampion: 0,
     regretVsChampion: 0,
+    lastObservedAt: 0,
 });
 
 const emptyPolicy = (policyId: string): PolicyEconomicEvidence => ({
@@ -107,7 +112,9 @@ export class SandboxEconomicEvaluator {
             !Number.isFinite(observation.askPrice) ||
             observation.askPrice <= 0 ||
             !Number.isFinite(observation.payout) ||
-            observation.payout < observation.askPrice
+            observation.payout < observation.askPrice ||
+            !Number.isFinite(observation.observedAt) ||
+            observation.observedAt <= 0
         ) {
             return false;
         }
@@ -126,9 +133,11 @@ export class SandboxEconomicEvaluator {
         strategy.normalizedReturn = round(strategy.normalizedReturn + normalizedReturn);
         strategy.expectedReturn = round(strategy.expectedReturn + expectedReturn);
         strategy.positiveExpectedValueSamples += expectedReturn > 0 ? 1 : 0;
+        strategy.payoutMultipleTotal = round(strategy.payoutMultipleTotal + observation.payout / observation.askPrice);
         strategy.brierTotal = round(strategy.brierTotal + (observation.estimatedWinProbability - outcome) ** 2);
         strategy.peakReturn = Math.max(strategy.peakReturn, strategy.normalizedReturn);
         strategy.maxDrawdown = Math.max(strategy.maxDrawdown, strategy.peakReturn - strategy.normalizedReturn);
+        strategy.lastObservedAt = Math.max(strategy.lastObservedAt, observation.observedAt);
 
         const policy = this.ensurePolicy(observation.policyId);
         policy.samples += 1;
@@ -225,12 +234,14 @@ export class SandboxEconomicEvaluator {
             normalizedReturn,
             expectedReturn,
             positiveExpectedValueSamples,
+            payoutMultipleTotal,
             brierTotal,
             peakReturn,
             maxDrawdown,
             pairedSamples,
             upliftVsChampion,
             regretVsChampion,
+            lastObservedAt,
         } = value;
         return (
             validCount(samples) &&
@@ -239,6 +250,8 @@ export class SandboxEconomicEvaluator {
             wins + losses === samples &&
             validCount(positiveExpectedValueSamples) &&
             positiveExpectedValueSamples <= samples &&
+            Number.isFinite(payoutMultipleTotal) &&
+            payoutMultipleTotal >= samples &&
             validCount(pairedSamples) &&
             pairedSamples <= samples &&
             Number.isFinite(normalizedReturn) &&
@@ -252,7 +265,9 @@ export class SandboxEconomicEvaluator {
             maxDrawdown >= peakReturn - normalizedReturn &&
             Number.isFinite(upliftVsChampion) &&
             Number.isFinite(regretVsChampion) &&
-            regretVsChampion >= 0
+            regretVsChampion >= 0 &&
+            Number.isFinite(lastObservedAt) &&
+            lastObservedAt > 0
         );
     }
 

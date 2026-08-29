@@ -130,7 +130,7 @@ const makeSystematicRecoveryState = (): SystematicRecoveryState => ({
  * research layer collapses to null so the protected execution pipeline can
  * never be disturbed by it (document section 88).
  */
-const safeSuper = <T,>(operation: () => T | undefined | null): T | null => {
+const safeSuper = <T>(operation: () => T | undefined | null): T | null => {
     try {
         return operation() ?? null;
     } catch {
@@ -312,7 +312,14 @@ export class APDRuntime {
             Promise.resolve(
                 safeSuper(() =>
                     this.dependencies.superIntelligence?.sessionStarted?.(
-                        { historySize: this.config!.historySize, duration: this.config!.duration },
+                        {
+                            historySize: this.config!.historySize,
+                            duration: this.config!.duration,
+                            enabledPredictions: enabledPredictions.map(target => ({
+                                kind: target.kind,
+                                barrier: target.barrier,
+                            })),
+                        },
                         this.dependencies.getLoginId(),
                         this.sessionId
                     )
@@ -981,13 +988,7 @@ export class APDRuntime {
                       this.systematicRecovery.lossCount,
                       this.systematicRecovery.cyclePnl
                   )
-                : this.recovery.getStakeForExecution(
-                      signal.market,
-                      signal.target,
-                      prediction,
-                      config,
-                      balance
-                  );
+                : this.recovery.getStakeForExecution(signal.market, signal.target, prediction, config, balance);
         // The ONLY sanctioned Super Intelligence execution touch point: a
         // same-family purchase-barrier substitution backed by promoted mature
         // knowledge. Locks, stake, duration and recovery were already derived
@@ -1010,8 +1011,7 @@ export class APDRuntime {
                 duration: config.duration,
                 recovery: Boolean(effectiveSignal.isRecovery),
                 recoveryMode: effectiveSignal.isRecovery ? config.recoveryMode : null,
-                superOriginalTrigger:
-                    appliedBarrier !== null ? Number(signal.target.barrier) : undefined,
+                superOriginalTrigger: appliedBarrier !== null ? Number(signal.target.barrier) : undefined,
                 superAppliedTrigger: appliedBarrier ?? undefined,
             },
         });
@@ -1163,8 +1163,7 @@ export class APDRuntime {
                 marketName: signal.marketName,
                 round,
                 stake,
-                superOriginalTrigger:
-                    appliedBarrier !== null ? Number(signal.target.barrier) : undefined,
+                superOriginalTrigger: appliedBarrier !== null ? Number(signal.target.barrier) : undefined,
                 superAppliedTrigger: appliedBarrier ?? undefined,
             },
         });

@@ -30,6 +30,16 @@ export const SUPPORT_MIN_RECENT_WINS = 3;
 export const SUPPORT_MIN_RECENT_RATE = 0.6;
 /** Knowledge goes stale after this much inactivity. */
 export const STALE_AFTER_MS = 14 * 24 * 60 * 60 * 1_000;
+/** Exact proposal economics must be recent enough to describe current payouts. */
+export const ECONOMIC_EVIDENCE_STALE_AFTER_MS = 24 * 60 * 60 * 1_000;
+export const ECONOMIC_PROMOTION_MIN_SAMPLES = 30;
+export const HIGH_RISK_ECONOMIC_PROMOTION_MIN_SAMPLES = 60;
+export const ECONOMIC_MIN_POSITIVE_EV_SHARE = 0.7;
+export const HIGH_RISK_ECONOMIC_MIN_POSITIVE_EV_SHARE = 0.8;
+export const ECONOMIC_MIN_CONSERVATIVE_RETURN = 0.01;
+export const HIGH_RISK_ECONOMIC_MIN_CONSERVATIVE_RETURN = 0.03;
+export const ECONOMIC_MAX_DRAWDOWN_PER_SAMPLE = 0.5;
+export const HIGH_RISK_ECONOMIC_MAX_DRAWDOWN_PER_SAMPLE = 0.35;
 
 /**
  * Wilson lower bound — a conservative win-rate estimate that respects

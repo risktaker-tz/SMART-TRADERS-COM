@@ -1913,6 +1913,25 @@ const AutoPatternDetector = mobxObserver(() => {
                             <span />
                             Auto Promotion
                         </label>
+                        <label className='apd-toggle'>
+                            <input
+                                type='checkbox'
+                                disabled={!superReport.decisionInfluence}
+                                checked={superReport.allowHighRiskContractInfluence}
+                                onChange={event => {
+                                    superIntelligenceService.setAllowHighRiskContractInfluence(event.target.checked);
+                                    setSuperReport(superIntelligenceService.getStatusReport());
+                                }}
+                            />
+                            <span />
+                            Allow higher-risk contract influence
+                        </label>
+                        {superReport.decisionInfluence && (
+                            <small>
+                                Off keeps influence within Over 0-4 and Under 5-9. Turning it on still requires the
+                                selected barrier, stronger exact-proposal evidence, and current validation.
+                            </small>
+                        )}
                         <strong className='apd-intel__decision-status'>
                             {superReport.autoPromotion
                                 ? 'Auto Promotion: ACTIVE'

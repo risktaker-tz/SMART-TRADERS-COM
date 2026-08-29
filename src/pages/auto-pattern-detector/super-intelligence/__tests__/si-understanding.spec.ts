@@ -49,9 +49,10 @@ const enabledService = (): SuperIntelligenceService => {
     return service;
 };
 
-const privates = (service: SuperIntelligenceService) => service as unknown as {
-    workers: Map<string, import('../specialists').SuperMarketWorker>;
-};
+const privates = (service: SuperIntelligenceService) =>
+    service as unknown as {
+        workers: Map<string, import('../specialists').SuperMarketWorker>;
+    };
 
 describe('Super Intelligence — understanding layer, traces and specialists', () => {
     beforeEach(() => {
@@ -96,8 +97,8 @@ describe('Super Intelligence — understanding layer, traces and specialists', (
         service.syncScope(['R_10'], new Set());
         // Two minutes in different 4H buckets but the SAME 1D bucket:
         // the 4H accumulator completes while 1D honestly stays warming.
-        const early = makeHistory(1, 1_000);       // minute epoch ~60_000s → 4H bucket 57_600
-        const late = makeHistory(1, 1_000 + 250);  // minute epoch ~75_000s → 4H bucket 72_000
+        const early = makeHistory(1, 1_000); // minute epoch ~60_000s → 4H bucket 57_600
+        const late = makeHistory(1, 1_000 + 250); // minute epoch ~75_000s → 4H bucket 72_000
         controller.hydrateMarket?.('R_10', 'V10', [...early, ...late], 4_000);
 
         const worker = privates(service).workers.get('R_10')!;
@@ -122,8 +123,18 @@ describe('Super Intelligence — understanding layer, traces and specialists', (
 
         expect(worker.specialists.get('over')!.buckets.size).toBe(1);
         expect(worker.specialists.get('under')!.buckets.size).toBe(1);
-        expect(worker.specialists.get('over')!.buckets.get('ctx-A::4')!.recent.every(entry => entry.win)).toBe(true);
-        expect(worker.specialists.get('under')!.buckets.get('ctx-A::4')!.recent.every(entry => !entry.win)).toBe(true);
+        expect(
+            worker.specialists
+                .get('over')!
+                .buckets.get('ctx-A::4')!
+                .recent.every(entry => entry.win)
+        ).toBe(true);
+        expect(
+            worker.specialists
+                .get('under')!
+                .buckets.get('ctx-A::4')!
+                .recent.every(entry => !entry.win)
+        ).toBe(true);
     });
 
     const promotedOver = (subject: number, contextKey: string): KnowledgeObject => ({
@@ -144,6 +155,19 @@ describe('Super Intelligence — understanding layer, traces and specialists', (
         contradictionScore: 0.2,
         driftState: 'stable',
         promotion: 'promoted',
+        economicStrategyId: 'hyp:promoted',
+        promotionDecision: {
+            version: 2,
+            strategyId: 'hyp:promoted',
+            decidedAt: Date.now(),
+            riskTier: subject >= 5 ? 'higher_risk' : 'standard',
+            samples: 60,
+            averageRealizedReturn: 0.2,
+            averageExpectedReturn: 0.1,
+            conservativeExpectedReturn: 0.04,
+            positiveExpectedValueShare: 0.8,
+            maxDrawdownPerSample: 0.1,
+        },
         explanation: 'test',
     });
 
@@ -158,6 +182,8 @@ describe('Super Intelligence — understanding layer, traces and specialists', (
             contextKey: 'ctxK',
             specialist: worker.specialists.get('over'),
             knowledge: [promotedOver(4, 'ctxK')],
+            allowHighRiskContractInfluence: false,
+            isUserEnabledTarget: () => true,
         });
         expect(verdict?.action).toBe('avoid_shadow');
         expect(verdict?.state).toBe('avoid');
@@ -170,6 +196,8 @@ describe('Super Intelligence — understanding layer, traces and specialists', (
                 contextKey: 'unknown-context',
                 specialist: worker.specialists.get('over'),
                 knowledge: [promotedOver(4, 'other-context')],
+                allowHighRiskContractInfluence: false,
+                isUserEnabledTarget: () => true,
             })
         ).toBeNull();
     });
@@ -177,7 +205,8 @@ describe('Super Intelligence — understanding layer, traces and specialists', (
     it('Even/Odd can never receive a trigger recommendation — structurally impossible', () => {
         const worker = new SuperMarketWorker('R_10', 'V10', 1_000);
         const now = Date.now();
-        for (let index = 0; index < 12; index += 1) worker.recordOutcome('even', 'ctxE', 'family' as never, true, now - (20 - index));
+        for (let index = 0; index < 12; index += 1)
+            worker.recordOutcome('even', 'ctxE', 'family' as never, true, now - (20 - index));
         const evenSignal = makeSignal(1_070 * 60 + 30, 'even-1', 'even');
         const evenKnowledge = { ...promotedOver(3, 'ctxE'), kind: 'even' as const };
         const verdict = classifyInfluence({
@@ -185,9 +214,12 @@ describe('Super Intelligence — understanding layer, traces and specialists', (
             contextKey: 'ctxE',
             specialist: worker.specialists.get('even'),
             knowledge: [evenKnowledge],
+            allowHighRiskContractInfluence: false,
+            isUserEnabledTarget: () => true,
         });
         expect(verdict?.trigger).toBeUndefined();
-        if (verdict?.action === 'recommend_trigger') throw new Error('Even/Odd trigger recommendation must be impossible');
+        if (verdict?.action === 'recommend_trigger')
+            throw new Error('Even/Odd trigger recommendation must be impossible');
     });
 
     it('keeps risky over barriers out and admits barrier 5 only with mature evidence', () => {
@@ -203,15 +235,50 @@ describe('Super Intelligence — understanding layer, traces and specialists', (
             contextKey: 'ctx-edge',
             specialist: worker.specialists.get('over'),
             knowledge: [promotedOver(5, 'ctx-edge')],
+            allowHighRiskContractInfluence: true,
+            isUserEnabledTarget: () => true,
         });
         const risky = classifyInfluence({
             signal,
             contextKey: 'ctx-risky',
             specialist: worker.specialists.get('over'),
             knowledge: [promotedOver(6, 'ctx-risky')],
+            allowHighRiskContractInfluence: false,
+            isUserEnabledTarget: () => true,
         });
         expect(edge?.action).toBe('recommend_trigger');
         expect(edge?.trigger?.recommendedBarrier).toBe(5);
         expect(risky?.trigger).toBeUndefined();
+    });
+
+    it('never revives legacy promotion or recommends a barrier the user did not enable', () => {
+        const worker = new SuperMarketWorker('R_10', 'V10', 1_000);
+        const now = Date.now();
+        for (let index = 0; index < 12; index += 1) {
+            worker.recordOutcome('over', 'ctx-user', 3, true, now - (20 - index));
+        }
+        const signal = makeSignal(1_070 * 60 + 30, 'user-gate');
+        const promoted = promotedOver(3, 'ctx-user');
+        const disabledTarget = classifyInfluence({
+            signal,
+            contextKey: 'ctx-user',
+            specialist: worker.specialists.get('over'),
+            knowledge: [promoted],
+            allowHighRiskContractInfluence: false,
+            isUserEnabledTarget: () => false,
+        });
+        expect(disabledTarget?.trigger).toBeUndefined();
+
+        const legacy = { ...promoted, promotionDecision: undefined };
+        expect(
+            classifyInfluence({
+                signal,
+                contextKey: 'ctx-user',
+                specialist: worker.specialists.get('over'),
+                knowledge: [legacy],
+                allowHighRiskContractInfluence: true,
+                isUserEnabledTarget: () => true,
+            })
+        ).toBeNull();
     });
 });

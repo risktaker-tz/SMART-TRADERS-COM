@@ -411,7 +411,13 @@ describe('APDRuntime safety boundaries', () => {
             settlements.set(String(contractId), callback);
             return { unsubscribe: jest.fn() };
         });
-        await runtime.start({ ...makeConfig(), maximumImmediateRecoveryAttempts: 1 });
+        const config = makeConfig();
+        config.maximumImmediateRecoveryAttempts = 1;
+        config.predictions = config.predictions.map(prediction => ({
+            ...prediction,
+            moneyManagement: { ...prediction.moneyManagement, enabled: true },
+        }));
+        await runtime.start(config);
         const sessionId = runtime.getSummary().sessionId!;
         const access = runtime as unknown as RuntimeTestAccess;
         access.workers.forEach(worker => jest.spyOn(worker.engine, 'isPatternCurrent').mockReturnValue(true));

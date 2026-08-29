@@ -38,6 +38,7 @@ import {
 import {
     clearSuperIntelligenceData,
     loadSuperIntelligenceData,
+    normalizeKnowledgePromotion,
     normalizeSuperIntelligenceSettings,
     readSuperIntelligenceSettings,
     saveSuperIntelligenceData,
@@ -172,6 +173,7 @@ export class SuperIntelligenceService {
     private capital = new CapitalSteward(capitalConfig(DEFAULT_RESEARCH_CAPITAL));
     private policyPortfolio = new SandboxPolicyPortfolio(DEFAULT_RESEARCH_CAPITAL);
     private economicEvaluator = new SandboxEconomicEvaluator();
+    private enabledPredictionKeys = new Set<string>();
     private readonly ledger = new VirtualLedger();
     private readonly selfEval = new SelfEvaluationLedger();
     private readonly journalStore: JournalStore = { current: null, archived: [] };
@@ -265,6 +267,16 @@ export class SuperIntelligenceService {
             autoPromotion
                 ? 'Super Intelligence Auto Promotion active — only strict-gate validated knowledge becomes decision-eligible.'
                 : 'Super Intelligence Auto Promotion off — promotion requires your manual approval.'
+        );
+    }
+
+    setAllowHighRiskContractInfluence(allowHighRiskContractInfluence: boolean): void {
+        if (this.guarded(() => this.applySettings({ ...this.settings, allowHighRiskContractInfluence })) === null)
+            return;
+        this.notify(
+            allowHighRiskContractInfluence
+                ? 'Higher-risk contract influence enabled — stronger exact-proposal evidence is still mandatory.'
+                : 'Higher-risk contract influence disabled — conservative barrier policy restored.'
         );
     }
 
@@ -627,12 +639,21 @@ export class SuperIntelligenceService {
         };
     }
 
-    private async handleSessionStarted(config: Partial<APDConfig>, loginId: string, sessionId?: string): Promise<void> {
+    private async handleSessionStarted(
+        config: Partial<APDConfig> & {
+            enabledPredictions?: Array<{ kind: APDSignal['target']['kind']; barrier?: number }>;
+        },
+        loginId: string,
+        sessionId?: string
+    ): Promise<void> {
         this.handleUserChange(String(loginId || ''));
         this.cancelAllPendingArms('A new APD session started');
         this.activeSessionId = sessionId ? String(sessionId) : null;
         this.runtimeSessionState = 'active';
         this.latestSignalBySpecialist.clear();
+        this.enabledPredictionKeys = new Set(
+            (config.enabledPredictions ?? []).map(target => `${target.kind}:${target.barrier ?? 'family'}`)
+        );
         this.historyCap = Math.max(100, Math.floor(config.historySize ?? 1_000));
         this.durationTicks = Math.max(1, Math.floor(config.duration ?? 1));
         this.age.lastSessionStartedAt = Date.now();
@@ -656,6 +677,7 @@ export class SuperIntelligenceService {
         this.activeSessionId = null;
         this.runtimeSessionState = 'stopped';
         this.latestSignalBySpecialist.clear();
+        this.enabledPredictionKeys.clear();
         // Learning continues independently of Start/Stop; reclaim standalone
         // feeds for scoped markets so observation never skips a beat.
         this.apdFedSymbols.clear();
@@ -769,6 +791,8 @@ export class SuperIntelligenceService {
             contextKey: fingerprint.key,
             specialist,
             knowledge: this.knowledge.get(specialistKey) ?? [],
+            allowHighRiskContractInfluence: this.settings.allowHighRiskContractInfluence,
+            isUserEnabledTarget: (kind, barrier) => this.enabledPredictionKeys.has(`${kind}:${barrier ?? 'family'}`),
         });
         if (!recommendation) return null;
 
@@ -1357,6 +1381,7 @@ export class SuperIntelligenceService {
                   askPrice: arm.quote.askPrice,
                   payout: arm.quote.payout,
                   won: win,
+                  observedAt: Date.now(),
               })
             : true;
         if (!economicEvidence) {
@@ -1655,6 +1680,9 @@ export class SuperIntelligenceService {
             record.createdAt
         );
         if (!object) return;
+        object.economicStrategyId = record.id;
+        object.promotionDecision = undefined;
+        if (object.promotion === 'requires_v2_revalidation') object.promotion = 'researching';
         const journal = ensureCurrentWeek(this.journalStore, at);
         touchDailySection(journal, at).discoveries.push(`Validated: ${record.reason}`);
         this.timeline.add('discovery', `Supported relationship confirmed for ${symbol} ${kind}.`, at);
@@ -1665,11 +1693,17 @@ export class SuperIntelligenceService {
         this.knowledge.forEach((objects, key) => {
             const [symbol, kind] = key.split('|');
             objects.forEach(object => {
-                if (object.promotion === 'researching') {
-                    const gate = evaluatePromotionGate(object, at);
+                if (object.promotion === 'researching' || object.promotion === 'requires_v2_revalidation') {
+                    const economicEvidence = this.economicEvaluator
+                        .snapshot()
+                        .strategies.find(strategy => strategy.strategyId === object.economicStrategyId);
+                    const gate = evaluatePromotionGate(object, at, {
+                        economicEvidence,
+                        allowHighRiskContractInfluence: this.settings.allowHighRiskContractInfluence,
+                    });
                     if (gate.eligible) {
                         if (this.isAutoPromotionEnabled()) {
-                            promoteKnowledge(object, at);
+                            promoteKnowledge(object, at, gate.decision!);
                             this.onPromotionEvent(symbol, kind!, object, 'promotion', at);
                         } else {
                             object.promotion = 'ready_for_promotion';
@@ -1712,9 +1746,15 @@ export class SuperIntelligenceService {
                 const object = objects.find(candidate => candidate.id === knowledgeId);
                 if (!object) continue;
                 const [symbol, kind] = key.split('|');
-                const gate = evaluatePromotionGate(object, Date.now());
+                const economicEvidence = this.economicEvaluator
+                    .snapshot()
+                    .strategies.find(strategy => strategy.strategyId === object.economicStrategyId);
+                const gate = evaluatePromotionGate(object, Date.now(), {
+                    economicEvidence,
+                    allowHighRiskContractInfluence: this.settings.allowHighRiskContractInfluence,
+                });
                 if (!gate.eligible) return { accepted: false, reasons: gate.reasons };
-                promoteKnowledge(object, Date.now());
+                promoteKnowledge(object, Date.now(), gate.decision!);
                 this.onPromotionEvent(symbol, kind!, object, 'promotion', Date.now());
                 return { accepted: true, reasons: [] };
             }
@@ -1985,7 +2025,10 @@ export class SuperIntelligenceService {
     private restoreFromFile(file: SuperIntelligenceDataFile): void {
         if (file.schemaVersion !== SUPER_INTELLIGENCE_SCHEMA_VERSION) return;
         Object.entries(file.knowledge ?? {}).forEach(([key, objects]) => {
-            this.knowledge.set(key, (objects ?? []).slice(-CAPS.BUCKETS_PER_SPECIALIST));
+            this.knowledge.set(
+                key,
+                (objects ?? []).slice(-CAPS.BUCKETS_PER_SPECIALIST).map(normalizeKnowledgePromotion)
+            );
         });
         Object.entries(file.hypotheses ?? {}).forEach(([key, records]) => {
             this.hypotheses.set(key, (records ?? []).slice(-CAPS.HYPOTHESES_PER_SPECIALIST));

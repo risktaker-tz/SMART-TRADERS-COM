@@ -42,6 +42,8 @@ export interface SuperIntelligenceSettings {
     decisionInfluence: boolean;
     /** Mode 4 — strict-gate automatic promotion of validated knowledge. */
     autoPromotion: boolean;
+    /** Explicit opt-in before Over 5-8 or Under 1-4 may influence decisions. */
+    allowHighRiskContractInfluence: boolean;
 }
 
 export const DEFAULT_SUPER_INTELLIGENCE_SETTINGS: Readonly<SuperIntelligenceSettings> = {
@@ -50,6 +52,7 @@ export const DEFAULT_SUPER_INTELLIGENCE_SETTINGS: Readonly<SuperIntelligenceSett
     research: false,
     decisionInfluence: false,
     autoPromotion: false,
+    allowHighRiskContractInfluence: false,
 };
 
 export type SuperIntelligenceStatus =
@@ -91,7 +94,11 @@ import type { SuperRecommendation } from './models';
 export interface APDSuperIntelligenceController {
     isEnabled?: () => boolean;
     sessionStarted?: (
-        config: { historySize: number; duration: number },
+        config: {
+            historySize: number;
+            duration: number;
+            enabledPredictions?: Array<{ kind: APDSignal['target']['kind']; barrier?: number }>;
+        },
         loginId: string,
         sessionId?: string
     ) => void | Promise<void>;

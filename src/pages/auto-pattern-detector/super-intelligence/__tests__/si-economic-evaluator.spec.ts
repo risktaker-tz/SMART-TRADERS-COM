@@ -9,6 +9,7 @@ const observation = (overrides: Partial<SandboxEconomicObservation> = {}): Sandb
     askPrice: 2,
     payout: 3.8,
     won: true,
+    observedAt: 1_000,
     ...overrides,
 });
 

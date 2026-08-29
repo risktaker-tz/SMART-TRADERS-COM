@@ -5,9 +5,11 @@ import {
     type HypothesisSeed,
     makeHypothesis,
 } from '../hypothesis-engine';
-import { ensureCurrentWeek, LifetimeTimeline,renderWeeklyJournalMarkdown, weekIdOf } from '../journal';
+import { ensureCurrentWeek, LifetimeTimeline, renderWeeklyJournalMarkdown, weekIdOf } from '../journal';
 import { CAPS, type KnowledgeObject, type OutcomeTally } from '../models';
+import { normalizeKnowledgePromotion } from '../persistence';
 import { evaluatePromotionGate, promoteKnowledge, reviewPromotedKnowledge } from '../promotion';
+import type { StrategyEconomicEvidence } from '../sandbox/economic-evaluator';
 import { SuperIntelligenceService } from '../service';
 import { SuperMarketWorker } from '../specialists';
 
@@ -33,12 +35,37 @@ const matureKnowledge = (): KnowledgeObject => ({
     updatedAt: Date.now(),
     lastConfirmedAt: Date.now(),
     lastChallengedAt: null,
-    discovery: tally(21, 9),   // 70%
-    validation: tally(21, 9),  // 70%
+    discovery: tally(21, 9), // 70%
+    validation: tally(21, 9), // 70%
     contradictionScore: 0.3,
     driftState: 'stable',
     promotion: 'researching',
+    economicStrategyId: 'hyp:economic',
     explanation: 'test knowledge',
+});
+
+const matureEconomics = (overrides: Partial<StrategyEconomicEvidence> = {}): StrategyEconomicEvidence => ({
+    strategyId: 'hyp:economic',
+    samples: 60,
+    wins: 42,
+    losses: 18,
+    normalizedReturn: 24,
+    expectedReturn: 12,
+    positiveExpectedValueSamples: 60,
+    payoutMultipleTotal: 120,
+    brierTotal: 10,
+    peakReturn: 27,
+    maxDrawdown: 3,
+    pairedSamples: 30,
+    upliftVsChampion: 6,
+    regretVsChampion: 1,
+    lastObservedAt: Date.now(),
+    ...overrides,
+});
+
+const promotionContext = (overrides: Partial<StrategyEconomicEvidence> = {}) => ({
+    economicEvidence: matureEconomics(overrides),
+    allowHighRiskContractInfluence: false,
 });
 
 describe('Super Intelligence — hypothesis engine and promotion governance', () => {
@@ -50,8 +77,10 @@ describe('Super Intelligence — hypothesis engine and promotion governance', ()
         const worker = new SuperMarketWorker('R_10', 'V10', 1_000);
         const now = Date.now();
         // Baseline subject 4 struggles; sibling subject 2 performs in the same context.
-        for (let index = 0; index < 40; index += 1) worker.recordOutcome('over', 'ctx', 4, index % 4 === 0, now - (40 - index));
-        for (let index = 0; index < 40; index += 1) worker.recordOutcome('over', 'ctx', 2, index % 8 !== 0, now - (40 - index));
+        for (let index = 0; index < 40; index += 1)
+            worker.recordOutcome('over', 'ctx', 4, index % 4 === 0, now - (40 - index));
+        for (let index = 0; index < 40; index += 1)
+            worker.recordOutcome('over', 'ctx', 2, index % 8 !== 0, now - (40 - index));
         const specialist = worker.specialists.get('over')!;
         const seeds = generateHypothesisSeeds(specialist, 'R_10', 'CR-GOV', now);
         expect(seeds.length).toBeGreaterThan(0);
@@ -68,12 +97,19 @@ describe('Super Intelligence — hypothesis engine and promotion governance', ()
         const now = Date.now();
         const createdAt = now - 20;
         // Discovery window (before creation): mixed. Validation window (after): strong.
-        for (let index = 0; index < 30; index += 1) worker.recordOutcome('over', 'ctx', 2, index % 2 === 0, createdAt - (30 - index));
-        for (let index = 0; index < 30; index += 1) worker.recordOutcome('over', 'ctx', 2, index % 7 !== 0, createdAt + index);
+        for (let index = 0; index < 30; index += 1)
+            worker.recordOutcome('over', 'ctx', 2, index % 2 === 0, createdAt - (30 - index));
+        for (let index = 0; index < 30; index += 1)
+            worker.recordOutcome('over', 'ctx', 2, index % 7 !== 0, createdAt + index);
         const specialist = worker.specialists.get('over')!;
         const seed: HypothesisSeed = {
-            symbol: 'R_10', loginId: 'CR-GOV', kind: 'over', contextKey: 'ctx',
-            baselineSubject: 4, candidateSubject: 2, reason: 'evidence',
+            symbol: 'R_10',
+            loginId: 'CR-GOV',
+            kind: 'over',
+            contextKey: 'ctx',
+            baselineSubject: 4,
+            candidateSubject: 2,
+            reason: 'evidence',
         };
         const hypothesis = makeHypothesis(seed, createdAt);
 
@@ -82,8 +118,10 @@ describe('Super Intelligence — hypothesis engine and promotion governance', ()
 
         // Rejection path: validation collapses.
         const worker2 = new SuperMarketWorker('R_100', 'V100', 1_000);
-        for (let index = 0; index < 30; index += 1) worker2.recordOutcome('under', 'ctx', 5, true, createdAt - (30 - index));
-        for (let index = 0; index < 30; index += 1) worker2.recordOutcome('under', 'ctx', 5, index % 5 === 0, createdAt + index);
+        for (let index = 0; index < 30; index += 1)
+            worker2.recordOutcome('under', 'ctx', 5, true, createdAt - (30 - index));
+        for (let index = 0; index < 30; index += 1)
+            worker2.recordOutcome('under', 'ctx', 5, index % 5 === 0, createdAt + index);
         const rejected = makeHypothesis({ ...seed, symbol: 'R_100', kind: 'under', candidateSubject: 5 }, createdAt);
         expect(challengeHypothesis(rejected, worker2.specialists.get('under')!, now)).toBe('rejected');
         // History is preserved — the reason it once looked useful stays.
@@ -91,22 +129,49 @@ describe('Super Intelligence — hypothesis engine and promotion governance', ()
     });
 
     it('enforces the strict promotion gate — missing evidence never promotes', () => {
-        const gate = evaluatePromotionGate(matureKnowledge(), Date.now());
+        const gate = evaluatePromotionGate(matureKnowledge(), Date.now(), promotionContext());
         expect(gate.eligible).toBe(true);
 
         const thin = { ...matureKnowledge(), validation: tally(5, 2) };
-        expect(evaluatePromotionGate(thin, Date.now()).eligible).toBe(false);
+        expect(evaluatePromotionGate(thin, Date.now(), promotionContext()).eligible).toBe(false);
         const contradictory = { ...matureKnowledge(), contradictionScore: 0.8 };
-        expect(evaluatePromotionGate(contradictory, Date.now()).eligible).toBe(false);
+        expect(evaluatePromotionGate(contradictory, Date.now(), promotionContext()).eligible).toBe(false);
         const stale = { ...matureKnowledge(), lastConfirmedAt: Date.now() - 30 * DAY };
-        expect(evaluatePromotionGate(stale, Date.now()).eligible).toBe(false);
+        expect(evaluatePromotionGate(stale, Date.now(), promotionContext()).eligible).toBe(false);
         const wrongSchema = { ...matureKnowledge(), schemaVersion: 99 };
-        expect(evaluatePromotionGate(wrongSchema, Date.now()).eligible).toBe(false);
+        expect(evaluatePromotionGate(wrongSchema, Date.now(), promotionContext()).eligible).toBe(false);
+        expect(
+            evaluatePromotionGate(matureKnowledge(), Date.now(), promotionContext({ normalizedReturn: -1 })).eligible
+        ).toBe(false);
+        expect(
+            evaluatePromotionGate(matureKnowledge(), Date.now(), {
+                economicEvidence: null,
+                allowHighRiskContractInfluence: false,
+            }).eligible
+        ).toBe(false);
+    });
+
+    it('requires explicit opt-in and stronger economics for higher-risk barriers', () => {
+        const highRisk = { ...matureKnowledge(), subject: 6 };
+        expect(evaluatePromotionGate(highRisk, Date.now(), promotionContext()).eligible).toBe(false);
+        expect(
+            evaluatePromotionGate(highRisk, Date.now(), {
+                economicEvidence: matureEconomics(),
+                allowHighRiskContractInfluence: true,
+            }).eligible
+        ).toBe(true);
+        expect(
+            evaluatePromotionGate(highRisk, Date.now(), {
+                economicEvidence: matureEconomics({ samples: 59, wins: 42, losses: 17 }),
+                allowHighRiskContractInfluence: true,
+            }).eligible
+        ).toBe(false);
     });
 
     it('promotes, demotes and retires while preserving history', () => {
         const object = matureKnowledge();
-        promoteKnowledge(object, Date.now());
+        const gate = evaluatePromotionGate(object, Date.now(), promotionContext());
+        promoteKnowledge(object, Date.now(), gate.decision!);
         expect(object.promotion).toBe('promoted');
         // Deteriorating validation ⇒ demotion.
         const deteriorating = { ...matureKnowledge(), promotion: 'promoted' as const, validation: tally(12, 20) };
@@ -114,17 +179,52 @@ describe('Super Intelligence — hypothesis engine and promotion governance', ()
         expect(deteriorating.promotion).toBe('demoted');
         expect(deteriorating.discovery.wins).toBe(21); // history intact
         // Dead evidence retires.
-        const dead = { ...matureKnowledge(), promotion: 'promoted' as const, updatedAt: Date.now() - 60 * DAY };
+        const dead = {
+            ...matureKnowledge(),
+            promotion: 'promoted' as const,
+            promotionDecision: { ...gate.decision!, decidedAt: Date.now() - 60 * DAY },
+            updatedAt: Date.now() - 60 * DAY,
+        };
         dead.lastConfirmedAt = Date.now() - 60 * DAY;
         expect(reviewPromotedKnowledge(dead, Date.now())).toBe('retired');
+    });
+
+    it('migrates legacy promoted knowledge to read-only V2 revalidation', () => {
+        const legacy = { ...matureKnowledge(), promotion: 'promoted' as const };
+        const migrated = normalizeKnowledgePromotion(legacy);
+        expect(migrated.promotion).toBe('requires_v2_revalidation');
+        expect(migrated.discovery).toEqual(legacy.discovery);
+        expect(migrated.validation).toEqual(legacy.validation);
     });
 
     it('innovation candidates are declarative data, family-safe and bounded', () => {
         const worker = new SuperMarketWorker('R_10', 'V10', 1_000);
         void worker;
         const supported = [
-            makeHypothesis({ symbol: 'R_10', loginId: 'U', kind: 'over', contextKey: 'c', baselineSubject: 4, candidateSubject: 2, reason: 'r' }, 1),
-            makeHypothesis({ symbol: 'R_10', loginId: 'U', kind: 'even', contextKey: 'c', baselineSubject: 'family' as const, candidateSubject: 'family' as const, reason: 'r' }, 1),
+            makeHypothesis(
+                {
+                    symbol: 'R_10',
+                    loginId: 'U',
+                    kind: 'over',
+                    contextKey: 'c',
+                    baselineSubject: 4,
+                    candidateSubject: 2,
+                    reason: 'r',
+                },
+                1
+            ),
+            makeHypothesis(
+                {
+                    symbol: 'R_10',
+                    loginId: 'U',
+                    kind: 'even',
+                    contextKey: 'c',
+                    baselineSubject: 'family' as const,
+                    candidateSubject: 'family' as const,
+                    reason: 'r',
+                },
+                1
+            ),
         ];
         supported.forEach(record => {
             record.status = 'supported';
@@ -219,9 +319,7 @@ describe('Super Intelligence — lifetime memory, age and user isolation', () =>
 
         serviceB.setConfiguredCapital(777);
         privB.flushData?.();
-        const rawB = window.localStorage.getItem(
-            `apd_super_intelligence_data_v1:CR-B`
-        );
+        const rawB = window.localStorage.getItem(`apd_super_intelligence_data_v1:CR-B`);
         expect(rawB).toContain('777');
         // A's key untouched by B's actions.
         expect(window.localStorage.getItem('apd_super_intelligence_data_v1:CR-A')).toBeNull();
@@ -230,8 +328,11 @@ describe('Super Intelligence — lifetime memory, age and user isolation', () =>
     it('restores compatible lifetime state across instances (session restart)', () => {
         const first = enabledService();
         first.setAuthenticatedUser('CR-Restart');
-        (first as unknown as { account: { setConfiguredCapital: (v: number) => void } }).account.setConfiguredCapital(321);
-        (first as unknown as { age: { totalActiveMs: number }; flushData: () => void }).age.totalActiveMs = 45 * 60 * 1_000;
+        (first as unknown as { account: { setConfiguredCapital: (v: number) => void } }).account.setConfiguredCapital(
+            321
+        );
+        (first as unknown as { age: { totalActiveMs: number }; flushData: () => void }).age.totalActiveMs =
+            45 * 60 * 1_000;
         first.flushData();
 
         const second = new SuperIntelligenceService();

@@ -633,6 +633,17 @@ Gate: promotion decisions are invariant to event order and reject high-hit-rate 
 - Add continuous shadow review, demotion, and retirement.
 - Migrate legacy knowledge to `requires_v2_revalidation`.
 
+Implementation status (2026-08-29): complete.
+
+- Promotion now requires both the existing statistical/out-of-sample gate and exact proposal-adjusted V2 economic evidence tied to the precise sandbox strategy identity.
+- The V2 decision records exact sample count, average realized return, average expected return, Wilson-lower-bound conservative expectancy, positive-EV share, drawdown per sample, evidence time, and barrier risk tier.
+- High hit rate cannot promote a negative-return or negative-expectancy strategy. Missing, malformed, stale, or mismatched economic evidence fails closed.
+- Over 0-4 and Under 5-9 remain the standard influence tier. Over 5-8 and Under 1-4 require the explicit `Allow higher-risk contract influence` setting plus larger samples, stronger conservative expectancy, higher positive-EV share, and tighter drawdown.
+- Every recommended barrier must also exist in the user's enabled APD targets for the current run. Even/Odd remains structurally barrier-free and cannot receive a digit recommendation.
+- Legacy promoted records retain their evidence but migrate to `requires_v2_revalidation`; influence ignores any promoted record without a fresh V2 economic decision.
+- Continuous review demotes expired V2 economics and retains the existing deterioration and retirement history.
+- Validation evidence: all 12 Super Intelligence suites passed with 100 tests. The APD runtime safety suite passed 17 tests after its recovery fixture was updated to explicitly enable MM, matching the production opt-in invariant. Touched-file ESLint, Prettier, and `git diff --check` passed. Repository-wide TypeScript remains blocked only by the documented unrelated syntax errors in `demo-accounts.tsx` and `copy-trading-api.js`.
+
 Gate: no candidate can influence without current V2 evidence and all user/risk gates.
 
 ### Phase 6 - Optional influence integration

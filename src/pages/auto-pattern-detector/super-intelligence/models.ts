@@ -72,7 +72,26 @@ export interface DigitDistribution {
 
 // ── Knowledge objects (document section 30) ──
 
-export type PromotionStatus = 'researching' | 'ready_for_promotion' | 'promoted' | 'demoted' | 'retired';
+export type PromotionStatus =
+    | 'researching'
+    | 'requires_v2_revalidation'
+    | 'ready_for_promotion'
+    | 'promoted'
+    | 'demoted'
+    | 'retired';
+
+export interface PromotionDecisionV2 {
+    version: 2;
+    strategyId: string;
+    decidedAt: number;
+    riskTier: 'standard' | 'higher_risk';
+    samples: number;
+    averageRealizedReturn: number;
+    averageExpectedReturn: number;
+    conservativeExpectedReturn: number;
+    positiveExpectedValueShare: number;
+    maxDrawdownPerSample: number;
+}
 
 export interface OutcomeTally {
     wins: number;
@@ -101,6 +120,10 @@ export interface KnowledgeObject {
     contradictionScore: number;
     driftState: 'stable' | 'weakening' | 'strengthening';
     promotion: PromotionStatus;
+    /** Exact sandbox strategy whose proposal-adjusted evidence governs promotion. */
+    economicStrategyId?: string;
+    /** Missing on legacy records; such records must revalidate before influence. */
+    promotionDecision?: PromotionDecisionV2;
     explanation: string;
 }
 

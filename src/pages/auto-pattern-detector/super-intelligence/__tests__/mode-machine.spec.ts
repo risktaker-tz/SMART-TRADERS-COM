@@ -25,6 +25,7 @@ describe('Super Intelligence — container and four-mode state machine', () => {
             research: false,
             decisionInfluence: false,
             autoPromotion: false,
+            allowHighRiskContractInfluence: false,
             status: 'data_limited',
         });
     });
@@ -67,6 +68,18 @@ describe('Super Intelligence — container and four-mode state machine', () => {
         si.setAutoPromotion(true);
         expect(si.isAutoPromotionEnabled()).toBe(true);
         expect(si.getStatusReport().status).toBe('auto_promotion_active');
+    });
+
+    it('keeps higher-risk influence as an independent explicit opt-in', () => {
+        const si = service();
+        si.setEnabled(true);
+        si.setLearning(true);
+        si.setDecisionInfluence(true);
+        expect(si.getStatusReport().allowHighRiskContractInfluence).toBe(false);
+        si.setAllowHighRiskContractInfluence(true);
+        expect(si.getStatusReport().allowHighRiskContractInfluence).toBe(true);
+        si.flush();
+        expect(service().getStatusReport().allowHighRiskContractInfluence).toBe(true);
     });
 
     it('disabling a parent safely suspends dependents without deleting anything', () => {

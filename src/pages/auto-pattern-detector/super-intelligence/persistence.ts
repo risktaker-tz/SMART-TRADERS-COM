@@ -1,4 +1,4 @@
-import type { SuperIntelligenceDataFile } from './models';
+import type { KnowledgeObject, SuperIntelligenceDataFile } from './models';
 import type { SuperIntelligenceSettings } from './types';
 import {
     DEFAULT_SUPER_INTELLIGENCE_SETTINGS,
@@ -48,7 +48,8 @@ export const normalizeSuperIntelligenceSettings = (
     const research = learning && candidate.research === true;
     const decisionInfluence = learning && candidate.decisionInfluence === true;
     const autoPromotion = research && decisionInfluence && candidate.autoPromotion === true;
-    return { enabled, learning, research, decisionInfluence, autoPromotion };
+    const allowHighRiskContractInfluence = candidate.allowHighRiskContractInfluence === true;
+    return { enabled, learning, research, decisionInfluence, autoPromotion, allowHighRiskContractInfluence };
 };
 
 // ── User-scoped learned data (lifetime memory, hard-bounded) ──
@@ -85,3 +86,9 @@ export const clearSuperIntelligenceData = (loginId: string): boolean => {
         return false;
     }
 };
+
+/** Legacy promotion stays in history but cannot influence before V2 economic revalidation. */
+export const normalizeKnowledgePromotion = (knowledge: KnowledgeObject): KnowledgeObject =>
+    knowledge.promotion === 'promoted' && knowledge.promotionDecision?.version !== 2
+        ? { ...knowledge, promotion: 'requires_v2_revalidation' }
+        : knowledge;
