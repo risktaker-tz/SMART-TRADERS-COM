@@ -653,6 +653,15 @@ Gate: no candidate can influence without current V2 evidence and all user/risk g
 - Preserve APD behavior on timeout, no opinion, disabled intelligence, or failure.
 - Verify enabling/disabling intelligence never changes subscriptions.
 
+Implementation status (2026-08-29): complete.
+
+- The APD execution path now gives optional Super Intelligence a 25 ms synchronous decision budget. Slow, absent, disabled, or failed advice is ignored and the original APD candidate continues unchanged.
+- Learning-only callbacks remain active for evidence capture, but a separate `canInfluence` gate makes their return values structurally unable to alter execution while Decision Influence is off.
+- Immediately after Adaptive and Super Intelligence review, APD revalidates the run ID, worker identity, configured target identity, contract family, source barrier, signal age, pattern ID, and pattern version. A changed, future-dated, expired, or superseded candidate cannot reach reservation or purchase.
+- Trigger advice is revalidated again at the execution boundary. It must preserve the contract family, match the current source barrier, use a mathematically valid barrier, and point to a target explicitly enabled by the user for the current run.
+- Invalid advice produces a clear English intelligence event and falls back to the user's original APD trade. It never changes stake, duration, MM, recovery, market lock, subscription ownership, or purchase count.
+- Validation evidence: all 14 APD suites passed with 126 tests and all 12 Super Intelligence suites passed with 100 tests. Coverage includes intelligence-off event/purchase equivalence, learning-only isolation, malformed-family/source/boundary advice, disabled targets, stale-during-review signals, timeout fallback, failure injection, exact execution parameters, and zero additional API traffic.
+
 Gate: intelligence off is behaviorally identical to the baseline; stale advice can never execute.
 
 ### Phase 7 - UI and journal

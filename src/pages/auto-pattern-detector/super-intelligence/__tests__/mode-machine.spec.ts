@@ -45,13 +45,17 @@ describe('Super Intelligence — container and four-mode state machine', () => {
 
     it('Decision Influence cannot exist without Learning', () => {
         const si = service();
+        const controller = si.getController();
+        expect(controller.canInfluence?.()).toBe(false);
         si.setEnabled(true);
         si.setDecisionInfluence(true);
         expect(si.isDecisionInfluenceEnabled()).toBe(false);
+        expect(controller.canInfluence?.()).toBe(false);
 
         si.setLearning(true);
         si.setDecisionInfluence(true);
         expect(si.isDecisionInfluenceEnabled()).toBe(true);
+        expect(controller.canInfluence?.()).toBe(true);
     });
 
     it('Auto Promotion requires Research AND Decision Influence', () => {

@@ -207,6 +207,39 @@ describe('APD runtime — Super Intelligence integration points', () => {
         runtimeDispose(withDisabled.runtime);
     });
 
+    it('treats an observer callback as non-influential while decision influence is off', async () => {
+        const assessQualifiedSignal = jest.fn(() => ({
+            action: 'recommend_trigger' as const,
+            state: 'support' as const,
+            reasons: ['This observer result must not influence execution.'],
+            reliability: 1,
+            sampleCount: 1_000,
+            trigger: { kind: 'over' as const, originalBarrier: 1, recommendedBarrier: 3, knowledgeId: 'kn:off' },
+        }));
+        const { runtime, onEvent } = createHarness({
+            superIntelligence: {
+                isEnabled: () => true,
+                canInfluence: () => false,
+                assessQualifiedSignal,
+            },
+        });
+        await runtime.start(makeConfig());
+
+        await (runtime as unknown as RuntimeTestAccess).executeSignal(qualifiedSignal(runtime, 'observer-only'), 1);
+
+        expect(assessQualifiedSignal).toHaveBeenCalledTimes(1);
+        expect(mockedPurchase).toHaveBeenCalledTimes(1);
+        expect(mockedPurchase.mock.calls[0][0]).toEqual(expect.objectContaining({ barrier: 1 }));
+        expect(
+            onEvent.mock.calls.some(
+                call =>
+                    (call[0] as { name: string; message: string }).name === 'APD_INTELLIGENCE' &&
+                    (call[0] as { name: string; message: string }).message.includes('advice')
+            )
+        ).toBe(false);
+        runtime.dispose();
+    });
+
     it('mature AVOID suppresses only an already-qualified NON-recovery signal, with explanation', async () => {
         const superIntelligence: APDSuperIntelligenceController = {
             isEnabled: () => true,
@@ -276,6 +309,122 @@ describe('APD runtime — Super Intelligence integration points', () => {
             })
         );
         runtime.dispose();
+    });
+
+    it.each([
+        {
+            name: 'a different contract family',
+            trigger: { kind: 'under' as const, originalBarrier: 1, recommendedBarrier: 8, knowledgeId: 'kn:family' },
+        },
+        {
+            name: 'a mismatched original barrier',
+            trigger: { kind: 'over' as const, originalBarrier: 2, recommendedBarrier: 3, knowledgeId: 'kn:source' },
+        },
+        {
+            name: 'an invalid boundary barrier',
+            trigger: { kind: 'over' as const, originalBarrier: 1, recommendedBarrier: 9, knowledgeId: 'kn:boundary' },
+        },
+        {
+            name: 'a target the user did not enable',
+            trigger: { kind: 'over' as const, originalBarrier: 1, recommendedBarrier: 8, knowledgeId: 'kn:disabled' },
+        },
+    ])('ignores Super Intelligence advice containing $name', async ({ trigger }) => {
+        const superIntelligence: APDSuperIntelligenceController = {
+            isEnabled: () => true,
+            assessQualifiedSignal: () => ({
+                action: 'recommend_trigger',
+                state: 'support',
+                reasons: ['Injected recommendation.'],
+                reliability: 0.99,
+                sampleCount: 1_000,
+                trigger,
+            }),
+        };
+        const { runtime, onEvent } = createHarness({ superIntelligence });
+        await runtime.start(makeConfig());
+
+        await (runtime as unknown as RuntimeTestAccess).executeSignal(
+            qualifiedSignal(runtime, `invalid-${trigger.knowledgeId}`),
+            1
+        );
+
+        expect(mockedPurchase).toHaveBeenCalledTimes(1);
+        expect(mockedPurchase.mock.calls[0][0]).toEqual(
+            expect.objectContaining({ contractType: 'DIGITOVER', barrier: 1 })
+        );
+        expect(onEvent).toHaveBeenCalledWith(
+            expect.objectContaining({
+                name: 'APD_INTELLIGENCE',
+                message: expect.stringContaining('advice was ignored'),
+            })
+        );
+        runtime.dispose();
+    });
+
+    it('rejects a signal that becomes stale while Super Intelligence is reviewing it', async () => {
+        const superIntelligence: APDSuperIntelligenceController = {
+            isEnabled: () => true,
+            assessQualifiedSignal: signal => {
+                signal.createdAt = Date.now() - 5_001;
+                return {
+                    action: 'allow',
+                    state: 'support',
+                    reasons: ['Late advice.'],
+                    reliability: 0.9,
+                    sampleCount: 100,
+                };
+            },
+        };
+        const { runtime, onEvent } = createHarness({ superIntelligence });
+        await runtime.start(makeConfig());
+
+        await (runtime as unknown as RuntimeTestAccess).executeSignal(
+            qualifiedSignal(runtime, 'stale-after-advice'),
+            1
+        );
+
+        expect(mockedPurchase).not.toHaveBeenCalled();
+        expect(onEvent).toHaveBeenCalledWith(
+            expect.objectContaining({
+                name: 'APD_EXECUTION_REJECTED',
+                message: expect.stringContaining('changed during Super Intelligence review'),
+            })
+        );
+        runtime.dispose();
+    });
+
+    it('ignores advice that exceeds the synchronous influence budget and executes baseline APD', async () => {
+        let now = Date.now();
+        const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+        const superIntelligence: APDSuperIntelligenceController = {
+            isEnabled: () => true,
+            assessQualifiedSignal: () => {
+                now += 26;
+                return {
+                    action: 'recommend_trigger',
+                    state: 'support',
+                    reasons: ['Late recommendation.'],
+                    reliability: 0.99,
+                    sampleCount: 1_000,
+                    trigger: { kind: 'over', originalBarrier: 1, recommendedBarrier: 3, knowledgeId: 'kn:slow' },
+                };
+            },
+        };
+        const { runtime, onEvent } = createHarness({ superIntelligence });
+        await runtime.start(makeConfig());
+
+        await (runtime as unknown as RuntimeTestAccess).executeSignal(qualifiedSignal(runtime, 'slow-advice'), 1);
+
+        expect(mockedPurchase).toHaveBeenCalledTimes(1);
+        expect(mockedPurchase.mock.calls[0][0]).toEqual(expect.objectContaining({ barrier: 1 }));
+        expect(onEvent).toHaveBeenCalledWith(
+            expect.objectContaining({
+                name: 'APD_INTELLIGENCE',
+                message: expect.stringContaining('exceeded its execution budget'),
+            })
+        );
+        runtime.dispose();
+        nowSpy.mockRestore();
     });
 
     it('allow/support verdicts continue the UNCHANGED pipeline', async () => {

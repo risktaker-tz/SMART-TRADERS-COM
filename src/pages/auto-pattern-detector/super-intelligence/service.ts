@@ -623,6 +623,7 @@ export class SuperIntelligenceService {
     getController(): APDSuperIntelligenceController {
         return {
             isEnabled: () => this.isEnabled(),
+            canInfluence: () => this.isDecisionInfluenceEnabled(),
             sessionStarted: (config, loginId, sessionId) =>
                 this.handleSessionStarted(config, loginId, sessionId).catch(() => undefined),
             sessionStopped: () => this.guarded(() => this.handleSessionStopped()),

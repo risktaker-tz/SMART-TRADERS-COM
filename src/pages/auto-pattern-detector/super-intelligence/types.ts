@@ -93,6 +93,8 @@ import type { SuperRecommendation } from './models';
  */
 export interface APDSuperIntelligenceController {
     isEnabled?: () => boolean;
+    /** True only while promoted knowledge may advise live APD candidates. */
+    canInfluence?: () => boolean;
     sessionStarted?: (
         config: {
             historySize: number;

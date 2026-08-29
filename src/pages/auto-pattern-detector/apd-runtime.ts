@@ -125,6 +125,8 @@ const makeSystematicRecoveryState = (): SystematicRecoveryState => ({
     pendingActivationId: null,
 });
 
+const SUPER_INFLUENCE_BUDGET_MS = 25;
+
 /**
  * Fail-safe Super Intelligence invocation: ANY failure inside the optional
  * research layer collapses to null so the protected execution pipeline can
@@ -780,6 +782,56 @@ export class APDRuntime {
         return signal.confidence * 0.55 + signal.hitRate * 0.25 + sampleStrength * 0.15 + freshness * 0.05;
     }
 
+    private isSignalCurrentAfterOptionalReview(
+        signal: APDSignal,
+        worker: MarketWorker,
+        prediction: APDPredictionTarget
+    ): boolean {
+        if (!this.isSessionActive(signal.sessionId) || this.workers.get(signal.market) !== worker) return false;
+        if (this.predictionById.get(signal.target.targetId) !== prediction || !prediction.enabled) return false;
+        if (signal.target.kind !== prediction.kind) return false;
+        if (
+            (prediction.kind === 'over' || prediction.kind === 'under') &&
+            signal.target.barrier !== prediction.barrier
+        ) {
+            return false;
+        }
+        const ageMs = Date.now() - signal.createdAt;
+        return ageMs >= 0 && ageMs <= 5_000 && worker.engine.isPatternCurrent(signal.patternId, signal.patternVersion);
+    }
+
+    private validateSuperTriggerRecommendation(
+        signal: APDSignal,
+        recommendation: SuperRecommendation | null,
+        config: APDConfig
+    ): { barrier: number | null; reason: string | null } {
+        if (recommendation?.action !== 'recommend_trigger') return { barrier: null, reason: null };
+        const trigger = recommendation.trigger;
+        if (!trigger) return { barrier: null, reason: 'The recommendation did not include a trigger.' };
+        const originalBarrier = Number(signal.target.barrier);
+        const recommendedBarrier = Number(trigger.recommendedBarrier);
+        if (trigger.kind !== signal.target.kind) {
+            return { barrier: null, reason: 'The recommendation changed the configured contract family.' };
+        }
+        if (!Number.isInteger(originalBarrier) || trigger.originalBarrier !== originalBarrier) {
+            return { barrier: null, reason: 'The recommendation did not match the current signal barrier.' };
+        }
+        const validBarrier =
+            (trigger.kind === 'over' && recommendedBarrier >= 0 && recommendedBarrier <= 8) ||
+            (trigger.kind === 'under' && recommendedBarrier >= 1 && recommendedBarrier <= 9) ||
+            (trigger.kind === 'differs' && recommendedBarrier >= 0 && recommendedBarrier <= 9);
+        if (!Number.isInteger(recommendedBarrier) || !validBarrier) {
+            return { barrier: null, reason: 'The recommendation supplied an invalid contract barrier.' };
+        }
+        const targetEnabled = config.predictions.some(
+            target => target.enabled && target.kind === trigger.kind && target.barrier === recommendedBarrier
+        );
+        if (!targetEnabled) {
+            return { barrier: null, reason: 'The recommended target is not enabled by the user for this run.' };
+        }
+        return { barrier: recommendedBarrier, reason: null };
+    }
+
     private async executeSignal(signal: APDSignal, round: number): Promise<void> {
         const config = this.config;
         if (!config || !this.isSessionActive(signal.sessionId)) return;
@@ -822,6 +874,18 @@ export class APDRuntime {
         let superRecommendation: SuperRecommendation | null = null;
         if (!signal.isRecovery) {
             const assessment = this.dependencies.intelligence?.assessSignal?.(signal);
+            if (!this.isSignalCurrentAfterOptionalReview(signal, worker, prediction)) {
+                this.emit({
+                    name: 'APD_EXECUTION_REJECTED',
+                    timestamp: Date.now(),
+                    sessionId: signal.sessionId,
+                    market: signal.market,
+                    targetId: signal.target.targetId,
+                    activationId: signal.activationId,
+                    message: `${signal.marketName}: the signal changed during intelligence review; scanning continues for current evidence.`,
+                });
+                return;
+            }
             // Adaptive Decision Control may only SUPPRESS a qualified signal,
             // and only with an explicit AVOID decision. SUPPORT / NEUTRAL /
             // CAUTION / INSUFFICIENT all continue into the unchanged pipeline.
@@ -848,9 +912,40 @@ export class APDRuntime {
             // gate, never for recovery signals. It may AVOID (suppress with
             // shadow evidence) or recommend an eligible same-family entry
             // trigger; every other verdict continues unchanged.
-            superRecommendation = safeSuper(() =>
+            const influenceStartedAt = Date.now();
+            const influenceArmed =
+                this.dependencies.superIntelligence?.canInfluence?.() ??
+                Boolean(this.dependencies.superIntelligence?.assessQualifiedSignal);
+            const candidateRecommendation = safeSuper(() =>
                 this.dependencies.superIntelligence?.assessQualifiedSignal?.(signal, assessment?.state ?? null)
             );
+            const influenceElapsedMs = Date.now() - influenceStartedAt;
+            if (!this.isSignalCurrentAfterOptionalReview(signal, worker, prediction)) {
+                this.emit({
+                    name: 'APD_EXECUTION_REJECTED',
+                    timestamp: Date.now(),
+                    sessionId: signal.sessionId,
+                    market: signal.market,
+                    targetId: signal.target.targetId,
+                    activationId: signal.activationId,
+                    message: `${signal.marketName}: the signal changed during Super Intelligence review; scanning continues for current evidence.`,
+                });
+                return;
+            }
+            if (influenceArmed && influenceElapsedMs <= SUPER_INFLUENCE_BUDGET_MS) {
+                superRecommendation = candidateRecommendation;
+            } else if (influenceArmed) {
+                this.emit({
+                    name: 'APD_INTELLIGENCE',
+                    timestamp: Date.now(),
+                    sessionId: signal.sessionId,
+                    market: signal.market,
+                    targetId: signal.target.targetId,
+                    activationId: signal.activationId,
+                    message: `${signal.marketName}: Super Intelligence advice exceeded its execution budget and was ignored; baseline APD continues unchanged.`,
+                    details: { influenceElapsedMs, influenceBudgetMs: SUPER_INFLUENCE_BUDGET_MS },
+                });
+            }
             if (superRecommendation?.action === 'avoid_shadow') {
                 this.emit({
                     name: 'APD_EXECUTION_REJECTED',
@@ -997,7 +1092,19 @@ export class APDRuntime {
             superRecommendation?.action === 'recommend_trigger' && superRecommendation.trigger
                 ? superRecommendation.trigger
                 : null;
-        const appliedBarrier = recommendedTrigger ? recommendedTrigger.recommendedBarrier : null;
+        const validatedTrigger = this.validateSuperTriggerRecommendation(signal, superRecommendation, config);
+        const appliedBarrier = validatedTrigger.barrier;
+        if (recommendedTrigger && validatedTrigger.reason) {
+            this.emit({
+                name: 'APD_INTELLIGENCE',
+                timestamp: Date.now(),
+                sessionId: signal.sessionId,
+                market: signal.market,
+                targetId: signal.target.targetId,
+                activationId: signal.activationId,
+                message: `${signal.marketName}: Super Intelligence advice was ignored. ${validatedTrigger.reason} Baseline APD continues unchanged.`,
+            });
+        }
         this.emit({
             name: 'APD_EXECUTION_REQUESTED',
             timestamp: Date.now(),
