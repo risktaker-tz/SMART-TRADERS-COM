@@ -40,6 +40,57 @@ describe('APD prediction-specific recovery', () => {
         expect(activated.nextStake).toBe(2);
     });
 
+    it.each([
+        {
+            trigger: 'win' as const,
+            threshold: 2,
+            profits: [0.2, 0.2],
+            stakes: [1, 2],
+        },
+        {
+            trigger: 'recovery_win' as const,
+            threshold: 1,
+            profits: [-0.4, 0.5],
+            stakes: [1, 2],
+        },
+        {
+            trigger: 'drawdown' as const,
+            threshold: 1,
+            profits: [-0.4, -0.6],
+            stakes: [1, 2],
+        },
+        {
+            trigger: 'total_trades' as const,
+            threshold: 2,
+            profits: [0.2, 0.2],
+            stakes: [1, 2],
+        },
+        {
+            trigger: 'profit_target' as const,
+            threshold: 1,
+            profits: [0.4, 0.6],
+            stakes: [1, 2],
+        },
+    ])('honours the $trigger trigger without activating early', ({ trigger, threshold, profits, stakes }) => {
+        const store = new APDRecoveryLedgerStore();
+        const config = JSON.parse(JSON.stringify(DEFAULT_APD_CONFIG));
+        config.stakeMode = 'fixed';
+        config.baseStake = 1;
+        const prediction = config.predictions.find((item: { id: string }) => item.id === 'over:3')!;
+        prediction.moneyManagement.enabled = true;
+        prediction.moneyManagement.type = 'martingale';
+        prediction.moneyManagement.parameter = 2;
+        prediction.moneyManagement.activationTrigger = trigger;
+        prediction.moneyManagement.activationCount = threshold;
+        const target = { targetId: 'over:3', kind: 'over' as const, barrier: 3, label: 'Over 3' };
+
+        profits.forEach((profit, index) => {
+            expect(store.recordSettlement('R_100', target, prediction, config, profit, 1_000).nextStake).toBe(
+                stakes[index]
+            );
+        });
+    });
+
     it('isolates recovery by market, prediction, and resolved barrier', () => {
         const store = new APDRecoveryLedgerStore();
         const prediction = JSON.parse(

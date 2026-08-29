@@ -1336,10 +1336,23 @@ const AutoPatternDetector = mobxObserver(() => {
                             )}
                             {target.moneyManagement.enabled && target.moneyManagement.type !== 'none' && (
                                 <label>
-                                    Activation count
+                                    {target.moneyManagement.activationTrigger === 'drawdown' ||
+                                    target.moneyManagement.activationTrigger === 'profit_target'
+                                        ? 'Activation amount ($)'
+                                        : 'Activation count'}
                                     <APDNumericInput
-                                        min='1'
-                                        step='1'
+                                        min={
+                                            target.moneyManagement.activationTrigger === 'drawdown' ||
+                                            target.moneyManagement.activationTrigger === 'profit_target'
+                                                ? '0.01'
+                                                : '1'
+                                        }
+                                        step={
+                                            target.moneyManagement.activationTrigger === 'drawdown' ||
+                                            target.moneyManagement.activationTrigger === 'profit_target'
+                                                ? '0.01'
+                                                : '1'
+                                        }
                                         value={target.moneyManagement.activationCount}
                                         disabled={isRunning}
                                         onChange={event =>
@@ -1347,7 +1360,14 @@ const AutoPatternDetector = mobxObserver(() => {
                                                 ...item,
                                                 moneyManagement: {
                                                     ...item.moneyManagement,
-                                                    activationCount: numericValue(event.target.value, 1),
+                                                    activationCount:
+                                                        item.moneyManagement.activationTrigger === 'drawdown' ||
+                                                        item.moneyManagement.activationTrigger === 'profit_target'
+                                                            ? Math.max(0.01, numericValue(event.target.value, 0.01))
+                                                            : Math.max(
+                                                                  1,
+                                                                  Math.floor(numericValue(event.target.value, 1))
+                                                              ),
                                                 },
                                             }))
                                         }
