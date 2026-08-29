@@ -28,6 +28,7 @@ describe('APD configuration', () => {
         expect(DEFAULT_APD_CONFIG.predictions.find(target => target.id === 'even')?.enabled).toBe(false);
         expect(DEFAULT_APD_CONFIG.predictions.find(target => target.id === 'odd')?.enabled).toBe(false);
         expect(DEFAULT_APD_CONFIG.predictions.every(target => target.moneyManagement.enabled === false)).toBe(true);
+        expect(DEFAULT_APD_CONFIG.predictions.every(target => target.moneyManagement.type === 'none')).toBe(true);
         expect(DEFAULT_APD_CONFIG.dryRun).toBe(false);
         expect(DEFAULT_APD_CONFIG.maximumImmediateRecoveryAttempts).toBe(1);
         expect(DEFAULT_APD_CONFIG.signalQualityFilterEnabled).toBe(false);
@@ -87,8 +88,39 @@ describe('APD configuration', () => {
         });
 
         expect(migrated.predictions[0].moneyManagement.enabled).toBe(false);
-        expect(migrated.predictions[0].moneyManagement.type).toBe('martingale');
+        expect(migrated.predictions[0].moneyManagement.type).toBe('none');
         expect(migrated.predictions[0].moneyManagement.parameter).toBe(4);
+    });
+
+    it('uses the MM type as the single visible activation source', () => {
+        const enabled = mergeAPDConfig({
+            predictions: [
+                {
+                    ...DEFAULT_APD_CONFIG.predictions[0],
+                    moneyManagement: {
+                        ...DEFAULT_APD_CONFIG.predictions[0].moneyManagement,
+                        enabled: true,
+                        type: 'add',
+                        parameter: 0.5,
+                    },
+                },
+            ],
+        });
+        const disabled = mergeAPDConfig({
+            predictions: [
+                {
+                    ...DEFAULT_APD_CONFIG.predictions[0],
+                    moneyManagement: {
+                        ...DEFAULT_APD_CONFIG.predictions[0].moneyManagement,
+                        enabled: true,
+                        type: 'none',
+                    },
+                },
+            ],
+        });
+
+        expect(enabled.predictions[0].moneyManagement).toMatchObject({ enabled: true, type: 'add', parameter: 0.5 });
+        expect(disabled.predictions[0].moneyManagement).toMatchObject({ enabled: false, type: 'none' });
     });
 
     it('does not throw while validating an already-mounted legacy config without market groups', () => {

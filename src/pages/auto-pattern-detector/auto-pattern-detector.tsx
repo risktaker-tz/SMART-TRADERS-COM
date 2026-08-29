@@ -661,7 +661,7 @@ const AutoPatternDetector = mobxObserver(() => {
             rank: newKind === 'differs' ? newRank : undefined,
             moneyManagement: {
                 enabled: false,
-                type: 'martingale',
+                type: 'none',
                 parameter: getPredictionDefaultMmParameter(newKind, newBarrier),
                 activationTrigger: 'loss',
                 activationCount: 1,
@@ -1244,72 +1244,56 @@ const AutoPatternDetector = mobxObserver(() => {
                             ) : (
                                 <div />
                             )}
-                            <label className='apd-checkbox'>
-                                <input
-                                    type='checkbox'
-                                    checked={target.moneyManagement.enabled}
+                            <label>
+                                MM type
+                                <select
+                                    value={target.moneyManagement.enabled ? target.moneyManagement.type : 'none'}
                                     disabled={isRunning}
-                                    onChange={event =>
+                                    onChange={event => {
+                                        const type = event.target
+                                            .value as APDPredictionTarget['moneyManagement']['type'];
                                         updatePrediction(index, item => ({
                                             ...item,
                                             moneyManagement: {
                                                 ...item.moneyManagement,
-                                                enabled: event.target.checked,
+                                                enabled: type !== 'none',
+                                                type,
+                                                parameter:
+                                                    type === item.moneyManagement.type
+                                                        ? item.moneyManagement.parameter
+                                                        : getMmDefaultParam(type),
                                             },
-                                        }))
-                                    }
-                                />
-                                Apply money management
+                                        }));
+                                    }}
+                                >
+                                    {MM_TYPE_OPTIONS.map(option => (
+                                        <option value={option.value} key={option.value}>
+                                            {option.label}
+                                        </option>
+                                    ))}
+                                </select>
                             </label>
-                            {target.moneyManagement.enabled && (
+                            {!['none', 'compound_win', 'compound_loss'].includes(target.moneyManagement.type) && (
                                 <label>
-                                    Money management
-                                    <select
-                                        value={target.moneyManagement.type}
+                                    {getMmParamLabel(target.moneyManagement.type)}
+                                    <APDNumericInput
+                                        min='0'
+                                        step='0.01'
+                                        value={target.moneyManagement.parameter}
                                         disabled={isRunning}
-                                        onChange={event => {
-                                            const type = event.target
-                                                .value as APDPredictionTarget['moneyManagement']['type'];
+                                        onChange={event =>
                                             updatePrediction(index, item => ({
                                                 ...item,
                                                 moneyManagement: {
                                                     ...item.moneyManagement,
-                                                    type,
-                                                    parameter: getMmDefaultParam(type),
+                                                    parameter: numericValue(event.target.value),
                                                 },
-                                            }));
-                                        }}
-                                    >
-                                        {MM_TYPE_OPTIONS.map(option => (
-                                            <option value={option.value} key={option.value}>
-                                                {option.label}
-                                            </option>
-                                        ))}
-                                    </select>
+                                            }))
+                                        }
+                                    />
                                 </label>
                             )}
-                            {target.moneyManagement.enabled &&
-                                !['none', 'compound_win', 'compound_loss'].includes(target.moneyManagement.type) && (
-                                    <label>
-                                        {getMmParamLabel(target.moneyManagement.type)}
-                                        <APDNumericInput
-                                            min='0'
-                                            step='0.01'
-                                            value={target.moneyManagement.parameter}
-                                            disabled={isRunning}
-                                            onChange={event =>
-                                                updatePrediction(index, item => ({
-                                                    ...item,
-                                                    moneyManagement: {
-                                                        ...item.moneyManagement,
-                                                        parameter: numericValue(event.target.value),
-                                                    },
-                                                }))
-                                            }
-                                        />
-                                    </label>
-                                )}
-                            {target.moneyManagement.enabled && target.moneyManagement.type !== 'none' && (
+                            {target.moneyManagement.type !== 'none' && (
                                 <label>
                                     Apply
                                     <select
@@ -1334,7 +1318,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                     </select>
                                 </label>
                             )}
-                            {target.moneyManagement.enabled && target.moneyManagement.type !== 'none' && (
+                            {target.moneyManagement.type !== 'none' && (
                                 <label>
                                     {target.moneyManagement.activationTrigger === 'drawdown' ||
                                     target.moneyManagement.activationTrigger === 'profit_target'
@@ -1374,7 +1358,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                     />
                                 </label>
                             )}
-                            {target.moneyManagement.enabled && target.moneyManagement.type === 'cwr' && (
+                            {target.moneyManagement.type === 'cwr' && (
                                 <>
                                     <label>
                                         Recovery method

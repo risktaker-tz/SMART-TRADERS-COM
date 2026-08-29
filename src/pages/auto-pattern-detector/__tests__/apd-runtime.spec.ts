@@ -415,7 +415,7 @@ describe('APDRuntime safety boundaries', () => {
         config.maximumImmediateRecoveryAttempts = 1;
         config.predictions = config.predictions.map(prediction => ({
             ...prediction,
-            moneyManagement: { ...prediction.moneyManagement, enabled: true },
+            moneyManagement: { ...prediction.moneyManagement, enabled: true, type: 'martingale' },
         }));
         await runtime.start(config);
         const sessionId = runtime.getSummary().sessionId!;

@@ -27,7 +27,7 @@ export const DEFAULT_APD_MARKET_GROUPS = normalizeAutoMarketGroups() as Record<A
 
 const DEFAULT_MM = (parameter: number): APDMoneyManagementConfig => ({
     enabled: false,
-    type: 'martingale',
+    type: 'none',
     parameter,
     activationTrigger: 'loss',
     activationCount: 1,
@@ -200,11 +200,17 @@ const normalizePrediction = (
         signalQualificationDigit,
         signalQualificationKind,
         enabled: stored.enabled ?? fallback.enabled,
-        moneyManagement: {
-            ...fallback.moneyManagement,
-            ...stored.moneyManagement,
-            enabled: stored.moneyManagement?.enabled === true,
-        },
+        moneyManagement: (() => {
+            const explicitlyEnabled = stored.moneyManagement?.enabled === true;
+            const storedType = stored.moneyManagement?.type ?? fallback.moneyManagement.type;
+            const type = explicitlyEnabled && storedType !== 'none' ? storedType : 'none';
+            return {
+                ...fallback.moneyManagement,
+                ...stored.moneyManagement,
+                enabled: type !== 'none',
+                type,
+            };
+        })(),
     };
 };
 
