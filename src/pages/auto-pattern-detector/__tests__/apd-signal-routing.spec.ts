@@ -6,6 +6,8 @@ import {
 import { APDRuntime, collectSignalRouting } from '../apd-runtime';
 import { DEFAULT_APD_CONFIG } from '../configuration';
 import { APDPatternEngine } from '../engine/pattern-engine';
+import { DigitTrendEngine } from '../trend';
+import type { DigitTrendSnapshot } from '../trend/types';
 import type { APDConfig, APDDetectorConfig, APDPredictionTarget, APDTick } from '../types';
 
 jest.mock('../../digit-trading-lab/digit-trading-engine', () => {
@@ -305,6 +307,24 @@ describe('APD pattern engine under advanced qualification', () => {
 });
 
 describe('APD runtime — qualified analysis end to end', () => {
+    const alignRuntimeTrend = (runtime: APDRuntime): void => {
+        const workers = (
+            runtime as unknown as {
+                workers: Map<string, { trendEngine: DigitTrendEngine; trendSnapshot: DigitTrendSnapshot }>;
+            }
+        ).workers;
+        workers.forEach(worker => {
+            worker.trendEngine = new DigitTrendEngine({ historySize: 200 });
+            worker.trendSnapshot = worker.trendEngine.seed(
+                Array.from({ length: 200 }, (_, index) => ({
+                    digit: 9,
+                    epoch: 2_000 + index,
+                    price: 0.09,
+                }))
+            );
+        });
+    };
+
     const makeConfig = (outcomeDigit: number): { config: APDConfig; historyPrices: number[] } => {
         const config: APDConfig = JSON.parse(JSON.stringify(DEFAULT_APD_CONFIG));
         config.historySize = 200;
@@ -398,9 +418,12 @@ describe('APD runtime — qualified analysis end to end', () => {
         const { config, historyPrices } = makeConfig(9);
         const { runtime, pushTick } = createHarness(historyPrices);
         await runtime.start(config);
+        alignRuntimeTrend(runtime);
 
         pushTick(3, 5_000);
+        await new Promise(resolve => setTimeout(resolve, 75));
         pushTick(1, 5_002);
+        await new Promise(resolve => setTimeout(resolve, 75));
         pushTick(3, 5_004);
         await new Promise(resolve => setTimeout(resolve, 160));
 

@@ -1,10 +1,22 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import AutoPatternDetector from '../auto-pattern-detector';
 import { APD_STORAGE_KEY, DEFAULT_APD_CONFIG } from '../configuration';
 
 const mockJournalError = jest.fn();
 const mockRuntimeDependencies = jest.fn();
 const mockRuntimeStop = jest.fn();
+const mockApi = { send: jest.fn() };
+const mockDiscoverDigitMarkets = jest.fn(async () => [{ symbol: 'R_10', display_name: 'Volatility 10 Index' }]);
+const mockTrainDigitTrends = jest.fn(
+    (_markets: unknown[], signal: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+            signal.addEventListener(
+                'abort',
+                () => reject(new DOMException('Digit Trend training cancelled.', 'AbortError')),
+                { once: true }
+            );
+        })
+);
 const mockGetReleaseAccess = jest.fn(async () => ({
     sandboxAllowed: true,
     researchAllowed: true,
@@ -38,7 +50,24 @@ jest.mock('../super-intelligence/release-client', () => ({
     getSuperIntelligenceReleaseAccess: () => mockGetReleaseAccess(),
 }));
 
-jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: { api: undefined } }));
+jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: { api: mockApi } }));
+
+jest.mock('../../digit-trading-lab/digit-trading-engine', () => {
+    const actual = jest.requireActual('../../digit-trading-lab/digit-trading-engine');
+    return { ...actual, discoverDigitMarkets: () => mockDiscoverDigitMarkets() };
+});
+
+jest.mock('../trend', () => {
+    const actual = jest.requireActual('../trend');
+    return {
+        ...actual,
+        DigitTrendTrainingScheduler: class {
+            train(markets: unknown[], signal: AbortSignal) {
+                return mockTrainDigitTrends(markets, signal);
+            }
+        },
+    };
+});
 
 jest.mock('@/external/bot-skeleton/utils', () => ({
     observer: {
@@ -96,11 +125,15 @@ describe('<AutoPatternDetector /> prediction controls', () => {
     jest.setTimeout(20_000);
 
     beforeEach(() => {
+        jest.requireMock('@/external/bot-skeleton/services/api/api-base').api_base.api = mockApi;
         localStorage.clear();
         mockJournalError.mockClear();
         mockRuntimeDependencies.mockClear();
         mockRuntimeStop.mockClear();
         mockGetReleaseAccess.mockClear();
+        mockApi.send.mockClear();
+        mockDiscoverDigitMarkets.mockClear();
+        mockTrainDigitTrends.mockClear();
     });
 
     it('connects both optional intelligence controllers to the protected APD runtime', async () => {
@@ -111,6 +144,73 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         expect(dependencies.intelligence).toBeDefined();
         expect(dependencies.superIntelligence).toBeDefined();
         expect(dependencies.superIntelligence.assessQualifiedSignal).toEqual(expect.any(Function));
+    });
+
+    it('keeps explicit 20,000-tick training visible, release-gated and off until the user starts it', async () => {
+        await renderDetector();
+        const superToggle = screen.getByRole('checkbox', { name: 'Super Intelligence' });
+        const details = superToggle.closest('details');
+        if (!details) throw new Error('missing Super Intelligence panel');
+        fireEvent.click(details.querySelector('summary')!);
+        const training = screen.getByRole('button', { name: 'Train Digit Trends (20,000 ticks per market)' });
+
+        expect(training).toBeVisible();
+        expect(training).toBeDisabled();
+        expect(screen.getByText('Ready for explicit research training.')).toBeVisible();
+
+        fireEvent.click(superToggle);
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Learning' }));
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Research' }));
+        expect(training).toBeEnabled();
+        if ((superToggle as HTMLInputElement).checked) fireEvent.click(superToggle);
+    });
+
+    it('keeps Super Intelligence discoverable while account access remains fail-closed', async () => {
+        mockGetReleaseAccess.mockResolvedValueOnce({
+            sandboxAllowed: false,
+            researchAllowed: false,
+            influenceAllowed: false,
+            reason: 'outside_research_cohort',
+        });
+
+        await renderDetector();
+        const superToggle = screen.getByRole('checkbox', { name: 'Super Intelligence' });
+        const details = superToggle.closest('details');
+        if (!details) throw new Error('missing Super Intelligence panel');
+        fireEvent.click(details.querySelector('summary')!);
+
+        expect(superToggle).toBeDisabled();
+        expect(screen.getByText('Not available for this account')).toBeVisible();
+        expect(screen.getByText(/Baseline APD remains fully available and unchanged/)).toBeVisible();
+    });
+
+    it('mutually excludes historical training from APD start and configuration changes', async () => {
+        await renderDetector();
+        const superToggle = screen.getByRole('checkbox', { name: 'Super Intelligence' });
+        const details = superToggle.closest('details');
+        if (!details) throw new Error('missing Super Intelligence panel');
+        fireEvent.click(details.querySelector('summary')!);
+        await waitFor(() => expect(superToggle).toBeEnabled());
+        if (!(superToggle as HTMLInputElement).checked) fireEvent.click(superToggle);
+        const learning = screen.getByRole('checkbox', { name: 'Learning' });
+        await waitFor(() => expect(learning).toBeEnabled());
+        if (!(learning as HTMLInputElement).checked) fireEvent.click(learning);
+        const research = screen.getByRole('checkbox', { name: 'Research' });
+        await waitFor(() => expect(research).toBeEnabled());
+        if (!(research as HTMLInputElement).checked) fireEvent.click(research);
+
+        const training = screen.getByRole('button', { name: 'Train Digit Trends (20,000 ticks per market)' });
+        await waitFor(() => expect(training).toBeEnabled());
+        fireEvent.click(training);
+
+        expect(await screen.findByRole('button', { name: 'Cancel training' })).toBeVisible();
+        expect(screen.getByRole('button', { name: 'Start APD' })).toBeDisabled();
+        expect(screen.getByRole('checkbox', { name: 'Simulation only' })).toBeDisabled();
+        expect(mockTrainDigitTrends).toHaveBeenCalledTimes(1);
+
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel training' }));
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Start APD' })).toBeEnabled());
+        if ((superToggle as HTMLInputElement).checked) fireEvent.click(superToggle);
     });
 
     it('enables Even and Odd without crashing or blanking the workspace', async () => {
@@ -204,6 +304,63 @@ describe('<AutoPatternDetector /> prediction controls', () => {
 
         expect(mockRuntimeStop).toHaveBeenCalledWith('Stopped by user.');
         expect(await screen.findByRole('button', { name: 'Start APD' })).toBeEnabled();
+    });
+
+    it('renders the Live Markets Trend Type directly from the runtime summary projection', async () => {
+        await renderDetector();
+        const dependencies = mockRuntimeDependencies.mock.calls[0][0];
+
+        act(() => {
+            dependencies.onSummary({
+                runState: 'scanning',
+                sessionId: 'apd-trend-session',
+                startedAt: Date.now(),
+                stoppedAt: null,
+                stopReason: null,
+                markets: [
+                    {
+                        symbol: 'R_10',
+                        displayName: 'Volatility 10 Index',
+                        tickCount: 100,
+                        latestDigit: 8,
+                        state: 'scanning',
+                        patterns: [],
+                        trend: {
+                            family: 'over_under',
+                            direction: 'over',
+                            strength: 'strong',
+                            confidence: 0.87,
+                            phase: 'stable',
+                            sampleSize: 100,
+                            analysisWindow: 100,
+                            evaluatedWindows: [40, 100],
+                            horizonAgreement: 1,
+                            trendStateVersion: 'apd-digit-trend-v2',
+                            trendChangedAt: 5_000,
+                            evidence: {
+                                upperZoneRun: 12,
+                                lowerZoneRun: 0,
+                                recentInterruptionLength: 0,
+                                upperResidenceRatio: 0.8,
+                                lowerResidenceRatio: 0.2,
+                                transitionRate: 0.1,
+                                stability: 0.9,
+                            },
+                        },
+                        lastUpdatedAt: 5_000,
+                    },
+                ],
+                activeTrades: 0,
+                totalTrades: 0,
+                wins: 0,
+                losses: 0,
+                sessionPnl: 0,
+            });
+        });
+
+        expect(screen.getByText('Trend Type')).toBeVisible();
+        expect(screen.getByText('Volatility 10 Index')).toBeVisible();
+        expect(screen.getByText('OVER · STRONG · 87%')).toBeVisible();
     });
 
     it('labels the sandbox as virtual-only and keeps advanced evidence collapsed', async () => {

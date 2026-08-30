@@ -1,3 +1,10 @@
+import type { DigitTrendTrainingRecord } from '../trend/training';
+import {
+    clearDigitTrendTraining,
+    loadDigitTrendTraining,
+    saveDigitTrendTrainingRecord,
+} from '../trend/training-storage';
+import type { DigitTrendSnapshot } from '../trend/types';
 import type { APDConfig, APDSignal, APDTick } from '../types';
 import type { VirtualProposalResult } from '../virtual-proposal';
 import { CapitalSteward, type CapitalStewardConfig, type CapitalStewardSnapshot } from './sandbox/capital-steward';
@@ -158,6 +165,8 @@ export class SuperIntelligenceService {
 
     // ── Scope / workers ──
     private readonly workers = new Map<string, SuperMarketWorker>();
+    private readonly digitTrendBySymbol = new Map<string, DigitTrendSnapshot>();
+    private readonly trainedDigitTrendBySymbol = new Map<string, DigitTrendTrainingRecord>();
     private readonly apdFedSymbols = new Set<string>();
     private readonly standaloneFedSymbols = new Set<string>();
     private readonly standaloneHandlers = new Map<string, (tick: APDTick) => void>();
@@ -405,6 +414,7 @@ export class SuperIntelligenceService {
         capital: CapitalStewardSnapshot;
         policyPortfolio: SandboxPolicyPortfolioSnapshot;
         economicEvidence: SandboxEconomicSnapshot;
+        digitTrendTrainingMarkets: number;
         stewardship: number;
         currentCycleTrades: number;
         latestStrategyCandidate: StrategyCandidateRecord | null;
@@ -461,6 +471,7 @@ export class SuperIntelligenceService {
             capital: this.capital.snapshot(),
             policyPortfolio: this.policyPortfolio.snapshot(),
             economicEvidence: this.economicEvaluator.snapshot(),
+            digitTrendTrainingMarkets: this.trainedDigitTrendBySymbol.size,
             stewardship: this.account.stewardship(),
             currentCycleTrades: wallet.cycle.trades,
             latestStrategyCandidate: this.strategyCandidates[this.strategyCandidates.length - 1] ?? null,
@@ -521,12 +532,14 @@ export class SuperIntelligenceService {
     private handleUserChange(loginId: string): void {
         const next = String(loginId || '');
         if (next === this.loginId) return;
+        this.digitTrendBySymbol.clear();
         if (this.loginId) this.flushData();
         this.cancelAllPendingArms('Authenticated user changed');
         this.activeSessionId = null;
         this.runtimeSessionState = 'legacy';
         this.latestSignalBySpecialist.clear();
         this.loginId = next;
+        this.trainedDigitTrendBySymbol.clear();
         this.knowledge.clear();
         this.hypotheses.clear();
         this.strategyCandidates = [];
@@ -553,6 +566,10 @@ export class SuperIntelligenceService {
         const file = loadSuperIntelligenceData(this.loginId);
         if (file) this.restoreFromFile(file);
         else this.rebuildCapitalSteward();
+        const trendTraining = loadDigitTrendTraining(this.loginId);
+        Object.values(trendTraining?.records ?? {}).forEach(record => {
+            if (record.mature) this.trainedDigitTrendBySymbol.set(record.symbol, record);
+        });
         this.emitChange();
     }
 
@@ -694,7 +711,12 @@ export class SuperIntelligenceService {
                     : null,
             marketStreamReady: symbol => this.guarded(() => this.handleMarketStreamReady(symbol)),
             observeTick: event =>
-                this.isLearningEnabled() ? this.guarded(() => this.handleObserveTick(event.symbol, event.tick)) : null,
+                this.isLearningEnabled()
+                    ? this.guarded(() => {
+                          if (event.trend) this.recordDigitTrend(event.symbol, event.trend);
+                          this.handleObserveTick(event.symbol, event.tick);
+                      })
+                    : null,
             observeSignals: signals =>
                 this.isLearningEnabled() ? this.guarded(() => this.handleObserveSignals(signals)) : null,
             assessQualifiedSignal: (signal, amiState) =>
@@ -717,6 +739,7 @@ export class SuperIntelligenceService {
         loginId: string,
         sessionId?: string
     ): Promise<void> {
+        this.digitTrendBySymbol.clear();
         this.handleUserChange(String(loginId || ''));
         this.cancelAllPendingArms('A new APD session started');
         this.activeSessionId = sessionId ? String(sessionId) : null;
@@ -744,6 +767,7 @@ export class SuperIntelligenceService {
     }
 
     private handleSessionStopped(): void {
+        this.digitTrendBySymbol.clear();
         this.cancelAllPendingArms('APD session stopped');
         this.activeSessionId = null;
         this.runtimeSessionState = 'stopped';
@@ -786,6 +810,33 @@ export class SuperIntelligenceService {
         const worker = this.workers.get(symbol);
         if (!worker) return;
         worker.ingestTick(tick);
+    }
+
+    private recordDigitTrend(symbol: string, trend: DigitTrendSnapshot): void {
+        this.digitTrendBySymbol.set(symbol, JSON.parse(JSON.stringify(trend)) as DigitTrendSnapshot);
+    }
+
+    getDigitTrendContext(symbol: string): DigitTrendSnapshot | null {
+        const trend = this.digitTrendBySymbol.get(symbol);
+        return trend ? (JSON.parse(JSON.stringify(trend)) as DigitTrendSnapshot) : null;
+    }
+
+    recordDigitTrendTraining(record: DigitTrendTrainingRecord): void {
+        if (!this.loginId) return;
+        const persisted = saveDigitTrendTrainingRecord(this.loginId, record);
+        if (!persisted) {
+            this.audit(
+                `${record.symbol} Digit Trend training was rejected because its persistence record was invalid.`
+            );
+            this.emitChange();
+            return;
+        }
+        if (record.mature) this.trainedDigitTrendBySymbol.set(record.symbol, record);
+        else this.trainedDigitTrendBySymbol.delete(record.symbol);
+        this.audit(
+            `${record.symbol} Digit Trend training ${record.mature ? 'accepted' : 'retained as immature'} — ${record.sampleSize}/${record.requestedTicks} ticks, ${record.status}.`
+        );
+        this.emitChange();
     }
 
     private handleObserveSignals(signals: APDSignal[]): void {
@@ -2045,6 +2096,8 @@ export class SuperIntelligenceService {
 
     resetKnowledge(): void {
         this.guarded(() => {
+            clearDigitTrendTraining(this.loginId);
+            this.trainedDigitTrendBySymbol.clear();
             this.knowledge.clear();
             this.hypotheses.clear();
             this.strategyCandidates = [];
@@ -2058,6 +2111,8 @@ export class SuperIntelligenceService {
     fullReset(): void {
         this.guarded(() => {
             clearSuperIntelligenceData(this.loginId);
+            clearDigitTrendTraining(this.loginId);
+            this.trainedDigitTrendBySymbol.clear();
             this.knowledge.clear();
             this.hypotheses.clear();
             this.strategyCandidates = [];

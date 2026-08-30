@@ -83,6 +83,7 @@ export interface SuperIntelligenceStatusReport extends SuperIntelligenceSettings
 
 // ── Runtime controller (consumed by apd-runtime, always optional-chained) ──
 
+import type { DigitTrendSnapshot } from '../trend/types';
 import type { APDSignal, APDTick } from '../types';
 import type { SuperRecommendation } from './models';
 
@@ -109,7 +110,7 @@ export interface APDSuperIntelligenceController {
     hydrateMarket?: (symbol: string, displayName: string, ticks: APDTick[], historyCap: number) => void;
     /** Confirms that this market's APD tick subscription now owns delivery. */
     marketStreamReady?: (symbol: string) => void;
-    observeTick?: (event: { symbol: string; displayName: string; tick: APDTick }) => void;
+    observeTick?: (event: { symbol: string; displayName: string; tick: APDTick; trend?: DigitTrendSnapshot }) => void;
     observeSignals?: (signals: APDSignal[]) => void;
     /**
      * Post-qualification, post-AMI gate, non-recovery only. May return an

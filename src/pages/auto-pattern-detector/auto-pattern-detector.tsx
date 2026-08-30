@@ -31,6 +31,7 @@ import {
 } from './super-intelligence/release-policy';
 import { SuperIntelligenceService } from './super-intelligence/service';
 import type { SuperIntelligenceStatusReport } from './super-intelligence/types';
+import type { AnyDigitTrendState } from './trend/types';
 import { APDRuntime, type DerivApi } from './apd-runtime';
 import {
     APD_MARKET_GROUP_OPTIONS,
@@ -48,6 +49,7 @@ import {
     validateAPDConfig,
 } from './configuration';
 import { createMarketStreamManager } from './market-stream';
+import { DIGIT_TREND_TRAINING_TICK_LIMIT, DigitTrendTrainingScheduler } from './trend';
 import type {
     APDConfig,
     APDDiffersRank,
@@ -101,6 +103,34 @@ const intelligenceService = new AdaptiveIntelligenceService({
     marketStream: marketStreamManager,
 });
 const intelligenceController = intelligenceService.getController();
+
+const formatTrendType = (trend: AnyDigitTrendState | null): string => {
+    if (!trend) return 'No enabled trend family';
+    if (trend.direction === 'insufficient') return 'Insufficient data';
+    if (trend.direction === 'consolidation') return `Consolidation · ${Math.round(trend.confidence * 100)}%`;
+    const target = trend.family === 'differs' ? ` ${trend.evidence.targetDigit}` : '';
+    return `${trend.direction.toUpperCase()}${target} · ${trend.strength.toUpperCase()} · ${Math.round(
+        trend.confidence * 100
+    )}%`;
+};
+
+type TrendTrainingUiState = {
+    running: boolean;
+    symbol: string;
+    marketIndex: number;
+    marketCount: number;
+    collectedTicks: number;
+    message: string;
+};
+
+const INITIAL_TREND_TRAINING_STATE: TrendTrainingUiState = {
+    running: false,
+    symbol: '',
+    marketIndex: 0,
+    marketCount: 0,
+    collectedTicks: 0,
+    message: 'Ready for explicit research training.',
+};
 
 const requestVirtualProposalQuote = async (input: {
     symbol: string;
@@ -267,11 +297,16 @@ const AutoPatternDetector = mobxObserver(() => {
     const [superReleaseAccess, setSuperReleaseAccess] = useState<SuperIntelligenceReleaseAccess>(() => ({
         ...CLOSED_SUPER_INTELLIGENCE_RELEASE,
     }));
+    const [superReleaseResolved, setSuperReleaseResolved] = useState(false);
     const [selectedIntelligenceMarket, setSelectedIntelligenceMarket] = useState<string>('');
+    const [trendTraining, setTrendTraining] = useState<TrendTrainingUiState>(INITIAL_TREND_TRAINING_STATE);
     const runtimeRef = useRef<APDRuntime | null>(null);
     const runningRef = useRef(false);
+    const trendTrainingAbortRef = useRef<AbortController | null>(null);
+    const trendTrainingRunIdRef = useRef(0);
 
     const isRunning = summary.runState !== 'stopped';
+    const controlsLocked = isRunning || trendTraining.running;
     const configErrors = useMemo(() => validateAPDConfig(config), [config]);
     const armedPatterns = useMemo(
         () =>
@@ -303,6 +338,7 @@ const AutoPatternDetector = mobxObserver(() => {
             if (cancelled) return;
             superIntelligenceService.setReleaseAccess(access);
             setSuperReleaseAccess(access);
+            setSuperReleaseResolved(true);
             setSuperReport(superIntelligenceService.getStatusReport());
         };
         const loadReleaseAccess = async () => {
@@ -311,11 +347,15 @@ const AutoPatternDetector = mobxObserver(() => {
         const handleSettingsChanged = (event: Event) => {
             const key = (event as CustomEvent<{ key?: string }>).detail?.key;
             if (!key || APD_SI_RELEASE_SETTING_KEYS.includes(key as (typeof APD_SI_RELEASE_SETTING_KEYS)[number])) {
+                setSuperReleaseResolved(false);
                 void loadReleaseAccess();
             }
         };
 
-        applyReleaseAccess({ ...CLOSED_SUPER_INTELLIGENCE_RELEASE });
+        superIntelligenceService.setReleaseAccess({ ...CLOSED_SUPER_INTELLIGENCE_RELEASE });
+        setSuperReleaseAccess({ ...CLOSED_SUPER_INTELLIGENCE_RELEASE });
+        setSuperReleaseResolved(false);
+        setSuperReport(superIntelligenceService.getStatusReport());
         void loadReleaseAccess();
         const refreshTimer = window.setInterval(loadReleaseAccess, 30_000);
         window.addEventListener(APP_SETTINGS_CHANGED_EVENT, handleSettingsChanged);
@@ -526,6 +566,142 @@ const AutoPatternDetector = mobxObserver(() => {
         setSuperReport(superIntelligenceService.getStatusReport());
     }, []);
 
+    useEffect(
+        () => () => {
+            trendTrainingRunIdRef.current += 1;
+            trendTrainingAbortRef.current?.abort();
+            trendTrainingAbortRef.current = null;
+        },
+        []
+    );
+
+    useEffect(() => {
+        trendTrainingRunIdRef.current += 1;
+        trendTrainingAbortRef.current?.abort();
+        trendTrainingAbortRef.current = null;
+        setTrendTraining(INITIAL_TREND_TRAINING_STATE);
+    }, [
+        client.loginid,
+        marketGroupsKey,
+        superReport.enabled,
+        superReport.learning,
+        superReport.research,
+        superReleaseAccess.researchAllowed,
+    ]);
+
+    const handleDigitTrendTraining = useCallback(async () => {
+        if (summary.runState !== 'stopped') {
+            setError('Stop APD before starting historical Digit Trend training.');
+            return;
+        }
+        if (!superReport.enabled || !superReport.learning || !superReport.research) {
+            setError('Enable Super Intelligence Learning and Research before starting Digit Trend training.');
+            return;
+        }
+        const loginId = String(client.loginid || '');
+        const api = api_base.api as unknown as DerivApi | undefined;
+        if (!loginId || !api) {
+            setError('Connect the Demo account before starting Digit Trend training.');
+            return;
+        }
+
+        superIntelligenceService.setAuthenticatedUser(loginId);
+
+        trendTrainingAbortRef.current?.abort();
+        const controller = new AbortController();
+        const runId = trendTrainingRunIdRef.current + 1;
+        trendTrainingRunIdRef.current = runId;
+        trendTrainingAbortRef.current = controller;
+        const isCurrentTrainingRun = () =>
+            trendTrainingRunIdRef.current === runId && trendTrainingAbortRef.current === controller;
+        setError('');
+        setTrendTraining({
+            ...INITIAL_TREND_TRAINING_STATE,
+            running: true,
+            message: 'Discovering supported APD markets...',
+        });
+
+        try {
+            const markets = (await discoverDigitMarkets())
+                .filter(market => isAPDMarketEnabled(config, market.symbol))
+                .map(market => ({ symbol: market.symbol, displayName: market.display_name }));
+            if (!markets.length) throw new Error('No enabled APD digit markets are available for training.');
+
+            const scheduler = new DigitTrendTrainingScheduler({
+                fetchPage: async request => {
+                    if (request.signal.aborted) throw new DOMException('Digit Trend training cancelled.', 'AbortError');
+                    const response = await api.send({
+                        ticks_history: request.symbol,
+                        end: request.end,
+                        style: 'ticks',
+                        count: request.count,
+                        adjust_start_time: 1,
+                    });
+                    if (response?.error) throw new Error(response.error.message || 'Digit history request failed.');
+                    const prices = response?.history?.prices ?? [];
+                    const times = response?.history?.times ?? [];
+                    return prices.flatMap((quote, index) => {
+                        const digit = getLastDigitForSymbol(quote, request.symbol);
+                        const epoch = Number(times[index]);
+                        const price = Number(quote);
+                        return digit === null || !Number.isFinite(epoch) || !Number.isFinite(price)
+                            ? []
+                            : [{ digit, epoch, price }];
+                    });
+                },
+                persistRecord: record => {
+                    if (!isCurrentTrainingRun() || controller.signal.aborted) return;
+                    superIntelligenceService.recordDigitTrendTraining(record);
+                },
+                onProgress: progress => {
+                    if (!isCurrentTrainingRun() || controller.signal.aborted) return;
+                    setTrendTraining({
+                        running: true,
+                        symbol: progress.symbol,
+                        marketIndex: progress.marketIndex + 1,
+                        marketCount: progress.marketCount,
+                        collectedTicks: progress.collectedTicks,
+                        message: `Training ${progress.symbol} (${progress.marketIndex + 1}/${progress.marketCount})`,
+                    });
+                },
+            });
+            const records = await scheduler.train(markets, controller.signal);
+            if (!isCurrentTrainingRun() || controller.signal.aborted) return;
+            const mature = records.filter(record => record.mature).length;
+            setTrendTraining({
+                running: false,
+                symbol: '',
+                marketIndex: markets.length,
+                marketCount: markets.length,
+                collectedTicks: 0,
+                message: `Training complete: ${mature}/${markets.length} markets produced mature evidence.`,
+            });
+            setEvents(previous =>
+                [
+                    {
+                        name: 'APD_INTELLIGENCE',
+                        timestamp: Date.now(),
+                        message: `Digit Trend training completed sequentially for ${markets.length} markets; ${mature} passed integrity and freshness gates.`,
+                    },
+                    ...previous,
+                ].slice(0, 200)
+            );
+        } catch (trainingError) {
+            if (!isCurrentTrainingRun()) return;
+            const cancelled = trainingError instanceof DOMException && trainingError.name === 'AbortError';
+            setTrendTraining({
+                ...INITIAL_TREND_TRAINING_STATE,
+                message: cancelled
+                    ? 'Digit Trend training cancelled cleanly.'
+                    : trainingError instanceof Error
+                      ? trainingError.message
+                      : 'Digit Trend training failed.',
+            });
+        } finally {
+            if (trendTrainingAbortRef.current === controller) trendTrainingAbortRef.current = null;
+        }
+    }, [client.loginid, config, summary.runState, superReport.enabled, superReport.learning, superReport.research]);
+
     const handleSuperJournalDownload = () => {
         const markdown = superIntelligenceService.getJournalMarkdown();
         const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
@@ -639,13 +815,13 @@ const AutoPatternDetector = mobxObserver(() => {
     }, [intelligenceReport.markets]);
 
     const updateConfig = <K extends keyof APDConfig>(key: K, value: APDConfig[K]) => {
-        if (isRunning) return;
+        if (controlsLocked) return;
         setConfig(previous => mergeAPDConfig({ ...previous, [key]: value }));
         setError('');
     };
 
     const updatePrediction = (index: number, updater: (target: APDPredictionTarget) => APDPredictionTarget) => {
-        if (isRunning) return;
+        if (controlsLocked) return;
         setConfig(previous => ({
             ...previous,
             predictions: previous.predictions.map((target, targetIndex) =>
@@ -714,7 +890,7 @@ const AutoPatternDetector = mobxObserver(() => {
     };
 
     const handleStart = async () => {
-        if (!runtimeRef.current || isRunning || isStarting) return;
+        if (!runtimeRef.current || isRunning || isStarting || trendTraining.running) return;
         const errors = validateAPDConfig(config);
         if (errors.length) {
             setError(errors[0]);
@@ -763,7 +939,7 @@ const AutoPatternDetector = mobxObserver(() => {
     };
 
     const handleResetActivity = () => {
-        if (isRunning || isStarting || summary.activeTrades > 0) return;
+        if (isRunning || isStarting || trendTraining.running || summary.activeTrades > 0) return;
         setSummary({ ...INITIAL_SUMMARY });
         setEvents([]);
         setError('');
@@ -785,7 +961,7 @@ const AutoPatternDetector = mobxObserver(() => {
                         type='button'
                         className='apd-button apd-button--quiet'
                         onClick={handleResetActivity}
-                        disabled={isRunning || isStarting || summary.activeTrades > 0}
+                        disabled={isRunning || isStarting || trendTraining.running || summary.activeTrades > 0}
                     >
                         <RotateCcw size={16} /> Reset activity
                     </button>
@@ -798,7 +974,7 @@ const AutoPatternDetector = mobxObserver(() => {
                             type='button'
                             className='apd-button apd-button--start'
                             onClick={handleStart}
-                            disabled={isStarting || configErrors.length > 0}
+                            disabled={isStarting || trendTraining.running || configErrors.length > 0}
                         >
                             <Radar size={17} /> {isStarting ? 'Starting' : 'Start APD'}
                         </button>
@@ -853,7 +1029,7 @@ const AutoPatternDetector = mobxObserver(() => {
                         <input
                             type='checkbox'
                             checked={config.dryRun}
-                            disabled={isRunning}
+                            disabled={controlsLocked}
                             onChange={event => updateConfig('dryRun', event.target.checked)}
                         />
                         <span /> Simulation only
@@ -864,7 +1040,7 @@ const AutoPatternDetector = mobxObserver(() => {
                         Stake mode
                         <select
                             value={config.stakeMode}
-                            disabled={isRunning}
+                            disabled={controlsLocked}
                             onChange={event => updateConfig('stakeMode', event.target.value as APDConfig['stakeMode'])}
                         >
                             <option value='fixed'>Fixed stake</option>
@@ -878,7 +1054,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                 min={APD_MIN_STAKE}
                                 step='0.01'
                                 value={config.baseStake}
-                                disabled={isRunning}
+                                disabled={controlsLocked}
                                 onChange={event => updateConfig('baseStake', numericValue(event.target.value))}
                             />
                         </label>
@@ -890,7 +1066,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                 max='100'
                                 step='0.01'
                                 value={config.percentageStake}
-                                disabled={isRunning}
+                                disabled={controlsLocked}
                                 onChange={event => updateConfig('percentageStake', numericValue(event.target.value))}
                             />
                         </label>
@@ -902,7 +1078,7 @@ const AutoPatternDetector = mobxObserver(() => {
                             max='10'
                             step='1'
                             value={config.duration}
-                            disabled={isRunning}
+                            disabled={controlsLocked}
                             onChange={event => updateConfig('duration', numericValue(event.target.value))}
                         />
                     </label>
@@ -913,7 +1089,7 @@ const AutoPatternDetector = mobxObserver(() => {
                             max={APD_MAX_HISTORY}
                             step='100'
                             value={config.historySize}
-                            disabled={isRunning}
+                            disabled={controlsLocked}
                             onChange={event => updateConfig('historySize', numericValue(event.target.value))}
                         />
                     </label>
@@ -923,7 +1099,7 @@ const AutoPatternDetector = mobxObserver(() => {
                             min='0'
                             step='0.01'
                             value={config.takeProfit}
-                            disabled={isRunning}
+                            disabled={controlsLocked}
                             onChange={event => updateConfig('takeProfit', numericValue(event.target.value))}
                         />
                     </label>
@@ -933,7 +1109,7 @@ const AutoPatternDetector = mobxObserver(() => {
                             min='0'
                             step='0.01'
                             value={config.stopLoss}
-                            disabled={isRunning}
+                            disabled={controlsLocked}
                             onChange={event => updateConfig('stopLoss', numericValue(event.target.value))}
                         />
                     </label>
@@ -943,7 +1119,7 @@ const AutoPatternDetector = mobxObserver(() => {
                             min='0'
                             step='1'
                             value={config.tradeLimit}
-                            disabled={isRunning}
+                            disabled={controlsLocked}
                             onChange={event => updateConfig('tradeLimit', numericValue(event.target.value))}
                         />
                     </label>
@@ -953,7 +1129,7 @@ const AutoPatternDetector = mobxObserver(() => {
                             min='0'
                             step='1'
                             value={config.maximumActiveTrades}
-                            disabled={isRunning}
+                            disabled={controlsLocked}
                             onChange={event => updateConfig('maximumActiveTrades', numericValue(event.target.value))}
                         />
                     </label>
@@ -961,7 +1137,7 @@ const AutoPatternDetector = mobxObserver(() => {
                         Recovery entry
                         <select
                             value={config.recoveryMode}
-                            disabled={isRunning}
+                            disabled={controlsLocked}
                             onChange={event =>
                                 updateConfig('recoveryMode', event.target.value as APDConfig['recoveryMode'])
                             }
@@ -979,7 +1155,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                 max='20'
                                 step='1'
                                 value={config.maximumImmediateRecoveryAttempts}
-                                disabled={isRunning}
+                                disabled={controlsLocked}
                                 onChange={event =>
                                     updateConfig(
                                         'maximumImmediateRecoveryAttempts',
@@ -996,7 +1172,7 @@ const AutoPatternDetector = mobxObserver(() => {
                             max='3'
                             step='1'
                             value={config.maximumNormalRounds}
-                            disabled={isRunning}
+                            disabled={controlsLocked}
                             onChange={event => updateConfig('maximumNormalRounds', numericValue(event.target.value))}
                         />
                     </label>
@@ -1005,7 +1181,7 @@ const AutoPatternDetector = mobxObserver(() => {
                             <input
                                 type='checkbox'
                                 checked={config.signalQualityFilterEnabled}
-                                disabled={isRunning}
+                                disabled={controlsLocked}
                                 onChange={event => updateConfig('signalQualityFilterEnabled', event.target.checked)}
                             />
                             <span />
@@ -1020,7 +1196,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                 max='100'
                                 step='0.1'
                                 value={config.signalQualityMinimumPercent}
-                                disabled={isRunning}
+                                disabled={controlsLocked}
                                 onChange={event =>
                                     updateConfig('signalQualityMinimumPercent', numericValue(event.target.value, 75))
                                 }
@@ -1033,7 +1209,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                 max='100'
                                 step='0.1'
                                 value={config.signalQualityMaximumPercent}
-                                disabled={isRunning}
+                                disabled={controlsLocked}
                                 onChange={event =>
                                     updateConfig('signalQualityMaximumPercent', numericValue(event.target.value, 80))
                                 }
@@ -1065,7 +1241,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                         <input
                                             type='checkbox'
                                             checked={isChecked}
-                                            disabled={isRunning}
+                                            disabled={controlsLocked}
                                             onChange={event =>
                                                 updateConfig('marketGroups', {
                                                     ...DEFAULT_APD_CONFIG.marketGroups,
@@ -1092,7 +1268,7 @@ const AutoPatternDetector = mobxObserver(() => {
                     <button
                         type='button'
                         className='apd-button apd-button--secondary'
-                        disabled={isRunning}
+                        disabled={controlsLocked}
                         onClick={() => setIsContractPickerOpen(true)}
                     >
                         <Plus size={16} /> Add contract
@@ -1100,7 +1276,7 @@ const AutoPatternDetector = mobxObserver(() => {
                     <button
                         type='button'
                         className='apd-button apd-button--quiet'
-                        disabled={isRunning}
+                        disabled={controlsLocked}
                         onClick={() => setConfig(cloneDefaults())}
                     >
                         <RotateCcw size={16} /> Restore APD defaults
@@ -1113,7 +1289,7 @@ const AutoPatternDetector = mobxObserver(() => {
                             <select
                                 aria-label='Contract type'
                                 value={newKind}
-                                disabled={isRunning}
+                                disabled={controlsLocked}
                                 onChange={event => setNewKind(event.target.value as APDPredictionKind)}
                             >
                                 <option value='over'>Over</option>
@@ -1131,7 +1307,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                     min={newKind === 'over' ? 0 : 1}
                                     max={newKind === 'over' ? 8 : 9}
                                     value={newBarrier}
-                                    disabled={isRunning}
+                                    disabled={controlsLocked}
                                     onChange={event => setNewBarrier(numericValue(event.target.value))}
                                 />
                             </label>
@@ -1142,7 +1318,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                 <select
                                     aria-label='Ranked digit target'
                                     value={newRank}
-                                    disabled={isRunning}
+                                    disabled={controlsLocked}
                                     onChange={event => setNewRank(event.target.value as APDDiffersRank)}
                                 >
                                     {rankOptions.map(option => (
@@ -1156,7 +1332,7 @@ const AutoPatternDetector = mobxObserver(() => {
                         <button
                             type='button'
                             className='apd-button apd-button--secondary'
-                            disabled={isRunning}
+                            disabled={controlsLocked}
                             onClick={addPrediction}
                         >
                             <Plus size={16} /> Add selected contract
@@ -1166,7 +1342,7 @@ const AutoPatternDetector = mobxObserver(() => {
                             className='apd-icon-button'
                             title='Close contract chooser'
                             aria-label='Close contract chooser'
-                            disabled={isRunning}
+                            disabled={controlsLocked}
                             onClick={() => setIsContractPickerOpen(false)}
                         >
                             <X size={17} />
@@ -1185,7 +1361,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                         aria-label={`${target.enabled ? 'Disable' : 'Enable'} ${predictionLabel(target)}`}
                                         type='checkbox'
                                         checked={target.enabled}
-                                        disabled={isRunning}
+                                        disabled={controlsLocked}
                                         onChange={() => togglePrediction(index)}
                                     />
                                     <span />
@@ -1195,7 +1371,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                     type='button'
                                     className='apd-icon-button'
                                     title='Remove prediction'
-                                    disabled={isRunning}
+                                    disabled={controlsLocked}
                                     onClick={() => removePrediction(index)}
                                 >
                                     <Trash2 size={16} />
@@ -1210,7 +1386,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                             max={target.kind === 'over' ? 8 : 9}
                                             step='1'
                                             value={target.barrier}
-                                            disabled={isRunning}
+                                            disabled={controlsLocked}
                                             onChange={event => {
                                                 const barrier = numericValue(event.target.value);
                                                 updatePrediction(index, item => ({
@@ -1229,7 +1405,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                                     ? `${target.signalQualificationKind ?? target.kind}:${target.signalQualificationDigit}`
                                                     : ''
                                             }
-                                            disabled={isRunning}
+                                            disabled={controlsLocked}
                                             onChange={event => {
                                                 const raw = event.target.value;
                                                 const [qualificationKind, qualificationDigit] = raw.split(':');
@@ -1268,7 +1444,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                     Ranked digit
                                     <select
                                         value={target.rank}
-                                        disabled={isRunning}
+                                        disabled={controlsLocked}
                                         onChange={event => {
                                             const rank = event.target.value as APDDiffersRank;
                                             updatePrediction(index, item => ({ ...item, rank, id: `differs:${rank}` }));
@@ -1288,7 +1464,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                 MM type
                                 <select
                                     value={target.moneyManagement.enabled ? target.moneyManagement.type : 'none'}
-                                    disabled={isRunning}
+                                    disabled={controlsLocked}
                                     onChange={event => {
                                         const type = event.target
                                             .value as APDPredictionTarget['moneyManagement']['type'];
@@ -1320,7 +1496,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                         min='0'
                                         step='0.01'
                                         value={target.moneyManagement.parameter}
-                                        disabled={isRunning}
+                                        disabled={controlsLocked}
                                         onChange={event =>
                                             updatePrediction(index, item => ({
                                                 ...item,
@@ -1338,7 +1514,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                     Apply
                                     <select
                                         value={target.moneyManagement.activationTrigger}
-                                        disabled={isRunning}
+                                        disabled={controlsLocked}
                                         onChange={event =>
                                             updatePrediction(index, item => ({
                                                 ...item,
@@ -1378,7 +1554,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                                 : '1'
                                         }
                                         value={target.moneyManagement.activationCount}
-                                        disabled={isRunning}
+                                        disabled={controlsLocked}
                                         onChange={event =>
                                             updatePrediction(index, item => ({
                                                 ...item,
@@ -1404,7 +1580,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                         Recovery method
                                         <select
                                             value={target.moneyManagement.cwrRecoveryMode}
-                                            disabled={isRunning}
+                                            disabled={controlsLocked}
                                             onChange={event => {
                                                 const cwrRecoveryMode = event.target
                                                     .value as APDPredictionTarget['moneyManagement']['cwrRecoveryMode'];
@@ -1433,7 +1609,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                                 min='0'
                                                 step='0.01'
                                                 value={target.moneyManagement.cwrRecoveryParameter}
-                                                disabled={isRunning}
+                                                disabled={controlsLocked}
                                                 onChange={event =>
                                                     updatePrediction(index, item => ({
                                                         ...item,
@@ -1465,7 +1641,7 @@ const AutoPatternDetector = mobxObserver(() => {
                             min='10'
                             max={config.historySize}
                             value={config.detector.minimumObservations}
-                            disabled={isRunning}
+                            disabled={controlsLocked}
                             onChange={event =>
                                 updateConfig('detector', {
                                     ...config.detector,
@@ -1481,7 +1657,7 @@ const AutoPatternDetector = mobxObserver(() => {
                             max='0.99'
                             step='0.005'
                             value={config.detector.confidenceThreshold}
-                            disabled={isRunning}
+                            disabled={controlsLocked}
                             onChange={event =>
                                 updateConfig('detector', {
                                     ...config.detector,
@@ -1497,7 +1673,7 @@ const AutoPatternDetector = mobxObserver(() => {
                             max='0.5'
                             step='0.005'
                             value={config.detector.minimumEdge}
-                            disabled={isRunning}
+                            disabled={controlsLocked}
                             onChange={event =>
                                 updateConfig('detector', {
                                     ...config.detector,
@@ -1513,7 +1689,7 @@ const AutoPatternDetector = mobxObserver(() => {
                             max='3'
                             step='1'
                             value={config.detector.maximumContextDepth}
-                            disabled={isRunning}
+                            disabled={controlsLocked}
                             onChange={event =>
                                 updateConfig('detector', {
                                     ...config.detector,
@@ -1529,7 +1705,7 @@ const AutoPatternDetector = mobxObserver(() => {
                             max='1000'
                             step='10'
                             value={config.detector.maximumPatternAgeTicks}
-                            disabled={isRunning}
+                            disabled={controlsLocked}
                             onChange={event =>
                                 updateConfig('detector', {
                                     ...config.detector,
@@ -1545,7 +1721,7 @@ const AutoPatternDetector = mobxObserver(() => {
                             max='1'
                             step='0.01'
                             value={config.detector.regimeChangeThreshold}
-                            disabled={isRunning}
+                            disabled={controlsLocked}
                             onChange={event =>
                                 updateConfig('detector', {
                                     ...config.detector,
@@ -1860,19 +2036,26 @@ const AutoPatternDetector = mobxObserver(() => {
                 </div>
             </details>
 
-            <details className='apd-section apd-intel' hidden={!superReleaseAccess.sandboxAllowed}>
+            <details className='apd-section apd-intel'>
                 <summary>
                     <span>
                         <Radar size={20} />
                         Super Intelligence
                     </span>
-                    <strong>{superReport.statusLabel}</strong>
+                    <strong>
+                        {!superReleaseResolved
+                            ? 'Checking account access'
+                            : superReleaseAccess.sandboxAllowed
+                              ? superReport.statusLabel
+                              : 'Not available for this account'}
+                    </strong>
                 </summary>
                 <div className='apd-intel__body'>
                     <div className='apd-intel__controls'>
                         <label className='apd-toggle'>
                             <input
                                 type='checkbox'
+                                disabled={!superReleaseAccess.sandboxAllowed}
                                 checked={superReport.enabled}
                                 onChange={event => {
                                     superIntelligenceService.setEnabled(event.target.checked);
@@ -1883,6 +2066,13 @@ const AutoPatternDetector = mobxObserver(() => {
                             Super Intelligence
                         </label>
                     </div>
+
+                    {superReleaseResolved && !superReleaseAccess.sandboxAllowed && (
+                        <div className='apd-empty'>
+                            Super Intelligence research is not enabled for this account. Baseline APD remains fully
+                            available and unchanged.
+                        </div>
+                    )}
 
                     <div className={`apd-intel__decision ${superReport.enabled ? 'is-active' : ''}`}>
                         <label className='apd-toggle'>
@@ -1973,6 +2163,39 @@ const AutoPatternDetector = mobxObserver(() => {
                                     ? 'Learning active — baseline APD execution untouched'
                                     : 'Super Intelligence modes off — baseline APD behaviour'}
                         </strong>
+                        {superReleaseAccess.researchAllowed && (
+                            <div className='apd-intel__daily'>
+                                <button
+                                    type='button'
+                                    className='apd-button apd-button--quiet'
+                                    disabled={
+                                        !superReport.enabled ||
+                                        !superReport.learning ||
+                                        !superReport.research ||
+                                        trendTraining.running ||
+                                        summary.runState !== 'stopped'
+                                    }
+                                    onClick={() => void handleDigitTrendTraining()}
+                                >
+                                    <BrainCircuit size={15} /> Train Digit Trends (20,000 ticks per market)
+                                </button>
+                                {trendTraining.running && (
+                                    <button
+                                        type='button'
+                                        className='apd-button apd-button--quiet'
+                                        onClick={() => trendTrainingAbortRef.current?.abort()}
+                                    >
+                                        <Square size={14} /> Cancel training
+                                    </button>
+                                )}
+                                <small>
+                                    {trendTraining.message}
+                                    {trendTraining.running
+                                        ? ` · ${trendTraining.collectedTicks.toLocaleString()}/${DIGIT_TREND_TRAINING_TICK_LIMIT.toLocaleString()} ticks`
+                                        : ''}
+                                </small>
+                            </div>
+                        )}
                         {!superReport.enabled && (
                             <small>
                                 Higher-order research environment. While off there is no learning, research or influence
@@ -1994,6 +2217,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                             {`Intelligence Age ${t.intelligenceAgeText} · ${t.markets} market(s) · ${t.specialists} specialist(s)`}
                                         </strong>
                                         <small>{`Hypotheses: ${t.hypothesesTesting} testing · ${t.hypothesesSupported} supported · ${t.hypothesesRejected} rejected. Knowledge: ${t.promotedCount} promoted · ${t.demotedRetiredCount} demoted/retired.`}</small>
+                                        <small>{`Digit Trend training: ${t.digitTrendTrainingMarkets} mature market(s).`}</small>
                                         {t.journalWeek && <small>{`Journal week ${t.journalWeek}.`}</small>}
                                         {t.lastDiscovery && <small>{t.lastDiscovery}</small>}
                                     </div>
@@ -2270,6 +2494,7 @@ const AutoPatternDetector = mobxObserver(() => {
                         <span>Ticks</span>
                         <span>Digit</span>
                         <span>State</span>
+                        <span>Trend Type</span>
                         <span>Best pattern</span>
                     </div>
                     {summary.markets.length ? (
@@ -2284,6 +2509,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                     <span>{market.tickCount}</span>
                                     <span className='apd-digit'>{market.latestDigit ?? '-'}</span>
                                     <span>{market.state.replace('_', ' ')}</span>
+                                    <span>{formatTrendType(market.trend)}</span>
                                     <span>
                                         {best
                                             ? `${best.target.label} via ${best.trigger} · ${(best.confidence * 100).toFixed(1)}%`

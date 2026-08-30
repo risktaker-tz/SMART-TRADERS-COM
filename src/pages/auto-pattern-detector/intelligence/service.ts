@@ -1,4 +1,5 @@
 import { evaluatePrediction } from '../configuration';
+import type { DigitTrendSnapshot } from '../trend/types';
 import type { APDConfig, APDSignal, APDTick } from '../types';
 import {
     buildBehaviourKey,
@@ -86,6 +87,7 @@ export class AdaptiveIntelligenceService {
     private historyCap = 1_000;
     private durationTicks = 1;
     private readonly workers = new Map<string, IntelligenceMarketWorker>();
+    private readonly digitTrendBySymbol = new Map<string, DigitTrendSnapshot>();
     private readonly knowledge = new KnowledgeEngine();
     private readonly governor = new RateGovernor(1, 250);
     private readonly timelines = new Map<string, ConclusionTimelineEntry[]>();
@@ -137,7 +139,11 @@ export class AdaptiveIntelligenceService {
                 this.guarded(() => this.handleHydrate(symbol, displayName, ticks, cap)),
             marketStreamReady: symbol => this.guarded(() => this.markApdFed(symbol)),
             removeMarket: symbol => this.guarded(() => void this.workers.delete(symbol)),
-            observeTick: input => this.guarded(() => this.handleTick(input.symbol, input.displayName, input.tick)),
+            observeTick: input =>
+                this.guarded(() => {
+                    if (input.trend) this.recordDigitTrend(input.symbol, input.trend);
+                    this.handleTick(input.symbol, input.displayName, input.tick);
+                }),
             observeSignals: signals => this.guarded(() => this.handleSignals(signals)),
             assessSignal: signal => this.guarded(() => this.handleAssess(signal)) ?? null,
             executionStarted: signal =>
@@ -530,6 +536,7 @@ export class AdaptiveIntelligenceService {
         config: Pick<APDConfig, 'historySize' | 'duration'>,
         loginId: string
     ): Promise<void> {
+        this.digitTrendBySymbol.clear();
         this.historyCap = Math.max(100, Math.floor(config.historySize) || 1_000);
         this.durationTicks = Math.max(1, Math.floor(config.duration) || 1);
         // Establish the account boundary synchronously. Hydration and explicit
@@ -551,6 +558,7 @@ export class AdaptiveIntelligenceService {
         this.loginId = loginId || '';
         if (previousLoginId && previousLoginId !== this.loginId) {
             // Account switch: learning state is strictly per user.
+            this.digitTrendBySymbol.clear();
             this.knowledge.clear();
             this.timelines.clear();
             this.workers.clear();
@@ -598,6 +606,7 @@ export class AdaptiveIntelligenceService {
      * continuously-learned market so minute learning continues seamlessly.
      */
     private handleSessionStopped(): void {
+        this.digitTrendBySymbol.clear();
         this.apdFedSymbols.clear();
         this.targetSymbols.forEach(symbol => {
             const worker = this.workers.get(symbol);
@@ -629,6 +638,15 @@ export class AdaptiveIntelligenceService {
             this.lastServerTickEpochMs = tickMs;
             this.lastServerTickWallClock = Date.now();
         }
+    }
+
+    private recordDigitTrend(symbol: string, trend: DigitTrendSnapshot): void {
+        this.digitTrendBySymbol.set(symbol, JSON.parse(JSON.stringify(trend)) as DigitTrendSnapshot);
+    }
+
+    getDigitTrendContext(symbol: string): DigitTrendSnapshot | null {
+        const trend = this.digitTrendBySymbol.get(symbol);
+        return trend ? (JSON.parse(JSON.stringify(trend)) as DigitTrendSnapshot) : null;
     }
 
     /** Smart "now": exchange-derived when ticks flow, wall-clock otherwise. */

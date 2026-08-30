@@ -12,6 +12,7 @@ import { APDRecoveryLedgerStore, calculateSystematicRecoveryStake, makeRecoveryK
 import type { APDIntelligenceController } from './intelligence/types';
 import type { SuperRecommendation } from './super-intelligence/models';
 import type { APDSuperIntelligenceController } from './super-intelligence/types';
+import type { AnyDigitTrendState, DigitTrendSnapshot } from './trend/types';
 import {
     contractTypeForPrediction,
     getEnabledPredictions,
@@ -21,6 +22,7 @@ import {
     validateAPDConfig,
 } from './configuration';
 import { globalSocketScheduler } from './socket-scheduler';
+import { DigitTrendEngine, evaluateTrendEntry, selectUserEligibleTrend } from './trend';
 import type {
     APDConfig,
     APDEvent,
@@ -88,6 +90,10 @@ type MarketWorker = {
     symbol: string;
     displayName: string;
     engine: APDPatternEngine;
+    trendEngine: DigitTrendEngine;
+    trendSnapshot: DigitTrendSnapshot;
+    trendState: AnyDigitTrendState | null;
+    trendTargets: APDPredictionTarget[];
     subscriptionId: string | null;
     generation: number;
     state: APDMarketSnapshot['state'];
@@ -250,6 +256,7 @@ const cloneSummary = (summary: APDSessionSummary): APDSessionSummary => ({
             context: [...pattern.context],
             distribution: [...pattern.distribution],
         })),
+        trend: market.trend ? (JSON.parse(JSON.stringify(market.trend)) as AnyDigitTrendState) : null,
     })),
 });
 
@@ -395,10 +402,16 @@ export class APDRuntime {
                 executorTargetsById: marketExecutorTargets,
                 onEvent: event => this.emit(event),
             });
+            const trendEngine = new DigitTrendEngine({ historySize: this.config!.historySize });
+            const trendSnapshot = trendEngine.getSnapshot();
             this.workers.set(market.symbol, {
                 symbol: market.symbol,
                 displayName: market.display_name,
                 engine,
+                trendEngine,
+                trendSnapshot,
+                trendState: selectUserEligibleTrend(trendSnapshot, supportedPredictions).state,
+                trendTargets: supportedPredictions,
                 subscriptionId: null,
                 generation: 0,
                 state: 'warming_up',
@@ -536,6 +549,9 @@ export class APDRuntime {
             worker.subscriptionId = null;
             worker.state = 'disconnected';
             worker.engine.reset();
+            worker.trendEngine.reset();
+            worker.trendSnapshot = worker.trendEngine.getSnapshot();
+            worker.trendState = selectUserEligibleTrend(worker.trendSnapshot, worker.trendTargets).state;
         });
         this.syncMarketSummaries();
         this.publishSummary(true);
@@ -596,6 +612,8 @@ export class APDRuntime {
             await yieldToRenderer();
             if (!this.isWorkerCurrent(worker, sessionId, generation)) return;
             worker.engine.seed(history);
+            worker.trendSnapshot = worker.trendEngine.seed(history);
+            worker.trendState = selectUserEligibleTrend(worker.trendSnapshot, worker.trendTargets).state;
             await yieldToRenderer();
             if (!this.isWorkerCurrent(worker, sessionId, generation)) return;
             worker.latestDigit = history.at(-1)?.digit ?? null;
@@ -712,19 +730,24 @@ export class APDRuntime {
         if (digit === null || !Number.isFinite(epoch) || !Number.isFinite(price)) return;
         worker.latestDigit = digit;
         worker.lastUpdatedAt = Date.now();
+        const tick = { digit, epoch, price };
+        worker.trendSnapshot = worker.trendEngine.ingest(tick);
+        worker.trendState = selectUserEligibleTrend(worker.trendSnapshot, worker.trendTargets).state;
         this.dependencies.intelligence?.observeTick?.({
             symbol: worker.symbol,
             displayName: worker.displayName,
-            tick: { digit, epoch, price },
+            tick,
+            trend: worker.trendSnapshot,
         });
         safeSuper(() =>
             this.dependencies.superIntelligence?.observeTick?.({
                 symbol: worker.symbol,
                 displayName: worker.displayName,
-                tick: { digit, epoch, price },
+                tick,
+                trend: worker.trendSnapshot,
             })
         );
-        const signals = worker.engine.ingest({ digit, epoch, price });
+        const signals = worker.engine.ingest(tick);
         if (signals.length) {
             this.dependencies.intelligence?.observeSignals?.(signals);
             safeSuper(() => this.dependencies.superIntelligence?.observeSignals?.(signals));
@@ -758,7 +781,19 @@ export class APDRuntime {
     private queueSignal(signal: APDSignal): void {
         if (!this.isSessionActive(signal.sessionId)) return;
         if (this.config?.recoveryMode === 'immediate' && this.immediateRecoveryOwnerKey) return;
-        this.signalQueue.push(signal);
+        const worker = this.workers.get(signal.market);
+        if (!worker) return;
+        const trendDecision = evaluateTrendEntry(worker.trendSnapshot, signal.target);
+        if (!trendDecision.allowed) {
+            this.emitTrendRejection(signal, trendDecision);
+            return;
+        }
+        this.signalQueue.push({
+            ...signal,
+            trendPolicyVersion: worker.trendSnapshot.policyVersion,
+            trendSequence: worker.trendSnapshot.sequence,
+            trendAlignment: trendDecision.reason === 'trend-aligned' ? 'aligned' : 'countertrend',
+        });
         if (this.signalQueueTimer) return;
         this.signalQueueTimer = setTimeout(() => {
             this.signalQueueTimer = null;
@@ -786,7 +821,31 @@ export class APDRuntime {
     private signalPriority(signal: APDSignal): number {
         const sampleStrength = Math.min(1, signal.sampleSize / 250);
         const freshness = Math.max(0, 1 - (Date.now() - signal.createdAt) / 5_000);
-        return signal.confidence * 0.55 + signal.hitRate * 0.25 + sampleStrength * 0.15 + freshness * 0.05;
+        const trendAlignment =
+            signal.trendAlignment === 'aligned' ? 0.05 : signal.trendAlignment === 'countertrend' ? -0.05 : 0;
+        return (
+            signal.confidence * 0.55 + signal.hitRate * 0.25 + sampleStrength * 0.15 + freshness * 0.05 + trendAlignment
+        );
+    }
+
+    private emitTrendRejection(signal: APDSignal, trendDecision: ReturnType<typeof evaluateTrendEntry>): void {
+        this.emit({
+            name: 'APD_EXECUTION_REJECTED',
+            timestamp: Date.now(),
+            sessionId: signal.sessionId,
+            market: signal.market,
+            targetId: signal.target.targetId,
+            activationId: signal.activationId,
+            message: `${signal.marketName}: the current digit trend is ${trendDecision.reason.replaceAll('-', ' ')}; scanning continues without a trade.`,
+            details: {
+                trendDecision: trendDecision.reason,
+                trendDirection: trendDecision.state?.direction ?? null,
+                trendStrength: trendDecision.state?.strength ?? null,
+                trendConfidence: trendDecision.state?.confidence ?? null,
+                trendHorizonAgreement: trendDecision.state?.horizonAgreement ?? null,
+                trendWindows: trendDecision.state?.evaluatedWindows ?? [],
+            },
+        });
     }
 
     private isSignalCurrentAfterOptionalReview(
@@ -894,6 +953,21 @@ export class APDRuntime {
                 },
             });
             return;
+        }
+        if (!signal.isRecovery && signal.trendPolicyVersion) {
+            if (
+                signal.trendPolicyVersion !== worker.trendSnapshot.policyVersion ||
+                !Number.isInteger(signal.trendSequence) ||
+                signal.trendSequence! > worker.trendSnapshot.sequence
+            ) {
+                this.emitTrendRejection(signal, { allowed: false, state: null, reason: 'insufficient-evidence' });
+                return;
+            }
+            const trendDecision = evaluateTrendEntry(worker.trendSnapshot, signal.target);
+            if (!trendDecision.allowed) {
+                this.emitTrendRejection(signal, trendDecision);
+                return;
+            }
         }
         let superRecommendation: SuperRecommendation | null = null;
         if (!signal.isRecovery) {
@@ -1244,8 +1318,8 @@ export class APDRuntime {
                 worker.state = 'scanning';
                 this.summary.runState = 'scanning';
                 this.emitPurchaseFailure(signal, result);
-                if (effectiveSignal.isRecovery && ledger.active && config.recoveryMode === 'immediate') {
-                    this.scheduleImmediateRecoveryRetry(effectiveSignal, ledger);
+                if (effectiveSignal.isRecovery && existingRecovery?.active && config.recoveryMode === 'immediate') {
+                    this.scheduleImmediateRecoveryRetry(effectiveSignal, existingRecovery);
                 }
                 this.publishSummary(true);
             }
@@ -1679,6 +1753,7 @@ export class APDRuntime {
             latestDigit: worker.latestDigit,
             state: worker.state,
             patterns: worker.engine.getPatterns(),
+            trend: worker.trendState,
             lastUpdatedAt: worker.lastUpdatedAt,
         }));
     }

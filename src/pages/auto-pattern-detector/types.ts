@@ -5,6 +5,7 @@ import type {
     SessionState,
     StakeMode,
 } from '../digit-trading-lab/digit-trading-engine';
+import type { AnyDigitTrendState } from './trend/types';
 
 export type APDPredictionKind = 'over' | 'under' | 'differs' | 'even' | 'odd';
 export type APDDiffersRank = `least_${number}` | `most_${number}`;
@@ -132,6 +133,10 @@ export interface APDSignal {
     tickIndex: number;
     epoch: number;
     createdAt: number;
+    /** Added only by the live APD queue after a canonical trend review. */
+    trendPolicyVersion?: string;
+    trendSequence?: number;
+    trendAlignment?: 'aligned' | 'countertrend';
     recoveryKey?: string;
     isRecovery?: boolean;
     systematicRecoveryCycleId?: number;
@@ -174,6 +179,7 @@ export interface APDMarketSnapshot {
     latestDigit: number | null;
     state: 'warming_up' | 'scanning' | 'armed' | 'executing' | 'recovery' | 'disconnected';
     patterns: APDPattern[];
+    trend: AnyDigitTrendState | null;
     lastUpdatedAt: number;
 }
 

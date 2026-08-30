@@ -854,3 +854,19 @@ After this plan is reviewed, the smallest safe code slice is Phase 1 only:
 5. do not alter promotion, influence, APD subscriptions, or live execution yet.
 
 That slice establishes economic truth before any attempt to make Super Intelligence more active.
+
+## 25. Digit Trend Context Slice (2026-08-30)
+
+The approved Digit Trend slice is implemented as a read-only intelligence context and explicit historical research workflow:
+
+- one bounded, versioned trend engine per existing APD market worker;
+- no additional live socket, subscription, proposal, purchase, or settlement path;
+- adaptive family-specific horizons using the existing user-configured history, with 1,000 ticks remaining the default;
+- the freshest horizon is authoritative, while older horizons may confirm but never override current consolidation;
+- a live-candidate admission gate that rejects insufficient, conflicted, low-confidence, and consolidating evidence while preserving the user-selected contract and barrier;
+- current canonical trend snapshots delivered defensively to Adaptive Intelligence and Super Intelligence;
+- sequential, cancellable 20,000-tick training stored as compact per-login evidence;
+- exact internal state projected in the Live Markets `Trend Type` column;
+- user-enabled family and barrier filtering retained as the authority boundary.
+
+This slice does not approve production decision influence. Super Intelligence Learning and Research remain optional and release-controlled. Decision Influence, Auto Promotion, and higher-risk contract influence remain fail-closed until separate evidence and human approval satisfy sections 20 and 21.

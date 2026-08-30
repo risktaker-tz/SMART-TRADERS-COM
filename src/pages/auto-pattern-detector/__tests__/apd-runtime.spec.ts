@@ -5,6 +5,9 @@ import {
 } from '../../digit-trading-lab/digit-trading-engine';
 import { APDRuntime } from '../apd-runtime';
 import { DEFAULT_APD_CONFIG } from '../configuration';
+import type { APDIntelligenceController } from '../intelligence/types';
+import { DigitTrendEngine } from '../trend';
+import type { DigitTrendSnapshot } from '../trend/types';
 import type { APDConfig, APDPredictionTarget, APDSignal } from '../types';
 
 jest.mock('../../digit-trading-lab/digit-trading-engine', () => {
@@ -87,7 +90,29 @@ const mockedSettlement = jest.mocked(subscribeToContractSettlement);
 type RuntimeTestAccess = {
     queueSignal: (signal: APDSignal) => void;
     executeSignal: (signal: APDSignal, round: number) => Promise<void>;
-    workers: Map<string, { engine: { isPatternCurrent: (patternId: string, patternVersion: number) => boolean } }>;
+    workers: Map<
+        string,
+        {
+            engine: { isPatternCurrent: (patternId: string, patternVersion: number) => boolean };
+            trendEngine: DigitTrendEngine;
+            trendSnapshot: DigitTrendSnapshot;
+        }
+    >;
+};
+
+const alignRuntimeTrend = (runtime: APDRuntime, direction: 'over' | 'under'): void => {
+    const access = runtime as unknown as RuntimeTestAccess;
+    const digit = direction === 'over' ? 8 : 1;
+    access.workers.forEach(worker => {
+        worker.trendEngine = new DigitTrendEngine({ historySize: 100 });
+        worker.trendSnapshot = worker.trendEngine.seed(
+            Array.from({ length: 100 }, (_, index) => ({
+                digit,
+                epoch: 2_000 + index,
+                price: 100 + digit / 100,
+            }))
+        );
+    });
 };
 
 const makeConfig = (): APDConfig => ({
@@ -131,7 +156,7 @@ const makeNormalSignal = (sessionId: string, activationId = 'activation-1'): APD
     return signal;
 };
 
-const createHarness = () => {
+const createHarness = (intelligence?: APDIntelligenceController) => {
     let messageHandler: ((message: unknown) => void) | null = null;
     let balance = 1_000;
     const api = {
@@ -168,6 +193,7 @@ const createHarness = () => {
         onEvent,
         onContract,
         onContractStatus,
+        intelligence,
     });
     return {
         runtime,
@@ -262,6 +288,24 @@ describe('APDRuntime safety boundaries', () => {
         jest.advanceTimersByTime(100);
 
         expect(mockedPurchase).not.toHaveBeenCalled();
+        runtime.dispose();
+    });
+
+    it('rejects a genuine queued entry while its market trend is consolidating', async () => {
+        const { runtime, onEvent } = createHarness();
+        await runtime.start(makeConfig());
+        const sessionId = runtime.getSummary().sessionId!;
+
+        (runtime as unknown as RuntimeTestAccess).queueSignal(makeNormalSignal(sessionId, 'consolidating-entry'));
+
+        expect(mockedPurchase).not.toHaveBeenCalled();
+        expect(onEvent).toHaveBeenCalledWith(
+            expect.objectContaining({
+                name: 'APD_EXECUTION_REJECTED',
+                activationId: 'consolidating-entry',
+                details: expect.objectContaining({ trendDecision: 'consolidating' }),
+            })
+        );
         runtime.dispose();
     });
 
@@ -454,6 +498,48 @@ describe('APDRuntime safety boundaries', () => {
                 message: expect.stringContaining('1-attempt recovery limit'),
             })
         );
+        runtime.dispose();
+    });
+
+    it('keeps immediate recovery alive when a recovery purchase is not accepted', async () => {
+        const { runtime, onEvent } = createHarness();
+        let settle: ((profit: number, contract: Record<string, unknown> | null) => void) | null = null;
+        mockedPurchase
+            .mockResolvedValueOnce({
+                contract_id: 'contract-loss',
+                buy_price: 0.35,
+                payout: 0.6,
+                buy_time: 2_000,
+                transaction_ids: { buy: 'buy-loss' },
+            })
+            .mockResolvedValueOnce(null);
+        mockedSettlement.mockImplementation((_contractId, callback) => {
+            settle = callback;
+            return { unsubscribe: jest.fn() };
+        });
+        const config = makeConfig();
+        config.maximumImmediateRecoveryAttempts = 2;
+        config.predictions = config.predictions.map(prediction => ({
+            ...prediction,
+            moneyManagement: { ...prediction.moneyManagement, enabled: true, type: 'martingale' },
+        }));
+        await runtime.start(config);
+        const access = runtime as unknown as RuntimeTestAccess;
+        access.workers.forEach(worker => jest.spyOn(worker.engine, 'isPatternCurrent').mockReturnValue(true));
+
+        await access.executeSignal(makeNormalSignal(runtime.getSummary().sessionId!), 1);
+        settle?.(-0.35, { contract_id: 'contract-loss', is_sold: 1, status: 'lost' });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(mockedPurchase).toHaveBeenCalledTimes(2);
+        expect(onEvent).toHaveBeenCalledWith(
+            expect.objectContaining({
+                name: 'APD_EXECUTION_REJECTED',
+                message: expect.stringContaining('purchase was not accepted'),
+            })
+        );
+        expect(runtime.getSummary().activeTrades).toBe(0);
         runtime.dispose();
     });
 
@@ -793,7 +879,8 @@ describe('APDRuntime safety boundaries', () => {
         getMessageHandler: () => ((message: unknown) => void) | null,
         symbol: string,
         digits: number[],
-        startEpoch = 5_000
+        startEpoch = 5_000,
+        perTickDelayMs = 0
     ): Promise<void> => {
         const handler = getMessageHandler();
         if (!handler) throw new Error('missing transport handler');
@@ -805,7 +892,7 @@ describe('APDRuntime safety boundaries', () => {
                     tick: { symbol, quote: 100 + digits[index % digits.length] / 100, epoch: startEpoch + index },
                 },
             });
-            await new Promise(resolve => setTimeout(resolve, 0));
+            await new Promise(resolve => setTimeout(resolve, perTickDelayMs));
         }
         await new Promise(resolve => setTimeout(resolve, 150));
     };
@@ -824,6 +911,129 @@ describe('APDRuntime safety boundaries', () => {
         config.detector = { ...DEFAULT_APD_CONFIG.detector, minimumObservations: 10, confidenceThreshold: 0.55 };
         return config;
     };
+
+    it('seeds trend from existing history and advances it on the canonical tick without extra transport work', async () => {
+        const observeTick = jest.fn();
+        const { runtime, api, getMessageHandler } = createHarness({ observeTick });
+        mockedDiscover.mockResolvedValueOnce([
+            { symbol: 'R_10', display_name: 'Volatility 10 Index', contractTypes: ['DIGITOVER'] },
+        ]);
+        api.send.mockImplementation(async (request: Record<string, unknown>) => {
+            if (request.ticks_history) {
+                const count = Number(request.count) || 100;
+                return {
+                    history: {
+                        prices: digitCyclePrices([6], count),
+                        times: Array.from({ length: count }, (_, index) => 1_000 + index),
+                    },
+                };
+            }
+            if (request.ticks) return { subscription: { id: `ticks-${request.ticks}` } };
+            return {};
+        });
+
+        await runtime.start(singleTargetConfig({ id: 'over:1', kind: 'over', barrier: 1 }));
+
+        expect(runtime.getSummary().markets[0].trend).toMatchObject({
+            family: 'over_under',
+            direction: 'over',
+            strength: 'strong',
+            sampleSize: 100,
+        });
+        expect(observeTick).not.toHaveBeenCalled();
+
+        const historyRequests = api.send.mock.calls.filter(([request]) => request.ticks_history).length;
+        const subscriptionRequests = api.send.mock.calls.filter(([request]) => request.ticks).length;
+        const requestCount = api.send.mock.calls.length;
+        const handler = getMessageHandler();
+        if (!handler) throw new Error('missing transport handler');
+
+        handler({
+            data: {
+                msg_type: 'tick',
+                subscription: { id: 'ticks-R_10' },
+                tick: { symbol: 'R_10', quote: 100.08, epoch: 5_000 },
+            },
+        });
+        await new Promise(resolve => setTimeout(resolve, 150));
+
+        expect(api.send).toHaveBeenCalledTimes(requestCount);
+        expect(api.send.mock.calls.filter(([request]) => request.ticks_history)).toHaveLength(historyRequests);
+        expect(api.send.mock.calls.filter(([request]) => request.ticks)).toHaveLength(subscriptionRequests);
+        expect(observeTick).toHaveBeenCalledTimes(1);
+        expect(observeTick).toHaveBeenCalledWith(
+            expect.objectContaining({
+                symbol: 'R_10',
+                tick: expect.objectContaining({ digit: 8, epoch: 5_000 }),
+                trend: expect.objectContaining({ sequence: 101, sampleSize: 100 }),
+            })
+        );
+        expect(runtime.getSummary().markets[0]).toMatchObject({ latestDigit: 8 });
+        runtime.dispose();
+    });
+
+    it('keeps each market trend projection isolated when only one canonical stream advances', async () => {
+        const observeTick = jest.fn();
+        const { runtime, api, getMessageHandler } = createHarness({ observeTick });
+        api.send.mockImplementation(async (request: Record<string, unknown>) => {
+            if (request.ticks_history) {
+                const count = Number(request.count) || 100;
+                const digit = request.ticks_history === 'R_10' ? 6 : 1;
+                return {
+                    history: {
+                        prices: digitCyclePrices([digit], count),
+                        times: Array.from({ length: count }, (_, index) => 1_000 + index),
+                    },
+                };
+            }
+            if (request.ticks) return { subscription: { id: `ticks-${request.ticks}` } };
+            return {};
+        });
+        const config = makeConfig();
+        config.predictions = [
+            {
+                id: 'over:1',
+                enabled: true,
+                kind: 'over',
+                barrier: 1,
+                moneyManagement: { ...DEFAULT_APD_CONFIG.predictions[0].moneyManagement },
+            },
+            {
+                id: 'under:8',
+                enabled: true,
+                kind: 'under',
+                barrier: 8,
+                moneyManagement: { ...DEFAULT_APD_CONFIG.predictions[0].moneyManagement },
+            },
+        ];
+
+        await runtime.start(config);
+
+        const before = new Map(runtime.getSummary().markets.map(market => [market.symbol, market]));
+        expect(before.get('R_10')?.trend).toMatchObject({ direction: 'over', strength: 'strong' });
+        expect(before.get('R_100')?.trend).toMatchObject({ direction: 'under', strength: 'strong' });
+        const untouchedMarket = before.get('R_100');
+        const requestCount = api.send.mock.calls.length;
+        const handler = getMessageHandler();
+        if (!handler) throw new Error('missing transport handler');
+
+        handler({
+            data: {
+                msg_type: 'tick',
+                subscription: { id: 'ticks-R_10' },
+                tick: { symbol: 'R_10', quote: 100.08, epoch: 5_000 },
+            },
+        });
+        await new Promise(resolve => setTimeout(resolve, 150));
+
+        const after = new Map(runtime.getSummary().markets.map(market => [market.symbol, market]));
+        expect(api.send).toHaveBeenCalledTimes(requestCount);
+        expect(observeTick).toHaveBeenCalledTimes(1);
+        expect(observeTick).toHaveBeenCalledWith(expect.objectContaining({ symbol: 'R_10' }));
+        expect(after.get('R_10')).toMatchObject({ latestDigit: 8 });
+        expect(after.get('R_100')).toEqual(untouchedMarket);
+        runtime.dispose();
+    });
 
     it('executes the prediction digit itself when no qualification override is configured', async () => {
         const { runtime, api, getMessageHandler } = createHarness();
@@ -844,7 +1054,8 @@ describe('APDRuntime safety boundaries', () => {
         });
 
         await runtime.start(singleTargetConfig({ id: 'over:4', kind: 'over', barrier: 4 }));
-        await feedLiveTicks(getMessageHandler, 'R_10', [8, 1, 9, 1, 0, 1, 9, 1]);
+        alignRuntimeTrend(runtime, 'over');
+        await feedLiveTicks(getMessageHandler, 'R_10', [8, 1, 9, 1, 0, 1, 9, 1], 5_000, 75);
 
         expect(mockedPurchase).toHaveBeenCalledTimes(1);
         expect(mockedPurchase.mock.calls[0][0]).toMatchObject({
@@ -876,7 +1087,8 @@ describe('APDRuntime safety boundaries', () => {
         await runtime.start(
             singleTargetConfig({ id: 'over:2', kind: 'over', barrier: 2, signalQualificationDigit: 4 })
         );
-        await feedLiveTicks(getMessageHandler, 'R_10', [8, 1, 9, 1, 0, 1, 9, 1]);
+        alignRuntimeTrend(runtime, 'over');
+        await feedLiveTicks(getMessageHandler, 'R_10', [8, 1, 9, 1, 0, 1, 9, 1], 5_000, 75);
 
         expect(mockedPurchase).toHaveBeenCalledTimes(1);
         expect(mockedPurchase.mock.calls[0][0]).toMatchObject({
@@ -916,7 +1128,8 @@ describe('APDRuntime safety boundaries', () => {
         await runtime.start(
             singleTargetConfig({ id: 'under:7', kind: 'under', barrier: 7, signalQualificationDigit: 4 })
         );
-        await feedLiveTicks(getMessageHandler, 'R_10', [9, 8, 0, 8, 9, 8, 0, 8]);
+        alignRuntimeTrend(runtime, 'under');
+        await feedLiveTicks(getMessageHandler, 'R_10', [9, 8, 0, 8, 9, 8, 0, 8], 5_000, 75);
 
         expect(mockedPurchase).toHaveBeenCalledTimes(1);
         expect(mockedPurchase.mock.calls[0][0]).toMatchObject({
@@ -954,7 +1167,8 @@ describe('APDRuntime safety boundaries', () => {
                 signalQualificationKind: 'under',
             })
         );
-        await feedLiveTicks(getMessageHandler, 'R_10', [0, 9, 9, 9, 1, 1, 1, 0, 9, 9, 9, 1, 1, 1]);
+        alignRuntimeTrend(runtime, 'over');
+        await feedLiveTicks(getMessageHandler, 'R_10', [0, 9, 9, 9, 1, 1, 1, 0, 9, 9, 9, 1, 1, 1], 5_000, 75);
 
         expect(mockedPurchase).toHaveBeenCalledTimes(1);
         expect(mockedPurchase.mock.calls[0][0]).toMatchObject({

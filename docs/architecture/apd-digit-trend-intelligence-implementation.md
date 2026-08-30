@@ -1,6 +1,6 @@
 # APD Digit Trend Intelligence Implementation
 
-- Status: Approved future workstream, implementation not started
+- Status: Implemented release candidate; authenticated Demo verification pending
 - Scope: APD, Adaptive Market Intelligence, Differs Intelligence, Super Intelligence, and Live Markets
 - Safety class: Production-critical financial decision support
 - Source: User-provided `APD_Digit_Trend_Intelligence_Implementation_Agent_Ready.md`, updated with the 20,000-tick training and Live Markets requirements
@@ -96,7 +96,17 @@ Under mirrors Over with lower and upper zones reversed.
 - Medium: a brief interruption followed by about 3-4 favored-parity touches.
 - Weak or consolidation: runs are short, alternating, or unstable.
 
-These values seed the deterministic V1 policy. Super Intelligence may research refinements but cannot silently mutate production thresholds outside promotion governance.
+These values seed the deterministic V2 policy. Super Intelligence may research refinements but cannot silently mutate production thresholds outside promotion governance.
+
+### Adaptive evidence horizons
+
+The live engine retains at most 1,000 ticks from the user's existing per-market history. It does not impose one universal 120-tick view:
+
+- Over/Under and Even/Odd evaluate 40, 120, and 360-tick horizons;
+- Differs evaluates 100, 300, and 1,000-tick horizons because recurrence and distribution need broader evidence;
+- if the user configures fewer ticks, every horizon contracts to the evidence actually available;
+- the shortest available horizon is always the freshness authority;
+- older horizons may confirm current behavior and increase confidence, but cannot override current consolidation or revive an expired direction.
 
 ## 6. Trend Evidence
 
@@ -134,7 +144,9 @@ Trend Intelligence filters and scores an already-valid APD opportunity. It does 
 - Consolidation is a valid no-trend state.
 - Even/Odd never receives invented numeric barriers.
 - Trend cannot change stake, duration, MM, recovery, locks, duplicate protection, or settlement.
-- Intelligence failure or insufficient data leaves baseline APD behavior intact unless the user explicitly configured trend as a mandatory condition.
+- Insufficient, low-confidence, cross-horizon-conflicted, or consolidating current evidence rejects that live candidate and APD keeps scanning.
+- A mature user-authored countertrend pattern may remain eligible, but it is marked and deprioritized; trend intelligence never silently rewrites the requested contract or barrier.
+- Recovery trades remain governed by the recovery state machine and bypass normal entry analysis.
 
 ## 8. Intelligence Integration
 
@@ -238,3 +250,47 @@ Before commit, report:
 - explicit `GO FOR COMMIT` or `NO-GO - FIX BEFORE COMMIT`.
 
 Any mandatory safety failure is `NO-GO`.
+
+## 14. Implementation Evidence (2026-08-30)
+
+### Architecture delivered
+
+- `apd-digit-trend-v2` centralizes maturity, family-specific adaptive evidence windows, entry confidence, horizon agreement, strength thresholds, transition confirmation, confidence decay, and history limits.
+- Each existing APD market worker owns one bounded `DigitTrendEngine`. It is seeded from the worker's existing history response and updated only by that worker's canonical live-tick callback.
+- Over/Under, Differs-per-target, and Even/Odd are classified independently. The result records direction, strength, confidence, phase, evidence, state version, and change time.
+- `selectUserEligibleTrend` projects only user-enabled contract families and barriers. A disabled barrier cannot be selected, and the no-match result is `NO TREND-COMPATIBLE ENTRY`.
+- Adaptive Intelligence and Super Intelligence receive defensive copies of the same read-only trend snapshot. They cannot mutate the canonical trend state or create a trade. The APD runtime alone applies the trend admission decision to current live candidates, and context is cleared on stop or user change.
+- Live Markets renders the exact internal summary snapshot in the read-only `Trend Type` column. The UI performs no second calculation.
+
+### Controlled training delivered
+
+- Historical training is an explicit user action available only while APD is stopped and Super Intelligence Learning plus Research are enabled.
+- The scheduler requests 20,000 ticks per enabled compatible market, one market at a time, in bounded pages with cancellation and request pacing.
+- Training opens no live subscription. It stores compact aggregate evidence, provenance, policy version, integrity fingerprint, and maturity status under the authenticated login. Raw 20,000-tick arrays are not persisted.
+- Partial, stale, contaminated, cancelled, or failed records remain immature and cannot count as mature evidence.
+
+### Protected boundaries
+
+- New live WebSocket subscriptions: `0`.
+- New live history warm-ups during APD Run: `0`.
+- New proposal or purchase paths: `0`.
+- Decision Influence cohort changes: `0`; influence remains fail-closed.
+- Stake, money management, recovery, signal freshness, proposal, purchase, and settlement routing are unchanged.
+
+### Validation evidence
+
+- Full APD Jest regression: `42/42` suites and `368/368` tests passed.
+- Deterministic trend tests cover all strength bands, consolidation, maturity, strengthening, weakening, reversal, duplicate/history overlap rejection, adaptive family horizons, freshest-horizon authority, bounded state, user barrier protection, market isolation, and replay.
+- Sequential training tests prove maximum concurrency `1`, cancellation before the next market, compact persistence, per-login isolation, and immature partial/stale records.
+- Runtime tests prove unchanged history/subscription counts, canonical snapshot delivery to both intelligence layers, and state cleanup.
+- UI tests prove the exact `Trend Type` projection and explicit training control.
+- Performance gate: 20 isolated engines processing 100 live updates each completed below the 5-second test ceiling.
+- ESLint on touched source files: `0` errors; two established React hook dependency warnings remain in the market-scope activation effects.
+- `git diff --check`: passed.
+- Production build: passed after the final source and evidence updates; only pre-existing Sass deprecation warnings were reported outside APD.
+- Integration audit: passed. Trend processing adds no live subscription or purchase path, the canonical worker owns state, stop/session and atomic purchase guards remain intact, user contract/barrier authority is preserved, and immediate recovery remains outside normal entry analysis.
+- One adjacent baseline defect was corrected: an unaccepted immediate-recovery purchase now retries from the already-resolved recovery ledger instead of referencing an undefined variable. Its failure-path regression test passes.
+
+### Gate status
+
+`GO FOR COMMIT`. Authenticated Demo browser verification remains the post-deployment gate. Decision Influence, Auto Promotion, and independent trend-generated purchase authority remain `NO-GO` until a separate approved cohort gate is proven.

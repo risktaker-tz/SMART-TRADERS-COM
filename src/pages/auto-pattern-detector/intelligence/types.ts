@@ -1,3 +1,4 @@
+import type { DigitTrendSnapshot } from '../trend/types';
 import type { APDPredictionKind, APDSignal, APDTick } from '../types';
 
 /**
@@ -434,7 +435,7 @@ export interface APDIntelligenceController {
     hydrateMarket?: (symbol: string, displayName: string, ticks: APDTick[], historyCap: number) => void;
     marketStreamReady?: (symbol: string) => void;
     removeMarket?: (symbol: string) => void;
-    observeTick?: (input: { symbol: string; displayName: string; tick: APDTick }) => void;
+    observeTick?: (input: { symbol: string; displayName: string; tick: APDTick; trend?: DigitTrendSnapshot }) => void;
     observeSignals?: (signals: APDSignal[]) => void;
     assessSignal?: (signal: APDSignal) => SignalAssessment | null;
     executionStarted?: (signal: APDSignal, stake: number) => void;

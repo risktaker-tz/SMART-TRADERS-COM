@@ -553,9 +553,9 @@
     &__head,
     &__row {
         display: grid;
-        grid-template-columns: minmax(18rem, 1.4fr) 8rem 7rem 10rem minmax(22rem, 2fr);
+        grid-template-columns: minmax(18rem, 1.4fr) 8rem 7rem 10rem minmax(18rem, 1.2fr) minmax(22rem, 2fr);
         align-items: center;
-        min-width: 72rem;
+        min-width: 92rem;
         gap: 1rem;
         padding: 1rem 0.8rem;
     }
