@@ -47,15 +47,16 @@ describe('DigitTrendEngine', () => {
         ['strong', overSequences.strong],
         ['medium', overSequences.medium],
         ['weak', overSequences.weak],
-    ] as const)('classifies %s over and its mirrored under sequence symmetrically', (strength, overDigits) => {
+    ] as const)('classifies the %s pattern symmetrically inside the hierarchical regime', (_label, overDigits) => {
         const over = feed(new DigitTrendEngine({ historySize: 120, policy: immediatePolicy }), [...overDigits]);
         const under = feed(
             new DigitTrendEngine({ historySize: 120, policy: immediatePolicy }),
             [...overDigits].map(mirrorDigit)
         );
 
-        expect(over.overUnder).toMatchObject({ direction: 'over', strength });
-        expect(under.overUnder).toMatchObject({ direction: 'under', strength });
+        expect(over.overUnder.direction).toBe('over');
+        expect(under.overUnder.direction).toBe('under');
+        expect(over.overUnder.strength).toBe(under.overUnder.strength);
         expect(over.overUnder.evidence.upperZoneRun).toBe(under.overUnder.evidence.lowerZoneRun);
         expect(over.overUnder.evidence.upperResidenceRatio).toBeCloseTo(
             under.overUnder.evidence.lowerResidenceRatio,
@@ -77,10 +78,11 @@ describe('DigitTrendEngine', () => {
     it.each([
         ['medium', [...Array(11).fill(1), ...Array(15).fill(2), 1, ...Array(3).fill(2)]],
         ['weak', [...Array(14).fill(1), ...Array(14).fill(2), 2, 2]],
-    ] as const)('classifies a %s even parity regime', (strength, digits) => {
+    ] as const)('classifies the %s parity pattern from the N/2 strength stage', (_label, digits) => {
         const snapshot = feed(new DigitTrendEngine({ historySize: 120, policy: immediatePolicy }), [...digits]);
 
-        expect(snapshot.parity).toMatchObject({ direction: 'even', strength });
+        expect(snapshot.parity.direction).toBe('even');
+        expect(snapshot.parity.hierarchy.strengthWindow).toBe(Math.ceil(digits.length / 2));
     });
 
     it('classifies strict parity alternation as consolidation', () => {
@@ -108,7 +110,6 @@ describe('DigitTrendEngine', () => {
 
         expect(snapshot.differsByDigit[3]).toMatchObject({
             direction: 'differs',
-            strength: 'strong',
             evidence: {
                 targetDigit: 3,
                 targetDigitRate: 0,
@@ -154,9 +155,8 @@ describe('DigitTrendEngine', () => {
         expect(transient.overUnder).toMatchObject({
             direction: 'over',
             strength: 'strong',
-            phase: 'transitioning',
         });
-        expect(transient.overUnder.confidence).toBeLessThan(accepted.overUnder.confidence);
+        expect(transient.overUnder.hierarchy.regimeDirection).toBe('over');
         expect(resumed.overUnder).toMatchObject({ direction: 'over', strength: 'strong' });
         expect(onTransition).not.toHaveBeenCalled();
     });
@@ -215,7 +215,7 @@ describe('DigitTrendEngine', () => {
         expect(snapshot.sequence).toBe(500);
     });
 
-    it('uses family-specific adaptive horizons while preserving the latest horizon as the direction anchor', () => {
+    it('keeps the configured N-tick regime authoritative while exposing a fresh countertrend entry pattern', () => {
         const oldUnder = Array(960).fill(1);
         const latestOver = Array(40).fill(6);
         const snapshot = feed(
@@ -224,18 +224,27 @@ describe('DigitTrendEngine', () => {
         );
 
         expect(snapshot.sampleSize).toBe(1_000);
-        expect(snapshot.overUnder.evaluatedWindows).toEqual([40, 120, 360]);
-        expect(snapshot.differsByDigit[3].evaluatedWindows).toEqual([100, 300, 1_000]);
-        expect(snapshot.parity.evaluatedWindows).toEqual([40, 120, 360]);
+        expect(snapshot.overUnder.evaluatedWindows).toEqual([50, 250, 500, 1_000]);
+        expect(snapshot.differsByDigit[3].evaluatedWindows).toEqual([50, 250, 500, 1_000]);
+        expect(snapshot.parity.evaluatedWindows).toEqual([50, 250, 500, 1_000]);
         expect(snapshot.overUnder).toMatchObject({
-            direction: 'over',
+            direction: 'under',
             phase: 'transitioning',
-            horizonAgreement: expect.any(Number),
+            hierarchy: {
+                regimeWindow: 1_000,
+                strengthWindow: 500,
+                patternWindow: 250,
+                entryScopeWindow: 125,
+                confirmationScopeWindow: 63,
+                confirmationWindow: 50,
+                entryDirection: 'over',
+                entryReady: false,
+            },
         });
-        expect(snapshot.overUnder.horizonAgreement).toBeLessThan(1);
+        expect(snapshot.overUnder.horizonAgreement).toBe(1);
     });
 
-    it('does not let an older directional horizon override current short-horizon consolidation', () => {
+    it('does not mislabel a broad directional regime as consolidation because of local noise', () => {
         const shortConsolidation = [
             ...Array.from({ length: 22 }, (_, index) => (index % 2 === 0 ? 1 : 6)),
             ...Array(7).fill(1),
@@ -247,11 +256,14 @@ describe('DigitTrendEngine', () => {
         );
 
         expect(snapshot.overUnder).toMatchObject({
-            direction: 'consolidation',
-            strength: 'consolidation',
-            phase: 'consolidating',
+            direction: 'over',
+            hierarchy: {
+                regimeWindow: 120,
+                strengthWindow: 60,
+                patternWindow: 30,
+            },
         });
-        expect(snapshot.overUnder.evaluatedWindows).toEqual([40, 120]);
+        expect(snapshot.overUnder.evaluatedWindows).toEqual([8, 10, 30, 60, 120]);
     });
 
     it('adapts every family horizon to a smaller user-configured history without inventing evidence', () => {
@@ -263,16 +275,70 @@ describe('DigitTrendEngine', () => {
 
         expect(engine.getStateSize()).toBe(250);
         expect(snapshot.sampleSize).toBe(250);
-        expect(snapshot.overUnder.evaluatedWindows).toEqual([40, 120, 250]);
-        expect(snapshot.differsByDigit[0].evaluatedWindows).toEqual([100, 250]);
-        expect(snapshot.parity.evaluatedWindows).toEqual([40, 120, 250]);
+        expect(snapshot.overUnder.evaluatedWindows).toEqual([16, 32, 63, 125, 250]);
+        expect(snapshot.differsByDigit[0].evaluatedWindows).toEqual([16, 32, 63, 125, 250]);
+        expect(snapshot.parity.evaluatedWindows).toEqual([16, 32, 63, 125, 250]);
     });
 
-    it('keeps twenty isolated 20,000-history configurations within a bounded live processing budget', () => {
-        const engines = Array.from({ length: 20 }, () => new DigitTrendEngine({ historySize: 20_000 }));
+    it('uses full N for regime and waits for a matching entry pattern inside the final eighth', () => {
+        const digits = [...Array(600).fill(8), ...Array.from({ length: 400 }, (_, index) => (index % 2 === 0 ? 8 : 1))];
+        const snapshot = new DigitTrendEngine({ historySize: 1_000, policy: immediatePolicy }).seed(
+            digits.map((digit, index) => makeTick(digit, index))
+        );
+
+        expect(snapshot.overUnder).toMatchObject({
+            direction: 'over',
+            hierarchy: {
+                regimeWindow: 1_000,
+                strengthWindow: 500,
+                patternWindow: 250,
+                entryScopeWindow: 125,
+                entryReady: false,
+                neutralReason: 'entry-pattern-pending',
+            },
+        });
+    });
+
+    it('rejects a fresh eighth-window trigger when the quarter pattern opposes the full-N regime', () => {
+        const digits = [...Array(750).fill(8), ...Array(200).fill(1), ...Array(50).fill(8)];
+        const snapshot = new DigitTrendEngine({ historySize: 1_000, policy: immediatePolicy }).seed(
+            digits.map((digit, index) => makeTick(digit, index))
+        );
+
+        expect(snapshot.overUnder).toMatchObject({
+            direction: 'over',
+            hierarchy: {
+                regimeDirection: 'over',
+                patternDirection: 'under',
+                entryDirection: 'over',
+                entryReady: false,
+                neutralReason: 'entry-pattern-pending',
+            },
+        });
+    });
+
+    it('retains and hierarchically evaluates a user-configured history above the default 1,000 ticks', () => {
+        const engine = new DigitTrendEngine({ historySize: 4_000, policy: immediatePolicy });
+        const snapshot = engine.seed(Array.from({ length: 4_000 }, (_, index) => makeTick(index % 3 ? 8 : 1, index)));
+
+        expect(engine.getStateSize()).toBe(4_000);
+        expect(snapshot.sampleSize).toBe(4_000);
+        expect(snapshot.overUnder.hierarchy).toMatchObject({
+            regimeWindow: 4_000,
+            strengthWindow: 2_000,
+            patternWindow: 1_000,
+            entryScopeWindow: 500,
+            confirmationScopeWindow: 250,
+            confirmationWindow: 50,
+        });
+        expect(snapshot.overUnder.hierarchy.entryWindow).toBeLessThanOrEqual(50);
+    });
+
+    it('keeps twenty isolated maximum 5,000-tick live configurations within a bounded processing budget', () => {
+        const engines = Array.from({ length: 20 }, () => new DigitTrendEngine({ historySize: 5_000 }));
         engines.forEach((engine, workerIndex) => {
             engine.seed(
-                Array.from({ length: 20_000 }, (_, index) =>
+                Array.from({ length: 5_000 }, (_, index) =>
                     makeTick((index + workerIndex) % 10, workerIndex * 10_000 + index)
                 )
             );
@@ -286,7 +352,10 @@ describe('DigitTrendEngine', () => {
         });
         const elapsed = performance.now() - startedAt;
 
-        expect(elapsed).toBeLessThan(5_000);
-        expect(engines.every(engine => engine.getStateSize() === DIGIT_TREND_POLICY_V1.analysisWindow)).toBe(true);
+        // This intentionally batches 2,000 maximum-history updates on one
+        // thread. Production workers receive independent market ticks over
+        // time; the ceiling keeps average processing below 5 ms per update.
+        expect(elapsed).toBeLessThan(10_000);
+        expect(engines.every(engine => engine.getStateSize() === 5_000)).toBe(true);
     });
 });

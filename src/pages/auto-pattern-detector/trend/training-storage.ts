@@ -35,6 +35,22 @@ const TREND_PHASES = new Set<DigitTrendPhase>([
     'building',
 ]);
 const FINGERPRINT_PATTERN = /^fnv1a-[0-9a-f]{8}$/;
+const TREND_DIRECTIONS = new Set<DigitTrendDirection>([
+    'over',
+    'under',
+    'differs',
+    'even',
+    'odd',
+    'consolidation',
+    'insufficient',
+]);
+const NEUTRAL_REASONS = new Set([
+    null,
+    'insufficient-history',
+    'balanced-major-regime',
+    'broad-horizon-conflict',
+    'entry-pattern-pending',
+]);
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
     Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -109,6 +125,30 @@ const isParityEvidence = (value: unknown): value is ParityTrendEvidence =>
     isRatio(value.transitionRate) &&
     isRatio(value.stability);
 
+const isTrendHierarchy = (value: unknown, maximumSampleSize: number): boolean =>
+    isObject(value) &&
+    [
+        'regimeWindow',
+        'strengthWindow',
+        'patternWindow',
+        'entryScopeWindow',
+        'entryWindow',
+        'confirmationScopeWindow',
+        'confirmationWindow',
+    ].every(field => {
+        const window = value[field];
+        return isNonNegativeInteger(window) && window > 0 && window <= maximumSampleSize;
+    }) &&
+    value.regimeWindow === maximumSampleSize &&
+    TREND_DIRECTIONS.has(value.regimeDirection as DigitTrendDirection) &&
+    TREND_DIRECTIONS.has(value.strengthDirection as DigitTrendDirection) &&
+    TREND_DIRECTIONS.has(value.patternDirection as DigitTrendDirection) &&
+    TREND_DIRECTIONS.has(value.entryDirection as DigitTrendDirection) &&
+    isRatio(value.entryConfidence) &&
+    isRatio(value.entryAgreement) &&
+    typeof value.entryReady === 'boolean' &&
+    NEUTRAL_REASONS.has(value.neutralReason as string | null);
+
 const isTrendState = (
     value: unknown,
     expectedFamily: AnyDigitTrendState['family'],
@@ -146,6 +186,7 @@ const isTrendState = (
             ? value.evaluatedWindows.length === 0
             : value.evaluatedWindows.includes(value.sampleSize)) &&
         isRatio(value.horizonAgreement) &&
+        isTrendHierarchy(value.hierarchy, value.sampleSize as number) &&
         value.trendStateVersion === DIGIT_TREND_POLICY_V1.version &&
         isFiniteNumber(value.trendChangedAt) &&
         value.trendChangedAt >= 0 &&

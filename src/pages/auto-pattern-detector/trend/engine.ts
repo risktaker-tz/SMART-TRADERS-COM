@@ -7,6 +7,7 @@ import type {
     DiffersTrendState,
     DigitRateDirection,
     DigitTrendDirection,
+    DigitTrendHierarchy,
     DigitTrendPhase,
     DigitTrendSnapshot,
     DigitTrendState,
@@ -25,6 +26,7 @@ type TrendEngineOptions = {
 };
 
 type PendingTransition = { label: string; count: number };
+type BroadHierarchyCache = { sequence: number; sampleSize: number; states: AnyDigitTrendState[] };
 
 const clamp = (value: number): number => Math.max(0, Math.min(1, value));
 const ratio = (count: number, total: number): number => (total > 0 ? count / total : 0);
@@ -42,6 +44,24 @@ const familyRank: Record<AnyDigitTrendState['family'], number> = {
     parity: 1,
     differs: 2,
 };
+
+const emptyHierarchy = (sampleSize: number): DigitTrendHierarchy => ({
+    regimeWindow: sampleSize,
+    strengthWindow: Math.ceil(sampleSize / 2),
+    patternWindow: Math.ceil(sampleSize / 4),
+    entryScopeWindow: Math.ceil(sampleSize / 8),
+    entryWindow: Math.ceil(sampleSize / 8),
+    confirmationWindow: Math.ceil(sampleSize / 16),
+    regimeDirection: 'insufficient',
+    strengthDirection: 'insufficient',
+    patternDirection: 'insufficient',
+    entryDirection: 'insufficient',
+    entryConfidence: 0,
+    entryAgreement: 0,
+    entryReady: false,
+    neutralReason: sampleSize > 0 ? 'insufficient-history' : 'insufficient-history',
+    confirmationScopeWindow: Math.ceil(sampleSize / 16),
+});
 
 const currentRun = (values: boolean[]): number => {
     if (!values.length) return 0;
@@ -131,6 +151,7 @@ const makeInsufficient = <T>(
     analysisWindow: sampleSize,
     evaluatedWindows: sampleSize > 0 ? [sampleSize] : [],
     horizonAgreement: sampleSize > 0 ? 1 : 0,
+    hierarchy: emptyHierarchy(sampleSize),
     trendStateVersion: policyVersion,
     trendChangedAt: at,
     evidence,
@@ -142,8 +163,11 @@ export class DigitTrendEngine {
     private readonly policy: DigitTrendPolicy;
     private readonly acceptedStates = new Map<string, AnyDigitTrendState>();
     private readonly pendingTransitions = new Map<string, PendingTransition>();
+    private readonly broadHierarchyCache = new Map<string, BroadHierarchyCache>();
     private sequence = 0;
     private latestTickKey = '';
+    private lastBroadRefreshSequence = -1;
+    private lastBroadSampleSize = -1;
     private snapshot: DigitTrendSnapshot;
 
     constructor(private readonly options: TrendEngineOptions) {
@@ -151,9 +175,9 @@ export class DigitTrendEngine {
         const requestedHistorySize = Number.isFinite(options.historySize)
             ? Math.floor(options.historySize)
             : this.policy.analysisWindow;
-        // Historical training owns 20,000-tick research sets. Live classification
-        // retains the versioned maximum adaptive window, so the user-configured
-        // APD history cannot turn every live update into an unbounded operation.
+        // Live classification follows the user's bounded APD history setting.
+        // Historical research uses the same 20,000 hard safety ceiling, but it
+        // remains a separate, sequential, subscription-free process.
         this.historySize = Math.max(1, Math.min(requestedHistorySize, this.policy.analysisWindow));
         this.history = new RingBuffer(this.historySize);
         this.snapshot = this.calculateSnapshot(Date.now(), false);
@@ -163,8 +187,11 @@ export class DigitTrendEngine {
         this.history.clear();
         this.acceptedStates.clear();
         this.pendingTransitions.clear();
+        this.broadHierarchyCache.clear();
         this.sequence = 0;
         this.latestTickKey = '';
+        this.lastBroadRefreshSequence = -1;
+        this.lastBroadSampleSize = -1;
         this.snapshot = this.calculateSnapshot(Date.now(), false);
     }
 
@@ -203,21 +230,41 @@ export class DigitTrendEngine {
     }
 
     private calculateSnapshot(at: number, stabilize: boolean): DigitTrendSnapshot {
-        const digits = this.history.last(this.policy.analysisWindow).map(tick => tick.digit);
-        const overUnderCandidate = this.classifyAdaptive(digits, this.policy.windows.overUnder, window =>
+        const sampleSize = this.history.size();
+        const settings = this.policy.hierarchy;
+        const refreshInterval = Math.min(
+            settings.maximumBroadRefreshTicks,
+            Math.max(1, Math.floor(this.historySize / settings.broadRefreshDivisor))
+        );
+        const refreshBroad =
+            sampleSize !== this.lastBroadSampleSize ||
+            this.sequence - this.lastBroadRefreshSequence > refreshInterval ||
+            !this.broadHierarchyCache.size;
+        const broadDigits = refreshBroad ? this.history.last(sampleSize).map(tick => tick.digit) : null;
+        const recentSize = Math.max(
+            1,
+            Math.min(Math.ceil(sampleSize * settings.confirmationRatio), settings.maximumEntryWindow),
+            Math.min(Math.ceil(sampleSize * settings.entryScopeRatio), settings.maximumEntryWindow)
+        );
+        const recentDigits = this.history.last(recentSize).map(tick => tick.digit);
+        const overUnderCandidate = this.classifyHierarchy('over_under', sampleSize, broadDigits, recentDigits, window =>
             this.classifyOverUnder(window, at)
         );
-        const parityCandidate = this.classifyAdaptive(digits, this.policy.windows.parity, window =>
+        const parityCandidate = this.classifyHierarchy('parity', sampleSize, broadDigits, recentDigits, window =>
             this.classifyParity(window, at)
         );
         const differsCandidates = Object.fromEntries(
             Array.from({ length: 10 }, (_, digit) => [
                 digit,
-                this.classifyAdaptive(digits, this.policy.windows.differs, window =>
+                this.classifyHierarchy(`differs:${digit}`, sampleSize, broadDigits, recentDigits, window =>
                     this.classifyDiffers(window, digit, at)
                 ),
             ])
         ) as Record<number, DiffersTrendState>;
+        if (refreshBroad) {
+            this.lastBroadRefreshSequence = this.sequence;
+            this.lastBroadSampleSize = sampleSize;
+        }
 
         const overUnder = stabilize ? this.stabilize('over_under', overUnderCandidate, at) : overUnderCandidate;
         const parity = stabilize ? this.stabilize('parity', parityCandidate, at) : parityCandidate;
@@ -231,7 +278,7 @@ export class DigitTrendEngine {
         return {
             policyVersion: this.policy.version,
             sequence: this.sequence,
-            sampleSize: digits.length,
+            sampleSize,
             generatedAt: at,
             primary,
             overUnder,
@@ -240,77 +287,230 @@ export class DigitTrendEngine {
         };
     }
 
-    private classifyAdaptive<T extends AnyDigitTrendState>(
-        digits: number[],
-        configuredWindows: readonly number[],
+    private classifyHierarchy<T extends AnyDigitTrendState>(
+        cacheKey: string,
+        sampleSize: number,
+        broadDigits: number[] | null,
+        recentDigits: number[],
         classify: (window: number[]) => T
     ): T {
-        const availableWindows = Array.from(
-            new Set(
-                configuredWindows
-                    .map(size => Math.min(Math.max(1, Math.floor(size)), digits.length))
-                    .filter(size => size > 0)
-            )
-        ).sort((left, right) => left - right);
-        if (!availableWindows.length) return classify([]);
+        if (!sampleSize) return classify([]);
+        const settings = this.policy.hierarchy;
+        const regimeWindow = sampleSize;
+        const strengthWindow = Math.max(1, Math.ceil(regimeWindow * settings.strengthRatio));
+        const patternWindow = Math.max(1, Math.ceil(regimeWindow * settings.patternRatio));
+        const entryScope = Math.max(1, Math.ceil(regimeWindow * settings.entryScopeRatio));
+        const confirmationScopeWindow = Math.max(1, Math.ceil(regimeWindow * settings.confirmationRatio));
+        const confirmationWindow = Math.min(confirmationScopeWindow, settings.maximumEntryWindow);
+        const stageSizes = [regimeWindow, strengthWindow, patternWindow];
+        const stageWeights = [0.5, 0.3, 0.2];
+        const cached = this.broadHierarchyCache.get(cacheKey);
+        const broad = broadDigits
+            ? stageSizes.map(size => classify(broadDigits.slice(-size)))
+            : ((cached?.states as T[] | undefined) ?? [classify(recentDigits)]);
+        if (broad !== cached?.states) {
+            this.broadHierarchyCache.set(cacheKey, {
+                sequence: this.sequence,
+                sampleSize: regimeWindow,
+                states: broad,
+            });
+        }
+        const broadDirections = broad.map(state => this.observedDirection(state));
+        const weightedDirections = new Map<DigitTrendDirection, number>();
+        broadDirections.forEach((direction, index) => {
+            if (!isDirectionalTrend(direction)) return;
+            weightedDirections.set(direction, (weightedDirections.get(direction) ?? 0) + stageWeights[index]);
+        });
+        const rankedDirections = [...weightedDirections.entries()].sort(
+            ([leftDirection, leftWeight], [rightDirection, rightWeight]) =>
+                rightWeight - leftWeight || leftDirection.localeCompare(rightDirection)
+        );
+        const directionalWeight = rankedDirections.reduce((sum, [, weight]) => sum + weight, 0);
+        const [majorDirection = 'consolidation', majorWeight = 0] = rankedDirections[0] ?? [];
+        const broadAgreement = directionalWeight > 0 ? majorWeight / directionalWeight : 0;
+        const hasMajorDirection =
+            isDirectionalTrend(majorDirection) &&
+            majorWeight >= settings.minimumDirectionalWeight &&
+            broadAgreement >= settings.minimumBroadAgreement;
+        const regimeDirection: DigitTrendDirection = hasMajorDirection ? majorDirection : 'consolidation';
 
-        const candidates = availableWindows.map(size => classify(digits.slice(-size)));
-        // The shortest horizon is always the freshness anchor. Older evidence
-        // may confirm it, but can never revive a superseded direction.
-        const anchor = candidates[0];
-        const anchorDirection = this.comparisonDirection(anchor);
-        const directionalComparisons = candidates
-            .map(candidate => ({ candidate, direction: this.comparisonDirection(candidate) }))
-            .filter(item => isDirectionalTrend(item.direction));
-        const comparable = directionalComparisons.length
-            ? directionalComparisons
-            : candidates.map(candidate => ({ candidate, direction: candidate.direction }));
-        const agreeing = comparable.filter(item => item.direction === anchorDirection);
-        const agreement = agreeing.length / comparable.length;
-        const selected = agreeing.at(-1)?.candidate ?? anchor;
-        const hasCrossHorizonEvidence = comparable.length > 1;
-        const confidenceAdjustment = hasCrossHorizonEvidence
-            ? agreement === 1
-                ? this.policy.adaptive.agreementConfidenceBonus
-                : -this.policy.adaptive.disagreementConfidencePenalty * (1 - agreement)
+        const maximumEntryWindow = Math.max(1, Math.min(entryScope, settings.maximumEntryWindow, regimeWindow));
+        const minimumEntryWindow = Math.min(settings.minimumEntryWindow, maximumEntryWindow);
+        const entrySizes = Array.from(
+            new Set([
+                ...Array.from(
+                    { length: Math.floor((maximumEntryWindow - minimumEntryWindow) / settings.entryWindowStep) + 1 },
+                    (_, index) => minimumEntryWindow + index * settings.entryWindowStep
+                ),
+                maximumEntryWindow,
+            ])
+        ).sort((left, right) => left - right);
+        const entryCandidates = entrySizes.map(size => {
+            const state = classify(recentDigits.slice(-size));
+            const direction = this.observedDirection(state);
+            const confidence = this.directionalConfidence(state, direction);
+            return { state, direction, confidence, size };
+        });
+        const directionalEntries = entryCandidates.filter(candidate => isDirectionalTrend(candidate.direction));
+        const alignedEntries = directionalEntries.filter(candidate => candidate.direction === regimeDirection);
+        const entryAgreement = directionalEntries.length ? alignedEntries.length / directionalEntries.length : 0;
+        const selectedEntry = [...alignedEntries].sort(
+            (left, right) => right.confidence - left.confidence || left.size - right.size
+        )[0];
+        const strengthDirection = broadDirections[1] ?? 'insufficient';
+        const patternDirection = broadDirections[2] ?? 'insufficient';
+        const confirmation = classify(recentDigits.slice(-confirmationWindow));
+        const confirmationDirection = this.observedDirection(confirmation);
+        const patternAligned = patternDirection === regimeDirection;
+        const confirmationAligned = confirmationDirection === regimeDirection;
+        const entryReady =
+            hasMajorDirection &&
+            patternAligned &&
+            Boolean(selectedEntry) &&
+            entryAgreement >= settings.minimumEntryAgreement &&
+            confirmationAligned;
+
+        const strength = hasMajorDirection
+            ? this.broadStrength(broad[1] ?? broad[0], regimeDirection)
+            : 'consolidation';
+        const matchingBroad = broad
+            .map((state, index) => ({ state, direction: broadDirections[index], weight: stageWeights[index] }))
+            .filter(item => item.direction === regimeDirection);
+        const broadConfidence = matchingBroad.length
+            ? matchingBroad.reduce(
+                  (sum, item) => sum + this.directionalConfidence(item.state, item.direction) * item.weight,
+                  0
+              ) / matchingBroad.reduce((sum, item) => sum + item.weight, 0)
             : 0;
-        const directionalDisagreement =
-            agreement < 1 &&
-            isDirectionalTrend(anchorDirection) &&
-            (anchor === candidates[0] || comparable.some(item => item.direction !== anchorDirection));
+        const confidenceAdjustment =
+            broadAgreement === 1
+                ? this.policy.adaptive.agreementConfidenceBonus
+                : -this.policy.adaptive.disagreementConfidencePenalty * (1 - broadAgreement);
+        const confidence = hasMajorDirection ? roundConfidence(broadConfidence + confidenceAdjustment) : 0;
+        const neutralReason = !hasMajorDirection
+            ? sampleSize < this.policy.minimumMaturitySamples
+                ? 'insufficient-history'
+                : rankedDirections.length > 1
+                  ? 'broad-horizon-conflict'
+                  : 'balanced-major-regime'
+            : entryReady
+              ? null
+              : 'entry-pattern-pending';
+        const phase: DigitTrendPhase = !hasMajorDirection
+            ? 'consolidating'
+            : confirmationDirection !== regimeDirection
+              ? 'transitioning'
+              : broad[0].direction !== regimeDirection || broad[0].phase === 'building'
+                ? 'stable'
+                : broad[0].phase;
+        const evaluatedWindows = Array.from(
+            new Set([
+                confirmationWindow,
+                selectedEntry?.size ?? maximumEntryWindow,
+                patternWindow,
+                strengthWindow,
+                regimeWindow,
+            ])
+        ).sort((left, right) => left - right);
+        const hierarchy: DigitTrendHierarchy = {
+            regimeWindow,
+            strengthWindow,
+            patternWindow,
+            entryScopeWindow: entryScope,
+            entryWindow: selectedEntry?.size ?? maximumEntryWindow,
+            confirmationWindow,
+            regimeDirection,
+            strengthDirection,
+            patternDirection,
+            entryDirection: selectedEntry?.direction ?? confirmationDirection,
+            entryConfidence: roundConfidence(selectedEntry?.confidence ?? 0),
+            entryAgreement: roundConfidence(entryAgreement),
+            entryReady,
+            neutralReason,
+            confirmationScopeWindow,
+        };
 
         return {
-            ...selected,
-            // Preserve the latest direction and strength. Longer windows
-            // contribute evidence and confidence only when they agree.
-            direction: anchor.direction,
-            strength: anchor.strength,
-            phase: directionalDisagreement ? 'transitioning' : selected.phase,
-            confidence: roundConfidence(anchor.confidence + confidenceAdjustment),
-            analysisWindow: selected.sampleSize,
-            evaluatedWindows: availableWindows,
-            horizonAgreement: roundConfidence(agreement),
+            ...broad[0],
+            direction: sampleSize < this.policy.minimumMaturitySamples ? 'insufficient' : regimeDirection,
+            strength: sampleSize < this.policy.minimumMaturitySamples ? 'insufficient' : strength,
+            phase: sampleSize < this.policy.minimumMaturitySamples ? 'building' : phase,
+            confidence,
+            sampleSize: regimeWindow,
+            analysisWindow: regimeWindow,
+            evaluatedWindows,
+            horizonAgreement: roundConfidence(broadAgreement),
+            hierarchy,
         } as T;
     }
 
-    private comparisonDirection(state: AnyDigitTrendState): DigitTrendDirection {
+    private observedDirection(state: AnyDigitTrendState): DigitTrendDirection {
         if (isDirectionalTrend(state.direction)) return state.direction;
-        if (state.direction !== 'consolidation') return state.direction;
         if (state.family === 'over_under') {
             const evidence = state.evidence as OverUnderTrendEvidence;
             const imbalance = evidence.upperResidenceRatio - evidence.lowerResidenceRatio;
-            if (Math.abs(imbalance) > this.policy.overUnder.consolidationMaxResidenceImbalance) {
+            if (Math.abs(imbalance) >= this.policy.hierarchy.minimumMajorBias) {
                 return imbalance > 0 ? 'over' : 'under';
             }
         }
         if (state.family === 'parity') {
             const evidence = state.evidence as ParityTrendEvidence;
             const imbalance = evidence.evenResidenceRatio - evidence.oddResidenceRatio;
-            if (Math.abs(imbalance) > this.policy.overUnder.consolidationMaxResidenceImbalance) {
+            if (Math.abs(imbalance) >= this.policy.hierarchy.minimumMajorBias) {
                 return imbalance > 0 ? 'even' : 'odd';
             }
         }
+        if (state.family === 'differs') {
+            const evidence = state.evidence as DiffersTrendEvidence;
+            if (
+                evidence.targetDigitRateDirection === 'declining' &&
+                evidence.targetDigitRecurrenceGap >= this.policy.differs.weakMinGap
+            ) {
+                return 'differs';
+            }
+        }
         return state.direction;
+    }
+
+    private directionalConfidence(state: AnyDigitTrendState, direction: DigitTrendDirection): number {
+        if (!isDirectionalTrend(direction)) return 0;
+        if (state.family === 'over_under') {
+            const evidence = state.evidence as OverUnderTrendEvidence;
+            const bias = Math.abs(evidence.upperResidenceRatio - evidence.lowerResidenceRatio);
+            const run = Math.max(evidence.upperZoneRun, evidence.lowerZoneRun);
+            return clamp(0.3 + bias * 3 + Math.min(0.2, run / 50) + evidence.stability * 0.1);
+        }
+        if (state.family === 'parity') {
+            const evidence = state.evidence as ParityTrendEvidence;
+            const bias = Math.abs(evidence.evenResidenceRatio - evidence.oddResidenceRatio);
+            const run = Math.max(evidence.evenRun, evidence.oddRun);
+            return clamp(0.3 + bias * 3 + Math.min(0.2, run / 25) + evidence.stability * 0.1);
+        }
+        const evidence = state.evidence as DiffersTrendEvidence;
+        const gapScore = clamp(evidence.targetDigitRecurrenceGap / this.policy.differs.strongMinGap);
+        const directionScore = evidence.targetDigitRateDirection === 'declining' ? 0.55 : 0.2;
+        return clamp(directionScore + gapScore * 0.3 + evidence.stability * 0.15);
+    }
+
+    private broadStrength(state: AnyDigitTrendState, direction: DigitTrendDirection): DigitTrendStrength {
+        if (!isDirectionalTrend(direction)) return 'consolidation';
+        if (state.direction === direction && !['consolidation', 'insufficient'].includes(state.strength)) {
+            return state.strength;
+        }
+        if (state.family === 'differs') return state.strength === 'consolidation' ? 'weak' : state.strength;
+        const bias =
+            state.family === 'over_under'
+                ? Math.abs(
+                      (state.evidence as OverUnderTrendEvidence).upperResidenceRatio -
+                          (state.evidence as OverUnderTrendEvidence).lowerResidenceRatio
+                  )
+                : Math.abs(
+                      (state.evidence as ParityTrendEvidence).evenResidenceRatio -
+                          (state.evidence as ParityTrendEvidence).oddResidenceRatio
+                  );
+        if (bias >= this.policy.hierarchy.minimumMajorBias * 4) return 'strong';
+        if (bias >= this.policy.hierarchy.minimumMajorBias * 2) return 'medium';
+        return 'weak';
     }
 
     private acceptSnapshot(snapshot: DigitTrendSnapshot): void {
@@ -439,6 +639,7 @@ export class DigitTrendEngine {
             analysisWindow: digits.length,
             evaluatedWindows: digits.length > 0 ? [digits.length] : [],
             horizonAgreement: digits.length > 0 ? 1 : 0,
+            hierarchy: emptyHierarchy(digits.length),
             trendStateVersion: this.policy.version,
             trendChangedAt: at,
             evidence,
@@ -510,6 +711,7 @@ export class DigitTrendEngine {
             analysisWindow: digits.length,
             evaluatedWindows: digits.length > 0 ? [digits.length] : [],
             horizonAgreement: digits.length > 0 ? 1 : 0,
+            hierarchy: emptyHierarchy(digits.length),
             trendStateVersion: this.policy.version,
             trendChangedAt: at,
             evidence,
@@ -585,6 +787,7 @@ export class DigitTrendEngine {
             analysisWindow: digits.length,
             evaluatedWindows: digits.length > 0 ? [digits.length] : [],
             horizonAgreement: digits.length > 0 ? 1 : 0,
+            hierarchy: emptyHierarchy(digits.length),
             trendStateVersion: this.policy.version,
             trendChangedAt: at,
             evidence,

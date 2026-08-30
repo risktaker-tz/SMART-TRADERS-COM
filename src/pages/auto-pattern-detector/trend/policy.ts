@@ -12,6 +12,21 @@ export interface DigitTrendPolicy {
         agreementConfidenceBonus: number;
         disagreementConfidencePenalty: number;
     };
+    hierarchy: {
+        strengthRatio: number;
+        patternRatio: number;
+        entryScopeRatio: number;
+        confirmationRatio: number;
+        minimumEntryWindow: number;
+        maximumEntryWindow: number;
+        entryWindowStep: number;
+        minimumMajorBias: number;
+        minimumDirectionalWeight: number;
+        minimumBroadAgreement: number;
+        minimumEntryAgreement: number;
+        broadRefreshDivisor: number;
+        maximumBroadRefreshTicks: number;
+    };
     entry: {
         minimumConfidence: number;
         minimumHorizonAgreement: number;
@@ -57,11 +72,11 @@ export interface DigitTrendPolicy {
 }
 
 export const DIGIT_TREND_POLICY_V1: Readonly<DigitTrendPolicy> = Object.freeze({
-    version: 'apd-digit-trend-v2',
+    version: 'apd-digit-trend-v3',
     // APD still owns the user-configured history (1,000 by default). The
     // trend worker retains at most this bounded evidence set from that same
     // canonical history, with no extra request or subscription.
-    analysisWindow: 1_000,
+    analysisWindow: 20_000,
     recentWindow: 40,
     windows: {
         // Run-based families react on the short horizon and require broader
@@ -75,6 +90,21 @@ export const DIGIT_TREND_POLICY_V1: Readonly<DigitTrendPolicy> = Object.freeze({
     adaptive: {
         agreementConfidenceBonus: 0.05,
         disagreementConfidencePenalty: 0.2,
+    },
+    hierarchy: {
+        strengthRatio: 1 / 2,
+        patternRatio: 1 / 4,
+        entryScopeRatio: 1 / 8,
+        confirmationRatio: 1 / 16,
+        minimumEntryWindow: 10,
+        maximumEntryWindow: 50,
+        entryWindowStep: 10,
+        minimumMajorBias: 0.04,
+        minimumDirectionalWeight: 0.5,
+        minimumBroadAgreement: 2 / 3,
+        minimumEntryAgreement: 1 / 2,
+        broadRefreshDivisor: 100,
+        maximumBroadRefreshTicks: 100,
     },
     entry: {
         minimumConfidence: 0.45,

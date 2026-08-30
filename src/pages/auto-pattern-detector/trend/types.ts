@@ -11,6 +11,37 @@ export type DigitTrendPhase =
     | 'building';
 export type DigitRateDirection = 'declining' | 'flat' | 'gaining';
 export type ParityBias = 'even' | 'odd' | 'balanced';
+export type DigitTrendNeutralReason =
+    | 'insufficient-history'
+    | 'balanced-major-regime'
+    | 'broad-horizon-conflict'
+    | 'entry-pattern-pending'
+    | null;
+
+export interface DigitTrendHierarchy {
+    /** User-configured N-tick bird's-eye regime horizon. */
+    regimeWindow: number;
+    /** N/2 persistence and strength horizon. */
+    strengthWindow: number;
+    /** N/4 pattern-structure horizon. */
+    patternWindow: number;
+    /** Final N/8 scope in which entry patterns may be selected. */
+    entryScopeWindow: number;
+    /** Selected current entry-pattern horizon from the final N/8. */
+    entryWindow: number;
+    /** Final N/16 confirmation horizon. */
+    confirmationWindow: number;
+    regimeDirection: DigitTrendDirection;
+    strengthDirection: DigitTrendDirection;
+    patternDirection: DigitTrendDirection;
+    entryDirection: DigitTrendDirection;
+    entryConfidence: number;
+    entryAgreement: number;
+    entryReady: boolean;
+    neutralReason: DigitTrendNeutralReason;
+    /** Final N/16 scope from which the bounded live confirmation is taken. */
+    confirmationScopeWindow: number;
+}
 
 export interface OverUnderTrendEvidence {
     upperZoneRun: number;
@@ -57,6 +88,8 @@ export interface DigitTrendState<T> {
     evaluatedWindows: number[];
     /** Share of evaluated horizons agreeing with the latest horizon. */
     horizonAgreement: number;
+    /** Ordered major-regime to entry-confirmation evidence used by execution. */
+    hierarchy: DigitTrendHierarchy;
     trendStateVersion: string;
     trendChangedAt: number;
     evidence: T;

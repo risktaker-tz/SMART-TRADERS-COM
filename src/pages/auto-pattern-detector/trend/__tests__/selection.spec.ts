@@ -74,7 +74,7 @@ describe('evaluateTrendEntry', () => {
         ).toMatchObject({ allowed: false, reason: 'consolidating' });
     });
 
-    it('rejects a fresh short-horizon reversal until broader horizons agree', () => {
+    it('keeps an explicit user countertrend target identifiable while the broad regime remains authoritative', () => {
         const snapshot = new DigitTrendEngine({ historySize: 1_000 }).seed(
             [...Array(960).fill(1), ...Array(40).fill(8)].map((digit, index) => ({
                 digit,
@@ -85,6 +85,18 @@ describe('evaluateTrendEntry', () => {
 
         expect(
             evaluateTrendEntry(snapshot, { targetId: 'over:3', kind: 'over', barrier: 3, label: 'Over 3' })
-        ).toMatchObject({ allowed: false, reason: 'cross-horizon-conflict' });
+        ).toMatchObject({ allowed: true, reason: 'user-pattern-countertrend' });
+    });
+
+    it('waits for a current entry pattern instead of trading broad direction alone', () => {
+        const snapshot = new DigitTrendEngine({ historySize: 1_000 }).seed(
+            [...Array(600).fill(8), ...Array.from({ length: 400 }, (_, index) => (index % 2 === 0 ? 8 : 1))].map(
+                (digit, index) => ({ digit, epoch: 1_000 + index, price: 100 + digit / 100 })
+            )
+        );
+
+        expect(
+            evaluateTrendEntry(snapshot, { targetId: 'over:3', kind: 'over', barrier: 3, label: 'Over 3' })
+        ).toMatchObject({ allowed: false, reason: 'entry-pattern-pending' });
     });
 });

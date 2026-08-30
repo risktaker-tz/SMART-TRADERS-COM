@@ -14,7 +14,7 @@ import type {
 
 export const APD_STORAGE_KEY = 'digit_auto_pattern_detector_config_v2';
 export const APD_MIN_HISTORY = 100;
-export const APD_MAX_HISTORY = 20_000;
+export const APD_MAX_HISTORY = 5_000;
 export const APD_MIN_STAKE = 0.35;
 export const APD_MARKET_GROUP_OPTIONS: Array<{ value: APDMarketGroup; label: string }> = [
     { value: 'continuous_indices', label: 'Continuous indices' },

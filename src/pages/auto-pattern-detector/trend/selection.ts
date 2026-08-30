@@ -19,7 +19,8 @@ export interface DigitTrendEntryDecision {
         | 'consolidating'
         | 'user-pattern-countertrend'
         | 'cross-horizon-conflict'
-        | 'low-confidence';
+        | 'low-confidence'
+        | 'entry-pattern-pending';
 }
 
 const strengthRank: Record<DigitTrendStrength, number> = {
@@ -123,6 +124,9 @@ export const evaluateTrendEntry = (
     // user's contract. Only ambiguous/consolidating evidence is a hard stop.
     if (state.direction !== expectedDirection) {
         return { allowed: true, state, reason: 'user-pattern-countertrend' };
+    }
+    if (!state.hierarchy.entryReady) {
+        return { allowed: false, state, reason: 'entry-pattern-pending' };
     }
     return { allowed: true, state, reason: 'trend-aligned' };
 };
