@@ -31,6 +31,7 @@ describe('APD configuration', () => {
         expect(DEFAULT_APD_CONFIG.predictions.every(target => target.moneyManagement.type === 'none')).toBe(true);
         expect(DEFAULT_APD_CONFIG.dryRun).toBe(false);
         expect(DEFAULT_APD_CONFIG.maximumImmediateRecoveryAttempts).toBe(1);
+        expect(DEFAULT_APD_CONFIG.trendFilterEnabled).toBe(false);
         expect(DEFAULT_APD_CONFIG.signalQualityFilterEnabled).toBe(false);
         expect(DEFAULT_APD_CONFIG.signalQualityMinimumPercent).toBe(75);
         expect(DEFAULT_APD_CONFIG.signalQualityMaximumPercent).toBe(80);
@@ -63,7 +64,12 @@ describe('APD configuration', () => {
     it('migrates older saved settings to one immediate recovery attempt', () => {
         const migrated = mergeAPDConfig({ recoveryMode: 'immediate' });
         expect(migrated.maximumImmediateRecoveryAttempts).toBe(1);
+        expect(migrated.trendFilterEnabled).toBe(false);
         expect(Object.values(migrated.marketGroups).every(Boolean)).toBe(true);
+    });
+
+    it('preserves explicit digit trend filter opt-in', () => {
+        expect(mergeAPDConfig({ trendFilterEnabled: true }).trendFilterEnabled).toBe(true);
     });
 
     it('fails closed when legacy money-management settings have no explicit enablement', () => {

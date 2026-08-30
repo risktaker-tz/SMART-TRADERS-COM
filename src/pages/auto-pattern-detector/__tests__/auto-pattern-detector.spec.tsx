@@ -263,6 +263,22 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         expect(screen.getByRole('heading', { name: 'Auto Pattern Detector' })).toBeVisible();
     });
 
+    it('keeps digit trend filtering off by default and lets the user opt in', async () => {
+        const legacyConfig = JSON.parse(JSON.stringify(DEFAULT_APD_CONFIG));
+        delete legacyConfig.trendFilterEnabled;
+        localStorage.setItem(APD_STORAGE_KEY, JSON.stringify(legacyConfig));
+        await renderDetector();
+
+        const trendToggle = screen.getByRole('checkbox', { name: 'Use Digit Trend Filter' });
+        expect(trendToggle).not.toBeChecked();
+
+        fireEvent.click(trendToggle);
+        expect(trendToggle).toBeChecked();
+        await waitFor(() =>
+            expect(JSON.parse(localStorage.getItem(APD_STORAGE_KEY) || '{}').trendFilterEnabled).toBe(true)
+        );
+    });
+
     it('shows only digit-compatible market controls as enabled toggles by default', async () => {
         await renderDetector();
 

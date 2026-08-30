@@ -90,6 +90,7 @@ const mockedSettlement = jest.mocked(subscribeToContractSettlement);
 type RuntimeTestAccess = {
     queueSignal: (signal: APDSignal) => void;
     executeSignal: (signal: APDSignal, round: number) => Promise<void>;
+    signalQueue: APDSignal[];
     workers: Map<
         string,
         {
@@ -293,7 +294,7 @@ describe('APDRuntime safety boundaries', () => {
 
     it('rejects a genuine queued entry while its market trend is consolidating', async () => {
         const { runtime, onEvent } = createHarness();
-        await runtime.start(makeConfig());
+        await runtime.start({ ...makeConfig(), trendFilterEnabled: true });
         const sessionId = runtime.getSummary().sessionId!;
 
         (runtime as unknown as RuntimeTestAccess).queueSignal(makeNormalSignal(sessionId, 'consolidating-entry'));
@@ -304,6 +305,26 @@ describe('APDRuntime safety boundaries', () => {
                 name: 'APD_EXECUTION_REJECTED',
                 activationId: 'consolidating-entry',
                 details: expect.objectContaining({ trendDecision: 'consolidating' }),
+            })
+        );
+        runtime.dispose();
+    });
+
+    it('preserves the baseline signal path when digit trend filtering is off', async () => {
+        const { runtime, onEvent } = createHarness();
+        await runtime.start({ ...makeConfig(), trendFilterEnabled: false });
+        const sessionId = runtime.getSummary().sessionId!;
+        const access = runtime as unknown as RuntimeTestAccess;
+
+        access.queueSignal(makeNormalSignal(sessionId, 'baseline-entry'));
+
+        expect(access.signalQueue).toHaveLength(1);
+        expect(access.signalQueue[0]).toEqual(expect.objectContaining({ activationId: 'baseline-entry' }));
+        expect(access.signalQueue[0]).not.toHaveProperty('trendPolicyVersion');
+        expect(onEvent).not.toHaveBeenCalledWith(
+            expect.objectContaining({
+                activationId: 'baseline-entry',
+                details: expect.objectContaining({ trendDecision: expect.anything() }),
             })
         );
         runtime.dispose();

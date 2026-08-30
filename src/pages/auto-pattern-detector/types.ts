@@ -66,6 +66,7 @@ export interface APDConfig {
     maximumNormalRounds: number;
     maximumImmediateRecoveryAttempts: number;
     recoveryMode: APDRecoveryMode;
+    trendFilterEnabled: boolean;
     signalQualityFilterEnabled: boolean;
     signalQualityMinimumPercent: number;
     signalQualityMaximumPercent: number;

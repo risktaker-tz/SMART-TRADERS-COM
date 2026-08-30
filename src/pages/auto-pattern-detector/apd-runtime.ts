@@ -783,17 +783,21 @@ export class APDRuntime {
         if (this.config?.recoveryMode === 'immediate' && this.immediateRecoveryOwnerKey) return;
         const worker = this.workers.get(signal.market);
         if (!worker) return;
-        const trendDecision = evaluateTrendEntry(worker.trendSnapshot, signal.target);
-        if (!trendDecision.allowed) {
-            this.emitTrendRejection(signal, trendDecision);
-            return;
+        if (this.config?.trendFilterEnabled) {
+            const trendDecision = evaluateTrendEntry(worker.trendSnapshot, signal.target);
+            if (!trendDecision.allowed) {
+                this.emitTrendRejection(signal, trendDecision);
+                return;
+            }
+            this.signalQueue.push({
+                ...signal,
+                trendPolicyVersion: worker.trendSnapshot.policyVersion,
+                trendSequence: worker.trendSnapshot.sequence,
+                trendAlignment: trendDecision.reason === 'trend-aligned' ? 'aligned' : 'countertrend',
+            });
+        } else {
+            this.signalQueue.push(signal);
         }
-        this.signalQueue.push({
-            ...signal,
-            trendPolicyVersion: worker.trendSnapshot.policyVersion,
-            trendSequence: worker.trendSnapshot.sequence,
-            trendAlignment: trendDecision.reason === 'trend-aligned' ? 'aligned' : 'countertrend',
-        });
         if (this.signalQueueTimer) return;
         this.signalQueueTimer = setTimeout(() => {
             this.signalQueueTimer = null;
@@ -954,7 +958,7 @@ export class APDRuntime {
             });
             return;
         }
-        if (!signal.isRecovery && signal.trendPolicyVersion) {
+        if (config.trendFilterEnabled && !signal.isRecovery && signal.trendPolicyVersion) {
             if (
                 signal.trendPolicyVersion !== worker.trendSnapshot.policyVersion ||
                 !Number.isInteger(signal.trendSequence) ||

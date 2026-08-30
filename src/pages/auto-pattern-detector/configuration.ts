@@ -84,6 +84,7 @@ export const DEFAULT_APD_CONFIG: APDConfig = {
     maximumNormalRounds: 3,
     maximumImmediateRecoveryAttempts: 1,
     recoveryMode: 'immediate',
+    trendFilterEnabled: false,
     signalQualityFilterEnabled: false,
     signalQualityMinimumPercent: 75,
     signalQualityMaximumPercent: 80,
@@ -230,6 +231,7 @@ export const mergeAPDConfig = (stored?: Partial<APDConfig> | null): APDConfig =>
     return {
         ...defaults,
         ...stored,
+        trendFilterEnabled: stored.trendFilterEnabled === true,
         predictions,
         detector: { ...defaults.detector, ...stored.detector },
         marketGroups: normalizeAutoMarketGroups(stored.marketGroups) as Record<APDMarketGroup, boolean>,

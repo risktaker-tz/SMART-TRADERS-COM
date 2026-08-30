@@ -1180,6 +1180,18 @@ const AutoPatternDetector = mobxObserver(() => {
                         <label className='apd-toggle'>
                             <input
                                 type='checkbox'
+                                checked={config.trendFilterEnabled}
+                                disabled={controlsLocked}
+                                onChange={event => updateConfig('trendFilterEnabled', event.target.checked)}
+                            />
+                            <span />
+                            Use Digit Trend Filter
+                        </label>
+                    </div>
+                    <div className='apd-toggle-control'>
+                        <label className='apd-toggle'>
+                            <input
+                                type='checkbox'
                                 checked={config.signalQualityFilterEnabled}
                                 disabled={controlsLocked}
                                 onChange={event => updateConfig('signalQualityFilterEnabled', event.target.checked)}
