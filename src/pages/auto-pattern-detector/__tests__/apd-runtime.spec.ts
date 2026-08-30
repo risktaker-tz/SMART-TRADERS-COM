@@ -516,7 +516,7 @@ describe('APDRuntime safety boundaries', () => {
             expect.objectContaining({
                 name: 'APD_EXECUTION_REJECTED',
                 activationId: 'systematic-competing-over',
-                message: expect.stringContaining('already owns the current systematic recovery step'),
+                message: expect.stringContaining('market that produced the latest loss'),
             })
         );
 
@@ -531,6 +531,83 @@ describe('APDRuntime safety boundaries', () => {
 
         await access.executeSignal(makeNormalSignal(sessionId, 'after-systematic-recovery'), 1);
         expect(mockedPurchase).toHaveBeenNthCalledWith(3, expect.objectContaining({ stake: 0.35 }), expect.any(Object));
+        runtime.dispose();
+    });
+
+    it('avoids the market that produced the latest loss during systematic recovery', async () => {
+        const { runtime, onEvent } = createHarness();
+        const settlements = new Map<string, (profit: number, contract: Record<string, unknown> | null) => void>();
+        let purchaseNumber = 0;
+        mockedPurchase.mockImplementation(async request => {
+            purchaseNumber += 1;
+            return {
+                contract_id: `contract-${purchaseNumber}`,
+                buy_price: request.stake,
+                payout: request.stake * 1.8,
+                buy_time: 2_000 + purchaseNumber,
+                transaction_ids: { buy: `buy-${purchaseNumber}` },
+            };
+        });
+        mockedSettlement.mockImplementation((contractId, callback) => {
+            settlements.set(String(contractId), callback);
+            return { unsubscribe: jest.fn() };
+        });
+
+        await runtime.start({ ...makeConfig(), recoveryMode: 'systematic' });
+        const sessionId = runtime.getSummary().sessionId!;
+        const access = runtime as unknown as RuntimeTestAccess;
+        access.workers.forEach(worker => jest.spyOn(worker.engine, 'isPatternCurrent').mockReturnValue(true));
+
+        await access.executeSignal(makeNormalSignal(sessionId, 'systematic-loss-r10'), 1);
+        settlements.get('contract-1')?.(-0.35, { contract_id: 'contract-1', is_sold: 1, status: 'lost' });
+        await Promise.resolve();
+
+        await access.executeSignal(makeNormalSignal(sessionId, 'same-market-recovery-candidate'), 1);
+        expect(mockedPurchase).toHaveBeenCalledTimes(1);
+        expect(onEvent).toHaveBeenCalledWith(
+            expect.objectContaining({
+                name: 'APD_EXECUTION_REJECTED',
+                activationId: 'same-market-recovery-candidate',
+                message: expect.stringContaining('market that produced the latest loss'),
+                details: expect.objectContaining({ avoidedMarket: 'R_10' }),
+            })
+        );
+
+        await access.executeSignal(
+            {
+                ...makeNormalSignal(sessionId, 'different-market-recovery-candidate'),
+                market: 'R_100',
+                marketName: 'Volatility 100 Index',
+            },
+            1
+        );
+        expect(mockedPurchase).toHaveBeenCalledTimes(2);
+        expect(mockedPurchase).toHaveBeenLastCalledWith(
+            expect.objectContaining({ symbol: 'R_100' }),
+            expect.any(Object)
+        );
+        runtime.dispose();
+    });
+
+    it('caps every signal at the configured maximum normal rounds', async () => {
+        const { runtime } = createHarness();
+        const settlements = new Map<string, (profit: number, contract: Record<string, unknown> | null) => void>();
+        mockedSettlement.mockImplementation((contractId, callback) => {
+            settlements.set(String(contractId), callback);
+            return { unsubscribe: jest.fn() };
+        });
+
+        await runtime.start({ ...makeConfig(), maximumNormalRounds: 1 });
+        const sessionId = runtime.getSummary().sessionId!;
+        const access = runtime as unknown as RuntimeTestAccess;
+        access.workers.forEach(worker => jest.spyOn(worker.engine, 'isPatternCurrent').mockReturnValue(true));
+
+        await access.executeSignal({ ...makeNormalSignal(sessionId, 'one-round-only'), allowedRounds: 3 }, 1);
+        settlements.get('contract-1')?.(0.25, { contract_id: 'contract-1', is_sold: 1, status: 'won' });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(mockedPurchase).toHaveBeenCalledTimes(1);
         runtime.dispose();
     });
 
@@ -580,6 +657,61 @@ describe('APDRuntime safety boundaries', () => {
         expect(mockedPurchase).toHaveBeenCalledTimes(3);
         expect(mockedPurchase).toHaveBeenLastCalledWith(
             expect.objectContaining({ symbol: 'R_10' }),
+            expect.any(Object)
+        );
+        runtime.dispose();
+    });
+
+    it('starts a new session at base stake even when an old accepted contract settles as a loss', async () => {
+        const { runtime } = createHarness();
+        const settlements = new Map<string, (profit: number, contract: Record<string, unknown> | null) => void>();
+        let purchaseNumber = 0;
+        mockedPurchase.mockImplementation(async request => {
+            purchaseNumber += 1;
+            return {
+                contract_id: `contract-${purchaseNumber}`,
+                buy_price: request.stake,
+                payout: request.stake * 1.8,
+                buy_time: 2_000 + purchaseNumber,
+                transaction_ids: { buy: `buy-${purchaseNumber}` },
+            };
+        });
+        mockedSettlement.mockImplementation((contractId, callback) => {
+            settlements.set(String(contractId), callback);
+            return { unsubscribe: jest.fn() };
+        });
+        const config = makeConfig();
+        config.recoveryMode = 'matching_signal';
+        config.predictions = config.predictions.map(prediction => ({
+            ...prediction,
+            moneyManagement: {
+                ...prediction.moneyManagement,
+                enabled: true,
+                type: 'martingale',
+                parameter: 2,
+                activationTrigger: 'loss',
+                activationCount: 1,
+            },
+        }));
+
+        await runtime.start(config);
+        const firstSessionId = runtime.getSummary().sessionId!;
+        const access = runtime as unknown as RuntimeTestAccess;
+        access.workers.forEach(worker => jest.spyOn(worker.engine, 'isPatternCurrent').mockReturnValue(true));
+        await access.executeSignal(makeNormalSignal(firstSessionId, 'old-session-contract'), 1);
+
+        runtime.stop('Stopped by user.');
+        await runtime.start(config);
+        const newSessionId = runtime.getSummary().sessionId!;
+        access.workers.forEach(worker => jest.spyOn(worker.engine, 'isPatternCurrent').mockReturnValue(true));
+
+        settlements.get('contract-1')?.(-0.35, { contract_id: 'contract-1', is_sold: 1, status: 'lost' });
+        await Promise.resolve();
+        await access.executeSignal(makeNormalSignal(newSessionId, 'new-session-contract'), 1);
+
+        expect(mockedPurchase).toHaveBeenCalledTimes(2);
+        expect(mockedPurchase).toHaveBeenLastCalledWith(
+            expect.objectContaining({ symbol: 'R_10', stake: 0.35 }),
             expect.any(Object)
         );
         runtime.dispose();

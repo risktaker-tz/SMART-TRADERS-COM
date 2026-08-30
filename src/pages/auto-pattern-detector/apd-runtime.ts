@@ -114,6 +114,7 @@ type SystematicRecoveryState = {
     lossCount: number;
     recoveryTrades: number;
     pendingActivationId: string | null;
+    lastLossMarket: string | null;
 };
 
 const makeSystematicRecoveryState = (): SystematicRecoveryState => ({
@@ -123,6 +124,7 @@ const makeSystematicRecoveryState = (): SystematicRecoveryState => ({
     lossCount: 0,
     recoveryTrades: 0,
     pendingActivationId: null,
+    lastLossMarket: null,
 });
 
 const SUPER_INFLUENCE_BUDGET_MS = 25;
@@ -428,6 +430,11 @@ export class APDRuntime {
         this.dependencies.intelligence?.sessionStopped?.();
         safeSuper(() => this.dependencies.superIntelligence?.sessionStopped?.());
         this.arbiter.stop();
+        this.activeExecutions.forEach((execution, activationId) => {
+            if (execution.contractId !== null) return;
+            execution.reservationRelease();
+            this.activeExecutions.delete(activationId);
+        });
         this.clearSignalQueue();
         this.pendingImmediateRecoveries.clear();
         this.immediateRecoveryOwnerKey = null;
@@ -838,6 +845,23 @@ export class APDRuntime {
         const worker = this.workers.get(signal.market);
         const prediction = this.predictionById.get(signal.target.targetId);
         if (!worker || !prediction) return;
+        const maximumAllowedRounds = Math.min(
+            config.maximumNormalRounds,
+            Math.max(1, Math.floor(signal.allowedRounds || 1))
+        );
+        if (!signal.isRecovery && round > maximumAllowedRounds) {
+            this.emit({
+                name: 'APD_EXECUTION_REJECTED',
+                timestamp: Date.now(),
+                sessionId: signal.sessionId,
+                market: signal.market,
+                targetId: signal.target.targetId,
+                activationId: signal.activationId,
+                message: `${signal.marketName}: the configured normal-round limit was already reached; waiting for a fresh qualification.`,
+                details: { round, maximumAllowedRounds },
+            });
+            return;
+        }
         if (
             !signal.isRecovery &&
             (Date.now() - signal.createdAt > 5_000 ||
@@ -986,7 +1010,12 @@ export class APDRuntime {
             });
             return;
         }
-        if (Array.from(this.activeExecutions.values()).some(execution => execution.signal.market === signal.market)) {
+        if (
+            Array.from(this.activeExecutions.values()).some(
+                execution =>
+                    execution.signal.sessionId === signal.sessionId && execution.signal.market === signal.market
+            )
+        ) {
             this.emit({
                 name: 'APD_EXECUTION_REJECTED',
                 timestamp: Date.now(),
@@ -1012,6 +1041,26 @@ export class APDRuntime {
                 targetId: signal.target.targetId,
                 activationId: signal.activationId,
                 message: `${signal.marketName}: systematic recovery is waiting for previously accepted contracts to settle; scanning continues.`,
+            });
+            return;
+        }
+        if (
+            systematicCycleId !== null &&
+            this.systematicRecovery.lastLossMarket !== null &&
+            signal.market === this.systematicRecovery.lastLossMarket
+        ) {
+            this.emit({
+                name: 'APD_EXECUTION_REJECTED',
+                timestamp: Date.now(),
+                sessionId: signal.sessionId,
+                market: signal.market,
+                targetId: signal.target.targetId,
+                activationId: signal.activationId,
+                message: `${signal.marketName}: systematic recovery skipped the market that produced the latest loss; scanning continues for a fresh qualified signal on another market.`,
+                details: {
+                    systematicRecoveryCycleId: systematicCycleId,
+                    avoidedMarket: this.systematicRecovery.lastLossMarket,
+                },
             });
             return;
         }
@@ -1112,7 +1161,7 @@ export class APDRuntime {
             market: signal.market,
             targetId: signal.target.targetId,
             activationId: signal.activationId,
-            message: `${signal.marketName}: executing ${signal.target.label}, round ${round}/${signal.allowedRounds}.`,
+            message: `${signal.marketName}: executing ${signal.target.label}, round ${round}/${maximumAllowedRounds}.`,
             details: {
                 stake,
                 duration: config.duration,
@@ -1448,7 +1497,7 @@ export class APDRuntime {
             !this.immediateRecoveryOwnerKey &&
             !(config.recoveryMode === 'systematic' && systematicRecoveryWasActive) &&
             profit > 0 &&
-            round < signal.allowedRounds &&
+            round < Math.min(config.maximumNormalRounds, Math.max(1, Math.floor(signal.allowedRounds || 1))) &&
             worker?.engine.isPatternCurrent(signal.patternId, signal.patternVersion)
         ) {
             const nextRound = round + 1;
@@ -1456,6 +1505,7 @@ export class APDRuntime {
                 ...signal,
                 id: `${signal.id}:round:${nextRound}`,
                 activationId: `${signal.activationId}:round:${nextRound}`,
+                allowedRounds: Math.min(config.maximumNormalRounds, Math.max(1, Math.floor(signal.allowedRounds || 1))),
                 createdAt: Date.now(),
             };
             queueMicrotask(() => void this.executeSignal(nextSignal, nextRound));
@@ -1479,6 +1529,7 @@ export class APDRuntime {
                 lossCount: 1,
                 recoveryTrades: 0,
                 pendingActivationId: null,
+                lastLossMarket: signal.market,
             };
             this.systematicPendingSettlements.clear();
             this.activeExecutions.forEach((execution, activationId) => {
@@ -1501,7 +1552,10 @@ export class APDRuntime {
                         this.systematicRecovery.pendingActivationId = null;
                     }
                 }
-                if (profit < 0) this.systematicRecovery.lossCount += 1;
+                if (profit < 0) {
+                    this.systematicRecovery.lossCount += 1;
+                    this.systematicRecovery.lastLossMarket = signal.market;
+                }
                 completed = this.systematicPendingSettlements.size === 0 && this.systematicRecovery.cyclePnl >= 0;
             }
         }
