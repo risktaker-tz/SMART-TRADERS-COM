@@ -1,6 +1,6 @@
 # APD Digit Trend Intelligence Implementation
 
-- Status: V3 hierarchical trend release candidate; authenticated Demo verification pending
+- Status: V3 hierarchical trend deployed and authenticated Demo verified
 - Scope: APD, Adaptive Market Intelligence, Differs Intelligence, Super Intelligence, and Live Markets
 - Safety class: Production-critical financial decision support
 - Source: User-provided `APD_Digit_Trend_Intelligence_Implementation_Agent_Ready.md`, updated with the 20,000-tick training and Live Markets requirements
@@ -304,6 +304,6 @@ Any mandatory safety failure is `NO-GO`.
 
 ### Gate status
 
-The earlier V2 production deployment passed authenticated Demo verification: all 20 workers reached the default isolated 1,000 ticks and remained connected, the exact Trend Type projection updated, consolidation rejections were journaled, Super Intelligence stayed research-only, and Stop returned to 0 connected with no stale activity. V3 requires the same post-deployment gate before release completion.
+The V3 production deployment passed authenticated Demo verification. The live input exposed the default `1,000`, minimum `100`, and maximum `5,000`; all 20 workers reached their isolated 1,000-tick histories and remained connected across the 30-second and 50-second checks; directional Trend Type projections updated from the same internal state; and Stop returned both session markets and connected workers to `0` with no stale activity or console errors.
 
-`GO FOR COMMIT`. Decision Influence, Auto Promotion, and independent trend-generated purchase authority remain `NO-GO` until a separate approved cohort gate is proven.
+`GO FOR RELEASE`. Decision Influence, Auto Promotion, and independent trend-generated purchase authority remain `NO-GO` until a separate approved cohort gate is proven.
