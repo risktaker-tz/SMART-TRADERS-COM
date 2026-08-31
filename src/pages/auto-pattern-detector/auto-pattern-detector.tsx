@@ -2521,7 +2521,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                     <span>{market.tickCount}</span>
                                     <span className='apd-digit'>{market.latestDigit ?? '-'}</span>
                                     <span>{market.state.replace('_', ' ')}</span>
-                                    <span>{formatTrendType(market.trend)}</span>
+                                    <span>{config.trendFilterEnabled ? formatTrendType(market.trend) : 'Off'}</span>
                                     <span>
                                         {best
                                             ? `${best.target.label} via ${best.trigger} · ${(best.confidence * 100).toFixed(1)}%`

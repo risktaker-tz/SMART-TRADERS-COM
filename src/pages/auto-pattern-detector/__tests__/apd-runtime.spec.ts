@@ -95,8 +95,8 @@ type RuntimeTestAccess = {
         string,
         {
             engine: { isPatternCurrent: (patternId: string, patternVersion: number) => boolean };
-            trendEngine: DigitTrendEngine;
-            trendSnapshot: DigitTrendSnapshot;
+            trendEngine: DigitTrendEngine | null;
+            trendSnapshot: DigitTrendSnapshot | null;
         }
     >;
 };
@@ -311,11 +311,14 @@ describe('APDRuntime safety boundaries', () => {
     });
 
     it('preserves the baseline signal path when digit trend filtering is off', async () => {
-        const { runtime, onEvent } = createHarness();
+        const observeTick = jest.fn();
+        const { runtime, onEvent, getMessageHandler } = createHarness({ observeTick });
         await runtime.start({ ...makeConfig(), trendFilterEnabled: false });
         const sessionId = runtime.getSummary().sessionId!;
         const access = runtime as unknown as RuntimeTestAccess;
 
+        expect(Array.from(access.workers.values()).every(worker => worker.trendEngine === null)).toBe(true);
+        expect(runtime.getSummary().markets.every(market => market.trend === null)).toBe(true);
         access.queueSignal(makeNormalSignal(sessionId, 'baseline-entry'));
 
         expect(access.signalQueue).toHaveLength(1);
@@ -327,6 +330,17 @@ describe('APDRuntime safety boundaries', () => {
                 details: expect.objectContaining({ trendDecision: expect.anything() }),
             })
         );
+        getMessageHandler()?.({
+            data: {
+                msg_type: 'tick',
+                subscription: { id: 'ticks-R_10' },
+                tick: { symbol: 'R_10', quote: 100.08, epoch: 5_000 },
+            },
+        });
+        expect(observeTick).toHaveBeenCalledWith(
+            expect.objectContaining({ symbol: 'R_10', tick: expect.objectContaining({ digit: 8 }) })
+        );
+        expect(observeTick.mock.calls.at(-1)?.[0]).not.toHaveProperty('trend');
         runtime.dispose();
     });
 
@@ -953,7 +967,10 @@ describe('APDRuntime safety boundaries', () => {
             return {};
         });
 
-        await runtime.start(singleTargetConfig({ id: 'over:1', kind: 'over', barrier: 1 }));
+        await runtime.start({
+            ...singleTargetConfig({ id: 'over:1', kind: 'over', barrier: 1 }),
+            trendFilterEnabled: true,
+        });
 
         expect(runtime.getSummary().markets[0].trend).toMatchObject({
             family: 'over_under',
@@ -1011,6 +1028,7 @@ describe('APDRuntime safety boundaries', () => {
             return {};
         });
         const config = makeConfig();
+        config.trendFilterEnabled = true;
         config.predictions = [
             {
                 id: 'over:1',

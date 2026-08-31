@@ -323,6 +323,7 @@ describe('<AutoPatternDetector /> prediction controls', () => {
     });
 
     it('renders the Live Markets Trend Type directly from the runtime summary projection', async () => {
+        localStorage.setItem(APD_STORAGE_KEY, JSON.stringify({ ...DEFAULT_APD_CONFIG, trendFilterEnabled: true }));
         await renderDetector();
         const dependencies = mockRuntimeDependencies.mock.calls[0][0];
 

@@ -90,8 +90,8 @@ type MarketWorker = {
     symbol: string;
     displayName: string;
     engine: APDPatternEngine;
-    trendEngine: DigitTrendEngine;
-    trendSnapshot: DigitTrendSnapshot;
+    trendEngine: DigitTrendEngine | null;
+    trendSnapshot: DigitTrendSnapshot | null;
     trendState: AnyDigitTrendState | null;
     trendTargets: APDPredictionTarget[];
     subscriptionId: string | null;
@@ -402,15 +402,17 @@ export class APDRuntime {
                 executorTargetsById: marketExecutorTargets,
                 onEvent: event => this.emit(event),
             });
-            const trendEngine = new DigitTrendEngine({ historySize: this.config!.historySize });
-            const trendSnapshot = trendEngine.getSnapshot();
+            const trendEngine = this.config!.trendFilterEnabled
+                ? new DigitTrendEngine({ historySize: this.config!.historySize })
+                : null;
+            const trendSnapshot = trendEngine?.getSnapshot() ?? null;
             this.workers.set(market.symbol, {
                 symbol: market.symbol,
                 displayName: market.display_name,
                 engine,
                 trendEngine,
                 trendSnapshot,
-                trendState: selectUserEligibleTrend(trendSnapshot, supportedPredictions).state,
+                trendState: trendSnapshot ? selectUserEligibleTrend(trendSnapshot, supportedPredictions).state : null,
                 trendTargets: supportedPredictions,
                 subscriptionId: null,
                 generation: 0,
@@ -549,9 +551,11 @@ export class APDRuntime {
             worker.subscriptionId = null;
             worker.state = 'disconnected';
             worker.engine.reset();
-            worker.trendEngine.reset();
-            worker.trendSnapshot = worker.trendEngine.getSnapshot();
-            worker.trendState = selectUserEligibleTrend(worker.trendSnapshot, worker.trendTargets).state;
+            worker.trendEngine?.reset();
+            worker.trendSnapshot = worker.trendEngine?.getSnapshot() ?? null;
+            worker.trendState = worker.trendSnapshot
+                ? selectUserEligibleTrend(worker.trendSnapshot, worker.trendTargets).state
+                : null;
         });
         this.syncMarketSummaries();
         this.publishSummary(true);
@@ -612,8 +616,10 @@ export class APDRuntime {
             await yieldToRenderer();
             if (!this.isWorkerCurrent(worker, sessionId, generation)) return;
             worker.engine.seed(history);
-            worker.trendSnapshot = worker.trendEngine.seed(history);
-            worker.trendState = selectUserEligibleTrend(worker.trendSnapshot, worker.trendTargets).state;
+            worker.trendSnapshot = worker.trendEngine?.seed(history) ?? null;
+            worker.trendState = worker.trendSnapshot
+                ? selectUserEligibleTrend(worker.trendSnapshot, worker.trendTargets).state
+                : null;
             await yieldToRenderer();
             if (!this.isWorkerCurrent(worker, sessionId, generation)) return;
             worker.latestDigit = history.at(-1)?.digit ?? null;
@@ -731,22 +737,18 @@ export class APDRuntime {
         worker.latestDigit = digit;
         worker.lastUpdatedAt = Date.now();
         const tick = { digit, epoch, price };
-        worker.trendSnapshot = worker.trendEngine.ingest(tick);
-        worker.trendState = selectUserEligibleTrend(worker.trendSnapshot, worker.trendTargets).state;
-        this.dependencies.intelligence?.observeTick?.({
+        worker.trendSnapshot = worker.trendEngine?.ingest(tick) ?? null;
+        worker.trendState = worker.trendSnapshot
+            ? selectUserEligibleTrend(worker.trendSnapshot, worker.trendTargets).state
+            : null;
+        const tickObservation = {
             symbol: worker.symbol,
             displayName: worker.displayName,
             tick,
-            trend: worker.trendSnapshot,
-        });
-        safeSuper(() =>
-            this.dependencies.superIntelligence?.observeTick?.({
-                symbol: worker.symbol,
-                displayName: worker.displayName,
-                tick,
-                trend: worker.trendSnapshot,
-            })
-        );
+            ...(worker.trendSnapshot ? { trend: worker.trendSnapshot } : {}),
+        };
+        this.dependencies.intelligence?.observeTick?.(tickObservation);
+        safeSuper(() => this.dependencies.superIntelligence?.observeTick?.(tickObservation));
         const signals = worker.engine.ingest(tick);
         if (signals.length) {
             this.dependencies.intelligence?.observeSignals?.(signals);
@@ -784,7 +786,9 @@ export class APDRuntime {
         const worker = this.workers.get(signal.market);
         if (!worker) return;
         if (this.config?.trendFilterEnabled) {
-            const trendDecision = evaluateTrendEntry(worker.trendSnapshot, signal.target);
+            const trendDecision = worker.trendSnapshot
+                ? evaluateTrendEntry(worker.trendSnapshot, signal.target)
+                : ({ allowed: false, state: null, reason: 'insufficient-evidence' } as const);
             if (!trendDecision.allowed) {
                 this.emitTrendRejection(signal, trendDecision);
                 return;
@@ -958,7 +962,11 @@ export class APDRuntime {
             });
             return;
         }
-        if (config.trendFilterEnabled && !signal.isRecovery && signal.trendPolicyVersion) {
+        if (config.trendFilterEnabled && !signal.isRecovery) {
+            if (!worker.trendSnapshot || !signal.trendPolicyVersion) {
+                this.emitTrendRejection(signal, { allowed: false, state: null, reason: 'insufficient-evidence' });
+                return;
+            }
             if (
                 signal.trendPolicyVersion !== worker.trendSnapshot.policyVersion ||
                 !Number.isInteger(signal.trendSequence) ||
