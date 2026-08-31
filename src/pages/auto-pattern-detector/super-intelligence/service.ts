@@ -1878,7 +1878,11 @@ export class SuperIntelligenceService {
         this.knowledge.forEach((objects, key) => {
             const [symbol, kind] = key.split('|');
             objects.forEach(object => {
-                if (object.promotion === 'researching' || object.promotion === 'requires_v2_revalidation') {
+                if (
+                    object.promotion === 'researching' ||
+                    object.promotion === 'requires_v2_revalidation' ||
+                    object.promotion === 'ready_for_promotion'
+                ) {
                     const economicEvidence = this.economicEvaluator
                         .snapshot()
                         .strategies.find(strategy => strategy.strategyId === object.economicStrategyId);

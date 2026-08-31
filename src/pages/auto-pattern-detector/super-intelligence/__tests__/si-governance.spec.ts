@@ -189,6 +189,38 @@ describe('Super Intelligence — hypothesis engine and promotion governance', ()
         expect(reviewPromotedKnowledge(dead, Date.now())).toBe('retired');
     });
 
+    it('promotes service-owned ready knowledge when Auto Promotion is enabled later', () => {
+        const now = Date.now();
+        const service = new SuperIntelligenceService();
+        const object = matureKnowledge();
+        const harness = service as unknown as {
+            knowledge: Map<string, KnowledgeObject[]>;
+            economicEvaluator: {
+                restore: (snapshot: { strategies: StrategyEconomicEvidence[]; policies: [] }) => void;
+            };
+            runPromotionPass: (at: number) => void;
+        };
+
+        harness.knowledge.set('R_10|over', [object]);
+        harness.economicEvaluator.restore({ strategies: [matureEconomics()], policies: [] });
+        service.setEnabled(true);
+        service.setLearning(true);
+        service.setResearch(true);
+        service.setDecisionInfluence(true);
+
+        harness.runPromotionPass(now);
+        expect(object.promotion).toBe('ready_for_promotion');
+        expect(object.promotionDecision).toBeUndefined();
+
+        service.setAutoPromotion(true);
+        harness.runPromotionPass(now + 1);
+        expect(object.promotion).toBe('promoted');
+        expect(object.promotionDecision).toMatchObject({ version: 2, strategyId: 'hyp:economic' });
+        expect(service.getTransparencyReport().promotedCount).toBe(1);
+
+        service.setEnabled(false);
+    });
+
     it('migrates legacy promoted knowledge to read-only V2 revalidation', () => {
         const legacy = { ...matureKnowledge(), promotion: 'promoted' as const };
         const migrated = normalizeKnowledgePromotion(legacy);

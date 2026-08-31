@@ -642,6 +642,7 @@ Implementation status (2026-08-29): complete.
 - Every recommended barrier must also exist in the user's enabled APD targets for the current run. Even/Odd remains structurally barrier-free and cannot receive a digit recommendation.
 - Legacy promoted records retain their evidence but migrate to `requires_v2_revalidation`; influence ignores any promoted record without a fresh V2 economic decision.
 - Continuous review demotes expired V2 economics and retains the existing deterioration and retirement history.
+- Completion-audit correction (2026-08-31): knowledge that reached `ready_for_promotion` while Auto Promotion was off is reconsidered by the same strict V2 gate when Auto Promotion is enabled later. It can no longer remain stranded in the manual-ready state, and no maturity, expectancy, freshness, barrier-risk, or user-eligibility gate is weakened.
 - Validation evidence: all 12 Super Intelligence suites passed with 100 tests. The APD runtime safety suite passed 17 tests after its recovery fixture was updated to explicitly enable MM, matching the production opt-in invariant. Touched-file ESLint, Prettier, and `git diff --check` passed. Repository-wide TypeScript remains blocked only by the documented unrelated syntax errors in `demo-accounts.tsx` and `copy-trading-api.js`.
 
 Gate: no candidate can influence without current V2 evidence and all user/risk gates.
