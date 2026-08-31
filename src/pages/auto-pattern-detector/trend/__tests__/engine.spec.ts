@@ -303,6 +303,25 @@ describe('DigitTrendEngine', () => {
         });
     });
 
+    it('promotes an aligned weak whole, strong half and strong quarter hierarchy to medium', () => {
+        const firstHalf = [...Array(24).fill(8), ...Array(36).fill(1)];
+        const secondHalf = [...Array(20).fill(1), ...Array(40).fill(8)];
+        const snapshot = new DigitTrendEngine({ historySize: 120, policy: immediatePolicy }).seed(
+            [...firstHalf, ...secondHalf].map((digit, index) => makeTick(digit, index))
+        );
+
+        expect(snapshot.overUnder).toMatchObject({
+            direction: 'over',
+            strength: 'medium',
+            hierarchy: {
+                regimeDirection: 'over',
+                strengthDirection: 'over',
+                patternDirection: 'over',
+                entryReady: true,
+            },
+        });
+    });
+
     it('rejects a fresh short-window trigger when the quarter pattern opposes the full-N regime', () => {
         const digits = [...Array(750).fill(8), ...Array(200).fill(1), ...Array(50).fill(8)];
         const snapshot = new DigitTrendEngine({ historySize: 1_000, policy: immediatePolicy }).seed(

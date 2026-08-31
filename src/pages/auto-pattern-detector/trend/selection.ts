@@ -1,4 +1,4 @@
-import type { APDPredictionTarget, APDResolvedTarget } from '../types';
+import type { APDPattern, APDPredictionTarget, APDResolvedTarget } from '../types';
 import { DIGIT_TREND_POLICY_V1, type DigitTrendPolicy } from './policy';
 import type { AnyDigitTrendState, DigitTrendSnapshot, DigitTrendStrength } from './types';
 
@@ -130,3 +130,9 @@ export const evaluateTrendEntry = (
     }
     return { allowed: true, state, reason: 'trend-aligned' };
 };
+
+export const filterTrendEligiblePatterns = (
+    snapshot: DigitTrendSnapshot,
+    patterns: APDPattern[],
+    policy: DigitTrendPolicy = DIGIT_TREND_POLICY_V1
+): APDPattern[] => patterns.filter(pattern => evaluateTrendEntry(snapshot, pattern.target, policy).allowed);

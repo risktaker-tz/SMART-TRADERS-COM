@@ -339,7 +339,7 @@ export class DigitTrendEngine {
         const entryReady = hasMajorDirection && patternAligned;
 
         const strength = hasMajorDirection
-            ? this.broadStrength(broad[1] ?? broad[0], regimeDirection)
+            ? this.hierarchicalStrength(broad, broadDirections, regimeDirection)
             : 'consolidation';
         const matchingBroad = broad
             .map((state, index) => ({ state, direction: broadDirections[index], weight: stageWeights[index] }))
@@ -473,6 +473,34 @@ export class DigitTrendEngine {
         if (bias >= this.policy.hierarchy.minimumMajorBias * 4) return 'strong';
         if (bias >= this.policy.hierarchy.minimumMajorBias * 2) return 'medium';
         return 'weak';
+    }
+
+    private hierarchicalStrength(
+        stages: AnyDigitTrendState[],
+        directions: DigitTrendDirection[],
+        regimeDirection: DigitTrendDirection
+    ): DigitTrendStrength {
+        const alignedStrength = (index: number): DigitTrendStrength =>
+            directions[index] === regimeDirection
+                ? this.broadStrength(stages[index] ?? stages[0], regimeDirection)
+                : 'consolidation';
+        const wholeStrength = alignedStrength(0);
+        const halfStrength = alignedStrength(1);
+        const quarterStrength = alignedStrength(2);
+        const baselineStrength = this.broadStrength(stages[1] ?? stages[0], regimeDirection);
+
+        // A weak broad regime is actionable only when both nearer horizons
+        // independently strengthen in the same direction. Keep the promotion
+        // at medium so a short window can never overrule the full-N context.
+        if (
+            wholeStrength === 'weak' &&
+            strengthRank[halfStrength] >= strengthRank.medium &&
+            strengthRank[quarterStrength] >= strengthRank.medium
+        ) {
+            return 'medium';
+        }
+
+        return baselineStrength;
     }
 
     private acceptSnapshot(snapshot: DigitTrendSnapshot): void {

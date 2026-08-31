@@ -22,11 +22,12 @@ import {
     validateAPDConfig,
 } from './configuration';
 import { globalSocketScheduler } from './socket-scheduler';
-import { DigitTrendEngine, evaluateTrendEntry, selectUserEligibleTrend } from './trend';
+import { DigitTrendEngine, evaluateTrendEntry, filterTrendEligiblePatterns, selectUserEligibleTrend } from './trend';
 import type {
     APDConfig,
     APDEvent,
     APDMarketSnapshot,
+    APDPattern,
     APDPredictionTarget,
     APDRecoveryLedger,
     APDSessionSummary,
@@ -754,7 +755,9 @@ export class APDRuntime {
             this.dependencies.intelligence?.observeSignals?.(signals);
             safeSuper(() => this.dependencies.superIntelligence?.observeSignals?.(signals));
         }
-        worker.state = worker.engine.getPatterns().some(pattern => pattern.state === 'armed') ? 'armed' : 'scanning';
+        worker.state = this.getVisiblePatterns(worker).some(pattern => pattern.state === 'armed')
+            ? 'armed'
+            : 'scanning';
         signals.forEach(signal => this.queueSignal(signal));
         this.syncMarketSummaries();
         this.publishSummary();
@@ -1764,10 +1767,17 @@ export class APDRuntime {
             tickCount: worker.engine.getTickCount(),
             latestDigit: worker.latestDigit,
             state: worker.state,
-            patterns: worker.engine.getPatterns(),
+            patterns: this.getVisiblePatterns(worker),
             trend: worker.trendState,
             lastUpdatedAt: worker.lastUpdatedAt,
         }));
+    }
+
+    private getVisiblePatterns(worker: MarketWorker): APDPattern[] {
+        const patterns = worker.engine.getPatterns();
+        if (!this.config?.trendFilterEnabled) return patterns;
+        if (!worker.trendSnapshot) return [];
+        return filterTrendEligiblePatterns(worker.trendSnapshot, patterns);
     }
 
     private publishSummary(immediate = false): void {

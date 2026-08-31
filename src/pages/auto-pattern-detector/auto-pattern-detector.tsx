@@ -852,10 +852,21 @@ const AutoPatternDetector = mobxObserver(() => {
         );
     };
 
-    const addPrediction = () => {
+    const addPrediction = (event?: React.FormEvent<HTMLFormElement>) => {
+        event?.preventDefault();
+        const barrier = Math.round(newBarrier);
+        if (
+            (newKind === 'over' && (!Number.isFinite(barrier) || barrier < 0 || barrier > 8)) ||
+            (newKind === 'under' && (!Number.isFinite(barrier) || barrier < 1 || barrier > 9))
+        ) {
+            setError(
+                newKind === 'over' ? 'Over requires a barrier from 0 to 8.' : 'Under requires a barrier from 1 to 9.'
+            );
+            return;
+        }
         const id =
             newKind === 'over' || newKind === 'under'
-                ? `${newKind}:${newBarrier}`
+                ? `${newKind}:${barrier}`
                 : newKind === 'differs'
                   ? `differs:${newRank}`
                   : newKind;
@@ -873,12 +884,12 @@ const AutoPatternDetector = mobxObserver(() => {
             id,
             enabled: true,
             kind: newKind,
-            barrier: newKind === 'over' || newKind === 'under' ? newBarrier : undefined,
+            barrier: newKind === 'over' || newKind === 'under' ? barrier : undefined,
             rank: newKind === 'differs' ? newRank : undefined,
             moneyManagement: {
                 enabled: false,
                 type: 'none',
-                parameter: getPredictionDefaultMmParameter(newKind, newBarrier),
+                parameter: getPredictionDefaultMmParameter(newKind, barrier),
                 activationTrigger: 'loss',
                 activationCount: 1,
                 cwrRecoveryMode: 'martingale',
@@ -1295,7 +1306,12 @@ const AutoPatternDetector = mobxObserver(() => {
                     </button>
                 </div>
                 {isContractPickerOpen && (
-                    <div className='apd-target-add' role='group' aria-label='Add contract configuration'>
+                    <form
+                        className='apd-target-add'
+                        role='group'
+                        aria-label='Add contract configuration'
+                        onSubmit={addPrediction}
+                    >
                         <label>
                             Contract type
                             <select
@@ -1341,12 +1357,7 @@ const AutoPatternDetector = mobxObserver(() => {
                                 </select>
                             </label>
                         )}
-                        <button
-                            type='button'
-                            className='apd-button apd-button--secondary'
-                            disabled={controlsLocked}
-                            onClick={addPrediction}
-                        >
+                        <button type='submit' className='apd-button apd-button--secondary' disabled={controlsLocked}>
                             <Plus size={16} /> Add selected contract
                         </button>
                         <button
@@ -1359,7 +1370,7 @@ const AutoPatternDetector = mobxObserver(() => {
                         >
                             <X size={17} />
                         </button>
-                    </div>
+                    </form>
                 )}
                 <div className='apd-target-list'>
                     {config.predictions.map((target, index) => (

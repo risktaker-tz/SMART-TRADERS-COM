@@ -344,6 +344,40 @@ describe('APDRuntime safety boundaries', () => {
         runtime.dispose();
     });
 
+    it('executes a current armed signal when the enabled trend hierarchy is aligned and entry-ready', async () => {
+        const { runtime, api, getMessageHandler } = createHarness();
+        mockedDiscover.mockResolvedValueOnce([
+            { symbol: 'R_10', display_name: 'Volatility 10 Index', contractTypes: ['DIGITOVER'] },
+        ]);
+        api.send.mockImplementation(async (request: Record<string, unknown>) => {
+            if (request.ticks_history) {
+                const count = Number(request.count) || 100;
+                return {
+                    history: {
+                        prices: digitCyclePrices([1, 9, 1, 0], count),
+                        times: Array.from({ length: count }, (_, index) => 1_000 + index),
+                    },
+                };
+            }
+            if (request.ticks) return { subscription: { id: `ticks-${request.ticks}` } };
+            return {};
+        });
+        const config = singleTargetConfig({ id: 'over:4', kind: 'over', barrier: 4 });
+        config.trendFilterEnabled = true;
+
+        await runtime.start(config);
+        alignRuntimeTrend(runtime, 'over');
+        await feedLiveTicks(getMessageHandler, 'R_10', [8, 1, 9, 1, 0, 1, 9, 1], 5_000, 75);
+
+        expect(mockedPurchase).toHaveBeenCalledTimes(1);
+        expect(mockedPurchase.mock.calls[0][0]).toMatchObject({
+            symbol: 'R_10',
+            contractType: 'DIGITOVER',
+            barrier: 4,
+        });
+        runtime.dispose();
+    });
+
     it('purchases only once for a duplicate activation', async () => {
         const { runtime } = createHarness();
         await runtime.start(makeConfig());

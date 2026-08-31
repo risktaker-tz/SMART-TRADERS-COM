@@ -1,6 +1,11 @@
-import type { APDPredictionTarget } from '../../types';
+import type { APDPattern, APDPredictionTarget, APDResolvedTarget } from '../../types';
 import { DigitTrendEngine } from '../engine';
-import { evaluateTrendEntry, NO_TREND_COMPATIBLE_ENTRY, selectUserEligibleTrend } from '../selection';
+import {
+    evaluateTrendEntry,
+    filterTrendEligiblePatterns,
+    NO_TREND_COMPATIBLE_ENTRY,
+    selectUserEligibleTrend,
+} from '../selection';
 
 const target = (kind: APDPredictionTarget['kind'], barrier?: number): APDPredictionTarget => ({
     id: `${kind}:${barrier ?? 'rank'}`,
@@ -22,6 +27,28 @@ const snapshotFor = (digits: number[]) => {
     const engine = new DigitTrendEngine({ historySize: 120 });
     return engine.seed(digits.map((digit, index) => ({ digit, epoch: 1_000 + index, price: 100 + digit / 100 })));
 };
+
+const patternFor = (resolvedTarget: APDResolvedTarget): APDPattern => ({
+    id: `pattern:${resolvedTarget.targetId}`,
+    market: 'R_10',
+    targetId: resolvedTarget.targetId,
+    target: resolvedTarget,
+    context: [8],
+    trigger: 8,
+    sampleSize: 100,
+    hitRate: 0.8,
+    recentHitRate: 0.8,
+    baselineRate: 0.5,
+    confidence: 0.8,
+    lowerConfidenceBound: 0.7,
+    expectedRunLength: 4,
+    allowedRounds: 1,
+    state: 'armed',
+    createdAtTick: 1,
+    lastValidatedAtTick: 1,
+    version: 1,
+    distribution: Array(10).fill(0.1),
+});
 
 describe('selectUserEligibleTrend', () => {
     it('never selects an observed direction that the user disabled', () => {
@@ -98,5 +125,13 @@ describe('evaluateTrendEntry', () => {
         expect(
             evaluateTrendEntry(snapshot, { targetId: 'over:3', kind: 'over', barrier: 3, label: 'Over 3' })
         ).toMatchObject({ allowed: false, reason: 'entry-pattern-pending' });
+    });
+
+    it('removes a previously armed pattern as soon as the accepted regime supports the opposite direction', () => {
+        const snapshot = snapshotFor(Array(120).fill(1));
+        const staleOver = patternFor({ targetId: 'over:3', kind: 'over', barrier: 3, label: 'Over 3' });
+        const currentUnder = patternFor({ targetId: 'under:6', kind: 'under', barrier: 6, label: 'Under 6' });
+
+        expect(filterTrendEligiblePatterns(snapshot, [staleOver, currentUnder])).toEqual([currentUnder]);
     });
 });

@@ -1,6 +1,11 @@
 export { DigitTrendEngine } from './engine';
 export { DIGIT_TREND_POLICY_V1 } from './policy';
-export { evaluateTrendEntry, NO_TREND_COMPATIBLE_ENTRY, selectUserEligibleTrend } from './selection';
+export {
+    evaluateTrendEntry,
+    filterTrendEligiblePatterns,
+    NO_TREND_COMPATIBLE_ENTRY,
+    selectUserEligibleTrend,
+} from './selection';
 export {
     DIGIT_TREND_TRAINING_BATCH_SIZE,
     DIGIT_TREND_TRAINING_TICK_LIMIT,

@@ -243,6 +243,17 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         expect(screen.queryByRole('group', { name: 'Add contract configuration' })).not.toBeInTheDocument();
     });
 
+    it('submits a new barrier contract through the contract chooser', async () => {
+        await renderDetector();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Add contract' }));
+        fireEvent.change(screen.getByRole('spinbutton', { name: 'New barrier' }), { target: { value: '4' } });
+        fireEvent.submit(screen.getByRole('group', { name: 'Add contract configuration' }));
+
+        expect(screen.getByRole('checkbox', { name: 'Disable Over 4' })).toBeChecked();
+        expect(screen.queryByRole('group', { name: 'Add contract configuration' })).not.toBeInTheDocument();
+    });
+
     it('enables and disables the signal quality filter from a legacy configuration', async () => {
         const legacyConfig = JSON.parse(JSON.stringify(DEFAULT_APD_CONFIG));
         delete legacyConfig.signalQualityFilterEnabled;
