@@ -332,3 +332,14 @@ The retained hierarchy field names remain backward compatible for stored evidenc
 - Deterministic coverage proves that a short reversal cannot override an opposing final quarter and that a countertrend configured contract is rejected without substitution.
 
 `GO FOR COMMIT` for the quarter-only V4 safety boundary. Sequential 20,000-tick historical training remains a separate calibration exercise and cannot directly promote a strategy or bypass release governance.
+
+### Production and training evidence
+
+- Commit `744b46d` deployed successfully to the production aliases `dsmarttraders.com` and `www.dsmarttraders.com`.
+- Authenticated Demo historical training ran through the deployed scheduler for all 20 enabled, supported APD markets.
+- Scheduler result: `20/20` markets produced mature 20,000-tick records under policy `apd-digit-trend-v4`.
+- Collection remained sequential, one market at a time, and APD stayed stopped during training.
+- A post-deployment Simulation-only run warmed 20 isolated workers to 1,000 ticks each and displayed the canonical trend state in Live Markets.
+- The simulation produced no purchase and did not use Demo or real funds.
+
+Training records are calibration evidence only. They do not directly create a trade, hard-code a strategy, enable Decision Influence, or bypass current-signal, contract, barrier, risk, purchase, and settlement gates.
