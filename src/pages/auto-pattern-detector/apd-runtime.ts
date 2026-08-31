@@ -314,14 +314,19 @@ export class APDRuntime {
         const marketDiscovery = discoverStrategyMarkets(
             Array.from(new Set(enabledPredictions.map(target => target.kind as PredictionSide)))
         );
-        await Promise.all([
-            Promise.resolve(
+        // Intelligence layers are optional observers. Start their session
+        // hand-off, but never let storage or standalone-stream cleanup delay
+        // the protected APD market discovery and execution path.
+        void Promise.resolve()
+            .then(() =>
                 this.dependencies.intelligence?.sessionStarted?.(
                     { historySize: this.config.historySize, duration: this.config.duration },
                     this.dependencies.getLoginId()
                 )
-            ).catch(() => undefined),
-            Promise.resolve(
+            )
+            .catch(() => undefined);
+        void Promise.resolve()
+            .then(() =>
                 safeSuper(() =>
                     this.dependencies.superIntelligence?.sessionStarted?.(
                         {
@@ -336,9 +341,8 @@ export class APDRuntime {
                         this.sessionId
                     )
                 )
-            ).catch(() => undefined),
-            marketDiscovery,
-        ]);
+            )
+            .catch(() => undefined);
         this.workers.clear();
         this.recovery.clear();
         this.systematicRecovery = makeSystematicRecoveryState();

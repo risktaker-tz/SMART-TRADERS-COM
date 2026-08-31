@@ -170,6 +170,24 @@ describe('APD runtime — Super Intelligence integration points', () => {
         runtimeDispose(runtime);
     });
 
+    it('starts the core APD when optional intelligence session initialization never resolves', async () => {
+        const never = new Promise<void>(() => undefined);
+        const intelligenceSessionStarted = jest.fn(() => never);
+        const superSessionStarted = jest.fn(() => never);
+        const { runtime } = createHarness({
+            intelligence: { sessionStarted: intelligenceSessionStarted },
+            superIntelligence: { sessionStarted: superSessionStarted },
+        });
+
+        await expect(runtime.start(makeConfig())).resolves.toBeUndefined();
+
+        expect(intelligenceSessionStarted).toHaveBeenCalledTimes(1);
+        expect(superSessionStarted).toHaveBeenCalledTimes(1);
+        expect(runtime.getSummary().runState).toBe('scanning');
+        expect(runtime.getSummary().markets).toHaveLength(1);
+        runtimeDispose(runtime);
+    });
+
     it('Super Intelligence OFF ⇒ byte-identical purchases and event flow to baseline', async () => {
         // Baseline run — no SI controller at all.
         const baseline = createHarness();

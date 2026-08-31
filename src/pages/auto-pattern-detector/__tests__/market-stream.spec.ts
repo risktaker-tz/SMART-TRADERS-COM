@@ -174,6 +174,37 @@ describe('Stabilization gates', () => {
         expect(forgetCount()).toBe(1);
     });
 
+    it('S2: runtime hand-off cannot be blocked by an unresolved standalone subscribe', async () => {
+        globalSocketScheduler.configureBaseSpacingForTests(5);
+        apiBase.pip_sizes = { R_75: 4 };
+        const manager = createMarketStreamManager();
+        const listener = jest.fn();
+
+        manager.subscribe('R_75', listener);
+        jest.advanceTimersByTime(10);
+        await flushMicrotasks();
+        expect(tickSendCount()).toBe(1);
+
+        const handoff = manager.unsubscribeForRuntime('R_75', listener);
+        jest.advanceTimersByTime(10);
+        await expect(handoff).resolves.toBeUndefined();
+        expect(manager.listenerCount('R_75')).toBe(0);
+
+        // A later standalone consumer receives a distinct generation. The
+        // old response is forgotten instead of attaching to the new entry.
+        const replacement = jest.fn();
+        manager.subscribe('R_75', replacement);
+        jest.advanceTimersByTime(10);
+        await flushMicrotasks();
+        expect(tickSendCount()).toBe(2);
+
+        const first = testHarness.sends.find(entry => 'ticks' in entry.request);
+        first?.resolve({ subscription: { id: 'stale-subscription' } });
+        await flushMicrotasks();
+        expect(forgetCount()).toBe(1);
+        expect(manager.listenerCount('R_75')).toBe(1);
+    });
+
     // ── S1 / P1 / P2 ──
 
     it('T1 (S1): double-open cannot orphan or duplicate a subscription (production 250 ms)', async () => {

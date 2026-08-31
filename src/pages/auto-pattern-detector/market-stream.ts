@@ -56,6 +56,7 @@ export interface MarketStreamManagerOptions {
  */
 export const createMarketStreamManager = (options: MarketStreamManagerOptions = {}) => {
     const subscriptions = new Map<string, StreamEntry>();
+    let nextGeneration = 0;
     let messageHandler: ((message: unknown) => void) | null = null;
     let openHandler: (() => void) | null = null;
     let closeHandler: (() => void) | null = null;
@@ -175,7 +176,8 @@ export const createMarketStreamManager = (options: MarketStreamManagerOptions = 
         const entry = subscriptions.get(symbol);
         if (!entry || entry.pending || !api) return;
         entry.pending = true;
-        const dispatchedGeneration = ++entry.generation;
+        const dispatchedGeneration = ++nextGeneration;
+        entry.generation = dispatchedGeneration;
         const pendingRequest = Promise.resolve(api.send({ ticks: symbol, subscribe: 1 }))
             .then((response: unknown) => {
                 const current = subscriptions.get(symbol);
@@ -276,14 +278,16 @@ export const createMarketStreamManager = (options: MarketStreamManagerOptions = 
             if (!entry) return;
             entry.listeners.delete(onTick);
             if (entry.listeners.size) return;
-            const pendingRequest = entry.pendingRequest;
-            if (pendingRequest) await pendingRequest;
+
+            // Runtime ownership is authoritative. Invalidate and detach the
+            // standalone entry immediately so an old in-flight subscribe can
+            // never hold APD startup or attach itself to a later entry.
+            entry.generation = ++nextGeneration;
+            const subscriptionId = entry.id;
+            entry.id = null;
+            subscriptions.delete(symbol);
+
             await globalSocketScheduler.enqueuePriority(async () => {
-                const current = subscriptions.get(symbol);
-                if (!current || current.listeners.size) return;
-                const subscriptionId = current.id;
-                current.id = null;
-                subscriptions.delete(symbol);
                 if (!subscriptionId) return;
                 // Runtime hand-off only needs the forget request dispatched
                 // before the APD becomes stream owner. Waiting for a remote
