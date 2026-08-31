@@ -49,9 +49,9 @@ const emptyHierarchy = (sampleSize: number): DigitTrendHierarchy => ({
     regimeWindow: sampleSize,
     strengthWindow: Math.ceil(sampleSize / 2),
     patternWindow: Math.ceil(sampleSize / 4),
-    entryScopeWindow: Math.ceil(sampleSize / 8),
-    entryWindow: Math.ceil(sampleSize / 8),
-    confirmationWindow: Math.ceil(sampleSize / 16),
+    entryScopeWindow: Math.ceil(sampleSize / 4),
+    entryWindow: Math.ceil(sampleSize / 4),
+    confirmationWindow: Math.ceil(sampleSize / 4),
     regimeDirection: 'insufficient',
     strengthDirection: 'insufficient',
     patternDirection: 'insufficient',
@@ -60,7 +60,7 @@ const emptyHierarchy = (sampleSize: number): DigitTrendHierarchy => ({
     entryAgreement: 0,
     entryReady: false,
     neutralReason: sampleSize > 0 ? 'insufficient-history' : 'insufficient-history',
-    confirmationScopeWindow: Math.ceil(sampleSize / 16),
+    confirmationScopeWindow: Math.ceil(sampleSize / 4),
 });
 
 const currentRun = (values: boolean[]): number => {
@@ -241,22 +241,18 @@ export class DigitTrendEngine {
             this.sequence - this.lastBroadRefreshSequence > refreshInterval ||
             !this.broadHierarchyCache.size;
         const broadDigits = refreshBroad ? this.history.last(sampleSize).map(tick => tick.digit) : null;
-        const recentSize = Math.max(
-            1,
-            Math.min(Math.ceil(sampleSize * settings.confirmationRatio), settings.maximumEntryWindow),
-            Math.min(Math.ceil(sampleSize * settings.entryScopeRatio), settings.maximumEntryWindow)
-        );
-        const recentDigits = this.history.last(recentSize).map(tick => tick.digit);
-        const overUnderCandidate = this.classifyHierarchy('over_under', sampleSize, broadDigits, recentDigits, window =>
+        const patternSize = Math.max(1, Math.ceil(sampleSize * settings.patternRatio));
+        const patternDigits = this.history.last(patternSize).map(tick => tick.digit);
+        const overUnderCandidate = this.classifyHierarchy('over_under', sampleSize, broadDigits, patternDigits, window =>
             this.classifyOverUnder(window, at)
         );
-        const parityCandidate = this.classifyHierarchy('parity', sampleSize, broadDigits, recentDigits, window =>
+        const parityCandidate = this.classifyHierarchy('parity', sampleSize, broadDigits, patternDigits, window =>
             this.classifyParity(window, at)
         );
         const differsCandidates = Object.fromEntries(
             Array.from({ length: 10 }, (_, digit) => [
                 digit,
-                this.classifyHierarchy(`differs:${digit}`, sampleSize, broadDigits, recentDigits, window =>
+                this.classifyHierarchy(`differs:${digit}`, sampleSize, broadDigits, patternDigits, window =>
                     this.classifyDiffers(window, digit, at)
                 ),
             ])
@@ -291,7 +287,7 @@ export class DigitTrendEngine {
         cacheKey: string,
         sampleSize: number,
         broadDigits: number[] | null,
-        recentDigits: number[],
+        patternDigits: number[],
         classify: (window: number[]) => T
     ): T {
         if (!sampleSize) return classify([]);
@@ -299,22 +295,24 @@ export class DigitTrendEngine {
         const regimeWindow = sampleSize;
         const strengthWindow = Math.max(1, Math.ceil(regimeWindow * settings.strengthRatio));
         const patternWindow = Math.max(1, Math.ceil(regimeWindow * settings.patternRatio));
-        const entryScope = Math.max(1, Math.ceil(regimeWindow * settings.entryScopeRatio));
-        const confirmationScopeWindow = Math.max(1, Math.ceil(regimeWindow * settings.confirmationRatio));
-        const confirmationWindow = Math.min(confirmationScopeWindow, settings.maximumEntryWindow);
-        const stageSizes = [regimeWindow, strengthWindow, patternWindow];
+        const stageSizes = [regimeWindow, strengthWindow];
         const stageWeights = [0.5, 0.3, 0.2];
         const cached = this.broadHierarchyCache.get(cacheKey);
-        const broad = broadDigits
+        const broadStages = broadDigits
             ? stageSizes.map(size => classify(broadDigits.slice(-size)))
-            : ((cached?.states as T[] | undefined) ?? [classify(recentDigits)]);
-        if (broad !== cached?.states) {
+            : ((cached?.states as T[] | undefined) ?? [classify(patternDigits), classify(patternDigits)]);
+        if (broadDigits) {
             this.broadHierarchyCache.set(cacheKey, {
                 sequence: this.sequence,
                 sampleSize: regimeWindow,
-                states: broad,
+                states: broadStages,
             });
         }
+        // The final quarter is deliberately the only live pattern and entry
+        // horizon. Shorter eighth/sixteenth votes produced noisy overrides of
+        // the broader regime and are not consulted by the V4 decision path.
+        const pattern = classify(patternDigits);
+        const broad = [...broadStages, pattern];
         const broadDirections = broad.map(state => this.observedDirection(state));
         const weightedDirections = new Map<DigitTrendDirection, number>();
         broadDirections.forEach((direction, index) => {
@@ -334,41 +332,11 @@ export class DigitTrendEngine {
             broadAgreement >= settings.minimumBroadAgreement;
         const regimeDirection: DigitTrendDirection = hasMajorDirection ? majorDirection : 'consolidation';
 
-        const maximumEntryWindow = Math.max(1, Math.min(entryScope, settings.maximumEntryWindow, regimeWindow));
-        const minimumEntryWindow = Math.min(settings.minimumEntryWindow, maximumEntryWindow);
-        const entrySizes = Array.from(
-            new Set([
-                ...Array.from(
-                    { length: Math.floor((maximumEntryWindow - minimumEntryWindow) / settings.entryWindowStep) + 1 },
-                    (_, index) => minimumEntryWindow + index * settings.entryWindowStep
-                ),
-                maximumEntryWindow,
-            ])
-        ).sort((left, right) => left - right);
-        const entryCandidates = entrySizes.map(size => {
-            const state = classify(recentDigits.slice(-size));
-            const direction = this.observedDirection(state);
-            const confidence = this.directionalConfidence(state, direction);
-            return { state, direction, confidence, size };
-        });
-        const directionalEntries = entryCandidates.filter(candidate => isDirectionalTrend(candidate.direction));
-        const alignedEntries = directionalEntries.filter(candidate => candidate.direction === regimeDirection);
-        const entryAgreement = directionalEntries.length ? alignedEntries.length / directionalEntries.length : 0;
-        const selectedEntry = [...alignedEntries].sort(
-            (left, right) => right.confidence - left.confidence || left.size - right.size
-        )[0];
         const strengthDirection = broadDirections[1] ?? 'insufficient';
         const patternDirection = broadDirections[2] ?? 'insufficient';
-        const confirmation = classify(recentDigits.slice(-confirmationWindow));
-        const confirmationDirection = this.observedDirection(confirmation);
         const patternAligned = patternDirection === regimeDirection;
-        const confirmationAligned = confirmationDirection === regimeDirection;
-        const entryReady =
-            hasMajorDirection &&
-            patternAligned &&
-            Boolean(selectedEntry) &&
-            entryAgreement >= settings.minimumEntryAgreement &&
-            confirmationAligned;
+        const entryConfidence = this.directionalConfidence(pattern, patternDirection);
+        const entryReady = hasMajorDirection && patternAligned;
 
         const strength = hasMajorDirection
             ? this.broadStrength(broad[1] ?? broad[0], regimeDirection)
@@ -398,36 +366,30 @@ export class DigitTrendEngine {
               : 'entry-pattern-pending';
         const phase: DigitTrendPhase = !hasMajorDirection
             ? 'consolidating'
-            : confirmationDirection !== regimeDirection
+            : patternDirection !== regimeDirection
               ? 'transitioning'
               : broad[0].direction !== regimeDirection || broad[0].phase === 'building'
                 ? 'stable'
                 : broad[0].phase;
         const evaluatedWindows = Array.from(
-            new Set([
-                confirmationWindow,
-                selectedEntry?.size ?? maximumEntryWindow,
-                patternWindow,
-                strengthWindow,
-                regimeWindow,
-            ])
+            new Set([patternWindow, strengthWindow, regimeWindow])
         ).sort((left, right) => left - right);
         const hierarchy: DigitTrendHierarchy = {
             regimeWindow,
             strengthWindow,
             patternWindow,
-            entryScopeWindow: entryScope,
-            entryWindow: selectedEntry?.size ?? maximumEntryWindow,
-            confirmationWindow,
+            entryScopeWindow: patternWindow,
+            entryWindow: patternWindow,
+            confirmationWindow: patternWindow,
             regimeDirection,
             strengthDirection,
             patternDirection,
-            entryDirection: selectedEntry?.direction ?? confirmationDirection,
-            entryConfidence: roundConfidence(selectedEntry?.confidence ?? 0),
-            entryAgreement: roundConfidence(entryAgreement),
+            entryDirection: patternDirection,
+            entryConfidence: roundConfidence(entryConfidence),
+            entryAgreement: patternAligned ? 1 : 0,
             entryReady,
             neutralReason,
-            confirmationScopeWindow,
+            confirmationScopeWindow: patternWindow,
         };
 
         return {

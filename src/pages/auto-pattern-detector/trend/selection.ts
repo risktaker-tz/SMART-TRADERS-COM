@@ -119,11 +119,11 @@ export const evaluateTrendEntry = (
     if (state.confidence < policy.entry.minimumConfidence) {
         return { allowed: false, state, reason: 'low-confidence' };
     }
-    // A user-authored APD pattern may intentionally be countertrend. Trend
-    // intelligence records and deprioritizes that fact but never rewrites the
-    // user's contract. Only ambiguous/consolidating evidence is a hard stop.
+    // Trend mode never rewrites the user's contract. A configured target that
+    // opposes the classified regime is rejected instead of being substituted
+    // or allowed through as a noisy countertrend entry.
     if (state.direction !== expectedDirection) {
-        return { allowed: true, state, reason: 'user-pattern-countertrend' };
+        return { allowed: false, state, reason: 'user-pattern-countertrend' };
     }
     if (!state.hierarchy.entryReady) {
         return { allowed: false, state, reason: 'entry-pattern-pending' };

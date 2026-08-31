@@ -224,21 +224,22 @@ describe('DigitTrendEngine', () => {
         );
 
         expect(snapshot.sampleSize).toBe(1_000);
-        expect(snapshot.overUnder.evaluatedWindows).toEqual([50, 250, 500, 1_000]);
-        expect(snapshot.differsByDigit[3].evaluatedWindows).toEqual([50, 250, 500, 1_000]);
-        expect(snapshot.parity.evaluatedWindows).toEqual([50, 250, 500, 1_000]);
+        expect(snapshot.policyVersion).toBe('apd-digit-trend-v4');
+        expect(snapshot.overUnder.evaluatedWindows).toEqual([250, 500, 1_000]);
+        expect(snapshot.differsByDigit[3].evaluatedWindows).toEqual([250, 500, 1_000]);
+        expect(snapshot.parity.evaluatedWindows).toEqual([250, 500, 1_000]);
         expect(snapshot.overUnder).toMatchObject({
             direction: 'under',
-            phase: 'transitioning',
+            phase: 'stable',
             hierarchy: {
                 regimeWindow: 1_000,
                 strengthWindow: 500,
                 patternWindow: 250,
-                entryScopeWindow: 125,
-                confirmationScopeWindow: 63,
-                confirmationWindow: 50,
-                entryDirection: 'over',
-                entryReady: false,
+                entryScopeWindow: 250,
+                confirmationScopeWindow: 250,
+                confirmationWindow: 250,
+                entryDirection: 'under',
+                entryReady: true,
             },
         });
         expect(snapshot.overUnder.horizonAgreement).toBe(1);
@@ -263,7 +264,7 @@ describe('DigitTrendEngine', () => {
                 patternWindow: 30,
             },
         });
-        expect(snapshot.overUnder.evaluatedWindows).toEqual([8, 10, 30, 60, 120]);
+        expect(snapshot.overUnder.evaluatedWindows).toEqual([30, 60, 120]);
     });
 
     it('adapts every family horizon to a smaller user-configured history without inventing evidence', () => {
@@ -275,12 +276,12 @@ describe('DigitTrendEngine', () => {
 
         expect(engine.getStateSize()).toBe(250);
         expect(snapshot.sampleSize).toBe(250);
-        expect(snapshot.overUnder.evaluatedWindows).toEqual([16, 32, 63, 125, 250]);
-        expect(snapshot.differsByDigit[0].evaluatedWindows).toEqual([16, 32, 63, 125, 250]);
-        expect(snapshot.parity.evaluatedWindows).toEqual([16, 32, 63, 125, 250]);
+        expect(snapshot.overUnder.evaluatedWindows).toEqual([63, 125, 250]);
+        expect(snapshot.differsByDigit[0].evaluatedWindows).toEqual([63, 125, 250]);
+        expect(snapshot.parity.evaluatedWindows).toEqual([63, 125, 250]);
     });
 
-    it('uses full N for regime and waits for a matching entry pattern inside the final eighth', () => {
+    it('uses full N for regime and waits for a matching entry pattern across the final quarter', () => {
         const digits = [...Array(600).fill(8), ...Array.from({ length: 400 }, (_, index) => (index % 2 === 0 ? 8 : 1))];
         const snapshot = new DigitTrendEngine({ historySize: 1_000, policy: immediatePolicy }).seed(
             digits.map((digit, index) => makeTick(digit, index))
@@ -292,14 +293,17 @@ describe('DigitTrendEngine', () => {
                 regimeWindow: 1_000,
                 strengthWindow: 500,
                 patternWindow: 250,
-                entryScopeWindow: 125,
+                entryScopeWindow: 250,
+                entryWindow: 250,
+                confirmationScopeWindow: 250,
+                confirmationWindow: 250,
                 entryReady: false,
                 neutralReason: 'entry-pattern-pending',
             },
         });
     });
 
-    it('rejects a fresh eighth-window trigger when the quarter pattern opposes the full-N regime', () => {
+    it('rejects a fresh short-window trigger when the quarter pattern opposes the full-N regime', () => {
         const digits = [...Array(750).fill(8), ...Array(200).fill(1), ...Array(50).fill(8)];
         const snapshot = new DigitTrendEngine({ historySize: 1_000, policy: immediatePolicy }).seed(
             digits.map((digit, index) => makeTick(digit, index))
@@ -310,7 +314,7 @@ describe('DigitTrendEngine', () => {
             hierarchy: {
                 regimeDirection: 'over',
                 patternDirection: 'under',
-                entryDirection: 'over',
+                entryDirection: 'under',
                 entryReady: false,
                 neutralReason: 'entry-pattern-pending',
             },
@@ -327,11 +331,11 @@ describe('DigitTrendEngine', () => {
             regimeWindow: 4_000,
             strengthWindow: 2_000,
             patternWindow: 1_000,
-            entryScopeWindow: 500,
-            confirmationScopeWindow: 250,
-            confirmationWindow: 50,
+            entryScopeWindow: 1_000,
+            entryWindow: 1_000,
+            confirmationScopeWindow: 1_000,
+            confirmationWindow: 1_000,
         });
-        expect(snapshot.overUnder.hierarchy.entryWindow).toBeLessThanOrEqual(50);
     });
 
     it('keeps twenty isolated maximum 5,000-tick live configurations within a bounded processing budget', () => {

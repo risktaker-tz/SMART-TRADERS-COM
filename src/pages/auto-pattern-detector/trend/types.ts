@@ -25,11 +25,11 @@ export interface DigitTrendHierarchy {
     strengthWindow: number;
     /** N/4 pattern-structure horizon. */
     patternWindow: number;
-    /** Final N/8 scope in which entry patterns may be selected. */
+    /** N/4 scope used for the final pattern and entry decision. */
     entryScopeWindow: number;
-    /** Selected current entry-pattern horizon from the final N/8. */
+    /** N/4 entry-pattern horizon. */
     entryWindow: number;
-    /** Final N/16 confirmation horizon. */
+    /** N/4 confirmation horizon. */
     confirmationWindow: number;
     regimeDirection: DigitTrendDirection;
     strengthDirection: DigitTrendDirection;
@@ -39,7 +39,7 @@ export interface DigitTrendHierarchy {
     entryAgreement: number;
     entryReady: boolean;
     neutralReason: DigitTrendNeutralReason;
-    /** Final N/16 scope from which the bounded live confirmation is taken. */
+    /** N/4 scope from which the final confirmation is taken. */
     confirmationScopeWindow: number;
 }
 

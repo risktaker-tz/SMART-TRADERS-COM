@@ -96,7 +96,7 @@ Under mirrors Over with lower and upper zones reversed.
 - Medium: a brief interruption followed by about 3-4 favored-parity touches.
 - Weak or consolidation: runs are short, alternating, or unstable.
 
-These values seed the deterministic V3 policy. Super Intelligence may research refinements but cannot silently mutate production thresholds outside promotion governance.
+These values seed the deterministic V4 policy. Super Intelligence may research refinements but cannot silently mutate production thresholds outside promotion governance.
 
 ### Hierarchical evidence horizons
 
@@ -106,13 +106,11 @@ For configured live history `N`, every contract family uses one deterministic hi
 
 - full `N`: bird's-eye regime direction;
 - `N/2`: persistence and regime strength;
-- `N/4`: current pattern structure and deterioration;
-- final `N/8`: bounded adaptive entry-pattern search;
-- final `N/16`: current confirmation scope.
+- final `N/4`: current pattern structure, final confirmation, and entry readiness.
 
-The entry mapper evaluates deterministic 10, 20, 30, 40, and 50-tick candidates that fit inside the final eighth. Confirmation is also bounded to the newest 50 ticks inside its sixteenth scope. These bounded current calculations avoid a complete 5,000-tick rescan on every tick.
+The engine does not reopen an approved broad regime through shorter `N/8`, `N/16`, or fixed 10-50 tick votes. The final quarter is refreshed from the canonical worker history and is the only pattern and entry-confirmation horizon. This prevents a very short noisy run from overriding the user's broader configured evidence.
 
-The full, half, and quarter stages vote only on the major regime. Neutral stages do not erase a supported direction; genuinely opposing broad stages produce a neutral conflict. A noisy entry window therefore becomes `entry-pattern-pending`, not a false claim that the entire market is consolidating. A market is labeled consolidation only when its broad regime is balanced or materially conflicted.
+The full, half, and quarter stages vote on the major regime, while the quarter must also agree with that regime before entry is ready. Neutral stages do not erase a supported direction; genuinely opposing broad stages produce a neutral conflict. A conflicting quarter becomes `entry-pattern-pending`, not a false claim that the entire market is consolidating. A market is labeled consolidation only when its broad regime is balanced or materially conflicted.
 
 ## 6. Trend Evidence
 
@@ -135,8 +133,8 @@ Every result includes:
 - measured confidence;
 - state version and change time;
 - compact evidence fields;
-- full/half/quarter/eighth/sixteenth hierarchy metadata;
-- selected entry window, direction, agreement, confidence, and readiness;
+- full/half/final-quarter hierarchy metadata;
+- quarter entry direction, agreement, confidence, and readiness;
 - strengthening, stable, weakening, transitioning, consolidating, or reversing state.
 
 Use hysteresis, separate enter/exit thresholds, minimum confirmation samples, and confidence decay to prevent flapping.
@@ -148,6 +146,7 @@ Trend Intelligence filters and scores an already-valid APD opportunity. It does 
 - Only user-enabled contract families and barriers remain eligible.
 - If the preferred barrier is disabled, it cannot be used.
 - If no enabled barrier is compatible, return `NO TREND-COMPATIBLE ENTRY`.
+- If the configured contract direction opposes the classified regime, reject it without substituting another contract.
 - Low confidence defaults to avoid trend-based influence.
 - Consolidation is a valid no-trend state.
 - Even/Odd never receives invented numeric barriers.
@@ -307,3 +306,29 @@ Any mandatory safety failure is `NO-GO`.
 The V3 production deployment passed authenticated Demo verification. The live input exposed the default `1,000`, minimum `100`, and maximum `5,000`; all 20 workers reached their isolated 1,000-tick histories and remained connected across the 30-second and 50-second checks; directional Trend Type projections updated from the same internal state; and Stop returned both session markets and connected workers to `0` with no stale activity or console errors.
 
 `GO FOR RELEASE`. Decision Influence, Auto Promotion, and independent trend-generated purchase authority remain `NO-GO` until a separate approved cohort gate is proven.
+
+## 15. V4 Quarter-Only Entry Amendment (2026-08-31)
+
+### Reason
+
+Production observation showed that the former `N/8`, `N/16`, and fixed 10-50 tick votes could react to a very short local run after the broader hierarchy had already established its context. Those extra votes increased noise and could disagree with the final quarter.
+
+### Implemented boundary
+
+- `N` remains the bird's-eye regime horizon.
+- `N/2` remains the persistence and strength horizon.
+- The final `N/4` is now the only pattern, confirmation, and entry-readiness horizon.
+- `N/8`, `N/16`, and fixed short-window entry candidates are not evaluated by the V4 decision path.
+- The quarter is recalculated from the canonical per-market worker history on each accepted live tick; no subscription or history request was added.
+- A configured contract that opposes the classified regime is rejected without replacing or rewriting the user's contract.
+- Trend mode remains opt-in. When disabled, no trend worker, trend ingestion, trend metadata, or trend admission path runs.
+
+The retained hierarchy field names remain backward compatible for stored evidence, but their entry and confirmation window values now all equal the final quarter. The policy version is `apd-digit-trend-v4`, so research evidence can distinguish the decision model that produced it.
+
+### Validation
+
+- Focused engine, selection, intelligence-context, signal-routing, and runtime suites: `5/5` suites and `69/69` tests passed.
+- Full APD regression: `43/43` suites and `377/377` tests passed.
+- Deterministic coverage proves that a short reversal cannot override an opposing final quarter and that a countertrend configured contract is rejected without substitution.
+
+`GO FOR COMMIT` for the quarter-only V4 safety boundary. Sequential 20,000-tick historical training remains a separate calibration exercise and cannot directly promote a strategy or bypass release governance.

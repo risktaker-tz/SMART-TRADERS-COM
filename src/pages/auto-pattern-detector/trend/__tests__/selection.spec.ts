@@ -63,7 +63,7 @@ describe('evaluateTrendEntry', () => {
         ).toMatchObject({ allowed: true, reason: 'trend-aligned' });
         expect(
             evaluateTrendEntry(snapshot, { targetId: 'under:6', kind: 'under', barrier: 6, label: 'Under 6' })
-        ).toMatchObject({ allowed: true, reason: 'user-pattern-countertrend' });
+        ).toMatchObject({ allowed: false, reason: 'user-pattern-countertrend' });
     });
 
     it('fails closed during consolidation instead of guessing an entry', () => {
@@ -74,7 +74,7 @@ describe('evaluateTrendEntry', () => {
         ).toMatchObject({ allowed: false, reason: 'consolidating' });
     });
 
-    it('keeps an explicit user countertrend target identifiable while the broad regime remains authoritative', () => {
+    it('rejects an explicit user countertrend target while keeping the configured target unchanged', () => {
         const snapshot = new DigitTrendEngine({ historySize: 1_000 }).seed(
             [...Array(960).fill(1), ...Array(40).fill(8)].map((digit, index) => ({
                 digit,
@@ -85,7 +85,7 @@ describe('evaluateTrendEntry', () => {
 
         expect(
             evaluateTrendEntry(snapshot, { targetId: 'over:3', kind: 'over', barrier: 3, label: 'Over 3' })
-        ).toMatchObject({ allowed: true, reason: 'user-pattern-countertrend' });
+        ).toMatchObject({ allowed: false, reason: 'user-pattern-countertrend' });
     });
 
     it('waits for a current entry pattern instead of trading broad direction alone', () => {
