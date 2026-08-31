@@ -1,9 +1,9 @@
 # APD Intelligence and Capital Stewardship Master Plan
 
-- Status: Proposed implementation source of truth
+- Status: Implemented, release-controlled source of truth
 - Scope: Auto Pattern Detector (APD), Adaptive Intelligence, Super Intelligence, and the Super Intelligence virtual research account
 - Safety classification: Production-critical financial decision support
-- Implementation state: Architecture and validation plan only; this document does not change runtime behavior
+- Implementation state: Phases 0-8 implemented and verified; restricted research-only rollout is active, while V2 Decision Influence remains fail-closed pending the explicit human approval in Section 21
 
 ## 1. Mission
 
@@ -643,6 +643,7 @@ Implementation status (2026-08-29): complete.
 - Legacy promoted records retain their evidence but migrate to `requires_v2_revalidation`; influence ignores any promoted record without a fresh V2 economic decision.
 - Continuous review demotes expired V2 economics and retains the existing deterioration and retirement history.
 - Completion-audit correction (2026-08-31): knowledge that reached `ready_for_promotion` while Auto Promotion was off is reconsidered by the same strict V2 gate when Auto Promotion is enabled later. It can no longer remain stranded in the manual-ready state, and no maturity, expectancy, freshness, barrier-risk, or user-eligibility gate is weakened.
+- Latest completion evidence (2026-08-31): the service-owned manual-ready to Auto Promotion handoff regression passed; the complete APD suite passed 43/43 suites and 384/384 tests; touched-file ESLint and Prettier passed; `git diff --check` passed; the production build completed; commit `415d59f` deployed Ready as Vercel deployment `dpl_F9r2ENSJPraYjtZQNeZivjg6uaDo`; and an authenticated Demo-account hard refresh rendered the stopped APD, Adaptive Intelligence, and Super Intelligence controls without changing Trend Intelligence or initiating a trade.
 - Validation evidence: all 12 Super Intelligence suites passed with 100 tests. The APD runtime safety suite passed 17 tests after its recovery fixture was updated to explicitly enable MM, matching the production opt-in invariant. Touched-file ESLint, Prettier, and `git diff --check` passed. Repository-wide TypeScript remains blocked only by the documented unrelated syntax errors in `demo-accounts.tsx` and `copy-trading-api.js`.
 
 Gate: no candidate can influence without current V2 evidence and all user/risk gates.
