@@ -1,4 +1,3 @@
-import { contract_stages } from '@/constants/contract-stage';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import AutoPatternDetector from '../auto-pattern-detector';
 import { APD_STORAGE_KEY, DEFAULT_APD_CONFIG } from '../configuration';
@@ -6,8 +5,6 @@ import { APD_STORAGE_KEY, DEFAULT_APD_CONFIG } from '../configuration';
 const mockJournalError = jest.fn();
 const mockRuntimeDependencies = jest.fn();
 const mockRuntimeStop = jest.fn();
-const mockRuntimeStart = jest.fn();
-const mockToggleDrawer = jest.fn();
 const mockApi = { send: jest.fn() };
 const mockDiscoverDigitMarkets = jest.fn(async () => [{ symbol: 'R_10', display_name: 'Volatility 10 Index' }]);
 const mockTrainDigitTrends = jest.fn(
@@ -32,15 +29,6 @@ const mockClient = {
     loginid: 'VRTC1',
 };
 const mockJournal = { onError: mockJournalError };
-const mockRunPanel = {
-    is_running: false,
-    contract_stage: contract_stages.NOT_RUNNING,
-    setIsRunning: jest.fn(),
-    setHasOpenContract: jest.fn(),
-    setContractStage: jest.fn(),
-    setActiveTabIndex: jest.fn(),
-    toggleDrawer: mockToggleDrawer,
-};
 
 const renderDetector = async () => {
     const view = render(<AutoPatternDetector />);
@@ -52,7 +40,7 @@ jest.mock('@/hooks/useStore', () => ({
     useStore: () => ({
         client: mockClient,
         journal: mockJournal,
-        run_panel: mockRunPanel,
+        run_panel: undefined,
         summary_card: undefined,
         transactions: undefined,
     }),
@@ -113,8 +101,7 @@ jest.mock('../apd-runtime', () => ({
                 sessionPnl: 0,
             };
         }
-        start(config: unknown) {
-            mockRuntimeStart(config);
+        start() {
             const dependencies = mockRuntimeDependencies.mock.calls.at(-1)?.[0];
             dependencies?.onSummary?.({
                 runState: 'scanning',
@@ -137,25 +124,12 @@ jest.mock('../apd-runtime', () => ({
 describe('<AutoPatternDetector /> prediction controls', () => {
     jest.setTimeout(20_000);
 
-    beforeAll(() => {
-        Object.defineProperty(window.HTMLMediaElement.prototype, 'play', {
-            configurable: true,
-            value: jest.fn().mockResolvedValue(undefined),
-        });
-        Object.defineProperty(window.HTMLMediaElement.prototype, 'pause', {
-            configurable: true,
-            value: jest.fn(),
-        });
-    });
-
     beforeEach(() => {
         jest.requireMock('@/external/bot-skeleton/services/api/api-base').api_base.api = mockApi;
         localStorage.clear();
         mockJournalError.mockClear();
         mockRuntimeDependencies.mockClear();
         mockRuntimeStop.mockClear();
-        mockRuntimeStart.mockClear();
-        mockToggleDrawer.mockClear();
         mockGetReleaseAccess.mockClear();
         mockApi.send.mockClear();
         mockDiscoverDigitMarkets.mockClear();
@@ -170,53 +144,6 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         expect(dependencies.intelligence).toBeDefined();
         expect(dependencies.superIntelligence).toBeDefined();
         expect(dependencies.superIntelligence.assessQualifiedSignal).toEqual(expect.any(Function));
-    });
-
-    it('keeps Manual as default and starts isolated Over/Under Auto Mode without opening the drawer', async () => {
-        await renderDetector();
-
-        expect(screen.getByRole('button', { name: 'Manual' })).toHaveAttribute('aria-pressed', 'true');
-        fireEvent.click(screen.getByRole('button', { name: 'Auto' }));
-
-        expect(screen.getByRole('heading', { name: 'Configure Auto Mode' })).toBeVisible();
-        expect(screen.queryByRole('heading', { name: 'Trade Settings' })).not.toBeInTheDocument();
-        fireEvent.click(screen.getByRole('button', { name: /Risk/ }));
-        expect(screen.getByRole('checkbox', { name: 'Use Digit Trend Filter' })).not.toBeChecked();
-        fireEvent.click(screen.getByRole('button', { name: /Review/ }));
-        expect(screen.getByText('1,000 per market')).toBeVisible();
-        expect(screen.getByText(/Continuous indices/)).toBeVisible();
-        fireEvent.click(screen.getByRole('button', { name: 'Start Auto Mode' }));
-
-        await waitFor(() => expect(mockRuntimeStart).toHaveBeenCalledTimes(1));
-        const runtimeConfig = mockRuntimeStart.mock.calls[0][0];
-        expect(runtimeConfig.runtimeMode).toBe('auto');
-        expect(runtimeConfig.maximumActiveTrades).toBe(1);
-        expect(runtimeConfig.maximumNormalRounds).toBe(1);
-        expect(
-            runtimeConfig.predictions.every((target: { kind: string }) => ['over', 'under'].includes(target.kind))
-        ).toBe(true);
-        expect(mockToggleDrawer).not.toHaveBeenCalled();
-
-        const dependencies = mockRuntimeDependencies.mock.calls[0][0];
-        act(() => {
-            dependencies.onEvent({
-                name: 'APD_EXECUTION_PURCHASED',
-                timestamp: Date.now(),
-                message: 'Auto purchase accepted.',
-                details: { contractId: '123' },
-            });
-        });
-        expect(mockToggleDrawer).toHaveBeenCalledTimes(1);
-
-        act(() => {
-            dependencies.onEvent({
-                name: 'APD_TRADE_SETTLED',
-                timestamp: Date.now(),
-                message: 'Auto trade settled.',
-                details: { profit: 1 },
-            });
-        });
-        expect(mockToggleDrawer).toHaveBeenCalledTimes(1);
     });
 
     it('keeps explicit 20,000-tick training visible, release-gated and off until the user starts it', async () => {

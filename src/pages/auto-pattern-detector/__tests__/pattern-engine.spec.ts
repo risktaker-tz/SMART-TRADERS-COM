@@ -128,7 +128,6 @@ describe('APD pattern engine', () => {
         signals.forEach(signal => {
             expect(signal.patternId).toContain('over:4|');
             expect(signal.target).toMatchObject({ targetId: 'over:2', kind: 'over', barrier: 2 });
-            expect(signal.qualificationTarget).toMatchObject({ targetId: 'over:4', kind: 'over', barrier: 4 });
         });
     });
 
@@ -157,7 +156,6 @@ describe('APD pattern engine', () => {
         signals.forEach(signal => {
             expect(signal.patternId).toContain('under:4|');
             expect(signal.target).toMatchObject({ targetId: 'under:7', kind: 'under', barrier: 7 });
-            expect(signal.qualificationTarget).toMatchObject({ targetId: 'under:4', kind: 'under', barrier: 4 });
         });
     });
 

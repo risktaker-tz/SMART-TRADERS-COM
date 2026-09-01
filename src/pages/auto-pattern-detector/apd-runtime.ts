@@ -13,7 +13,6 @@ import type { APDIntelligenceController } from './intelligence/types';
 import type { SuperRecommendation } from './super-intelligence/models';
 import type { APDSuperIntelligenceController } from './super-intelligence/types';
 import type { AnyDigitTrendState, DigitTrendSnapshot } from './trend/types';
-import { compareAutoModeSignals, describeAutoSignalRoute } from './auto-mode';
 import {
     contractTypeForPrediction,
     getEnabledPredictions,
@@ -794,10 +793,8 @@ export class APDRuntime {
         const worker = this.workers.get(signal.market);
         if (!worker) return;
         if (this.config?.trendFilterEnabled) {
-            const trendTarget =
-                this.config.runtimeMode === 'auto' ? (signal.qualificationTarget ?? signal.target) : signal.target;
             const trendDecision = worker.trendSnapshot
-                ? evaluateTrendEntry(worker.trendSnapshot, trendTarget)
+                ? evaluateTrendEntry(worker.trendSnapshot, signal.target)
                 : ({ allowed: false, state: null, reason: 'insufficient-evidence' } as const);
             if (!trendDecision.allowed) {
                 this.emitTrendRejection(signal, trendDecision);
@@ -826,14 +823,12 @@ export class APDRuntime {
     }
 
     private flushSignalQueue(): void {
-        const now = Date.now();
         const signals = this.signalQueue
             .splice(0)
             .filter(signal => this.isSessionActive(signal.sessionId))
-            .sort((left, right) =>
-                this.config?.runtimeMode === 'auto'
-                    ? compareAutoModeSignals(left, right, now)
-                    : this.signalPriority(right) - this.signalPriority(left) || right.createdAt - left.createdAt
+            .sort(
+                (left, right) =>
+                    this.signalPriority(right) - this.signalPriority(left) || right.createdAt - left.createdAt
             );
         signals.forEach(signal => void this.executeSignal(signal, 1));
     }
@@ -987,9 +982,7 @@ export class APDRuntime {
                 this.emitTrendRejection(signal, { allowed: false, state: null, reason: 'insufficient-evidence' });
                 return;
             }
-            const trendTarget =
-                config.runtimeMode === 'auto' ? (signal.qualificationTarget ?? signal.target) : signal.target;
-            const trendDecision = evaluateTrendEntry(worker.trendSnapshot, trendTarget);
+            const trendDecision = evaluateTrendEntry(worker.trendSnapshot, signal.target);
             if (!trendDecision.allowed) {
                 this.emitTrendRejection(signal, trendDecision);
                 return;
@@ -1261,19 +1254,12 @@ export class APDRuntime {
             market: signal.market,
             targetId: signal.target.targetId,
             activationId: signal.activationId,
-            message:
-                config.runtimeMode === 'auto'
-                    ? `${signal.marketName}: ${describeAutoSignalRoute(signal)}, round ${round}/${maximumAllowedRounds}.`
-                    : `${signal.marketName}: executing ${signal.target.label}, round ${round}/${maximumAllowedRounds}.`,
+            message: `${signal.marketName}: executing ${signal.target.label}, round ${round}/${maximumAllowedRounds}.`,
             details: {
                 stake,
                 duration: config.duration,
                 recovery: Boolean(effectiveSignal.isRecovery),
                 recoveryMode: effectiveSignal.isRecovery ? config.recoveryMode : null,
-                qualificationBarrier: config.runtimeMode === 'auto' ? signal.qualificationTarget?.barrier : undefined,
-                executionBarrier: config.runtimeMode === 'auto' ? signal.target.barrier : undefined,
-                autoRiskPreference: config.runtimeMode === 'auto' ? config.autoRiskPreference : undefined,
-                autoPolicyVersion: config.runtimeMode === 'auto' ? config.autoPolicyVersion : undefined,
                 superOriginalTrigger: appliedBarrier !== null ? Number(signal.target.barrier) : undefined,
                 superAppliedTrigger: appliedBarrier ?? undefined,
             },
@@ -1386,8 +1372,7 @@ export class APDRuntime {
         const contractId = String(result.contract_id);
         const execution = this.activeExecutions.get(signal.activationId);
         if (execution) execution.contractId = contractId;
-        const routeLabel = this.config?.runtimeMode === 'auto' ? describeAutoSignalRoute(signal) : signal.target.label;
-        const longcode = `APD ${routeLabel} on ${signal.marketName}; detected trigger ${signal.trigger}; round ${round}/${signal.allowedRounds}`;
+        const longcode = `APD ${signal.target.label} on ${signal.marketName}; detected trigger ${signal.trigger}; round ${round}/${signal.allowedRounds}`;
         const initialContract: Record<string, unknown> = {
             contract_id: contractId,
             id: contractId,
@@ -1418,7 +1403,7 @@ export class APDRuntime {
             market: signal.market,
             targetId: signal.target.targetId,
             activationId: signal.activationId,
-            message: `${signal.marketName}: ${routeLabel} purchased at ${stake.toFixed(2)}.`,
+            message: `${signal.marketName}: ${signal.target.label} purchased at ${stake.toFixed(2)}.`,
             details: {
                 contractId,
                 transactionId: result.transaction_ids?.buy ?? contractId,
@@ -1500,9 +1485,7 @@ export class APDRuntime {
         );
         const systematicRecoveryWasActive = this.systematicRecovery.active;
         const systematicResult =
-            config.recoveryEnabled !== false && config.recoveryMode === 'systematic'
-                ? this.recordSystematicSettlement(signal, profit)
-                : null;
+            config.recoveryMode === 'systematic' ? this.recordSystematicSettlement(signal, profit) : null;
         let settledLedger = recoveryResult.ledger;
         let recoveryCleared = systematicResult?.completed ?? recoveryResult.completed;
         let recoveryAttemptLimitReached = false;

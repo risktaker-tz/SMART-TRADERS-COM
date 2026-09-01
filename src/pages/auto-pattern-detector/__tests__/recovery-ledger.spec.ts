@@ -139,24 +139,6 @@ describe('APD prediction-specific recovery', () => {
         expect(secondLoss.ledger.active).toBe(true);
     });
 
-    it('keeps Auto recovery inactive unless the user explicitly enables it', () => {
-        const store = new APDRecoveryLedgerStore();
-        const config = JSON.parse(JSON.stringify(DEFAULT_APD_CONFIG));
-        config.runtimeMode = 'auto';
-        config.recoveryEnabled = false;
-        const prediction = config.predictions.find((target: { id: string }) => target.id === 'over:3')!;
-        prediction.moneyManagement.enabled = true;
-        prediction.moneyManagement.type = 'martingale';
-        prediction.moneyManagement.activationTrigger = 'loss';
-        prediction.moneyManagement.activationCount = 1;
-        const target = { targetId: 'over:3', kind: 'over' as const, barrier: 3, label: 'Over 3' };
-
-        const loss = store.recordSettlement('R_100', target, prediction, config, -0.35, 1_000);
-
-        expect(loss.activated).toBe(false);
-        expect(loss.ledger.active).toBe(false);
-    });
-
     it('uses the fresh signal money-management configuration for systematic recovery', () => {
         const source = DEFAULT_APD_CONFIG.predictions.find(target => target.id === 'under:7')!;
         const addPrediction = {

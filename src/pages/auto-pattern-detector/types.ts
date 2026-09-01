@@ -8,8 +8,6 @@ import type {
 import type { AnyDigitTrendState } from './trend/types';
 
 export type APDPredictionKind = 'over' | 'under' | 'differs' | 'even' | 'odd';
-export type APDOperatingMode = 'manual' | 'auto';
-export type APDAutoRiskPreference = 'low' | 'medium' | 'high';
 export type APDDiffersRank = `least_${number}` | `most_${number}`;
 export type APDRecoveryMode = 'immediate' | 'matching_signal' | 'systematic';
 export type APDMarketGroup =
@@ -76,11 +74,6 @@ export interface APDConfig {
     dryRun: boolean;
     predictions: APDPredictionTarget[];
     detector: APDDetectorConfig;
-    /** Runtime-only orchestration metadata. Manual storage remains authoritative. */
-    runtimeMode?: APDOperatingMode;
-    autoRiskPreference?: APDAutoRiskPreference;
-    autoPolicyVersion?: string;
-    recoveryEnabled?: boolean;
 }
 
 export interface APDTick {
@@ -132,8 +125,6 @@ export interface APDSignal {
     patternId: string;
     patternVersion: number;
     target: APDResolvedTarget;
-    /** Strict pattern target when execution intentionally uses a safer barrier. */
-    qualificationTarget?: APDResolvedTarget;
     trigger: number;
     context: number[];
     confidence: number;
