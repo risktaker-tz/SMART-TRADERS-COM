@@ -169,6 +169,7 @@ export class APDRecoveryLedgerStore {
         const activated =
             !wasActive &&
             profit < 0 &&
+            config.recoveryEnabled !== false &&
             prediction.moneyManagement.enabled &&
             prediction.moneyManagement.type !== 'none' &&
             isLossRecoveryActivationReached(prediction, ledger.session);

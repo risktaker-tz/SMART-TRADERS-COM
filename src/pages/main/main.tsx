@@ -121,6 +121,7 @@ const AppWrapper = observer(() => {
     const [right_tab_shadow, setRightTabShadow] = useState<boolean>(false);
     const [is_more_dropdown_visible, setMoreDropdownVisible] = useState(false);
     const [open_tabs_after_more, setOpenTabsAfterMore] = useState<number[]>([]);
+    const [has_loaded_apd, setHasLoadedAPD] = useState(active_tab === DBOT_TABS.AUTO_PATTERN_DETECTOR);
     const is_smart_trader_focused = active_tab === SMART_TRADER_PRO;
     const is_home_focused = active_tab === HOME;
 
@@ -279,6 +280,11 @@ const AppWrapper = observer(() => {
             setMoreDropdownVisible(false);
         }
     }, [active_tab, isDesktop]);
+
+    React.useEffect(() => {
+        if (active_tab === DBOT_TABS.AUTO_PATTERN_DETECTOR) setHasLoadedAPD(true);
+        else if (active_tab === HOME) setHasLoadedAPD(false);
+    }, [active_tab, HOME]);
 
     React.useEffect(() => {
         if (areFeatureFlagsLoaded && !flags.payment_agents_enabled && active_tab === DBOT_TABS.PAYMENTS) {
@@ -814,10 +820,6 @@ const AppWrapper = observer(() => {
                                             >
                                                 <DigitTradingLab />
                                             </Suspense>
-                                        ) : active_tab === DBOT_TABS.AUTO_PATTERN_DETECTOR ? (
-                                            <Suspense fallback={<ChunkLoader message={localize('Please wait, loading APD...')} />}>
-                                                <AutoPatternDetector />
-                                            </Suspense>
                                         ) : null}
                                     </div>
                                 )}
@@ -870,11 +872,7 @@ const AppWrapper = observer(() => {
                                         >
                                             <DigitTradingLab />
                                         </Suspense>
-                                    ) : tab_index === DBOT_TABS.AUTO_PATTERN_DETECTOR ? (
-                                        <Suspense fallback={<ChunkLoader message={localize('Please wait, loading APD...')} />}>
-                                            <AutoPatternDetector />
-                                        </Suspense>
-                                    ) : (
+                                    ) : tab_index === DBOT_TABS.AUTO_PATTERN_DETECTOR ? null : (
                                         <div className='free-bots-wrapper'>
                                             <Suspense
                                                 fallback={
@@ -888,6 +886,17 @@ const AppWrapper = observer(() => {
                                 </div>
                             ))}
                         </Tabs>
+                        {(has_loaded_apd || active_tab === DBOT_TABS.AUTO_PATTERN_DETECTOR) && (
+                            <div
+                                className='main__container__more-content'
+                                style={{ display: active_tab === DBOT_TABS.AUTO_PATTERN_DETECTOR ? undefined : 'none' }}
+                                aria-hidden={active_tab === DBOT_TABS.AUTO_PATTERN_DETECTOR ? undefined : true}
+                            >
+                                <Suspense fallback={<ChunkLoader message={localize('Please wait, loading APD...')} />}>
+                                    <AutoPatternDetector />
+                                </Suspense>
+                            </div>
+                        )}
                         {!isDesktop && right_tab_shadow && <span className='tabs-shadow tabs-shadow--right' />}{' '}
                     </div>
                     {/* Render More navbar below main tabs */}

@@ -526,6 +526,9 @@ export class APDPatternEngine {
                     patternId: pattern.id,
                     patternVersion: pattern.version,
                     target: currentTarget,
+                    ...(currentTarget.targetId !== pattern.target.targetId
+                        ? { qualificationTarget: { ...pattern.target } }
+                        : {}),
                     trigger: tick.digit,
                     context: [...pattern.context],
                     confidence: pattern.confidence,
