@@ -277,17 +277,17 @@ const CallbackPage = () => {
                 bottom: 0,
                 left: 0,
                 right: 0,
-                padding: '12px 20px',
-                fontSize: '11px',
-                lineHeight: '1.5',
-                color: '#888',
-                backgroundColor: '#fafafa',
-                borderTop: '1px solid #e5e5e5',
+                padding: '14px 24px',
+                fontSize: '13px',
+                lineHeight: '1.6',
+                color: '#333',
+                backgroundColor: '#f5f5f5',
+                borderTop: '1px solid #ddd',
                 textAlign: 'center',
                 zIndex: 1000,
             }}
         >
-            Deriv offers complex derivatives, such as options and contracts for difference (&quot;CFDs&quot;). These products may not be suitable for all clients, and trading them puts you at risk. Please make sure that you understand the following risks before trading Deriv products: a) you may lose some or all of the money you invest in the trade, b) if your trade involves currency conversion, exchange rates will affect your profit and loss. You should never trade with borrowed money or with money that you cannot afford to lose.
+            Deriv offers complex products, including Options and CFDs, which carry significant risks. Trading CFDs involves leverage, which can amplify both profits and losses, potentially leading to the loss of your entire investment. Trade only with money you can afford to lose and never borrow to trade. Understand the risks before trading.
         </div>
     );
 
