@@ -270,29 +270,56 @@ const CallbackPage = () => {
         processOAuthTokens();
     }, []);
 
+    const riskDisclaimer = (
+        <div
+            style={{
+                position: 'fixed',
+                bottom: 0,
+                left: 0,
+                right: 0,
+                padding: '12px 20px',
+                fontSize: '11px',
+                lineHeight: '1.5',
+                color: '#888',
+                backgroundColor: '#fafafa',
+                borderTop: '1px solid #e5e5e5',
+                textAlign: 'center',
+                zIndex: 1000,
+            }}
+        >
+            Deriv offers complex derivatives, such as options and contracts for difference (&quot;CFDs&quot;). These products may not be suitable for all clients, and trading them puts you at risk. Please make sure that you understand the following risks before trading Deriv products: a) you may lose some or all of the money you invest in the trade, b) if your trade involves currency conversion, exchange rates will affect your profit and loss. You should never trade with borrowed money or with money that you cannot afford to lose.
+        </div>
+    );
+
     if (error) {
         return (
-            <div style={{ padding: '20px', textAlign: 'center' }}>
-                <h2>Authentication Error</h2>
-                <p>{error}</p>
-                <Button
-                    onClick={() => {
-                        clearAuthData();
-                        window.location.href = '/home';
-                    }}
-                >
-                    <Localize i18n_default_text="Return to Bot" />
-                </Button>
-            </div>
+            <>
+                <div style={{ padding: '20px', textAlign: 'center' }}>
+                    <h2>Authentication Error</h2>
+                    <p>{error}</p>
+                    <Button
+                        onClick={() => {
+                            clearAuthData();
+                            window.location.href = '/home';
+                        }}
+                    >
+                        <Localize i18n_default_text="Return to Bot" />
+                    </Button>
+                </div>
+                {riskDisclaimer}
+            </>
         );
     }
 
     if (isProcessing) {
         return (
-            <div style={{ padding: '20px', textAlign: 'center' }}>
-                <h2>Processing Authentication...</h2>
-                <p>Please wait while we complete your login.</p>
-            </div>
+            <>
+                <div style={{ padding: '20px', textAlign: 'center' }}>
+                    <h2>Processing Authentication...</h2>
+                    <p>Please wait while we complete your login.</p>
+                </div>
+                {riskDisclaimer}
+            </>
         );
     }
 
