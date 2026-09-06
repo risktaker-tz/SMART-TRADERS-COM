@@ -1361,33 +1361,31 @@ export class APDRuntime {
         let result: DigitContractPurchaseResult | null;
         try {
             result = await purchaseDigitContract(
-            {
-                symbol: signal.market,
-                currency: this.dependencies.getCurrency(),
-                stake,
-                contractType: contractTypeForPrediction(signal.target),
-                barrier: appliedBarrier ?? signal.target.barrier,
-                duration: config.duration,
-                durationUnit: 't',
-            },
-            {
-                signal: this.controller?.signal,
-                shouldContinue: () =>
-                    this.isSessionActive(signal.sessionId) &&
-                    this.arbiter.isCurrent(signal.sessionId, signal.activationId) &&
-                    (config.recoveryMode !== 'systematic' ||
-                        (effectiveSignal.isRecovery
-                            ? this.systematicRecovery.active &&
-                              this.systematicRecovery.cycleId === effectiveSignal.systematicRecoveryCycleId &&
-                              this.systematicRecovery.pendingActivationId === signal.activationId
-                            : !this.systematicRecovery.active)) &&
-                    (config.recoveryMode !== 'immediate' ||
-                        (effectiveSignal.isRecovery
-                            ? this.immediateRecoveryOwnerKey === recoveryKey
-                            : !this.immediateRecoveryOwnerKey)) &&
-                    ((Boolean(effectiveSignal.isRecovery) && config.recoveryMode === 'immediate') ||
-                        worker.engine.isPatternCurrent(signal.patternId, signal.patternVersion)),
-            }
+                {
+                    symbol: signal.market,
+                    currency: this.dependencies.getCurrency(),
+                    stake,
+                    contractType: contractTypeForPrediction(signal.target),
+                    barrier: appliedBarrier ?? signal.target.barrier,
+                    duration: config.duration,
+                    durationUnit: 't',
+                },
+                {
+                    signal: this.controller?.signal,
+                    shouldContinue: () =>
+                        this.isSessionActive(signal.sessionId) &&
+                        this.arbiter.isCurrent(signal.sessionId, signal.activationId) &&
+                        (config.recoveryMode !== 'systematic' ||
+                            (effectiveSignal.isRecovery
+                                ? this.systematicRecovery.active &&
+                                  this.systematicRecovery.cycleId === effectiveSignal.systematicRecoveryCycleId &&
+                                  this.systematicRecovery.pendingActivationId === signal.activationId
+                                : !this.systematicRecovery.active)) &&
+                        (config.recoveryMode !== 'immediate' ||
+                            (effectiveSignal.isRecovery
+                                ? this.immediateRecoveryOwnerKey === recoveryKey
+                                : !this.immediateRecoveryOwnerKey)),
+                }
             );
         } catch (error: unknown) {
             result = {
@@ -1422,6 +1420,7 @@ export class APDRuntime {
     }
 
     private emitPurchaseFailure(signal: APDSignal, result: DigitContractPurchaseResult | null): void {
+        const reason = result?.error || 'No contract was purchased.';
         this.emit({
             name: 'APD_EXECUTION_REJECTED',
             timestamp: Date.now(),
@@ -1429,8 +1428,8 @@ export class APDRuntime {
             market: signal.market,
             targetId: signal.target.targetId,
             activationId: signal.activationId,
-            message: `${signal.marketName}: purchase was not accepted; scanning continues.`,
-            details: { reason: result?.error || 'No contract was purchased.' },
+            message: `${signal.marketName}: purchase was not accepted (${reason}); scanning continues.`,
+            details: { reason },
         });
     }
 

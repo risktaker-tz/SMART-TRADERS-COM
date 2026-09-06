@@ -428,6 +428,64 @@ describe('APDRuntime safety boundaries', () => {
         runtime.dispose();
     });
 
+    it('keeps an atomically reserved signal valid while its proposal is in flight', async () => {
+        const { runtime } = createHarness();
+        await runtime.start({ ...makeConfig(), trendFilterEnabled: true });
+        alignRuntimeTrend(runtime, 'over');
+        const access = runtime as unknown as RuntimeTestAccess;
+        const worker = access.workers.get('R_10')!;
+        const patternCurrent = jest.spyOn(worker.engine, 'isPatternCurrent').mockReturnValue(true);
+        const signal = makeNormalSignal(runtime.getSummary().sessionId!, 'proposal-flight');
+        signal.trendPolicyVersion = worker.trendSnapshot!.policyVersion;
+        signal.trendSequence = worker.trendSnapshot!.sequence;
+        signal.trendAlignment = 'aligned';
+
+        mockedPurchase.mockImplementationOnce(async (_request, control) => {
+            patternCurrent.mockReturnValue(false);
+            expect(control.shouldContinue?.()).toBe(true);
+            return {
+                contract_id: 'proposal-flight-contract',
+                buy_price: 0.35,
+                payout: 0.6,
+                buy_time: 2_000,
+                transaction_ids: { buy: 1001 },
+            };
+        });
+
+        await access.executeSignal(signal, 1);
+
+        expect(mockedPurchase).toHaveBeenCalledTimes(1);
+        expect(runtime.getSummary().activeTrades).toBe(1);
+        runtime.dispose();
+    });
+
+    it('keeps Stop authoritative while a reserved proposal is in flight', async () => {
+        const { runtime } = createHarness();
+        await runtime.start(makeConfig());
+        const access = runtime as unknown as RuntimeTestAccess;
+        const worker = access.workers.get('R_10')!;
+        jest.spyOn(worker.engine, 'isPatternCurrent').mockReturnValue(true);
+        const signal = makeNormalSignal(runtime.getSummary().sessionId!, 'stop-during-proposal');
+
+        mockedPurchase.mockImplementationOnce(async (_request, control) => {
+            runtime.stop('Stopped by user.');
+            expect(control.shouldContinue?.()).toBe(false);
+            return {
+                contract_id: '',
+                buy_price: 0,
+                payout: 0,
+                balance_after: 0,
+                error: 'Purchase cancelled before buy',
+            };
+        });
+
+        await access.executeSignal(signal, 1);
+
+        expect(runtime.getSummary().runState).toBe('stopped');
+        expect(runtime.getSummary().activeTrades).toBe(0);
+        runtime.dispose();
+    });
+
     it('releases Auto execution after a rejected purchase promise and accepts a fresh signal', async () => {
         const { runtime, onEvent } = createHarness();
         await runtime.start({ ...makeConfig(), runtimeMode: 'auto', maximumActiveTrades: 1 });
