@@ -631,6 +631,7 @@ export const discardDefaultBotStrategySignal = (state, pathId) => {
     );
     pathRuntime.activeConditionIndex = 0;
     pathRuntime.conditionRuntime = createConditionRuntime();
+    pathRuntime.latched = false;
     return true;
 };
 
@@ -643,7 +644,14 @@ export const shouldReplaceDefaultBotAutoMarketCandidate = (currentCandidate, nex
     return true;
 };
 
-export const advanceDefaultBotStrategyAction = (rawConfig, state, pathId, actionIndex, isWin) => {
+export const advanceDefaultBotStrategyAction = (
+    rawConfig,
+    state,
+    pathId,
+    actionIndex,
+    isWin,
+    { checkEntryConditions = true } = {}
+) => {
     const config = normalizeDefaultBotStrategyConfig(rawConfig);
     const path = config.paths.find(item => item.id === pathId);
     if (!path?.actions?.length) return null;
@@ -691,8 +699,9 @@ export const advanceDefaultBotStrategyAction = (rawConfig, state, pathId, action
     pathRuntime.awaitingSettlement = false;
     pathRuntime.actionSequence += 1;
     const nextAction = path.actions[resolvedIndex];
-    pathRuntime.requiresConditionCheck = resolvedIndex === 0 || nextAction.executionMode === 'conditional';
-    pathRuntime.pendingActionReady = resolvedIndex > 0 && !pathRuntime.requiresConditionCheck;
+    pathRuntime.requiresConditionCheck =
+        checkEntryConditions && (resolvedIndex === 0 || nextAction.executionMode === 'conditional');
+    pathRuntime.pendingActionReady = !pathRuntime.requiresConditionCheck;
     pathRuntime.minimumSignalRevision = pathRuntime.requiresConditionCheck ? state.revision + 1 : state.revision;
     pathRuntime.activeConditionIndex = 0;
     pathRuntime.conditionRuntime = createConditionRuntime();
@@ -723,34 +732,38 @@ export const evaluateDefaultBotStrategy = (rawConfig, state) => {
             if (!firstSetupMatched) pathRuntime.latched = false;
             else continue;
         }
-        const conditionIndex = Math.min(path.conditions.length - 1, pathRuntime.activeConditionIndex);
-        const condition = path.conditions[conditionIndex];
-        const setupMatched = conditionIndex === 0 ? firstSetupMatched : evaluateSetupCondition(condition, state);
-        const advanced = advanceCondition(condition, setupMatched, state, pathRuntime.conditionRuntime);
-        pathRuntime.conditionRuntime = advanced.runtime;
-        if (!advanced.event) continue;
+        let remainingConditions = path.conditions.length;
+        while (remainingConditions > 0) {
+            remainingConditions -= 1;
+            const conditionIndex = Math.min(path.conditions.length - 1, pathRuntime.activeConditionIndex);
+            const condition = path.conditions[conditionIndex];
+            const setupMatched = conditionIndex === 0 ? firstSetupMatched : evaluateSetupCondition(condition, state);
+            const advanced = advanceCondition(condition, setupMatched, state, pathRuntime.conditionRuntime);
+            pathRuntime.conditionRuntime = advanced.runtime;
+            if (!advanced.event) break;
 
-        const route =
-            path.chainMode === 'custom'
-                ? condition.routes[advanced.event] || (advanced.event === 'confirmed' ? 'next' : 'reset')
-                : advanced.event === 'confirmed'
-                  ? 'next'
-                  : 'reset';
-        if (route === 'reset') {
-            pathRuntime.activeConditionIndex = 0;
+            const route =
+                path.chainMode === 'custom'
+                    ? condition.routes[advanced.event] || (advanced.event === 'confirmed' ? 'next' : 'reset')
+                    : advanced.event === 'confirmed'
+                      ? 'next'
+                      : 'reset';
+            if (route === 'reset') {
+                pathRuntime.activeConditionIndex = 0;
+                pathRuntime.conditionRuntime = createConditionRuntime();
+                break;
+            }
+            const shouldExecute = route === 'execute' || conditionIndex >= path.conditions.length - 1;
+            if (shouldExecute) {
+                pathRuntime.activeConditionIndex = 0;
+                pathRuntime.conditionRuntime = createConditionRuntime();
+                pathRuntime.latched = true;
+                pathRuntime.pendingActionReady = true;
+                return getActionSignal(config, state, path, pathRuntime) || { matched: false, reason: 'waiting' };
+            }
+            pathRuntime.activeConditionIndex = conditionIndex + 1;
             pathRuntime.conditionRuntime = createConditionRuntime();
-            continue;
         }
-        const shouldExecute = route === 'execute' || conditionIndex >= path.conditions.length - 1;
-        if (shouldExecute) {
-            pathRuntime.activeConditionIndex = 0;
-            pathRuntime.conditionRuntime = createConditionRuntime();
-            pathRuntime.latched = true;
-            pathRuntime.pendingActionReady = true;
-            return getActionSignal(config, state, path, pathRuntime) || { matched: false, reason: 'waiting' };
-        }
-        pathRuntime.activeConditionIndex = conditionIndex + 1;
-        pathRuntime.conditionRuntime = createConditionRuntime();
     }
     return { matched: false, reason: 'waiting' };
 };

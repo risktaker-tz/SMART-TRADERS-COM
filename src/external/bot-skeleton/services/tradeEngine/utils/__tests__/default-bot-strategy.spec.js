@@ -330,6 +330,23 @@ describe('default bot strategy runtime', () => {
         expect(evaluateDefaultBotStrategy(strategy, state)).toMatchObject({ matched: true, pathId: 'path-1' });
     });
 
+    it('accepts a new matching tick after an older matching signal was discarded', () => {
+        const strategy = createStrategy({
+            source: 'digits',
+            digitLookback: 1,
+            digitCountMode: 'at_least',
+            digitOperator: 'match',
+            digitValue: 8,
+        });
+        const state = createState('1HZ50V', [10.08]);
+        const signal = evaluateDefaultBotStrategy(strategy, state);
+
+        expect(discardDefaultBotStrategySignal(state, signal.pathId)).toBe(true);
+        ingestDefaultBotStrategyTick(state, { epoch: 102, quote: 11.08 });
+
+        expect(evaluateDefaultBotStrategy(strategy, state)).toMatchObject({ matched: true, pathId: 'path-1' });
+    });
+
     it('keeps one latest auto-market candidate and rejects stale or already-consumed replacements', () => {
         expect(
             shouldReplaceDefaultBotAutoMarketCandidate(
@@ -462,8 +479,46 @@ describe('default bot strategy runtime', () => {
             { epoch: 180, open: 110, high: 111, low: 110, close: 111 },
         ]);
 
-        expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(false);
         expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(true);
+    });
+
+    it('evaluates every already-satisfied AND condition in the current market revision', () => {
+        const strategy = createStrategy(
+            { source: 'moves', lookback: 1, countMode: 'at_least', movement: 'rise' },
+            {
+                paths: [
+                    {
+                        id: 'three-condition-path',
+                        conditions: [
+                            { source: 'moves', lookback: 1, countMode: 'at_least', movement: 'rise' },
+                            {
+                                source: 'digits',
+                                digitLookback: 1,
+                                digitCountMode: 'at_least',
+                                digitOperator: 'even',
+                            },
+                            {
+                                source: 'percentage',
+                                percentageLookback: 10,
+                                percentageRank: 'most_1',
+                                percentageTest: 'exact',
+                                percentageValue: 2,
+                            },
+                        ],
+                        actions: [{ contract: 'DIGITOVER', prediction: 2 }],
+                    },
+                ],
+            }
+        );
+        const state = createState(
+            '1HZ50V',
+            Array.from({ length: 10 }, (_, index) => 10 + index + 0.12)
+        );
+
+        expect(evaluateDefaultBotStrategy(strategy, state)).toMatchObject({
+            matched: true,
+            pathId: 'three-condition-path',
+        });
     });
 
     it('loads only the candle history required by active candle and indicator operands', () => {
@@ -539,6 +594,74 @@ describe('default bot strategy runtime', () => {
             actionIndex: 1,
             actions: [{ contract: 'DIGITUNDER', prediction: 7 }],
         });
+    });
+
+    it('advances through three configured actions without falling back to action one', () => {
+        const strategy = createStrategy(
+            { source: 'digits', digitLookback: 1, digitOperator: 'even' },
+            {
+                paths: [
+                    {
+                        id: 'three-actions',
+                        conditions: [{ source: 'digits', digitLookback: 1, digitOperator: 'even' }],
+                        actions: [
+                            { id: 'primary', contract: 'DIGITOVER', prediction: 2 },
+                            {
+                                id: 'second',
+                                contract: 'DIGITUNDER',
+                                prediction: 7,
+                                activateAfterAction: 0,
+                                activateOnResult: 'loss',
+                                executionMode: 'immediate',
+                            },
+                            {
+                                id: 'third',
+                                contract: 'DIGITDIFF',
+                                prediction: 5,
+                                activateAfterAction: 1,
+                                activateOnResult: 'loss',
+                                executionMode: 'immediate',
+                                onWinRoute: 'stay',
+                            },
+                        ],
+                    },
+                ],
+            }
+        );
+        const state = createState('1HZ10V', [10.12]);
+
+        const first = evaluateDefaultBotStrategy(strategy, state);
+        markDefaultBotStrategyActionDispatched(state, first.pathId, first.actionIndex);
+        expect(advanceDefaultBotStrategyAction(strategy, state, first.pathId, first.actionIndex, false)).toMatchObject({
+            actionIndex: 1,
+            immediate: true,
+        });
+
+        const second = evaluateDefaultBotStrategy(strategy, state);
+        markDefaultBotStrategyActionDispatched(state, second.pathId, second.actionIndex);
+        expect(
+            advanceDefaultBotStrategyAction(strategy, state, second.pathId, second.actionIndex, false)
+        ).toMatchObject({ actionIndex: 2, immediate: true });
+
+        const third = evaluateDefaultBotStrategy(strategy, state);
+        expect(third).toMatchObject({ actionIndex: 2, actions: [{ id: 'third', contract: 'DIGITDIFF' }] });
+    });
+
+    it.each([
+        ['rechecks entry conditions after settlement when policy requires it', true, false],
+        ['continues the locked action immediately when entry rechecking is bypassed', false, true],
+    ])('%s', (_label, checkEntryConditions, immediate) => {
+        const strategy = createStrategy({ source: 'digits', digitLookback: 1, digitOperator: 'even' });
+        const state = createState('1HZ10V', [10.12]);
+        const action = evaluateDefaultBotStrategy(strategy, state);
+
+        markDefaultBotStrategyActionDispatched(state, action.pathId, action.actionIndex);
+        const transition = advanceDefaultBotStrategyAction(strategy, state, action.pathId, action.actionIndex, false, {
+            checkEntryConditions,
+        });
+
+        expect(transition).toMatchObject({ actionIndex: 0, immediate, requiresConditionCheck: checkEntryConditions });
+        expect(evaluateDefaultBotStrategy(strategy, state).matched).toBe(immediate);
     });
 
     it('requires a fresh tick before returning from a recovery action to primary analysis', () => {

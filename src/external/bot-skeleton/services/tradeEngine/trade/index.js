@@ -1546,12 +1546,16 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         const state = this.defaultBotStrategyStates?.get?.(execution.symbol);
         if (!state) return null;
         const profit = Number(contract.sell_price || 0) - Number(contract.buy_price || 0);
+        const executionState = this.getPredictionHedgeRecoveryState(execution.symbol);
+        const checkEntryConditions =
+            this.isRuntimeMonitorStopped() || shouldEvaluatePredictionHedgeSignal(executionState);
         const transition = advanceDefaultBotStrategyAction(
             this.defaultBotStrategyConfig,
             state,
             execution.pathId,
             execution.actionIndex,
-            profit > 0
+            profit > 0,
+            { checkEntryConditions }
         );
         if (transition?.immediate) {
             this.defaultBotStrategyImmediateExecution = {
@@ -1563,6 +1567,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.logDefaultBotRuntime('strategy-action-settled', {
             fromActionIndex: execution.actionIndex,
             immediate: Boolean(transition?.immediate),
+            entryDecision: checkEntryConditions ? 'recheck-entry' : 'continue-locked-plan',
             pathId: execution.pathId,
             profit,
             requiresConditionCheck: Boolean(transition?.requiresConditionCheck),
