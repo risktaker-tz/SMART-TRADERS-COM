@@ -1382,7 +1382,9 @@ export class APDRuntime {
                     (config.recoveryMode !== 'immediate' ||
                         (effectiveSignal.isRecovery
                             ? this.immediateRecoveryOwnerKey === recoveryKey
-                            : !this.immediateRecoveryOwnerKey)),
+                            : !this.immediateRecoveryOwnerKey)) &&
+                    ((Boolean(effectiveSignal.isRecovery) && config.recoveryMode === 'immediate') ||
+                        worker.engine.isPatternCurrent(signal.patternId, signal.patternVersion)),
             }
         );
 

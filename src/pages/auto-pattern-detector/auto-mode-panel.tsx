@@ -124,8 +124,7 @@ const AutoModePanel = ({
         const audio = audioRef.current;
         if (!audio) return;
         if (isSearching) {
-            audio.loop = false;
-            audio.currentTime = 0;
+            audio.loop = true;
             try {
                 const playback = audio.play();
                 if (playback) void playback.catch(() => undefined);
@@ -164,6 +163,7 @@ const AutoModePanel = ({
                 ref={audioRef}
                 src={`${window.__webpack_public_path__ || ''}assets/media/scanning.mp3`}
                 preload='auto'
+                loop
                 aria-label='Auto Mode scanning audio'
             />
 

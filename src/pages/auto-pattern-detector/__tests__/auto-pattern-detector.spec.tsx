@@ -217,7 +217,7 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         expect(mockToggleDrawer).not.toHaveBeenCalled();
         expect(screen.getByRole('heading', { name: 'Auto APD is active' })).toBeVisible();
         const scanningAudio = screen.getByLabelText('Auto Mode scanning audio') as HTMLAudioElement;
-        expect(scanningAudio.loop).toBe(false);
+        expect(scanningAudio.loop).toBe(true);
         expect(window.HTMLMediaElement.prototype.play).toHaveBeenCalled();
         const liveTrend = screen.getByRole('checkbox', { name: 'Use Digit Trend Filter' });
         expect(screen.getByText('Off', { selector: '.apd-auto__trend-state' })).toBeVisible();
