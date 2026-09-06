@@ -428,6 +428,35 @@ describe('APDRuntime safety boundaries', () => {
         runtime.dispose();
     });
 
+    it('does not cancel an atomically reserved Auto purchase when a later tick advances the pattern', async () => {
+        const { runtime } = createHarness();
+        const config = { ...makeConfig(), runtimeMode: 'auto' as const };
+        await runtime.start(config);
+        const sessionId = runtime.getSummary().sessionId!;
+        const access = runtime as unknown as RuntimeTestAccess;
+        const worker = access.workers.get('R_10')!;
+        const currentSpy = jest.spyOn(worker.engine, 'isPatternCurrent').mockReturnValue(true);
+
+        mockedPurchase.mockImplementationOnce(async (params, control) => {
+            currentSpy.mockReturnValue(false);
+            expect(control.shouldContinue?.()).toBe(true);
+            return {
+                contract_id: 'atomic-auto-contract',
+                buy_price: params.stake,
+                payout: params.stake * 1.8,
+                buy_time: 2_000,
+                transaction_ids: { buy: 22_001 },
+                balance_after: 999.65,
+            };
+        });
+
+        await access.executeSignal(makeNormalSignal(sessionId, 'atomic-auto-signal'), 1);
+
+        expect(mockedPurchase).toHaveBeenCalledTimes(1);
+        expect(runtime.getSummary().activeTrades).toBe(1);
+        runtime.dispose();
+    });
+
     it('discards a second signal while the same market still has an open contract', async () => {
         const { runtime, onEvent } = createHarness();
         await runtime.start(makeConfig());
