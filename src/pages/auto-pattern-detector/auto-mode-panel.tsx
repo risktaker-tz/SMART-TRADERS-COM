@@ -150,8 +150,13 @@ const AutoModePanel = ({
     const updateMm = (patch: Partial<APDAutoModeConfig['moneyManagement']>) =>
         update({ moneyManagement: { ...mm, ...patch } });
 
+    const latestExecutionEvent = events.find(event =>
+        ['APD_EXECUTION_REQUESTED', 'APD_EXECUTION_PURCHASED', 'APD_EXECUTION_REJECTED', 'APD_TRADE_SETTLED'].includes(event.name)
+    );
     const stage = finalSignalInProgress
-        ? 'Executing'
+        ? latestExecutionEvent?.name === 'APD_EXECUTION_PURCHASED'
+            ? 'Waiting for settlement'
+            : 'Submitting trade'
         : armedMarkets.length
           ? 'Evaluating'
           : summary.runState === 'warming_up' || summary.runState === 'starting'

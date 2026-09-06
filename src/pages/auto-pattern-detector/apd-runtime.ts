@@ -1358,7 +1358,9 @@ export class APDRuntime {
         this.syncMarketSummaries();
         this.publishSummary(true);
 
-        const result = await purchaseDigitContract(
+        let result: DigitContractPurchaseResult | null;
+        try {
+            result = await purchaseDigitContract(
             {
                 symbol: signal.market,
                 currency: this.dependencies.getCurrency(),
@@ -1386,7 +1388,16 @@ export class APDRuntime {
                     ((Boolean(effectiveSignal.isRecovery) && config.recoveryMode === 'immediate') ||
                         worker.engine.isPatternCurrent(signal.patternId, signal.patternVersion)),
             }
-        );
+            );
+        } catch (error: unknown) {
+            result = {
+                contract_id: '',
+                buy_price: 0,
+                payout: 0,
+                balance_after: 0,
+                error: error instanceof Error ? error.message : 'Unexpected purchase failure',
+            };
+        }
 
         if (!result?.contract_id) {
             reservation.release();

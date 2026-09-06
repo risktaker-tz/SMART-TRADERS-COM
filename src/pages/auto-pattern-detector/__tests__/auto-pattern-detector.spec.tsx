@@ -231,6 +231,15 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         const dependencies = mockRuntimeDependencies.mock.calls[0][0];
         act(() => {
             dependencies.onEvent({
+                name: 'APD_EXECUTION_REQUESTED',
+                timestamp: Date.now(),
+                message: 'Requesting an Auto purchase.',
+            });
+        });
+        expect(screen.getByText('Submitting trade')).toBeVisible();
+        expect(mockToggleDrawer).not.toHaveBeenCalled();
+        act(() => {
+            dependencies.onEvent({
                 name: 'APD_EXECUTION_PURCHASED',
                 timestamp: Date.now(),
                 message: 'Auto purchase accepted.',
@@ -238,6 +247,7 @@ describe('<AutoPatternDetector /> prediction controls', () => {
             });
         });
         expect(mockToggleDrawer).toHaveBeenCalledTimes(1);
+        expect(screen.getByText('Waiting for settlement')).toBeVisible();
         expect(window.HTMLMediaElement.prototype.pause).toHaveBeenCalled();
         expect(screen.getByText('Scanning sound paused for execution')).toBeVisible();
 

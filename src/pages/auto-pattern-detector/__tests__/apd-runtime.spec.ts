@@ -428,6 +428,27 @@ describe('APDRuntime safety boundaries', () => {
         runtime.dispose();
     });
 
+    it('releases Auto execution after a rejected purchase promise and accepts a fresh signal', async () => {
+        const { runtime, onEvent } = createHarness();
+        await runtime.start({ ...makeConfig(), runtimeMode: 'auto', maximumActiveTrades: 1 });
+        const sessionId = runtime.getSummary().sessionId!;
+        const access = runtime as unknown as RuntimeTestAccess;
+        access.workers.forEach(worker => jest.spyOn(worker.engine, 'isPatternCurrent').mockReturnValue(true));
+        mockedPurchase.mockRejectedValueOnce(new Error('Proposal transport unavailable'));
+
+        await access.executeSignal(makeNormalSignal(sessionId, 'failed-request'), 1);
+
+        expect(runtime.getSummary().runState).toBe('scanning');
+        expect(runtime.getSummary().activeTrades).toBe(0);
+        expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
+            name: 'APD_EXECUTION_REJECTED',
+            details: { reason: 'Proposal transport unavailable' },
+        }));
+        await access.executeSignal(makeNormalSignal(sessionId, 'fresh-request'), 1);
+        expect(mockedPurchase).toHaveBeenCalledTimes(2);
+        runtime.dispose();
+    });
+
     it('discards a second signal while the same market still has an open contract', async () => {
         const { runtime, onEvent } = createHarness();
         await runtime.start(makeConfig());
