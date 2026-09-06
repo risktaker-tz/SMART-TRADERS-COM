@@ -3,7 +3,6 @@ import { DEFAULT_APD_CONFIG, mergeAPDConfig, validateAPDConfig } from './configu
 import type {
     APDAutoRiskPreference,
     APDConfig,
-    APDMarketGroup,
     APDMoneyManagementConfig,
     APDPredictionTarget,
     APDRecoveryMode,
@@ -46,7 +45,7 @@ export type APDAutoQualificationBand = {
 };
 
 export const APD_AUTO_MODE_STORAGE_KEY = 'digit_auto_pattern_detector_auto_mode_v1';
-export const APD_AUTO_POLICY_VERSION = 'apd-auto-qualification-v1';
+export const APD_AUTO_POLICY_VERSION = 'apd-auto-qualification-v2';
 
 const DEFAULT_AUTO_MM: APDMoneyManagementConfig = {
     enabled: false,
@@ -95,7 +94,14 @@ export const APD_AUTO_QUALIFICATION_BANDS: readonly APDAutoQualificationBand[] =
         family: 'over',
         qualificationMinimum: 6,
         qualificationMaximum: 8,
-        executionCandidates: [3],
+        executionCandidates: [3, 4],
+        policyVersion: APD_AUTO_POLICY_VERSION,
+    },
+    {
+        family: 'over',
+        qualificationMinimum: 7,
+        qualificationMaximum: 8,
+        executionCandidates: [5],
         policyVersion: APD_AUTO_POLICY_VERSION,
     },
 ] as const;
@@ -149,10 +155,18 @@ export const mergeAPDAutoModeConfig = (stored?: Partial<APDAutoModeConfig> | nul
     riskPreference:
         stored?.riskPreference === 'medium' || stored?.riskPreference === 'high' ? stored.riskPreference : 'low',
     trendFilterEnabled: stored?.trendFilterEnabled === true,
-    lastStep: ['stake', 'money_management', 'recovery', 'recovery_attempts', 'limits', 'risk', 'review'].includes(
-        String(stored?.lastStep)
-    )
+    lastStep: [
+        'stake',
+        'money_management',
+        'recovery',
+        'recovery_attempts',
+        'limits',
+        'risk',
+        'review',
+    ].includes(String(stored?.lastStep))
         ? (stored?.lastStep as APDAutoSetupStep)
+        : String(stored?.lastStep) === 'markets'
+          ? 'risk'
         : 'stake',
 });
 
@@ -187,8 +201,8 @@ export const getAutoExecutionCandidates = (kind: 'over' | 'under', qualification
 };
 
 export const getAutoRiskEnvelope = (kind: 'over' | 'under', riskPreference: APDAutoRiskPreference): number[] => {
-    const overMaximum = riskPreference === 'low' ? 1 : riskPreference === 'medium' ? 3 : 6;
-    const overBarriers = Array.from({ length: overMaximum + 1 }, (_, barrier) => barrier);
+    const overBarriers =
+        riskPreference === 'low' ? [0, 1, 2] : riskPreference === 'medium' ? [2, 3] : [2, 3, 4, 5];
     return kind === 'over' ? overBarriers : overBarriers.map(mirrorUnderBarrier).sort((left, right) => right - left);
 };
 
@@ -292,7 +306,3 @@ export const describeAutoSignalRoute = (signal: APDSignal): string => {
     if (!qualification) return signal.target.label;
     return `${qualification.label} qualification → ${signal.target.label} execution`;
 };
-
-export const copyManualMarketGroups = (manual: APDConfig): Record<APDMarketGroup, boolean> => ({
-    ...manual.marketGroups,
-});

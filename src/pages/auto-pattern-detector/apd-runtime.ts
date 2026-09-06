@@ -121,6 +121,7 @@ type SystematicRecoveryState = {
     cyclePnl: number;
     lossCount: number;
     recoveryTrades: number;
+    resetAfterNextRecoveryTrade: boolean;
     pendingActivationId: string | null;
     lastLossMarket: string | null;
 };
@@ -131,6 +132,7 @@ const makeSystematicRecoveryState = (): SystematicRecoveryState => ({
     cyclePnl: 0,
     lossCount: 0,
     recoveryTrades: 0,
+    resetAfterNextRecoveryTrade: false,
     pendingActivationId: null,
     lastLossMarket: null,
 });
@@ -300,6 +302,53 @@ export class APDRuntime {
     };
 
     constructor(private readonly dependencies: APDRuntimeDependencies) {}
+
+    setTrendFilterEnabled(enabled: boolean): boolean {
+        if (
+            !this.config ||
+            this.config.runtimeMode !== 'auto' ||
+            !this.sessionId ||
+            !this.isSessionActive(this.sessionId) ||
+            !['warming_up', 'scanning'].includes(this.summary.runState) ||
+            this.summary.activeTrades > 0
+        ) {
+            return false;
+        }
+        if (this.config.trendFilterEnabled === enabled) return true;
+
+        // A queued signal was qualified under the previous policy. Discard it
+        // instead of allowing a policy change to revive or reinterpret it.
+        this.clearSignalQueue();
+        this.config.trendFilterEnabled = enabled;
+        this.workers.forEach(worker => {
+            if (enabled) {
+                const trendEngine = new DigitTrendEngine({ historySize: this.config!.historySize });
+                const trendSnapshot = trendEngine.seed(worker.engine.getTicks());
+                worker.trendEngine = trendEngine;
+                worker.trendSnapshot = trendSnapshot;
+                worker.trendState = selectUserEligibleTrend(trendSnapshot, worker.trendTargets).state;
+            } else {
+                worker.trendEngine = null;
+                worker.trendSnapshot = null;
+                worker.trendState = null;
+            }
+            worker.state = this.getVisiblePatterns(worker).some(pattern => pattern.state === 'armed')
+                ? 'armed'
+                : 'scanning';
+        });
+        this.syncMarketSummaries();
+        this.publishSummary(true);
+        this.emit({
+            name: 'APD_TREND_FILTER_CHANGED',
+            timestamp: Date.now(),
+            sessionId: this.sessionId,
+            message: enabled
+                ? 'Digit Trend Filter enabled for current Auto scanning. Existing market histories were reused.'
+                : 'Digit Trend Filter disabled for current Auto scanning. Baseline APD qualification is active.',
+            details: { enabled },
+        });
+        return true;
+    }
 
     async start(config: APDConfig): Promise<void> {
         const errors = validateAPDConfig(config);
@@ -1501,7 +1550,7 @@ export class APDRuntime {
         const systematicRecoveryWasActive = this.systematicRecovery.active;
         const systematicResult =
             config.recoveryEnabled !== false && config.recoveryMode === 'systematic'
-                ? this.recordSystematicSettlement(signal, profit)
+                ? this.recordSystematicSettlement(signal, profit, recoveryResult.activated)
                 : null;
         let settledLedger = recoveryResult.ledger;
         let recoveryCleared = systematicResult?.completed ?? recoveryResult.completed;
@@ -1564,8 +1613,9 @@ export class APDRuntime {
                     market: signal.market,
                     targetId: signal.target.targetId,
                     activationId: signal.activationId,
-                    message:
-                        'Systematic recovery completed; all recovery stakes are back at base and fresh scanning continues.',
+                    message: systematicResult.state.resetAfterNextRecoveryTrade
+                        ? 'The configured one-step Martingale application completed; the next stake is back at base and fresh scanning continues.'
+                        : 'Systematic recovery completed; all recovery stakes are back at base and fresh scanning continues.',
                     details: {
                         recoveredCyclePnl: systematicResult.state.cyclePnl,
                         recoveryTrades: systematicResult.state.recoveryTrades,
@@ -1625,12 +1675,21 @@ export class APDRuntime {
 
     private recordSystematicSettlement(
         signal: APDSignal,
-        profit: number
+        profit: number,
+        activationApproved: boolean
     ): { activated: boolean; completed: boolean; state: SystematicRecoveryState } {
         let activated = false;
         let completed = false;
 
-        if (!this.systematicRecovery.active && profit < 0) {
+        if (!this.systematicRecovery.active && profit < 0 && activationApproved) {
+            const prediction = this.predictionById.get(signal.target.targetId);
+            const resetAfterNextRecoveryTrade = Boolean(
+                this.config?.runtimeMode === 'auto' &&
+                    this.summary.sessionPnl > 0 &&
+                    prediction?.moneyManagement.enabled &&
+                    prediction.moneyManagement.type === 'martingale' &&
+                    prediction.moneyManagement.activationTrigger === 'loss'
+            );
             this.systematicRecoveryCycleSequence += 1;
             this.systematicRecovery = {
                 active: true,
@@ -1638,6 +1697,7 @@ export class APDRuntime {
                 cyclePnl: roundMoney(profit),
                 lossCount: 1,
                 recoveryTrades: 0,
+                resetAfterNextRecoveryTrade,
                 pendingActivationId: null,
                 lastLossMarket: signal.market,
             };
@@ -1666,7 +1726,11 @@ export class APDRuntime {
                     this.systematicRecovery.lossCount += 1;
                     this.systematicRecovery.lastLossMarket = signal.market;
                 }
-                completed = this.systematicPendingSettlements.size === 0 && this.systematicRecovery.cyclePnl >= 0;
+                completed =
+                    this.systematicPendingSettlements.size === 0 &&
+                    (this.systematicRecovery.cyclePnl >= 0 ||
+                        (this.systematicRecovery.resetAfterNextRecoveryTrade &&
+                            this.systematicRecovery.recoveryTrades >= 1));
             }
         }
 

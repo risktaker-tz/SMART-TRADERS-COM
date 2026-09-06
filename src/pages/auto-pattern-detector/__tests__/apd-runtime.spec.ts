@@ -126,6 +126,24 @@ const makeConfig = (): APDConfig => ({
     },
 });
 
+const makeSystematicConfig = (): APDConfig => {
+    const config = makeConfig();
+    config.recoveryEnabled = true;
+    config.recoveryMode = 'systematic';
+    config.predictions = config.predictions.map(prediction => ({
+        ...prediction,
+        moneyManagement: {
+            ...prediction.moneyManagement,
+            enabled: true,
+            type: 'martingale',
+            parameter: 2,
+            activationTrigger: 'loss',
+            activationCount: 1,
+        },
+    }));
+    return config;
+};
+
 const makeSignal = (sessionId: string, activationId = 'activation-1'): APDSignal => ({
     id: activationId,
     activationId,
@@ -341,6 +359,25 @@ describe('APDRuntime safety boundaries', () => {
             expect.objectContaining({ symbol: 'R_10', tick: expect.objectContaining({ digit: 8 }) })
         );
         expect(observeTick.mock.calls.at(-1)?.[0]).not.toHaveProperty('trend');
+        runtime.dispose();
+    });
+
+    it('changes Auto trend filtering during scanning without replacing market workers', async () => {
+        const { runtime, onEvent } = createHarness();
+        const config = { ...makeConfig(), runtimeMode: 'auto' as const, trendFilterEnabled: false };
+        await runtime.start(config);
+        const access = runtime as unknown as RuntimeTestAccess;
+        const workersBefore = Array.from(access.workers.values());
+
+        expect(runtime.setTrendFilterEnabled(true)).toBe(true);
+        expect(Array.from(access.workers.values())).toEqual(workersBefore);
+        expect(Array.from(access.workers.values()).every(worker => worker.trendEngine !== null)).toBe(true);
+        expect(onEvent).toHaveBeenCalledWith(
+            expect.objectContaining({ name: 'APD_TREND_FILTER_CHANGED', details: { enabled: true } })
+        );
+
+        expect(runtime.setTrendFilterEnabled(false)).toBe(true);
+        expect(Array.from(access.workers.values()).every(worker => worker.trendEngine === null)).toBe(true);
         runtime.dispose();
     });
 
@@ -630,7 +667,7 @@ describe('APDRuntime safety boundaries', () => {
             settlements.set(String(contractId), callback);
             return { unsubscribe: jest.fn() };
         });
-        await runtime.start({ ...makeConfig(), recoveryMode: 'systematic' });
+        await runtime.start(makeSystematicConfig());
         const sessionId = runtime.getSummary().sessionId!;
         const access = runtime as unknown as RuntimeTestAccess;
         access.workers.forEach(worker => jest.spyOn(worker.engine, 'isPatternCurrent').mockReturnValue(true));
@@ -663,7 +700,7 @@ describe('APDRuntime safety boundaries', () => {
                 symbol: 'R_100',
                 contractType: 'DIGITUNDER',
                 barrier: 7,
-                stake: 1.05,
+                stake: 0.7,
             }),
             expect.any(Object)
         );
@@ -689,6 +726,106 @@ describe('APDRuntime safety boundaries', () => {
         runtime.dispose();
     });
 
+    it('does not arm systematic recovery when the target money-management trigger is disabled', async () => {
+        const { runtime, onEvent } = createHarness();
+        let settle: ((profit: number, contract: Record<string, unknown> | null) => void) | undefined;
+        mockedSettlement.mockImplementation((_contractId, callback) => {
+            settle = callback;
+            return { unsubscribe: jest.fn() };
+        });
+        await runtime.start({ ...makeConfig(), recoveryEnabled: true, recoveryMode: 'systematic' });
+        const sessionId = runtime.getSummary().sessionId!;
+        const access = runtime as unknown as RuntimeTestAccess;
+        access.workers.forEach(worker => jest.spyOn(worker.engine, 'isPatternCurrent').mockReturnValue(true));
+
+        await access.executeSignal(makeNormalSignal(sessionId, 'disabled-mm-loss'), 1);
+        settle?.(-0.35, { contract_id: 'contract-1', is_sold: 1, status: 'lost' });
+        await Promise.resolve();
+
+        await access.executeSignal(
+            {
+                ...makeNormalSignal(sessionId, 'ordinary-next-signal'),
+                market: 'R_100',
+                marketName: 'Volatility 100 Index',
+            },
+            1
+        );
+
+        expect(mockedPurchase).toHaveBeenCalledTimes(2);
+        expect(mockedPurchase).toHaveBeenLastCalledWith(
+            expect.objectContaining({ symbol: 'R_100', stake: 0.35 }),
+            expect.any(Object)
+        );
+        expect(onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ name: 'APD_RECOVERY_ACTIVATED' }));
+        runtime.dispose();
+    });
+
+    it('resets one-step Auto Martingale after one fresh-signal application when session PnL stayed positive', async () => {
+        const { runtime, onEvent } = createHarness();
+        const settlements = new Map<string, (profit: number, contract: Record<string, unknown> | null) => void>();
+        let purchaseNumber = 0;
+        mockedPurchase.mockImplementation(async request => {
+            purchaseNumber += 1;
+            return {
+                contract_id: `contract-${purchaseNumber}`,
+                buy_price: request.stake,
+                payout: request.stake * 1.8,
+                buy_time: 2_000 + purchaseNumber,
+                transaction_ids: { buy: `buy-${purchaseNumber}` },
+            };
+        });
+        mockedSettlement.mockImplementation((contractId, callback) => {
+            settlements.set(String(contractId), callback);
+            return { unsubscribe: jest.fn() };
+        });
+
+        await runtime.start({ ...makeSystematicConfig(), runtimeMode: 'auto' });
+        const sessionId = runtime.getSummary().sessionId!;
+        const access = runtime as unknown as RuntimeTestAccess;
+        access.workers.forEach(worker => jest.spyOn(worker.engine, 'isPatternCurrent').mockReturnValue(true));
+
+        await access.executeSignal(makeNormalSignal(sessionId, 'positive-session-win'), 1);
+        settlements.get('contract-1')?.(1, { contract_id: 'contract-1', is_sold: 1, status: 'won' });
+        await Promise.resolve();
+
+        await access.executeSignal(
+            {
+                ...makeNormalSignal(sessionId, 'positive-session-loss'),
+                market: 'R_100',
+                marketName: 'Volatility 100 Index',
+                target: { targetId: 'under:7', kind: 'under', barrier: 7, label: 'Under 7' },
+            },
+            1
+        );
+        settlements.get('contract-2')?.(-0.35, { contract_id: 'contract-2', is_sold: 1, status: 'lost' });
+        await Promise.resolve();
+        expect(runtime.getSummary().sessionPnl).toBe(0.65);
+
+        await access.executeSignal(makeNormalSignal(sessionId, 'one-step-fresh-signal'), 1);
+        expect(mockedPurchase).toHaveBeenNthCalledWith(3, expect.objectContaining({ stake: 0.7 }), expect.any(Object));
+        settlements.get('contract-3')?.(-0.7, { contract_id: 'contract-3', is_sold: 1, status: 'lost' });
+        await Promise.resolve();
+
+        expect(onEvent).toHaveBeenCalledWith(
+            expect.objectContaining({
+                name: 'APD_RECOVERY_CLEARED',
+                message: expect.stringContaining('one-step Martingale application completed'),
+            })
+        );
+
+        await access.executeSignal(
+            {
+                ...makeNormalSignal(sessionId, 'after-one-step-reset'),
+                market: 'R_100',
+                marketName: 'Volatility 100 Index',
+                target: { targetId: 'under:7', kind: 'under', barrier: 7, label: 'Under 7' },
+            },
+            1
+        );
+        expect(mockedPurchase).toHaveBeenNthCalledWith(4, expect.objectContaining({ stake: 0.35 }), expect.any(Object));
+        runtime.dispose();
+    });
+
     it('avoids the market that produced the latest loss during systematic recovery', async () => {
         const { runtime, onEvent } = createHarness();
         const settlements = new Map<string, (profit: number, contract: Record<string, unknown> | null) => void>();
@@ -708,7 +845,7 @@ describe('APDRuntime safety boundaries', () => {
             return { unsubscribe: jest.fn() };
         });
 
-        await runtime.start({ ...makeConfig(), recoveryMode: 'systematic' });
+        await runtime.start(makeSystematicConfig());
         const sessionId = runtime.getSummary().sessionId!;
         const access = runtime as unknown as RuntimeTestAccess;
         access.workers.forEach(worker => jest.spyOn(worker.engine, 'isPatternCurrent').mockReturnValue(true));
@@ -785,14 +922,14 @@ describe('APDRuntime safety boundaries', () => {
             return { unsubscribe: jest.fn() };
         });
 
-        await runtime.start({ ...makeConfig(), recoveryMode: 'systematic' });
+        await runtime.start(makeSystematicConfig());
         const firstSessionId = runtime.getSummary().sessionId!;
         const access = runtime as unknown as RuntimeTestAccess;
         access.workers.forEach(worker => jest.spyOn(worker.engine, 'isPatternCurrent').mockReturnValue(true));
         await access.executeSignal(makeNormalSignal(firstSessionId, 'prior-session-open'), 1);
 
         runtime.stop('Stopped by user.');
-        await runtime.start({ ...makeConfig(), recoveryMode: 'systematic' });
+        await runtime.start(makeSystematicConfig());
         const currentSessionId = runtime.getSummary().sessionId!;
         access.workers.forEach(worker => jest.spyOn(worker.engine, 'isPatternCurrent').mockReturnValue(true));
         await access.executeSignal(
@@ -891,7 +1028,7 @@ describe('APDRuntime safety boundaries', () => {
             return { unsubscribe: jest.fn() };
         });
 
-        await runtime.start({ ...makeConfig(), recoveryMode: 'systematic', maximumNormalRounds: 2 });
+        await runtime.start({ ...makeSystematicConfig(), maximumNormalRounds: 2 });
         const sessionId = runtime.getSummary().sessionId!;
         const access = runtime as unknown as RuntimeTestAccess;
         access.workers.forEach(worker => jest.spyOn(worker.engine, 'isPatternCurrent').mockReturnValue(true));

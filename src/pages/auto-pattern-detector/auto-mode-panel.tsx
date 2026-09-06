@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, Radar, ShieldCheck, Square } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Bot, Check, Radar, Radio, ShieldCheck, Square, Volume2 } from 'lucide-react';
 import {
     ACTIVATION_OPTIONS,
     CWR_RECOVERY_OPTIONS,
@@ -26,6 +26,7 @@ type AutoModePanelProps = {
     enabledMarketGroups: string[];
     onStart: () => void;
     onStop: () => void;
+    onLiveTrendFilterChange: (enabled: boolean) => void;
 };
 
 const STEPS: { value: APDAutoSetupStep; label: string }[] = [
@@ -88,6 +89,7 @@ const AutoModePanel = ({
     enabledMarketGroups,
     onStart,
     onStop,
+    onLiveTrendFilterChange,
 }: AutoModePanelProps) => {
     const audioRef = useRef<HTMLAudioElement | null>(null);
     const stepIndex = Math.max(
@@ -98,9 +100,14 @@ const AutoModePanel = ({
     const latestEvent = events[0];
     const finalSignalInProgress =
         summary.runState === 'executing' ||
+        summary.activeTrades > 0 ||
         latestEvent?.name === 'APD_EXECUTION_REQUESTED' ||
         latestEvent?.name === 'APD_EXECUTION_PURCHASED';
-    const isSearching = autoIsActive && !finalSignalInProgress;
+    const isSearching = autoIsActive && !finalSignalInProgress && summary.runState !== 'stopping';
+    const canAdjustTrend =
+        autoIsActive &&
+        summary.activeTrades === 0 &&
+        (summary.runState === 'warming_up' || summary.runState === 'scanning');
     const armedMarkets = useMemo(
         () =>
             summary.markets
@@ -117,8 +124,7 @@ const AutoModePanel = ({
         const audio = audioRef.current;
         if (!audio) return;
         if (isSearching) {
-            audio.loop = false;
-            audio.currentTime = 0;
+            audio.loop = true;
             try {
                 const playback = audio.play();
                 if (playback) void playback.catch(() => undefined);
@@ -157,71 +163,111 @@ const AutoModePanel = ({
                 ref={audioRef}
                 src={`${window.__webpack_public_path__ || ''}assets/media/scanning.mp3`}
                 preload='auto'
+                loop
                 aria-label='Auto Mode scanning audio'
             />
 
             {autoIsActive ? (
-                <div className='apd-auto__live'>
+                <div className={`apd-auto__live ${isSearching ? 'is-searching' : 'is-executing'}`}>
                     <div className='apd-auto__live-header'>
                         <div>
-                            <span>Auto Mode active</span>
-                            <h2>{stage}</h2>
+                            <span>Autonomous pattern research</span>
+                            <h2>Auto APD is active</h2>
                         </div>
                         <button type='button' className='apd-button apd-button--stop' onClick={onStop}>
                             <Square size={16} fill='currentColor' /> Stop Auto
                         </button>
                     </div>
-                    <div className='apd-auto__scanner' aria-live='polite'>
-                        <Radar className={isSearching ? 'is-scanning' : ''} size={28} />
-                        <div>
-                            <strong>{stage}</strong>
-                            <span>
+
+                    <div className='apd-auto__science-stage'>
+                        <div className='apd-auto__radar-field' aria-hidden='true'>
+                            <span className='apd-auto__orbit apd-auto__orbit--one' />
+                            <span className='apd-auto__orbit apd-auto__orbit--two' />
+                            <span className='apd-auto__orbit apd-auto__orbit--three' />
+                            <span className='apd-auto__sweep' />
+                            <span className='apd-auto__target apd-auto__target--one' />
+                            <span className='apd-auto__target apd-auto__target--two' />
+                            <div className='apd-auto__core'>
+                                <Bot size={44} strokeWidth={1.5} />
+                                <span>{isSearching ? 'ANALYZING' : 'EXECUTING'}</span>
+                            </div>
+                        </div>
+
+                        <div className='apd-auto__science-copy' role='status' aria-live='polite' aria-atomic='true'>
+                            <span className='apd-auto__signal-label'>
+                                <Radio size={15} /> Live system state
+                            </span>
+                            <h3>{stage}</h3>
+                            <p>
                                 {finalSignalInProgress
                                     ? latestEvent?.message ||
                                       'A qualified contract is entering the protected execution path.'
-                                    : 'Independent market workers are evaluating current Over and Under evidence.'}
-                            </span>
+                                    : armedMarkets.length
+                                      ? `${armedMarkets.length} market${armedMarkets.length === 1 ? '' : 's'} armed. Current evidence is being validated.`
+                                      : 'Independent market workers are evaluating current Over and Under evidence.'}
+                            </p>
+                            <div className='apd-auto__sound-state'>
+                                <Volume2 size={15} />
+                                <span>{isSearching ? 'Scanning sound active' : 'Scanning sound paused for execution'}</span>
+                            </div>
                         </div>
                     </div>
-                    {armedMarkets.length > 0 && (
-                        <div className='apd-auto__candidates' aria-label='Currently armed markets'>
-                            {armedMarkets.map(market => (
-                                <div key={market.symbol}>
-                                    <strong>{market.displayName}</strong>
-                                    <span>{market.patterns[0]?.target.label || market.symbol}</span>
-                                </div>
-                            ))}
-                        </div>
-                    )}
-                    <dl className='apd-auto__run-summary'>
+
+                    <dl className='apd-auto__telemetry' aria-label='Auto APD live telemetry'>
                         <div>
-                            <dt>Risk ceiling</dt>
-                            <dd>{config.riskPreference}</dd>
+                            <dt>Markets online</dt>
+                            <dd>{summary.markets.length}</dd>
                         </div>
                         <div>
-                            <dt>Stake</dt>
-                            <dd>
-                                {config.stakeMode === 'fixed'
-                                    ? config.baseStake.toFixed(2)
-                                    : `${config.percentageStake}%`}
+                            <dt>Armed now</dt>
+                            <dd>{armedMarkets.length}</dd>
+                        </div>
+                        <div>
+                            <dt>Completed trades</dt>
+                            <dd>{summary.totalTrades}</dd>
+                        </div>
+                        <div>
+                            <dt>Session P/L</dt>
+                            <dd className={summary.sessionPnl >= 0 ? 'is-positive' : 'is-negative'}>
+                                {summary.sessionPnl.toFixed(2)}
                             </dd>
                         </div>
-                        <div>
-                            <dt>Money management</dt>
-                            <dd>{MM_TYPE_OPTIONS.find(option => option.value === mm.type)?.label || 'None'}</dd>
-                        </div>
-                        <div>
-                            <dt>Trend filter</dt>
-                            <dd>{config.trendFilterEnabled ? 'On' : 'Off'}</dd>
-                        </div>
-                        <div>
-                            <dt>History</dt>
-                            <dd>{historySize.toLocaleString()} ticks per market</dd>
-                        </div>
                     </dl>
-                    <p className='apd-auto__continuity'>
-                        After each settlement, this session returns to fresh scanning automatically.
-                    </p>
+
+                    <div className='apd-auto__live-controls'>
+                        <label
+                            className={`apd-auto__live-trend ${config.trendFilterEnabled ? 'is-active' : 'is-off'}`}
+                        >
+                            <input
+                                type='checkbox'
+                                aria-label='Use Digit Trend Filter'
+                                checked={config.trendFilterEnabled}
+                                disabled={!canAdjustTrend}
+                                onChange={event => onLiveTrendFilterChange(event.target.checked)}
+                            />
+                            <span>
+                                <strong>Use Digit Trend Filter</strong>
+                                <small>
+                                    {canAdjustTrend
+                                        ? 'May be changed while scanning. Existing market histories are reused.'
+                                        : 'Available again when the current execution returns to scanning.'}
+                                </small>
+                            </span>
+                            <strong className='apd-auto__trend-state' aria-live='polite'>
+                                {config.trendFilterEnabled ? (
+                                    <>
+                                        <Check size={14} /> Active
+                                    </>
+                                ) : (
+                                    'Off'
+                                )}
+                            </strong>
+                        </label>
+                        <p>
+                            After settlement, Auto APD returns to fresh scanning automatically until you stop it or a
+                            configured session limit is reached.
+                        </p>
+                    </div>
                 </div>
             ) : isRunning ? (
                 <div className='apd-auto__other-run'>
@@ -623,7 +669,7 @@ const AutoModePanel = ({
                                     onClick={onStart}
                                     disabled={isStarting || errors.length > 0}
                                 >
-                                    <Radar size={17} /> {isStarting ? 'Starting Auto' : 'Start Auto Mode'}
+                                    <Radar size={17} /> {isStarting ? 'Starting Auto APD' : 'Start Auto APD'}
                                 </button>
                             </fieldset>
                         )}

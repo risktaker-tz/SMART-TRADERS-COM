@@ -7,6 +7,7 @@ const mockJournalError = jest.fn();
 const mockRuntimeDependencies = jest.fn();
 const mockRuntimeStop = jest.fn();
 const mockRuntimeStart = jest.fn();
+const mockRuntimeSetTrend = jest.fn(() => true);
 const mockToggleDrawer = jest.fn();
 const mockApi = { send: jest.fn() };
 const mockDiscoverDigitMarkets = jest.fn(async () => [{ symbol: 'R_10', display_name: 'Volatility 10 Index' }]);
@@ -99,6 +100,9 @@ jest.mock('../apd-runtime', () => ({
         stop(reason: string) {
             mockRuntimeStop(reason);
         }
+        setTrendFilterEnabled(enabled: boolean) {
+            return mockRuntimeSetTrend(enabled);
+        }
         getSummary() {
             return {
                 runState: 'stopped',
@@ -156,6 +160,7 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         mockRuntimeDependencies.mockClear();
         mockRuntimeStop.mockClear();
         mockRuntimeStart.mockClear();
+        mockRuntimeSetTrend.mockClear();
         mockToggleDrawer.mockClear();
         mockGetReleaseAccess.mockClear();
         mockApi.send.mockClear();
@@ -195,7 +200,7 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         fireEvent.click(screen.getByRole('button', { name: /Review/ }));
         expect(screen.getByText('1,000 per market')).toBeVisible();
         expect(screen.getByText(/Continuous indices/)).toBeVisible();
-        fireEvent.click(screen.getByRole('button', { name: 'Start Auto Mode' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Start Auto APD' }));
 
         await waitFor(() => expect(mockRuntimeStart).toHaveBeenCalledTimes(1));
         expect(screen.getByRole('button', { name: 'Change mode' })).toBeDisabled();
@@ -205,10 +210,23 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         expect(runtimeConfig.runtimeMode).toBe('auto');
         expect(runtimeConfig.maximumActiveTrades).toBe(1);
         expect(runtimeConfig.maximumNormalRounds).toBe(1);
+        expect(runtimeConfig.marketGroups.daily_reset_indices).toBe(true);
         expect(
             runtimeConfig.predictions.every((target: { kind: string }) => ['over', 'under'].includes(target.kind))
         ).toBe(true);
         expect(mockToggleDrawer).not.toHaveBeenCalled();
+        expect(screen.getByRole('heading', { name: 'Auto APD is active' })).toBeVisible();
+        const scanningAudio = screen.getByLabelText('Auto Mode scanning audio') as HTMLAudioElement;
+        expect(scanningAudio.loop).toBe(true);
+        expect(window.HTMLMediaElement.prototype.play).toHaveBeenCalled();
+        const liveTrend = screen.getByRole('checkbox', { name: 'Use Digit Trend Filter' });
+        expect(screen.getByText('Off', { selector: '.apd-auto__trend-state' })).toBeVisible();
+        fireEvent.click(liveTrend);
+        expect(mockRuntimeSetTrend).toHaveBeenCalledWith(true);
+        expect(liveTrend).toBeChecked();
+        expect(screen.getByText('Active', { selector: '.apd-auto__trend-state' })).toBeVisible();
+        const liveMarketsSummary = screen.getByText('Live Markets').closest('summary');
+        expect(liveMarketsSummary?.closest('details')).not.toHaveAttribute('open');
 
         const dependencies = mockRuntimeDependencies.mock.calls[0][0];
         act(() => {
@@ -220,6 +238,8 @@ describe('<AutoPatternDetector /> prediction controls', () => {
             });
         });
         expect(mockToggleDrawer).toHaveBeenCalledTimes(1);
+        expect(window.HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+        expect(screen.getByText('Scanning sound paused for execution')).toBeVisible();
 
         act(() => {
             dependencies.onEvent({
@@ -230,6 +250,7 @@ describe('<AutoPatternDetector /> prediction controls', () => {
             });
         });
         expect(mockToggleDrawer).toHaveBeenCalledTimes(1);
+        expect(screen.getByText('Scanning sound active')).toBeVisible();
     });
 
     it('lets users move backward, forward and re-enter Auto setup without losing edits', () => {

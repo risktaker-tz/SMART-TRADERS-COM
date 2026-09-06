@@ -2393,7 +2393,10 @@ No redesign of Manual trading behavior.
 → Execute **Over 1 / Over 2 / Over 3**
 
 **Qualification Over 6–8**
-→ Prefer **Over 3**
+→ Execute **Over 3 / Over 4**
+
+**Qualification Over 7–8**
+→ Permit **Over 5** only after the stricter qualification is proven
 
 ### UNDER — TRUE MIRROR
 
@@ -2404,7 +2407,10 @@ No redesign of Manual trading behavior.
 → Execute **Under 8 / Under 7 / Under 6**
 
 **Qualification Under 1–3**
-→ Prefer **Under 6**
+→ Execute **Under 6 / Under 5**
+
+**Qualification Under 1–2**
+→ Permit **Under 4** only after the stricter qualification is proven
 
 ↓
 
@@ -2503,6 +2509,8 @@ Auto Mode must expose a clear optional **Use Digit Trend Filter** control.
 - ON: the existing Digit Trend Filter may approve or reject already-qualified Auto opportunities using its current canonical state.
 - Skipping or disabling Trend must not prevent Auto Mode from running.
 - Auto Mode must not create another Trend engine or subscription.
+- During an active Auto session the control may change only while the runtime is warming or scanning with no accepted contract. It reuses each worker's canonical tick history, clears candidates qualified under the prior policy, and never restarts a subscription.
+- The live scanner must show an explicit `Active` or `Off` state; the checkbox alone is not sufficient status feedback.
 
 ## Continuous Auto session
 
@@ -2526,6 +2534,28 @@ Auto Mode keeps the existing Summary / Transactions / Journal drawer closed unti
 - never reopen or refocus the drawer on every settlement or scanning cycle;
 - the drawer Stop control remains authoritative and stops the same Auto runtime;
 - no separate Auto drawer may be created.
+
+## Focused live scanner
+
+- The final active Auto surface hides guided setup details and presents only the scanning/execution state, compact telemetry, Stop, and the live Trend control.
+- Scanning audio loops while the runtime is warming, scanning, or evaluating. It pauses for an accepted execution and resumes only after authoritative settlement returns the runtime to scanning.
+- Existing WIN/LOSS notification behavior remains authoritative and unchanged.
+- Live Markets remains available beneath the scanner as a collapsed section. Expanding it reveals the canonical runtime table; it performs no duplicate calculation or subscription.
+- Market groups are not configured a second time in Auto setup. Auto inherits the existing Manual APD market-group scope and shows that inherited scope on Review.
+
+## Auto risk ceilings (`apd-auto-qualification-v2`)
+
+- Low: `Over 0, 1, 2` and mirrored `Under 9, 8, 7`.
+- Medium: `Over 2, 3` and mirrored `Under 7, 6`.
+- High: `Over 2, 3, 4` and mirrored `Under 7, 6, 5`.
+- `Over 5` / `Under 4` are inside High only and are emitted only from the strictest Over 7-8 / Under 2-1 qualification band.
+- Risk remains a maximum eligible envelope. The existing current-signal evidence and execution gates must still prove the selected contract; no risk level forces a trade.
+
+## Fresh-signal one-step recovery
+
+- Systematic recovery may arm only when the selected target's configured money-management trigger actually fires.
+- In Auto Mode, when an After Loss Martingale trigger fires while total session P/L remains positive, the next fresh qualified signal receives exactly one Martingale application. Settlement then hard-resets all recovery stake state to current base stake, whether that one recovery contract wins or loses.
+- When the triggering loss leaves total session P/L non-positive, the existing cumulative recovery completion rule remains intact.
 
 ## Current architecture audit and protected extension boundary
 
@@ -2577,7 +2607,10 @@ Baseline evidence before implementation:
 - Auto permits one active contract and one normal execution round per fresh qualification. Authoritative settlement returns the same session to scanning unless Stop, Take Profit, Stop Loss, or an existing hard stop ends it.
 - Auto Start keeps the existing execution drawer closed. The first accepted purchase reveals it once; later scanning and settlement events do not reopen or refocus it.
 - Auto scanning audio is bound to genuine scanning/evaluating state, while WIN/LOSS audio is emitted only from authoritative settlement.
-- The Review surface shows the inherited history size and enabled market groups so Auto's scan scope is not hidden.
+- The active Auto surface is focused on the scanner, compact telemetry, Stop, and an explicit Trend `Active`/`Off` indicator. Live Markets and Activity Log remain available as collapsed sections.
+- The Review surface shows the inherited history size and Manual market-group scope so Auto's scan scope is not hidden or duplicated.
+- Auto risk policy `apd-auto-qualification-v2` implements the Low, Medium, and High envelopes and reserves Over 5 / Under 4 for the strictest qualification band.
+- Systematic recovery now respects the configured MM activation trigger. A positive-session After Loss Martingale applies once on the next fresh qualified signal and resets to base immediately after that settlement.
 - Once opened, the APD workspace remains mounted across non-Home application tabs so its single runtime, workers, subscriptions, recovery state, and accepted-contract settlement ownership survive navigation. Home remains the deliberate teardown boundary.
 
 ## Intentionally preserved

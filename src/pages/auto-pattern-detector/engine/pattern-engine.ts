@@ -130,6 +130,10 @@ export class APDPatternEngine {
             .map(pattern => ({ ...pattern, context: [...pattern.context], distribution: [...pattern.distribution] }));
     }
 
+    getTicks(): APDTick[] {
+        return this.history.toArray().map(tick => ({ ...tick }));
+    }
+
     getTickCount(): number {
         return this.history.size();
     }

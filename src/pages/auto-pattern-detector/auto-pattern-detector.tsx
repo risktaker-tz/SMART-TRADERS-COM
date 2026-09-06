@@ -38,6 +38,7 @@ import {
     type APDAutoModeConfig,
     buildAutoModeRuntimeConfig,
     loadAPDAutoModeConfig,
+    mergeAPDAutoModeConfig,
     saveAPDAutoModeConfig,
     validateAPDAutoModeConfig,
 } from './auto-mode';
@@ -326,7 +327,8 @@ const AutoPatternDetector = mobxObserver(() => {
     const configErrors = useMemo(() => validateAPDConfig(config), [config]);
     const autoConfigErrors = useMemo(() => validateAPDAutoModeConfig(autoConfig, config), [autoConfig, config]);
     const enabledAutoMarketGroups = useMemo(
-        () => APD_MARKET_GROUP_OPTIONS.filter(option => config.marketGroups[option.value]).map(option => option.label),
+        () =>
+            APD_MARKET_GROUP_OPTIONS.filter(option => config.marketGroups[option.value]).map(option => option.label),
         [config.marketGroups]
     );
     const armedPatterns = useMemo(
@@ -1017,6 +1019,18 @@ const AutoPatternDetector = mobxObserver(() => {
         setError('');
     };
 
+    const handleAutoLiveTrendFilterChange = (enabled: boolean) => {
+        if (activeRunModeRef.current !== 'auto' || !runtimeRef.current?.setTrendFilterEnabled(enabled)) {
+            setError('Digit Trend Filter can only change while Auto APD is scanning without an active contract.');
+            return;
+        }
+        setAutoConfig(current => mergeAPDAutoModeConfig({ ...current, trendFilterEnabled: enabled }));
+        if (activeRunConfigRef.current) {
+            activeRunConfigRef.current = { ...activeRunConfigRef.current, trendFilterEnabled: enabled };
+        }
+        setError('');
+    };
+
     const visibleConfigErrors = operatingMode === 'auto' ? autoConfigErrors : configErrors;
     const trendFilterActive = isRunning
         ? Boolean(
@@ -1033,6 +1047,42 @@ const AutoPatternDetector = mobxObserver(() => {
         operatingMode === 'auto' &&
         activeRunMode === 'auto' &&
         (isRunning || summary.markets.length > 0 || summary.totalTrades > 0);
+    const liveMarketsTable = (
+        <div className='apd-market-table' role='table'>
+            <div className='apd-market-table__head' role='row'>
+                <span>Market</span>
+                <span>Ticks</span>
+                <span>Digit</span>
+                <span>State</span>
+                <span>Trend Type</span>
+                <span>Best pattern</span>
+            </div>
+            {summary.markets.length ? (
+                summary.markets.map(market => {
+                    const best = market.patterns[0];
+                    return (
+                        <div className='apd-market-table__row' role='row' key={market.symbol}>
+                            <span>
+                                <strong>{market.displayName}</strong>
+                                <small>{market.symbol}</small>
+                            </span>
+                            <span>{market.tickCount}</span>
+                            <span className='apd-digit'>{market.latestDigit ?? '-'}</span>
+                            <span>{market.state.replace('_', ' ')}</span>
+                            <span>{trendFilterActive ? formatTrendType(market.trend) : 'Off'}</span>
+                            <span>
+                                {best
+                                    ? `${best.target.label} via ${best.trigger} · ${(best.confidence * 100).toFixed(1)}%`
+                                    : 'Scanning'}
+                            </span>
+                        </div>
+                    );
+                })
+            ) : (
+                <div className='apd-empty'>Start APD to initialize independent market workers.</div>
+            )}
+        </div>
+    );
 
     return (
         <main className='apd-workspace'>
@@ -1086,7 +1136,7 @@ const AutoPatternDetector = mobxObserver(() => {
                 </div>
             )}
 
-            {(operatingMode === 'manual' || showAutoSessionData) && (
+            {operatingMode === 'manual' && (
             <section className='apd-metrics' aria-label='APD session status'>
                 <div>
                     <span>Markets</span>
@@ -2671,10 +2721,11 @@ const AutoPatternDetector = mobxObserver(() => {
                     enabledMarketGroups={enabledAutoMarketGroups}
                     onStart={() => void handleStart('auto')}
                     onStop={handleStop}
+                    onLiveTrendFilterChange={handleAutoLiveTrendFilterChange}
                 />
             )}
 
-            {(operatingMode === 'manual' || showAutoSessionData) && (
+            {operatingMode === 'manual' && (
             <section className='apd-section'>
                 <div className='apd-section__heading'>
                     <div>
@@ -2683,41 +2734,22 @@ const AutoPatternDetector = mobxObserver(() => {
                     </div>
                     <span>{summary.markets.filter(market => market.state !== 'disconnected').length} connected</span>
                 </div>
-                <div className='apd-market-table' role='table'>
-                    <div className='apd-market-table__head' role='row'>
-                        <span>Market</span>
-                        <span>Ticks</span>
-                        <span>Digit</span>
-                        <span>State</span>
-                        <span>Trend Type</span>
-                        <span>Best pattern</span>
-                    </div>
-                    {summary.markets.length ? (
-                        summary.markets.map(market => {
-                            const best = market.patterns[0];
-                            return (
-                                <div className='apd-market-table__row' role='row' key={market.symbol}>
-                                    <span>
-                                        <strong>{market.displayName}</strong>
-                                        <small>{market.symbol}</small>
-                                    </span>
-                                    <span>{market.tickCount}</span>
-                                    <span className='apd-digit'>{market.latestDigit ?? '-'}</span>
-                                    <span>{market.state.replace('_', ' ')}</span>
-                                    <span>{trendFilterActive ? formatTrendType(market.trend) : 'Off'}</span>
-                                    <span>
-                                        {best
-                                            ? `${best.target.label} via ${best.trigger} · ${(best.confidence * 100).toFixed(1)}%`
-                                            : 'Scanning'}
-                                    </span>
-                                </div>
-                            );
-                        })
-                    ) : (
-                        <div className='apd-empty'>Start APD to initialize independent market workers.</div>
-                    )}
-                </div>
+                {liveMarketsTable}
             </section>
+            )}
+
+            {showAutoSessionData && (
+                <details className='apd-section apd-section--auto-markets'>
+                    <summary>
+                        <span>
+                            <Activity size={20} /> Live Markets
+                        </span>
+                        <strong>
+                            {summary.markets.filter(market => market.state !== 'disconnected').length} connected
+                        </strong>
+                    </summary>
+                    {liveMarketsTable}
+                </details>
             )}
 
             {(operatingMode === 'manual' || showAutoSessionData) && (

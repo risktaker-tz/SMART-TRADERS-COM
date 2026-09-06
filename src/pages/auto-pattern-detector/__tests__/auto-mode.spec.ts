@@ -64,33 +64,35 @@ describe('APD guided Auto Mode policy', () => {
         expect(getAutoExecutionCandidates('over', 3)).toEqual([0, 1]);
         expect(getAutoExecutionCandidates('over', 4)).toEqual([0, 1, 2, 3]);
         expect(getAutoExecutionCandidates('over', 5)).toEqual([1, 2, 3]);
-        expect(getAutoExecutionCandidates('over', 6)).toEqual([1, 2, 3]);
-        expect(getAutoExecutionCandidates('over', 7)).toEqual([3]);
-        expect(getAutoExecutionCandidates('over', 8)).toEqual([3]);
+        expect(getAutoExecutionCandidates('over', 6)).toEqual([1, 2, 3, 4]);
+        expect(getAutoExecutionCandidates('over', 7)).toEqual([3, 4, 5]);
+        expect(getAutoExecutionCandidates('over', 8)).toEqual([3, 4, 5]);
     });
 
     it('mirrors the qualification and execution barriers for Under', () => {
         expect(getAutoExecutionCandidates('under', 6)).toEqual([9, 8]);
         expect(getAutoExecutionCandidates('under', 5)).toEqual([9, 8, 7, 6]);
         expect(getAutoExecutionCandidates('under', 4)).toEqual([8, 7, 6]);
-        expect(getAutoExecutionCandidates('under', 3)).toEqual([8, 7, 6]);
-        expect(getAutoExecutionCandidates('under', 2)).toEqual([6]);
-        expect(getAutoExecutionCandidates('under', 1)).toEqual([6]);
+        expect(getAutoExecutionCandidates('under', 3)).toEqual([8, 7, 6, 5]);
+        expect(getAutoExecutionCandidates('under', 2)).toEqual([6, 5, 4]);
+        expect(getAutoExecutionCandidates('under', 1)).toEqual([6, 5, 4]);
     });
 
     it('intersects generated candidates with the selected risk ceiling', () => {
-        expect(getAutoRiskEnvelope('over', 'low')).toEqual([0, 1]);
-        expect(getAutoRiskEnvelope('under', 'low')).toEqual([9, 8]);
-        expect(getAutoRiskEnvelope('over', 'medium')).toEqual([0, 1, 2, 3]);
-        expect(getAutoRiskEnvelope('under', 'high')).toEqual([9, 8, 7, 6, 5, 4, 3]);
+        expect(getAutoRiskEnvelope('over', 'low')).toEqual([0, 1, 2]);
+        expect(getAutoRiskEnvelope('under', 'low')).toEqual([9, 8, 7]);
+        expect(getAutoRiskEnvelope('over', 'medium')).toEqual([2, 3]);
+        expect(getAutoRiskEnvelope('under', 'medium')).toEqual([7, 6]);
+        expect(getAutoRiskEnvelope('over', 'high')).toEqual([2, 3, 4, 5]);
+        expect(getAutoRiskEnvelope('under', 'high')).toEqual([7, 6, 5, 4]);
 
         const lowTargets = buildAutoModePredictions({ ...DEFAULT_APD_AUTO_MODE_CONFIG, riskPreference: 'low' });
         expect(new Set(lowTargets.map(target => target.kind))).toEqual(new Set(['over', 'under']));
         expect(lowTargets.every(target => target.kind === 'over' || target.kind === 'under')).toBe(true);
-        expect(lowTargets.filter(target => target.kind === 'over').every(target => Number(target.barrier) <= 1)).toBe(
+        expect(lowTargets.filter(target => target.kind === 'over').every(target => Number(target.barrier) <= 2)).toBe(
             true
         );
-        expect(lowTargets.filter(target => target.kind === 'under').every(target => Number(target.barrier) >= 8)).toBe(
+        expect(lowTargets.filter(target => target.kind === 'under').every(target => Number(target.barrier) >= 7)).toBe(
             true
         );
     });
@@ -105,6 +107,17 @@ describe('APD guided Auto Mode policy', () => {
         expect(runtime.trendFilterEnabled).toBe(false);
         expect(runtime.recoveryEnabled).toBe(false);
         expect(runtime.predictions.every(target => target.kind === 'over' || target.kind === 'under')).toBe(true);
+    });
+
+    it('uses the existing Manual market-group scope without creating a second Auto scope', () => {
+        const manual = {
+            ...DEFAULT_APD_CONFIG,
+            marketGroups: { ...DEFAULT_APD_CONFIG.marketGroups, jump_indices: false },
+        };
+        const runtime = buildAutoModeRuntimeConfig(DEFAULT_APD_AUTO_MODE_CONFIG, manual);
+
+        expect(runtime.marketGroups.jump_indices).toBe(false);
+        expect(runtime.marketGroups.daily_reset_indices).toBe(true);
     });
 
     it('uses the safer eligible barrier as the deterministic tie breaker', () => {
