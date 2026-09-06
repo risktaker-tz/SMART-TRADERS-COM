@@ -2538,7 +2538,7 @@ Auto Mode keeps the existing Summary / Transactions / Journal drawer closed unti
 ## Focused live scanner
 
 - The final active Auto surface hides guided setup details and presents only the scanning/execution state, compact telemetry, Stop, and the live Trend control.
-- Scanning audio loops while the runtime is warming, scanning, or evaluating. It pauses for an accepted execution and resumes only after authoritative settlement returns the runtime to scanning.
+- Scanning audio plays once when the runtime enters warming, scanning, or evaluating. It pauses for an accepted execution and may play once again only after authoritative settlement returns the runtime to scanning.
 - Existing WIN/LOSS notification behavior remains authoritative and unchanged.
 - Live Markets remains available beneath the scanner as a collapsed section. Expanding it reveals the canonical runtime table; it performs no duplicate calculation or subscription.
 - Market groups are not configured a second time in Auto setup. Auto inherits the existing Manual APD market-group scope and shows that inherited scope on Review.
