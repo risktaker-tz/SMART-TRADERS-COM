@@ -45,7 +45,7 @@ export type APDAutoQualificationBand = {
 };
 
 export const APD_AUTO_MODE_STORAGE_KEY = 'digit_auto_pattern_detector_auto_mode_v1';
-export const APD_AUTO_POLICY_VERSION = 'apd-auto-qualification-v2';
+export const APD_AUTO_POLICY_VERSION = 'apd-auto-qualification-v3';
 
 const DEFAULT_AUTO_MM: APDMoneyManagementConfig = {
     enabled: false,
@@ -202,7 +202,7 @@ export const getAutoExecutionCandidates = (kind: 'over' | 'under', qualification
 
 export const getAutoRiskEnvelope = (kind: 'over' | 'under', riskPreference: APDAutoRiskPreference): number[] => {
     const overBarriers =
-        riskPreference === 'low' ? [0, 1, 2] : riskPreference === 'medium' ? [2, 3] : [2, 3, 4, 5];
+        riskPreference === 'low' ? [0, 1, 2] : riskPreference === 'medium' ? [1, 2, 3, 4] : [2, 3, 4, 5];
     return kind === 'over' ? overBarriers : overBarriers.map(mirrorUnderBarrier).sort((left, right) => right - left);
 };
 
@@ -274,6 +274,14 @@ const getBarrierRisk = (signal: APDSignal): number => {
     return signal.target.kind === 'under' ? 9 - barrier : barrier;
 };
 
+const getRiskPreferenceTier = (signal: APDSignal, riskPreference: APDAutoRiskPreference): number => {
+    const barrierRisk = getBarrierRisk(signal);
+    if (riskPreference === 'low') return barrierRisk <= 2 ? 0 : 1;
+    if (barrierRisk === 2 || barrierRisk === 3) return 0;
+    if (riskPreference === 'medium') return barrierRisk === 1 ? 1 : 2;
+    return barrierRisk === 4 ? 1 : 2;
+};
+
 export const scoreAutoModeSignal = (signal: APDSignal, now = Date.now()): number => {
     const qualificationBarrier = getQualificationBarrier(signal);
     const qualificationStrictness =
@@ -291,9 +299,17 @@ export const scoreAutoModeSignal = (signal: APDSignal, now = Date.now()): number
     );
 };
 
-export const compareAutoModeSignals = (left: APDSignal, right: APDSignal, now = Date.now()): number => {
+export const compareAutoModeSignals = (
+    left: APDSignal,
+    right: APDSignal,
+    now = Date.now(),
+    riskPreference: APDAutoRiskPreference = 'low'
+): number => {
     const scoreDifference = scoreAutoModeSignal(right, now) - scoreAutoModeSignal(left, now);
     if (Math.abs(scoreDifference) > 0.015) return scoreDifference;
+    const preferenceDifference =
+        getRiskPreferenceTier(left, riskPreference) - getRiskPreferenceTier(right, riskPreference);
+    if (preferenceDifference !== 0) return preferenceDifference;
     const safetyDifference = getBarrierRisk(left) - getBarrierRisk(right);
     if (safetyDifference !== 0) return safetyDifference;
     const qualificationDifference = getQualificationBarrier(right) - getQualificationBarrier(left);

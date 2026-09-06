@@ -81,8 +81,8 @@ describe('APD guided Auto Mode policy', () => {
     it('intersects generated candidates with the selected risk ceiling', () => {
         expect(getAutoRiskEnvelope('over', 'low')).toEqual([0, 1, 2]);
         expect(getAutoRiskEnvelope('under', 'low')).toEqual([9, 8, 7]);
-        expect(getAutoRiskEnvelope('over', 'medium')).toEqual([2, 3]);
-        expect(getAutoRiskEnvelope('under', 'medium')).toEqual([7, 6]);
+        expect(getAutoRiskEnvelope('over', 'medium')).toEqual([1, 2, 3, 4]);
+        expect(getAutoRiskEnvelope('under', 'medium')).toEqual([8, 7, 6, 5]);
         expect(getAutoRiskEnvelope('over', 'high')).toEqual([2, 3, 4, 5]);
         expect(getAutoRiskEnvelope('under', 'high')).toEqual([7, 6, 5, 4]);
 
@@ -133,5 +133,36 @@ describe('APD guided Auto Mode policy', () => {
         expect([underSix, underEight].sort((left, right) => compareAutoModeSignals(left, right, now))[0].id).toBe(
             'under-eight'
         );
+    });
+
+    it('prefers each selected mode normal range while retaining qualified advanced barriers', () => {
+        const now = 10_000;
+        const overOne = makeSignal({ id: 'over-one', kind: 'over', qualification: 6, execution: 1 });
+        const overTwo = makeSignal({ id: 'over-two', kind: 'over', qualification: 6, execution: 2 });
+        const overFour = makeSignal({ id: 'over-four', kind: 'over', qualification: 6, execution: 4 });
+        const overFive = makeSignal({ id: 'over-five', kind: 'over', qualification: 7, execution: 5 });
+        const underEight = makeSignal({ id: 'under-eight', kind: 'under', qualification: 3, execution: 8 });
+        const underSeven = makeSignal({ id: 'under-seven', kind: 'under', qualification: 3, execution: 7 });
+        const underFive = makeSignal({ id: 'under-five', kind: 'under', qualification: 3, execution: 5 });
+        const underFour = makeSignal({ id: 'under-four', kind: 'under', qualification: 2, execution: 4 });
+
+        expect(
+            [overFour, overOne, overTwo].sort((left, right) => compareAutoModeSignals(left, right, now, 'medium'))[0]
+                .id
+        ).toBe('over-two');
+        expect(
+            [underFive, underEight, underSeven].sort((left, right) =>
+                compareAutoModeSignals(left, right, now, 'medium')
+            )[0].id
+        ).toBe('under-seven');
+        expect(
+            [overFive, overFour, overTwo].sort((left, right) => compareAutoModeSignals(left, right, now, 'high'))[0]
+                .id
+        ).toBe('over-two');
+        expect(
+            [underFour, underFive, underSeven].sort((left, right) =>
+                compareAutoModeSignals(left, right, now, 'high')
+            )[0].id
+        ).toBe('under-seven');
     });
 });

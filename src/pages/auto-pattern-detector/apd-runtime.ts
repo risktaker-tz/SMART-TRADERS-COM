@@ -881,7 +881,7 @@ export class APDRuntime {
             .filter(signal => this.isSessionActive(signal.sessionId))
             .sort((left, right) =>
                 this.config?.runtimeMode === 'auto'
-                    ? compareAutoModeSignals(left, right, now)
+                    ? compareAutoModeSignals(left, right, now, this.config.autoRiskPreference ?? 'low')
                     : this.signalPriority(right) - this.signalPriority(left) || right.createdAt - left.createdAt
             );
         signals.forEach(signal => void this.executeSignal(signal, 1));
