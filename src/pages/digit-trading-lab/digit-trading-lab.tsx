@@ -906,6 +906,15 @@ const DigitTradingLabInner = () => {
             }
             state.revision += 1;
             updateResult(state);
+            if (
+                matchesScannerSelectedSymbolRef.current === state.symbol
+                && runningLoopRef.current.matches_tool
+                && !matchesSequencePlanRef.current
+                && !purchaseInFlightRef.current.matches_tool
+                && !sessionsRef.current.matches_tool.isWaitingForSettlement
+            ) {
+                scheduleTrade('matches_tool', runGenerationRef.current.matches_tool, 0);
+            }
         };
 
         const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
@@ -1016,6 +1025,7 @@ const DigitTradingLabInner = () => {
         digitMarkets,
         matchesScannerEnabled,
         matchesScannerMarketGroups,
+        scheduleTrade,
         tickCount,
     ]);
 
@@ -3016,6 +3026,18 @@ const DigitTradingLabInner = () => {
 
     fireTradeRef.current = fireTrade;
 
+    useEffect(() => {
+        if (
+            sessions.matches_tool.isRunning
+            && !matchesScannerSelectedSymbolRef.current
+            && !matchesSequencePlanRef.current
+            && !purchaseInFlightRef.current.matches_tool
+            && !sessionsRef.current.matches_tool.isWaitingForSettlement
+        ) {
+            scheduleTrade('matches_tool', runGenerationRef.current.matches_tool, 0);
+        }
+    }, [quotes, scheduleTrade, sessions.matches_tool.isRunning]);
+
     // Start trading
     const startTrading = useCallback((ct: DigitContractType) => {
         const config = configsRef.current[ct];
@@ -4859,6 +4881,7 @@ const MatchesToolWorkspace = ({
                         <div key={digit} className='dtl__matches-digit-cell'>
                             {latestDigit === digit && (
                                 <Icon
+                                    key={`latest-${distribution.revision}`}
                                     icon='IcChevronDown'
                                     className='dtl__matches-digit-pointer'
                                     aria-label={`Latest digit ${digit}`}
