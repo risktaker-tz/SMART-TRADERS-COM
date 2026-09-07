@@ -449,6 +449,12 @@ type MatchesScannerSelection = {
     recentDigits: number[];
 };
 
+type MatchesSequencePlan = {
+    symbol: string;
+    barrierDigit: number;
+    rankedBarrierResolved: boolean;
+};
+
 // --------------- Drawer integration helpers ---------------
 // These emit the same observer events that XML bots use, so the RunPanel drawer
 // (Summary, Transactions, Journal tabs) shows lab trades just like a real bot.
@@ -813,6 +819,7 @@ const DigitTradingLabInner = () => {
     const matchesScannerSelectedSymbolRef = useRef<string | null>(null);
     const matchesSequenceAttemptsRef = useRef(0);
     const matchesLastTriggerRevisionRef = useRef(-1);
+    const matchesSequencePlanRef = useRef<MatchesSequencePlan | null>(null);
 
     useEffect(() => {
         let active = true;
@@ -1056,6 +1063,7 @@ const DigitTradingLabInner = () => {
     }, []);
 
     const selectMatchesScannerMarket = useCallback((result: MatchesScannerResult) => {
+        if (runningLoopRef.current.matches_tool) return;
         matchesScannerSelectedSymbolRef.current = result.symbol;
         const selectedData = matchesScannerDataRef.current[result.symbol];
         if (selectedData) setMatchesScannerSelection(selectedData);
@@ -1064,6 +1072,7 @@ const DigitTradingLabInner = () => {
         setSelectedMarketSymbol(result.symbol);
         matchesLastTriggerRevisionRef.current = -1;
         matchesSequenceAttemptsRef.current = 0;
+        matchesSequencePlanRef.current = null;
         chart_store?.onSymbolChange(result.symbol);
         if (
             result.qualifies
@@ -1081,6 +1090,8 @@ const DigitTradingLabInner = () => {
             || !config.matchesScannerEnabled
             || !config.matchesScannerAutoExecute
         ) return;
+
+        if (runningLoopRef.current.matches_tool) return;
 
         const selectedResult = matchesScannerResults.find(
             result => result.symbol === matchesScannerSelectedSymbolRef.current,
@@ -1952,54 +1963,69 @@ const DigitTradingLabInner = () => {
 
         if (ct === 'matches_tool') {
             if (matchesSequenceAttemptsRef.current >= Math.max(1, config.matchesMaximumRuns)) return;
-            const scannerData = matchesScannerDataRef.current[tradeSymbol];
-            const useScannerSnapshot = matchesScannerSelectedSymbolRef.current === tradeSymbol
-                && scannerData?.snapshot.sampleSize >= Math.max(1, tickCount);
-            const snapshot = useScannerSnapshot
-                ? scannerData.snapshot
-                : createMatchesDistribution(digitsRef.current, tickCount, quoteRevisionRef.current, Date.now());
-            const latestDigit = useScannerSnapshot
-                ? scannerData.lastDigit
-                : digitsRef.current[digitsRef.current.length - 1] ?? null;
-            const revision = useScannerSnapshot ? scannerData.snapshot.revision : quoteRevisionRef.current;
-            const triggerDigit = resolveMatchesDigit({
-                mode: config.matchesEntryMode,
-                digit: config.matchesEntryDigit,
-                rank: config.matchesEntryRank,
-            }, snapshot);
-            const barrierDigit = resolveMatchesDigit({
-                mode: config.matchesBarrierMode,
-                digit: config.matchesBarrierDigit,
-                rank: config.matchesBarrierRank,
-            }, snapshot);
-            const scannerRankA = resolveMatchesRank(snapshot, config.matchesScannerRankA);
-            const scannerRankB = resolveMatchesRank(snapshot, config.matchesScannerRankB);
-            const currentScannerGap = scannerRankA && scannerRankB
-                ? Math.abs(scannerRankA.percentage - scannerRankB.percentage)
-                : Number.POSITIVE_INFINITY;
-            const scannerRangeIsCurrent = isMatchesGapWithinRange(
-                currentScannerGap,
-                config.matchesScannerMinimumTolerance,
-                config.matchesScannerTolerance,
-            );
-            const scannerDriftIsSafe = currentScannerGap <= config.matchesAbortTolerance + 1e-9;
-            if (
-                snapshot.sampleSize < Math.max(1, tickCount)
-                || latestDigit === null
-                || triggerDigit === null
-                || barrierDigit === null
-                || (useScannerSnapshot && config.matchesScannerAutoExecute && !scannerRangeIsCurrent)
-                || (useScannerSnapshot && config.matchesAbortOnToleranceDrift && !scannerDriftIsSafe)
-                || revision <= matchesLastTriggerRevisionRef.current
-                || latestDigit !== triggerDigit
-            ) {
-                if (!isFast) scheduleTrade(ct, generation, 100);
-                return;
+            const lockedPlan = isContinuous ? matchesSequencePlanRef.current : null;
+            if (lockedPlan) {
+                tradeSymbol = lockedPlan.symbol;
+                currentBarrier = lockedPlan.barrierDigit;
+                rankedBarrierResolved = lockedPlan.rankedBarrierResolved;
+                prediction = 'matches';
+            } else {
+                const scannerData = matchesScannerDataRef.current[tradeSymbol];
+                const useScannerSnapshot = matchesScannerSelectedSymbolRef.current === tradeSymbol
+                    && scannerData?.snapshot.sampleSize >= Math.max(1, tickCount);
+                const snapshot = useScannerSnapshot
+                    ? scannerData.snapshot
+                    : createMatchesDistribution(digitsRef.current, tickCount, quoteRevisionRef.current, Date.now());
+                const latestDigit = useScannerSnapshot
+                    ? scannerData.lastDigit
+                    : digitsRef.current[digitsRef.current.length - 1] ?? null;
+                const revision = useScannerSnapshot ? scannerData.snapshot.revision : quoteRevisionRef.current;
+                const triggerDigit = resolveMatchesDigit({
+                    mode: config.matchesEntryMode,
+                    digit: config.matchesEntryDigit,
+                    rank: config.matchesEntryRank,
+                }, snapshot);
+                const barrierDigit = resolveMatchesDigit({
+                    mode: config.matchesBarrierMode,
+                    digit: config.matchesBarrierDigit,
+                    rank: config.matchesBarrierRank,
+                }, snapshot);
+                const scannerRankA = resolveMatchesRank(snapshot, config.matchesScannerRankA);
+                const scannerRankB = resolveMatchesRank(snapshot, config.matchesScannerRankB);
+                const currentScannerGap = scannerRankA && scannerRankB
+                    ? Math.abs(scannerRankA.percentage - scannerRankB.percentage)
+                    : Number.POSITIVE_INFINITY;
+                const scannerRangeIsCurrent = isMatchesGapWithinRange(
+                    currentScannerGap,
+                    config.matchesScannerMinimumTolerance,
+                    config.matchesScannerTolerance,
+                );
+                const scannerDriftIsSafe = currentScannerGap <= config.matchesAbortTolerance + 1e-9;
+                if (
+                    snapshot.sampleSize < Math.max(1, tickCount)
+                    || latestDigit === null
+                    || triggerDigit === null
+                    || barrierDigit === null
+                    || (useScannerSnapshot && config.matchesScannerAutoExecute && !scannerRangeIsCurrent)
+                    || (useScannerSnapshot && config.matchesAbortOnToleranceDrift && !scannerDriftIsSafe)
+                    || revision <= matchesLastTriggerRevisionRef.current
+                    || latestDigit !== triggerDigit
+                ) {
+                    if (!isFast) scheduleTrade(ct, generation, 100);
+                    return;
+                }
+                matchesLastTriggerRevisionRef.current = revision;
+                currentBarrier = barrierDigit;
+                prediction = 'matches';
+                rankedBarrierResolved = config.matchesBarrierMode === 'ranked';
+                if (isContinuous) {
+                    matchesSequencePlanRef.current = {
+                        symbol: tradeSymbol,
+                        barrierDigit,
+                        rankedBarrierResolved,
+                    };
+                }
             }
-            matchesLastTriggerRevisionRef.current = revision;
-            currentBarrier = barrierDigit;
-            prediction = 'matches';
-            rankedBarrierResolved = config.matchesBarrierMode === 'ranked';
         }
 
         if (
@@ -2944,7 +2970,9 @@ const DigitTradingLabInner = () => {
                     ) &&
                     latestSpeed !== 'fast'
                 ) {
-                    const tickDelay = getTickDelay(latestSpeed);
+                    const tickDelay = ct === 'matches_tool' && matchesSequencePlanRef.current
+                        ? 0
+                        : getTickDelay(latestSpeed);
                     scheduleTrade(ct, generation, tickDelay);
                 }
             },
@@ -3041,7 +3069,11 @@ const DigitTradingLabInner = () => {
         if (ct === 'matches_differs') autoConditionResultRef.current = null;
         if (ct === 'matches_tool') {
             matchesSequenceAttemptsRef.current = 0;
-            matchesLastTriggerRevisionRef.current = -1;
+            const selectedScannerData = matchesScannerSelectedSymbolRef.current
+                ? matchesScannerDataRef.current[matchesScannerSelectedSymbolRef.current]
+                : null;
+            matchesLastTriggerRevisionRef.current = selectedScannerData?.snapshot.revision ?? quoteRevisionRef.current;
+            matchesSequencePlanRef.current = null;
         }
         if (ct === 'strategy_builder') {
             lastStrategySignalRef.current = {};
@@ -3155,6 +3187,7 @@ const DigitTradingLabInner = () => {
         if (ct === 'matches_differs') autoConditionResultRef.current = null;
         if (ct === 'matches_tool') {
             matchesLastTriggerRevisionRef.current = -1;
+            matchesSequencePlanRef.current = null;
         }
         if (ct === 'matches_differs') {
             autoScannerCleanupRef.current();
@@ -4759,17 +4792,13 @@ const MatchesToolWorkspace = ({
         ...option,
         resolved: resolveMatchesRank(distribution, option.value),
     }));
-    const distributionToneByDigit = useMemo(() => {
-        const tones = new Map<number, string>();
-        (['most_1', 'most_2', 'most_3'] as MatchesRank[]).forEach((rank, index) => {
-            const resolved = resolveMatchesRank(distribution, rank);
-            if (resolved) tones.set(resolved.digit, `most-${index + 1}`);
-        });
-        (['least_1', 'least_2', 'least_3'] as MatchesRank[]).forEach((rank, index) => {
-            const resolved = resolveMatchesRank(distribution, rank);
-            if (resolved && !tones.has(resolved.digit)) tones.set(resolved.digit, `least-${index + 1}`);
-        });
-        return tones;
+    const distributionRankByDigit = useMemo(() => {
+        const ranks = new Map<number, number>();
+        distribution.percentages
+            .map((percentage, digit) => ({ digit, percentage }))
+            .sort((left, right) => right.percentage - left.percentage || left.digit - right.digit)
+            .forEach((item, index) => ranks.set(item.digit, index + 1));
+        return ranks;
     }, [distribution]);
     const mdItems = currentDigits.slice(-10).map(digit => ({
         letter: digit === barrierDigit ? 'M' : 'D',
@@ -4838,7 +4867,7 @@ const MatchesToolWorkspace = ({
                             <div
                                 className={classNames(
                                     'dtl__matches-digit',
-                                    `dtl__matches-digit--${distributionToneByDigit.get(digit) || 'neutral'}`,
+                                    `dtl__matches-digit--rank-${distributionRankByDigit.get(digit) || 10}`,
                                     { 'dtl__matches-digit--latest': latestDigit === digit },
                                 )}
                             >
@@ -4925,7 +4954,11 @@ const MatchesToolWorkspace = ({
                                     'dtl__matches-result--selected': isSelected,
                                 })}
                                 aria-pressed={isSelected}
-                                onClick={() => onSelectScannerMarket(result)}
+                                disabled={isRunning}
+                                onClick={event => {
+                                    event.currentTarget.blur();
+                                    onSelectScannerMarket(result);
+                                }}
                             >
                                 <span className='dtl__matches-result-market'>{result.displayName}</span>
                                 <span>A: {result.rankADigit} · {result.rankAPercentage.toFixed(1)}%</span>
@@ -4940,18 +4973,31 @@ const MatchesToolWorkspace = ({
                 </div>
             </MatchesToolFold>
 
-            <MatchesToolFold title='Markets to Monitor' subtitle='APD market categories' defaultOpen={false}>
+            <MatchesToolFold
+                title='Markets to Monitor'
+                subtitle={`${APD_MARKET_GROUP_OPTIONS.filter(option => config.matchesScannerMarketGroups[option.value] !== false).length} of ${APD_MARKET_GROUP_OPTIONS.length} categories selected`}
+                defaultOpen={false}
+            >
                 <div className='dtl__matches-category-grid'>
-                    {APD_MARKET_GROUP_OPTIONS.map(option => (
-                        <label key={option.value} className='dtl__matches-category'>
-                            <input
-                                type='checkbox'
-                                checked={config.matchesScannerMarketGroups[option.value] !== false}
-                                onChange={event => updateMarketGroup(option.value, event.target.checked)}
-                            />
-                            <span>{option.label}</span>
-                        </label>
-                    ))}
+                    {APD_MARKET_GROUP_OPTIONS.map(option => {
+                        const checked = config.matchesScannerMarketGroups[option.value] !== false;
+                        return (
+                            <label
+                                key={option.value}
+                                className={classNames('dtl__matches-category', {
+                                    'dtl__matches-category--checked': checked,
+                                })}
+                            >
+                                <input
+                                    type='checkbox'
+                                    checked={checked}
+                                    disabled={isRunning}
+                                    onChange={event => updateMarketGroup(option.value, event.target.checked)}
+                                />
+                                <span>{option.label}</span>
+                            </label>
+                        );
+                    })}
                 </div>
             </MatchesToolFold>
         </>

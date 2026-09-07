@@ -47,12 +47,22 @@ describe('Trading Lab entry condition', () => {
         expect(config.matchesBarrierMode).toBe('ranked');
         expect(config.matchesBarrierRank).toBe('most_2');
         expect(config.matchesMaximumRuns).toBe(4);
+        expect(config.executionMode).toBe('continuous');
         expect(config.matchesScannerMinimumTolerance).toBe(0.1);
         expect(config.matchesScannerTolerance).toBe(0.2);
         expect(config.matchesScannerEnabled).toBe(false);
         expect(config.matchesScannerAutoExecute).toBe(false);
         expect(config.matchesAbortOnToleranceDrift).toBe(true);
         expect(config.matchesAbortTolerance).toBe(0.3);
+    });
+
+    it('preserves an existing Matches Tool execution-mode preference', () => {
+        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
+            matches_tool: { executionMode: 'conditions' },
+        }));
+
+        expect(loadAllConfigs().matches_tool.executionMode).toBe('conditions');
+        localStorage.removeItem('digit_trading_lab_config');
     });
 
     it('keeps the observed parity independent from the purchased side', () => {
