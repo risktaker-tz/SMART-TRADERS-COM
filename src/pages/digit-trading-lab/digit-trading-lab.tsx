@@ -876,12 +876,16 @@ const DigitTradingLabInner = () => {
                 state.revision,
                 Date.now(),
             );
-            matchesScannerDataRef.current[state.symbol] = {
+            const selection: MatchesScannerSelection = {
                 symbol: state.symbol,
                 snapshot,
                 lastDigit: state.digits[state.digits.length - 1] ?? null,
                 recentDigits: state.digits.slice(-10),
             };
+            matchesScannerDataRef.current[state.symbol] = selection;
+            if (matchesScannerSelectedSymbolRef.current === state.symbol) {
+                setMatchesScannerSelection(selection);
+            }
             const result = buildMatchesScannerResult(
                 state.symbol,
                 state.displayName,
