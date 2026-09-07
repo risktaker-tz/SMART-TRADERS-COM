@@ -820,7 +820,6 @@ const DigitTradingLabInner = () => {
     const matchesSequenceAttemptsRef = useRef(0);
     const matchesLastTriggerRevisionRef = useRef(-1);
     const matchesSequencePlanRef = useRef<MatchesSequencePlan | null>(null);
-    const fireTradeRef = useRef<(ct: DigitContractType) => void>(() => {});
 
     useEffect(() => {
         let active = true;
@@ -877,16 +876,12 @@ const DigitTradingLabInner = () => {
                 state.revision,
                 Date.now(),
             );
-            const selection: MatchesScannerSelection = {
+            matchesScannerDataRef.current[state.symbol] = {
                 symbol: state.symbol,
                 snapshot,
                 lastDigit: state.digits[state.digits.length - 1] ?? null,
                 recentDigits: state.digits.slice(-10),
             };
-            matchesScannerDataRef.current[state.symbol] = selection;
-            if (matchesScannerSelectedSymbolRef.current === state.symbol) {
-                setMatchesScannerSelection(selection);
-            }
             const result = buildMatchesScannerResult(
                 state.symbol,
                 state.displayName,
@@ -911,15 +906,6 @@ const DigitTradingLabInner = () => {
             }
             state.revision += 1;
             updateResult(state);
-            if (
-                matchesScannerSelectedSymbolRef.current === state.symbol
-                && runningLoopRef.current.matches_tool
-                && !matchesSequencePlanRef.current
-                && !purchaseInFlightRef.current.matches_tool
-                && !sessionsRef.current.matches_tool.isWaitingForSettlement
-            ) {
-                fireTradeRef.current('matches_tool');
-            }
         };
 
         const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
@@ -3030,18 +3016,6 @@ const DigitTradingLabInner = () => {
 
     fireTradeRef.current = fireTrade;
 
-    useEffect(() => {
-        if (
-            sessions.matches_tool.isRunning
-            && !matchesScannerSelectedSymbolRef.current
-            && !matchesSequencePlanRef.current
-            && !purchaseInFlightRef.current.matches_tool
-            && !sessionsRef.current.matches_tool.isWaitingForSettlement
-        ) {
-            fireTradeRef.current('matches_tool');
-        }
-    }, [quotes, sessions.matches_tool.isRunning]);
-
     // Start trading
     const startTrading = useCallback((ct: DigitContractType) => {
         const config = configsRef.current[ct];
@@ -4885,7 +4859,6 @@ const MatchesToolWorkspace = ({
                         <div key={digit} className='dtl__matches-digit-cell'>
                             {latestDigit === digit && (
                                 <Icon
-                                    key={`latest-${distribution.revision}`}
                                     icon='IcChevronDown'
                                     className='dtl__matches-digit-pointer'
                                     aria-label={`Latest digit ${digit}`}
