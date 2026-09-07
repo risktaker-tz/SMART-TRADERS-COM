@@ -5,6 +5,7 @@ import {
     matchesPredictionHedgeLandingRule,
     normalizePredictionHedgeCondition,
     normalizePredictionHedgeConfig,
+    normalizePredictionHedgeEntryTrigger,
     parsePredictionHedgeDigitGroup,
     resolveLosingHedgeDirectionChange,
     resolveRankedDigitMatch,
@@ -145,6 +146,21 @@ describe('prediction hedge custom IF conditions', () => {
         expect(legacy.entryTrigger.recoverFirstBeforeRecheckingEntry).toBe(false);
         expect(enabled.recoverFirstBeforeRecheckingEntry).toBe(true);
         expect(enabled.entryTrigger.recoverFirstBeforeRecheckingEntry).toBe(true);
+    });
+
+    it('normalizes the normal-trade rise/fall streak without affecting other trigger modes', () => {
+        expect(
+            normalizePredictionHedgeEntryTrigger({
+                mode: 'rise_fall_streak',
+                riseFallDirection: 'fall',
+                riseFallCount: 4,
+            })
+        ).toMatchObject({
+            mode: 'rise_fall_streak',
+            riseFallDirection: 'fall',
+            riseFallCount: 4,
+        });
+        expect(normalizePredictionHedgeEntryTrigger({ mode: 'unknown' }).mode).toBe('none');
     });
 });
 

@@ -184,7 +184,16 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.purchase = block => {
     }
     return `var BinaryBotSelectedPurchaseContract = ${purchaseContract};
 if (${isNormalTrade}) {
-    ${normalPurchaseCode}
+    var BinaryBotNormalEntryTrigger = window.BinaryBotUniversalEntryTrigger || { mode: 'none' };
+    if (
+        BinaryBotNormalEntryTrigger.mode === 'none' ||
+        Bot.isUniversalEntryTrigger(BinaryBotNormalEntryTrigger)
+    ) {
+        ${normalPurchaseCode}
+    } else {
+        // Yield to the canonical tick stream while the current trigger is not qualified.
+        sleep(window.BinaryBotPrivateFastTickExecutionEnabled ? 0.01 : 0.05);
+    }
 } else {
 var BinaryBotEntryConditionMatched = Bot.isUniversalEntryTrigger(
     window.BinaryBotUniversalEntryTrigger || { mode: 'none' }

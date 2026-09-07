@@ -224,6 +224,54 @@ describe('default bot synchronized entry gate', () => {
     });
 });
 
+describe('normal trade entry triggers', () => {
+    const createEngine = () => {
+        const Engine = Ticks(class {});
+        return new Engine();
+    };
+
+    it('matches only the configured manual digit', () => {
+        const engine = createEngine();
+
+        expect(engine.isUniversalEntryTrigger({ mode: 'last_digit_equals', digit: 7 }, { digits: ['4', '7'] })).toBe(
+            true
+        );
+        expect(engine.isUniversalEntryTrigger({ mode: 'last_digit_equals', digit: 3 }, { digits: ['4', '7'] })).toBe(
+            false
+        );
+    });
+
+    it('ranks exactly the latest 1000 digits and ignores older history', () => {
+        const engine = createEngine();
+        const latestThousand = Array.from({ length: 1000 }, (_, index) => String((index + 1) % 10));
+        const digits = ['9', ...latestThousand];
+
+        expect(
+            engine.isUniversalEntryTrigger(
+                { mode: 'distribution_rank', lookback: 1000, order: 'most', rank: 1 },
+                { digits }
+            )
+        ).toBe(true);
+    });
+
+    it('uses quote movement for rise and fall streak triggers', () => {
+        const engine = createEngine();
+        engine.symbol = 'R_10';
+        engine.$scope = {
+            ticksService: {
+                ticks: new Map([['R_10', [{ quote: 100 }, { quote: 101 }, { quote: 102 }, { quote: 103 }]]]),
+            },
+        };
+
+        expect(
+            engine.isUniversalEntryTrigger({ mode: 'rise_fall_streak', riseFallDirection: 'rise', riseFallCount: 3 })
+        ).toBe(true);
+        expect(
+            engine.isUniversalEntryTrigger({ mode: 'rise_fall_streak', riseFallDirection: 'fall', riseFallCount: 3 })
+        ).toBe(false);
+    });
+});
+
 describe('synchronized sniper window calculations', () => {
     it('requires a positive whole number for X', () => {
         expect(

@@ -10,6 +10,7 @@ import {
     runIrreversibleEvents,
 } from '../../../utils';
 import { defineContract } from '../../images';
+import { serializeNormalEntryTrigger } from './trade_definition_entry_trigger';
 
 window.Blockly.Blocks.trade_definition = {
     init() {
@@ -261,30 +262,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition = block 
             },
         ],
     };
-    const entry_trigger_mode = getFieldValue(entry_trigger_block, 'MODE', 'none');
-    const entry_trigger_config = {
-        mode: entry_trigger_mode,
-        digit: Math.max(0, Math.min(9, Number(getFieldValue(entry_trigger_block, 'DIGIT', 0)) || 0)),
-        lookback: Math.max(
-            1,
-            Math.min(
-                20000,
-                Number(
-                    getFieldValue(
-                        entry_trigger_block,
-                        entry_trigger_mode === 'ranked_group' ? 'GROUP_LOOKBACK' : 'RANK_LOOKBACK',
-                        1000
-                    )
-                ) || 1000
-            )
-        ),
-        order:
-            entry_trigger_mode === 'ranked_group'
-                ? getFieldValue(entry_trigger_block, 'GROUP_ORDER', 'top')
-                : getFieldValue(entry_trigger_block, 'RANK_ORDER', 'most'),
-        rank: Math.max(1, Math.min(10, Number(getFieldValue(entry_trigger_block, 'RANK_INDEX', 1)) || 1)),
-        groupSize: Math.max(2, Math.min(10, Number(getFieldValue(entry_trigger_block, 'GROUP_SIZE', 2)) || 2)),
-    };
+    const entry_trigger_config = serializeNormalEntryTrigger(entry_trigger_block);
 
     const initialization = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'INITIALIZATION');
     const trade_options_statement = window.Blockly.JavaScript.javascriptGenerator.statementToCode(block, 'SUBMARKET');
@@ -309,7 +287,8 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition = block 
         window.BinaryBotDynamicPurchaseContract = '${contract_type}' === 'both' ? undefined : '${contract_type}';
         window.BinaryBotManagedStakeEnabled = ${Boolean(stake_block)};
         window.BinaryBotPredictionHedgeConfig = ${JSON.stringify(hedge_config)};
-        window.BinaryBotUniversalEntryTrigger = ${JSON.stringify(entry_trigger_config)};
+        window.BinaryBotNormalEntryTrigger = ${JSON.stringify(entry_trigger_config)};
+        window.BinaryBotUniversalEntryTrigger = window.BinaryBotNormalEntryTrigger;
 
         Bot.init(Bot.getCurrentToken(), {
           symbol              : '${symbol}',

@@ -24,6 +24,9 @@ describe('default XML bot compatibility', () => {
         expect(stakeModule.getElementsByTagName('field')[1].textContent).toBe('1');
         expect(initialization.getElementsByTagName('block')[0].getAttribute('type')).toBe('trade_definition_stake');
         expect(initialization.getElementsByTagName('block')[1].getAttribute('type')).toBe('money_management_config');
+        expect(initialization.getElementsByTagName('block')[2].getAttribute('type')).toBe(
+            'trade_definition_entry_trigger'
+        );
         expect(
             Array.from(tradeOptions.getElementsByTagName('block')).some(
                 block => block.getAttribute('type') === 'money_current_stake'
@@ -35,7 +38,7 @@ describe('default XML bot compatibility', () => {
         expect(findBlock('money_stake_module')).toBeFalsy();
     });
 
-    it('keeps prediction extensions inside adaptive trade options', () => {
+    it('keeps prediction modes adaptive and the normal entry trigger in run once at start', () => {
         const tradeDefinition = findBlock('trade_definition');
         const tradeOptions = findBlock('trade_definition_tradeoptions');
         const tradeParameters = Array.from(tradeDefinition.getElementsByTagName('statement')).find(
@@ -52,7 +55,17 @@ describe('default XML bot compatibility', () => {
         );
 
         expect(findBlock('trade_definition_prediction_mode')).toBeFalsy();
-        expect(findBlock('trade_definition_entry_trigger')).toBeFalsy();
+        const entryTrigger = findBlock('trade_definition_entry_trigger');
+        expect(entryTrigger).toBeTruthy();
+        expect(
+            Array.from(entryTrigger.getElementsByTagName('field')).find(field => field.getAttribute('name') === 'MODE')
+                ?.textContent
+        ).toBe('none');
+        expect(
+            Array.from(entryTrigger.getElementsByTagName('field')).find(
+                field => field.getAttribute('name') === 'CHECK_EACH_TRADE'
+            )?.textContent
+        ).toBe('TRUE');
         expect(tradeOptions.getElementsByTagName('mutation')[0].getAttribute('prediction_mode')).toBe('normal');
         expect(tradeOptions.getElementsByTagName('mutation')[0].getAttribute('hedge_mode')).toBe('standard');
         expect(
@@ -71,6 +84,7 @@ describe('default XML bot compatibility', () => {
         expect(initializationTypes).toEqual([
             'trade_definition_stake',
             'money_management_config',
+            'trade_definition_entry_trigger',
         ]);
     });
 

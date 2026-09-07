@@ -59,6 +59,12 @@
             <field name="PARAMETER">2</field>
             <field name="RECOVERY_MODE">martingale</field>
             <field name="RECOVERY_PARAMETER">2</field>
+            <next>
+              <block type="trade_definition_entry_trigger">
+                <field name="MODE">none</field>
+                <field name="CHECK_EACH_TRADE">TRUE</field>
+              </block>
+            </next>
           </block>
         </next>
       </block>

@@ -12,6 +12,7 @@ const ENTRY_TRIGGER_MODES = new Set([
     'last_digit_equals',
     'distribution_rank',
     'ranked_group',
+    'rise_fall_streak',
     'strategy_condition',
 ]);
 const DIGIT_CONDITION_OPERATORS = new Set([
@@ -139,6 +140,8 @@ export const normalizePredictionHedgeEntryTrigger = (entryTrigger = {}) => {
         order: ['most', 'least', 'top', 'bottom'].includes(entryTrigger.order) ? entryTrigger.order : 'most',
         rank: clampInteger(entryTrigger.rank, 1, 10, 1),
         groupSize: clampInteger(entryTrigger.groupSize, 2, 10, 2),
+        riseFallDirection: entryTrigger.riseFallDirection === 'fall' ? 'fall' : 'rise',
+        riseFallCount: clampInteger(entryTrigger.riseFallCount, 1, 20, 2),
         conditionLogic: entryTrigger.conditionLogic === 'any' ? 'any' : 'all',
         condition: conditions[0],
         conditions,

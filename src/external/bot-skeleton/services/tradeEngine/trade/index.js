@@ -1340,13 +1340,10 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.defaultBotExecutionRuntimeSignature = signature;
         this.defaultBotExecutionConfig = config;
         this.defaultBotStrategyConfig = strategy;
-        const supportsConditionalExecution = [
-            'hedging',
-            'synchronized',
-            'strategy_builder',
-            'advanced_synchronized',
-        ].includes(config.predictionMode);
         const entryTrigger = config.entryTrigger || {};
+        const supportsConditionalExecution =
+            ['hedging', 'synchronized', 'strategy_builder', 'advanced_synchronized'].includes(config.predictionMode) ||
+            (config.predictionMode === 'normal' && String(entryTrigger.mode || 'none') !== 'none');
         this.configurePredictionHedgeRecoveryController(
             {
                 checkConditionsEachTrade: supportsConditionalExecution ? entryTrigger.checkEachTrade !== false : true,

@@ -13,6 +13,7 @@ import {
     setCurrency,
 } from '../../../utils';
 import { minusIconDark, plusIconDark } from '../../images';
+import { serializeNormalEntryTrigger } from './trade_definition_entry_trigger';
 import { ensureDefaultStrategyTree, serializeStrategyPaths } from './trade_definition_strategy_builder';
 
 const MIN_CUSTOM_HEDGE_LEGS = 2;
@@ -2698,6 +2699,8 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
     const trade_definition_block = block.workspace?.getTradeDefinitionBlock?.();
     const trade_type_block = trade_definition_block?.getChildByType?.('trade_definition_tradetype');
     const contract_type_block = trade_definition_block?.getChildByType?.('trade_definition_contracttype');
+    const normal_entry_trigger_block = trade_definition_block?.getChildByType?.('trade_definition_entry_trigger');
+    const normal_entry_trigger = serializeNormalEntryTrigger(normal_entry_trigger_block);
     const trade_type = trade_type_block?.getFieldValue?.('TRADETYPE_LIST') || 'risefall';
     const selected_contract = contract_type_block?.getFieldValue?.('TYPE_LIST') || 'both';
     const opposite_contracts = (config().opposites[trade_type.toUpperCase()] || config().opposites.CALLPUT || []).map(
@@ -2841,27 +2844,52 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
     };
     const trigger_mode = block.getFieldValue('HEDGE_ENTRY_TRIGGER_MODE') || 'none';
     const integrated_entry_trigger = {
-        mode: structured_strategy_enabled ? 'default_strategy' : hedge_enabled ? trigger_mode : 'none',
-        checkEachTrade: mode_check_conditions_each_trade,
+        mode: structured_strategy_enabled
+            ? 'default_strategy'
+            : hedge_enabled
+              ? trigger_mode
+              : prediction_mode === 'normal'
+                ? normal_entry_trigger.mode
+                : 'none',
+        checkEachTrade:
+            prediction_mode === 'normal' ? normal_entry_trigger.checkEachTrade : mode_check_conditions_each_trade,
         recoverFirstBeforeRecheckingEntry: mode_recover_first,
-        digit: Math.max(0, Math.min(9, Number(block.getFieldValue('HEDGE_ENTRY_DIGIT_VALUE')) || 0)),
-        lookback: Math.max(
-            1,
-            Math.min(
-                20000,
-                Number(
-                    block.getFieldValue(
-                        trigger_mode === 'ranked_group' ? 'HEDGE_ENTRY_GROUP_LOOKBACK' : 'HEDGE_ENTRY_RANK_LOOKBACK'
-                    )
-                ) || 1000
-            )
-        ),
+        digit:
+            prediction_mode === 'normal'
+                ? normal_entry_trigger.digit
+                : Math.max(0, Math.min(9, Number(block.getFieldValue('HEDGE_ENTRY_DIGIT_VALUE')) || 0)),
+        lookback:
+            prediction_mode === 'normal'
+                ? normal_entry_trigger.lookback
+                : Math.max(
+                      1,
+                      Math.min(
+                          20000,
+                          Number(
+                              block.getFieldValue(
+                                  trigger_mode === 'ranked_group'
+                                      ? 'HEDGE_ENTRY_GROUP_LOOKBACK'
+                                      : 'HEDGE_ENTRY_RANK_LOOKBACK'
+                              )
+                          ) || 1000
+                      )
+                  ),
         order:
-            trigger_mode === 'ranked_group'
-                ? block.getFieldValue('HEDGE_ENTRY_GROUP_ORDER') || 'top'
-                : block.getFieldValue('HEDGE_ENTRY_RANK_ORDER') || 'most',
-        rank: Math.max(1, Math.min(10, Number(block.getFieldValue('HEDGE_ENTRY_RANK_INDEX')) || 1)),
-        groupSize: Math.max(2, Math.min(10, Number(block.getFieldValue('HEDGE_ENTRY_GROUP_SIZE')) || 2)),
+            prediction_mode === 'normal'
+                ? normal_entry_trigger.order
+                : trigger_mode === 'ranked_group'
+                  ? block.getFieldValue('HEDGE_ENTRY_GROUP_ORDER') || 'top'
+                  : block.getFieldValue('HEDGE_ENTRY_RANK_ORDER') || 'most',
+        rank:
+            prediction_mode === 'normal'
+                ? normal_entry_trigger.rank
+                : Math.max(1, Math.min(10, Number(block.getFieldValue('HEDGE_ENTRY_RANK_INDEX')) || 1)),
+        groupSize:
+            prediction_mode === 'normal'
+                ? normal_entry_trigger.groupSize
+                : Math.max(2, Math.min(10, Number(block.getFieldValue('HEDGE_ENTRY_GROUP_SIZE')) || 2)),
+        riseFallDirection: normal_entry_trigger.riseFallDirection,
+        riseFallCount: normal_entry_trigger.riseFallCount,
         conditionLogic: block.getFieldValue('HEDGE_ENTRY_CONDITION_LOGIC') === 'any' ? 'any' : 'all',
         condition: {
             source: block.getFieldValue('HEDGE_ENTRY_CONDITION_SOURCE_VALUE') || 'digits',
@@ -2970,7 +2998,10 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
         tradeType: trade_type,
     });
     const default_execution_config = {
-        enabled: structured_strategy_enabled || integrated_entry_trigger.autoMarketMonitor,
+        enabled:
+            structured_strategy_enabled ||
+            integrated_entry_trigger.autoMarketMonitor ||
+            (prediction_mode === 'normal' && integrated_entry_trigger.mode !== 'none'),
         predictionMode: prediction_mode,
         selectedContract: selected_contract,
         contracts: structured_strategy_enabled

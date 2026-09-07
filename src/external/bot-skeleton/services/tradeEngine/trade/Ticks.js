@@ -504,6 +504,15 @@ export default Engine =>
                 return matched;
             };
 
+            if (mode === 'rise_fall_streak') {
+                return rememberTrigger(
+                    this.areLatestRfTicks(
+                        config?.riseFallDirection === 'fall' ? 'fall' : 'rise',
+                        Math.max(1, Math.min(20, Math.floor(Number(config?.riseFallCount) || 2)))
+                    )
+                );
+            }
+
             const lookback = Math.max(1, Math.min(20000, Math.floor(Number(config?.lookback) || 1000)));
             const sourceDigits = Array.isArray(runtime.digits)
                 ? runtime.digits.map(String)
