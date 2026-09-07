@@ -201,6 +201,7 @@ import {
     createMatchesDistributionFromCounts,
     filterMatchesScannerMarkets,
     getMatchesSequenceDecision,
+    isMatchesGapWithinRange,
     MATCHES_RANK_OPTIONS,
     MatchesDistributionSnapshot,
     MatchesRank,
@@ -441,6 +442,13 @@ type MatchesScannerMarketState = {
     messageSubscription: { unsubscribe?: () => void } | null;
 };
 
+type MatchesScannerSelection = {
+    symbol: string;
+    snapshot: MatchesDistributionSnapshot;
+    lastDigit: number | null;
+    recentDigits: number[];
+};
+
 // --------------- Drawer integration helpers ---------------
 // These emit the same observer events that XML bots use, so the RunPanel drawer
 // (Summary, Transactions, Journal tabs) shows lab trades just like a real bot.
@@ -533,6 +541,7 @@ const DigitTradingLabInner = () => {
     const [digitMarkets, setDigitMarkets] = useState(getDigitMarkets);
     const [matchesScannerResults, setMatchesScannerResults] = useState<MatchesScannerResult[]>([]);
     const [matchesScannerStatus, setMatchesScannerStatus] = useState<'idle' | 'loading' | 'scanning'>('idle');
+    const [matchesScannerSelection, setMatchesScannerSelection] = useState<MatchesScannerSelection | null>(null);
     const [sessions, setSessions] = useState<Record<DigitContractType, SessionState>>({
         over_under: { ...DEFAULT_SESSION },
         even_odd: { ...DEFAULT_SESSION },
@@ -652,7 +661,7 @@ const DigitTradingLabInner = () => {
     const stayOnWinnerMarketRef = useRef<string | null>(null);
     const lastAutoStrategyMarketRef = useRef<string | null>(null);
     const selectedMarketSymbolRef = useRef<string>('');
-    const [, setSelectedMarketSymbol] = useState('');
+    const [selectedMarketSymbol, setSelectedMarketSymbol] = useState('');
     // Symbol snapshot ref: insulates manual-mode trades from the updateSymbol() clobber.
     // chart_store.updateSymbol() fires synchronously when run_panel.setIsRunning(true) and
     // overwrites chart_store.symbol with the Bot Builder's Blockly workspace market block.
@@ -679,6 +688,7 @@ const DigitTradingLabInner = () => {
                 const normalized = String(nextSymbol || '').trim();
                 if (matchesScannerSelectedSymbolRef.current && matchesScannerSelectedSymbolRef.current !== normalized) {
                     matchesScannerSelectedSymbolRef.current = null;
+                    setMatchesScannerSelection(null);
                 }
                 selectedMarketSymbolRef.current = normalized;
                 setSelectedMarketSymbol(normalized);
@@ -799,7 +809,7 @@ const DigitTradingLabInner = () => {
     const autoScannerSnapshotsRef = useRef<Record<string, DigitDistributionSnapshot>>({});
     const matchesScannerCleanupRef = useRef<() => void>(() => {});
     const matchesScannerRecalculateRef = useRef<() => void>(() => {});
-    const matchesScannerDataRef = useRef<Record<string, { snapshot: MatchesDistributionSnapshot; lastDigit: number | null }>>({});
+    const matchesScannerDataRef = useRef<Record<string, MatchesScannerSelection>>({});
     const matchesScannerSelectedSymbolRef = useRef<string | null>(null);
     const matchesSequenceAttemptsRef = useRef(0);
     const matchesLastTriggerRevisionRef = useRef(-1);
@@ -822,6 +832,8 @@ const DigitTradingLabInner = () => {
         setMatchesScannerResults([]);
 
         if (!matchesScannerEnabled || !api_base?.api) {
+            matchesScannerSelectedSymbolRef.current = null;
+            setMatchesScannerSelection(null);
             setMatchesScannerStatus('idle');
             return;
         }
@@ -837,7 +849,16 @@ const DigitTradingLabInner = () => {
             if (!active || publishTimer) return;
             publishTimer = setTimeout(() => {
                 publishTimer = null;
-                if (active) setMatchesScannerResults(sortMatchesScannerResults(Array.from(resultMap.values())));
+                if (!active) return;
+                setMatchesScannerResults(sortMatchesScannerResults(Array.from(resultMap.values())));
+                const selectedSymbol = matchesScannerSelectedSymbolRef.current;
+                const selectedData = selectedSymbol ? matchesScannerDataRef.current[selectedSymbol] : null;
+                if (selectedData) {
+                    setMatchesScannerSelection(previous => previous?.symbol === selectedData.symbol
+                        && previous.snapshot.revision === selectedData.snapshot.revision
+                        ? previous
+                        : selectedData);
+                }
             }, 150);
         };
 
@@ -849,8 +870,10 @@ const DigitTradingLabInner = () => {
                 Date.now(),
             );
             matchesScannerDataRef.current[state.symbol] = {
+                symbol: state.symbol,
                 snapshot,
                 lastDigit: state.digits[state.digits.length - 1] ?? null,
+                recentDigits: state.digits.slice(-10),
             };
             const result = buildMatchesScannerResult(
                 state.symbol,
@@ -860,6 +883,7 @@ const DigitTradingLabInner = () => {
                 configsRef.current.matches_tool.matchesScannerRankB,
                 configsRef.current.matches_tool.matchesScannerTolerance,
                 requiredSampleSize,
+                configsRef.current.matches_tool.matchesScannerMinimumTolerance,
             );
             if (result) resultMap.set(state.symbol, result);
             else resultMap.delete(state.symbol);
@@ -993,6 +1017,7 @@ const DigitTradingLabInner = () => {
     }, [
         configs.matches_tool.matchesScannerRankA,
         configs.matches_tool.matchesScannerRankB,
+        configs.matches_tool.matchesScannerMinimumTolerance,
         configs.matches_tool.matchesScannerTolerance,
     ]);
 
@@ -1009,6 +1034,7 @@ const DigitTradingLabInner = () => {
     useEffect(() => { saveAnalysisPrefs({ contractType, tickCount, barrier, barrierMode, barrierRank }); }, [contractType, tickCount, barrier, barrierMode, barrierRank]);
 
     // ── Listen for drawer Stop button — allows user to stop lab bot from drawer ──
+    const startTradingRef = useRef<(ct: DigitContractType) => void>(() => {});
     const stopTradingRef = useRef<(ct: DigitContractType) => void>(() => {});
     // (stopTradingRef will be set after stopTrading is defined below)
 
@@ -1031,17 +1057,53 @@ const DigitTradingLabInner = () => {
 
     const selectMatchesScannerMarket = useCallback((result: MatchesScannerResult) => {
         matchesScannerSelectedSymbolRef.current = result.symbol;
+        const selectedData = matchesScannerDataRef.current[result.symbol];
+        if (selectedData) setMatchesScannerSelection(selectedData);
         manualSymbolRef.current = result.symbol;
         selectedMarketSymbolRef.current = result.symbol;
         setSelectedMarketSymbol(result.symbol);
+        matchesLastTriggerRevisionRef.current = -1;
+        matchesSequenceAttemptsRef.current = 0;
         chart_store?.onSymbolChange(result.symbol);
-        updateConfig('matches_tool', {
-            matchesEntryMode: 'ranked',
-            matchesEntryRank: configsRef.current.matches_tool.matchesScannerRankA,
-            matchesBarrierMode: 'ranked',
-            matchesBarrierRank: configsRef.current.matches_tool.matchesScannerRankB,
-        });
-    }, [chart_store, updateConfig]);
+        if (
+            result.qualifies
+            && configsRef.current.matches_tool.matchesScannerAutoExecute
+            && !runningLoopRef.current.matches_tool
+        ) {
+            startTradingRef.current('matches_tool');
+        }
+    }, [chart_store]);
+
+    useEffect(() => {
+        const config = configs.matches_tool;
+        if (
+            contractType !== 'matches_tool'
+            || !config.matchesScannerEnabled
+            || !config.matchesScannerAutoExecute
+        ) return;
+
+        const selectedResult = matchesScannerResults.find(
+            result => result.symbol === matchesScannerSelectedSymbolRef.current,
+        );
+        if (selectedResult?.qualifies) {
+            if (!runningLoopRef.current.matches_tool) startTradingRef.current('matches_tool');
+            return;
+        }
+
+        if (
+            purchaseInFlightRef.current.matches_tool
+            || sessionsRef.current.matches_tool.isWaitingForSettlement
+        ) return;
+
+        const nextQualified = matchesScannerResults.find(result => result.qualifies);
+        if (nextQualified) selectMatchesScannerMarket(nextQualified);
+    }, [
+        contractType,
+        configs.matches_tool.matchesScannerAutoExecute,
+        configs.matches_tool.matchesScannerEnabled,
+        matchesScannerResults,
+        selectMatchesScannerMarket,
+    ]);
 
     const updateStrategies = useCallback((updater: (current: StrategyRule[]) => StrategyRule[]) => {
         strategyAutoScannerCleanupRef.current();
@@ -1910,11 +1972,24 @@ const DigitTradingLabInner = () => {
                 digit: config.matchesBarrierDigit,
                 rank: config.matchesBarrierRank,
             }, snapshot);
+            const scannerRankA = resolveMatchesRank(snapshot, config.matchesScannerRankA);
+            const scannerRankB = resolveMatchesRank(snapshot, config.matchesScannerRankB);
+            const currentScannerGap = scannerRankA && scannerRankB
+                ? Math.abs(scannerRankA.percentage - scannerRankB.percentage)
+                : Number.POSITIVE_INFINITY;
+            const scannerRangeIsCurrent = isMatchesGapWithinRange(
+                currentScannerGap,
+                config.matchesScannerMinimumTolerance,
+                config.matchesScannerTolerance,
+            );
+            const scannerDriftIsSafe = currentScannerGap <= config.matchesAbortTolerance + 1e-9;
             if (
                 snapshot.sampleSize < Math.max(1, tickCount)
                 || latestDigit === null
                 || triggerDigit === null
                 || barrierDigit === null
+                || (useScannerSnapshot && config.matchesScannerAutoExecute && !scannerRangeIsCurrent)
+                || (useScannerSnapshot && config.matchesAbortOnToleranceDrift && !scannerDriftIsSafe)
                 || revision <= matchesLastTriggerRevisionRef.current
                 || latestDigit !== triggerDigit
             ) {
@@ -3037,6 +3112,8 @@ const DigitTradingLabInner = () => {
         }
     }, [client.balance, run_panel, scheduleTrade, summary_card, transactions]);
 
+    startTradingRef.current = startTrading;
+
     // Stop trading
     const stopTrading = useCallback((ct: DigitContractType, fromDrawer = false) => {
         const stoppedRunId = runContextRef.current[ct]?.id || null;
@@ -4075,6 +4152,9 @@ const DigitTradingLabInner = () => {
                             config={configs.matches_tool}
                             scannerResults={matchesScannerResults}
                             scannerStatus={matchesScannerStatus}
+                            selectedMarketSymbol={selectedMarketSymbol}
+                            selectedScannerSnapshot={matchesScannerSelection}
+                            isRunning={sessions.matches_tool.isRunning}
                             onConfigChange={patch => updateConfig('matches_tool', patch)}
                             onSelectScannerMarket={selectMatchesScannerMarket}
                         />
@@ -4623,6 +4703,9 @@ const MatchesToolWorkspace = ({
     config,
     scannerResults,
     scannerStatus,
+    selectedMarketSymbol,
+    selectedScannerSnapshot,
+    isRunning,
     onConfigChange,
     onSelectScannerMarket,
 }: {
@@ -4633,20 +4716,31 @@ const MatchesToolWorkspace = ({
     config: ContractTypeConfig;
     scannerResults: MatchesScannerResult[];
     scannerStatus: 'idle' | 'loading' | 'scanning';
+    selectedMarketSymbol: string;
+    selectedScannerSnapshot: MatchesScannerSelection | null;
+    isRunning: boolean;
     onConfigChange: (patch: Partial<ContractTypeConfig>) => void;
     onSelectScannerMarket: (result: MatchesScannerResult) => void;
 }) => {
-    const currentDigits = useMemo(() => {
+    const streamWindowDigits = useMemo(() => {
         if (digits.length) return digits.slice(-tickCount);
         const precision = decimalPlaces ?? 2;
         return quotes.slice(-tickCount)
             .map(quote => extractRawDigit(quote, precision))
             .filter((digit): digit is number => digit !== null);
     }, [decimalPlaces, digits, quotes, tickCount]);
+    const currentDigits = selectedScannerSnapshot?.symbol === selectedMarketSymbol
+        ? selectedScannerSnapshot.recentDigits
+        : streamWindowDigits;
     const distribution = useMemo(
-        () => createMatchesDistribution(currentDigits, tickCount),
-        [currentDigits, tickCount],
+        () => selectedScannerSnapshot?.symbol === selectedMarketSymbol
+            ? selectedScannerSnapshot.snapshot
+            : createMatchesDistribution(streamWindowDigits, tickCount),
+        [selectedMarketSymbol, selectedScannerSnapshot, streamWindowDigits, tickCount],
     );
+    const latestDigit = selectedScannerSnapshot?.symbol === selectedMarketSymbol
+        ? selectedScannerSnapshot.lastDigit
+        : currentDigits[currentDigits.length - 1] ?? null;
     const entryDigit = resolveMatchesDigit({
         mode: config.matchesEntryMode,
         digit: config.matchesEntryDigit,
@@ -4665,6 +4759,18 @@ const MatchesToolWorkspace = ({
         ...option,
         resolved: resolveMatchesRank(distribution, option.value),
     }));
+    const distributionToneByDigit = useMemo(() => {
+        const tones = new Map<number, string>();
+        (['most_1', 'most_2', 'most_3'] as MatchesRank[]).forEach((rank, index) => {
+            const resolved = resolveMatchesRank(distribution, rank);
+            if (resolved) tones.set(resolved.digit, `most-${index + 1}`);
+        });
+        (['least_1', 'least_2', 'least_3'] as MatchesRank[]).forEach((rank, index) => {
+            const resolved = resolveMatchesRank(distribution, rank);
+            if (resolved && !tones.has(resolved.digit)) tones.set(resolved.digit, `least-${index + 1}`);
+        });
+        return tones;
+    }, [distribution]);
     const mdItems = currentDigits.slice(-10).map(digit => ({
         letter: digit === barrierDigit ? 'M' : 'D',
         type: digit === barrierDigit ? 'matches' : 'differs',
@@ -4721,9 +4827,24 @@ const MatchesToolWorkspace = ({
             <MatchesToolFold title='Live Digit Distribution' subtitle={`${distribution.sampleSize} of ${tickCount} ticks`}>
                 <div className='dtl__matches-digit-grid'>
                     {distribution.percentages.map((percentage, digit) => (
-                        <div key={digit} className={classNames('dtl__matches-digit', { 'dtl__matches-digit--latest': currentDigits[currentDigits.length - 1] === digit })}>
-                            <span className='dtl__matches-digit-value'>{digit}</span>
-                            <span className='dtl__matches-digit-percent'>{percentage.toFixed(1)}%</span>
+                        <div key={digit} className='dtl__matches-digit-cell'>
+                            {latestDigit === digit && (
+                                <Icon
+                                    icon='IcChevronDown'
+                                    className='dtl__matches-digit-pointer'
+                                    aria-label={`Latest digit ${digit}`}
+                                />
+                            )}
+                            <div
+                                className={classNames(
+                                    'dtl__matches-digit',
+                                    `dtl__matches-digit--${distributionToneByDigit.get(digit) || 'neutral'}`,
+                                    { 'dtl__matches-digit--latest': latestDigit === digit },
+                                )}
+                            >
+                                <span className='dtl__matches-digit-value'>{digit}</span>
+                                <span className='dtl__matches-digit-percent'>{percentage.toFixed(1)}%</span>
+                            </div>
                         </div>
                     ))}
                 </div>
@@ -4741,6 +4862,84 @@ const MatchesToolWorkspace = ({
                 </div>
             </MatchesToolFold>
 
+            <MatchesToolFold title='Auto Scanner' subtitle={scannerStatus === 'loading' ? 'Loading market history' : scannerStatus === 'scanning' ? 'Live scan active' : 'Off'}>
+                <div className='dtl__matches-scanner-toggles'>
+                    <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.matchesScannerEnabled}
+                            onChange={event => onConfigChange({
+                                matchesScannerEnabled: event.target.checked,
+                                ...(!event.target.checked ? { matchesScannerAutoExecute: false } : {}),
+                            })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Scan eligible markets</span>
+                    </label>
+                    <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.matchesScannerAutoExecute}
+                            onChange={event => onConfigChange({
+                                matchesScannerAutoExecute: event.target.checked,
+                                ...(event.target.checked ? { matchesScannerEnabled: true } : {}),
+                            })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Auto Executor</span>
+                    </label>
+                </div>
+                <div className='dtl__matches-scanner-controls'>
+                    <DropdownField label='Rank A' value={config.matchesScannerRankA} options={MATCHES_RANK_OPTIONS} onChange={value => onConfigChange({ matchesScannerRankA: value as MatchesRank })} />
+                    <DropdownField label='Rank B' value={config.matchesScannerRankB} options={MATCHES_RANK_OPTIONS} onChange={value => onConfigChange({ matchesScannerRankB: value as MatchesRank })} />
+                    <NumberField label='Minimum Gap' hint='Inclusive percentage-point gap' value={config.matchesScannerMinimumTolerance} onChange={value => onConfigChange({ matchesScannerMinimumTolerance: Math.min(config.matchesScannerTolerance, Math.max(0, value)) })} min={0} max={config.matchesScannerTolerance} step={0.1} suffix='pp' />
+                    <NumberField label='Maximum Gap' hint='Inclusive percentage-point gap' value={config.matchesScannerTolerance} onChange={value => onConfigChange({ matchesScannerTolerance: Math.max(config.matchesScannerMinimumTolerance, value) })} min={config.matchesScannerMinimumTolerance} step={0.1} suffix='pp' />
+                </div>
+                <div className='dtl__matches-drift-guard'>
+                    <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.matchesAbortOnToleranceDrift}
+                            onChange={event => onConfigChange({ matchesAbortOnToleranceDrift: event.target.checked })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Abort execution if gap drifts</span>
+                    </label>
+                    {config.matchesAbortOnToleranceDrift && (
+                        <NumberField label='Abort Above' hint='Rechecked immediately before purchase' value={config.matchesAbortTolerance} onChange={value => onConfigChange({ matchesAbortTolerance: Math.max(0, value) })} min={0} step={0.1} suffix='pp' />
+                    )}
+                </div>
+                <div className='dtl__matches-results' aria-live='polite'>
+                    {!config.matchesScannerEnabled && <Text size='xs' color='less-prominent'>Enable scanning to compare supported markets continuously.</Text>}
+                    {config.matchesScannerEnabled && !scannerResults.length && (
+                        <Text size='xs' color='less-prominent'>{scannerStatus === 'loading' ? 'Loading independent market histories...' : 'No market has a complete comparison yet. Scanning continues.'}</Text>
+                    )}
+                    {scannerResults.map(result => {
+                        const isSelected = result.symbol === selectedMarketSymbol;
+                        return (
+                            <button
+                                type='button'
+                                key={result.symbol}
+                                className={classNames('dtl__matches-result', {
+                                    'dtl__matches-result--qualified': result.qualifies,
+                                    'dtl__matches-result--selected': isSelected,
+                                })}
+                                aria-pressed={isSelected}
+                                onClick={() => onSelectScannerMarket(result)}
+                            >
+                                <span className='dtl__matches-result-market'>{result.displayName}</span>
+                                <span>A: {result.rankADigit} · {result.rankAPercentage.toFixed(1)}%</span>
+                                <span>B: {result.rankBDigit} · {result.rankBPercentage.toFixed(1)}%</span>
+                                <span className='dtl__matches-result-gap'>{result.gap.toFixed(2)} pp</span>
+                                <span className='dtl__matches-result-state'>
+                                    {isSelected ? (isRunning ? 'Armed' : 'Selected') : result.qualifies ? 'Qualified' : 'Watching'}
+                                </span>
+                            </button>
+                        );
+                    })}
+                </div>
+            </MatchesToolFold>
+
             <MatchesToolFold title='Markets to Monitor' subtitle='APD market categories' defaultOpen={false}>
                 <div className='dtl__matches-category-grid'>
                     {APD_MARKET_GROUP_OPTIONS.map(option => (
@@ -4752,43 +4951,6 @@ const MatchesToolWorkspace = ({
                             />
                             <span>{option.label}</span>
                         </label>
-                    ))}
-                </div>
-            </MatchesToolFold>
-
-            <MatchesToolFold title='Auto Scanner' subtitle={scannerStatus === 'loading' ? 'Loading market history' : scannerStatus === 'scanning' ? 'Live scan active' : 'Off'}>
-                <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
-                    <input
-                        type='checkbox'
-                        checked={config.matchesScannerEnabled}
-                        onChange={event => onConfigChange({ matchesScannerEnabled: event.target.checked })}
-                    />
-                    <span className='dtl__strategy-auto-track' aria-hidden='true' />
-                    <span className='dtl__strategy-auto-label'>Scan eligible markets</span>
-                </label>
-                <div className='dtl__matches-scanner-controls'>
-                    <DropdownField label='Rank A' value={config.matchesScannerRankA} options={MATCHES_RANK_OPTIONS} onChange={value => onConfigChange({ matchesScannerRankA: value as MatchesRank })} />
-                    <DropdownField label='Rank B' value={config.matchesScannerRankB} options={MATCHES_RANK_OPTIONS} onChange={value => onConfigChange({ matchesScannerRankB: value as MatchesRank })} />
-                    <NumberField label='Percentage Tolerance' hint='Absolute percentage-point gap' value={config.matchesScannerTolerance} onChange={value => onConfigChange({ matchesScannerTolerance: Math.max(0, value) })} min={0} step={0.1} suffix='pp' />
-                </div>
-                <div className='dtl__matches-results' aria-live='polite'>
-                    {!config.matchesScannerEnabled && <Text size='xs' color='less-prominent'>Enable scanning to compare supported markets continuously.</Text>}
-                    {config.matchesScannerEnabled && !scannerResults.length && (
-                        <Text size='xs' color='less-prominent'>{scannerStatus === 'loading' ? 'Loading independent market histories...' : 'No market has a complete comparison yet. Scanning continues.'}</Text>
-                    )}
-                    {scannerResults.map(result => (
-                        <button
-                            type='button'
-                            key={result.symbol}
-                            className={classNames('dtl__matches-result', { 'dtl__matches-result--qualified': result.qualifies })}
-                            onClick={() => onSelectScannerMarket(result)}
-                        >
-                            <span className='dtl__matches-result-market'>{result.displayName}</span>
-                            <span>A: {result.rankADigit} · {result.rankAPercentage.toFixed(1)}%</span>
-                            <span>B: {result.rankBDigit} · {result.rankBPercentage.toFixed(1)}%</span>
-                            <span className='dtl__matches-result-gap'>{result.gap.toFixed(2)} pp</span>
-                            <span className='dtl__matches-result-state'>{result.qualifies ? 'Qualified' : 'Watching'}</span>
-                        </button>
                     ))}
                 </div>
             </MatchesToolFold>
@@ -7819,9 +7981,15 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     const pnlColor = session.sessionPnl > 0 ? '#22c55e' : session.sessionPnl < 0 ? '#f87171' : 'var(--text-prominent)';
     const mmDesc = getMmDescription(config.mmType);
     const startEnabled = canStart ?? Boolean(config.prediction);
+    const [matchesSettingsOpen, setMatchesSettingsOpen] = useState(false);
+    useEffect(() => {
+        if (contractType === 'matches_tool') setMatchesSettingsOpen(false);
+    }, [contractType]);
 
     return (
-        <div className='dtl__section dtl__section--trading'>
+        <div className={classNames('dtl__section', 'dtl__section--trading', {
+            'dtl__section--matches-trading': contractType === 'matches_tool',
+        })}>
             {/* ── Row 1: Prediction Buttons + Start/Stop ── */}
             <div className='dtl__trading-row'>
                 {toolbarContent || (
@@ -7920,12 +8088,28 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                 </div>
             )}
 
-            {/* ── Row 3: Trading Config (ALWAYS VISIBLE) ── */}
-            <div className='dtl__mm'>
-                <div className='dtl__mm-header'>
-                    <Text size='xs' weight='bold' color='less-prominent'>TRADE SETTINGS</Text>
-                </div>
-                <div className='dtl__mm-body'>
+            {/* ── Row 3: Trading Config ── */}
+            <div className={classNames('dtl__mm', { 'dtl__matches-trade-settings': contractType === 'matches_tool' })}>
+                {contractType === 'matches_tool' ? (
+                    <button
+                        type='button'
+                        className='dtl__matches-fold-toggle dtl__matches-trade-settings-toggle'
+                        aria-expanded={matchesSettingsOpen}
+                        onClick={() => setMatchesSettingsOpen(open => !open)}
+                    >
+                        <span>
+                            <span className='dtl__matches-fold-title'>Trade Settings</span>
+                            <span className='dtl__matches-fold-subtitle'>Stake, limits, duration, speed and money management</span>
+                        </span>
+                        <Icon icon='IcChevronDown' className={classNames('dtl__matches-fold-chevron', { 'dtl__matches-fold-chevron--open': matchesSettingsOpen })} />
+                    </button>
+                ) : (
+                    <div className='dtl__mm-header'>
+                        <Text size='xs' weight='bold' color='less-prominent'>TRADE SETTINGS</Text>
+                    </div>
+                )}
+                {(contractType !== 'matches_tool' || matchesSettingsOpen) && (
+                    <div className='dtl__mm-body'>
                     {/* Base Stake + Take Profit + Stop Loss + Duration */}
                     <div className='dtl__mm-row'>
                         <DropdownField
@@ -8248,7 +8432,8 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                             )}
                         </div>
                     )}
-                </div>
+                    </div>
+                )}
             </div>
         </div>
     );

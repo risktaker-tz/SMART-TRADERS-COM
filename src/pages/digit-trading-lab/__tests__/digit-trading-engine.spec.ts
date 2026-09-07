@@ -47,8 +47,12 @@ describe('Trading Lab entry condition', () => {
         expect(config.matchesBarrierMode).toBe('ranked');
         expect(config.matchesBarrierRank).toBe('most_2');
         expect(config.matchesMaximumRuns).toBe(4);
+        expect(config.matchesScannerMinimumTolerance).toBe(0.1);
         expect(config.matchesScannerTolerance).toBe(0.2);
         expect(config.matchesScannerEnabled).toBe(false);
+        expect(config.matchesScannerAutoExecute).toBe(false);
+        expect(config.matchesAbortOnToleranceDrift).toBe(true);
+        expect(config.matchesAbortTolerance).toBe(0.3);
     });
 
     it('keeps the observed parity independent from the purchased side', () => {

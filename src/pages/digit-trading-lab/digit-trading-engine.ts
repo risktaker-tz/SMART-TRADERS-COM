@@ -100,9 +100,13 @@ export interface ContractTypeConfig {
     matchesBarrierRank: MatchesRank;
     matchesMaximumRuns: number;
     matchesScannerEnabled: boolean;
+    matchesScannerAutoExecute: boolean;
     matchesScannerRankA: MatchesRank;
     matchesScannerRankB: MatchesRank;
+    matchesScannerMinimumTolerance: number;
     matchesScannerTolerance: number;
+    matchesAbortOnToleranceDrift: boolean;
+    matchesAbortTolerance: number;
     matchesScannerMarketGroups: Record<string, boolean>;
 }
 
@@ -205,9 +209,13 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     matchesBarrierRank: 'most_2',
     matchesMaximumRuns: 4,
     matchesScannerEnabled: false,
+    matchesScannerAutoExecute: false,
     matchesScannerRankA: 'most_1',
     matchesScannerRankB: 'most_2',
+    matchesScannerMinimumTolerance: 0.1,
     matchesScannerTolerance: 0.2,
+    matchesAbortOnToleranceDrift: true,
+    matchesAbortTolerance: 0.3,
     matchesScannerMarketGroups: normalizeAutoMarketGroups(),
 };
 
@@ -1737,6 +1745,14 @@ const mergeStoredConfig = (
     const migratedCwrActivation = (isLegacyCwr || isCurrentCwr) && !legacy?.activationTrigger
         ? { activationTrigger: 'loss' as ActivationTrigger }
         : {};
+    const matchesScannerMinimumTolerance = Math.max(
+        0,
+        finiteStoredNumber(stored?.matchesScannerMinimumTolerance, 0.1),
+    );
+    const matchesScannerTolerance = Math.max(
+        matchesScannerMinimumTolerance,
+        finiteStoredNumber(stored?.matchesScannerTolerance, 0.2),
+    );
 
     return {
         ...DEFAULT_CONFIG,
@@ -1754,9 +1770,13 @@ const mergeStoredConfig = (
         matchesBarrierRank: normalizeMatchesRank(stored?.matchesBarrierRank, 'most_2'),
         matchesMaximumRuns: Math.max(1, Math.round(finiteStoredNumber(stored?.matchesMaximumRuns, 4))),
         matchesScannerEnabled: stored?.matchesScannerEnabled === true,
+        matchesScannerAutoExecute: stored?.matchesScannerAutoExecute === true,
         matchesScannerRankA: normalizeMatchesRank(stored?.matchesScannerRankA, 'most_1'),
         matchesScannerRankB: normalizeMatchesRank(stored?.matchesScannerRankB, 'most_2'),
-        matchesScannerTolerance: Math.max(0, finiteStoredNumber(stored?.matchesScannerTolerance, 0.2)),
+        matchesScannerMinimumTolerance,
+        matchesScannerTolerance,
+        matchesAbortOnToleranceDrift: stored?.matchesAbortOnToleranceDrift !== false,
+        matchesAbortTolerance: Math.max(0, finiteStoredNumber(stored?.matchesAbortTolerance, 0.3)),
         matchesScannerMarketGroups: normalizeAutoMarketGroups(stored?.matchesScannerMarketGroups),
     };
 };

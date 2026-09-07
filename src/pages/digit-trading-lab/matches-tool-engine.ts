@@ -107,6 +107,13 @@ export const resolveMatchesDigit = (
     ? clampDigit(selection.digit)
     : resolveMatchesRank(snapshot, selection.rank)?.digit ?? null;
 
+export const isMatchesGapWithinRange = (gap: number, minimum: number, maximum: number): boolean => {
+    if (!Number.isFinite(gap)) return false;
+    const safeMaximum = Math.max(0, Number(maximum) || 0);
+    const safeMinimum = Math.min(safeMaximum, Math.max(0, Number(minimum) || 0));
+    return gap + 1e-9 >= safeMinimum && gap <= safeMaximum + 1e-9;
+};
+
 export const buildMatchesScannerResult = (
     symbol: string,
     displayName: string,
@@ -115,13 +122,13 @@ export const buildMatchesScannerResult = (
     rankB: MatchesRank,
     tolerance: number,
     requiredSampleSize: number,
+    minimumTolerance = 0,
 ): MatchesScannerResult | null => {
     if (snapshot.sampleSize < Math.max(1, requiredSampleSize)) return null;
     const resolvedA = resolveMatchesRank(snapshot, rankA);
     const resolvedB = resolveMatchesRank(snapshot, rankB);
     if (!resolvedA || !resolvedB) return null;
     const gap = Math.abs(resolvedA.percentage - resolvedB.percentage);
-    const safeTolerance = Math.max(0, Number(tolerance) || 0);
     return {
         symbol,
         displayName,
@@ -130,7 +137,7 @@ export const buildMatchesScannerResult = (
         rankBDigit: resolvedB.digit,
         rankBPercentage: resolvedB.percentage,
         gap,
-        qualifies: gap <= safeTolerance + 1e-9,
+        qualifies: isMatchesGapWithinRange(gap, minimumTolerance, tolerance),
         revision: snapshot.revision,
     };
 };

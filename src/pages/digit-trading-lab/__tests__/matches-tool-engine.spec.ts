@@ -3,6 +3,7 @@ import {
     createMatchesDistribution,
     filterMatchesScannerMarkets,
     getMatchesSequenceDecision,
+    isMatchesGapWithinRange,
     resolveMatchesDigit,
     resolveMatchesRank,
     sortMatchesScannerResults,
@@ -54,6 +55,19 @@ describe('Trading Lab Matches Tool', () => {
     it('excludes incomplete market history', () => {
         const incomplete = createMatchesDistribution([1, 2, 3], 1000);
         expect(buildMatchesScannerResult('R_10', 'R_10', incomplete, 'most_1', 'most_2', 0.2, 1000)).toBeNull();
+    });
+
+    it('uses the configured inclusive percentage-point range without admitting zero-gap markets', () => {
+        const counts = [111, 110, 101, 100, 99, 98, 97, 96, 95, 93];
+        const current = createMatchesDistribution(digitsFromCounts(counts), 1000);
+
+        expect(buildMatchesScannerResult('R_10', 'R_10', current, 'most_1', 'most_2', 0.2, 1000, 0.1)?.qualifies).toBe(true);
+        expect(buildMatchesScannerResult('R_10', 'R_10', current, 'most_1', 'most_2', 0.05, 1000, 0)?.qualifies).toBe(false);
+
+        const equal = createMatchesDistribution(digitsFromCounts([100, 100, 100, 100, 100, 100, 100, 100, 100, 100]), 1000);
+        expect(buildMatchesScannerResult('R_25', 'R_25', equal, 'most_1', 'most_2', 0.2, 1000, 0.1)?.qualifies).toBe(false);
+        expect(isMatchesGapWithinRange(0.3, 0, 0.3)).toBe(true);
+        expect(isMatchesGapWithinRange(0.3001, 0, 0.3)).toBe(false);
     });
 
     it('excludes markets from disabled categories before scanner work begins', () => {
