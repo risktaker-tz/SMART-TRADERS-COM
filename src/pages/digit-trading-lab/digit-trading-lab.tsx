@@ -10,10 +10,12 @@ import ToggleSwitch from '@/components/shared_ui/toggle-switch/toggle-switch';
 import { contract_stages } from '@/constants/contract-stage';
 import { LogTypes } from '@/external/bot-skeleton/constants/messages';
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
+import { isAutoMarketGroupEnabled } from '@/external/bot-skeleton/services/tradeEngine/utils/auto-market-groups';
 import { observer } from '@/external/bot-skeleton/utils';
 import { useOnClickOutside } from '@/hooks/useOnClickOutside';
 import { useStore } from '@/hooks/useStore';
 import Last10Digits from '@/pages/analysis-tool/tabs/tick-analyser/components/last-10-digits';
+import { APD_MARKET_GROUP_OPTIONS } from '@/pages/auto-pattern-detector/configuration';
 import {
     consumeRecommendedStrategy,
     fetchAdminGuides,
@@ -193,17 +195,25 @@ import {
     StrategyPathActionState,
     StrategyPortfolioMode,
 } from './strategy-execution-engine';
+import {
+    buildMatchesScannerResult,
+    createMatchesDistribution,
+    createMatchesDistributionFromCounts,
+    filterMatchesScannerMarkets,
+    getMatchesSequenceDecision,
+    MATCHES_RANK_OPTIONS,
+    MatchesDistributionSnapshot,
+    MatchesRank,
+    MatchesScannerResult,
+    resolveMatchesDigit,
+    resolveMatchesRank,
+    sortMatchesScannerResults,
+    TRADING_LAB_CONTRACT_TYPE_OPTIONS,
+} from './matches-tool-engine';
 import './digit-trading-lab.scss';
 
 // --------------- Types ---------------
-const CONTRACT_TYPES: { value: DigitContractType; label: string }[] = [
-    { value: 'over_under', label: 'Over/Under' },
-    { value: 'even_odd', label: 'Even/Odd' },
-    { value: 'matches_differs', label: 'Matches/Differs' },
-    { value: 'rise_fall', label: 'Rise/Fall' },
-    { value: 'only_ups_downs', label: 'Only Ups/Downs' },
-    { value: 'strategy_builder', label: 'Strategy Builder' },
-];
+const CONTRACT_TYPES: { value: DigitContractType; label: string }[] = [...TRADING_LAB_CONTRACT_TYPE_OPTIONS];
 
 const ANALYSIS_STORAGE_KEY = 'digit_trading_lab_config';
 
@@ -419,6 +429,18 @@ type FixedEntrySmartState = {
 
 type TradingLabRunContext = { id: string; generation: number; controller: AbortController };
 
+type MatchesScannerMarketState = {
+    symbol: string;
+    displayName: string;
+    digits: number[];
+    counts: number[];
+    decimalPlaces: number;
+    revision: number;
+    lastTickEpoch: number | null;
+    subscriptionId: string | null;
+    messageSubscription: { unsubscribe?: () => void } | null;
+};
+
 // --------------- Drawer integration helpers ---------------
 // These emit the same observer events that XML bots use, so the RunPanel drawer
 // (Summary, Transactions, Journal tabs) shows lab trades just like a real bot.
@@ -469,6 +491,7 @@ const DigitTradingLabInner = () => {
         over_under: { expiryEpoch: null, isTicks: true },
         even_odd: { expiryEpoch: null, isTicks: true },
         matches_differs: { expiryEpoch: null, isTicks: true },
+        matches_tool: { expiryEpoch: null, isTicks: true },
         rise_fall: { expiryEpoch: null, isTicks: true },
         only_ups_downs: { expiryEpoch: null, isTicks: true },
         strategy_builder: { expiryEpoch: null, isTicks: true },
@@ -508,10 +531,13 @@ const DigitTradingLabInner = () => {
     // Per-contract-type configs and sessions
     const [configs, setConfigs] = useState<Record<DigitContractType, ContractTypeConfig>>(loadAllConfigs);
     const [digitMarkets, setDigitMarkets] = useState(getDigitMarkets);
+    const [matchesScannerResults, setMatchesScannerResults] = useState<MatchesScannerResult[]>([]);
+    const [matchesScannerStatus, setMatchesScannerStatus] = useState<'idle' | 'loading' | 'scanning'>('idle');
     const [sessions, setSessions] = useState<Record<DigitContractType, SessionState>>({
         over_under: { ...DEFAULT_SESSION },
         even_odd: { ...DEFAULT_SESSION },
         matches_differs: { ...DEFAULT_SESSION },
+        matches_tool: { ...DEFAULT_SESSION },
         rise_fall: { ...DEFAULT_SESSION },
         only_ups_downs: { ...DEFAULT_SESSION },
         strategy_builder: { ...DEFAULT_SESSION },
@@ -533,6 +559,7 @@ const DigitTradingLabInner = () => {
         over_under: -1,
         even_odd: -1,
         matches_differs: -1,
+        matches_tool: -1,
         rise_fall: -1,
         only_ups_downs: -1,
         strategy_builder: -1,
@@ -541,6 +568,7 @@ const DigitTradingLabInner = () => {
         over_under: 0,
         even_odd: 0,
         matches_differs: 0,
+        matches_tool: 0,
         rise_fall: 0,
         only_ups_downs: 0,
         strategy_builder: 0,
@@ -563,6 +591,7 @@ const DigitTradingLabInner = () => {
         over_under: false,
         even_odd: false,
         matches_differs: false,
+        matches_tool: false,
         rise_fall: false,
         only_ups_downs: false,
         strategy_builder: false,
@@ -571,6 +600,7 @@ const DigitTradingLabInner = () => {
         over_under: false,
         even_odd: false,
         matches_differs: false,
+        matches_tool: false,
         rise_fall: false,
         only_ups_downs: false,
         strategy_builder: false,
@@ -579,6 +609,7 @@ const DigitTradingLabInner = () => {
         over_under: -1,
         even_odd: -1,
         matches_differs: -1,
+        matches_tool: -1,
         rise_fall: -1,
         only_ups_downs: -1,
         strategy_builder: -1,
@@ -601,6 +632,7 @@ const DigitTradingLabInner = () => {
         over_under: 0,
         even_odd: 0,
         matches_differs: 0,
+        matches_tool: 0,
         rise_fall: 0,
         only_ups_downs: 0,
         strategy_builder: 0,
@@ -645,6 +677,9 @@ const DigitTradingLabInner = () => {
             () => chart_store.symbol,
             nextSymbol => {
                 const normalized = String(nextSymbol || '').trim();
+                if (matchesScannerSelectedSymbolRef.current && matchesScannerSelectedSymbolRef.current !== normalized) {
+                    matchesScannerSelectedSymbolRef.current = null;
+                }
                 selectedMarketSymbolRef.current = normalized;
                 setSelectedMarketSymbol(normalized);
             },
@@ -654,23 +689,23 @@ const DigitTradingLabInner = () => {
 
     // Unsubscribe refs per contract type
     const unsubRefs = useRef<Record<DigitContractType, (() => void) | null>>({
-        over_under: null, even_odd: null, matches_differs: null, rise_fall: null, only_ups_downs: null,
+        over_under: null, even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
         strategy_builder: null,
     });
 
     // Running loop refs per contract type
     const runningLoopRef = useRef<Record<DigitContractType, boolean>>({
-        over_under: false, even_odd: false, matches_differs: false, rise_fall: false, only_ups_downs: false,
+        over_under: false, even_odd: false, matches_differs: false, matches_tool: false, rise_fall: false, only_ups_downs: false,
         strategy_builder: false,
     });
 
     const runGenerationRef = useRef<Record<DigitContractType, number>>({
-        over_under: 0, even_odd: 0, matches_differs: 0, rise_fall: 0, only_ups_downs: 0,
+        over_under: 0, even_odd: 0, matches_differs: 0, matches_tool: 0, rise_fall: 0, only_ups_downs: 0,
         strategy_builder: 0,
     });
     const runSequenceRef = useRef(0);
     const runContextRef = useRef<Record<DigitContractType, TradingLabRunContext | null>>({
-        over_under: null, even_odd: null, matches_differs: null, rise_fall: null, only_ups_downs: null,
+        over_under: null, even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
         strategy_builder: null,
     });
     const isRunActive = useCallback((ct: DigitContractType, generation: number, runId?: string) => {
@@ -681,15 +716,15 @@ const DigitTradingLabInner = () => {
     }, []);
 
     const nextTradeTimerRef = useRef<Record<DigitContractType, ReturnType<typeof setTimeout> | null>>({
-        over_under: null, even_odd: null, matches_differs: null, rise_fall: null, only_ups_downs: null,
+        over_under: null, even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
         strategy_builder: null,
     });
     const nextTradeDueAtRef = useRef<Record<DigitContractType, number | null>>({
-        over_under: null, even_odd: null, matches_differs: null, rise_fall: null, only_ups_downs: null,
+        over_under: null, even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
         strategy_builder: null,
     });
     const runIntervalsRef = useRef<Record<DigitContractType, Set<ReturnType<typeof setInterval>>>>({
-        over_under: new Set(), even_odd: new Set(), matches_differs: new Set(), rise_fall: new Set(),
+        over_under: new Set(), even_odd: new Set(), matches_differs: new Set(), matches_tool: new Set(), rise_fall: new Set(),
         only_ups_downs: new Set(), strategy_builder: new Set(),
     });
 
@@ -718,11 +753,11 @@ const DigitTradingLabInner = () => {
 
     // Purchase-in-flight guard per contract type (serializes proposal/buy at every speed)
     const purchaseInFlightRef = useRef<Record<DigitContractType, boolean>>({
-        over_under: false, even_odd: false, matches_differs: false, rise_fall: false, only_ups_downs: false,
+        over_under: false, even_odd: false, matches_differs: false, matches_tool: false, rise_fall: false, only_ups_downs: false,
         strategy_builder: false,
     });
     const purchaseInFlightRunIdRef = useRef<Record<DigitContractType, string | null>>({
-        over_under: null, even_odd: null, matches_differs: null, rise_fall: null, only_ups_downs: null,
+        over_under: null, even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
         strategy_builder: null,
     });
 
@@ -752,7 +787,7 @@ const DigitTradingLabInner = () => {
     // ── Entry condition refs for matches/differs ──
     // Tracks the previous digit count snapshot to detect changes
     const conditionSnapshotRef = useRef<Record<DigitContractType, DigitDistributionSnapshot | null>>({
-        over_under: null, even_odd: null, matches_differs: null, rise_fall: null, only_ups_downs: null,
+        over_under: null, even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
         strategy_builder: null,
     });
     // For auto-mode: stores the resolved { symbol, barrier } when condition triggers
@@ -762,6 +797,12 @@ const DigitTradingLabInner = () => {
     const singleMarketCleanupRef = useRef<() => void>(() => {});
     const autoScannerCleanupRef = useRef<() => void>(() => {});
     const autoScannerSnapshotsRef = useRef<Record<string, DigitDistributionSnapshot>>({});
+    const matchesScannerCleanupRef = useRef<() => void>(() => {});
+    const matchesScannerRecalculateRef = useRef<() => void>(() => {});
+    const matchesScannerDataRef = useRef<Record<string, { snapshot: MatchesDistributionSnapshot; lastDigit: number | null }>>({});
+    const matchesScannerSelectedSymbolRef = useRef<string | null>(null);
+    const matchesSequenceAttemptsRef = useRef(0);
+    const matchesLastTriggerRevisionRef = useRef(-1);
 
     useEffect(() => {
         let active = true;
@@ -770,6 +811,190 @@ const DigitTradingLabInner = () => {
         });
         return () => { active = false; };
     }, []);
+
+    const matchesScannerEnabled = configs.matches_tool.matchesScannerEnabled;
+    const matchesScannerMarketGroups = configs.matches_tool.matchesScannerMarketGroups;
+
+    useEffect(() => {
+        matchesScannerCleanupRef.current();
+        matchesScannerCleanupRef.current = () => {};
+        matchesScannerDataRef.current = {};
+        setMatchesScannerResults([]);
+
+        if (!matchesScannerEnabled || !api_base?.api) {
+            setMatchesScannerStatus('idle');
+            return;
+        }
+
+        let active = true;
+        let publishTimer: ReturnType<typeof setTimeout> | null = null;
+        const states: MatchesScannerMarketState[] = [];
+        const resultMap = new Map<string, MatchesScannerResult>();
+        const requiredSampleSize = Math.max(1, Math.round(tickCount));
+        setMatchesScannerStatus('loading');
+
+        const publish = () => {
+            if (!active || publishTimer) return;
+            publishTimer = setTimeout(() => {
+                publishTimer = null;
+                if (active) setMatchesScannerResults(sortMatchesScannerResults(Array.from(resultMap.values())));
+            }, 150);
+        };
+
+        const updateResult = (state: MatchesScannerMarketState) => {
+            const snapshot = createMatchesDistributionFromCounts(
+                state.counts,
+                state.digits.length,
+                state.revision,
+                Date.now(),
+            );
+            matchesScannerDataRef.current[state.symbol] = {
+                snapshot,
+                lastDigit: state.digits[state.digits.length - 1] ?? null,
+            };
+            const result = buildMatchesScannerResult(
+                state.symbol,
+                state.displayName,
+                snapshot,
+                configsRef.current.matches_tool.matchesScannerRankA,
+                configsRef.current.matches_tool.matchesScannerRankB,
+                configsRef.current.matches_tool.matchesScannerTolerance,
+                requiredSampleSize,
+            );
+            if (result) resultMap.set(state.symbol, result);
+            else resultMap.delete(state.symbol);
+            publish();
+        };
+
+        const appendDigit = (state: MatchesScannerMarketState, digit: number) => {
+            state.digits.push(digit);
+            state.counts[digit] += 1;
+            if (state.digits.length > requiredSampleSize) {
+                const removed = state.digits.shift();
+                if (removed !== undefined) state.counts[removed] = Math.max(0, state.counts[removed] - 1);
+            }
+            state.revision += 1;
+            updateResult(state);
+        };
+
+        const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
+        const eligibleMarkets = filterMatchesScannerMarkets(digitMarkets, market => {
+            const metadata = activeSymbols.find(symbol => symbol.symbol === market.symbol) || market;
+            return isAutoMarketGroupEnabled(metadata, matchesScannerMarketGroups);
+        });
+
+        const subscribeMarket = async (market: { symbol: string; display_name: string }) => {
+            if (!active || !api_base?.api) return;
+            try {
+                const history: any = await api_base.api.send({
+                    ticks_history: market.symbol,
+                    end: 'latest',
+                    style: 'ticks',
+                    count: requiredSampleSize,
+                    adjust_start_time: 1,
+                });
+                if (!active || history?.error) return;
+                const rawPrecision = history?.pip_size
+                    ?? history?.history?.pip_size
+                    ?? (api_base?.pip_sizes as Record<string, number>)?.[market.symbol];
+                const parsedPrecision = Number(rawPrecision);
+                const decimalPlaces = Number.isInteger(parsedPrecision) && parsedPrecision >= 0 ? parsedPrecision : 2;
+                const prices: Array<number | string> = (history?.history?.prices || []).slice(-requiredSampleSize);
+                const digits = prices
+                    .map(quote => extractRawDigit(quote, decimalPlaces))
+                    .filter((digit): digit is number => digit !== null);
+                const counts = new Array(10).fill(0) as number[];
+                digits.forEach(digit => { counts[digit] += 1; });
+                const times: number[] = (history?.history?.times || []).map((epoch: unknown) => Number(epoch));
+                const latestEpoch = times[times.length - 1];
+                const state: MatchesScannerMarketState = {
+                    symbol: market.symbol,
+                    displayName: market.display_name,
+                    digits,
+                    counts,
+                    decimalPlaces,
+                    revision: 1,
+                    lastTickEpoch: Number.isFinite(latestEpoch) ? latestEpoch : null,
+                    subscriptionId: null,
+                    messageSubscription: null,
+                };
+                states.push(state);
+                updateResult(state);
+
+                const subscription: any = await api_base.api.send({ ticks: market.symbol, subscribe: 1 });
+                const subscriptionId: string | null = subscription?.subscription?.id || null;
+                if (!active || subscription?.error) {
+                    if (subscriptionId) void api_base.api.send({ forget: subscriptionId });
+                    return;
+                }
+                state.subscriptionId = subscriptionId;
+
+                const acceptTick = (tick: any) => {
+                    if (!active || tick?.quote === undefined) return;
+                    const epoch = Number(tick.epoch);
+                    if (Number.isFinite(epoch) && epoch <= Number(state.lastTickEpoch ?? -Infinity)) return;
+                    const digit = extractRawDigit(tick.quote, state.decimalPlaces);
+                    if (digit === null) return;
+                    if (Number.isFinite(epoch)) state.lastTickEpoch = epoch;
+                    appendDigit(state, digit);
+                };
+                acceptTick(subscription?.tick);
+                state.messageSubscription = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
+                    if (!active || data?.msg_type !== 'tick' || data?.tick?.symbol !== state.symbol) return;
+                    if (state.subscriptionId && data?.subscription?.id !== state.subscriptionId) return;
+                    acceptTick(data.tick);
+                }) || null;
+            } catch {
+                // One unavailable market must not interrupt the other scanner workers.
+            }
+        };
+
+        const start = async () => {
+            const concurrency = 4;
+            for (let index = 0; index < eligibleMarkets.length && active; index += concurrency) {
+                await Promise.all(eligibleMarkets.slice(index, index + concurrency).map(subscribeMarket));
+            }
+            if (active) setMatchesScannerStatus('scanning');
+        };
+
+        const cleanup = () => {
+            if (!active) return;
+            active = false;
+            if (publishTimer) clearTimeout(publishTimer);
+            publishTimer = null;
+            states.forEach(state => {
+                state.messageSubscription?.unsubscribe?.();
+                state.messageSubscription = null;
+                if (state.subscriptionId && api_base?.api) {
+                    try { void api_base.api.send({ forget: state.subscriptionId }); } catch { /* best effort */ }
+                }
+                state.subscriptionId = null;
+                state.digits.length = 0;
+            });
+            states.length = 0;
+            resultMap.clear();
+            matchesScannerDataRef.current = {};
+            matchesScannerRecalculateRef.current = () => {};
+        };
+
+        matchesScannerCleanupRef.current = cleanup;
+        matchesScannerRecalculateRef.current = () => states.forEach(updateResult);
+        void start();
+        return cleanup;
+    }, [
+        digitMarkets,
+        matchesScannerEnabled,
+        matchesScannerMarketGroups,
+        tickCount,
+    ]);
+
+    useEffect(() => {
+        matchesScannerRecalculateRef.current();
+    }, [
+        configs.matches_tool.matchesScannerRankA,
+        configs.matches_tool.matchesScannerRankB,
+        configs.matches_tool.matchesScannerTolerance,
+    ]);
 
     // ── Tick countdown re-render every second via common.server_time ──
     useEffect(() => {
@@ -803,6 +1028,20 @@ const DigitTradingLabInner = () => {
             return next;
         });
     }, []);
+
+    const selectMatchesScannerMarket = useCallback((result: MatchesScannerResult) => {
+        matchesScannerSelectedSymbolRef.current = result.symbol;
+        manualSymbolRef.current = result.symbol;
+        selectedMarketSymbolRef.current = result.symbol;
+        setSelectedMarketSymbol(result.symbol);
+        chart_store?.onSymbolChange(result.symbol);
+        updateConfig('matches_tool', {
+            matchesEntryMode: 'ranked',
+            matchesEntryRank: configsRef.current.matches_tool.matchesScannerRankA,
+            matchesBarrierMode: 'ranked',
+            matchesBarrierRank: configsRef.current.matches_tool.matchesScannerRankB,
+        });
+    }, [chart_store, updateConfig]);
 
     const updateStrategies = useCallback((updater: (current: StrategyRule[]) => StrategyRule[]) => {
         strategyAutoScannerCleanupRef.current();
@@ -1623,13 +1862,15 @@ const DigitTradingLabInner = () => {
             strategiesRef.current,
             strategyExecutionSettingsRef.current,
         ).some(strategy => strategy.conditionGroups.some(group => (group.tradeActions?.length || 0) > 1));
-        const canOverlapContracts = ct === 'strategy_builder'
-            ? isMultipleStrategies || (
+        const canOverlapContracts = ct === 'matches_tool'
+            ? false
+            : ct === 'strategy_builder'
+                ? isMultipleStrategies || (
                 isContinuous &&
                 !hasRoutedStrategyActions &&
                 canOpenBeforeSettlement(config.tickSpeed, config.mmType)
             )
-            : canOpenBeforeSettlement(config.tickSpeed, config.mmType);
+                : canOpenBeforeSettlement(config.tickSpeed, config.mmType);
         let strategyResolutionReserved = false;
 
         const releaseStrategyReservation = () => {
@@ -1645,6 +1886,45 @@ const DigitTradingLabInner = () => {
             emitError('Trading Lab is waiting for a selected market. Choose a market and start again.');
             if (!isFast) scheduleTrade(ct, generation, 250);
             return;
+        }
+
+        if (ct === 'matches_tool') {
+            if (matchesSequenceAttemptsRef.current >= Math.max(1, config.matchesMaximumRuns)) return;
+            const scannerData = matchesScannerDataRef.current[tradeSymbol];
+            const useScannerSnapshot = matchesScannerSelectedSymbolRef.current === tradeSymbol
+                && scannerData?.snapshot.sampleSize >= Math.max(1, tickCount);
+            const snapshot = useScannerSnapshot
+                ? scannerData.snapshot
+                : createMatchesDistribution(digitsRef.current, tickCount, quoteRevisionRef.current, Date.now());
+            const latestDigit = useScannerSnapshot
+                ? scannerData.lastDigit
+                : digitsRef.current[digitsRef.current.length - 1] ?? null;
+            const revision = useScannerSnapshot ? scannerData.snapshot.revision : quoteRevisionRef.current;
+            const triggerDigit = resolveMatchesDigit({
+                mode: config.matchesEntryMode,
+                digit: config.matchesEntryDigit,
+                rank: config.matchesEntryRank,
+            }, snapshot);
+            const barrierDigit = resolveMatchesDigit({
+                mode: config.matchesBarrierMode,
+                digit: config.matchesBarrierDigit,
+                rank: config.matchesBarrierRank,
+            }, snapshot);
+            if (
+                snapshot.sampleSize < Math.max(1, tickCount)
+                || latestDigit === null
+                || triggerDigit === null
+                || barrierDigit === null
+                || revision <= matchesLastTriggerRevisionRef.current
+                || latestDigit !== triggerDigit
+            ) {
+                if (!isFast) scheduleTrade(ct, generation, 100);
+                return;
+            }
+            matchesLastTriggerRevisionRef.current = revision;
+            currentBarrier = barrierDigit;
+            prediction = 'matches';
+            rankedBarrierResolved = config.matchesBarrierMode === 'ranked';
         }
 
         if (
@@ -2074,6 +2354,8 @@ const DigitTradingLabInner = () => {
             return;
         }
 
+        if (ct === 'matches_tool') matchesSequenceAttemptsRef.current += 1;
+
         try { run_panel?.setHasOpenContract(true); } catch { /* non-critical */ }
         openContractCountRef.current[ct] += 1;
         continuousRecoveryAnalysisPendingRef.current[ct] = false;
@@ -2221,10 +2503,12 @@ const DigitTradingLabInner = () => {
         const isRankedBarrier = rankedBarrierResolved && (
             triggeredStrategy?.actionBarrierMode === 'ranked'
             || (barrierModeRef.current === 'ranked' && (ct === 'over_under' || ct === 'matches_differs'))
+            || (ct === 'matches_tool' && config.matchesBarrierMode === 'ranked')
         );
         const rankedAnnotation = isRankedBarrier
             ? (() => {
-                const rankVal = triggeredStrategy?.actionBarrierRank || barrierRankRef.current;
+                const rankVal = triggeredStrategy?.actionBarrierRank
+                    || (ct === 'matches_tool' ? config.matchesBarrierRank : barrierRankRef.current);
                 const lookback = triggeredStrategy?.actionBarrierLookback || (typeof tickCount === 'number' ? tickCount : 1000);
                 const label = PERCENTAGE_RANK_OPTIONS.find(o => o.value === rankVal)?.label || rankVal;
                 return ` (${label}, ${lookback} ticks)`;
@@ -2545,6 +2829,27 @@ const DigitTradingLabInner = () => {
                     newSession.currentStake = latestConfig.baseStake;
                 }
 
+                if (ct === 'matches_tool') {
+                    const sequenceDecision = getMatchesSequenceDecision(
+                        profit,
+                        matchesSequenceAttemptsRef.current,
+                        latestConfig.matchesMaximumRuns,
+                    );
+                    if (sequenceDecision !== 'continue') {
+                        newSession.isWaitingForSettlement = false;
+                        activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
+                        sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
+                        setSessions(previous => ({ ...previous, [ct]: newSession }));
+                        safeEmit('ui.log.notify', {
+                            message: sequenceDecision === 'stop_win'
+                                ? 'Matches Tool sequence stopped after a winning trade.'
+                                : `Matches Tool sequence reached ${latestConfig.matchesMaximumRuns} total trades.`,
+                        });
+                        stopTradingRef.current(ct);
+                        return;
+                    }
+                }
+
                 // Update state AND ref immediately
                 newSession.isWaitingForSettlement = false;
                 // Clear countdown — contract settled
@@ -2659,6 +2964,10 @@ const DigitTradingLabInner = () => {
         delete fixedEntrySmartStateRef.current[ct];
         delete fixedEntryManualRevisionRef.current[ct];
         if (ct === 'matches_differs') autoConditionResultRef.current = null;
+        if (ct === 'matches_tool') {
+            matchesSequenceAttemptsRef.current = 0;
+            matchesLastTriggerRevisionRef.current = -1;
+        }
         if (ct === 'strategy_builder') {
             lastStrategySignalRef.current = {};
             pendingStrategySignalsRef.current = [];
@@ -2767,6 +3076,9 @@ const DigitTradingLabInner = () => {
         delete fixedEntrySmartStateRef.current[ct];
         delete fixedEntryManualRevisionRef.current[ct];
         if (ct === 'matches_differs') autoConditionResultRef.current = null;
+        if (ct === 'matches_tool') {
+            matchesLastTriggerRevisionRef.current = -1;
+        }
         if (ct === 'matches_differs') {
             autoScannerCleanupRef.current();
             singleMarketCleanupRef.current();
@@ -3753,6 +4065,35 @@ const DigitTradingLabInner = () => {
                         />
                     </>
                 )}
+                {contractType === 'matches_tool' && (
+                    <>
+                        <MatchesToolWorkspace
+                            quotes={quotes}
+                            digits={streamDigits}
+                            decimalPlaces={streamDecimalPlaces}
+                            tickCount={tickCount}
+                            config={configs.matches_tool}
+                            scannerResults={matchesScannerResults}
+                            scannerStatus={matchesScannerStatus}
+                            onConfigChange={patch => updateConfig('matches_tool', patch)}
+                            onSelectScannerMarket={selectMatchesScannerMarket}
+                        />
+                        <TradingPanel
+                            contractType='matches_tool'
+                            config={configs.matches_tool}
+                            session={sessions.matches_tool}
+                            updateConfig={updateConfig}
+                            startTrading={startTrading}
+                            stopTrading={stopTrading}
+                            resetSession={resetSession}
+                            predictionOptions={[{ value: 'matches' as PredictionSide, label: 'Matches' }]}
+                            panelLabel='Matches Tool'
+                            panelColor='#22c55e'
+                            contractInfo={activeContractRef.current.matches_tool}
+                            serverTimeEpoch={serverTimeEpoch}
+                        />
+                    </>
+                )}
                 {contractType === 'rise_fall' && (
                     <>
                         <RiseFallPanel quotes={quotes} tickCount={tickCount} />
@@ -4198,6 +4539,270 @@ const OverUnderPanel = ({ quotes, decimalPlaces, tickCount, barrier }: { quotes:
         </div>
     );
 };
+
+const MatchesToolFold = ({
+    title,
+    subtitle,
+    defaultOpen = true,
+    children,
+}: {
+    title: string;
+    subtitle?: string;
+    defaultOpen?: boolean;
+    children: React.ReactNode;
+}) => {
+    const [open, setOpen] = useState(defaultOpen);
+    return (
+        <section className='dtl__section dtl__matches-fold'>
+            <button
+                type='button'
+                className='dtl__matches-fold-toggle'
+                aria-expanded={open}
+                onClick={() => setOpen(value => !value)}
+            >
+                <span>
+                    <span className='dtl__matches-fold-title'>{title}</span>
+                    {subtitle && <span className='dtl__matches-fold-subtitle'>{subtitle}</span>}
+                </span>
+                <Icon icon='IcChevronDown' className={classNames('dtl__matches-fold-chevron', { 'dtl__matches-fold-chevron--open': open })} />
+            </button>
+            {open && <div className='dtl__matches-fold-body'>{children}</div>}
+        </section>
+    );
+};
+
+const MatchesSelectionFields = ({
+    title,
+    mode,
+    digit,
+    rank,
+    resolvedDigit,
+    onModeChange,
+    onDigitChange,
+    onRankChange,
+}: {
+    title: string;
+    mode: BarrierMode;
+    digit: number;
+    rank: MatchesRank;
+    resolvedDigit: number | null;
+    onModeChange: (mode: BarrierMode) => void;
+    onDigitChange: (digit: number) => void;
+    onRankChange: (rank: MatchesRank) => void;
+}) => (
+    <div className='dtl__matches-selection'>
+        <div className='dtl__matches-selection-heading'>
+            <Text size='s' weight='bold' color='prominent'>{title}</Text>
+            <span className='dtl__matches-resolved'>Current digit {resolvedDigit ?? '–'}</span>
+        </div>
+        <div className='dtl__barrier-mode-toggle'>
+            {BARRIER_MODE_OPTIONS.map(option => (
+                <button
+                    type='button'
+                    key={option.value}
+                    className={classNames('dtl__barrier-mode-btn', { 'dtl__barrier-mode-btn--active': mode === option.value })}
+                    onClick={() => onModeChange(option.value)}
+                >
+                    <Text size='xs' color={mode === option.value ? 'prominent' : 'general'}>{option.label}</Text>
+                </button>
+            ))}
+        </div>
+        {mode === 'manual' ? (
+            <NumberField label={`${title} Digit`} value={digit} onChange={value => onDigitChange(Math.min(9, Math.max(0, Math.round(value))))} min={0} max={9} step={1} />
+        ) : (
+            <DropdownField label={`${title} Rank`} value={rank} options={MATCHES_RANK_OPTIONS} onChange={value => onRankChange(value as MatchesRank)} />
+        )}
+    </div>
+);
+
+const MatchesToolWorkspace = ({
+    quotes,
+    digits,
+    decimalPlaces,
+    tickCount,
+    config,
+    scannerResults,
+    scannerStatus,
+    onConfigChange,
+    onSelectScannerMarket,
+}: {
+    quotes: number[];
+    digits: number[];
+    decimalPlaces: number | null;
+    tickCount: number;
+    config: ContractTypeConfig;
+    scannerResults: MatchesScannerResult[];
+    scannerStatus: 'idle' | 'loading' | 'scanning';
+    onConfigChange: (patch: Partial<ContractTypeConfig>) => void;
+    onSelectScannerMarket: (result: MatchesScannerResult) => void;
+}) => {
+    const currentDigits = useMemo(() => {
+        if (digits.length) return digits.slice(-tickCount);
+        const precision = decimalPlaces ?? 2;
+        return quotes.slice(-tickCount)
+            .map(quote => extractRawDigit(quote, precision))
+            .filter((digit): digit is number => digit !== null);
+    }, [decimalPlaces, digits, quotes, tickCount]);
+    const distribution = useMemo(
+        () => createMatchesDistribution(currentDigits, tickCount),
+        [currentDigits, tickCount],
+    );
+    const entryDigit = resolveMatchesDigit({
+        mode: config.matchesEntryMode,
+        digit: config.matchesEntryDigit,
+        rank: config.matchesEntryRank,
+    }, distribution);
+    const barrierDigit = resolveMatchesDigit({
+        mode: config.matchesBarrierMode,
+        digit: config.matchesBarrierDigit,
+        rank: config.matchesBarrierRank,
+    }, distribution);
+    const rankedMost = MATCHES_RANK_OPTIONS.slice(0, 3).map(option => ({
+        ...option,
+        resolved: resolveMatchesRank(distribution, option.value),
+    }));
+    const rankedLeast = MATCHES_RANK_OPTIONS.slice(10, 13).map(option => ({
+        ...option,
+        resolved: resolveMatchesRank(distribution, option.value),
+    }));
+    const mdItems = currentDigits.slice(-10).map(digit => ({
+        letter: digit === barrierDigit ? 'M' : 'D',
+        type: digit === barrierDigit ? 'matches' : 'differs',
+    }));
+    const updateMarketGroup = (key: string, enabled: boolean) => onConfigChange({
+        matchesScannerMarketGroups: { ...config.matchesScannerMarketGroups, [key]: enabled },
+    });
+
+    return (
+        <>
+            <section className='dtl__section dtl__matches-primary'>
+                <div className='dtl__section-header'>
+                    <div>
+                        <Text size='m' weight='bold' color='prominent'>Matches Tool</Text>
+                        <Text size='xs' color='less-prominent'>Dynamic DIGITMATCH analysis and execution</Text>
+                    </div>
+                </div>
+                <div className='dtl__matches-config-grid'>
+                    <MatchesSelectionFields
+                        title='Entry Trigger'
+                        mode={config.matchesEntryMode}
+                        digit={config.matchesEntryDigit}
+                        rank={config.matchesEntryRank}
+                        resolvedDigit={entryDigit}
+                        onModeChange={matchesEntryMode => onConfigChange({ matchesEntryMode })}
+                        onDigitChange={matchesEntryDigit => onConfigChange({ matchesEntryDigit })}
+                        onRankChange={matchesEntryRank => onConfigChange({ matchesEntryRank })}
+                    />
+                    <MatchesSelectionFields
+                        title='Matches Barrier'
+                        mode={config.matchesBarrierMode}
+                        digit={config.matchesBarrierDigit}
+                        rank={config.matchesBarrierRank}
+                        resolvedDigit={barrierDigit}
+                        onModeChange={matchesBarrierMode => onConfigChange({ matchesBarrierMode })}
+                        onDigitChange={matchesBarrierDigit => onConfigChange({ matchesBarrierDigit })}
+                        onRankChange={matchesBarrierRank => onConfigChange({ matchesBarrierRank })}
+                    />
+                    <NumberField
+                        label='Maximum Total Runs'
+                        hint='Initial trade included; any win stops the sequence'
+                        value={config.matchesMaximumRuns}
+                        onChange={value => onConfigChange({ matchesMaximumRuns: Math.max(1, Math.round(value)) })}
+                        min={1}
+                        step={1}
+                    />
+                </div>
+            </section>
+
+            <MatchesToolFold title='M/D Analysis' subtitle={`Active Matches digit ${barrierDigit ?? '–'}`}>
+                {mdItems.length ? <LiveStrip items={mdItems} /> : <Text size='xs' color='less-prominent'>Waiting for market data...</Text>}
+            </MatchesToolFold>
+
+            <MatchesToolFold title='Live Digit Distribution' subtitle={`${distribution.sampleSize} of ${tickCount} ticks`}>
+                <div className='dtl__matches-digit-grid'>
+                    {distribution.percentages.map((percentage, digit) => (
+                        <div key={digit} className={classNames('dtl__matches-digit', { 'dtl__matches-digit--latest': currentDigits[currentDigits.length - 1] === digit })}>
+                            <span className='dtl__matches-digit-value'>{digit}</span>
+                            <span className='dtl__matches-digit-percent'>{percentage.toFixed(1)}%</span>
+                        </div>
+                    ))}
+                </div>
+            </MatchesToolFold>
+
+            <MatchesToolFold title='Most Appearing' defaultOpen={false}>
+                <div className='dtl__matches-rank-row'>
+                    {rankedMost.map(item => <MatchesRankCard key={item.value} label={item.label} digit={item.resolved?.digit ?? null} percentage={item.resolved?.percentage ?? null} />)}
+                </div>
+            </MatchesToolFold>
+
+            <MatchesToolFold title='Least Appearing' defaultOpen={false}>
+                <div className='dtl__matches-rank-row'>
+                    {rankedLeast.map(item => <MatchesRankCard key={item.value} label={item.label} digit={item.resolved?.digit ?? null} percentage={item.resolved?.percentage ?? null} />)}
+                </div>
+            </MatchesToolFold>
+
+            <MatchesToolFold title='Markets to Monitor' subtitle='APD market categories' defaultOpen={false}>
+                <div className='dtl__matches-category-grid'>
+                    {APD_MARKET_GROUP_OPTIONS.map(option => (
+                        <label key={option.value} className='dtl__matches-category'>
+                            <input
+                                type='checkbox'
+                                checked={config.matchesScannerMarketGroups[option.value] !== false}
+                                onChange={event => updateMarketGroup(option.value, event.target.checked)}
+                            />
+                            <span>{option.label}</span>
+                        </label>
+                    ))}
+                </div>
+            </MatchesToolFold>
+
+            <MatchesToolFold title='Auto Scanner' subtitle={scannerStatus === 'loading' ? 'Loading market history' : scannerStatus === 'scanning' ? 'Live scan active' : 'Off'}>
+                <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                    <input
+                        type='checkbox'
+                        checked={config.matchesScannerEnabled}
+                        onChange={event => onConfigChange({ matchesScannerEnabled: event.target.checked })}
+                    />
+                    <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                    <span className='dtl__strategy-auto-label'>Scan eligible markets</span>
+                </label>
+                <div className='dtl__matches-scanner-controls'>
+                    <DropdownField label='Rank A' value={config.matchesScannerRankA} options={MATCHES_RANK_OPTIONS} onChange={value => onConfigChange({ matchesScannerRankA: value as MatchesRank })} />
+                    <DropdownField label='Rank B' value={config.matchesScannerRankB} options={MATCHES_RANK_OPTIONS} onChange={value => onConfigChange({ matchesScannerRankB: value as MatchesRank })} />
+                    <NumberField label='Percentage Tolerance' hint='Absolute percentage-point gap' value={config.matchesScannerTolerance} onChange={value => onConfigChange({ matchesScannerTolerance: Math.max(0, value) })} min={0} step={0.1} suffix='pp' />
+                </div>
+                <div className='dtl__matches-results' aria-live='polite'>
+                    {!config.matchesScannerEnabled && <Text size='xs' color='less-prominent'>Enable scanning to compare supported markets continuously.</Text>}
+                    {config.matchesScannerEnabled && !scannerResults.length && (
+                        <Text size='xs' color='less-prominent'>{scannerStatus === 'loading' ? 'Loading independent market histories...' : 'No market has a complete comparison yet. Scanning continues.'}</Text>
+                    )}
+                    {scannerResults.map(result => (
+                        <button
+                            type='button'
+                            key={result.symbol}
+                            className={classNames('dtl__matches-result', { 'dtl__matches-result--qualified': result.qualifies })}
+                            onClick={() => onSelectScannerMarket(result)}
+                        >
+                            <span className='dtl__matches-result-market'>{result.displayName}</span>
+                            <span>A: {result.rankADigit} · {result.rankAPercentage.toFixed(1)}%</span>
+                            <span>B: {result.rankBDigit} · {result.rankBPercentage.toFixed(1)}%</span>
+                            <span className='dtl__matches-result-gap'>{result.gap.toFixed(2)} pp</span>
+                            <span className='dtl__matches-result-state'>{result.qualifies ? 'Qualified' : 'Watching'}</span>
+                        </button>
+                    ))}
+                </div>
+            </MatchesToolFold>
+        </>
+    );
+};
+
+const MatchesRankCard = ({ label, digit, percentage }: { label: string; digit: number | null; percentage: number | null }) => (
+    <div className='dtl__matches-rank-card'>
+        <span className='dtl__matches-rank-label'>{label}</span>
+        <span className='dtl__matches-rank-digit'>{digit ?? '–'}</span>
+        <span className='dtl__matches-rank-percent'>{percentage === null ? 'Waiting' : `${percentage.toFixed(1)}%`}</span>
+    </div>
+);
 
 // --------------- Matches/Differs Panel (unchanged) ---------------
 const MatchesDiffersPanel = ({ quotes, decimalPlaces, tickCount, barrier }: { quotes: number[]; decimalPlaces: number | null; tickCount: number; barrier: number }) => {
@@ -7266,7 +7871,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                 </div>
             </div>
 
-            {contractType !== 'strategy_builder' && (
+            {contractType !== 'strategy_builder' && contractType !== 'matches_tool' && (
                 <FixedEntryPointEditor
                     contractType={contractType}
                     config={config}

@@ -2471,3 +2471,268 @@
         &:hover { color: rgba(20, 184, 166, 1); }
     }
 }
+
+// Matches Tool is additive and keeps each dense analysis surface independently foldable.
+.dtl {
+    &__matches-primary .dtl__section-header > div {
+        display: grid;
+        gap: 0.2rem;
+    }
+
+    &__matches-config-grid,
+    &__matches-scanner-controls {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+        gap: 1rem;
+        align-items: start;
+    }
+
+    &__matches-selection {
+        min-width: 0;
+        display: grid;
+        gap: 0.75rem;
+        padding: 1rem;
+        border: 1px solid var(--border-disabled);
+        border-radius: 6px;
+        background: var(--general-main-1);
+    }
+
+    &__matches-selection-heading {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+    }
+
+    &__matches-resolved,
+    &__matches-fold-subtitle {
+        color: var(--text-less-prominent);
+        font-size: 1.1rem;
+    }
+
+    &__matches-fold {
+        padding: 0;
+        overflow: visible;
+    }
+
+    &__matches-fold-toggle {
+        width: 100%;
+        min-height: 4.8rem;
+        padding: 1.2rem 1.8rem;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--text-prominent);
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        text-align: left;
+
+        > span:first-child {
+            min-width: 0;
+            display: grid;
+            gap: 0.2rem;
+        }
+
+        &:hover,
+        &:focus-visible {
+            background: var(--general-hover);
+        }
+
+        &:focus-visible {
+            outline: 2px solid var(--brand-red-coral);
+            outline-offset: -2px;
+        }
+    }
+
+    &__matches-fold-title {
+        font-size: 1.4rem;
+        font-weight: 700;
+    }
+
+    &__matches-fold-chevron {
+        flex: 0 0 auto;
+        transition: transform 0.2s ease;
+
+        &--open {
+            transform: rotate(180deg);
+        }
+    }
+
+    &__matches-fold-body {
+        padding: 0 1.8rem 1.8rem;
+        border-top: 1px solid var(--border-disabled);
+        padding-top: 1.2rem;
+    }
+
+    &__matches-digit-grid {
+        display: grid;
+        grid-template-columns: repeat(10, minmax(4.8rem, 1fr));
+        gap: 0.6rem;
+    }
+
+    &__matches-digit {
+        min-width: 0;
+        min-height: 5.6rem;
+        padding: 0.7rem 0.4rem;
+        border: 1px solid var(--border-disabled);
+        border-radius: 6px;
+        background: var(--general-main-1);
+        display: grid;
+        place-items: center;
+        gap: 0.15rem;
+
+        &--latest {
+            border-color: #22c55e;
+            box-shadow: inset 0 -3px 0 #22c55e;
+        }
+    }
+
+    &__matches-digit-value,
+    &__matches-rank-digit {
+        color: var(--text-prominent);
+        font-size: 1.6rem;
+        font-weight: 800;
+    }
+
+    &__matches-digit-percent,
+    &__matches-rank-percent,
+    &__matches-rank-label {
+        color: var(--text-less-prominent);
+        font-size: 1.05rem;
+    }
+
+    &__matches-rank-row {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 0.8rem;
+    }
+
+    &__matches-rank-card {
+        min-width: 0;
+        padding: 1rem;
+        border-left: 3px solid #22c55e;
+        background: var(--general-main-1);
+        display: grid;
+        gap: 0.25rem;
+    }
+
+    &__matches-category-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+        gap: 0.8rem;
+    }
+
+    &__matches-category {
+        min-height: 4.4rem;
+        padding: 0.8rem 1rem;
+        border: 1px solid var(--border-disabled);
+        border-radius: 6px;
+        display: flex;
+        align-items: center;
+        gap: 0.8rem;
+        color: var(--text-general);
+        font-size: 1.2rem;
+        cursor: pointer;
+
+        input {
+            width: 1.7rem;
+            height: 1.7rem;
+            accent-color: var(--brand-red-coral);
+        }
+    }
+
+    &__matches-scanner-toggle {
+        margin-bottom: 1rem;
+    }
+
+    &__matches-results {
+        display: grid;
+        gap: 0.6rem;
+        margin-top: 1.2rem;
+        max-height: 34rem;
+        overflow-y: auto;
+    }
+
+    &__matches-result {
+        width: 100%;
+        min-height: 4.8rem;
+        padding: 0.8rem 1rem;
+        border: 1px solid var(--border-disabled);
+        border-radius: 6px;
+        background: var(--general-main-1);
+        color: var(--text-general);
+        cursor: pointer;
+        display: grid;
+        grid-template-columns: minmax(12rem, 1.6fr) repeat(4, minmax(7rem, auto));
+        align-items: center;
+        gap: 0.8rem;
+        text-align: left;
+        font-size: 1.1rem;
+
+        &:hover,
+        &:focus-visible {
+            border-color: var(--brand-red-coral);
+        }
+
+        &--qualified {
+            border-left: 4px solid #22c55e;
+        }
+    }
+
+    &__matches-result-market,
+    &__matches-result-gap {
+        color: var(--text-prominent);
+        font-weight: 700;
+    }
+
+    &__matches-result-state {
+        justify-self: end;
+        color: #22c55e;
+        font-weight: 700;
+    }
+}
+
+@media screen and (max-width: 760px) {
+    .dtl {
+        &__matches-digit-grid {
+            grid-template-columns: repeat(5, minmax(4.4rem, 1fr));
+        }
+
+        &__matches-result {
+            grid-template-columns: 1fr 1fr;
+        }
+
+        &__matches-result-market,
+        &__matches-result-state {
+            grid-column: 1 / -1;
+        }
+
+        &__matches-result-state {
+            justify-self: start;
+        }
+    }
+}
+
+@media screen and (max-width: 480px) {
+    .dtl {
+        &__matches-config-grid,
+        &__matches-scanner-controls,
+        &__matches-category-grid {
+            grid-template-columns: minmax(0, 1fr);
+        }
+
+        &__matches-rank-row {
+            grid-template-columns: 1fr;
+        }
+
+        &__matches-fold-toggle,
+        &__matches-fold-body {
+            padding-left: 1.2rem;
+            padding-right: 1.2rem;
+        }
+    }
+}

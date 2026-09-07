@@ -37,6 +37,20 @@ import {
 const digitsFromCounts = (counts: number[]) => counts.flatMap((count, digit) => Array(count).fill(digit));
 
 describe('Trading Lab entry condition', () => {
+    it('loads isolated backward-compatible Matches Tool defaults', () => {
+        localStorage.removeItem('digit_trading_lab_config');
+        const config = loadAllConfigs().matches_tool;
+
+        expect(config.prediction).toBe('matches');
+        expect(config.matchesEntryMode).toBe('ranked');
+        expect(config.matchesEntryRank).toBe('most_1');
+        expect(config.matchesBarrierMode).toBe('ranked');
+        expect(config.matchesBarrierRank).toBe('most_2');
+        expect(config.matchesMaximumRuns).toBe(4);
+        expect(config.matchesScannerTolerance).toBe(0.2);
+        expect(config.matchesScannerEnabled).toBe(false);
+    });
+
     it('keeps the observed parity independent from the purchased side', () => {
         expect(resolveParityEntryTrigger({ digitTrigger: 'odd' }, 'even')).toBe('odd');
         expect(resolveParityEntryTrigger({ digitTrigger: 'even' }, 'odd')).toBe('even');

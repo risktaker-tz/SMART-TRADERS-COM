@@ -4,9 +4,11 @@
  * Uses direct api_base.api.send() for purchases and api_base.api.onMessage() for settlements.
  */
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
+import { normalizeAutoMarketGroups } from '@/external/bot-skeleton/services/tradeEngine/utils/auto-market-groups';
+import { MatchesRank, normalizeMatchesRank } from './matches-tool-engine';
 
 // ───────────── Types ─────────────
-export type DigitContractType = 'over_under' | 'even_odd' | 'matches_differs' | 'rise_fall' | 'only_ups_downs' | 'strategy_builder';
+export type DigitContractType = 'over_under' | 'even_odd' | 'matches_differs' | 'matches_tool' | 'rise_fall' | 'only_ups_downs' | 'strategy_builder';
 export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'compound_win' | 'compound_loss' | 'cwr';
 export type CwrRecoveryMode = 'none' | 'martingale' | 'add_fixed' | 'percentage_balance';
 export type TickSpeed = 'normal' | 'medium' | 'fast';
@@ -90,6 +92,18 @@ export interface ContractTypeConfig {
     strategyAutoMarkets: boolean; // strategy builder only
     stayOnWinningMarket: boolean; // lock to winning market, switch on loss
     entryPoint: FixedEntryPointConfig;
+    matchesEntryMode: BarrierMode;
+    matchesEntryDigit: number;
+    matchesEntryRank: MatchesRank;
+    matchesBarrierMode: BarrierMode;
+    matchesBarrierDigit: number;
+    matchesBarrierRank: MatchesRank;
+    matchesMaximumRuns: number;
+    matchesScannerEnabled: boolean;
+    matchesScannerRankA: MatchesRank;
+    matchesScannerRankB: MatchesRank;
+    matchesScannerTolerance: number;
+    matchesScannerMarketGroups: Record<string, boolean>;
 }
 
 export interface StrategyMarketSupport {
@@ -183,6 +197,18 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     strategyAutoMarkets: false,
     stayOnWinningMarket: false,
     entryPoint: { ...DEFAULT_ENTRY_POINT },
+    matchesEntryMode: 'ranked',
+    matchesEntryDigit: 0,
+    matchesEntryRank: 'most_1',
+    matchesBarrierMode: 'ranked',
+    matchesBarrierDigit: 0,
+    matchesBarrierRank: 'most_2',
+    matchesMaximumRuns: 4,
+    matchesScannerEnabled: false,
+    matchesScannerRankA: 'most_1',
+    matchesScannerRankB: 'most_2',
+    matchesScannerTolerance: 0.2,
+    matchesScannerMarketGroups: normalizeAutoMarketGroups(),
 };
 
 export const DEFAULT_SESSION: SessionState = {
@@ -1677,6 +1703,11 @@ interface StoredConfig {
     [key: string]: ContractTypeConfig;
 }
 
+const finiteStoredNumber = (value: unknown, fallback: number): number => {
+    const numeric = Number(value);
+    return Number.isFinite(numeric) ? numeric : fallback;
+};
+
 const mergeStoredConfig = (
     stored?: Partial<ContractTypeConfig>,
     defaults: Partial<ContractTypeConfig> = {},
@@ -1715,6 +1746,18 @@ const mergeStoredConfig = (
         ...migratedCwr,
         ...migratedCwrActivation,
         entryPoint: { ...DEFAULT_ENTRY_POINT, ...stored?.entryPoint },
+        matchesEntryMode: stored?.matchesEntryMode === 'manual' ? 'manual' : 'ranked',
+        matchesEntryDigit: Math.min(9, Math.max(0, Math.round(finiteStoredNumber(stored?.matchesEntryDigit, 0)))),
+        matchesEntryRank: normalizeMatchesRank(stored?.matchesEntryRank, 'most_1'),
+        matchesBarrierMode: stored?.matchesBarrierMode === 'manual' ? 'manual' : 'ranked',
+        matchesBarrierDigit: Math.min(9, Math.max(0, Math.round(finiteStoredNumber(stored?.matchesBarrierDigit, 0)))),
+        matchesBarrierRank: normalizeMatchesRank(stored?.matchesBarrierRank, 'most_2'),
+        matchesMaximumRuns: Math.max(1, Math.round(finiteStoredNumber(stored?.matchesMaximumRuns, 4))),
+        matchesScannerEnabled: stored?.matchesScannerEnabled === true,
+        matchesScannerRankA: normalizeMatchesRank(stored?.matchesScannerRankA, 'most_1'),
+        matchesScannerRankB: normalizeMatchesRank(stored?.matchesScannerRankB, 'most_2'),
+        matchesScannerTolerance: Math.max(0, finiteStoredNumber(stored?.matchesScannerTolerance, 0.2)),
+        matchesScannerMarketGroups: normalizeAutoMarketGroups(stored?.matchesScannerMarketGroups),
     };
 };
 
@@ -1725,6 +1768,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             over_under: mergeStoredConfig(),
             even_odd: mergeStoredConfig(),
             matches_differs: mergeStoredConfig(),
+            matches_tool: mergeStoredConfig(undefined, { prediction: 'matches' }),
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 3 }),
             only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
             strategy_builder: mergeStoredConfig(),
@@ -1734,6 +1778,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             over_under: mergeStoredConfig(parsed.over_under),
             even_odd: mergeStoredConfig(parsed.even_odd),
             matches_differs: mergeStoredConfig(parsed.matches_differs),
+            matches_tool: mergeStoredConfig(parsed.matches_tool, { prediction: 'matches' }),
             rise_fall: mergeStoredConfig(parsed.rise_fall, { purchaseDuration: 3 }),
             only_ups_downs: mergeStoredConfig(parsed.only_ups_downs, { purchaseDuration: 2 }),
             strategy_builder: mergeStoredConfig(parsed.strategy_builder),
@@ -1743,6 +1788,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             over_under: mergeStoredConfig(),
             even_odd: mergeStoredConfig(),
             matches_differs: mergeStoredConfig(),
+            matches_tool: mergeStoredConfig(undefined, { prediction: 'matches' }),
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 3 }),
             only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
             strategy_builder: mergeStoredConfig(),
