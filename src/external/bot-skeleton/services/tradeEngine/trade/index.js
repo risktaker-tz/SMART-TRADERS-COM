@@ -1773,15 +1773,17 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
                       }
                   );
             const synchronizedConfig = config.synchronizedEntry || this.synchronizedEntryConfig;
-            const basicSynchronizedMode = config.predictionMode === 'synchronized' && synchronizedConfig?.enabled;
+            const synchronizedMode =
+                ['synchronized', 'advanced_synchronized'].includes(config.predictionMode) &&
+                synchronizedConfig?.enabled;
             const autoMarketSynchronizedConfig =
-                basicSynchronizedMode && !synchronizedConfig?.sniperWindow?.enabled
+                synchronizedMode && !synchronizedConfig?.sniperWindow?.enabled
                     ? {
                           ...synchronizedConfig,
                           sniperWindow: { enabled: true, timing: 'beginning', value: 1 },
                       }
                     : synchronizedConfig;
-            const synchronizedEntryReady = basicSynchronizedMode
+            const synchronizedEntryReady = synchronizedMode
                 ? this.isSynchronizedSniperEntry(
                       autoMarketSynchronizedConfig,
                       entryTrigger,

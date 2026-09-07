@@ -57,14 +57,22 @@ const SYNCHRONIZED_ENTRY_TIMEFRAMES = [
     [localize('Custom seconds'), 'CUSTOM'],
 ];
 const SYNCHRONIZED_SNIPER_TIMINGS = [
-    [localize('Beginning'), 'beginning'],
-    [localize('Beginning: first X seconds'), 'beginning_seconds'],
-    [localize('Beginning: first X minutes'), 'beginning_minutes'],
-    [localize('Beginning: first X ticks'), 'beginning_ticks'],
-    [localize('End: last X seconds'), 'end_seconds'],
-    [localize('End: last X minutes'), 'end_minutes'],
-    [localize('End: final tick window (X seconds)'), 'end_final_tick_window'],
+    [localize('At timeframe start'), 'beginning'],
+    [localize('During first seconds'), 'beginning_seconds'],
+    [localize('During first minutes'), 'beginning_minutes'],
+    [localize('During first ticks'), 'beginning_ticks'],
+    [localize('During last seconds'), 'end_seconds'],
+    [localize('During last minutes'), 'end_minutes'],
+    [localize('During final tick-confirmed seconds'), 'end_final_tick_window'],
 ];
+const SYNCHRONIZED_SNIPER_VALUE_LABELS = {
+    beginning_seconds: localize('Seconds'),
+    beginning_minutes: localize('Minutes'),
+    beginning_ticks: localize('Ticks'),
+    end_seconds: localize('Seconds'),
+    end_minutes: localize('Minutes'),
+    end_final_tick_window: localize('Seconds'),
+};
 const AUTO_MARKET_GROUP_OPTIONS = [
     ['continuous_indices', localize('Continuous Indices')],
     ['daily_reset_indices', localize('Daily Reset Indices')],
@@ -635,7 +643,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         if (this.getInput('SYNCHRONIZED_ENTRY_CONFIGURATION')) return;
 
         this.appendDummyInput('SYNCHRONIZED_ENTRY_CONFIGURATION')
-            .appendField(localize('Synchronized entry timeframe'))
+            .appendField(localize('Synchronize each entry at'))
             .appendField(
                 new window.Blockly.FieldDropdown(SYNCHRONIZED_ENTRY_TIMEFRAMES, value => {
                     window.setTimeout(() => this.updateSynchronizedEntryFields(value), 0);
@@ -657,7 +665,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
             );
 
         this.appendDummyInput('SYNCHRONIZED_SNIPER_CONFIGURATION')
-            .appendField(localize('Timing'))
+            .appendField(localize('Entry window'))
             .appendField(
                 new window.Blockly.FieldDropdown(SYNCHRONIZED_SNIPER_TIMINGS, value => {
                     window.setTimeout(() => this.updateSynchronizedSniperFields(undefined, value), 0);
@@ -665,7 +673,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
                 }),
                 'SYNCHRONIZED_SNIPER_TIMING'
             )
-            .appendField(localize('X'), 'SYNCHRONIZED_SNIPER_VALUE_LABEL')
+            .appendField(localize('Seconds'), 'SYNCHRONIZED_SNIPER_VALUE_LABEL')
             .appendField(new window.Blockly.FieldNumber(5, 1, 31536000, 1), 'SYNCHRONIZED_SNIPER_VALUE');
     },
     createDefaultStrategyInputs() {
@@ -677,7 +685,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         if (!this.getInput('ADVANCED_SYNCHRONIZED_PATHS')) {
             this.appendStatementInput('ADVANCED_SYNCHRONIZED_PATHS')
                 .setCheck('BinaryBotStrategyPath')
-                .appendField(localize('Advanced Synchronized Entry'));
+                .appendField(localize('Advanced synchronized confirmations'));
         }
         const executionControlModes = ['SYNCHRONIZED', 'STRATEGY', 'ADVANCED_SYNCHRONIZED'];
         executionControlModes.forEach(prefix => {
@@ -1853,8 +1861,9 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         this.getInput('HEDGE_CHECK_CONDITIONS')?.setVisible(hedging);
         this.getInput('HEDGE_RECOVER_FIRST')?.setVisible(hedging);
         this.getInput('HEDGE_AUTO_MARKET_MONITOR')?.setVisible(hedging);
-        this.getInput('SYNCHRONIZED_ENTRY_CONFIGURATION')?.setVisible(synchronized);
-        this.getInput('SYNCHRONIZED_SNIPER_TOGGLE')?.setVisible(synchronized);
+        const synchronizedFoundation = synchronized || advancedSynchronized;
+        this.getInput('SYNCHRONIZED_ENTRY_CONFIGURATION')?.setVisible(synchronizedFoundation);
+        this.getInput('SYNCHRONIZED_SNIPER_TOGGLE')?.setVisible(synchronizedFoundation);
         this.getInput('DEFAULT_STRATEGY_PATHS')?.setVisible(strategyBuilder);
         this.getInput('ADVANCED_SYNCHRONIZED_PATHS')?.setVisible(advancedSynchronized);
         this.getInput('SYNCHRONIZED_CHECK_CONDITIONS')?.setVisible(synchronized);
@@ -1876,7 +1885,7 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         if (strategyBuilder) ensureDefaultStrategyTree(this, 'DEFAULT_STRATEGY_PATHS');
         if (advancedSynchronized) ensureDefaultStrategyTree(this, 'ADVANCED_SYNCHRONIZED_PATHS', true);
         this.updateSynchronizedEntryFields(
-            synchronized ? this.getFieldValue('SYNCHRONIZED_ENTRY_TIMEFRAME') || 'DEFAULT' : 'DEFAULT'
+            synchronizedFoundation ? this.getFieldValue('SYNCHRONIZED_ENTRY_TIMEFRAME') || 'DEFAULT' : 'DEFAULT'
         );
         this.updateAllHedgeLegPredictionFields();
         if (mirror) {
@@ -1890,7 +1899,8 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         if (this.rendered) this.render();
     },
     updateSynchronizedEntryFields(timeframeMode) {
-        const synchronized = (this.getFieldValue('PREDICTION_MODE') || 'normal') === 'synchronized';
+        const predictionMode = this.getFieldValue('PREDICTION_MODE') || 'normal';
+        const synchronized = predictionMode === 'synchronized' || predictionMode === 'advanced_synchronized';
         const custom = synchronized && timeframeMode === 'CUSTOM';
 
         this.getField('SYNCHRONIZED_ENTRY_CUSTOM_SECONDS_LABEL')?.setVisible(custom);
@@ -1899,12 +1909,16 @@ window.Blockly.Blocks.trade_definition_tradeoptions = {
         if (this.rendered) this.render();
     },
     updateSynchronizedSniperFields(enabledValue, timingValue) {
-        const synchronized = (this.getFieldValue('PREDICTION_MODE') || 'normal') === 'synchronized';
+        const predictionMode = this.getFieldValue('PREDICTION_MODE') || 'normal';
+        const synchronized = predictionMode === 'synchronized' || predictionMode === 'advanced_synchronized';
         const enabled = synchronized && (enabledValue || this.getFieldValue('SYNCHRONIZED_SNIPER_ENABLED')) === 'TRUE';
         const timing = timingValue || this.getFieldValue('SYNCHRONIZED_SNIPER_TIMING') || 'beginning';
         const needsValue = enabled && timing !== 'beginning';
 
         this.getInput('SYNCHRONIZED_SNIPER_CONFIGURATION')?.setVisible(enabled);
+        this.getField('SYNCHRONIZED_SNIPER_VALUE_LABEL')?.setValue(
+            SYNCHRONIZED_SNIPER_VALUE_LABELS[timing] || localize('Value')
+        );
         this.getField('SYNCHRONIZED_SNIPER_VALUE_LABEL')?.setVisible(needsValue);
         this.getField('SYNCHRONIZED_SNIPER_VALUE')?.setVisible(needsValue);
         if (this.rendered) this.render();
@@ -2681,8 +2695,9 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
         paths: structured_strategy_paths,
     };
     default_strategy_config.signature = JSON.stringify(default_strategy_config);
+    const synchronized_entry_enabled = prediction_mode === 'synchronized' || advanced_synchronized_enabled;
     const synchronized_entry_config = {
-        enabled: prediction_mode === 'synchronized',
+        enabled: synchronized_entry_enabled,
         mode: block.getFieldValue('SYNCHRONIZED_ENTRY_TIMEFRAME') || 'DEFAULT',
         customInterval: Math.max(
             1,
@@ -2690,8 +2705,7 @@ window.Blockly.JavaScript.javascriptGenerator.forBlock.trade_definition_tradeopt
         ),
         blockId: block.id,
         sniperWindow: {
-            enabled:
-                prediction_mode === 'synchronized' && block.getFieldValue('SYNCHRONIZED_SNIPER_ENABLED') === 'TRUE',
+            enabled: synchronized_entry_enabled && block.getFieldValue('SYNCHRONIZED_SNIPER_ENABLED') === 'TRUE',
             timing: block.getFieldValue('SYNCHRONIZED_SNIPER_TIMING') || 'beginning',
             value: Math.max(1, Math.floor(Number(block.getFieldValue('SYNCHRONIZED_SNIPER_VALUE')) || 5)),
         },
