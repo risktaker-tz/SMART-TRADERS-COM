@@ -154,27 +154,42 @@ describe('default bot synchronized entry gate', () => {
         expect(engine.isSynchronizedEntry(config, 'CALL', { checkEachTrade: false }, false)).toBe(true);
     });
 
-    it('keeps recovery behind a configured five-minute candle sniper offset', () => {
-        const engine = createEngine();
-        const ticks = [{ epoch: 300, quote: 100.1 }];
-        engine.symbol = 'R_10';
-        engine.options = { candleInterval: 60 };
-        engine.$scope = { ticksService: { ticks: new Map([['R_10', ticks]]) } };
-        engine.isRuntimeMonitorStopped = jest.fn(() => false);
-        engine.isPredictionHedgeRecoveryActive = jest.fn(() => true);
-        const config = {
-            enabled: true,
-            mode: '300',
-            blockId: 'sniper-recovery-offset-test',
-            sniperWindow: { enabled: true, timing: 'beginning_minutes', value: 1 },
-        };
+    it.each([true, false])(
+        'bypasses a configured sniper window during active recover-first when check-each-trade is %s',
+        checkEachTrade => {
+            const engine = createEngine();
+            engine.symbol = 'R_10';
+            engine.isPredictionHedgeRecoveryActive = jest.fn(() => true);
+            engine.isSynchronizedSniperEntry = jest.fn(() => false);
+            const config = {
+                enabled: true,
+                mode: '300',
+                blockId: 'sniper-recovery-offset-test',
+                sniperWindow: { enabled: true, timing: 'beginning_minutes', value: 1 },
+            };
 
-        expect(engine.isSynchronizedEntry(config, 'CALL', { checkEachTrade: false }, true)).toBe(false);
-        ticks.push({ epoch: 359, quote: 100.2 });
-        expect(engine.isSynchronizedEntry(config, 'CALL', { checkEachTrade: false }, false)).toBe(false);
-        ticks.push({ epoch: 360, quote: 100.3 });
-        expect(engine.isSynchronizedEntry(config, 'CALL', { checkEachTrade: false }, false)).toBe(true);
-    });
+            expect(engine.isSynchronizedEntry(config, 'CALL', { checkEachTrade }, true)).toBe(true);
+            expect(engine.isSynchronizedSniperEntry).not.toHaveBeenCalled();
+        }
+    );
+
+    it.each([true, false])(
+        'keeps normal synchronized entries behind the sniper window when check-each-trade is %s',
+        checkEachTrade => {
+            const engine = createEngine();
+            engine.symbol = 'R_10';
+            engine.isPredictionHedgeRecoveryActive = jest.fn(() => false);
+            engine.isSynchronizedSniperEntry = jest.fn(() => false);
+            const config = {
+                enabled: true,
+                mode: '300',
+                sniperWindow: { enabled: true, timing: 'beginning_minutes', value: 1 },
+            };
+
+            expect(engine.isSynchronizedEntry(config, 'CALL', { checkEachTrade }, true)).toBe(false);
+            expect(engine.isSynchronizedSniperEntry).toHaveBeenCalledWith(config, { checkEachTrade }, true);
+        }
+    );
 
     it('rechecks an armed entry condition after the sniper window opens', () => {
         const engine = createEngine();

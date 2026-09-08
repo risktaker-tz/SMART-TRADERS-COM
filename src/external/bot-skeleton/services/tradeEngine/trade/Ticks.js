@@ -1304,18 +1304,18 @@ export default Engine =>
                 this.options?.symbol ||
                 '';
 
-            // Sniper timing is the final execution clock. Recovery may skip
-            // entry analysis, but it must not bypass a window the user enabled.
-            if (normalizeSynchronizedSniperConfig(rawConfig).enabled) {
-                return this.isSynchronizedSniperEntry(rawConfig, entryConfig, Boolean(entryConditionMatched));
-            }
-
+            // Recover-first owns execution timing while an actual recovery cycle is active.
+            // Normal synchronized entries still pass through the configured sniper window below.
             if (this.isPredictionHedgeRecoveryActive?.(runtimeSymbol)) {
                 return Boolean(entryConditionMatched);
             }
 
             if (entryConfig?.autoMarketMonitor && this.predictionHedgeAutoMarketPurchaseContext?.symbol) {
                 return Boolean(entryConditionMatched);
+            }
+
+            if (normalizeSynchronizedSniperConfig(rawConfig).enabled) {
+                return this.isSynchronizedSniperEntry(rawConfig, entryConfig, Boolean(entryConditionMatched));
             }
 
             if (!entryConditionMatched) return false;
