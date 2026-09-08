@@ -154,6 +154,28 @@ describe('default bot synchronized entry gate', () => {
         expect(engine.isSynchronizedEntry(config, 'CALL', { checkEachTrade: false }, false)).toBe(true);
     });
 
+    it('keeps recovery behind a configured five-minute candle sniper offset', () => {
+        const engine = createEngine();
+        const ticks = [{ epoch: 300, quote: 100.1 }];
+        engine.symbol = 'R_10';
+        engine.options = { candleInterval: 60 };
+        engine.$scope = { ticksService: { ticks: new Map([['R_10', ticks]]) } };
+        engine.isRuntimeMonitorStopped = jest.fn(() => false);
+        engine.isPredictionHedgeRecoveryActive = jest.fn(() => true);
+        const config = {
+            enabled: true,
+            mode: '300',
+            blockId: 'sniper-recovery-offset-test',
+            sniperWindow: { enabled: true, timing: 'beginning_minutes', value: 1 },
+        };
+
+        expect(engine.isSynchronizedEntry(config, 'CALL', { checkEachTrade: false }, true)).toBe(false);
+        ticks.push({ epoch: 359, quote: 100.2 });
+        expect(engine.isSynchronizedEntry(config, 'CALL', { checkEachTrade: false }, false)).toBe(false);
+        ticks.push({ epoch: 360, quote: 100.3 });
+        expect(engine.isSynchronizedEntry(config, 'CALL', { checkEachTrade: false }, false)).toBe(true);
+    });
+
     it('rechecks an armed entry condition after the sniper window opens', () => {
         const engine = createEngine();
         const ticks = [{ epoch: 150, quote: 100.1 }];
@@ -416,6 +438,22 @@ describe('synchronized sniper window calculations', () => {
             granularity: 120,
             sniper: { enabled: true, timing: 'beginning_minutes', value: 1 },
         },
+        {
+            name: '5m candle with first 1 minute',
+            waitingEpoch: 359,
+            activeEpoch: 360,
+            expiredEpoch: 366,
+            granularity: 300,
+            sniper: { enabled: true, timing: 'beginning_minutes', value: 1 },
+        },
+        {
+            name: '3m candle with first 1 minute',
+            waitingEpoch: 239,
+            activeEpoch: 240,
+            expiredEpoch: 246,
+            granularity: 180,
+            sniper: { enabled: true, timing: 'beginning_minutes', value: 1 },
+        },
     ])('counts to $name inside the synchronized candle', ({ activeEpoch, expiredEpoch, granularity, sniper, waitingEpoch }) => {
         expect(evaluateSynchronizedSniperWindow({ epoch: waitingEpoch, granularity, sniper })).toMatchObject({
             open: false,
@@ -445,6 +483,13 @@ describe('synchronized sniper window calculations', () => {
             activeEpoch: 240,
             waitingEpoch: 239,
             granularity: 300,
+            sniper: { enabled: true, timing: 'end_minutes', value: 1 },
+        },
+        {
+            name: '3m candle with last 1 minute',
+            activeEpoch: 120,
+            waitingEpoch: 119,
+            granularity: 180,
             sniper: { enabled: true, timing: 'end_minutes', value: 1 },
         },
     ])('keeps $name inside the synchronized candle', ({ activeEpoch, waitingEpoch, granularity, sniper }) => {

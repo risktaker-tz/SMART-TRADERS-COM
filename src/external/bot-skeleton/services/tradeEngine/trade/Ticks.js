@@ -1303,16 +1303,19 @@ export default Engine =>
                 this.symbol ||
                 this.options?.symbol ||
                 '';
+
+            // Sniper timing is the final execution clock. Recovery may skip
+            // entry analysis, but it must not bypass a window the user enabled.
+            if (normalizeSynchronizedSniperConfig(rawConfig).enabled) {
+                return this.isSynchronizedSniperEntry(rawConfig, entryConfig, Boolean(entryConditionMatched));
+            }
+
             if (this.isPredictionHedgeRecoveryActive?.(runtimeSymbol)) {
                 return Boolean(entryConditionMatched);
             }
 
             if (entryConfig?.autoMarketMonitor && this.predictionHedgeAutoMarketPurchaseContext?.symbol) {
                 return Boolean(entryConditionMatched);
-            }
-
-            if (normalizeSynchronizedSniperConfig(rawConfig).enabled) {
-                return this.isSynchronizedSniperEntry(rawConfig, entryConfig, Boolean(entryConditionMatched));
             }
 
             if (!entryConditionMatched) return false;
