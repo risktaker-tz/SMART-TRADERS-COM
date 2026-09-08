@@ -198,6 +198,7 @@ export const evaluateSynchronizedSniperWindow = ({ epoch, granularity, sniper, t
     const result = {
         candleKey,
         open: false,
+        phase: 'waiting_for_synchronized_candle',
         reason: '',
         secondsIntoCandle,
         secondsToClose,
@@ -226,9 +227,11 @@ export const evaluateSynchronizedSniperWindow = ({ epoch, granularity, sniper, t
 
     if (timing === 'beginning') {
         const windowSeconds = getCandleEntryWindowSeconds(timeframeSeconds);
+        const open = secondsIntoCandle <= windowSeconds;
         return {
             ...result,
-            open: secondsIntoCandle <= windowSeconds,
+            open,
+            phase: open ? 'active' : 'expired',
             waitingLabel: 'the next candle beginning',
         };
     }
@@ -243,6 +246,7 @@ export const evaluateSynchronizedSniperWindow = ({ epoch, granularity, sniper, t
         return {
             ...result,
             open: tickOrdinal <= value,
+            phase: tickOrdinal <= value ? 'active' : 'expired',
             waitingLabel: `the first ${value} server tick${value === 1 ? '' : 's'}`,
         };
     }
@@ -253,17 +257,21 @@ export const evaluateSynchronizedSniperWindow = ({ epoch, granularity, sniper, t
     if (validationError) return validationError;
 
     if (timing === 'beginning_seconds' || timing === 'beginning_minutes') {
+        const open = secondsIntoCandle <= windowSeconds;
         return {
             ...result,
-            open: secondsIntoCandle < windowSeconds,
+            open,
+            phase: open ? 'active' : 'expired',
             waitingLabel: `the first ${value} ${usesMinutes ? 'minute' : 'second'}${value === 1 ? '' : 's'}`,
         };
     }
 
     const finalTickWindow = timing === 'end_final_tick_window';
+    const open = secondsToClose <= windowSeconds;
     return {
         ...result,
-        open: secondsToClose <= windowSeconds,
+        open,
+        phase: open ? 'active' : 'waiting_for_sniper_window',
         waitingLabel: finalTickWindow
             ? `the final tick window (${value} second${value === 1 ? '' : 's'})`
             : `the final ${value} ${usesMinutes ? 'minute' : 'second'}${value === 1 ? '' : 's'}`,
@@ -286,7 +294,11 @@ export const getSynchronizedSniperCountdownStatus = ({
     const conditionLabel = signalHeld ? 'Qualified signal held.' : 'Waiting for a qualified entry condition.';
     let windowLabel = '';
 
-    if (windowState.open) {
+    if (windowState.phase === 'waiting_for_synchronized_candle') {
+        windowLabel = 'Waiting for synchronized candle tick data.';
+    } else if (windowState.phase === 'expired') {
+        windowLabel = `Sniper window expired. Next synchronized candle opens in ${secondsToClose}s.`;
+    } else if (windowState.open) {
         if (normalizedSniper.timing === 'beginning_ticks') {
             const currentTick = Number.isInteger(tickOrdinal) && tickOrdinal > 0 ? tickOrdinal : 1;
             windowLabel = `Sniper window open at tick ${currentTick} of ${value}.`;
@@ -299,7 +311,7 @@ export const getSynchronizedSniperCountdownStatus = ({
             const multiplier = normalizedSniper.timing === 'end_minutes' ? 60 : 1;
             secondsToWindow = Math.max(0, secondsToClose - value * multiplier);
         }
-        windowLabel = `Sniper execution window opens in ${secondsToWindow}s.`;
+        windowLabel = `Waiting ${secondsToWindow}s for the sniper window.`;
     }
 
     return {
@@ -307,7 +319,7 @@ export const getSynchronizedSniperCountdownStatus = ({
         statusKey: [
             'countdown',
             windowState.windowKey,
-            windowState.open ? 'open' : 'waiting',
+            windowState.phase,
             signalHeld ? 'armed' : 'idle',
             secondsToClose,
             Number.isInteger(tickOrdinal) ? tickOrdinal : '-',
