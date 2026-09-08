@@ -202,6 +202,8 @@ export const evaluateSynchronizedSniperWindow = ({ epoch, granularity, sniper, t
         reason: '',
         secondsIntoCandle,
         secondsToClose,
+        secondsToWindow: null,
+        ticksToWindow: null,
         valid: true,
         waitingLabel: '',
         windowKey: `${candleKey}:${timing}`,
@@ -243,11 +245,13 @@ export const evaluateSynchronizedSniperWindow = ({ epoch, granularity, sniper, t
                 waitingLabel: `the first ${value} server tick${value === 1 ? '' : 's'} of a fully observed candle`,
             };
         }
+        const open = tickOrdinal === value;
         return {
             ...result,
-            open: tickOrdinal <= value,
-            phase: tickOrdinal <= value ? 'active' : 'expired',
-            waitingLabel: `the first ${value} server tick${value === 1 ? '' : 's'}`,
+            open,
+            phase: open ? 'active' : tickOrdinal < value ? 'waiting_for_sniper_window' : 'expired',
+            ticksToWindow: Math.max(0, value - tickOrdinal),
+            waitingLabel: `server tick ${value} of the synchronized candle`,
         };
     }
 
@@ -257,12 +261,16 @@ export const evaluateSynchronizedSniperWindow = ({ epoch, granularity, sniper, t
     if (validationError) return validationError;
 
     if (timing === 'beginning_seconds' || timing === 'beginning_minutes') {
-        const open = secondsIntoCandle <= windowSeconds;
+        const targetSecond = Math.min(windowSeconds, timeframeSeconds - 1);
+        const executionWindowSeconds = getCandleEntryWindowSeconds(timeframeSeconds);
+        const open =
+            secondsIntoCandle >= targetSecond && secondsIntoCandle <= targetSecond + executionWindowSeconds;
         return {
             ...result,
             open,
-            phase: open ? 'active' : 'expired',
-            waitingLabel: `the first ${value} ${usesMinutes ? 'minute' : 'second'}${value === 1 ? '' : 's'}`,
+            phase: open ? 'active' : secondsIntoCandle < targetSecond ? 'waiting_for_sniper_window' : 'expired',
+            secondsToWindow: Math.max(0, targetSecond - secondsIntoCandle),
+            waitingLabel: `${value} ${usesMinutes ? 'minute' : 'second'}${value === 1 ? '' : 's'} after candle open`,
         };
     }
 
@@ -272,6 +280,7 @@ export const evaluateSynchronizedSniperWindow = ({ epoch, granularity, sniper, t
         ...result,
         open,
         phase: open ? 'active' : 'waiting_for_sniper_window',
+        secondsToWindow: Math.max(0, secondsToClose - windowSeconds),
         waitingLabel: finalTickWindow
             ? `the final tick window (${value} second${value === 1 ? '' : 's'})`
             : `the final ${value} ${usesMinutes ? 'minute' : 'second'}${value === 1 ? '' : 's'}`,
@@ -306,12 +315,13 @@ export const getSynchronizedSniperCountdownStatus = ({
             windowLabel = 'Sniper window open.';
         }
     } else {
-        let secondsToWindow = secondsToClose;
-        if (['end_seconds', 'end_minutes', 'end_final_tick_window'].includes(normalizedSniper.timing)) {
-            const multiplier = normalizedSniper.timing === 'end_minutes' ? 60 : 1;
-            secondsToWindow = Math.max(0, secondsToClose - value * multiplier);
+        if (normalizedSniper.timing === 'beginning_ticks') {
+            const ticksToWindow = Math.max(0, Number(windowState.ticksToWindow) || 0);
+            windowLabel = `Waiting ${ticksToWindow} tick${ticksToWindow === 1 ? '' : 's'} for sniper execution.`;
+        } else {
+            const secondsToWindow = Math.max(0, Number(windowState.secondsToWindow) || 0);
+            windowLabel = `Sniper execution in ${secondsToWindow}s.`;
         }
-        windowLabel = `Waiting ${secondsToWindow}s for the sniper window.`;
     }
 
     return {
@@ -322,6 +332,8 @@ export const getSynchronizedSniperCountdownStatus = ({
             windowState.phase,
             signalHeld ? 'armed' : 'idle',
             secondsToClose,
+            windowState.secondsToWindow ?? '-',
+            windowState.ticksToWindow ?? '-',
             Number.isInteger(tickOrdinal) ? tickOrdinal : '-',
         ].join(':'),
     };

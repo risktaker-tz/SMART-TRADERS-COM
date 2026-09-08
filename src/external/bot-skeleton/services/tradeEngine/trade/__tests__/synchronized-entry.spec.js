@@ -127,7 +127,30 @@ describe('default bot synchronized entry gate', () => {
         };
 
         expect(engine.isSynchronizedEntry(config, 'CALL', { checkEachTrade: false }, true)).toBe(false);
-        ticks.push({ epoch: 177, quote: 100.2 });
+        ticks.push({ epoch: 174, quote: 100.2 });
+        expect(engine.isSynchronizedEntry(config, 'CALL', { checkEachTrade: false }, false)).toBe(false);
+        ticks.push({ epoch: 175, quote: 100.3 });
+        expect(engine.isSynchronizedEntry(config, 'CALL', { checkEachTrade: false }, false)).toBe(true);
+    });
+
+    it('counts five seconds from candle open before releasing a held beginning signal', () => {
+        const engine = createEngine();
+        const ticks = [{ epoch: 120, quote: 100.1 }];
+        engine.symbol = 'R_10';
+        engine.options = { candleInterval: 60 };
+        engine.$scope = { ticksService: { ticks: new Map([['R_10', ticks]]) } };
+        engine.isRuntimeMonitorStopped = jest.fn(() => false);
+        const config = {
+            enabled: true,
+            mode: '60',
+            blockId: 'sniper-beginning-test',
+            sniperWindow: { enabled: true, timing: 'beginning_seconds', value: 5 },
+        };
+
+        expect(engine.isSynchronizedEntry(config, 'CALL', { checkEachTrade: false }, true)).toBe(false);
+        ticks.push({ epoch: 124, quote: 100.2 });
+        expect(engine.isSynchronizedEntry(config, 'CALL', { checkEachTrade: false }, false)).toBe(false);
+        ticks.push({ epoch: 125, quote: 100.3 });
         expect(engine.isSynchronizedEntry(config, 'CALL', { checkEachTrade: false }, false)).toBe(true);
     });
 
@@ -158,8 +181,8 @@ describe('default bot synchronized entry gate', () => {
     it('isolates identical candle windows by market symbol', () => {
         const engine = createEngine();
         const ticksBySymbol = new Map([
-            ['R_10', [{ epoch: 122, quote: 100.1 }]],
-            ['R_50', [{ epoch: 122, quote: 200.1 }]],
+            ['R_10', [{ epoch: 125, quote: 100.1 }]],
+            ['R_50', [{ epoch: 125, quote: 200.1 }]],
         ]);
         engine.options = { candleInterval: 60 };
         engine.$scope = { ticksService: { ticks: ticksBySymbol } };
@@ -292,7 +315,7 @@ describe('synchronized sniper window calculations', () => {
                 windowState,
             })
         ).toMatchObject({
-            message: 'Waiting 25s for the sniper window. Qualified signal held. Current 1m candle closes in 30s.',
+            message: 'Sniper execution in 25s. Qualified signal held. Current 1m candle closes in 30s.',
         });
     });
 
@@ -312,8 +335,7 @@ describe('synchronized sniper window calculations', () => {
                 windowState,
             })
         ).toMatchObject({
-            message:
-                'Sniper window open at tick 2 of 5. Waiting for a qualified entry condition. Current 1m candle closes in 58s.',
+            message: 'Waiting 3 ticks for sniper execution. Waiting for a qualified entry condition. Current 1m candle closes in 58s.',
         });
     });
 
@@ -336,7 +358,15 @@ describe('synchronized sniper window calculations', () => {
         ).toMatchObject({ valid: false });
     });
 
-    it('opens only within the configured beginning tick count', () => {
+    it('opens on the configured beginning tick', () => {
+        expect(
+            evaluateSynchronizedSniperWindow({
+                epoch: 122,
+                granularity: 60,
+                sniper: { enabled: true, timing: 'beginning_ticks', value: 2 },
+                tickOrdinal: 1,
+            })
+        ).toMatchObject({ open: false, phase: 'waiting_for_sniper_window', ticksToWindow: 1, valid: true });
         expect(
             evaluateSynchronizedSniperWindow({
                 epoch: 122,
@@ -344,7 +374,7 @@ describe('synchronized sniper window calculations', () => {
                 sniper: { enabled: true, timing: 'beginning_ticks', value: 2 },
                 tickOrdinal: 2,
             })
-        ).toMatchObject({ open: true, valid: true });
+        ).toMatchObject({ open: true, phase: 'active', ticksToWindow: 0, valid: true });
         expect(
             evaluateSynchronizedSniperWindow({
                 epoch: 123,
@@ -352,7 +382,7 @@ describe('synchronized sniper window calculations', () => {
                 sniper: { enabled: true, timing: 'beginning_ticks', value: 2 },
                 tickOrdinal: 3,
             })
-        ).toMatchObject({ open: false, valid: true });
+        ).toMatchObject({ open: false, phase: 'expired', valid: true });
     });
 
     it('waits for synchronized candle tick data before opening a beginning-ticks window', () => {
@@ -372,19 +402,26 @@ describe('synchronized sniper window calculations', () => {
     it.each([
         {
             name: '1m candle with first 5 seconds',
+            waitingEpoch: 124,
             activeEpoch: 125,
-            expiredEpoch: 126,
+            expiredEpoch: 130,
             granularity: 60,
             sniper: { enabled: true, timing: 'beginning_seconds', value: 5 },
         },
         {
             name: '2m candle with first 1 minute',
+            waitingEpoch: 179,
             activeEpoch: 180,
-            expiredEpoch: 181,
+            expiredEpoch: 186,
             granularity: 120,
             sniper: { enabled: true, timing: 'beginning_minutes', value: 1 },
         },
-    ])('keeps $name inside the synchronized candle', ({ activeEpoch, expiredEpoch, granularity, sniper }) => {
+    ])('counts to $name inside the synchronized candle', ({ activeEpoch, expiredEpoch, granularity, sniper, waitingEpoch }) => {
+        expect(evaluateSynchronizedSniperWindow({ epoch: waitingEpoch, granularity, sniper })).toMatchObject({
+            open: false,
+            phase: 'waiting_for_sniper_window',
+            secondsToWindow: 1,
+        });
         expect(evaluateSynchronizedSniperWindow({ epoch: activeEpoch, granularity, sniper })).toMatchObject({
             open: true,
             phase: 'active',
@@ -449,11 +486,11 @@ describe('synchronized sniper window calculations', () => {
 
     it('labels an elapsed first window as expired instead of a pending same-candle window', () => {
         const sniper = { enabled: true, timing: 'beginning_seconds', value: 5 };
-        const windowState = evaluateSynchronizedSniperWindow({ epoch: 130, granularity: 60, sniper });
+        const windowState = evaluateSynchronizedSniperWindow({ epoch: 135, granularity: 60, sniper });
 
         expect(getSynchronizedSniperCountdownStatus({ granularity: 60, sniper, windowState })).toMatchObject({
             message:
-                'Sniper window expired. Next synchronized candle opens in 50s. Waiting for a qualified entry condition. Current 1m candle closes in 50s.',
+                'Sniper window expired. Next synchronized candle opens in 45s. Waiting for a qualified entry condition. Current 1m candle closes in 45s.',
         });
     });
 });
