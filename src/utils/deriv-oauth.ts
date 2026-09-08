@@ -1,5 +1,6 @@
 const OAUTH_STATE_KEY = 'deriv_oauth_state';
 const OAUTH_CODE_VERIFIER_KEY = 'deriv_oauth_code_verifier';
+const OAUTH_RETURN_PATH_KEY = 'deriv_oauth_return_path';
 const DERIV_OAUTH_APP_ID = '33Iv4avyjrjcCHpv0zWZi';
 const DEFAULT_OAUTH_SCOPES = 'trade payment';
 
@@ -95,6 +96,35 @@ export const clearStoredOauthState = () => {
     safeStorageRemove(window.sessionStorage, OAUTH_CODE_VERIFIER_KEY);
     safeStorageRemove(window.localStorage, OAUTH_STATE_KEY);
     safeStorageRemove(window.localStorage, OAUTH_CODE_VERIFIER_KEY);
+};
+
+const getSafeReturnPath = (returnPath?: string | null) => {
+    if (!returnPath?.trim()) return null;
+
+    try {
+        const url = new URL(returnPath.trim(), window.location.origin);
+        if (url.origin !== window.location.origin || url.pathname === '/callback') return null;
+        return `${url.pathname}${url.search}${url.hash}`;
+    } catch {
+        return null;
+    }
+};
+
+export const setStoredOauthReturnPath = (returnPath: string) => {
+    const safeReturnPath = getSafeReturnPath(returnPath);
+    if (!safeReturnPath) return false;
+    safeStorageSet(window.sessionStorage, OAUTH_RETURN_PATH_KEY, safeReturnPath);
+    safeStorageSet(window.localStorage, OAUTH_RETURN_PATH_KEY, safeReturnPath);
+    return true;
+};
+
+export const consumeStoredOauthReturnPath = (fallbackPath: string) => {
+    const storedPath =
+        safeStorageGet(window.sessionStorage, OAUTH_RETURN_PATH_KEY) ||
+        safeStorageGet(window.localStorage, OAUTH_RETURN_PATH_KEY);
+    safeStorageRemove(window.sessionStorage, OAUTH_RETURN_PATH_KEY);
+    safeStorageRemove(window.localStorage, OAUTH_RETURN_PATH_KEY);
+    return getSafeReturnPath(storedPath) || getSafeReturnPath(fallbackPath) || '/home';
 };
 
 export const getOAuthClientId = () =>

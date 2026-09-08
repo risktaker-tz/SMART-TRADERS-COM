@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { clearAuthData, setLoggedInCookie } from '@/utils/auth-utils';
 import {
     clearStoredOauthState,
+    consumeStoredOauthReturnPath,
     getDerivRedirectUri,
     getOAuthClientId,
     getStoredOauthCodeVerifier,
@@ -166,8 +167,9 @@ const CallbackPage = () => {
             return activeAccount;
         };
 
-        const redirectToHome = (currency = 'USD') => {
-            window.location.replace(window.location.origin + `/home?account=${currency}`);
+        const redirectAfterLogin = (currency = 'USD') => {
+            const fallbackPath = `/home?account=${encodeURIComponent(currency)}`;
+            window.location.replace(window.location.origin + consumeStoredOauthReturnPath(fallbackPath));
         };
 
         const exchangeAuthorizationCode = async (urlParams: URLSearchParams) => {
@@ -235,7 +237,7 @@ const CallbackPage = () => {
             }
 
             const activeAccount = storeUserAccounts(user_accounts, 'deriv_v1');
-            redirectToHome(activeAccount.currency);
+            redirectAfterLogin(activeAccount.currency);
         };
 
         const processOAuthTokens = async () => {

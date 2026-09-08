@@ -14,7 +14,7 @@ import {
     parseMarkupStatisticsResponse,
     TMarkupStatistics,
 } from '@/utils/deriv-markup-statistics';
-import { generateDerivOAuthUrl } from '@/utils/deriv-oauth';
+import { generateDerivOAuthUrl, setStoredOauthReturnPath } from '@/utils/deriv-oauth';
 import { DEFAULT_APP_SETTINGS, getAllAppSettings } from '@/utils/supabase/appSettings';
 import { Localize } from '@deriv-com/translations';
 
@@ -27,6 +27,9 @@ const getActiveDerivStatisticsSession = () => {
     const liveLoginId = api_base.account_id;
     return liveToken && liveLoginId ? { loginId: liveLoginId, token: liveToken } : null;
 };
+
+const STATISTICS_OAUTH_ATTEMPT_KEY = 'admin_statistics_oauth_attempted';
+const STATISTICS_RETURN_PATH = '/admin_tz#statics';
 
 // App Details Component
 const AppDetailsCard: React.FC<{ title: string; value: string | number; loading?: boolean }> = ({
@@ -404,6 +407,7 @@ const AppStatistics: React.FC = () => {
             }
 
             setNeedsStatisticsAccess(false);
+            window.sessionStorage.removeItem(STATISTICS_OAUTH_ATTEMPT_KEY);
             setMarkupStats(parseMarkupStatisticsResponse(response));
         } catch (err) {
             console.error('Error fetching markup stats:', err);
@@ -460,11 +464,22 @@ const AppStatistics: React.FC = () => {
 
     const reconnectForStatistics = async () => {
         try {
+            setStoredOauthReturnPath(STATISTICS_RETURN_PATH);
+            window.sessionStorage.setItem(STATISTICS_OAUTH_ATTEMPT_KEY, 'true');
             window.location.assign(await generateDerivOAuthUrl('trade payment application_read'));
         } catch (err) {
+            window.sessionStorage.removeItem(STATISTICS_OAUTH_ATTEMPT_KEY);
             setError(err instanceof Error ? err.message : 'Could not start the Deriv statistics authorization.');
         }
     };
+
+    // A valid admin session may automatically request the one additional read-only scope once.
+    // The guard prevents redirect loops when permission is denied or the connected account is not the app owner.
+    useEffect(() => {
+        if (!needsStatisticsAccess || window.sessionStorage.getItem(STATISTICS_OAUTH_ATTEMPT_KEY) === 'true') return;
+        void reconnectForStatistics();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [needsStatisticsAccess]);
 
     // Handle month selection change
     const handleMonthChange = (item: TItem) => {
