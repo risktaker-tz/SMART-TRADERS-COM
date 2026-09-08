@@ -6,7 +6,9 @@ import Button from '@/components/shared_ui/button';
 import { TItem } from '@/components/shared_ui/dropdown-list';
 import Text from '@/components/shared_ui/text';
 import analysis_api from '@/external/bot-skeleton/services/api/analysis-api';
+import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import { V2GetActiveClientId, V2GetActiveToken } from '@/external/bot-skeleton/services/api/appId';
+import { useApiBase } from '@/hooks/useApiBase';
 import {
     getMarkupStatisticsError,
     parseMarkupStatisticsResponse,
@@ -15,6 +17,16 @@ import {
 import { generateDerivOAuthUrl } from '@/utils/deriv-oauth';
 import { DEFAULT_APP_SETTINGS, getAllAppSettings } from '@/utils/supabase/appSettings';
 import { Localize } from '@deriv-com/translations';
+
+const getActiveDerivStatisticsSession = () => {
+    const storedToken = V2GetActiveToken();
+    const storedLoginId = V2GetActiveClientId();
+    if (storedToken && storedLoginId) return { loginId: storedLoginId, token: storedToken };
+
+    const liveToken = api_base.token;
+    const liveLoginId = api_base.account_id;
+    return liveToken && liveLoginId ? { loginId: liveLoginId, token: liveToken } : null;
+};
 
 // App Details Component
 const AppDetailsCard: React.FC<{ title: string; value: string | number; loading?: boolean }> = ({
@@ -170,6 +182,7 @@ interface AppDetails {
 }
 
 const AppStatistics: React.FC = () => {
+    const { activeLoginid, isAuthorized } = useApiBase();
     const [configuredDetails, setConfiguredDetails] = useState<AppDetails>({
         app_id: getAppId() || DEFAULT_APP_SETTINGS.app_id,
         app_markup_percentage: DEFAULT_APP_SETTINGS.app_markup_percentage,
@@ -304,10 +317,9 @@ const AppStatistics: React.FC = () => {
             const configured = await loadConfiguredDetails();
 
             // Check if user is logged in with Deriv
-            const token = V2GetActiveToken();
-            const loginId = V2GetActiveClientId();
+            const session = getActiveDerivStatisticsSession();
 
-            if (!token || !loginId) {
+            if (!session) {
                 setAppDetails(configured);
                 throw new Error(
                     'Live Deriv developer details require a Deriv login. Configured app details are shown below.'
@@ -315,7 +327,7 @@ const AppStatistics: React.FC = () => {
             }
 
             // Authorize the API connection
-            const authResult = await analysis_api.api.authorize(token);
+            const authResult = await analysis_api.api.authorize(session.token);
             if (authResult?.error) {
                 throw new Error(`Authentication failed: ${authResult.error.message || 'Please log in to Deriv'}`);
             }
@@ -355,10 +367,9 @@ const AppStatistics: React.FC = () => {
         setMarkupStatsLoading(true);
         setError(null);
         try {
-            const token = V2GetActiveToken();
-            const loginId = V2GetActiveClientId();
+            const session = getActiveDerivStatisticsSession();
 
-            if (!token || !loginId) {
+            if (!session) {
                 throw new Error('Please log in to your Deriv account first to view markup statistics');
             }
 
@@ -374,7 +385,7 @@ const AppStatistics: React.FC = () => {
                 method: 'GET',
                 headers: {
                     Accept: 'application/json',
-                    Authorization: `Bearer ${token}`,
+                    Authorization: `Bearer ${session.token}`,
                     'Deriv-App-ID': appId,
                 },
             });
@@ -417,10 +428,9 @@ const AppStatistics: React.FC = () => {
         }
 
         // Check if user is logged in before making API calls
-        const token = V2GetActiveToken();
-        const loginId = V2GetActiveClientId();
+        const session = getActiveDerivStatisticsSession();
 
-        if (!token || !loginId) {
+        if (!session) {
             setAppDetails(configured);
             setMarkupStats(null);
             setError(
@@ -468,27 +478,24 @@ const AppStatistics: React.FC = () => {
         }
     };
 
-    // Initial load: fetch app details and markup stats
+    // Load once on mount and again only when the active Deriv session changes.
     useEffect(() => {
-        loadData();
+        void loadData();
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+    }, [activeLoginid, isAuthorized]);
 
     // When month changes, fetch new markup stats (but not app details)
     useEffect(() => {
-        const token = V2GetActiveToken();
-        const loginId = V2GetActiveClientId();
+        const session = getActiveDerivStatisticsSession();
 
-        if (token && loginId && appDetails) {
+        if (session && appDetails) {
             // Only fetch markup stats, app details are already loaded
             fetchMarkupStats(selectedMonth);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [selectedMonth]);
 
-    const token = V2GetActiveToken();
-    const loginId = V2GetActiveClientId();
-    const isDerivLoggedIn = !!(token && loginId);
+    const isDerivLoggedIn = Boolean(getActiveDerivStatisticsSession());
     const isLoading = appDetailsLoading || markupStatsLoading;
     const displayDetails = getDisplayDetails();
 

@@ -1,5 +1,5 @@
 // Service Worker for The smart Traders PWA
-const CACHE_NAME = 'dsmart-traders-secure-v14';
+const CACHE_NAME = 'dsmart-traders-secure-v15';
 const urlsToCache = [
   '/manifest.json',
   '/admin-manifest.json',

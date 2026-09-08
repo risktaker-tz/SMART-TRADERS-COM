@@ -6,6 +6,7 @@ export type TMarkupStatistics = {
 type TMarkupBreakdown = {
     app_markup_usd?: number | string;
     app_markup_value?: number | string;
+    contract_count?: number | string;
     markup_usd?: number | string;
     transactions_count?: number | string;
 };
@@ -33,7 +34,10 @@ export const parseMarkupStatisticsResponse = (response: unknown): TMarkupStatist
     const totalMarkup =
         payloadRecord.total_app_markup_usd ?? payloadRecord.total_markup_usd ?? payloadRecord.app_markup_usd;
     const totalTransactions =
-        payloadRecord.total_transactions_count ?? payloadRecord.transactions_count ?? payloadRecord.total_transactions;
+        payloadRecord.total_contract_count ??
+        payloadRecord.total_transactions_count ??
+        payloadRecord.transactions_count ??
+        payloadRecord.total_transactions;
 
     if (totalMarkup !== undefined || totalTransactions !== undefined) {
         return {
@@ -47,7 +51,8 @@ export const parseMarkupStatisticsResponse = (response: unknown): TMarkupStatist
             total_app_markup_usd:
                 totals.total_app_markup_usd +
                 toFiniteNumber(item.app_markup_usd ?? item.app_markup_value ?? item.markup_usd),
-            total_transactions_count: totals.total_transactions_count + toFiniteNumber(item.transactions_count),
+            total_transactions_count:
+                totals.total_transactions_count + toFiniteNumber(item.contract_count ?? item.transactions_count),
         }),
         { total_app_markup_usd: 0, total_transactions_count: 0 }
     );

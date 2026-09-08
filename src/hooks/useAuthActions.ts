@@ -41,12 +41,22 @@ export const useAuthActions = () => {
         }
     }, []);
 
-    const handleSignUp = useCallback(() => {
-        // Use affiliate link from database (or fallback)
-        if (openSignupInNewTab) {
-            window.open(affiliateLink, '_blank', 'noopener,noreferrer');
+    const handleSignUp = useCallback(async () => {
+        const reservedTab = openSignupInNewTab ? window.open('', '_blank') : null;
+        const latestAffiliateLink = (await getAffiliateLinkFromDatabase()) || affiliateLink;
+        const latestSignupNewTab = await getAppSetting('signup_new_tab');
+        const shouldOpenNewTab = latestSignupNewTab === null ? openSignupInNewTab : latestSignupNewTab !== 'false';
+
+        if (shouldOpenNewTab) {
+            if (reservedTab) {
+                reservedTab.opener = null;
+                reservedTab.location.href = latestAffiliateLink;
+            } else {
+                window.location.href = latestAffiliateLink;
+            }
         } else {
-            window.location.href = affiliateLink;
+            reservedTab?.close();
+            window.location.href = latestAffiliateLink;
         }
     }, [affiliateLink, openSignupInNewTab]);
 

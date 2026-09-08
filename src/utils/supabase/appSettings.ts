@@ -92,6 +92,32 @@ export const getAllAppSettings = async (): Promise<TAppSetting[]> => {
 };
 
 export const APP_SETTINGS_CHANGED_EVENT = 'smartTradersAppSettingsChanged';
+const APP_SETTINGS_REVISION_KEY = 'smartTradersAppSettingsRevision';
+
+export const notifyAppSettingsChanged = (key: string): void => {
+    if (typeof window === 'undefined') return;
+
+    window.dispatchEvent(new CustomEvent(APP_SETTINGS_CHANGED_EVENT, { detail: { key } }));
+    try {
+        window.localStorage.setItem(APP_SETTINGS_REVISION_KEY, JSON.stringify({ key, timestamp: Date.now() }));
+    } catch {
+        // The same-page event above remains available when browser storage is restricted.
+    }
+};
+
+if (typeof window !== 'undefined') {
+    window.addEventListener('storage', event => {
+        if (event.key !== APP_SETTINGS_REVISION_KEY || !event.newValue) return;
+        try {
+            const payload = JSON.parse(event.newValue);
+            invalidateAppSettingsCache(payload.key);
+            window.dispatchEvent(new CustomEvent(APP_SETTINGS_CHANGED_EVENT, { detail: { key: payload.key } }));
+        } catch {
+            invalidateAppSettingsCache();
+            window.dispatchEvent(new CustomEvent(APP_SETTINGS_CHANGED_EVENT));
+        }
+    });
+}
 
 /**
  * Update an app setting value
@@ -120,9 +146,7 @@ export const upsertAppSetting = async (key: string, value: string, description?:
         if (success) {
             if (key === 'app_id') cachedAppId = null;
             if (key === 'affiliate_link') cachedAffiliateLink = null;
-            if (typeof window !== 'undefined') {
-                window.dispatchEvent(new CustomEvent(APP_SETTINGS_CHANGED_EVENT, { detail: { key } }));
-            }
+            notifyAppSettingsChanged(key);
         }
 
         return success;
@@ -135,6 +159,11 @@ export const upsertAppSetting = async (key: string, value: string, description?:
 // Cached values to avoid repeated database calls
 let cachedAppId: string | null = null;
 let cachedAffiliateLink: string | null = null;
+
+const invalidateAppSettingsCache = (key?: string): void => {
+    if (!key || key === 'app_id') cachedAppId = null;
+    if (!key || key === 'affiliate_link') cachedAffiliateLink = null;
+};
 
 /**
  * Get the app_id from database with caching
@@ -192,6 +221,5 @@ export const getAffiliateLinkFromDatabase = async (): Promise<string | null> => 
  * Clear the cached values (useful after admin updates)
  */
 export const clearAppSettingsCache = (): void => {
-    cachedAppId = null;
-    cachedAffiliateLink = null;
+    invalidateAppSettingsCache();
 };

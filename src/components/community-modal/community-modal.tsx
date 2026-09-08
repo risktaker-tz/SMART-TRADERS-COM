@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
+import { APP_SETTINGS_CHANGED_EVENT } from '@/utils/supabase/appSettings';
 import {
+    getCommunityLinkHref,
     getCommunityLinkLabel,
     getCommunityLinks,
     getDefaultCommunityLinkType,
@@ -17,52 +19,35 @@ type TCommunityModalProps = {
     onClose: () => void;
 };
 
-// Handle link click based on platform type
-const handleLinkClick = (link: TCommunityLink) => {
-    let url = link.url.trim();
-
-    // Handle special URL formats
-    if (link.platform === 'email' && !url.startsWith('mailto:')) {
-        url = `mailto:${url}`;
-    } else if (link.platform === 'phone' && !url.startsWith('tel:')) {
-        url = `tel:${url}`;
-    }
-
-    if (link.platform !== 'email' && link.platform !== 'phone') {
-        if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
-        try {
-            const parsed = new URL(url);
-            if (!['http:', 'https:'].includes(parsed.protocol)) return;
-        } catch {
-            return;
-        }
-    }
-
-    window.open(url, '_blank', 'noopener,noreferrer');
-};
-
 const CommunityModal = ({ is_open, onClose }: TCommunityModalProps) => {
     const { localize } = useTranslations();
     const [links, setLinks] = useState<TCommunityLink[]>([]);
     const [loading, setLoading] = useState(true);
 
-    // Fetch community links when modal opens
-    useEffect(() => {
-        if (is_open) {
-            const fetchLinks = async () => {
-                setLoading(true);
-                try {
-                    const data = await getCommunityLinks();
-                    setLinks(data);
-                } catch (error) {
-                    console.error('Failed to fetch community links:', error);
-                } finally {
-                    setLoading(false);
-                }
-            };
-            fetchLinks();
+    const fetchLinks = React.useCallback(async () => {
+        setLoading(true);
+        try {
+            const data = await getCommunityLinks();
+            setLinks(data);
+        } catch (error) {
+            console.error('Failed to fetch community links:', error);
+        } finally {
+            setLoading(false);
         }
-    }, [is_open]);
+    }, []);
+
+    useEffect(() => {
+        if (is_open) void fetchLinks();
+    }, [fetchLinks, is_open]);
+
+    useEffect(() => {
+        const handleSettingsChanged = (event: Event) => {
+            const key = (event as CustomEvent<{ key?: string }>).detail?.key;
+            if (is_open && (!key || key === 'community_links')) void fetchLinks();
+        };
+        window.addEventListener(APP_SETTINGS_CHANGED_EVENT, handleSettingsChanged);
+        return () => window.removeEventListener(APP_SETTINGS_CHANGED_EVENT, handleSettingsChanged);
+    }, [fetchLinks, is_open]);
 
     return (
         <Modal
@@ -80,12 +65,18 @@ const CommunityModal = ({ is_open, onClose }: TCommunityModalProps) => {
                 ) : links.length > 0 ? (
                     links.map(link => {
                         const platformConfig = PLATFORM_CONFIG[link.platform];
+                        const href = getCommunityLinkHref(link);
                         return (
-                            <button
-                                type='button'
+                            <a
                                 key={link.id}
                                 className='community-modal__item'
-                                onClick={() => handleLinkClick(link)}
+                                href={href || undefined}
+                                target={href ? '_blank' : undefined}
+                                rel={href ? 'noopener noreferrer' : undefined}
+                                aria-disabled={!href}
+                                onClick={event => {
+                                    if (!href) event.preventDefault();
+                                }}
                             >
                                 <div
                                     className={`community-modal__icon-wrapper community-modal__icon-wrapper--${link.platform}`}
@@ -122,7 +113,7 @@ const CommunityModal = ({ is_open, onClose }: TCommunityModalProps) => {
                                     className='fas fa-arrow-up-right-from-square community-modal__open-icon'
                                     aria-hidden='true'
                                 ></i>
-                            </button>
+                            </a>
                         );
                     })
                 ) : (

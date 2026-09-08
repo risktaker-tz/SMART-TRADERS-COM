@@ -1,5 +1,5 @@
 import { adminRpc } from './adminApi';
-import { DEFAULT_APP_SETTINGS, getAppSetting, upsertAppSetting } from './appSettings';
+import { DEFAULT_APP_SETTINGS, getAppSetting, notifyAppSettingsChanged, upsertAppSetting } from './appSettings';
 import { supabase } from './client';
 
 export type TPlatform =
@@ -124,6 +124,28 @@ export const normalizeCommunityLinks = (links: TCommunityLink[]): TCommunityLink
         link_type: link.link_type || getDefaultCommunityLinkType(link.platform),
     }));
 
+export const getCommunityLinkHref = (link: Pick<TCommunityLink, 'platform' | 'url'>): string | null => {
+    const value = link.url.trim();
+    if (!value) return null;
+
+    if (link.platform === 'email') {
+        const href = value.startsWith('mailto:') ? value : `mailto:${value}`;
+        return /^mailto:[^\s@]+@[^\s@]+$/i.test(href) ? href : null;
+    }
+    if (link.platform === 'phone') {
+        const href = value.startsWith('tel:') ? value : `tel:${value}`;
+        return /^tel:[+0-9()\s.-]+$/i.test(href) ? href : null;
+    }
+
+    const href = /^https?:\/\//i.test(value) ? value : `https://${value}`;
+    try {
+        const parsed = new URL(href);
+        return ['http:', 'https:'].includes(parsed.protocol) ? parsed.toString() : null;
+    } catch {
+        return null;
+    }
+};
+
 /**
  * Fetch all active community links ordered by display_order
  */
@@ -214,6 +236,7 @@ export const addCommunityLink = async (linkData: TCommunityLinkInput): Promise<T
             return null;
         }
 
+        if (data) notifyAppSettingsChanged('community_links');
         return data;
     } catch (error) {
         console.error('Failed to add community link:', error);
@@ -236,7 +259,9 @@ export const updateCommunityLink = async (id: string, updates: Partial<TCommunit
             return false;
         }
 
-        return data === true;
+        const success = data === true;
+        if (success) notifyAppSettingsChanged('community_links');
+        return success;
     } catch (error) {
         console.error('Failed to update community link:', error);
         return false;
@@ -257,7 +282,9 @@ export const deleteCommunityLink = async (id: string): Promise<boolean> => {
             return false;
         }
 
-        return data === true;
+        const success = data === true;
+        if (success) notifyAppSettingsChanged('community_links');
+        return success;
     } catch (error) {
         console.error('Failed to delete community link:', error);
         return false;
@@ -279,7 +306,9 @@ export const toggleCommunityLinkActive = async (id: string, isActive: boolean): 
             return false;
         }
 
-        return data === true;
+        const success = data === true;
+        if (success) notifyAppSettingsChanged('community_links');
+        return success;
     } catch (error) {
         console.error('Failed to toggle community link:', error);
         return false;
@@ -329,7 +358,9 @@ export const reorderCommunityLinks = async (orderedIds: string[]): Promise<boole
             return false;
         }
 
-        return data === true;
+        const success = data === true;
+        if (success) notifyAppSettingsChanged('community_links');
+        return success;
     } catch (error) {
         console.error('Failed to reorder community links:', error);
         return false;

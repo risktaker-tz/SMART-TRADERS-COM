@@ -6,7 +6,7 @@ describe('Deriv markup statistics', () => {
             parseMarkupStatisticsResponse({
                 data: {
                     total_app_markup_usd: '12.45',
-                    total_transactions_count: 37,
+                    total_contract_count: 37,
                 },
             })
         ).toEqual({
@@ -20,7 +20,7 @@ describe('Deriv markup statistics', () => {
             parseMarkupStatisticsResponse({
                 data: {
                     breakdown: [
-                        { app_markup_usd: '1.25', transactions_count: 2 },
+                        { app_markup_usd: '1.25', contract_count: 2 },
                         { app_markup_value: 2.5, transactions_count: '3' },
                     ],
                 },

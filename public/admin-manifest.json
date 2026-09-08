@@ -4,7 +4,7 @@
     "id": "/admin_tz",
     "description": "Secure administration for Smart Traders.",
     "start_url": "/admin_tz#bots_management",
-    "scope": "/admin_tz",
+    "scope": "/",
     "display": "standalone",
     "background_color": "#0b0e18",
     "theme_color": "#0b0e18",

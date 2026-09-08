@@ -2,10 +2,11 @@ import React from 'react';
 import { observer } from 'mobx-react-lite';
 import Dialog from '@/components/shared_ui/dialog';
 import Text from '@/components/shared_ui/text';
+import { setTourSettings } from '@/pages/tutorials/dbot-tours/utils';
+import { getSetting } from '@/utils/settings';
+import { APP_SETTINGS_CHANGED_EVENT, DEFAULT_APP_SETTINGS, getAppSetting } from '@/utils/supabase/appSettings';
 import { localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
-import { getSetting } from '@/utils/settings';
-import { setTourSettings } from '@/pages/tutorials/dbot-tours/utils';
 import './risk-disclaimer-dialog.scss';
 
 const RiskDisclaimerDialog = observer(() => {
@@ -13,14 +14,25 @@ const RiskDisclaimerDialog = observer(() => {
     const [is_visible, setIsVisible] = React.useState(false);
     const [has_checked, setHasChecked] = React.useState(false);
     const [was_visible, setWasVisible] = React.useState(false);
+    const [disclaimerText, setDisclaimerText] = React.useState(DEFAULT_APP_SETTINGS.risk_disclaimer);
+
+    React.useEffect(() => {
+        const loadDisclaimer = async () => {
+            const configuredText = await getAppSetting('risk_disclaimer');
+            setDisclaimerText(configuredText?.trim() || DEFAULT_APP_SETTINGS.risk_disclaimer);
+        };
+        void loadDisclaimer();
+        window.addEventListener(APP_SETTINGS_CHANGED_EVENT, loadDisclaimer);
+        return () => window.removeEventListener(APP_SETTINGS_CHANGED_EVENT, loadDisclaimer);
+    }, []);
 
     // Show risk disclaimer on initial page load, before any other modals
     React.useEffect(() => {
         // Only check once on mount
         if (has_checked) return;
-        
+
         const riskDisclaimerToken = getSetting('risk_disclaimer_shown');
-        
+
         // Show risk disclaimer if it hasn't been shown before
         if (!riskDisclaimerToken) {
             // Small delay to ensure page is fully loaded
@@ -28,7 +40,7 @@ const RiskDisclaimerDialog = observer(() => {
                 setIsVisible(true);
                 setHasChecked(true);
             }, 300);
-            
+
             return () => clearTimeout(timeoutId);
         } else {
             setHasChecked(true);
@@ -44,7 +56,7 @@ const RiskDisclaimerDialog = observer(() => {
                 // Store the token so it doesn't show again
                 setTourSettings(new Date().getTime(), 'risk_disclaimer_shown');
             }
-            
+
             // Trigger welcome modal to show after risk disclaimer closes
             // Dispatch custom event that welcome modals can listen to
             window.dispatchEvent(new CustomEvent('riskDisclaimerClosed'));
@@ -65,20 +77,18 @@ const RiskDisclaimerDialog = observer(() => {
             confirm_button_text={localize('Okay')}
             onConfirm={handleConfirm}
             is_mobile_full_width
-            className="dc-dialog risk-disclaimer-dialog"
+            className='dc-dialog risk-disclaimer-dialog'
             has_close_icon={false}
-            portal_element_id="modal_root"
+            portal_element_id='modal_root'
         >
-            <div className="dc-dialog__content__header">
-                <Text weight="bold" color="prominent" size={header_text_size}>
+            <div className='dc-dialog__content__header'>
+                <Text weight='bold' color='prominent' size={header_text_size}>
                     {localize('Risk disclaimer')}
                 </Text>
             </div>
-            <div className="dc-dialog__content__description">
-                <Text size={content_text_size} color="prominent">
-                    {localize(
-                        'Deriv offers complex products, including options and CFDs, which carry significant risks. Trading CFDs involves leverage, which can amplify both profits and losses, potentially leading to the loss of your entire investment. Trade only with money you can afford to lose and never borrow to trade. Understand the risks before trading.'
-                    )}
+            <div className='dc-dialog__content__description'>
+                <Text size={content_text_size} color='prominent'>
+                    {disclaimerText}
                 </Text>
             </div>
         </Dialog>
@@ -86,4 +96,3 @@ const RiskDisclaimerDialog = observer(() => {
 });
 
 export default RiskDisclaimerDialog;
-
