@@ -270,6 +270,51 @@ export const evaluateSynchronizedSniperWindow = ({ epoch, granularity, sniper, t
     };
 };
 
+export const getSynchronizedSniperCountdownStatus = ({
+    granularity,
+    signalHeld = false,
+    sniper,
+    tickOrdinal = null,
+    windowState,
+}) => {
+    if (!windowState?.valid) return null;
+
+    const timeframeLabel = formatCandleInterval(granularity);
+    const secondsToClose = Math.max(0, Math.floor(Number(windowState.secondsToClose) || 0));
+    const normalizedSniper = normalizeSynchronizedSniperConfig({ enabled: true, sniperWindow: sniper });
+    const value = normalizedSniper.timing === 'beginning' ? 1 : normalizedSniper.value;
+    const conditionLabel = signalHeld ? 'Qualified signal held.' : 'Waiting for a qualified entry condition.';
+    let windowLabel = '';
+
+    if (windowState.open) {
+        if (normalizedSniper.timing === 'beginning_ticks') {
+            const currentTick = Number.isInteger(tickOrdinal) && tickOrdinal > 0 ? tickOrdinal : 1;
+            windowLabel = `Sniper window open at tick ${currentTick} of ${value}.`;
+        } else {
+            windowLabel = 'Sniper window open.';
+        }
+    } else {
+        let secondsToWindow = secondsToClose;
+        if (['end_seconds', 'end_minutes', 'end_final_tick_window'].includes(normalizedSniper.timing)) {
+            const multiplier = normalizedSniper.timing === 'end_minutes' ? 60 : 1;
+            secondsToWindow = Math.max(0, secondsToClose - value * multiplier);
+        }
+        windowLabel = `Sniper execution window opens in ${secondsToWindow}s.`;
+    }
+
+    return {
+        message: `${windowLabel} ${conditionLabel} Current ${timeframeLabel} candle closes in ${secondsToClose}s.`,
+        statusKey: [
+            'countdown',
+            windowState.windowKey,
+            windowState.open ? 'open' : 'waiting',
+            signalHeld ? 'armed' : 'idle',
+            secondsToClose,
+            Number.isInteger(tickOrdinal) ? tickOrdinal : '-',
+        ].join(':'),
+    };
+};
+
 const toRfTicks = prices =>
     prices.slice(1).map((price, index) => {
         const previous = Number(prices[index]);
@@ -1152,14 +1197,23 @@ export default Engine =>
             }
 
             if (entryConditionMatched) state.signalHeld = true;
-            if (!windowState.open) {
-                this.candleOpenWaitingForEntry = true;
+            const countdownStatus = getSynchronizedSniperCountdownStatus({
+                granularity,
+                signalHeld: state.signalHeld,
+                sniper: rawConfig.sniperWindow,
+                tickOrdinal,
+                windowState,
+            });
+            if (countdownStatus) {
                 this.logSynchronizedSniperState(
                     state,
-                    `waiting:${windowState.windowKey}:${windowState.waitingLabel}`,
-                    `${context.symbol}: waiting for ${windowState.waitingLabel}.`,
+                    countdownStatus.statusKey,
+                    `${context.symbol}: ${countdownStatus.message}`,
                     rawConfig
                 );
+            }
+            if (!windowState.open) {
+                this.candleOpenWaitingForEntry = true;
                 return false;
             }
 

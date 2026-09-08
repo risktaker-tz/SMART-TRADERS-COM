@@ -6,7 +6,11 @@ jest.mock(
     { virtual: true }
 );
 
-import Ticks, { evaluateSynchronizedSniperWindow, normalizeSynchronizedSniperConfig } from '../Ticks';
+import Ticks, {
+    evaluateSynchronizedSniperWindow,
+    getSynchronizedSniperCountdownStatus,
+    normalizeSynchronizedSniperConfig,
+} from '../Ticks';
 
 describe('default bot synchronized entry gate', () => {
     const createEngine = () => {
@@ -273,6 +277,46 @@ describe('normal trade entry triggers', () => {
 });
 
 describe('synchronized sniper window calculations', () => {
+    it('reports both the pending execution window and parent candle countdown', () => {
+        const windowState = evaluateSynchronizedSniperWindow({
+            epoch: 150,
+            granularity: 60,
+            sniper: { enabled: true, timing: 'end_seconds', value: 5 },
+        });
+
+        expect(
+            getSynchronizedSniperCountdownStatus({
+                granularity: 60,
+                signalHeld: true,
+                sniper: { enabled: true, timing: 'end_seconds', value: 5 },
+                windowState,
+            })
+        ).toMatchObject({
+            message: 'Sniper execution window opens in 25s. Qualified signal held. Current 1m candle closes in 30s.',
+        });
+    });
+
+    it('reports tick progress without converting ticks into seconds', () => {
+        const windowState = evaluateSynchronizedSniperWindow({
+            epoch: 122,
+            granularity: 60,
+            sniper: { enabled: true, timing: 'beginning_ticks', value: 5 },
+            tickOrdinal: 2,
+        });
+
+        expect(
+            getSynchronizedSniperCountdownStatus({
+                granularity: 60,
+                sniper: { enabled: true, timing: 'beginning_ticks', value: 5 },
+                tickOrdinal: 2,
+                windowState,
+            })
+        ).toMatchObject({
+            message:
+                'Sniper window open at tick 2 of 5. Waiting for a qualified entry condition. Current 1m candle closes in 58s.',
+        });
+    });
+
     it('requires a positive whole number for X', () => {
         expect(
             normalizeSynchronizedSniperConfig({
