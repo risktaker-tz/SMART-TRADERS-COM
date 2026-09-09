@@ -286,17 +286,20 @@ export const requestWithdrawalVerificationCode = async (
     agentId: string | number,
     amount: string
 ) =>
-    paymentAgentRequest<{ status?: string }>('/payment-agents/v1/withdraw/verification_code', {
-        method: 'POST',
-        token: account.token,
-        body: {
-            data: {
-                agent_id: Number(agentId),
-                amount,
-                currency: account.currency,
+    paymentAgentRequest<{ expires_at?: number; message?: string; next_request_at?: number }>(
+        '/payment-agents/v1/withdraw/verification_code',
+        {
+            method: 'POST',
+            token: account.token,
+            body: {
+                data: {
+                    agent_id: Number(agentId),
+                    amount,
+                    currency: account.currency,
+                },
             },
-        },
-    });
+        }
+    );
 
 export const submitPaymentAgentWithdrawal = async (
     account: TPaymentAccount,

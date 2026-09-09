@@ -2,9 +2,11 @@ import {
     fetchPaymentAccountNickname,
     fetchPaymentAgentDetails,
     fetchPaymentAgents,
+    fetchWithdrawalStatus,
     getActivePaymentAccount,
     PaymentAgentApiError,
     paymentAgentRequest,
+    requestWithdrawalVerificationCode,
     submitPaymentAgentWithdrawal,
     validatePaymentAmount,
 } from '../payment-agents';
@@ -196,5 +198,38 @@ describe('payment agent integration', () => {
             verification_code: '123456',
         });
         expect(result.request_id).toMatch(/^pa_withdraw_CR12345_/);
+    });
+
+    it('retains the official verification-code expiry metadata', async () => {
+        (global.fetch as jest.Mock).mockReturnValue(
+            jsonResponse({
+                data: {
+                    message: 'Check your registered email.',
+                    next_request_at: 1_788_000_000,
+                    expires_at: 1_788_000_300,
+                },
+            })
+        );
+
+        await expect(requestWithdrawalVerificationCode(account, 7, '50.00')).resolves.toEqual({
+            message: 'Check your registered email.',
+            next_request_at: 1_788_000_000,
+            expires_at: 1_788_000_300,
+        });
+    });
+
+    it('queries withdrawal progress with the same client request ID', async () => {
+        (global.fetch as jest.Mock).mockReturnValue(
+            jsonResponse({ data: { status: 'complete', transaction_id: 987654 } })
+        );
+
+        await expect(fetchWithdrawalStatus(account, 'pa_withdraw_CR12345_reference')).resolves.toEqual({
+            status: 'complete',
+            transaction_id: 987654,
+        });
+        expect((global.fetch as jest.Mock).mock.calls[0][0]).toContain(
+            '/payment-agents/v1/withdraw/pa_withdraw_CR12345_reference'
+        );
+        expect((global.fetch as jest.Mock).mock.calls[0][1].method).toBe('GET');
     });
 });
