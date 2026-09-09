@@ -12,6 +12,7 @@ import {
     RefreshCw,
     Search,
     ShieldCheck,
+    Star,
     WalletCards,
 } from 'lucide-react';
 import { botNotification } from '@/components/bot-notification/bot-notification';
@@ -74,6 +75,8 @@ const getSafeAgentUrl = (value: string) => {
 const formatCommission = (value?: number | null) =>
     typeof value === 'number' ? `${value}%` : localize('Not provided');
 
+const MAX_FAVORITE_AGENTS = 10;
+
 const Payments = () => {
     const { client } = useStore();
     const refreshRequestRef = useRef(0);
@@ -99,6 +102,7 @@ const Payments = () => {
     const [isCheckingWithdrawal, setIsCheckingWithdrawal] = useState(false);
     const [needsPaymentReconnect, setNeedsPaymentReconnect] = useState(false);
     const [hasRequestedWithdrawCode, setHasRequestedWithdrawCode] = useState(false);
+    const [favoriteAgentIds, setFavoriteAgentIds] = useState<string[]>([]);
 
     const activeAgent = useMemo(() => {
         const listedAgent = agents.find(agent => `${agent.id}` === selectedAgentId);
@@ -129,11 +133,25 @@ const Payments = () => {
         );
     }, [agents, searchTerm]);
 
+    const displayedAgents = useMemo(() => {
+        const favoriteOrder = new Map(favoriteAgentIds.map((agentId, index) => [agentId, index]));
+        return [...filteredAgents].sort((first, second) => {
+            const firstOrder = favoriteOrder.get(`${first.id}`);
+            const secondOrder = favoriteOrder.get(`${second.id}`);
+
+            if (firstOrder === undefined && secondOrder === undefined) return 0;
+            if (firstOrder === undefined) return 1;
+            if (secondOrder === undefined) return -1;
+            return firstOrder - secondOrder;
+        });
+    }, [favoriteAgentIds, filteredAgents]);
+
     const agentBounds = getAgentAmountBounds(activeAgent);
     const depositEnabled = clientSettings?.deposit_enabled !== false;
     const withdrawEnabled = clientSettings?.withdraw_enabled !== false;
     const isWithdrawAmountValid = !validatePaymentAmount(withdrawAmount, activeAgent);
     const isWithdrawCodeValid = /^\d{6}$/.test(withdrawCode.trim());
+    const favoriteStorageKey = account ? `payment_agent_favorites:${account.loginid}:${account.currency}` : '';
 
     const selectPaymentMode = (mode: 'deposit' | 'withdraw') => {
         setPaymentMode(mode);
@@ -261,6 +279,36 @@ const Payments = () => {
         setWithdrawReceipt(null);
         setWithdrawAmountError('');
     }, [account?.loginid, selectedAgentId]);
+
+    useEffect(() => {
+        if (!favoriteStorageKey) {
+            setFavoriteAgentIds([]);
+            return;
+        }
+
+        try {
+            const storedFavorites = JSON.parse(localStorage.getItem(favoriteStorageKey) || '[]');
+            setFavoriteAgentIds(
+                Array.isArray(storedFavorites) ? storedFavorites.map(String).slice(0, MAX_FAVORITE_AGENTS) : []
+            );
+        } catch {
+            setFavoriteAgentIds([]);
+        }
+    }, [favoriteStorageKey]);
+
+    const toggleFavoriteAgent = (agentId: string) => {
+        setFavoriteAgentIds(current => {
+            const isFavorite = current.includes(agentId);
+            if (!isFavorite && current.length >= MAX_FAVORITE_AGENTS) {
+                botNotification(localize('You can favorite up to 10 payment agents.'), undefined, { type: 'error' });
+                return current;
+            }
+
+            const nextFavorites = isFavorite ? current.filter(id => id !== agentId) : [...current, agentId];
+            if (favoriteStorageKey) localStorage.setItem(favoriteStorageKey, JSON.stringify(nextFavorites));
+            return nextFavorites;
+        });
+    };
 
     const copyAccountNickname = async () => {
         if (!accountNickname) return;
@@ -430,6 +478,9 @@ const Payments = () => {
                                   'All active Deriv payment agents for this currency. Confirm the service country before choosing.'
                               )}
                     </p>
+                    <span className='payments-agent-browser__favorites'>
+                        {localize('Favorites')}: {favoriteAgentIds.length}/{MAX_FAVORITE_AGENTS}
+                    </span>
                 </div>
                 <Search size={20} />
             </div>
@@ -444,34 +495,63 @@ const Payments = () => {
                 <div className='payments-empty'>{localize('Loading payment agents...')}</div>
             ) : (
                 <div className='payments-agent-list'>
-                    {filteredAgents.map(agent => (
-                        <button
-                            className={`payments-agent-card${
-                                `${agent.id}` === selectedAgentId ? ' payments-agent-card--active' : ''
-                            }`}
-                            key={agent.id}
-                            type='button'
-                            onClick={() => setSelectedAgentId(`${agent.id}`)}
-                        >
-                            <div className='payments-agent-card__title'>
-                                <strong>{getAgentName(agent)}</strong>
-                                <span className='payments-agent-card__status'>
-                                    {agent.is_listed ? localize('Deriv listed') : localize('Previously used')}
-                                </span>
+                    {displayedAgents.map(agent => {
+                        const agentId = `${agent.id}`;
+                        const isFavorite = favoriteAgentIds.includes(agentId);
+
+                        return (
+                            <div
+                                className={`payments-agent-card${
+                                    agentId === selectedAgentId ? ' payments-agent-card--active' : ''
+                                }`}
+                                key={agent.id}
+                            >
+                                <button
+                                    className='payments-agent-card__select'
+                                    type='button'
+                                    onClick={() => setSelectedAgentId(agentId)}
+                                >
+                                    <div className='payments-agent-card__title'>
+                                        <strong>{getAgentName(agent)}</strong>
+                                        <span className='payments-agent-card__status'>
+                                            {agent.is_listed ? localize('Deriv listed') : localize('Previously used')}
+                                        </span>
+                                    </div>
+                                    <span>
+                                        {(agent.payment_methods || []).join(', ') || localize('Local payment methods')}
+                                    </span>
+                                    {!account?.country && Boolean(agent.countries?.length) && (
+                                        <span>
+                                            {localize('Countries')}:{' '}
+                                            {agent.countries?.map(country => country.toUpperCase()).join(', ')}
+                                        </span>
+                                    )}
+                                    <span>
+                                        {localize('Deposit fee')}: {formatCommission(agent.deposit_commission)} |{' '}
+                                        {localize('Withdrawal fee')}: {formatCommission(agent.withdrawal_commission)}
+                                    </span>
+                                </button>
+                                <button
+                                    aria-label={
+                                        isFavorite
+                                            ? `${localize('Remove from favorites')}: ${getAgentName(agent)}`
+                                            : `${localize('Add to favorites')}: ${getAgentName(agent)}`
+                                    }
+                                    aria-pressed={isFavorite}
+                                    className={`payments-agent-card__favorite${
+                                        isFavorite ? ' payments-agent-card__favorite--active' : ''
+                                    }`}
+                                    title={
+                                        isFavorite ? localize('Remove from favorites') : localize('Add to favorites')
+                                    }
+                                    type='button'
+                                    onClick={() => toggleFavoriteAgent(agentId)}
+                                >
+                                    <Star aria-hidden='true' fill={isFavorite ? 'currentColor' : 'none'} size={18} />
+                                </button>
                             </div>
-                            <span>{(agent.payment_methods || []).join(', ') || localize('Local payment methods')}</span>
-                            {!account?.country && Boolean(agent.countries?.length) && (
-                                <span>
-                                    {localize('Countries')}:{' '}
-                                    {agent.countries?.map(country => country.toUpperCase()).join(', ')}
-                                </span>
-                            )}
-                            <span>
-                                {localize('Deposit fee')}: {formatCommission(agent.deposit_commission)} |{' '}
-                                {localize('Withdrawal fee')}: {formatCommission(agent.withdrawal_commission)}
-                            </span>
-                        </button>
-                    ))}
+                        );
+                    })}
                     {!filteredAgents.length && (
                         <div className='payments-empty'>{localize('No matching agents found.')}</div>
                     )}
