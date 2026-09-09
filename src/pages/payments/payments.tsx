@@ -637,26 +637,41 @@ const Payments = () => {
         <section className='payments-page' aria-label={localize('Payments')}>
             <div className='payments-shell'>
                 <div className='payments-hero'>
-                    <div>
+                    <div className='payments-hero__intro'>
                         <span className='payments-hero__badge'>
                             <ShieldCheck size={16} />
                             {localize('Deriv Payment Agents')}
                         </span>
                         <h1>{localize('Deposit and Withdraw')}</h1>
-                        <p>
-                            {localize(
-                                'Choose Deposit or Withdraw, select a payment agent, and complete the action from one clean workspace.'
-                            )}
-                        </p>
                     </div>
                     <div className='payments-hero__account'>
-                        <span>{localize('Active account')}</span>
-                        <strong>{account?.loginid || localize('Not logged in')}</strong>
-                        <small>{`${account?.currency || client.currency || 'USD'} ${account?.country ? `- ${account.country.toUpperCase()}` : ''}`}</small>
-                        <button type='button' onClick={refreshAgents}>
-                            <RefreshCw size={16} />
-                            {localize('Refresh')}
-                        </button>
+                        <div className='payments-hero__identity'>
+                            <span>{localize('Your Deriv nickname')}</span>
+                            <strong>
+                                {isLoadingNickname
+                                    ? localize('Loading...')
+                                    : accountNickname || localize('Not available')}
+                            </strong>
+                        </div>
+                        <div className='payments-hero__actions'>
+                            <button
+                                aria-label={localize('Copy Deriv nickname')}
+                                disabled={!accountNickname}
+                                title={localize('Copy Deriv nickname')}
+                                type='button'
+                                onClick={copyAccountNickname}
+                            >
+                                <Copy aria-hidden='true' size={18} />
+                            </button>
+                            <button
+                                aria-label={localize('Refresh payment agents')}
+                                title={localize('Refresh payment agents')}
+                                type='button'
+                                onClick={refreshAgents}
+                            >
+                                <RefreshCw aria-hidden='true' size={18} />
+                            </button>
+                        </div>
                     </div>
                 </div>
 
@@ -714,21 +729,9 @@ const Payments = () => {
                                 <div className='payments-panel__header'>
                                     <div>
                                         <h2>{localize('Deposit')}</h2>
-                                        <p>{localize('Give your Deriv nickname to the selected agent.')}</p>
+                                        <p>{localize('Choose an agent and share the nickname shown above.')}</p>
                                     </div>
                                     <WalletCards size={22} />
-                                </div>
-                                <div className='payments-account-copy'>
-                                    <span>{localize('Your Deriv nickname')}</span>
-                                    <strong>
-                                        {isLoadingNickname
-                                            ? localize('Loading...')
-                                            : accountNickname || localize('Not available')}
-                                    </strong>
-                                    <button type='button' onClick={copyAccountNickname} disabled={!accountNickname}>
-                                        <Copy size={16} />
-                                        {localize('Copy')}
-                                    </button>
                                 </div>
                                 <div className='payments-note'>
                                     <Info size={18} />

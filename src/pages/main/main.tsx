@@ -123,6 +123,8 @@ const AppWrapper = observer(() => {
     const [open_tabs_after_more, setOpenTabsAfterMore] = useState<number[]>([]);
     const is_smart_trader_focused = active_tab === SMART_TRADER_PRO;
     const is_home_focused = active_tab === HOME;
+    const is_dashboard_focused = active_tab === DASHBOARD;
+    const is_payments_focused = active_tab === DBOT_TABS.PAYMENTS;
 
     const getSafeHomeSearch = () => {
         const params = new URLSearchParams(window.location.search);
@@ -906,7 +908,7 @@ const AppWrapper = observer(() => {
                 </div>
             </div>
             <DesktopWrapper>
-                {!is_smart_trader_focused && !is_home_focused && (
+                {!is_smart_trader_focused && !is_home_focused && !is_dashboard_focused && !is_payments_focused && (
                     <div className='main__run-strategy-wrapper'>
                         {is_drawer_open && <RunStrategy />}
                         <RunPanel />
@@ -915,7 +917,13 @@ const AppWrapper = observer(() => {
                 <ChartModal />
                 <TradingViewModal />
             </DesktopWrapper>
-            <MobileWrapper>{!is_open && !is_smart_trader_focused && !is_home_focused && <RunPanel />}</MobileWrapper>
+            <MobileWrapper>
+                {!is_open &&
+                    !is_smart_trader_focused &&
+                    !is_home_focused &&
+                    !is_dashboard_focused &&
+                    !is_payments_focused && <RunPanel />}
+            </MobileWrapper>
             <Dialog
                 cancel_button_text={cancel_button_text || localize('Cancel')}
                 className={classNames('dc-dialog__wrapper--fixed', {

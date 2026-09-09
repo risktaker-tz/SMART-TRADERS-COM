@@ -12,34 +12,25 @@
 }
 
 .payments-hero {
-    align-items: stretch;
-    background: var(--general-main-3);
-    border: 1px solid var(--border-normal);
-    border-radius: 0.8rem;
+    align-items: center;
+    border-bottom: 1px solid var(--border-normal);
     color: var(--text-prominent);
-    display: grid;
-    gap: 2rem;
-    grid-template-columns: minmax(0, 1fr) minmax(28rem, 34rem);
-    padding: clamp(2rem, 4vw, 3.2rem);
+    display: flex;
+    gap: 1.6rem;
+    justify-content: space-between;
+    padding: 0.4rem 0 1.4rem;
 
     @media (max-width: 900px) {
-        grid-template-columns: 1fr;
+        align-items: stretch;
+        flex-direction: column;
     }
 
     h1 {
         color: var(--text-prominent);
-        font-size: clamp(2.8rem, 4vw, 4.2rem);
+        font-size: 2.8rem;
         letter-spacing: 0;
-        line-height: 1.08;
-        margin: 1rem 0;
-    }
-
-    p {
-        color: var(--text-less-prominent);
-        font-size: 1.5rem;
-        line-height: 1.6;
-        margin: 0;
-        max-width: 72rem;
+        line-height: 1.2;
+        margin: 0.8rem 0 0;
     }
 
     &__badge {
@@ -56,41 +47,61 @@
     }
 
     &__account {
-        background: rgba(255, 255, 255, 0.09);
+        align-items: center;
+        background: var(--general-section-1);
         border: 1px solid var(--border-normal);
         border-radius: 0.8rem;
         display: flex;
-        flex-direction: column;
-        justify-content: center;
-        padding: 1.8rem;
+        gap: 1.2rem;
+        min-width: 0;
+        padding: 0.8rem 1rem 0.8rem 1.2rem;
 
-        span,
-        small {
+        span {
             color: var(--text-less-prominent);
-            font-size: 1.3rem;
+            font-size: 1.1rem;
         }
 
         strong {
             color: var(--text-prominent);
-            font-size: 2rem;
-            margin: 0.5rem 0;
+            display: block;
+            font-size: 1.5rem;
+            margin-top: 0.2rem;
+            overflow-wrap: anywhere;
         }
 
         button {
             align-items: center;
-            background: var(--button-primary-default);
-            border: 0;
+            background: transparent;
+            border: 1px solid var(--border-normal);
             border-radius: 0.6rem;
-            color: var(--text-colored-background);
+            color: var(--text-prominent);
             cursor: pointer;
             display: inline-flex;
-            font-size: 1.3rem;
-            font-weight: 800;
-            gap: 0.6rem;
+            height: 4.4rem;
             justify-content: center;
-            margin-top: 1.6rem;
-            padding: 1rem 1.2rem;
+            width: 4.4rem;
+
+            &:hover,
+            &:focus-visible {
+                border-color: var(--border-active);
+                color: var(--text-info-blue);
+                outline: none;
+            }
+
+            &:disabled {
+                cursor: not-allowed;
+                opacity: 0.45;
+            }
         }
+    }
+
+    &__identity {
+        min-width: 14rem;
+    }
+
+    &__actions {
+        display: flex;
+        gap: 0.6rem;
     }
 }
 
@@ -424,47 +435,6 @@
     font-size: 1.2rem;
     line-height: 1.4;
     margin: -0.4rem 0 1rem;
-}
-
-.payments-account-copy {
-    background: var(--general-section-2);
-    border: 1px solid var(--border-normal);
-    border-radius: 0.8rem;
-    display: grid;
-    gap: 0.6rem;
-    margin-bottom: 1.2rem;
-    padding: 1.2rem;
-
-    span {
-        color: var(--text-less-prominent);
-        font-size: 1.2rem;
-    }
-
-    strong {
-        color: var(--text-prominent);
-        font-size: 1.6rem;
-    }
-
-    button {
-        align-items: center;
-        background: var(--button-primary-default);
-        border: 0;
-        border-radius: 0.6rem;
-        color: #ffffff;
-        cursor: pointer;
-        display: inline-flex;
-        font-size: 1.3rem;
-        font-weight: 800;
-        gap: 0.6rem;
-        justify-content: center;
-        padding: 0.9rem 1rem;
-        width: fit-content;
-
-        &:disabled {
-            cursor: not-allowed;
-            opacity: 0.45;
-        }
-    }
 }
 
 .payments-note {
