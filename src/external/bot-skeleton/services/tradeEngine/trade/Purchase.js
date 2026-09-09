@@ -2365,6 +2365,7 @@ export default Engine =>
                 }
             }
 
+            let copyContractParameters = null;
             const onSuccess = response => {
                 if (!this.isPurchaseRuntimeCurrent(runtimeSessionId)) {
                     return this.recordLatePurchaseResponse(response, contract_type, runtimeSessionId);
@@ -2420,6 +2421,13 @@ export default Engine =>
                     contract_type,
                     buy_price: buy.buy_price,
                 });
+                if (copyContractParameters && buy.transaction_id) {
+                    import('@/services/copy-trading-service')
+                        .then(({ notifyCopyTradingPurchase }) =>
+                            notifyCopyTradingPurchase(copyContractParameters, buy.transaction_id)
+                        )
+                        .catch(() => undefined);
+                }
             };
 
             if (this.is_proposal_subscription_required && !autoMarketPurchase && !strategyAction) {
@@ -2435,6 +2443,7 @@ export default Engine =>
                 if (proposalInfo) {
                     const { id, askPrice } = proposalInfo;
                     const directTradeOption = tradeOptionToBuy(contract_type, effectiveTradeOptions);
+                    copyContractParameters = directTradeOption.parameters;
 
                     this.logDefaultBotRuntime?.('proposal-selected', {
                         contract: contract_type,
@@ -2501,6 +2510,7 @@ export default Engine =>
                 }
             }
             const trade_option = tradeOptionToBuy(contract_type, effectiveTradeOptions);
+            copyContractParameters = trade_option.parameters;
             this.logDefaultBotRuntime?.('proposal-created', {
                 contract: contract_type,
                 symbol: effectiveTradeOptions.symbol,

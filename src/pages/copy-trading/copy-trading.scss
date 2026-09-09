@@ -157,6 +157,63 @@
         gap: 1.2rem;
     }
 
+    &__form-grid {
+        display: grid;
+        gap: 1.6rem;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+
+        @include mobile-or-tablet-screen {
+            grid-template-columns: 1fr;
+        }
+    }
+
+    &__success {
+        color: var(--status-success);
+        margin-top: 1.2rem;
+    }
+
+    &__access-panel,
+    &__relationship {
+        align-items: center;
+        background: var(--general-section-1);
+        border: 1px solid var(--general-section-3);
+        border-radius: 0.8rem;
+        display: flex;
+        gap: 1.6rem;
+        justify-content: space-between;
+        padding: 1.6rem;
+
+        @include mobile-or-tablet-screen {
+            align-items: stretch;
+            flex-direction: column;
+        }
+    }
+
+    &__relationship-list {
+        display: grid;
+        gap: 1.2rem;
+    }
+
+    &__access-actions,
+    &__relationship-actions,
+    &__code-row {
+        align-items: center;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.8rem;
+    }
+
+    &__code {
+        color: var(--text-prominent);
+        font-family: monospace;
+        letter-spacing: 0;
+    }
+
+    &__muted {
+        color: var(--text-less-prominent);
+        margin: 0.4rem 0 0;
+    }
+
     &__error {
         margin-top: 1.2rem;
         color: var(--status-danger);
@@ -199,7 +256,7 @@
         width: 100%;
         max-width: 100%;
         margin: 0;
-        
+
         // Horizontal scrolling for mobile while maintaining column structure
         // Only the table wrapper scrolls horizontally, not the page
         // Use contain to isolate scrolling behavior
@@ -328,7 +385,7 @@
         border-radius: 0.4rem;
         border: 1px solid var(--general-section-3);
         word-break: break-all;
-        
+
         @include mobile-or-tablet-screen {
             font-size: 1rem;
             padding: 0.3rem 0.6rem;
@@ -391,7 +448,7 @@
 
         &--copied {
             background: var(--status-success-transparent);
-            
+
             &:hover {
                 background: var(--status-success-transparent);
             }
@@ -421,7 +478,7 @@
 
         &--enable {
             background: var(--status-success);
-            
+
             &:hover {
                 background: var(--status-success-hover);
             }
@@ -430,7 +487,7 @@
         &--disable {
             background: var(--status-warning);
             color: var(--text-colored-background);
-            
+
             &:hover {
                 background: var(--status-warning-hover);
             }

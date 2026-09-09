@@ -1,163 +1,137 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import classNames from 'classnames';
 import { observer } from 'mobx-react-lite';
-import Input from '@/components/shared_ui/input/input';
 import Button from '@/components/shared_ui/button';
+import Input from '@/components/shared_ui/input/input';
 import Text from '@/components/shared_ui/text';
 import {
-    getCopyTradingTokens,
-    addCopyTradingToken,
-    removeCopyTradingToken,
-    validateCopyTradingToken,
-    maskToken,
-    startCopyTrading,
-    stopCopyTrading,
-    updateTokenEnabledState,
-    type CopyTradingToken,
+    type CopyTradingOverview,
+    getCopyTradingOverview,
+    revokeCopySubscription,
+    setCopySubscriptionEnabled,
+    submitCopyRequest,
 } from '@/services/copy-trading-service';
-import { LabelPairedTrashSmRegularIcon } from '@deriv/quill-icons/LabelPaired';
 import { Localize, localize } from '@deriv-com/translations';
 import CopyTradingGuidance from './copy-trading-guidance';
 
 const CopierTab = observer(() => {
-    const [tokens, setTokens] = useState<CopyTradingToken[]>([]);
-    const [username, setUsername] = useState<string>('');
-    const [tokenInput, setTokenInput] = useState<string>('');
-    const [isLoading, setIsLoading] = useState<boolean>(false);
-    const [error, setError] = useState<string>('');
-    const [actionLoading, setActionLoading] = useState<Record<string, boolean>>({});
+    const [overview, setOverview] = useState<CopyTradingOverview | null>(null);
+    const [traderCode, setTraderCode] = useState('');
+    const [copierToken, setCopierToken] = useState('');
+    const [maxStake, setMaxStake] = useState('');
+    const [isLoading, setIsLoading] = useState(true);
+    const [busyId, setBusyId] = useState('');
+    const [error, setError] = useState('');
+    const [notice, setNotice] = useState('');
 
-    useEffect(() => {
-        // Initialize from localStorage
-        setTokens(getCopyTradingTokens());
+    const refresh = useCallback(async () => {
+        setError('');
+        try {
+            setOverview(await getCopyTradingOverview());
+        } catch (reason) {
+            setError(reason instanceof Error ? reason.message : localize('Copy trading could not be loaded.'));
+        } finally {
+            setIsLoading(false);
+        }
     }, []);
 
-    const handleStartCopying = async () => {
-        if (!username.trim() || !tokenInput.trim()) {
-            setError(localize('Please enter both trader name and trader token'));
+    useEffect(() => {
+        void refresh();
+    }, [refresh]);
+
+    const requestAccess = async () => {
+        const parsedMaxStake = Number(maxStake);
+        if (!traderCode.trim() || !copierToken.trim() || !Number.isFinite(parsedMaxStake) || parsedMaxStake <= 0) {
+            setError(localize('Enter a trader code, a trade-enabled token, and a positive maximum stake.'));
             return;
         }
-
         setIsLoading(true);
         setError('');
-
+        setNotice('');
         try {
-            // Validate token
-            const accountInfo = await validateCopyTradingToken(tokenInput.trim());
-            
-            // Start copy trading using Deriv API
-            await startCopyTrading(tokenInput.trim());
-            
-            // Create token object with enabled state
-            const newToken: CopyTradingToken = {
-                id: `token_${Date.now()}_${Math.random().toString(36).substring(7)}`,
-                username: username.trim(),
-                token: tokenInput.trim(),
-                balance: accountInfo.balance,
-                currency: accountInfo.currency.toUpperCase(),
-                account_type: accountInfo.account_type,
-                loginid: accountInfo.loginid,
-                is_virtual: accountInfo.is_virtual,
-                is_enabled: true, // Token is enabled after successful copy_start
-            };
-
-            // Add to localStorage
-            addCopyTradingToken(newToken);
-            
-            // Update state
-            setTokens(getCopyTradingTokens());
-            setUsername('');
-            setTokenInput('');
-            setError('');
-        } catch (err: any) {
-            console.error('Error starting copy trading:', err);
-            setError(
-                err?.message || err?.error?.message || localize('Failed to start copy trading. Please check your trader token and try again.')
-            );
-        } finally {
+            await submitCopyRequest({
+                traderCode: traderCode.trim(),
+                copierToken: copierToken.trim(),
+                maxStake: parsedMaxStake,
+            });
+            setTraderCode('');
+            setCopierToken('');
+            setMaxStake('');
+            setNotice(localize('Request sent. Copying starts only after the trader approves it.'));
+            await refresh();
+        } catch (reason) {
+            setError(reason instanceof Error ? reason.message : localize('The copy request could not be sent.'));
             setIsLoading(false);
         }
     };
 
-    const handleToggleToken = async (token: CopyTradingToken) => {
-        setActionLoading(prev => ({ ...prev, [token.id]: true }));
-        
+    const toggle = async (id: string, enabled: boolean) => {
+        setBusyId(id);
+        setError('');
         try {
-            if (token.is_enabled) {
-                // Disable copy trading
-                await stopCopyTrading(token.token);
-                updateTokenEnabledState(token.id, false);
-            } else {
-                // Enable copy trading
-                await startCopyTrading(token.token);
-                updateTokenEnabledState(token.id, true);
-            }
-            
-            // Refresh tokens from localStorage
-            setTokens(getCopyTradingTokens());
-        } catch (err: any) {
-            console.error('Error toggling copy trading:', err);
-            setError(
-                err?.message || err?.error?.message || localize('Failed to toggle copy trading. Please try again.')
-            );
+            await setCopySubscriptionEnabled(id, enabled);
+            await refresh();
+        } catch (reason) {
+            setError(reason instanceof Error ? reason.message : localize('Copying could not be updated.'));
         } finally {
-            setActionLoading(prev => ({ ...prev, [token.id]: false }));
+            setBusyId('');
         }
     };
 
-    const handleDeleteToken = async (token: CopyTradingToken) => {
-        setActionLoading(prev => ({ ...prev, [token.id]: true }));
-        
+    const revoke = async (id: string) => {
+        setBusyId(id);
+        setError('');
         try {
-            // Stop copy trading if enabled before deleting
-            if (token.is_enabled) {
-                await stopCopyTrading(token.token);
-            }
-            
-            // Remove token from localStorage
-            removeCopyTradingToken(token.id);
-            
-            // Update state
-            setTokens(getCopyTradingTokens());
-        } catch (err: any) {
-            console.error('Error deleting token:', err);
-            setError(
-                err?.message || err?.error?.message || localize('Failed to delete token. Please try again.')
-            );
+            await revokeCopySubscription(id);
+            await refresh();
+        } catch (reason) {
+            setError(reason instanceof Error ? reason.message : localize('Copy access could not be removed.'));
         } finally {
-            setActionLoading(prev => ({ ...prev, [token.id]: false }));
+            setBusyId('');
         }
     };
+
+    const subscriptions = overview?.copying || [];
 
     return (
         <div className='copy-trading__tab-content'>
             <CopyTradingGuidance
                 title='How copying works'
-                body='Add a trader token to copy trades from that trader into the account you are currently using. Each account type has its own token, so a USD demo account and a USD real account must be managed separately. Only enabled trader tokens can copy trades into your account.'
+                body='Enter the trader code, create a separate Deriv Personal Access Token with trade permission for your active account, and set the most you permit per copied trade. The token is encrypted on the server and is never shared with the trader.'
             />
 
-            <div className='copy-trading__section'>
+            <section className='copy-trading__section'>
                 <Text as='h3' size='m' weight='bold' className='copy-trading__section-title'>
-                    <Localize i18n_default_text='Add Trader Token' />
+                    <Localize i18n_default_text='Request to copy a trader' />
                 </Text>
                 <div className='copy-trading__form'>
-                    <div className='copy-trading__form-row'>
+                    <div className='copy-trading__form-grid'>
                         <Input
                             type='text'
-                            label={localize('Trader name')}
-                            value={username}
-                            onChange={(e: React.ChangeEvent<HTMLInputElement>) => setUsername(e.target.value)}
-                            placeholder={localize('Enter trader name')}
+                            label={localize('Trader code')}
+                            value={traderCode}
+                            onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+                                setTraderCode(event.target.value.toUpperCase())
+                            }
+                            placeholder={localize('Enter the trader code')}
                             className='copy-trading__input'
                         />
-                    </div>
-                    <div className='copy-trading__form-row'>
                         <Input
                             type='password'
-                            label={localize('Trader Token')}
-                            value={tokenInput}
-                            onChange={(e: React.ChangeEvent<HTMLInputElement>) => setTokenInput(e.target.value)}
-                            placeholder={localize('Enter trader token')}
+                            label={localize('Your trade-enabled Deriv token')}
+                            value={copierToken}
+                            onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+                                setCopierToken(event.target.value)
+                            }
+                            placeholder={localize('Token for the active account')}
+                            className='copy-trading__input'
+                        />
+                        <Input
+                            type='number'
+                            label={localize('Maximum stake per copied trade')}
+                            value={maxStake}
+                            onChange={(event: React.ChangeEvent<HTMLInputElement>) => setMaxStake(event.target.value)}
+                            placeholder={localize('Required safety limit')}
                             className='copy-trading__input'
                         />
                     </div>
@@ -166,109 +140,80 @@ const CopierTab = observer(() => {
                             {error}
                         </Text>
                     )}
+                    {notice && (
+                        <Text as='p' size='xs' className='copy-trading__success'>
+                            {notice}
+                        </Text>
+                    )}
                     <div className='copy-trading__form-actions'>
                         <Button
-                            text={localize('Start copying')}
-                            onClick={handleStartCopying}
+                            text={localize('Send copy request')}
+                            onClick={requestAccess}
                             is_loading={isLoading}
-                            is_disabled={isLoading || !username.trim() || !tokenInput.trim()}
+                            is_disabled={isLoading}
                             primary
                         />
                     </div>
                 </div>
-            </div>
+            </section>
 
-            <div className='copy-trading__section'>
+            <section className='copy-trading__section'>
                 <Text as='h3' size='m' weight='bold' className='copy-trading__section-title'>
-                    <Localize i18n_default_text='Copied Traders' />
+                    <Localize i18n_default_text='Traders I copy' />
                 </Text>
-                {tokens.length === 0 ? (
+                {subscriptions.length === 0 ? (
                     <div className='copy-trading__empty'>
                         <Text as='p' size='xs' className='copy-trading__empty-text'>
-                            <Localize i18n_default_text='No traders added yet. Add a trader token to start copying trades.' />
+                            <Localize i18n_default_text='You are not copying a trader yet.' />
                         </Text>
                     </div>
                 ) : (
-                    <div className='copy-trading__table-wrapper'>
-                        <table className='copy-trading__table'>
-                            <thead>
-                                <tr>
-                                    <th>
-                                        <Text as='span' size='xs' weight='bold'>
-                                            <Localize i18n_default_text='Username' />
+                    <div className='copy-trading__relationship-list'>
+                        {subscriptions.map(subscription => {
+                            const active = subscription.status === 'approved' && subscription.is_enabled;
+                            return (
+                                <div className='copy-trading__relationship' key={subscription.id}>
+                                    <div>
+                                        <Text as='strong' size='xs'>
+                                            {subscription.trader_name || subscription.trader_code}
                                         </Text>
-                                    </th>
-                                    <th>
-                                        <Text as='span' size='xs' weight='bold'>
-                                            <Localize i18n_default_text='Traders Token' />
+                                        <Text as='p' size='xs' className='copy-trading__muted'>
+                                            {`${subscription.copier_account_type.toUpperCase()} · ${subscription.copier_currency} · ${localize('Maximum stake')} ${subscription.max_stake}`}
                                         </Text>
-                                    </th>
-                                    <th>
-                                        <Text as='span' size='xs' weight='bold'>
-                                            <Localize i18n_default_text='Actions' />
-                                        </Text>
-                                    </th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {tokens.map(token => {
-                                    const isTokenLoading = actionLoading[token.id] || false;
-                                    return (
-                                        <tr key={token.id} className='copy-trading__table-row'>
-                                            <td>
-                                                <Text as='span' size='xs'>
-                                                    {token.username}
-                                                </Text>
-                                            </td>
-                                            <td>
-                                                <Text as='span' size='xs' className='copy-trading__token-masked'>
-                                                    {maskToken(token.token)}
-                                                </Text>
-                                            </td>
-                                            <td>
-                                                <span
-                                                    className={classNames('copy-trading__status-badge', {
-                                                        'copy-trading__status-badge--active': token.is_enabled,
-                                                        'copy-trading__status-badge--inactive': !token.is_enabled,
-                                                    })}
-                                                >
-                                                    {token.is_enabled ? localize('Active') : localize('Paused')}
-                                                </span>
-                                                <div className='copy-trading__actions'>
-                                                    <Button
-                                                        text={token.is_enabled ? localize('Stop copying') : localize('Resume copying')}
-                                                        onClick={() => handleToggleToken(token)}
-                                                        is_loading={isTokenLoading}
-                                                        is_disabled={isTokenLoading}
-                                                        className={classNames('copy-trading__action-btn', {
-                                                            'copy-trading__action-btn--disable': token.is_enabled,
-                                                            'copy-trading__action-btn--enable': !token.is_enabled,
-                                                        })}
-                                                        secondary={token.is_enabled}
-                                                        primary={!token.is_enabled}
-                                                    />
-                                                    <button
-                                                        className='copy-trading__delete-btn'
-                                                        onClick={() => handleDeleteToken(token)}
-                                                        aria-label={localize('Delete token')}
-                                                        disabled={isTokenLoading}
-                                                    >
-                                                        <LabelPairedTrashSmRegularIcon
-                                                            fill='var(--text-general)'
-                                                            width={16}
-                                                            height={16}
-                                                        />
-                                                    </button>
-                                                </div>
-                                            </td>
-                                        </tr>
-                                    );
-                                })}
-                            </tbody>
-                        </table>
+                                    </div>
+                                    <div className='copy-trading__relationship-actions'>
+                                        <span
+                                            className={classNames('copy-trading__status-badge', {
+                                                'copy-trading__status-badge--active': active,
+                                                'copy-trading__status-badge--inactive': !active,
+                                            })}
+                                        >
+                                            {active ? localize('Copying') : localize(subscription.status)}
+                                        </span>
+                                        {subscription.status === 'approved' && (
+                                            <Button
+                                                text={subscription.is_enabled ? localize('Pause') : localize('Resume')}
+                                                onClick={() => toggle(subscription.id, !subscription.is_enabled)}
+                                                is_loading={busyId === subscription.id}
+                                                secondary={subscription.is_enabled}
+                                                primary={!subscription.is_enabled}
+                                            />
+                                        )}
+                                        {subscription.status !== 'revoked' && (
+                                            <Button
+                                                text={localize('Remove')}
+                                                onClick={() => revoke(subscription.id)}
+                                                is_disabled={busyId === subscription.id}
+                                                secondary
+                                            />
+                                        )}
+                                    </div>
+                                </div>
+                            );
+                        })}
                     </div>
                 )}
-            </div>
+            </section>
         </div>
     );
 });

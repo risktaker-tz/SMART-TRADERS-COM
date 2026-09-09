@@ -37,6 +37,15 @@ const shouldFallbackDirectBuy = error => {
     );
 };
 
+const notifyAcceptedCopyTrade = (request, response) => {
+    const transaction_id = response?.buy?.transaction_id;
+    if (!transaction_id || !request?.parameters || typeof window === 'undefined') return;
+
+    import('@/services/copy-trading-service')
+        .then(({ notifyCopyTradingPurchase }) => notifyCopyTradingPurchase(request.parameters, transaction_id))
+        .catch(() => undefined);
+};
+
 const normalizeActiveSymbols = response => {
     if (!response?.active_symbols || !Array.isArray(response.active_symbols)) {
         return response;
@@ -832,10 +841,12 @@ class DerivV1CompatibilityClient {
         const normalized_direct_response = normalizeResponse(direct_response);
 
         if (normalized_direct_response?.buy?.transaction_id) {
-            return {
+            const accepted_response = {
                 ...normalized_direct_response,
                 echo_req: request,
             };
+            notifyAcceptedCopyTrade(request, accepted_response);
+            return accepted_response;
         }
 
         const direct_error = normalizeError(direct_response);
@@ -865,6 +876,7 @@ class DerivV1CompatibilityClient {
         if (proposal_error) {
             const legacy_response = await this.buyFromParametersLegacy(request, proposal_request);
             if (legacy_response && !normalizeError(legacy_response)) {
+                notifyAcceptedCopyTrade(request, legacy_response);
                 return legacy_response;
             }
             throw this.makeRequestError(
@@ -900,6 +912,7 @@ class DerivV1CompatibilityClient {
         if (buy_error) {
             const legacy_response = await this.buyFromParametersLegacy(request, proposal_request);
             if (legacy_response && !normalizeError(legacy_response)) {
+                notifyAcceptedCopyTrade(request, legacy_response);
                 return legacy_response;
             }
             throw this.makeRequestError(buy_response, 'BuyContractFailure', 'Buy request failed.', buy_request);
@@ -915,10 +928,12 @@ class DerivV1CompatibilityClient {
             );
         }
 
-        return {
+        const accepted_response = {
             ...normalized_buy_response,
             echo_req: request,
         };
+        notifyAcceptedCopyTrade(request, accepted_response);
+        return accepted_response;
     }
 
     async buyFromParametersLegacy(original_request, proposal_request) {

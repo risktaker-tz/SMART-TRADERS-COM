@@ -1,288 +1,233 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import classNames from 'classnames';
 import { observer } from 'mobx-react-lite';
-import { useApiBase } from '@/hooks/useApiBase';
-import { useStore } from '@/hooks/useStore';
-import { CurrencyIcon } from '@/components/currency/currency-icon';
-import { formatMoney, getCurrencyDisplayCode } from '@/components/shared';
 import Button from '@/components/shared_ui/button';
+import Input from '@/components/shared_ui/input/input';
 import Text from '@/components/shared_ui/text';
 import {
-    getTraderAccountStates,
-    enableCopyingForAccount,
-    disableCopyingForAccount,
-    copyToClipboard,
-    type TraderAccount,
-    type TraderAccountState,
-} from '@/services/trader-copy-trading-service';
+    type CopyTradingOverview,
+    createTraderProfile,
+    getCopyTradingOverview,
+    reviewCopyRequest,
+    setTraderSharingEnabled,
+} from '@/services/copy-trading-service';
 import { LabelPairedCopySmRegularIcon } from '@deriv/quill-icons/LabelPaired';
 import { Localize, localize } from '@deriv-com/translations';
 import CopyTradingGuidance from './copy-trading-guidance';
 
 const TraderTab = observer(() => {
-    const { accountList } = useApiBase();
-    const { client } = useStore() ?? {};
-    const [accountStates, setAccountStates] = useState<Record<string, TraderAccountState>>({});
-    const [isLoading, setIsLoading] = useState<Record<string, boolean>>({});
-    const [copyFeedback, setCopyFeedback] = useState<Record<string, boolean>>({});
-    const [error, setError] = useState<string>('');
+    const [overview, setOverview] = useState<CopyTradingOverview | null>(null);
+    const [displayName, setDisplayName] = useState('');
+    const [isLoading, setIsLoading] = useState(true);
+    const [busyId, setBusyId] = useState('');
+    const [error, setError] = useState('');
+    const [copied, setCopied] = useState(false);
 
-    // Helper function to merge accountList with client.accounts for reactive balances
-    // This follows the same pattern as account-switcher.tsx
-    const getSortedAccountList = (account_list: any[], accounts: any) => {
-        return account_list
-            .map(account => ({
-                ...account,
-                ...accounts[account.loginid], // Merge with reactive balance data
-            }))
-            .filter(account => account && !account.is_disabled);
-    };
-
-    // Initialize account states from localStorage on mount
-    useEffect(() => {
-        const states = getTraderAccountStates();
-        setAccountStates(states);
+    const refresh = useCallback(async () => {
+        setError('');
+        try {
+            setOverview(await getCopyTradingOverview());
+        } catch (reason) {
+            setError(reason instanceof Error ? reason.message : localize('Copy trading could not be loaded.'));
+        } finally {
+            setIsLoading(false);
+        }
     }, []);
 
-    // Fetch initial balances for all accounts on mount
     useEffect(() => {
-        const fetchBalances = async () => {
-            if (client?.fetchAllBalances) {
-                try {
-                    await client.fetchAllBalances();
-                } catch (error) {
-                    console.error('Error fetching balances:', error);
-                }
-            }
-        };
-        
-        fetchBalances();
-    }, [client]);
+        void refresh();
+    }, [refresh]);
 
-    // Compute trader accounts reactively using useMemo
-    // This ensures balances update automatically when client.accounts changes
-    // Since component is wrapped with observer(), MobX will track client.accounts accesses
-    const traderAccounts = useMemo(() => {
-        if (!accountList || accountList.length === 0 || !client) {
-            return [];
-        }
-
-        // Merge accountList with client.accounts to get reactive balances
-        // MobX observer() will track accesses to client.accounts and trigger re-renders
-        const mergedAccounts = getSortedAccountList(accountList, client.accounts);
-        
-        return mergedAccounts.map(account => {
-            const state = accountStates[account.loginid] || {
-                loginid: account.loginid,
-                is_copying_enabled: false,
-                copiers_token: '',
-            };
-            
-            return {
-                loginid: account.loginid,
-                currency: (account.currency || 'USD').toUpperCase(),
-                balance: account.balance || 0,
-                is_virtual: account.is_virtual || 0,
-                is_copying_enabled: state.is_copying_enabled,
-                copiers_token: state.copiers_token,
-            };
-        });
-    }, [accountList, client, accountStates]);
-
-    // Handle enable/disable copying for an account
-    const handleToggleCopying = async (loginid: string, currentlyEnabled: boolean) => {
-        setIsLoading(prev => ({ ...prev, [loginid]: true }));
+    const createProfile = async () => {
+        setIsLoading(true);
         setError('');
-        
         try {
-            if (currentlyEnabled) {
-                // Disable copying
-                await disableCopyingForAccount(loginid);
-            } else {
-                // Enable copying
-                await enableCopyingForAccount(loginid);
-            }
-            
-            // Refresh account states from localStorage
-            // This will cause traderAccounts to recompute via useMemo
-            const newStates = getTraderAccountStates();
-            setAccountStates(newStates);
-            
-        } catch (error) {
-            console.error('Error toggling copying:', error);
-            const newStates = getTraderAccountStates();
-            setAccountStates(newStates);
-            setError(
-                error instanceof Error
-                    ? error.message
-                    : localize('Copy trading could not be updated. Please check your account permissions and try again.')
-            );
+            await createTraderProfile(displayName);
+            setDisplayName('');
+            await refresh();
+        } catch (reason) {
+            setError(reason instanceof Error ? reason.message : localize('Sharing could not be enabled.'));
+            setIsLoading(false);
+        }
+    };
+
+    const toggleSharing = async () => {
+        if (!overview?.profile) return;
+        setIsLoading(true);
+        setError('');
+        try {
+            await setTraderSharingEnabled(!overview.profile.is_enabled);
+            await refresh();
+        } catch (reason) {
+            setError(reason instanceof Error ? reason.message : localize('Sharing could not be updated.'));
+            setIsLoading(false);
+        }
+    };
+
+    const review = async (id: string, approved: boolean) => {
+        setBusyId(id);
+        setError('');
+        try {
+            await reviewCopyRequest(id, approved);
+            await refresh();
+        } catch (reason) {
+            setError(reason instanceof Error ? reason.message : localize('The copier request could not be updated.'));
         } finally {
-            setIsLoading(prev => ({ ...prev, [loginid]: false }));
-        }
-    };
-    
-    // Handle copying token to clipboard
-    const handleCopyToken = async (token: string, loginid: string) => {
-        if (!token) return;
-        
-        const success = await copyToClipboard(token);
-        if (success) {
-            setCopyFeedback(prev => ({ ...prev, [loginid]: true }));
-            setTimeout(() => {
-                setCopyFeedback(prev => ({ ...prev, [loginid]: false }));
-            }, 2000);
+            setBusyId('');
         }
     };
 
-    // Get account type display (currency code)
-    const getAccountTypeDisplay = (currency: string, isVirtual: number): string => {
-        return isVirtual ? `${currency} (Demo)` : currency;
+    const copyCode = async () => {
+        if (!overview?.profile?.public_code) return;
+        await navigator.clipboard.writeText(overview.profile.public_code);
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1600);
     };
 
-    // Format balance for display
-    const formatBalance = (currency: string, balance: number): string => {
-        return formatMoney(currency, balance, true, 0, 0);
-    };
+    const followers = overview?.followers || [];
 
     return (
         <div className='copy-trading__tab-content'>
             <CopyTradingGuidance
                 title='How sharing works'
-                body='Enable copy access on the account you want others to follow, then share the generated token with your copiers. Copiers use that token in their Copy Traders section, and trades from the enabled account can be copied into their accounts.'
+                body='Create one trader code and share only that code. Copiers submit their own protected request, choose a maximum stake, and remain pending until you approve them. Their Deriv token is never shown to you.'
             />
 
-            <div className='copy-trading__section'>
+            <section className='copy-trading__section'>
                 <Text as='h3' size='m' weight='bold' className='copy-trading__section-title'>
-                    <Localize i18n_default_text='Accounts Available for Copying' />
+                    <Localize i18n_default_text='My trader access' />
                 </Text>
                 {error && (
                     <Text as='p' size='xs' className='copy-trading__error copy-trading__error--panel'>
                         {error}
                     </Text>
                 )}
-                {traderAccounts.length === 0 ? (
+                {!overview?.profile ? (
+                    <div className='copy-trading__form'>
+                        <div className='copy-trading__form-row'>
+                            <Input
+                                type='text'
+                                label={localize('Trader display name')}
+                                value={displayName}
+                                onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+                                    setDisplayName(event.target.value)
+                                }
+                                placeholder={localize('Name copiers will recognize')}
+                                className='copy-trading__input'
+                            />
+                        </div>
+                        <div className='copy-trading__form-actions'>
+                            <Button
+                                text={localize('Enable trade sharing')}
+                                onClick={createProfile}
+                                is_loading={isLoading}
+                                primary
+                            />
+                        </div>
+                    </div>
+                ) : (
+                    <div className='copy-trading__access-panel'>
+                        <div>
+                            <Text as='span' size='xs' className='copy-trading__muted'>
+                                <Localize i18n_default_text='Trader code' />
+                            </Text>
+                            <div className='copy-trading__code-row'>
+                                <Text as='strong' size='m' className='copy-trading__code'>
+                                    {overview.profile.public_code}
+                                </Text>
+                                <button
+                                    className='copy-trading__copy-btn'
+                                    onClick={copyCode}
+                                    aria-label={localize('Copy trader code')}
+                                    title={localize('Copy trader code')}
+                                >
+                                    <LabelPairedCopySmRegularIcon fill='var(--text-general)' width={18} height={18} />
+                                </button>
+                                {copied && (
+                                    <Text as='span' size='xs'>
+                                        <Localize i18n_default_text='Copied' />
+                                    </Text>
+                                )}
+                            </div>
+                        </div>
+                        <div className='copy-trading__access-actions'>
+                            <span
+                                className={classNames('copy-trading__status-badge', {
+                                    'copy-trading__status-badge--active': overview.profile.is_enabled,
+                                    'copy-trading__status-badge--inactive': !overview.profile.is_enabled,
+                                })}
+                            >
+                                {overview.profile.is_enabled ? localize('Accepting copies') : localize('Paused')}
+                            </span>
+                            <Button
+                                text={
+                                    overview.profile.is_enabled ? localize('Pause sharing') : localize('Resume sharing')
+                                }
+                                onClick={toggleSharing}
+                                is_loading={isLoading}
+                                secondary={overview.profile.is_enabled}
+                                primary={!overview.profile.is_enabled}
+                            />
+                        </div>
+                    </div>
+                )}
+            </section>
+
+            <section className='copy-trading__section'>
+                <Text as='h3' size='m' weight='bold' className='copy-trading__section-title'>
+                    <Localize i18n_default_text='Copier requests' />
+                </Text>
+                {followers.length === 0 ? (
                     <div className='copy-trading__empty'>
                         <Text as='p' size='xs' className='copy-trading__empty-text'>
-                            <Localize i18n_default_text='No accounts available. Please ensure you are logged in.' />
+                            <Localize i18n_default_text='No copier requests yet.' />
                         </Text>
                     </div>
                 ) : (
-                    <div className='copy-trading__table-wrapper'>
-                        <table className='copy-trading__table'>
-                            <thead>
-                                <tr>
-                                    <th>
-                                        <Text as='span' size='xs' weight='bold'>
-                                            <Localize i18n_default_text='Account Type' />
-                                        </Text>
-                                    </th>
-                                    <th>
-                                        <Text as='span' size='xs' weight='bold'>
-                                            <Localize i18n_default_text='Copiers Token' />
-                                        </Text>
-                                    </th>
-                                    <th>
-                                        <Text as='span' size='xs' weight='bold'>
-                                            <Localize i18n_default_text='Balance' />
-                                        </Text>
-                                    </th>
-                                    <th>
-                                        <Text as='span' size='xs' weight='bold'>
-                                            <Localize i18n_default_text='Action' />
-                                        </Text>
-                                    </th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {traderAccounts.map(account => {
-                                    const isAccountLoading = isLoading[account.loginid] || false;
-                                    const showCopyFeedback = copyFeedback[account.loginid] || false;
-                                    
-                                    return (
-                                        <tr key={account.loginid} className='copy-trading__table-row'>
-                                            <td>
-                                                <Text as='span' size='xs'>
-                                                    {getAccountTypeDisplay(account.currency, account.is_virtual)}
-                                                </Text>
-                                            </td>
-                                            <td>
-                                                <div className='copy-trading__token-container'>
-                                                    {account.copiers_token ? (
-                                                        <>
-                                                            <Text as='span' size='xs' className='copy-trading__token'>
-                                                                {`${account.copiers_token.substring(0, 4)}*********`}
-                                                            </Text>
-                                                            <button
-                                                                className={classNames('copy-trading__copy-btn', {
-                                                                    'copy-trading__copy-btn--copied': showCopyFeedback,
-                                                                })}
-                                                                onClick={() => handleCopyToken(account.copiers_token, account.loginid)}
-                                                                aria-label={localize('Copy token')}
-                                                                title={showCopyFeedback ? localize('Copied!') : localize('Copy token')}
-                                                            >
-                                                                <LabelPairedCopySmRegularIcon
-                                                                    fill={showCopyFeedback ? 'var(--status-success)' : 'var(--text-general)'}
-                                                                    width={16}
-                                                                    height={16}
-                                                                />
-                                                            </button>
-                                                        </>
-                                                    ) : (
-                                                        <Text as='span' size='xs' className='copy-trading__token-empty'>
-                                                            {localize('Token not generated')}
-                                                        </Text>
-                                                    )}
-                                                </div>
-                                            </td>
-                                            <td>
-                                                <div className='copy-trading__balance'>
-                                                    <CurrencyIcon
-                                                        currency={account.currency?.toLowerCase()}
-                                                        isVirtual={Boolean(account.is_virtual)}
-                                                    />
-                                                    <Text as='span' size='xs' className='copy-trading__balance-text'>
-                                                        {formatBalance(account.currency, account.balance)}{' '}
-                                                        {getCurrencyDisplayCode(account.currency)}
-                                                    </Text>
-                                                </div>
-                                            </td>
-                                            <td>
-                                                <span
-                                                    className={classNames('copy-trading__status-badge', {
-                                                        'copy-trading__status-badge--active': account.is_copying_enabled,
-                                                        'copy-trading__status-badge--inactive': !account.is_copying_enabled,
-                                                    })}
-                                                >
-                                                    {account.is_copying_enabled
-                                                        ? localize('Available')
-                                                        : localize('Not sharing')}
-                                                </span>
-                                                <Button
-                                                    text={
-                                                        account.is_copying_enabled
-                                                            ? localize('Disable sharing')
-                                                            : localize('Enable sharing')
-                                                    }
-                                                    onClick={() => handleToggleCopying(account.loginid, account.is_copying_enabled)}
-                                                    is_loading={isAccountLoading}
-                                                    is_disabled={isAccountLoading}
-                                                    className={classNames('copy-trading__action-btn', {
-                                                        'copy-trading__action-btn--disable': account.is_copying_enabled,
-                                                        'copy-trading__action-btn--enable': !account.is_copying_enabled,
-                                                    })}
-                                                    secondary={account.is_copying_enabled}
-                                                    primary={!account.is_copying_enabled}
-                                                />
-                                            </td>
-                                        </tr>
-                                    );
-                                })}
-                            </tbody>
-                        </table>
+                    <div className='copy-trading__relationship-list'>
+                        {followers.map(follower => (
+                            <div className='copy-trading__relationship' key={follower.id}>
+                                <div>
+                                    <Text as='strong' size='xs'>
+                                        {follower.copier_loginid}
+                                    </Text>
+                                    <Text as='p' size='xs' className='copy-trading__muted'>
+                                        {`${follower.copier_account_type.toUpperCase()} · ${follower.copier_currency} · ${localize('Maximum stake')} ${follower.max_stake}`}
+                                    </Text>
+                                </div>
+                                <div className='copy-trading__relationship-actions'>
+                                    <span
+                                        className={classNames('copy-trading__status-badge', {
+                                            'copy-trading__status-badge--active':
+                                                follower.status === 'approved' && follower.is_enabled,
+                                            'copy-trading__status-badge--inactive':
+                                                follower.status !== 'approved' || !follower.is_enabled,
+                                        })}
+                                    >
+                                        {localize(follower.status)}
+                                    </span>
+                                    {follower.status === 'pending' && (
+                                        <>
+                                            <Button
+                                                text={localize('Approve')}
+                                                onClick={() => review(follower.id, true)}
+                                                is_loading={busyId === follower.id}
+                                                primary
+                                            />
+                                            <Button
+                                                text={localize('Reject')}
+                                                onClick={() => review(follower.id, false)}
+                                                is_disabled={busyId === follower.id}
+                                                secondary
+                                            />
+                                        </>
+                                    )}
+                                </div>
+                            </div>
+                        ))}
                     </div>
                 )}
-            </div>
+            </section>
         </div>
     );
 });
