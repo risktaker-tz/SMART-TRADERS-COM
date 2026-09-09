@@ -1,4 +1,19 @@
-const { authorizeDerivToken, isValidDerivLoginid, normalizeDerivLoginid } = require('../_security');
+const { authorizeDerivToken, isOriginAllowed, isValidDerivLoginid, normalizeDerivLoginid } = require('../_security');
+
+describe('API origin validation', () => {
+    it('accepts only the exact HTTPS deployment host', () => {
+        expect(isOriginAllowed('https://dsmarttraders.com', 'dsmarttraders.com')).toBe(true);
+        expect(isOriginAllowed('https://smart-traders-2.vercel.app', 'smart-traders-2.vercel.app')).toBe(true);
+        expect(isOriginAllowed('https://attacker.vercel.app', 'smart-traders-2.vercel.app')).toBe(false);
+        expect(isOriginAllowed('http://dsmarttraders.com', 'dsmarttraders.com')).toBe(false);
+    });
+
+    it('permits matching localhost origins for local development only', () => {
+        expect(isOriginAllowed('http://localhost:3000', 'localhost:3000')).toBe(true);
+        expect(isOriginAllowed('http://127.0.0.1:3000', '127.0.0.1:3000')).toBe(true);
+        expect(isOriginAllowed('http://localhost:3000', 'dsmarttraders.com')).toBe(false);
+    });
+});
 
 describe('Deriv login ID validation', () => {
     it('normalizes valid selected account IDs', () => {

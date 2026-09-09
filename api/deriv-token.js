@@ -1,41 +1,9 @@
 const TOKEN_ENDPOINT = 'https://auth.deriv.com/oauth2/token';
-const { consumeRateLimit } = require('./_security');
+const { consumeRateLimit, isOriginAllowed, readJsonBody, sendJson } = require('./_security');
 const ALLOWED_CLIENT_IDS = new Set(['33Iv4avyjrjcCHpv0zWZi', process.env.APP_ID].filter(Boolean));
 const MAX_BODY_BYTES = 16 * 1024;
 const OAUTH_CODE_PATTERN = /^[A-Za-z0-9._~-]{10,2048}$/;
 const PKCE_VERIFIER_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/;
-
-/**
- * Validate that the request origin matches the deployment host.
- * This is more flexible than hardcoded domains — it accepts any
- * valid HTTPS origin that matches the Vercel deployment or custom domain.
- */
-const isOriginAllowed = (requestOrigin, requestHost) => {
-    if (!requestOrigin) return true; // Allow non-browser clients (curl, etc.)
-    try {
-        const originUrl = new URL(requestOrigin);
-        if (originUrl.protocol !== 'https:' && originUrl.protocol !== 'http:') return false;
-        // Allow if origin matches the Host header (works on any domain)
-        if (requestHost && originUrl.hostname === requestHost.split(':')[0]) return true;
-        // Allow standard Vercel preview/deployment domains
-        if (originUrl.hostname.endsWith('.vercel.app')) return true;
-        // Allow localhost for development
-        if (originUrl.hostname === 'localhost' || originUrl.hostname === '127.0.0.1') return true;
-        return false;
-    } catch {
-        return false;
-    }
-};
-
-const sendJson = (response, statusCode, payload) => {
-    response.statusCode = statusCode;
-    response.setHeader('Content-Type', 'application/json; charset=utf-8');
-    response.setHeader('Cache-Control', 'no-store');
-    response.setHeader('X-Content-Type-Options', 'nosniff');
-    response.setHeader('Referrer-Policy', 'no-referrer');
-    response.setHeader('X-Frame-Options', 'DENY');
-    response.end(JSON.stringify(payload));
-};
 
 module.exports = async (request, response) => {
     const requestOrigin = request.headers.origin;
@@ -75,22 +43,7 @@ module.exports = async (request, response) => {
     }
 
     try {
-        let body = '';
-        for await (const chunk of request) {
-            if (body.length + chunk.length > MAX_BODY_BYTES) {
-                sendJson(response, 413, { error: 'Request body too large' });
-                return;
-            }
-            body += chunk;
-        }
-
-        let parsedBody;
-        try {
-            parsedBody = JSON.parse(body || '{}');
-        } catch {
-            sendJson(response, 400, { error: 'Invalid JSON body' });
-            return;
-        }
+        const parsedBody = await readJsonBody(request, MAX_BODY_BYTES);
 
         const { code, code_verifier, redirect_uri, client_id } = parsedBody;
 
@@ -132,12 +85,7 @@ module.exports = async (request, response) => {
             return;
         }
 
-        // Validate redirect_uri origin matches the deployment
-        const redirectHost = requestHost ? requestHost.split(':')[0] : null;
-        if (redirectHost && parsedRedirect.hostname !== redirectHost &&
-            !parsedRedirect.hostname.endsWith('.vercel.app') &&
-            parsedRedirect.hostname !== 'localhost' &&
-            parsedRedirect.hostname !== '127.0.0.1') {
+        if (!isOriginAllowed(parsedRedirect.origin, requestHost)) {
             sendJson(response, 403, { error: 'Unsupported redirect_uri' });
             return;
         }
@@ -166,8 +114,9 @@ module.exports = async (request, response) => {
 
         sendJson(response, 200, payload);
     } catch (error) {
-        sendJson(response, 500, {
-            error: 'Token exchange failed',
+        const statusCode = Number(error?.statusCode) || 500;
+        sendJson(response, statusCode, {
+            error: statusCode >= 500 ? 'Token exchange failed' : error.message,
         });
     }
 };

@@ -445,7 +445,10 @@ module.exports = async (request, response) => {
 
         return sendJson(response, 400, { error: 'Unsupported copy trading action.' });
     } catch (error) {
-        return sendJson(response, error.statusCode || 500, { error: error.message || 'Copy trading request failed.' });
+        const statusCode = Number(error?.statusCode) || 500;
+        return sendJson(response, statusCode, {
+            error: statusCode >= 500 ? 'Copy trading request failed.' : error.message || 'Copy trading request failed.',
+        });
     }
 };
 

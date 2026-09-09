@@ -4,24 +4,30 @@ const TOKEN_PATTERN = /^[A-Za-z0-9._~-]{10,4096}$/;
 const DERIV_LOGINID_PATTERN = /^[A-Z0-9]{2,32}$/;
 const rateBuckets = new Map();
 
-const getClientAddress = request => String(
-    request.headers['x-vercel-forwarded-for'] ||
-    request.headers['x-forwarded-for'] ||
-    request.socket?.remoteAddress ||
-    'unknown'
-).split(',')[0].trim().slice(0, 128);
+const getClientAddress = request =>
+    String(
+        request.headers['x-vercel-forwarded-for'] ||
+            request.headers['x-forwarded-for'] ||
+            request.socket?.remoteAddress ||
+            'unknown'
+    )
+        .split(',')[0]
+        .trim()
+        .slice(0, 128);
 
 const isOriginAllowed = (requestOrigin, requestHost) => {
     if (!requestOrigin) return true;
     try {
         const origin = new URL(requestOrigin);
-        const host = String(requestHost || '').split(':')[0].toLowerCase();
+        const host = String(requestHost || '')
+            .split(':')[0]
+            .toLowerCase();
         const hostname = origin.hostname.toLowerCase();
-        if (origin.protocol !== 'https:' && !(origin.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(hostname))) {
+        const isLocal = ['localhost', '127.0.0.1'].includes(hostname);
+        if (origin.protocol !== 'https:' && !(origin.protocol === 'http:' && isLocal)) {
             return false;
         }
-        if (host && hostname === host) return true;
-        return hostname.endsWith('.vercel.app') && host.endsWith('.vercel.app');
+        return Boolean(host && hostname === host);
     } catch {
         return false;
     }
@@ -34,6 +40,7 @@ const sendJson = (response, statusCode, payload) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Referrer-Policy', 'no-referrer');
     response.setHeader('X-Frame-Options', 'DENY');
+    response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     response.end(JSON.stringify(payload));
 };
 
@@ -81,16 +88,17 @@ const getBearerToken = request => {
     return TOKEN_PATTERN.test(token) ? token : '';
 };
 
-const normalizeDerivLoginid = value => String(value || '').trim().toUpperCase();
+const normalizeDerivLoginid = value =>
+    String(value || '')
+        .trim()
+        .toUpperCase();
 const isValidDerivLoginid = value => DERIV_LOGINID_PATTERN.test(normalizeDerivLoginid(value));
 
 const consumeRateLimit = (request, scope, maximum, windowMs) => {
     const now = Date.now();
     const key = `${scope}:${getClientAddress(request)}`;
     const existing = rateBuckets.get(key);
-    const bucket = !existing || existing.resetAt <= now
-        ? { count: 0, resetAt: now + windowMs }
-        : existing;
+    const bucket = !existing || existing.resetAt <= now ? { count: 0, resetAt: now + windowMs } : existing;
     bucket.count += 1;
     rateBuckets.set(key, bucket);
     if (rateBuckets.size > 2000) {
@@ -157,4 +165,3 @@ module.exports = {
     readJsonBody,
     sendJson,
 };
-
