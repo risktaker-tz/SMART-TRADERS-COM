@@ -116,6 +116,7 @@ const Payments = () => {
                 agent.information,
                 agent.summary,
                 agent.email,
+                ...(agent.countries || []),
                 ...(agent.payment_methods || []),
             ]
                 .filter(Boolean)
@@ -191,10 +192,7 @@ const Payments = () => {
             if (requestId !== refreshRequestRef.current) return;
             setAgents([]);
             setClientSettings(null);
-            setNeedsPaymentReconnect(
-                error instanceof PaymentAgentApiError &&
-                    ([401, 403].includes(error.status) || error.code === 'AccountCountryUnavailable')
-            );
+            setNeedsPaymentReconnect(error instanceof PaymentAgentApiError && [401, 403].includes(error.status));
             setStatus({ tone: 'error', text: getErrorMessage(error) });
         } finally {
             if (requestId === refreshRequestRef.current) setIsLoading(false);
@@ -405,7 +403,13 @@ const Payments = () => {
             <div className='payments-agent-browser__header'>
                 <div>
                     <h2>{localize('Payment Agents')}</h2>
-                    <p>{localize('Available Deriv payment agents for your account country and currency.')}</p>
+                    <p>
+                        {account?.country
+                            ? localize('Available Deriv payment agents for your account country and currency.')
+                            : localize(
+                                  'All active Deriv payment agents for this currency. Confirm the service country before choosing.'
+                              )}
+                    </p>
                 </div>
                 <Search size={20} />
             </div>
@@ -436,6 +440,12 @@ const Payments = () => {
                                 </span>
                             </div>
                             <span>{(agent.payment_methods || []).join(', ') || localize('Local payment methods')}</span>
+                            {!account?.country && Boolean(agent.countries?.length) && (
+                                <span>
+                                    {localize('Countries')}:{' '}
+                                    {agent.countries?.map(country => country.toUpperCase()).join(', ')}
+                                </span>
+                            )}
                             <span>
                                 {localize('Deposit fee')}: {formatCommission(agent.deposit_commission)} |{' '}
                                 {localize('Withdrawal fee')}: {formatCommission(agent.withdrawal_commission)}

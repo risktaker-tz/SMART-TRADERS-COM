@@ -84,14 +84,15 @@ describe('payment agent integration', () => {
         });
     });
 
-    it('never falls back to a mixed global directory when account country is unavailable', async () => {
-        await expect(fetchPaymentAgents({ ...account, country: '' })).rejects.toEqual(
-            expect.objectContaining<Partial<PaymentAgentApiError>>({
-                code: 'AccountCountryUnavailable',
-                status: 400,
-            })
+    it('loads the complete currency directory when newer sessions do not expose account country', async () => {
+        (global.fetch as jest.Mock).mockReturnValue(jsonResponse({ data: [] }));
+
+        await fetchPaymentAgents({ ...account, country: '' });
+
+        expect((global.fetch as jest.Mock).mock.calls[0][0]).toContain(
+            '/payment-agents/v1/agents?currency=USD&per_page=100'
         );
-        expect(global.fetch).not.toHaveBeenCalled();
+        expect((global.fetch as jest.Mock).mock.calls[0][0]).not.toContain('country=');
     });
 
     it('normalizes currency-specific details from the official response shape', async () => {

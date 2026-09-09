@@ -240,14 +240,6 @@ const fetchAgentsForQuery = async (account: TPaymentAccount, country = '') => {
 };
 
 export const fetchPaymentAgents = async (account: TPaymentAccount) => {
-    if (!account.country) {
-        throw new PaymentAgentApiError(
-            'We could not determine your account country. Please log out and log in again before using payment agents.',
-            400,
-            'AccountCountryUnavailable'
-        );
-    }
-
     return sortPaymentAgents(await fetchAgentsForQuery(account, account.country));
 };
 
