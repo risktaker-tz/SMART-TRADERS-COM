@@ -74,7 +74,7 @@ describe('payment agent integration', () => {
 
         expect(global.fetch).toHaveBeenCalledTimes(1);
         expect((global.fetch as jest.Mock).mock.calls[0][0]).toContain(
-            '/payment-agents/v1/agents?currency=USD&country=tz&per_page=100'
+            '/payment-agents/v1/agents?currency=USD&country=tz&page=1&per_page=100'
         );
         expect(agents[0]).toMatchObject({
             id: 7,
@@ -90,9 +90,31 @@ describe('payment agent integration', () => {
         await fetchPaymentAgents({ ...account, country: '' });
 
         expect((global.fetch as jest.Mock).mock.calls[0][0]).toContain(
-            '/payment-agents/v1/agents?currency=USD&per_page=100'
+            '/payment-agents/v1/agents?currency=USD&page=1&per_page=100'
         );
         expect((global.fetch as jest.Mock).mock.calls[0][0]).not.toContain('country=');
+    });
+
+    it('loads every agent page and removes duplicate agent records', async () => {
+        const firstPage = Array.from({ length: 100 }, (_, index) => ({
+            id: index + 1,
+            name: `Agent ${index + 1}`,
+        }));
+        (global.fetch as jest.Mock).mockReturnValueOnce(jsonResponse({ data: firstPage })).mockReturnValueOnce(
+            jsonResponse({
+                data: [
+                    { id: 100, name: 'Agent 100 updated' },
+                    { id: 101, name: 'Agent 101' },
+                ],
+            })
+        );
+
+        const agents = await fetchPaymentAgents({ ...account, country: '' });
+
+        expect(global.fetch).toHaveBeenCalledTimes(2);
+        expect((global.fetch as jest.Mock).mock.calls[1][0]).toContain('page=2');
+        expect(agents).toHaveLength(101);
+        expect(agents.find(agent => agent.id === 100)?.name).toBe('Agent 100 updated');
     });
 
     it('normalizes currency-specific details from the official response shape', async () => {

@@ -229,14 +229,36 @@ const sortPaymentAgents = (agents: TPaymentAgent[]) =>
         );
     });
 
-const fetchAgentsForQuery = async (account: TPaymentAccount, country = '') => {
-    const query = toSearchParams({ currency: account.currency, country, per_page: '100' });
-    const data = await paymentAgentRequest<TPaymentAgent[] | { agents?: TPaymentAgent[] }>(
-        `/payment-agents/v1/agents${query ? `?${query}` : ''}`,
-        { token: account.token }
-    );
+const PAYMENT_AGENT_PAGE_SIZE = 100;
 
-    return normalizeAgentList(data).map(agent => normalizePaymentAgent(agent, account.currency));
+const fetchAgentsForQuery = async (account: TPaymentAccount, country = '') => {
+    const agentsById = new Map<string, TPaymentAgent>();
+    let page = 1;
+    let hasMoreAgents = true;
+
+    while (hasMoreAgents) {
+        const query = toSearchParams({
+            currency: account.currency,
+            country,
+            page: `${page}`,
+            per_page: `${PAYMENT_AGENT_PAGE_SIZE}`,
+        });
+        const data = await paymentAgentRequest<TPaymentAgent[] | { agents?: TPaymentAgent[] }>(
+            `/payment-agents/v1/agents${query ? `?${query}` : ''}`,
+            { token: account.token }
+        );
+        const pageAgents = normalizeAgentList(data);
+        const previousSize = agentsById.size;
+
+        pageAgents.forEach(agent => {
+            agentsById.set(`${agent.id}`, normalizePaymentAgent(agent, account.currency));
+        });
+
+        hasMoreAgents = pageAgents.length === PAYMENT_AGENT_PAGE_SIZE && agentsById.size > previousSize;
+        if (hasMoreAgents) page += 1;
+    }
+
+    return [...agentsById.values()];
 };
 
 export const fetchPaymentAgents = async (account: TPaymentAccount) => {
