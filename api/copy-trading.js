@@ -111,7 +111,6 @@ const publicSubscription = row => ({
     copier_loginid: row.copier_loginid,
     copier_account_type: row.copier_account_type,
     copier_currency: row.copier_currency,
-    max_stake: Number(row.max_stake),
     status: row.status,
     is_enabled: row.is_enabled,
     updated_at: row.updated_at,
@@ -169,9 +168,7 @@ module.exports = async (request, response) => {
             if (profile) {
                 const { data, error } = await supabase
                     .from('copy_trading_subscriptions')
-                    .select(
-                        'id,copier_loginid,copier_account_type,copier_currency,max_stake,status,is_enabled,updated_at'
-                    )
+                    .select('id,copier_loginid,copier_account_type,copier_currency,status,is_enabled,updated_at')
                     .eq('trader_profile_id', profile.id)
                     .order('updated_at', { ascending: false });
                 if (error) throw error;
@@ -245,12 +242,8 @@ module.exports = async (request, response) => {
                 .trim()
                 .toUpperCase();
             const copierToken = String(body.copier_token || '').trim();
-            const maxStake = Number(body.max_stake);
             if (!CODE_PATTERN.test(code)) throw new Error('Enter a valid trader code.');
             if (!TOKEN_PATTERN.test(copierToken)) throw new Error('Enter a valid Deriv trade token.');
-            if (!Number.isFinite(maxStake) || maxStake <= 0 || maxStake > 1000000) {
-                throw new Error('Maximum copied stake must be greater than zero.');
-            }
             const { data: profile, error: profileError } = await supabase
                 .from('copy_trading_profiles')
                 .select('*')
@@ -272,7 +265,7 @@ module.exports = async (request, response) => {
                         copier_account_type: tokenAccount.is_virtual ? 'demo' : 'real',
                         copier_currency: String(tokenAccount.currency || '').toUpperCase(),
                         ...encrypted,
-                        max_stake: maxStake,
+                        max_stake: null,
                         status: 'pending',
                         is_enabled: true,
                         updated_at: new Date().toISOString(),
@@ -336,7 +329,7 @@ module.exports = async (request, response) => {
                 .eq('id', id)
                 .eq('trader_profile_id', profile.id)
                 .eq('status', 'pending')
-                .select('id,copier_loginid,copier_account_type,copier_currency,max_stake,status,is_enabled,updated_at')
+                .select('id,copier_loginid,copier_account_type,copier_currency,status,is_enabled,updated_at')
                 .maybeSingle();
             if (error) throw error;
             if (!data) throw Object.assign(new Error('Copy request was not found.'), { statusCode: 404 });
@@ -382,7 +375,6 @@ module.exports = async (request, response) => {
                     .eq('is_enabled', true)
                     .eq('copier_account_type', accountType)
                     .eq('copier_currency', parameters.currency)
-                    .gte('max_stake', parameters.amount)
                     .limit(100);
                 if (subscriptionsError) throw subscriptionsError;
 

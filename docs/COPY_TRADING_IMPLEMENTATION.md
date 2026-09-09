@@ -7,7 +7,7 @@ Smart Traders copy trading uses Deriv's V2 Bulk Purchase API. The legacy browser
 1. A trader enables sharing and receives a non-secret trader code.
 2. A copier enters that code, a separate Deriv Personal Access Token with trade permission for the active account, and a maximum copied stake.
 3. The trader approves or rejects the request. The trader never sees the copier token.
-4. Each accepted master purchase is offered once to the copy service. Only approved, enabled copiers whose account type, currency, and maximum stake match are included.
+4. Each accepted master purchase is offered once to the copy service. Only approved, enabled copiers whose account type and currency match are included.
 5. Either party can pause the relationship. The copier can revoke it, which erases the encrypted token material.
 
 ## Safety invariants

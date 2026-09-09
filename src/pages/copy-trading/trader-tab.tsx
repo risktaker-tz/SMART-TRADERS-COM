@@ -90,12 +90,12 @@ const TraderTab = observer(() => {
         <div className='copy-trading__tab-content'>
             <CopyTradingGuidance
                 title='How sharing works'
-                body='Create one trader code and share only that code. Copiers submit their own protected request, choose a maximum stake, and remain pending until you approve them. Their Deriv token is never shown to you.'
+                body='Choose the public name copiers will recognize, then create your trader code. Send only that generated code to people who want to copy you. Every copier remains pending until you approve them, and their Deriv token is never shown to you.'
             />
 
             <section className='copy-trading__section'>
                 <Text as='h3' size='m' weight='bold' className='copy-trading__section-title'>
-                    <Localize i18n_default_text='My trader access' />
+                    <Localize i18n_default_text='Share my trades' />
                 </Text>
                 {error && (
                     <Text as='p' size='xs' className='copy-trading__error copy-trading__error--panel'>
@@ -107,18 +107,21 @@ const TraderTab = observer(() => {
                         <div className='copy-trading__form-row'>
                             <Input
                                 type='text'
-                                label={localize('Trader display name')}
+                                label={localize('Public trader name')}
                                 value={displayName}
                                 onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
                                     setDisplayName(event.target.value)
                                 }
-                                placeholder={localize('Name copiers will recognize')}
+                                placeholder={localize('The name copiers will see')}
                                 className='copy-trading__input'
                             />
+                            <Text as='p' size='xs' className='copy-trading__muted'>
+                                <Localize i18n_default_text='This is your public copy-trading name, not your Deriv login.' />
+                            </Text>
                         </div>
                         <div className='copy-trading__form-actions'>
                             <Button
-                                text={localize('Enable trade sharing')}
+                                text={localize('Create trader code and start sharing')}
                                 onClick={createProfile}
                                 is_loading={isLoading}
                                 primary
@@ -129,7 +132,7 @@ const TraderTab = observer(() => {
                     <div className='copy-trading__access-panel'>
                         <div>
                             <Text as='span' size='xs' className='copy-trading__muted'>
-                                <Localize i18n_default_text='Trader code' />
+                                <Localize i18n_default_text='Your trader code — share this with copiers' />
                             </Text>
                             <div className='copy-trading__code-row'>
                                 <Text as='strong' size='m' className='copy-trading__code'>
@@ -192,7 +195,7 @@ const TraderTab = observer(() => {
                                         {follower.copier_loginid}
                                     </Text>
                                     <Text as='p' size='xs' className='copy-trading__muted'>
-                                        {`${follower.copier_account_type.toUpperCase()} · ${follower.copier_currency} · ${localize('Maximum stake')} ${follower.max_stake}`}
+                                        {`${follower.copier_account_type.toUpperCase()} · ${follower.copier_currency}`}
                                     </Text>
                                 </div>
                                 <div className='copy-trading__relationship-actions'>

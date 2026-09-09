@@ -29,7 +29,6 @@ export interface CopyTradingSubscription {
     copier_loginid: string;
     copier_account_type: 'demo' | 'real';
     copier_currency: string;
-    max_stake: number;
     status: CopyTradingStatus;
     is_enabled: boolean;
     updated_at: string;
@@ -96,12 +95,10 @@ export const setTraderSharingEnabled = async (enabled: boolean): Promise<CopyTra
 export const submitCopyRequest = async (args: {
     traderCode: string;
     copierToken: string;
-    maxStake: number;
 }): Promise<CopyTradingSubscription> => {
     const { subscription } = await request<{ subscription: CopyTradingSubscription }>('request_copy', {
         trader_code: args.traderCode,
         copier_token: args.copierToken,
-        max_stake: args.maxStake,
     });
     return subscription;
 };

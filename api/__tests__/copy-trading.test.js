@@ -65,14 +65,14 @@ describe('secure copy trading boundary', () => {
             encrypted_token: 'ciphertext',
             token_iv: 'iv',
             token_tag: 'tag',
-            max_stake: '2.5',
             status: 'pending',
             is_enabled: true,
             updated_at: '2026-09-08T00:00:00.000Z',
             copy_trading_profiles: { display_name: 'Example trader', public_code: 'ABC12345' },
         });
 
-        expect(result).toEqual(expect.objectContaining({ copier_loginid: 'VRTC1234', max_stake: 2.5 }));
+        expect(result).toEqual(expect.objectContaining({ copier_loginid: 'VRTC1234' }));
+        expect(result).not.toHaveProperty('max_stake');
         expect(result).not.toHaveProperty('encrypted_token');
         expect(result).not.toHaveProperty('token_iv');
         expect(result).not.toHaveProperty('token_tag');

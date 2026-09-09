@@ -18,7 +18,6 @@ const CopierTab = observer(() => {
     const [overview, setOverview] = useState<CopyTradingOverview | null>(null);
     const [traderCode, setTraderCode] = useState('');
     const [copierToken, setCopierToken] = useState('');
-    const [maxStake, setMaxStake] = useState('');
     const [isLoading, setIsLoading] = useState(true);
     const [busyId, setBusyId] = useState('');
     const [error, setError] = useState('');
@@ -40,9 +39,8 @@ const CopierTab = observer(() => {
     }, [refresh]);
 
     const requestAccess = async () => {
-        const parsedMaxStake = Number(maxStake);
-        if (!traderCode.trim() || !copierToken.trim() || !Number.isFinite(parsedMaxStake) || parsedMaxStake <= 0) {
-            setError(localize('Enter a trader code, a trade-enabled token, and a positive maximum stake.'));
+        if (!traderCode.trim() || !copierToken.trim()) {
+            setError(localize('Enter the trader code and a trade-enabled Deriv token.'));
             return;
         }
         setIsLoading(true);
@@ -52,11 +50,9 @@ const CopierTab = observer(() => {
             await submitCopyRequest({
                 traderCode: traderCode.trim(),
                 copierToken: copierToken.trim(),
-                maxStake: parsedMaxStake,
             });
             setTraderCode('');
             setCopierToken('');
-            setMaxStake('');
             setNotice(localize('Request sent. Copying starts only after the trader approves it.'));
             await refresh();
         } catch (reason) {
@@ -97,7 +93,7 @@ const CopierTab = observer(() => {
         <div className='copy-trading__tab-content'>
             <CopyTradingGuidance
                 title='How copying works'
-                body='Enter the trader code, create a separate Deriv Personal Access Token with trade permission for your active account, and set the most you permit per copied trade. The token is encrypted on the server and is never shared with the trader.'
+                body='Ask the trader you want to copy for their trader code. Enter that code with a separate Deriv Personal Access Token that has trade permission for your active account. The token is encrypted on the server and is never shown to the trader.'
             />
 
             <section className='copy-trading__section'>
@@ -108,12 +104,12 @@ const CopierTab = observer(() => {
                     <div className='copy-trading__form-grid'>
                         <Input
                             type='text'
-                            label={localize('Trader code')}
+                            label={localize("Trader's code")}
                             value={traderCode}
                             onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
                                 setTraderCode(event.target.value.toUpperCase())
                             }
-                            placeholder={localize('Enter the trader code')}
+                            placeholder={localize('Code shared with you by the trader')}
                             className='copy-trading__input'
                         />
                         <Input
@@ -124,14 +120,6 @@ const CopierTab = observer(() => {
                                 setCopierToken(event.target.value)
                             }
                             placeholder={localize('Token for the active account')}
-                            className='copy-trading__input'
-                        />
-                        <Input
-                            type='number'
-                            label={localize('Maximum stake per copied trade')}
-                            value={maxStake}
-                            onChange={(event: React.ChangeEvent<HTMLInputElement>) => setMaxStake(event.target.value)}
-                            placeholder={localize('Required safety limit')}
                             className='copy-trading__input'
                         />
                     </div>
@@ -178,7 +166,7 @@ const CopierTab = observer(() => {
                                             {subscription.trader_name || subscription.trader_code}
                                         </Text>
                                         <Text as='p' size='xs' className='copy-trading__muted'>
-                                            {`${subscription.copier_account_type.toUpperCase()} · ${subscription.copier_currency} · ${localize('Maximum stake')} ${subscription.max_stake}`}
+                                            {`${subscription.copier_account_type.toUpperCase()} · ${subscription.copier_currency}`}
                                         </Text>
                                     </div>
                                     <div className='copy-trading__relationship-actions'>
