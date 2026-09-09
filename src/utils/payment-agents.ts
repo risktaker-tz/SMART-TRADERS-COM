@@ -301,15 +301,22 @@ export const requestWithdrawalVerificationCode = async (
         }
     );
 
+export const createPaymentAgentWithdrawalRequestId = (account: TPaymentAccount) =>
+    `pa_withdraw_${account.loginid}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+
+export const normalizePaymentAgentWithdrawalStatus = (status?: string) => status?.trim().toLowerCase() || 'pending';
+
+export const isPaymentAgentWithdrawalFinal = (status?: string) =>
+    ['complete', 'rejected', 'failed'].includes(normalizePaymentAgentWithdrawalStatus(status));
+
 export const submitPaymentAgentWithdrawal = async (
     account: TPaymentAccount,
     agentId: string | number,
     amount: string,
     verificationCode: string,
-    notes: string
+    notes: string,
+    requestId = createPaymentAgentWithdrawalRequestId(account)
 ) => {
-    const requestId = `pa_withdraw_${account.loginid}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-
     const response = await paymentAgentRequest<{
         request_id?: string;
         status?: string;
@@ -329,7 +336,11 @@ export const submitPaymentAgentWithdrawal = async (
         },
     });
 
-    return { ...response, request_id: response.request_id || requestId };
+    return {
+        ...response,
+        request_id: response.request_id || requestId,
+        status: normalizePaymentAgentWithdrawalStatus(response.status),
+    };
 };
 
 export const fetchWithdrawalStatus = async (account: TPaymentAccount, requestId: string) =>

@@ -20,6 +20,7 @@ import { botNotification } from '@/components/bot-notification/bot-notification'
 import { useStore } from '@/hooks/useStore';
 import { generateDerivOAuthUrl, getOAuthScopes } from '@/utils/deriv-oauth';
 import {
+    createPaymentAgentWithdrawalRequestId,
     fetchPaymentAccountNickname,
     fetchPaymentAgentClientSettings,
     fetchPaymentAgentDetails,
@@ -28,6 +29,8 @@ import {
     fetchWithdrawalStatus,
     getActivePaymentAccount,
     getAgentAmountBounds,
+    isPaymentAgentWithdrawalFinal,
+    normalizePaymentAgentWithdrawalStatus,
     PaymentAgentApiError,
     requestWithdrawalVerificationCode,
     submitPaymentAgentWithdrawal,
@@ -46,9 +49,25 @@ type TOperationStatus = {
 };
 
 type TWithdrawalReceipt = {
+    accountLoginId: string;
+    agentId: string;
+    agentName: string;
+    amount: string;
+    currency: string;
     requestId: string;
-    status?: string;
+    status: string;
+    submittedAt: number;
     transactionId?: number | string | null;
+    updatedAt: number;
+};
+
+type TWithdrawalChallenge = {
+    agentId: string;
+    agentName: string;
+    amount: string;
+    currency: string;
+    expiresAt: number | null;
+    requestId: string;
 };
 
 const getErrorMessage = (error: unknown) => {
@@ -77,6 +96,35 @@ const formatCommission = (value?: number | null) =>
     typeof value === 'number' ? `${value}%` : localize('Not provided');
 
 const MAX_FAVORITE_AGENTS = 10;
+const WITHDRAWAL_RECEIPT_STORAGE_VERSION = 1;
+
+const readStoredWithdrawalReceipt = (
+    storageKey: string,
+    accountLoginId: string,
+    currency: string
+): TWithdrawalReceipt | null => {
+    if (!storageKey) return null;
+    try {
+        const stored = JSON.parse(localStorage.getItem(storageKey) || 'null');
+        if (
+            stored?.version !== WITHDRAWAL_RECEIPT_STORAGE_VERSION ||
+            !stored.receipt?.requestId ||
+            !stored.receipt?.agentId ||
+            stored.receipt?.accountLoginId !== accountLoginId ||
+            stored.receipt?.currency !== currency
+        ) {
+            return null;
+        }
+        return stored.receipt as TWithdrawalReceipt;
+    } catch {
+        return null;
+    }
+};
+
+const persistWithdrawalReceipt = (storageKey: string, receipt: TWithdrawalReceipt) => {
+    if (!storageKey) return;
+    localStorage.setItem(storageKey, JSON.stringify({ version: WITHDRAWAL_RECEIPT_STORAGE_VERSION, receipt }));
+};
 
 const Payments = () => {
     const { client } = useStore();
@@ -97,7 +145,7 @@ const Payments = () => {
     const [withdrawAmount, setWithdrawAmount] = useState('');
     const [withdrawAmountError, setWithdrawAmountError] = useState('');
     const [withdrawCode, setWithdrawCode] = useState('');
-    const [withdrawCodeExpiresAt, setWithdrawCodeExpiresAt] = useState<number | null>(null);
+    const [withdrawChallenge, setWithdrawChallenge] = useState<TWithdrawalChallenge | null>(null);
     const [withdrawReceipt, setWithdrawReceipt] = useState<TWithdrawalReceipt | null>(null);
     const [isRequestingCode, setIsRequestingCode] = useState(false);
     const [isSubmittingWithdrawal, setIsSubmittingWithdrawal] = useState(false);
@@ -154,6 +202,11 @@ const Payments = () => {
     const isWithdrawAmountValid = !validatePaymentAmount(withdrawAmount, activeAgent);
     const isWithdrawCodeValid = /^\d{6}$/.test(withdrawCode.trim());
     const favoriteStorageKey = account ? `payment_agent_favorites:${account.loginid}:${account.currency}` : '';
+    const withdrawalReceiptStorageKey = account
+        ? `payment_agent_withdrawal_receipt:${account.loginid}:${account.currency}`
+        : '';
+    const withdrawalStatus = normalizePaymentAgentWithdrawalStatus(withdrawReceipt?.status);
+    const isWithdrawalInFlight = Boolean(withdrawReceipt && !isPaymentAgentWithdrawalFinal(withdrawalStatus));
 
     const selectPaymentMode = (mode: 'deposit' | 'withdraw') => {
         setPaymentMode(mode);
@@ -288,11 +341,40 @@ const Payments = () => {
 
     useEffect(() => {
         setWithdrawCode('');
-        setWithdrawCodeExpiresAt(null);
+        setWithdrawChallenge(null);
         setHasRequestedWithdrawCode(false);
-        setWithdrawReceipt(null);
         setWithdrawAmountError('');
     }, [account?.loginid, selectedAgentId]);
+
+    useEffect(() => {
+        if (!withdrawalReceiptStorageKey) {
+            setWithdrawReceipt(null);
+            return;
+        }
+
+        const storedReceipt = readStoredWithdrawalReceipt(
+            withdrawalReceiptStorageKey,
+            account?.loginid || '',
+            account?.currency || ''
+        );
+        setWithdrawReceipt(storedReceipt);
+        if (storedReceipt) {
+            setPaymentMode('withdraw');
+            setSelectedAgentId(storedReceipt.agentId);
+        }
+    }, [account?.currency, account?.loginid, withdrawalReceiptStorageKey]);
+
+    useEffect(() => {
+        if (
+            !withdrawalReceiptStorageKey ||
+            !withdrawReceipt ||
+            withdrawReceipt.accountLoginId !== account?.loginid ||
+            withdrawReceipt.currency !== account?.currency
+        ) {
+            return;
+        }
+        persistWithdrawalReceipt(withdrawalReceiptStorageKey, withdrawReceipt);
+    }, [account?.currency, account?.loginid, withdrawReceipt, withdrawalReceiptStorageKey]);
 
     useEffect(() => {
         if (!favoriteStorageKey) {
@@ -345,10 +427,17 @@ const Payments = () => {
 
         setIsRequestingCode(true);
         setStatus(null);
-        setWithdrawReceipt(null);
         try {
             const response = await requestWithdrawalVerificationCode(account, activeAgent.id, withdrawAmount);
-            setWithdrawCodeExpiresAt(response.expires_at || null);
+            const expiresAt = response.expires_at || null;
+            setWithdrawChallenge({
+                agentId: `${activeAgent.id}`,
+                agentName: getAgentName(activeAgent),
+                amount: Number(withdrawAmount).toString(),
+                currency: account.currency,
+                expiresAt,
+                requestId: createPaymentAgentWithdrawalRequestId(account),
+            });
             setHasRequestedWithdrawCode(true);
             setStatus({
                 tone: 'success',
@@ -364,7 +453,7 @@ const Payments = () => {
     };
 
     const submitWithdrawal = async () => {
-        if (!account || !activeAgent) return;
+        if (!account || !activeAgent || !withdrawChallenge || isWithdrawalInFlight) return;
         const amountError = validatePaymentAmount(withdrawAmount, activeAgent);
         setWithdrawAmountError(amountError);
         if (amountError) {
@@ -377,35 +466,87 @@ const Payments = () => {
             return;
         }
 
-        if (withdrawCodeExpiresAt && Math.floor(Date.now() / 1000) >= withdrawCodeExpiresAt) {
+        if (
+            withdrawChallenge.agentId !== `${activeAgent.id}` ||
+            withdrawChallenge.currency !== account.currency ||
+            withdrawChallenge.amount !== Number(withdrawAmount).toString()
+        ) {
             setHasRequestedWithdrawCode(false);
+            setWithdrawChallenge(null);
+            setStatus({
+                tone: 'error',
+                text: localize('The agent or amount changed. Request a new verification code before withdrawing.'),
+            });
+            return;
+        }
+
+        if (withdrawChallenge.expiresAt && Math.floor(Date.now() / 1000) >= withdrawChallenge.expiresAt) {
+            setHasRequestedWithdrawCode(false);
+            setWithdrawChallenge(null);
             setStatus({ tone: 'error', text: localize('This verification code has expired. Request a new code.') });
             return;
         }
 
         setIsSubmittingWithdrawal(true);
         setStatus(null);
+        const submittedAt = Date.now();
+        const pendingReceipt: TWithdrawalReceipt = {
+            accountLoginId: account.loginid,
+            agentId: withdrawChallenge.agentId,
+            agentName: withdrawChallenge.agentName,
+            amount: withdrawChallenge.amount,
+            currency: withdrawChallenge.currency,
+            requestId: withdrawChallenge.requestId,
+            status: 'submitting',
+            submittedAt,
+            updatedAt: submittedAt,
+        };
+        setWithdrawReceipt(pendingReceipt);
+        persistWithdrawalReceipt(withdrawalReceiptStorageKey, pendingReceipt);
         try {
             const response = await submitPaymentAgentWithdrawal(
                 account,
-                activeAgent.id,
-                withdrawAmount,
+                withdrawChallenge.agentId,
+                withdrawChallenge.amount,
                 withdrawCode.trim(),
-                'Payment agent withdrawal'
+                `Payment agent withdrawal to ${withdrawChallenge.agentName}`,
+                withdrawChallenge.requestId
             );
+            const normalizedStatus = normalizePaymentAgentWithdrawalStatus(response.status);
             setWithdrawReceipt({
-                requestId: response.request_id || '',
-                status: response.status,
+                ...pendingReceipt,
+                requestId: response.request_id || withdrawChallenge.requestId,
+                status: normalizedStatus,
                 transactionId: response.transaction_id,
+                updatedAt: Date.now(),
             });
+            setWithdrawCode('');
+            setWithdrawChallenge(null);
+            setHasRequestedWithdrawCode(false);
             setStatus({
-                tone: 'success',
-                text: response.transaction_id
-                    ? `${localize('Withdrawal submitted. Transaction ID')}: ${response.transaction_id}`
-                    : localize('Withdrawal submitted. Your receipt is ready below.'),
+                tone: normalizedStatus === 'complete' ? 'success' : 'info',
+                text:
+                    normalizedStatus === 'complete'
+                        ? `${localize('Withdrawal completed')}${
+                              response.transaction_id ? ` (${response.transaction_id})` : ''
+                          }`
+                        : localize('Withdrawal accepted by Deriv and is being tracked. Do not submit it again.'),
             });
         } catch (error) {
-            setStatus({ tone: 'error', text: getErrorMessage(error) });
+            const isDefinitiveRejection = error instanceof PaymentAgentApiError && error.status < 500;
+            if (isDefinitiveRejection) {
+                setWithdrawReceipt(null);
+                if (withdrawalReceiptStorageKey) localStorage.removeItem(withdrawalReceiptStorageKey);
+                setStatus({ tone: 'error', text: getErrorMessage(error) });
+            } else {
+                setWithdrawReceipt({ ...pendingReceipt, status: 'confirming', updatedAt: Date.now() });
+                setStatus({
+                    tone: 'info',
+                    text: localize(
+                        'The response was interrupted. We are checking the same request ID. Do not submit another withdrawal.'
+                    ),
+                });
+            }
         } finally {
             setIsSubmittingWithdrawal(false);
         }
@@ -421,14 +562,15 @@ const Payments = () => {
                 current
                     ? {
                           ...current,
-                          status: response.status,
+                          status: normalizePaymentAgentWithdrawalStatus(response.status),
                           transactionId: response.transaction_id || current.transactionId,
+                          updatedAt: Date.now(),
                       }
                     : current
             );
             setStatus({
-                tone: 'info',
-                text: `${localize('Withdrawal status')}: ${response.status || localize('Pending')}${
+                tone: normalizePaymentAgentWithdrawalStatus(response.status) === 'complete' ? 'success' : 'info',
+                text: `${localize('Withdrawal status')}: ${normalizePaymentAgentWithdrawalStatus(response.status)}${
                     response.transaction_id ? ` (${response.transaction_id})` : ''
                 }`,
             });
@@ -443,7 +585,7 @@ const Payments = () => {
         if (
             !account ||
             !withdrawReceipt?.requestId ||
-            !['pending', 'requested'].includes(withdrawReceipt.status || '')
+            !['pending', 'requested', 'submitting', 'confirming'].includes(withdrawalStatus)
         ) {
             return;
         }
@@ -460,16 +602,18 @@ const Payments = () => {
                     current
                         ? {
                               ...current,
-                              status: response.status,
+                              status: normalizePaymentAgentWithdrawalStatus(response.status),
                               transactionId: response.transaction_id || current.transactionId,
+                              updatedAt: Date.now(),
                           }
                         : current
                 );
 
-                if (response.status && ['complete', 'rejected', 'failed'].includes(response.status)) {
+                const normalizedStatus = normalizePaymentAgentWithdrawalStatus(response.status);
+                if (isPaymentAgentWithdrawalFinal(normalizedStatus)) {
                     setStatus({
-                        tone: response.status === 'complete' ? 'success' : 'error',
-                        text: `${localize('Withdrawal status')}: ${response.status}${
+                        tone: normalizedStatus === 'complete' ? 'success' : 'error',
+                        text: `${localize('Withdrawal status')}: ${normalizedStatus}${
                             response.transaction_id ? ` (${response.transaction_id})` : ''
                         }`,
                     });
@@ -488,7 +632,7 @@ const Payments = () => {
             isCancelled = true;
             if (timer) clearTimeout(timer);
         };
-    }, [account, withdrawReceipt?.requestId, withdrawReceipt?.status]);
+    }, [account, withdrawReceipt?.requestId, withdrawalStatus]);
 
     const downloadWithdrawalScreenshot = () => {
         const canvas = document.createElement('canvas');
@@ -497,15 +641,18 @@ const Payments = () => {
 
         const rows = [
             ['Account', account?.loginid || 'Not available'],
-            ['Agent', activeAgent ? getAgentName(activeAgent) : 'Not selected'],
-            ['Amount', `${withdrawAmount || '0'} ${account?.currency || ''}`.trim()],
+            ['Agent', withdrawReceipt?.agentName || 'Not available'],
+            ['Agent ID', withdrawReceipt?.agentId || 'Not available'],
+            ['Amount', `${withdrawReceipt?.amount || '0'} ${withdrawReceipt?.currency || ''}`.trim()],
             ['Request ID', withdrawReceipt?.requestId || 'Pending'],
             ['Status', withdrawReceipt?.status || 'Submitted'],
+            ['Transaction ID', `${withdrawReceipt?.transactionId || 'Not issued yet'}`],
+            ['Submitted', withdrawReceipt?.submittedAt ? new Date(withdrawReceipt.submittedAt).toLocaleString() : ''],
             ['Generated', new Date().toLocaleString()],
         ];
 
         canvas.width = 960;
-        canvas.height = 560;
+        canvas.height = 690;
         context.fillStyle = '#ffffff';
         context.fillRect(0, 0, canvas.width, canvas.height);
         context.fillStyle = '#101722';
@@ -514,13 +661,19 @@ const Payments = () => {
         context.font = '700 34px Arial';
         context.fillText('SMART TRADERS', 48, 52);
         context.font = '600 22px Arial';
-        context.fillText('Withdrawal Screenshot', 48, 88);
+        context.fillText(withdrawalStatus === 'complete' ? 'Withdrawal Proof' : 'Withdrawal Request Receipt', 48, 88);
         context.fillStyle = '#111722';
         context.font = '700 24px Arial';
         context.fillText('Payment Agent Withdrawal', 48, 170);
         context.font = '16px Arial';
         context.fillStyle = '#687385';
-        context.fillText('Use this screenshot as your in-app withdrawal reference.', 48, 198);
+        context.fillText(
+            withdrawalStatus === 'complete'
+                ? 'Deriv confirmed this wallet transfer to the selected payment agent.'
+                : 'This request is not complete yet. Keep the request ID for status tracking.',
+            48,
+            198
+        );
 
         rows.forEach(([label, value], index) => {
             const top = 245 + index * 52;
@@ -916,6 +1069,7 @@ const Payments = () => {
                                                 }
                                                 aria-invalid={Boolean(withdrawAmountError)}
                                                 className='payments-input'
+                                                disabled={isWithdrawalInFlight}
                                                 inputMode='decimal'
                                                 value={withdrawAmount}
                                                 placeholder={`${localize('Amount')} ${account?.currency || ''}`.trim()}
@@ -923,9 +1077,8 @@ const Payments = () => {
                                                     setWithdrawAmount(event.target.value);
                                                     setWithdrawAmountError('');
                                                     setWithdrawCode('');
-                                                    setWithdrawCodeExpiresAt(null);
+                                                    setWithdrawChallenge(null);
                                                     setHasRequestedWithdrawCode(false);
-                                                    setWithdrawReceipt(null);
                                                 }}
                                                 onBlur={() =>
                                                     setWithdrawAmountError(
@@ -949,7 +1102,8 @@ const Payments = () => {
                                                     !account ||
                                                     !withdrawEnabled ||
                                                     !isWithdrawAmountValid ||
-                                                    isRequestingCode
+                                                    isRequestingCode ||
+                                                    isWithdrawalInFlight
                                                 }
                                                 onClick={requestCode}
                                             >
@@ -960,6 +1114,7 @@ const Payments = () => {
                                             <input
                                                 aria-label={localize('Withdrawal verification code')}
                                                 className='payments-input'
+                                                disabled={isWithdrawalInFlight}
                                                 inputMode='numeric'
                                                 maxLength={6}
                                                 value={withdrawCode}
@@ -977,7 +1132,8 @@ const Payments = () => {
                                                     !hasRequestedWithdrawCode ||
                                                     !isWithdrawAmountValid ||
                                                     !isWithdrawCodeValid ||
-                                                    isSubmittingWithdrawal
+                                                    isSubmittingWithdrawal ||
+                                                    isWithdrawalInFlight
                                                 }
                                                 onClick={submitWithdrawal}
                                             >
@@ -988,19 +1144,40 @@ const Payments = () => {
                                             {withdrawReceipt && (
                                                 <div className='payments-receipt'>
                                                     <div>
+                                                        <span>{localize('Payment agent')}</span>
+                                                        <strong>
+                                                            {withdrawReceipt.agentName} ({withdrawReceipt.agentId})
+                                                        </strong>
+                                                    </div>
+                                                    <div>
+                                                        <span>{localize('Amount')}</span>
+                                                        <strong>
+                                                            {withdrawReceipt.amount} {withdrawReceipt.currency}
+                                                        </strong>
+                                                    </div>
+                                                    <div>
                                                         <span>{localize('Request ID')}</span>
                                                         <strong>{withdrawReceipt.requestId}</strong>
                                                     </div>
                                                     <div>
                                                         <span>{localize('Withdrawal status')}</span>
-                                                        <strong>
-                                                            {withdrawReceipt.transactionId
-                                                                ? `${localize('Transaction')}: ${
-                                                                      withdrawReceipt.transactionId
-                                                                  }`
-                                                                : withdrawReceipt.status || localize('Submitted')}
-                                                        </strong>
+                                                        <strong>{withdrawReceipt.status}</strong>
                                                     </div>
+                                                    {withdrawReceipt.transactionId && (
+                                                        <div>
+                                                            <span>{localize('Deriv transaction ID')}</span>
+                                                            <strong>{withdrawReceipt.transactionId}</strong>
+                                                        </div>
+                                                    )}
+                                                    <small>
+                                                        {withdrawalStatus === 'complete'
+                                                            ? localize(
+                                                                  'Deriv confirmed that the wallet transfer reached this payment agent. Contact the selected agent for the separate off-platform settlement.'
+                                                              )
+                                                            : localize(
+                                                                  'This is a tracked request, not proof of completion. Do not submit it again while the status is pending.'
+                                                              )}
+                                                    </small>
                                                     <button
                                                         className='payments-secondary-button'
                                                         type='button'
@@ -1014,12 +1191,14 @@ const Payments = () => {
                                                     <button
                                                         className='payments-screenshot-button'
                                                         type='button'
-                                                        disabled={!account || !withdrawAmount}
+                                                        disabled={!account || !withdrawReceipt.requestId}
                                                         onClick={downloadWithdrawalScreenshot}
                                                     >
                                                         <Camera aria-hidden='true' size={16} />
                                                         <Download aria-hidden='true' size={16} />
-                                                        {localize('Download screenshot')}
+                                                        {withdrawalStatus === 'complete'
+                                                            ? localize('Download withdrawal proof')
+                                                            : localize('Download request receipt')}
                                                     </button>
                                                 </div>
                                             )}

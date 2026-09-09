@@ -1,9 +1,12 @@
 import {
+    createPaymentAgentWithdrawalRequestId,
     fetchPaymentAccountNickname,
     fetchPaymentAgentDetails,
     fetchPaymentAgents,
     fetchWithdrawalStatus,
     getActivePaymentAccount,
+    isPaymentAgentWithdrawalFinal,
+    normalizePaymentAgentWithdrawalStatus,
     PaymentAgentApiError,
     paymentAgentRequest,
     requestWithdrawalVerificationCode,
@@ -198,6 +201,36 @@ describe('payment agent integration', () => {
             verification_code: '123456',
         });
         expect(result.request_id).toMatch(/^pa_withdraw_CR12345_/);
+    });
+
+    it('reuses one request ID so a withdrawal attempt cannot be duplicated by a retry', async () => {
+        (global.fetch as jest.Mock).mockReturnValue(
+            jsonResponse({ data: { status: 'PENDING', transaction_id: null } })
+        );
+        const requestId = createPaymentAgentWithdrawalRequestId(account);
+
+        const result = await submitPaymentAgentWithdrawal(
+            account,
+            7,
+            '50.00',
+            '123456',
+            'Payment agent withdrawal',
+            requestId
+        );
+        const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+
+        expect(body.data.request_id).toBe(requestId);
+        expect(result.request_id).toBe(requestId);
+        expect(result.status).toBe('pending');
+    });
+
+    it('normalizes withdrawal states without treating pending as proof of completion', () => {
+        expect(normalizePaymentAgentWithdrawalStatus(' COMPLETE ')).toBe('complete');
+        expect(normalizePaymentAgentWithdrawalStatus()).toBe('pending');
+        expect(isPaymentAgentWithdrawalFinal('pending')).toBe(false);
+        expect(isPaymentAgentWithdrawalFinal('complete')).toBe(true);
+        expect(isPaymentAgentWithdrawalFinal('rejected')).toBe(true);
+        expect(isPaymentAgentWithdrawalFinal('failed')).toBe(true);
     });
 
     it('retains the official verification-code expiry metadata', async () => {
