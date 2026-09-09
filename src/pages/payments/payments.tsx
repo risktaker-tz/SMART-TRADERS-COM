@@ -129,6 +129,8 @@ const Payments = () => {
     const agentBounds = getAgentAmountBounds(activeAgent);
     const depositEnabled = clientSettings?.deposit_enabled !== false;
     const withdrawEnabled = clientSettings?.withdraw_enabled !== false;
+    const isWithdrawAmountValid = !validatePaymentAmount(withdrawAmount, activeAgent);
+    const isWithdrawCodeValid = /^\d{6}$/.test(withdrawCode.trim());
 
     const selectPaymentMode = (mode: 'deposit' | 'withdraw') => {
         setPaymentMode(mode);
@@ -731,7 +733,13 @@ const Payments = () => {
                                 <button
                                     className='payments-secondary-button'
                                     type='button'
-                                    disabled={!account || !activeAgent || !withdrawEnabled || isRequestingCode}
+                                    disabled={
+                                        !account ||
+                                        !activeAgent ||
+                                        !withdrawEnabled ||
+                                        !isWithdrawAmountValid ||
+                                        isRequestingCode
+                                    }
                                     onClick={requestCode}
                                 >
                                     {isRequestingCode
@@ -756,6 +764,8 @@ const Payments = () => {
                                         !activeAgent ||
                                         !withdrawEnabled ||
                                         !hasRequestedWithdrawCode ||
+                                        !isWithdrawAmountValid ||
+                                        !isWithdrawCodeValid ||
                                         isSubmittingWithdrawal
                                     }
                                     onClick={submitWithdrawal}
