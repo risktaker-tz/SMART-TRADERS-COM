@@ -18,19 +18,34 @@ export type TPaymentAccount = {
 
 export type TPaymentAgent = {
     address?: string;
-    currencies?: string[];
+    countries?: string[] | null;
+    currencies?:
+        | string[]
+        | {
+              currency: string;
+              deposit_commission?: number | null;
+              withdrawal_commission?: number | null;
+              withdrawal_maximum?: number | string | null;
+              withdrawal_minimum?: number | string | null;
+          }[];
+    deposit_commission?: number | null;
     email?: string;
     further_information?: string;
     id: string | number;
+    information?: string | null;
     is_listed?: boolean;
     max_withdrawal?: number | string;
     min_withdrawal?: number | string;
     name?: string;
-    payment_methods?: string[];
-    phone_numbers?: string[];
+    nickname?: string | null;
+    payment_methods?: string[] | null;
+    phone_numbers?: string[] | null;
     summary?: string;
     supported_banks?: string[];
-    urls?: string[];
+    urls?: string[] | null;
+    withdrawal_commission?: number | null;
+    withdrawal_maximum?: number | string | null;
+    withdrawal_minimum?: number | string | null;
 };
 
 export type TPaymentAgentStatistics = {
@@ -41,7 +56,9 @@ export type TPaymentAgentStatistics = {
 };
 
 export type TPaymentAgentClientSettings = {
+    deposit_enabled?: boolean;
     show_real_name?: boolean;
+    withdraw_enabled?: boolean;
 };
 
 type TPaymentRequestOptions = {
@@ -96,7 +113,12 @@ const getTokenForLoginid = (loginid: string) => {
         if (tokenList[loginid]) return tokenList[loginid];
     }
 
-    return localStorage.getItem('authToken') || localStorage.getItem('session_token') || localStorage.getItem('callback_token') || '';
+    return (
+        localStorage.getItem('authToken') ||
+        localStorage.getItem('session_token') ||
+        localStorage.getItem('callback_token') ||
+        ''
+    );
 };
 
 export const getActivePaymentAccount = (): TPaymentAccount | null => {
@@ -114,7 +136,8 @@ export const getActivePaymentAccount = (): TPaymentAccount | null => {
     const currency = account?.currency || localStorage.getItem('currency') || 'USD';
     const rawCountry = account?.country || localStorage.getItem('client.country') || '';
     const country = rawCountry && !['undefined', 'null'].includes(`${rawCountry}`.toLowerCase()) ? rawCountry : '';
-    const isVirtual = loginid.toUpperCase().startsWith('VR') || account?.is_virtual === 1 || account?.is_virtual === true;
+    const isVirtual =
+        loginid.toUpperCase().startsWith('VR') || account?.is_virtual === 1 || account?.is_virtual === true;
 
     return {
         country: country.toLowerCase(),
@@ -157,7 +180,11 @@ export const paymentAgentRequest = async <T>(path: string, options: TPaymentRequ
 
     if (!response.ok) {
         const apiError = payload?.error || payload?.errors?.[0] || payload;
-        const message = apiError?.message || apiError?.detail || 'Payment agent request failed. Please try again.';
+        const message =
+            apiError?.message ||
+            apiError?.detail?.message ||
+            (typeof apiError?.detail === 'string' ? apiError.detail : '') ||
+            'Payment agent request failed. Please try again.';
         throw new PaymentAgentApiError(message, response.status, apiError?.code);
     }
 
@@ -175,19 +202,32 @@ const toSearchParams = (params: Record<string, string>) => {
 const normalizeAgentList = (data: TPaymentAgent[] | { agents?: TPaymentAgent[] }) =>
     Array.isArray(data) ? data : data.agents || [];
 
+const normalizePaymentAgent = (agent: TPaymentAgent, currency?: string): TPaymentAgent => {
+    const currencySettings = Array.isArray(agent.currencies)
+        ? agent.currencies.find(
+              item => typeof item === 'object' && item.currency?.toUpperCase() === currency?.toUpperCase()
+          )
+        : undefined;
+
+    return {
+        ...agent,
+        information: agent.information || agent.further_information || agent.summary || null,
+        deposit_commission: agent.deposit_commission ?? currencySettings?.deposit_commission ?? null,
+        withdrawal_commission: agent.withdrawal_commission ?? currencySettings?.withdrawal_commission ?? null,
+        withdrawal_minimum:
+            agent.withdrawal_minimum ?? agent.min_withdrawal ?? currencySettings?.withdrawal_minimum ?? null,
+        withdrawal_maximum:
+            agent.withdrawal_maximum ?? agent.max_withdrawal ?? currencySettings?.withdrawal_maximum ?? null,
+    };
+};
+
 const sortPaymentAgents = (agents: TPaymentAgent[]) =>
     [...agents].sort((first, second) => {
         if (first.is_listed !== second.is_listed) return first.is_listed ? -1 : 1;
-        return `${first.name || first.summary || first.id}`.localeCompare(`${second.name || second.summary || second.id}`);
+        return `${first.name || first.summary || first.id}`.localeCompare(
+            `${second.name || second.summary || second.id}`
+        );
     });
-
-const normalizeStatisticsValues = (value?: Record<string, string | number> | string[]) => {
-    if (!value) return [];
-    if (Array.isArray(value)) return value.map(item => `${item}`.toLowerCase());
-    return Object.keys(value).map(item => item.toLowerCase());
-};
-
-const hasStatisticsValue = (values: string[], value: string) => !values.length || values.includes(value.toLowerCase());
 
 const fetchAgentsForQuery = async (account: TPaymentAccount, country = '') => {
     const query = toSearchParams({ currency: account.currency, country, per_page: '100' });
@@ -196,25 +236,19 @@ const fetchAgentsForQuery = async (account: TPaymentAccount, country = '') => {
         { token: account.token }
     );
 
-    return normalizeAgentList(data);
+    return normalizeAgentList(data).map(agent => normalizePaymentAgent(agent, account.currency));
 };
 
-export const fetchPaymentAgents = async (account: TPaymentAccount, statistics?: TPaymentAgentStatistics | null) => {
-    const availableCountries = normalizeStatisticsValues(statistics?.available_countries || statistics?.countries);
-    const availableCurrencies = normalizeStatisticsValues(statistics?.available_currencies || statistics?.currencies);
-    const canQueryCurrency = hasStatisticsValue(availableCurrencies, account.currency);
-    const canQueryCountry = Boolean(account.country) && hasStatisticsValue(availableCountries, account.country);
-    const primaryAgents = canQueryCurrency && canQueryCountry ? await fetchAgentsForQuery(account, account.country) : [];
-    const settledCurrencyAgents = canQueryCurrency ? await Promise.allSettled([fetchAgentsForQuery(account)]) : [];
-    const agentsById = new Map<string, TPaymentAgent>();
+export const fetchPaymentAgents = async (account: TPaymentAccount) => {
+    if (!account.country) {
+        throw new PaymentAgentApiError(
+            'We could not determine your account country. Please log out and log in again before using payment agents.',
+            400,
+            'AccountCountryUnavailable'
+        );
+    }
 
-    [primaryAgents, ...settledCurrencyAgents.map(result => (result.status === 'fulfilled' ? result.value : []))].forEach(agentList => {
-        agentList.forEach(agent => {
-            agentsById.set(`${agent.id}`, agent);
-        });
-    });
-
-    return sortPaymentAgents(Array.from(agentsById.values()));
+    return sortPaymentAgents(await fetchAgentsForQuery(account, account.country));
 };
 
 export const fetchPaymentAgentStatistics = async (token?: string) =>
@@ -223,8 +257,10 @@ export const fetchPaymentAgentStatistics = async (token?: string) =>
 export const fetchPaymentAgentClientSettings = async (token: string) =>
     paymentAgentRequest<TPaymentAgentClientSettings>('/payment-agents/v1/clients/me', { token });
 
-export const fetchPaymentAgentDetails = async (agentId: string | number, token?: string) =>
-    paymentAgentRequest<TPaymentAgent>(`/payment-agents/v1/agents/${agentId}`, { token });
+export const fetchPaymentAgentDetails = async (agentId: string | number, token?: string, currency?: string) => {
+    const agent = await paymentAgentRequest<TPaymentAgent>(`/payment-agents/v1/agents/${agentId}`, { token });
+    return normalizePaymentAgent(agent, currency);
+};
 
 export const requestWithdrawalVerificationCode = async (
     account: TPaymentAccount,
@@ -252,63 +288,39 @@ export const submitPaymentAgentWithdrawal = async (
 ) => {
     const requestId = `pa_withdraw_${account.loginid}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
-    const response = await paymentAgentRequest<{ request_id?: string; status?: string; transaction_id?: string }>(
-        '/payment-agents/v1/withdraw',
-        {
-            method: 'POST',
-            token: account.token,
-            body: {
-                data: {
-                    agent_id: Number(agentId),
-                    amount,
-                    currency: account.currency,
-                    verification_code: verificationCode,
-                    request_id: requestId,
-                    notes: notes || 'Payment agent withdrawal',
-                },
+    const response = await paymentAgentRequest<{
+        request_id?: string;
+        status?: string;
+        transaction_id?: number | string | null;
+    }>('/payment-agents/v1/withdraw', {
+        method: 'POST',
+        token: account.token,
+        body: {
+            data: {
+                agent_id: Number(agentId),
+                amount,
+                currency: account.currency,
+                verification_code: verificationCode,
+                request_id: requestId,
+                notes: notes || 'Payment agent withdrawal',
             },
-        }
-    );
+        },
+    });
 
     return { ...response, request_id: response.request_id || requestId };
 };
 
 export const fetchWithdrawalStatus = async (account: TPaymentAccount, requestId: string) =>
-    paymentAgentRequest<{ status?: string; transaction_id?: string }>(`/payment-agents/v1/withdraw/${requestId}`, {
-        token: account.token,
-    });
-
-export const submitPaymentAgentTransfer = async (
-    account: TPaymentAccount,
-    toNickname: string,
-    amount: string,
-    notes: string
-) => {
-    const requestId = `pa_transfer_${account.loginid}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-
-    const response = await paymentAgentRequest<{ request_id?: string; status?: string; transaction_id?: string }>(
-        '/payment-agents/v1/transfer',
+    paymentAgentRequest<{ status?: string; transaction_id?: number | string | null }>(
+        `/payment-agents/v1/withdraw/${requestId}`,
         {
-            method: 'POST',
             token: account.token,
-            body: {
-                data: {
-                    to_nickname: toNickname.trim(),
-                    amount,
-                    currency: account.currency,
-                    notes: notes || 'Payment agent deposit',
-                    request_id: requestId,
-                },
-            },
         }
     );
 
-    return { ...response, request_id: response.request_id || requestId };
-};
-
 export const getAgentAmountBounds = (agent?: TPaymentAgent | null) => {
-    const min = Number(agent?.min_withdrawal || 0);
-    const max = Number(agent?.max_withdrawal || 0);
+    const min = Number(agent?.withdrawal_minimum ?? agent?.min_withdrawal ?? 0);
+    const max = Number(agent?.withdrawal_maximum ?? agent?.max_withdrawal ?? 0);
 
     return {
         max: Number.isFinite(max) && max > 0 ? max : null,
