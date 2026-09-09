@@ -1,3 +1,9 @@
+import {
+    getAutoMarketGroup,
+    isOneSecondContinuousIndex,
+    normalizeAutoMarketGroups,
+} from '@/external/bot-skeleton/services/tradeEngine/utils/auto-market-groups';
+
 export type MatchesRank = `most_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10}`
     | `least_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10}`;
 
@@ -150,6 +156,33 @@ export const sortMatchesScannerResults = (results: MatchesScannerResult[]): Matc
 
 export const filterMatchesScannerMarkets = <T>(markets: T[], isEnabled: (market: T) => boolean): T[] =>
     markets.filter(isEnabled);
+
+export const getMatchesScannerMarketGroup = (market: Record<string, unknown>): string => {
+    const group = getAutoMarketGroup(market);
+    return group === 'continuous_indices' && isOneSecondContinuousIndex(market)
+        ? 'include_1s_indices'
+        : group;
+};
+
+export const normalizeMatchesScannerMarkets = (value: unknown): Record<string, boolean> => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    return Object.fromEntries(
+        Object.entries(value as Record<string, unknown>)
+            .filter(([symbol]) => /^[A-Za-z0-9_.:-]{1,64}$/.test(symbol))
+            .map(([symbol, enabled]) => [symbol, enabled !== false]),
+    );
+};
+
+export const isMatchesScannerMarketEnabled = (
+    market: Record<string, unknown>,
+    marketGroups: Record<string, boolean>,
+    marketSelections: Record<string, boolean>,
+): boolean => {
+    const group = getMatchesScannerMarketGroup(market);
+    const groups = normalizeAutoMarketGroups(marketGroups);
+    const symbol = String(market.underlying_symbol || market.symbol || market.symbol_code || '');
+    return Boolean(group && groups[group] !== false && symbol && marketSelections[symbol] !== false);
+};
 
 export const getMatchesSequenceDecision = (
     profit: number,

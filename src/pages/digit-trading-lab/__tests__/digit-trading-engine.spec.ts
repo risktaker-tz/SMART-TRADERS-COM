@@ -54,6 +54,7 @@ describe('Trading Lab entry condition', () => {
         expect(config.matchesScannerAutoExecute).toBe(false);
         expect(config.matchesAbortOnToleranceDrift).toBe(true);
         expect(config.matchesAbortTolerance).toBe(0.3);
+        expect(config.matchesScannerMarkets).toEqual({});
     });
 
     it('preserves an existing Matches Tool execution-mode preference', () => {

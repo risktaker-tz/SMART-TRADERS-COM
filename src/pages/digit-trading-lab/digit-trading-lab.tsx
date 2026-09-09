@@ -10,7 +10,6 @@ import ToggleSwitch from '@/components/shared_ui/toggle-switch/toggle-switch';
 import { contract_stages } from '@/constants/contract-stage';
 import { LogTypes } from '@/external/bot-skeleton/constants/messages';
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
-import { isAutoMarketGroupEnabled } from '@/external/bot-skeleton/services/tradeEngine/utils/auto-market-groups';
 import { observer } from '@/external/bot-skeleton/utils';
 import { useOnClickOutside } from '@/hooks/useOnClickOutside';
 import { useStore } from '@/hooks/useStore';
@@ -200,8 +199,10 @@ import {
     createMatchesDistribution,
     createMatchesDistributionFromCounts,
     filterMatchesScannerMarkets,
+    getMatchesScannerMarketGroup,
     getMatchesSequenceDecision,
     isMatchesGapWithinRange,
+    isMatchesScannerMarketEnabled,
     MATCHES_RANK_OPTIONS,
     MatchesDistributionSnapshot,
     MatchesRank,
@@ -215,6 +216,13 @@ import './digit-trading-lab.scss';
 
 // --------------- Types ---------------
 const CONTRACT_TYPES: { value: DigitContractType; label: string }[] = [...TRADING_LAB_CONTRACT_TYPE_OPTIONS];
+const MATCHES_MARKET_GROUP_OPTIONS = [
+    ...APD_MARKET_GROUP_OPTIONS.filter(option => option.value === 'continuous_indices'),
+    ...APD_MARKET_GROUP_OPTIONS
+        .filter(option => option.value === 'include_1s_indices')
+        .map(option => ({ ...option, label: '1-second indices' })),
+    ...APD_MARKET_GROUP_OPTIONS.filter(option => !['continuous_indices', 'include_1s_indices'].includes(option.value)),
+];
 
 const ANALYSIS_STORAGE_KEY = 'digit_trading_lab_config';
 
@@ -831,6 +839,7 @@ const DigitTradingLabInner = () => {
 
     const matchesScannerEnabled = configs.matches_tool.matchesScannerEnabled;
     const matchesScannerMarketGroups = configs.matches_tool.matchesScannerMarketGroups;
+    const matchesScannerMarkets = configs.matches_tool.matchesScannerMarkets;
 
     useEffect(() => {
         matchesScannerCleanupRef.current();
@@ -924,8 +933,16 @@ const DigitTradingLabInner = () => {
         const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
         const eligibleMarkets = filterMatchesScannerMarkets(digitMarkets, market => {
             const metadata = activeSymbols.find(symbol => symbol.symbol === market.symbol) || market;
-            return isAutoMarketGroupEnabled(metadata, matchesScannerMarketGroups);
+            return isMatchesScannerMarketEnabled(metadata, matchesScannerMarketGroups, matchesScannerMarkets);
         });
+        const eligibleSymbols = new Set(eligibleMarkets.map(market => market.symbol));
+        if (
+            matchesScannerSelectedSymbolRef.current
+            && !eligibleSymbols.has(matchesScannerSelectedSymbolRef.current)
+        ) {
+            matchesScannerSelectedSymbolRef.current = null;
+            setMatchesScannerSelection(null);
+        }
 
         const subscribeMarket = async (market: { symbol: string; display_name: string }) => {
             if (!active || !api_base?.api) return;
@@ -1029,6 +1046,7 @@ const DigitTradingLabInner = () => {
         digitMarkets,
         matchesScannerEnabled,
         matchesScannerMarketGroups,
+        matchesScannerMarkets,
         scheduleTrade,
         tickCount,
     ]);
@@ -4211,6 +4229,7 @@ const DigitTradingLabInner = () => {
                             config={configs.matches_tool}
                             scannerResults={matchesScannerResults}
                             scannerStatus={matchesScannerStatus}
+                            markets={digitMarkets}
                             selectedMarketSymbol={selectedMarketSymbol}
                             selectedScannerSnapshot={matchesScannerSelection}
                             isRunning={sessions.matches_tool.isRunning}
@@ -4762,6 +4781,7 @@ const MatchesToolWorkspace = ({
     config,
     scannerResults,
     scannerStatus,
+    markets,
     selectedMarketSymbol,
     selectedScannerSnapshot,
     isRunning,
@@ -4775,6 +4795,7 @@ const MatchesToolWorkspace = ({
     config: ContractTypeConfig;
     scannerResults: MatchesScannerResult[];
     scannerStatus: 'idle' | 'loading' | 'scanning';
+    markets: { symbol: string; display_name: string }[];
     selectedMarketSymbol: string;
     selectedScannerSnapshot: MatchesScannerSelection | null;
     isRunning: boolean;
@@ -4833,6 +4854,25 @@ const MatchesToolWorkspace = ({
     const updateMarketGroup = (key: string, enabled: boolean) => onConfigChange({
         matchesScannerMarketGroups: { ...config.matchesScannerMarketGroups, [key]: enabled },
     });
+    const updateScannerMarket = (symbol: string, enabled: boolean) => onConfigChange({
+        matchesScannerMarkets: { ...config.matchesScannerMarkets, [symbol]: enabled },
+    });
+    const marketsByGroup = useMemo(() => {
+        const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
+        const grouped = Object.fromEntries(MATCHES_MARKET_GROUP_OPTIONS.map(option => [option.value, []])) as Record<
+            string,
+            { symbol: string; display_name: string }[]
+        >;
+        markets.forEach(market => {
+            const metadata = activeSymbols.find(symbol => symbol.symbol === market.symbol) || market;
+            const group = getMatchesScannerMarketGroup(metadata);
+            if (grouped[group]) grouped[group].push(market);
+        });
+        Object.values(grouped).forEach(groupMarkets => {
+            groupMarkets.sort((left, right) => left.display_name.localeCompare(right.display_name));
+        });
+        return grouped;
+    }, [markets]);
 
     return (
         <>
@@ -5002,32 +5042,103 @@ const MatchesToolWorkspace = ({
 
             <MatchesToolFold
                 title='Markets to Monitor'
-                subtitle={`${APD_MARKET_GROUP_OPTIONS.filter(option => config.matchesScannerMarketGroups[option.value] !== false).length} of ${APD_MARKET_GROUP_OPTIONS.length} categories selected`}
+                subtitle={`${MATCHES_MARKET_GROUP_OPTIONS.filter(option => config.matchesScannerMarketGroups[option.value] !== false).length} of ${MATCHES_MARKET_GROUP_OPTIONS.length} categories selected`}
                 defaultOpen={false}
             >
                 <div className='dtl__matches-category-grid'>
-                    {APD_MARKET_GROUP_OPTIONS.map(option => {
+                    {MATCHES_MARKET_GROUP_OPTIONS.map(option => {
                         const checked = config.matchesScannerMarketGroups[option.value] !== false;
                         return (
-                            <label
+                            <MatchesMarketGroupSelector
                                 key={option.value}
-                                className={classNames('dtl__matches-category', {
-                                    'dtl__matches-category--checked': checked,
-                                })}
-                            >
-                                <input
-                                    type='checkbox'
-                                    checked={checked}
-                                    disabled={isRunning}
-                                    onChange={event => updateMarketGroup(option.value, event.target.checked)}
-                                />
-                                <span>{option.label}</span>
-                            </label>
+                                label={option.label}
+                                enabled={checked}
+                                markets={marketsByGroup[option.value] || []}
+                                marketSelections={config.matchesScannerMarkets}
+                                disabled={isRunning}
+                                onEnabledChange={enabled => updateMarketGroup(option.value, enabled)}
+                                onMarketChange={updateScannerMarket}
+                            />
                         );
                     })}
                 </div>
             </MatchesToolFold>
         </>
+    );
+};
+
+const MatchesMarketGroupSelector = ({
+    label,
+    enabled,
+    markets,
+    marketSelections,
+    disabled,
+    onEnabledChange,
+    onMarketChange,
+}: {
+    label: string;
+    enabled: boolean;
+    markets: { symbol: string; display_name: string }[];
+    marketSelections: Record<string, boolean>;
+    disabled: boolean;
+    onEnabledChange: (enabled: boolean) => void;
+    onMarketChange: (symbol: string, enabled: boolean) => void;
+}) => {
+    const [open, setOpen] = useState(false);
+    const selectedCount = markets.filter(market => marketSelections[market.symbol] !== false).length;
+    const disclosureId = `matches-markets-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+
+    return (
+        <section className={classNames('dtl__matches-market-group', {
+            'dtl__matches-market-group--checked': enabled,
+        })}>
+            <div className='dtl__matches-market-group-header'>
+                <label className='dtl__matches-category'>
+                    <input
+                        type='checkbox'
+                        checked={enabled}
+                        disabled={disabled}
+                        onChange={event => onEnabledChange(event.target.checked)}
+                    />
+                    <span>
+                        <span className='dtl__matches-market-group-label'>{label}</span>
+                        <span className='dtl__matches-market-group-count'>
+                            {markets.length ? `${selectedCount} of ${markets.length} markets selected` : 'No supported markets available'}
+                        </span>
+                    </span>
+                </label>
+                <button
+                    type='button'
+                    className='dtl__matches-market-group-toggle'
+                    aria-label={`${open ? 'Collapse' : 'Expand'} ${label}`}
+                    aria-expanded={open}
+                    aria-controls={disclosureId}
+                    onClick={() => setOpen(value => !value)}
+                >
+                    <Icon icon='IcChevronDown' className={classNames('dtl__matches-fold-chevron', {
+                        'dtl__matches-fold-chevron--open': open,
+                    })} />
+                </button>
+            </div>
+            {open && (
+                <div id={disclosureId} className='dtl__matches-market-list' role='group' aria-label={`${label} markets`}>
+                    {markets.map(market => {
+                        const selected = marketSelections[market.symbol] !== false;
+                        return (
+                            <label key={market.symbol} className='dtl__matches-market-option'>
+                                <input
+                                    type='checkbox'
+                                    checked={selected}
+                                    disabled={disabled || !enabled}
+                                    onChange={event => onMarketChange(market.symbol, event.target.checked)}
+                                />
+                                <span>{market.display_name}</span>
+                            </label>
+                        );
+                    })}
+                </div>
+            )}
+        </section>
     );
 };
 

@@ -2,8 +2,11 @@ import {
     buildMatchesScannerResult,
     createMatchesDistribution,
     filterMatchesScannerMarkets,
+    getMatchesScannerMarketGroup,
     getMatchesSequenceDecision,
     isMatchesGapWithinRange,
+    isMatchesScannerMarketEnabled,
+    normalizeMatchesScannerMarkets,
     resolveMatchesDigit,
     resolveMatchesRank,
     sortMatchesScannerResults,
@@ -76,6 +79,32 @@ describe('Trading Lab Matches Tool', () => {
             { symbol: 'JD10', enabled: false },
         ];
         expect(filterMatchesScannerMarkets(markets, market => market.enabled).map(market => market.symbol)).toEqual(['R_100']);
+    });
+
+    it('treats plain and one-second continuous indices as independent scanner groups', () => {
+        const plain = { symbol: 'R_100', submarket: 'random_index' };
+        const oneSecond = { symbol: '1HZ100V', submarket: 'random_index' };
+        const groups = {
+            continuous_indices: false,
+            include_1s_indices: true,
+        };
+
+        expect(getMatchesScannerMarketGroup(plain)).toBe('continuous_indices');
+        expect(getMatchesScannerMarketGroup(oneSecond)).toBe('include_1s_indices');
+        expect(isMatchesScannerMarketEnabled(plain, groups, {})).toBe(false);
+        expect(isMatchesScannerMarketEnabled(oneSecond, groups, {})).toBe(true);
+    });
+
+    it('defaults every discovered market to selected and excludes only explicit opt-outs', () => {
+        const market = { symbol: 'R_50', submarket: 'random_index' };
+        const groups = { continuous_indices: true };
+
+        expect(isMatchesScannerMarketEnabled(market, groups, {})).toBe(true);
+        expect(isMatchesScannerMarketEnabled(market, groups, { R_50: false })).toBe(false);
+        expect(normalizeMatchesScannerMarkets({ R_50: false, R_100: true, '__proto__': false })).toEqual({
+            R_50: false,
+            R_100: true,
+        });
     });
 
     it('ranks qualifying smallest gaps first with a stable symbol tie-break', () => {

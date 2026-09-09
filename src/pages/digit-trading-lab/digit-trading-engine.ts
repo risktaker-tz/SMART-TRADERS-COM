@@ -5,7 +5,7 @@
  */
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import { normalizeAutoMarketGroups } from '@/external/bot-skeleton/services/tradeEngine/utils/auto-market-groups';
-import { MatchesRank, normalizeMatchesRank } from './matches-tool-engine';
+import { MatchesRank, normalizeMatchesRank, normalizeMatchesScannerMarkets } from './matches-tool-engine';
 
 // ───────────── Types ─────────────
 export type DigitContractType = 'over_under' | 'even_odd' | 'matches_differs' | 'matches_tool' | 'rise_fall' | 'only_ups_downs' | 'strategy_builder';
@@ -108,6 +108,7 @@ export interface ContractTypeConfig {
     matchesAbortOnToleranceDrift: boolean;
     matchesAbortTolerance: number;
     matchesScannerMarketGroups: Record<string, boolean>;
+    matchesScannerMarkets: Record<string, boolean>;
 }
 
 export interface StrategyMarketSupport {
@@ -217,6 +218,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     matchesAbortOnToleranceDrift: true,
     matchesAbortTolerance: 0.3,
     matchesScannerMarketGroups: normalizeAutoMarketGroups(),
+    matchesScannerMarkets: {},
 };
 
 export const DEFAULT_SESSION: SessionState = {
@@ -1778,6 +1780,7 @@ const mergeStoredConfig = (
         matchesAbortOnToleranceDrift: stored?.matchesAbortOnToleranceDrift !== false,
         matchesAbortTolerance: Math.max(0, finiteStoredNumber(stored?.matchesAbortTolerance, 0.3)),
         matchesScannerMarketGroups: normalizeAutoMarketGroups(stored?.matchesScannerMarketGroups),
+        matchesScannerMarkets: normalizeMatchesScannerMarkets(stored?.matchesScannerMarkets),
     };
 };
 
