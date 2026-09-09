@@ -18,6 +18,7 @@ import { botNotification } from '@/components/bot-notification/bot-notification'
 import { useStore } from '@/hooks/useStore';
 import { generateDerivOAuthUrl, getOAuthScopes } from '@/utils/deriv-oauth';
 import {
+    fetchPaymentAccountNickname,
     fetchPaymentAgentClientSettings,
     fetchPaymentAgentDetails,
     fetchPaymentAgents,
@@ -77,6 +78,8 @@ const Payments = () => {
     const { client } = useStore();
     const refreshRequestRef = useRef(0);
     const [account, setAccount] = useState<TPaymentAccount | null>(null);
+    const [accountNickname, setAccountNickname] = useState('');
+    const [isLoadingNickname, setIsLoadingNickname] = useState(false);
     const [agents, setAgents] = useState<TPaymentAgent[]>([]);
     const [statistics, setStatistics] = useState<TPaymentAgentStatistics | null>(null);
     const [clientSettings, setClientSettings] = useState<TPaymentAgentClientSettings | null>(null);
@@ -141,6 +144,8 @@ const Payments = () => {
         const requestId = ++refreshRequestRef.current;
         const activeAccount = getActivePaymentAccount();
         setAccount(activeAccount);
+        setAccountNickname('');
+        setIsLoadingNickname(false);
         setSelectedAgentDetails(null);
 
         if (!activeAccount?.token) {
@@ -166,8 +171,21 @@ const Payments = () => {
         }
 
         setIsLoading(true);
+        setIsLoadingNickname(true);
         setStatus(null);
         setNeedsPaymentReconnect(false);
+
+        fetchPaymentAccountNickname(activeAccount.token)
+            .then(nickname => {
+                if (requestId === refreshRequestRef.current) setAccountNickname(nickname);
+            })
+            .catch(() => {
+                if (requestId === refreshRequestRef.current) setAccountNickname('');
+            })
+            .finally(() => {
+                if (requestId === refreshRequestRef.current) setIsLoadingNickname(false);
+            });
+
         try {
             const [settings, stats, agentList] = await Promise.all([
                 fetchPaymentAgentClientSettings(activeAccount.token),
@@ -244,11 +262,11 @@ const Payments = () => {
         setWithdrawAmountError('');
     }, [account?.loginid, selectedAgentId]);
 
-    const copyAccountId = async () => {
-        if (!account?.loginid) return;
+    const copyAccountNickname = async () => {
+        if (!accountNickname) return;
         try {
-            await navigator.clipboard.writeText(account.loginid);
-            botNotification(localize('Account number copied.'), undefined, { type: 'success' });
+            await navigator.clipboard.writeText(accountNickname);
+            botNotification(localize('Deriv nickname copied.'), undefined, { type: 'success' });
         } catch {
             setStatus({ tone: 'info', text: localize('Copy is blocked by the browser. Please copy it manually.') });
         }
@@ -616,14 +634,18 @@ const Payments = () => {
                                 <div className='payments-panel__header'>
                                     <div>
                                         <h2>{localize('Deposit')}</h2>
-                                        <p>{localize('Give your account number to the selected agent.')}</p>
+                                        <p>{localize('Give your Deriv nickname to the selected agent.')}</p>
                                     </div>
                                     <WalletCards size={22} />
                                 </div>
                                 <div className='payments-account-copy'>
-                                    <span>{localize('Your account number')}</span>
-                                    <strong>{account?.loginid || localize('Not available')}</strong>
-                                    <button type='button' onClick={copyAccountId} disabled={!account?.loginid}>
+                                    <span>{localize('Your Deriv nickname')}</span>
+                                    <strong>
+                                        {isLoadingNickname
+                                            ? localize('Loading...')
+                                            : accountNickname || localize('Not available')}
+                                    </strong>
+                                    <button type='button' onClick={copyAccountNickname} disabled={!accountNickname}>
                                         <Copy size={16} />
                                         {localize('Copy')}
                                     </button>
@@ -633,7 +655,7 @@ const Payments = () => {
                                     <span>
                                         {depositEnabled
                                             ? localize(
-                                                  'Contact the selected agent, agree on the local payment method and fee, then share your account number. The agent sends the deposit to your Deriv account.'
+                                                  'Contact the selected agent, agree on the local payment method and fee, then share your Deriv nickname. The agent uses that nickname to send the deposit to your Deriv wallet.'
                                               )
                                             : localize('Deriv has disabled payment-agent deposits for this account.')}
                                     </span>

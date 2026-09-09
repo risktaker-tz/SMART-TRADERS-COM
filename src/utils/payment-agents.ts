@@ -271,6 +271,11 @@ export const fetchPaymentAgentStatistics = async (token?: string) =>
 export const fetchPaymentAgentClientSettings = async (token: string) =>
     paymentAgentRequest<TPaymentAgentClientSettings>('/payment-agents/v1/clients/me', { token });
 
+export const fetchPaymentAccountNickname = async (token: string) => {
+    const response = await paymentAgentRequest<{ nickname?: string }>('/account/v1/nickname', { token });
+    return response.nickname?.trim() || '';
+};
+
 export const fetchPaymentAgentDetails = async (agentId: string | number, token?: string, currency?: string) => {
     const agent = await paymentAgentRequest<TPaymentAgent>(`/payment-agents/v1/agents/${agentId}`, { token });
     return normalizePaymentAgent(agent, currency);

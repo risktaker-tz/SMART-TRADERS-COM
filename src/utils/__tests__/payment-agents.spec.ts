@@ -1,4 +1,5 @@
 import {
+    fetchPaymentAccountNickname,
     fetchPaymentAgentDetails,
     fetchPaymentAgents,
     getActivePaymentAccount,
@@ -143,6 +144,15 @@ describe('payment agent integration', () => {
             withdrawal_maximum: '500.00',
             withdrawal_minimum: '5.00',
         });
+    });
+
+    it('loads the authenticated nickname used for payment-agent deposits', async () => {
+        (global.fetch as jest.Mock).mockReturnValue(
+            jsonResponse({ data: { external_reference_id: 'identity-id', nickname: 'client_nickname' } })
+        );
+
+        await expect(fetchPaymentAccountNickname(account.token)).resolves.toBe('client_nickname');
+        expect((global.fetch as jest.Mock).mock.calls[0][0]).toContain('/account/v1/nickname');
     });
 
     it('shows the official nested API error message', async () => {
