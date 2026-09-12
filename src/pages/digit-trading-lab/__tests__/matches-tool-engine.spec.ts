@@ -7,6 +7,7 @@ import {
     isMatchesGapWithinRange,
     isMatchesScannerMarketEnabled,
     normalizeMatchesScannerMarkets,
+    readFreshMatchesLiveTick,
     resolveMatchesDigit,
     resolveMatchesRank,
     sortMatchesScannerResults,
@@ -105,6 +106,24 @@ describe('Trading Lab Matches Tool', () => {
             R_50: false,
             R_100: true,
         });
+    });
+
+    it('hands a same-market live stream over to a new subscription without replaying stale ticks', () => {
+        expect(readFreshMatchesLiveTick('R_50', 100, {
+            subscription: { id: 'replacement-subscription' },
+            tick: { symbol: 'R_50', epoch: 101, quote: 123.45 },
+        })).toEqual({
+            subscriptionId: 'replacement-subscription',
+            tick: { symbol: 'R_50', epoch: 101, quote: 123.45 },
+        });
+        expect(readFreshMatchesLiveTick('R_50', 101, {
+            subscription: { id: 'replacement-subscription' },
+            tick: { symbol: 'R_50', epoch: 101, quote: 123.45 },
+        })).toBeNull();
+        expect(readFreshMatchesLiveTick('R_50', 100, {
+            subscription: { id: 'other-market-subscription' },
+            tick: { symbol: 'R_75', epoch: 102, quote: 678.9 },
+        })).toBeNull();
     });
 
     it('ranks qualifying smallest gaps first with a stable symbol tie-break', () => {

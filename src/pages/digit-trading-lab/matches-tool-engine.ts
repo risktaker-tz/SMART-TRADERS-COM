@@ -35,6 +35,20 @@ export type MatchesScannerResult = {
 
 export type MatchesSequenceDecision = 'continue' | 'stop_win' | 'stop_limit';
 
+type MatchesLiveTickMessage = {
+    subscription?: { id?: string | number };
+    tick?: {
+        epoch?: string | number;
+        quote?: string | number;
+        symbol?: string;
+    };
+};
+
+export type FreshMatchesLiveTick = {
+    subscriptionId: string | null;
+    tick: NonNullable<MatchesLiveTickMessage['tick']>;
+};
+
 export const TRADING_LAB_CONTRACT_TYPE_OPTIONS = [
     { value: 'over_under', label: 'Over/Under' },
     { value: 'even_odd', label: 'Even/Odd' },
@@ -156,6 +170,24 @@ export const sortMatchesScannerResults = (results: MatchesScannerResult[]): Matc
 
 export const filterMatchesScannerMarkets = <T>(markets: T[], isEnabled: (market: T) => boolean): T[] =>
     markets.filter(isEnabled);
+
+export const readFreshMatchesLiveTick = (
+    expectedSymbol: string,
+    lastTickEpoch: number | null,
+    message: MatchesLiveTickMessage,
+): FreshMatchesLiveTick | null => {
+    const tick = message.tick;
+    if (!tick || tick.quote === undefined || tick.symbol !== expectedSymbol) return null;
+    const epoch = Number(tick.epoch);
+    if (Number.isFinite(epoch) && epoch <= Number(lastTickEpoch ?? -Infinity)) return null;
+    const subscriptionId = message.subscription?.id;
+    return {
+        tick,
+        subscriptionId: subscriptionId === undefined || subscriptionId === null
+            ? null
+            : String(subscriptionId),
+    };
+};
 
 export const getMatchesScannerMarketGroup = (market: Record<string, unknown>): string => {
     const group = getAutoMarketGroup(market);

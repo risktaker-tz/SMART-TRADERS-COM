@@ -2,6 +2,7 @@ import { createContext, useContext } from 'react';
 import useDigitStream from '@/hooks/useDigitStream';
 
 export type TDigitAnalysisContext = {
+    symbol?: string;
     digits: number[];
     quotes: number[];
     latestDigit: number | null;

@@ -117,6 +117,7 @@ const extractDigitFromFormatted = (formatted: string): number | null => {
 export const useDigitStream = (enabled = true) => {
     const { chart_store } = useStore() ?? {};
     const [symbol, setSymbol] = useState<string | undefined>(() => chart_store?.symbol);
+    const [dataSymbol, setDataSymbol] = useState<string | undefined>();
 
     const [digits, setDigits] = useState<number[]>([]);
     const [quotes, setQuotes] = useState<number[]>([]);
@@ -144,6 +145,7 @@ export const useDigitStream = (enabled = true) => {
         let isMounted = true;
 
         const resetState = () => {
+            setDataSymbol(undefined);
             setDigits([]);
             setQuotes([]);
             setLatestDigit(null);
@@ -173,6 +175,7 @@ export const useDigitStream = (enabled = true) => {
         };
 
         const appendTick = (digit: number, quoteValue: number) => {
+            setDataSymbol(prev => prev === symbol ? prev : symbol);
             setDigits(prev => {
                 const next = [...prev, digit];
                 if (next.length > MAX_DIGIT_HISTORY) {
@@ -430,6 +433,7 @@ export const useDigitStream = (enabled = true) => {
 
                 const truncatedDigits = digitsFromHistory.slice(-MAX_DIGIT_HISTORY);
                 const truncatedQuotes = quotesFromHistory.slice(-MAX_DIGIT_HISTORY);
+                setDataSymbol(symbol);
                 setDigits(truncatedDigits);
                 setQuotes(truncatedQuotes);
                 setLatestDigit(truncatedDigits.length ? truncatedDigits[truncatedDigits.length - 1] : null);
@@ -479,6 +483,7 @@ export const useDigitStream = (enabled = true) => {
     }, [enabled, symbol]);
 
     return {
+        symbol: dataSymbol,
         digits,
         quotes,
         latestDigit,

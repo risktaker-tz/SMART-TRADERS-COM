@@ -208,6 +208,7 @@ import {
     MatchesDistributionSnapshot,
     MatchesRank,
     MatchesScannerResult,
+    readFreshMatchesLiveTick,
     resolveMatchesDigit,
     resolveMatchesRank,
     sortMatchesScannerResults,
@@ -504,7 +505,14 @@ const extractRawDigit = (quote: number | string, dp: number): number | null => {
 
 // --------------- Inner Component (inside Provider) ---------------
 const DigitTradingLabInner = () => {
-    const { quotes, digits: streamDigits, decimalPlaces: streamDecimalPlaces, isLoading } = useDigitAnalysisContext();
+    const {
+        quotes,
+        digits: streamDigits,
+        latestDigit: streamLatestDigit,
+        decimalPlaces: streamDecimalPlaces,
+        isLoading,
+        symbol: streamSymbol,
+    } = useDigitAnalysisContext();
     const { client, chart_store, run_panel, summary_card, transactions, common } = useStore();
 
     // ── Active contract expiry tracking (for countdown display) ──
@@ -994,17 +1002,22 @@ const DigitTradingLabInner = () => {
                 const acceptTick = (tick: any) => {
                     if (!active || tick?.quote === undefined) return;
                     const epoch = Number(tick.epoch);
-                    if (Number.isFinite(epoch) && epoch <= Number(state.lastTickEpoch ?? -Infinity)) return;
                     const digit = extractRawDigit(tick.quote, state.decimalPlaces);
                     if (digit === null) return;
                     if (Number.isFinite(epoch)) state.lastTickEpoch = epoch;
                     appendDigit(state, digit);
                 };
-                acceptTick(subscription?.tick);
+                const initialTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, subscription);
+                if (initialTick) {
+                    if (initialTick.subscriptionId) state.subscriptionId = initialTick.subscriptionId;
+                    acceptTick(initialTick.tick);
+                }
                 state.messageSubscription = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
-                    if (!active || data?.msg_type !== 'tick' || data?.tick?.symbol !== state.symbol) return;
-                    if (state.subscriptionId && data?.subscription?.id !== state.subscriptionId) return;
-                    acceptTick(data.tick);
+                    if (!active || data?.msg_type !== 'tick') return;
+                    const liveTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, data);
+                    if (!liveTick) return;
+                    if (liveTick.subscriptionId) state.subscriptionId = liveTick.subscriptionId;
+                    acceptTick(liveTick.tick);
                 }) || null;
             } catch {
                 // One unavailable market must not interrupt the other scanner workers.
@@ -4236,6 +4249,8 @@ const DigitTradingLabInner = () => {
                             markets={digitMarkets}
                             selectedMarketSymbol={selectedMarketSymbol}
                             selectedScannerSnapshot={matchesScannerSelection}
+                            streamLatestDigit={streamLatestDigit}
+                            streamSymbol={streamSymbol}
                             isRunning={sessions.matches_tool.isRunning}
                             onConfigChange={patch => updateConfig('matches_tool', patch)}
                             onSelectScannerMarket={selectMatchesScannerMarket}
@@ -4782,6 +4797,8 @@ const MatchesToolWorkspace = ({
     markets,
     selectedMarketSymbol,
     selectedScannerSnapshot,
+    streamLatestDigit,
+    streamSymbol,
     isRunning,
     onConfigChange,
     onSelectScannerMarket,
@@ -4796,6 +4813,8 @@ const MatchesToolWorkspace = ({
     markets: { symbol: string; display_name: string }[];
     selectedMarketSymbol: string;
     selectedScannerSnapshot: MatchesScannerSelection | null;
+    streamLatestDigit: number | null;
+    streamSymbol?: string;
     isRunning: boolean;
     onConfigChange: (patch: Partial<ContractTypeConfig>) => void;
     onSelectScannerMarket: (result: MatchesScannerResult) => void;
@@ -4807,16 +4826,20 @@ const MatchesToolWorkspace = ({
             .map(quote => extractRawDigit(quote, precision))
             .filter((digit): digit is number => digit !== null);
     }, [decimalPlaces, digits, quotes, tickCount]);
-    const currentDigits = selectedScannerSnapshot?.symbol === selectedMarketSymbol
+    const hasCurrentMarketStream = streamSymbol === selectedMarketSymbol && streamWindowDigits.length > 0;
+    const useScannerSnapshot = selectedScannerSnapshot?.symbol === selectedMarketSymbol && !hasCurrentMarketStream;
+    const currentDigits = useScannerSnapshot
         ? selectedScannerSnapshot.recentDigits
         : streamWindowDigits;
     const distribution = useMemo(
-        () => selectedScannerSnapshot?.symbol === selectedMarketSymbol
+        () => useScannerSnapshot
             ? selectedScannerSnapshot.snapshot
             : createMatchesDistribution(streamWindowDigits, tickCount),
-        [selectedMarketSymbol, selectedScannerSnapshot, streamWindowDigits, tickCount],
+        [selectedScannerSnapshot, streamWindowDigits, tickCount, useScannerSnapshot],
     );
-    const latestDigit = selectedScannerSnapshot?.symbol === selectedMarketSymbol
+    const latestDigit = hasCurrentMarketStream
+        ? streamLatestDigit ?? streamWindowDigits[streamWindowDigits.length - 1] ?? null
+        : useScannerSnapshot
         ? selectedScannerSnapshot.lastDigit
         : currentDigits[currentDigits.length - 1] ?? null;
     const entryDigit = resolveMatchesDigit({
