@@ -23,6 +23,7 @@ import {
     RECOMMENDED_STRATEGY_QUEUED_EVENT,
     TAdminGuide,
 } from '@/utils/supabase/adminGuides';
+import CollapsibleCard from './collapsible-card';
 import {
     ACTIVATION_OPTIONS,
     ActivationTrigger,
@@ -4111,12 +4112,9 @@ const DigitTradingLabInner = () => {
     if (isLoading) {
         return (
             <div className='dtl'>
-                <div className='dtl__section'>
-                    <div className='dtl__section-header'>
-                        <Text size='m' weight='bold' color='prominent'>Trading Lab</Text>
-                    </div>
+                <CollapsibleCard title='Trading Lab'>
                     <div className='dtl__loading'><Text size='xs' color='less-prominent'>Loading ticks...</Text></div>
-                </div>
+                </CollapsibleCard>
             </div>
         );
     }
@@ -4152,7 +4150,9 @@ const DigitTradingLabInner = () => {
                 {contractType === 'over_under' && (
                     <>
                         <OverUnderPanel quotes={quotes} decimalPlaces={streamDecimalPlaces} tickCount={tickCount} barrier={barrier} />
-                        <Last10Digits tickCount={tickCount} />
+                        <CollapsibleCard title='Live Digit Distribution' bodyClassName='dtl__collapsible-card-body--digit-cycle'>
+                            <Last10Digits tickCount={tickCount} />
+                        </CollapsibleCard>
                         <TradingPanel
                             contractType='over_under'
                             config={configs.over_under}
@@ -4175,7 +4175,9 @@ const DigitTradingLabInner = () => {
                 {contractType === 'even_odd' && (
                     <>
                         <EvenOddPanel quotes={quotes} decimalPlaces={streamDecimalPlaces} tickCount={tickCount} />
-                        <Last10Digits tickCount={tickCount} />
+                        <CollapsibleCard title='Live Digit Distribution' bodyClassName='dtl__collapsible-card-body--digit-cycle'>
+                            <Last10Digits tickCount={tickCount} />
+                        </CollapsibleCard>
                         <TradingPanel
                             contractType='even_odd'
                             config={configs.even_odd}
@@ -4198,7 +4200,9 @@ const DigitTradingLabInner = () => {
                 {contractType === 'matches_differs' && (
                     <>
                         <MatchesDiffersPanel quotes={quotes} decimalPlaces={streamDecimalPlaces} tickCount={tickCount} barrier={barrier} />
-                        <Last10Digits tickCount={tickCount} />
+                        <CollapsibleCard title='Live Digit Distribution' bodyClassName='dtl__collapsible-card-body--digit-cycle'>
+                            <Last10Digits tickCount={tickCount} />
+                        </CollapsibleCard>
                         <TradingPanel
                             contractType='matches_differs'
                             config={configs.matches_differs}
@@ -4419,10 +4423,7 @@ const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount,
     const showBarrier = (contractType === 'over_under' || contractType === 'matches_differs') && !(contractType === 'matches_differs' && mdEntryCondition !== 'none');
 
     return (
-        <div className='dtl__section'>
-            <div className='dtl__section-header'>
-                <Text size='m' weight='bold' color='prominent'>Trading Lab</Text>
-            </div>
+        <CollapsibleCard title='Trading Lab'>
             <div className='dtl__config'>
                 <div className='dtl__config-field'>
                     <Text size='xs' color='less-prominent'>Market</Text>
@@ -4509,7 +4510,7 @@ const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount,
                     </div>
                 )}
             </div>
-        </div>
+        </CollapsibleCard>
     );
 };
 
@@ -4619,14 +4620,13 @@ const EvenOddPanel = ({ quotes, decimalPlaces, tickCount }: { quotes: number[]; 
         else { currentTypeRef.current = newType; setCurrentType(newType); setConsecutiveCount(1); }
     }, [quotes, decimalPlaces]);
 
-    if (!data) return <div className='dtl__section'><div className='dtl__empty'><Text size='xs' color='less-prominent'>Waiting for data...</Text></div></div>;
+    if (!data) return <CollapsibleCard title='Even/Odd Analysis'><div className='dtl__empty'><Text size='xs' color='less-prominent'>Waiting for data...</Text></div></CollapsibleCard>;
     const showCounter = consecutiveCount > 0 && currentType !== null;
     return (
-        <div className='dtl__section'>
-            <div className='dtl__section-header'>
-                <Text size='m' weight='bold' color='prominent'>Even/Odd Analysis</Text>
-                {showCounter && <ConsecutiveBadge count={consecutiveCount} type={currentType!} typeLabel={currentType === 'even' ? 'Even' : 'Odd'} />}
-            </div>
+        <CollapsibleCard
+            title='Even/Odd Analysis'
+            headerActions={showCounter ? <ConsecutiveBadge count={consecutiveCount} type={currentType!} typeLabel={currentType === 'even' ? 'Even' : 'Odd'} /> : undefined}
+        >
             <LiveStrip items={data.last10} />
             <CompetitionBar leftLabel='Even' rightLabel='Odd' leftPct={data.evenPct} rightPct={data.oddPct} leftColor='#22c55e' rightColor='#f87171' />
             <CountBoxes leftLabel='Even' rightLabel='Odd' leftCount={data.evenCount} rightCount={data.oddCount} leftColor='#22c55e' rightColor='#f87171' />
@@ -4634,7 +4634,7 @@ const EvenOddPanel = ({ quotes, decimalPlaces, tickCount }: { quotes: number[]; 
                 { label: 'Even', theoretical: '50.0%', observed: `${data.evenPct.toFixed(1)}%`, observedColor: data.evenPct >= 50 ? '#22c55e' : '#f87171' },
                 { label: 'Odd', theoretical: '50.0%', observed: `${data.oddPct.toFixed(1)}%`, observedColor: data.oddPct >= 50 ? '#22c55e' : '#f87171' },
             ]} />
-        </div>
+        </CollapsibleCard>
     );
 };
 
@@ -4677,16 +4677,14 @@ const OverUnderPanel = ({ quotes, decimalPlaces, tickCount, barrier }: { quotes:
         else if (newType) { currentTypeRef.current = newType; setCurrentType(newType); setConsecutiveCount(1); }
     }, [quotes, decimalPlaces, barrier]);
 
-    if (!data) return <div className='dtl__section'><div className='dtl__empty'><Text size='xs' color='less-prominent'>Waiting for data...</Text></div></div>;
+    if (!data) return <CollapsibleCard title='Over/Under Analysis' subtitle={`Barrier: ${barrier}`}><div className='dtl__empty'><Text size='xs' color='less-prominent'>Waiting for data...</Text></div></CollapsibleCard>;
     const showCounter = consecutiveCount > 0 && currentType !== null;
     return (
-        <div className='dtl__section'>
-            <div className='dtl__section-header'>
-                <Text size='m' weight='bold' color='prominent'>
-                    Over/Under Analysis <Text size='xs' color='less-prominent'>(Barrier: {barrier})</Text>
-                </Text>
-                {showCounter && <ConsecutiveBadge count={consecutiveCount} type={currentType!} typeLabel={currentType === 'over' ? 'Over' : 'Under'} />}
-            </div>
+        <CollapsibleCard
+            title='Over/Under Analysis'
+            subtitle={`Barrier: ${barrier}`}
+            headerActions={showCounter ? <ConsecutiveBadge count={consecutiveCount} type={currentType!} typeLabel={currentType === 'over' ? 'Over' : 'Under'} /> : undefined}
+        >
             <LiveStrip items={data.last10} />
             <CompetitionBar leftLabel='Over' rightLabel='Under' leftPct={data.overPct} rightPct={data.underPct} leftColor='#818cf8' rightColor='#f59e0b' />
             <CountBoxes leftLabel='Over' rightLabel='Under' leftCount={data.overCount} rightCount={data.underCount} leftColor='#818cf8' rightColor='#f59e0b' />
@@ -4694,7 +4692,7 @@ const OverUnderPanel = ({ quotes, decimalPlaces, tickCount, barrier }: { quotes:
                 { label: `Over ${barrier}`, theoretical: `${data.theoreticalOver.toFixed(1)}%`, observed: `${data.overPct.toFixed(1)}%`, observedColor: data.overPct >= data.theoreticalOver ? '#22c55e' : '#f87171' },
                 { label: `Under ${barrier}`, theoretical: `${data.theoreticalUnder.toFixed(1)}%`, observed: `${data.underPct.toFixed(1)}%`, observedColor: data.underPct >= data.theoreticalUnder ? '#22c55e' : '#f87171' },
             ]} />
-        </div>
+        </CollapsibleCard>
     );
 };
 
@@ -4876,13 +4874,11 @@ const MatchesToolWorkspace = ({
 
     return (
         <>
-            <section className='dtl__section dtl__matches-primary'>
-                <div className='dtl__section-header'>
-                    <div>
-                        <Text size='m' weight='bold' color='prominent'>Matches Tool</Text>
-                        <Text size='xs' color='less-prominent'>Dynamic DIGITMATCH analysis and execution</Text>
-                    </div>
-                </div>
+            <CollapsibleCard
+                title='Matches Tool'
+                subtitle='Dynamic DIGITMATCH analysis and execution'
+                className='dtl__matches-primary'
+            >
                 <div className='dtl__matches-config-grid'>
                     <MatchesSelectionFields
                         title='Entry Trigger'
@@ -4913,7 +4909,7 @@ const MatchesToolWorkspace = ({
                         step={1}
                     />
                 </div>
-            </section>
+            </CollapsibleCard>
 
             <MatchesToolFold title='M/D Analysis' subtitle={`Active Matches digit ${barrierDigit ?? '–'}`}>
                 {mdItems.length ? <LiveStrip items={mdItems} /> : <Text size='xs' color='less-prominent'>Waiting for market data...</Text>}
@@ -5184,16 +5180,14 @@ const MatchesDiffersPanel = ({ quotes, decimalPlaces, tickCount, barrier }: { qu
         else { currentTypeRef.current = newType; setCurrentType(newType); setConsecutiveCount(1); }
     }, [quotes, decimalPlaces, barrier]);
 
-    if (!data) return <div className='dtl__section'><div className='dtl__empty'><Text size='xs' color='less-prominent'>Waiting for data...</Text></div></div>;
+    if (!data) return <CollapsibleCard title='Matches/Differs Analysis' subtitle={`Digit: ${barrier}`}><div className='dtl__empty'><Text size='xs' color='less-prominent'>Waiting for data...</Text></div></CollapsibleCard>;
     const showCounter = consecutiveCount > 0 && currentType !== null;
     return (
-        <div className='dtl__section'>
-            <div className='dtl__section-header'>
-                <Text size='m' weight='bold' color='prominent'>
-                    Matches/Differs Analysis <Text size='xs' color='less-prominent'>(Digit: {barrier})</Text>
-                </Text>
-                {showCounter && <ConsecutiveBadge count={consecutiveCount} type={currentType!} typeLabel={currentType === 'matches' ? 'Matches' : 'Differs'} />}
-            </div>
+        <CollapsibleCard
+            title='Matches/Differs Analysis'
+            subtitle={`Digit: ${barrier}`}
+            headerActions={showCounter ? <ConsecutiveBadge count={consecutiveCount} type={currentType!} typeLabel={currentType === 'matches' ? 'Matches' : 'Differs'} /> : undefined}
+        >
             <LiveStrip items={data.last10} />
             <CompetitionBar leftLabel='Matches' rightLabel='Differs' leftPct={data.matchesPct} rightPct={data.differsPct} leftColor='#22c55e' rightColor='#f87171' />
             <CountBoxes leftLabel='Matches' rightLabel='Differs' leftCount={data.matchesCount} rightCount={data.differsCount} leftColor='#22c55e' rightColor='#f87171' />
@@ -5201,7 +5195,7 @@ const MatchesDiffersPanel = ({ quotes, decimalPlaces, tickCount, barrier }: { qu
                 { label: `Matches ${barrier}`, theoretical: `${data.theoreticalMatches.toFixed(1)}%`, observed: `${data.matchesPct.toFixed(1)}%`, observedColor: data.matchesPct >= data.theoreticalMatches ? '#22c55e' : '#f87171' },
                 { label: `Differs ${barrier}`, theoretical: `${data.theoreticalDiffers.toFixed(1)}%`, observed: `${data.differsPct.toFixed(1)}%`, observedColor: data.differsPct >= data.theoreticalDiffers ? '#22c55e' : '#f87171' },
             ]} />
-        </div>
+        </CollapsibleCard>
     );
 };
 
@@ -5247,22 +5241,21 @@ const RiseFallPanel = ({ quotes, tickCount }: { quotes: number[]; tickCount: num
         }
     }, [quotes]);
 
-    if (!data) return <div className='dtl__section'><div className='dtl__empty'><Text size='xs' color='less-prominent'>Waiting for data...</Text></div></div>;
+    if (!data) return <CollapsibleCard title='Rise/Fall Analysis'><div className='dtl__empty'><Text size='xs' color='less-prominent'>Waiting for data...</Text></div></CollapsibleCard>;
 
     const isExtreme = consecutiveCount >= 5;
     const showCounter = consecutiveCount >= 1 && currentType !== null;
     const rfLabel = currentType === 'rise' ? 'Rise' : 'Fall';
 
     return (
-        <div className='dtl__section'>
-            <div className='dtl__section-header'>
-                <Text size='m' weight='bold' color='prominent'>Rise/Fall Analysis</Text>
-                {showCounter && (
+        <CollapsibleCard
+            title='Rise/Fall Analysis'
+            headerActions={showCounter ? (
                     <div className={classNames('dtl__streak-signal', `dtl__streak-signal--${currentType}`, { 'dtl__streak-signal--extreme': isExtreme })}>
                         {consecutiveCount}x {rfLabel}
                     </div>
-                )}
-            </div>
+                ) : undefined}
+        >
             <LiveStrip items={data.last10} />
             <CompetitionBar leftLabel='Rise' rightLabel='Fall' leftPct={data.risePct} rightPct={data.fallPct} leftColor='#3b82f6' rightColor='#f87171' />
             <CountBoxes leftLabel='Rise' rightLabel='Fall' leftCount={data.riseCount} rightCount={data.fallCount} leftColor='#3b82f6' rightColor='#f87171' />
@@ -5270,7 +5263,7 @@ const RiseFallPanel = ({ quotes, tickCount }: { quotes: number[]; tickCount: num
                 { label: 'Rise', theoretical: '50.0%', observed: `${data.risePct.toFixed(1)}%`, observedColor: data.risePct >= 50 ? '#22c55e' : '#f87171' },
                 { label: 'Fall', theoretical: '50.0%', observed: `${data.fallPct.toFixed(1)}%`, observedColor: data.fallPct >= 50 ? '#22c55e' : '#f87171' },
             ]} />
-        </div>
+        </CollapsibleCard>
     );
 };
 
@@ -5326,7 +5319,7 @@ const OnlyUpsDownsPanel = ({ quotes, tickCount }: { quotes: number[]; tickCount:
         }
     }, [quotes]);
 
-    if (!data) return <div className='dtl__section'><div className='dtl__empty'><Text size='xs' color='less-prominent'>Waiting for data...</Text></div></div>;
+    if (!data) return <CollapsibleCard title='Only Ups/Downs Analysis'><div className='dtl__empty'><Text size='xs' color='less-prominent'>Waiting for data...</Text></div></CollapsibleCard>;
 
     const streakLevel = getStreakLevel(consecutiveCount);
     const showSignal = streakLevel !== null && currentType !== null;
@@ -5334,15 +5327,14 @@ const OnlyUpsDownsPanel = ({ quotes, tickCount }: { quotes: number[]; tickCount:
     const isExtreme = streakLevel === 'Extreme';
 
     return (
-        <div className='dtl__section'>
-            <div className='dtl__section-header'>
-                <Text size='m' weight='bold' color='prominent'>Only Ups/Downs Analysis</Text>
-                {showSignal && (
+        <CollapsibleCard
+            title='Only Ups/Downs Analysis'
+            headerActions={showSignal ? (
                     <div className={classNames('dtl__streak-signal', `dtl__streak-signal--${currentType}`, { 'dtl__streak-signal--extreme': isExtreme })}>
                         {consecutiveCount}x {streakLevel} {signalDirection}
                     </div>
-                )}
-            </div>
+                ) : undefined}
+        >
             <LiveStrip items={data.last10} />
             <CompetitionBar leftLabel='Rise' rightLabel='Fall' leftPct={data.risePct} rightPct={data.fallPct} leftColor='#22c55e' rightColor='#f87171' />
             <CountBoxes leftLabel='Rise' rightLabel='Fall' leftCount={data.riseCount} rightCount={data.fallCount} leftColor='#22c55e' rightColor='#f87171' />
@@ -5350,7 +5342,7 @@ const OnlyUpsDownsPanel = ({ quotes, tickCount }: { quotes: number[]; tickCount:
                 { label: 'Rise', theoretical: '50.0%', observed: `${data.risePct.toFixed(1)}%`, observedColor: data.risePct >= 50 ? '#22c55e' : '#f87171' },
                 { label: 'Fall', theoretical: '50.0%', observed: `${data.fallPct.toFixed(1)}%`, observedColor: data.fallPct >= 50 ? '#22c55e' : '#f87171' },
             ]} />
-        </div>
+        </CollapsibleCard>
     );
 };
 
@@ -7125,14 +7117,17 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
     }));
 
     return (
-        <div className='dtl__section dtl__section--strategy-builder'>
-            <div className='dtl__section-header'>
-                <div className='dtl__strategy-heading'>
-                    <Text size='m' weight='bold' color='prominent'>Strategy Builder</Text>
+        <CollapsibleCard
+            title={(
+                <span className='dtl__strategy-heading'>
+                    Strategy Builder
                     {editingId && <span className='dtl__strategy-editing'>Editing strategy</span>}
-                </div>
-                <button className='dtl__strategy-reset' onClick={resetBuilder}>Reset Builder</button>
-            </div>
+                </span>
+            )}
+            ariaLabel='Strategy Builder'
+            className='dtl__section--strategy-builder'
+            headerActions={<button className='dtl__strategy-reset' onClick={resetBuilder}>Reset Builder</button>}
+        >
 
             <div className='dtl__strategy-conditions-header'>
                 <Text size='xs' weight='bold' color='less-prominent'>SETUP CONDITIONS</Text>
@@ -7983,7 +7978,7 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
                     </div>
                 </details>
             </div>
-        </div>
+        </CollapsibleCard>
     );
 };
 
@@ -8158,7 +8153,7 @@ const FixedEntryPointEditor: React.FC<{
 const TradingPanel: React.FC<TradingPanelProps> = ({
     contractType, config, session, updateConfig,
     startTrading, stopTrading, resetSession,
-    predictionOptions = [], panelColor, digitMarkets = [],
+    predictionOptions = [], panelLabel, panelColor, digitMarkets = [],
     contractInfo, serverTimeEpoch,
     canStart, startHint, toolbarContent, hideDuration = false, lockExecutionMode = false,
 }) => {
@@ -8171,7 +8166,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
     }, [contractType]);
 
     return (
-        <div className={classNames('dtl__section', 'dtl__section--trading', {
+        <CollapsibleCard title={`${panelLabel} Trading`} className={classNames('dtl__section--trading', {
             'dtl__section--matches-trading': contractType === 'matches_tool',
         })}>
             {/* ── Row 1: Prediction Buttons + Start/Stop ── */}
@@ -8619,7 +8614,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                     </div>
                 )}
             </div>
-        </div>
+        </CollapsibleCard>
     );
 };
 
