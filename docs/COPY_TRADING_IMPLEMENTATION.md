@@ -5,14 +5,17 @@ Smart Traders copy trading uses Deriv's V2 Bulk Purchase API. The legacy browser
 ## User flow
 
 1. A trader enables sharing and receives a non-secret trader code.
-2. A copier enters that code, a separate Deriv Personal Access Token with trade permission for the active account, and a maximum copied stake.
-3. The trader approves or rejects the request. The trader never sees the copier token.
-4. Each accepted master purchase is offered once to the copy service. Only approved, enabled copiers whose account type and currency match are included.
-5. Either party can pause the relationship. The copier can revoke it, which erases the encrypted token material.
+2. A copier creates a separate Deriv Personal Access Token with trade permission and gives it privately to the trader.
+3. The trader registers that token in Share My Trades. The server validates every Options account associated with the token and stores only AES-256-GCM encrypted token material in the trader's protected credential registry.
+4. The copier enters only the trader code while signed in to the same Deriv account. The server links the request to the matching credential already registered by that trader.
+5. The trader approves or rejects the linked request. Tokens are never returned by an API response or displayed after registration.
+6. Each accepted master purchase is offered once to the copy service. Only approved, enabled copiers with an active linked credential whose account type and currency match are included.
+7. Either party can revoke access. Revocation stops the relationship and deletes the encrypted credential.
 
 ## Safety invariants
 
-- Copier tokens are encrypted with AES-256-GCM before database storage and never returned by an API response.
+- Copier tokens are accepted only in the trader's registration form, encrypted with AES-256-GCM before database storage, cleared from the form immediately, and never returned by an API response.
+- Copy requests contain only the trader code and are rejected unless the signed-in copier account matches a trader-registered credential.
 - The authenticated Deriv account must match every trader or copier action.
 - Demo accounts copy demo trades and real accounts copy real trades. Account currencies must match.
 - A unique master transaction ID prevents duplicate fan-out.
@@ -22,7 +25,7 @@ Smart Traders copy trading uses Deriv's V2 Bulk Purchase API. The legacy browser
 
 ## Deployment
 
-Apply `supabase/migrations/023_secure_copy_trading.sql` with the service role. Configure these server-only Vercel variables:
+Apply the copy-trading migrations through `025_trader_managed_copy_credentials.sql`. Configure these server-only Vercel variables:
 
 - `SUPABASE_URL`
 - `SUPABASE_SERVICE_ROLE_KEY`

@@ -1,4 +1,11 @@
-const { authorizeDerivToken, isOriginAllowed, isValidDerivLoginid, normalizeDerivLoginid } = require('../_security');
+/* eslint-disable @typescript-eslint/no-require-imports */
+const {
+    authorizeDerivToken,
+    isOriginAllowed,
+    isValidDerivLoginid,
+    listDerivAccountsForToken,
+    normalizeDerivLoginid,
+} = require('../_security');
 
 describe('API origin validation', () => {
     it('accepts only the exact HTTPS deployment host', () => {
@@ -72,6 +79,23 @@ describe('authorizeDerivToken', () => {
             code: 'AccountTokenMismatch',
             statusCode: 403,
         });
+    });
+
+    it('returns every Options account associated with a trade-enabled token', async () => {
+        global.fetch = jest.fn().mockResolvedValue({
+            ok: true,
+            json: async () => ({
+                data: [
+                    { account_id: 'dot900001', account_type: 'demo', currency: 'USD' },
+                    { account_id: 'CR900002', account_type: 'real', currency: 'USD' },
+                ],
+            }),
+        });
+
+        await expect(listDerivAccountsForToken('valid-oauth-token')).resolves.toEqual([
+            expect.objectContaining({ loginid: 'DOT900001', is_virtual: 1 }),
+            expect.objectContaining({ loginid: 'CR900002', is_virtual: 0 }),
+        ]);
     });
 
     it('preserves authentication failures as client errors', async () => {

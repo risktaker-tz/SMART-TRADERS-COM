@@ -77,4 +77,93 @@ describe('secure copy trading boundary', () => {
         expect(result).not.toHaveProperty('token_iv');
         expect(result).not.toHaveProperty('token_tag');
     });
+
+    it('returns only non-secret copier credential metadata to the trader', () => {
+        const { __test } = require('../copy-trading');
+        const result = __test.publicCredential({
+            id: 'credential-id',
+            copier_loginid: 'VRTC1234',
+            copier_account_type: 'demo',
+            copier_currency: 'USD',
+            encrypted_token: 'ciphertext',
+            token_iv: 'iv',
+            token_tag: 'tag',
+            is_enabled: true,
+            last_validated_at: '2026-09-13T00:00:00.000Z',
+            updated_at: '2026-09-13T00:00:00.000Z',
+        });
+
+        expect(result).toEqual(expect.objectContaining({ id: 'credential-id', copier_loginid: 'VRTC1234' }));
+        expect(result).not.toHaveProperty('encrypted_token');
+        expect(result).not.toHaveProperty('token_iv');
+        expect(result).not.toHaveProperty('token_tag');
+    });
+
+    it('links a copier request to the trader-managed credential without accepting token material', () => {
+        const { __test } = require('../copy-trading');
+        const record = __test.buildCopyRequestRecord(
+            { id: 'profile-id' },
+            {
+                id: 'credential-id',
+                copier_account_type: 'demo',
+                copier_currency: 'USD',
+                encrypted_token: 'must-not-copy',
+            },
+            'VRTC1234'
+        );
+
+        expect(record).toEqual(
+            expect.objectContaining({
+                trader_profile_id: 'profile-id',
+                credential_id: 'credential-id',
+                copier_loginid: 'VRTC1234',
+                status: 'pending',
+                is_enabled: false,
+            })
+        );
+        expect(record).not.toHaveProperty('copier_token');
+        expect(record).not.toHaveProperty('encrypted_token');
+    });
+
+    it('creates a separate encrypted credential for every account returned by a copier token', () => {
+        const { __test } = require('../copy-trading');
+        const records = __test.buildCredentialRecords(
+            'profile-id',
+            [
+                { loginid: 'VRTC1234', account_type: 'demo', currency: 'USD', is_virtual: 1 },
+                { loginid: 'CR5678', account_type: 'real', currency: 'USD', is_virtual: 0 },
+            ],
+            'safe-personal-access-token',
+            '2026-09-13T00:00:00.000Z'
+        );
+
+        expect(records.map(record => record.copier_loginid)).toEqual(['VRTC1234', 'CR5678']);
+        expect(records[0].token_iv).not.toBe(records[1].token_iv);
+        expect(records.every(record => __test.decryptToken(record) === 'safe-personal-access-token')).toBe(true);
+        expect(records.every(record => !Object.hasOwn(record, 'copier_token'))).toBe(true);
+    });
+
+    it('fans out only through credentials that match the approved copier relationship', () => {
+        const { __test } = require('../copy-trading');
+        const matchingCredential = {
+            id: 'credential-1',
+            copier_loginid: 'VRTC1234',
+            ...__test.encryptToken('safe-personal-access-token'),
+        };
+        const mismatchedCredential = {
+            id: 'credential-2',
+            copier_loginid: 'CR9999',
+            ...__test.encryptToken('another-safe-token'),
+        };
+
+        expect(
+            __test.buildBulkAccounts(
+                [
+                    { credential_id: 'credential-1', copier_loginid: 'VRTC1234' },
+                    { credential_id: 'credential-2', copier_loginid: 'CR5678' },
+                ],
+                [matchingCredential, mismatchedCredential]
+            )
+        ).toEqual([{ token: 'safe-personal-access-token', account_id: 'VRTC1234' }]);
+    });
 });

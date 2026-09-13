@@ -2,23 +2,21 @@ import { V2GetActiveClientId, V2GetActiveToken } from '@/external/bot-skeleton/s
 
 export type CopyTradingStatus = 'pending' | 'approved' | 'rejected' | 'revoked';
 
-export interface CopyTradingToken {
-    id: string;
-    username: string;
-    token: string;
-    balance: number;
-    currency: string;
-    account_type: string;
-    loginid: string;
-    is_virtual?: boolean;
-    is_enabled?: boolean;
-}
-
 export interface CopyTradingProfile {
     id: string;
     public_code: string;
     display_name: string;
     is_enabled: boolean;
+}
+
+export interface CopyTradingCopierCredential {
+    id: string;
+    copier_loginid: string;
+    copier_account_type: 'demo' | 'real';
+    copier_currency: string;
+    is_enabled: boolean;
+    last_validated_at: string;
+    updated_at: string;
 }
 
 export interface CopyTradingSubscription {
@@ -37,6 +35,7 @@ export interface CopyTradingSubscription {
 export interface CopyTradingOverview {
     account: { loginid: string; account_type: 'demo' | 'real' };
     profile: CopyTradingProfile | null;
+    copier_credentials: CopyTradingCopierCredential[];
     followers: CopyTradingSubscription[];
     copying: CopyTradingSubscription[];
 }
@@ -92,13 +91,19 @@ export const setTraderSharingEnabled = async (enabled: boolean): Promise<CopyTra
     return profile;
 };
 
-export const submitCopyRequest = async (args: {
-    traderCode: string;
-    copierToken: string;
-}): Promise<CopyTradingSubscription> => {
+export const registerCopierToken = async (copierToken: string): Promise<CopyTradingCopierCredential[]> => {
+    const { credentials } = await request<{ credentials: CopyTradingCopierCredential[] }>('register_copier_token', {
+        copier_token: copierToken,
+    });
+    return credentials;
+};
+
+export const removeCopierToken = async (credentialId: string) =>
+    request<{ removed: boolean }>('remove_copier_token', { credential_id: credentialId });
+
+export const submitCopyRequest = async (traderCode: string): Promise<CopyTradingSubscription> => {
     const { subscription } = await request<{ subscription: CopyTradingSubscription }>('request_copy', {
-        trader_code: args.traderCode,
-        copier_token: args.copierToken,
+        trader_code: traderCode,
     });
     return subscription;
 };
@@ -161,10 +166,4 @@ export const clearAllCopyTradingData = async (): Promise<void> => {
     for (const key of LEGACY_STORAGE_KEYS) localStorage.removeItem(key);
     const loginid = V2GetActiveClientId?.();
     if (loginid) sessionStorage.removeItem(`${SHARING_STORAGE_PREFIX}${loginid}`);
-    try {
-        const manager = (await import('@/services/copy-trading-connection-manager')).default;
-        manager.cleanupAll();
-    } catch {
-        // Legacy connections may not exist in a new session.
-    }
 };

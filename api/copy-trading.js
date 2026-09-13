@@ -5,6 +5,7 @@ const {
     authorizeDerivToken,
     consumeRateLimit,
     getBearerToken,
+    listDerivAccountsForToken,
     normalizeDerivLoginid,
     prepareCors,
     readJsonBody,
@@ -103,6 +104,16 @@ const publicProfile = profile =>
         is_enabled: profile.is_enabled,
     };
 
+const publicCredential = row => ({
+    id: row.id,
+    copier_loginid: row.copier_loginid,
+    copier_account_type: row.copier_account_type,
+    copier_currency: row.copier_currency,
+    is_enabled: row.is_enabled,
+    last_validated_at: row.last_validated_at,
+    updated_at: row.updated_at,
+});
+
 const publicSubscription = row => ({
     id: row.id,
     trader_profile_id: row.trader_profile_id,
@@ -115,6 +126,41 @@ const publicSubscription = row => ({
     is_enabled: row.is_enabled,
     updated_at: row.updated_at,
 });
+
+const buildCopyRequestRecord = (profile, credential, loginid) => ({
+    trader_profile_id: profile.id,
+    credential_id: credential.id,
+    copier_loginid: loginid,
+    copier_account_type: credential.copier_account_type,
+    copier_currency: credential.copier_currency,
+    max_stake: null,
+    status: 'pending',
+    is_enabled: false,
+    updated_at: new Date().toISOString(),
+});
+
+const buildCredentialRecords = (profileId, accounts, token, now) =>
+    accounts.map(account => ({
+        trader_profile_id: profileId,
+        copier_loginid: account.loginid,
+        copier_account_type: account.is_virtual ? 'demo' : 'real',
+        copier_currency: String(account.currency || '').toUpperCase(),
+        ...encryptToken(token),
+        is_enabled: true,
+        last_validated_at: now,
+        updated_at: now,
+    }));
+
+const buildBulkAccounts = (eligible, credentialRows) => {
+    const credentialsById = new Map((credentialRows || []).map(item => [item.id, item]));
+    return eligible
+        .map(item => {
+            const credential = credentialsById.get(item.credential_id);
+            if (!credential || credential.copier_loginid !== item.copier_loginid) return null;
+            return { token: decryptToken(credential), account_id: item.copier_loginid };
+        })
+        .filter(Boolean);
+};
 
 const requireOwnedSubscription = async (supabase, id, loginid) => {
     const { data, error } = await supabase
@@ -165,18 +211,33 @@ module.exports = async (request, response) => {
             ]);
             if (profileError || copyingError) throw profileError || copyingError;
             let followers = [];
+            let copierCredentials = [];
             if (profile) {
-                const { data, error } = await supabase
-                    .from('copy_trading_subscriptions')
-                    .select('id,copier_loginid,copier_account_type,copier_currency,status,is_enabled,updated_at')
-                    .eq('trader_profile_id', profile.id)
-                    .order('updated_at', { ascending: false });
-                if (error) throw error;
-                followers = (data || []).map(publicSubscription);
+                const [{ data: followerRows, error: followerError }, { data: credentialRows, error: credentialError }] =
+                    await Promise.all([
+                        supabase
+                            .from('copy_trading_subscriptions')
+                            .select(
+                                'id,trader_profile_id,copier_loginid,copier_account_type,copier_currency,status,is_enabled,updated_at'
+                            )
+                            .eq('trader_profile_id', profile.id)
+                            .order('updated_at', { ascending: false }),
+                        supabase
+                            .from('copy_trading_copier_credentials')
+                            .select(
+                                'id,copier_loginid,copier_account_type,copier_currency,is_enabled,last_validated_at,updated_at'
+                            )
+                            .eq('trader_profile_id', profile.id)
+                            .order('updated_at', { ascending: false }),
+                    ]);
+                if (followerError || credentialError) throw followerError || credentialError;
+                followers = (followerRows || []).map(publicSubscription);
+                copierCredentials = (credentialRows || []).map(publicCredential);
             }
             return sendJson(response, 200, {
                 account: { loginid, account_type: activeAccount.is_virtual ? 'demo' : 'real' },
                 profile: publicProfile(profile),
+                copier_credentials: copierCredentials,
                 followers,
                 copying: (copying || []).map(publicSubscription),
             });
@@ -237,13 +298,87 @@ module.exports = async (request, response) => {
             return sendJson(response, 200, { profile: publicProfile(data) });
         }
 
+        if (action === 'register_copier_token') {
+            const copierToken = String(body.copier_token || '').trim();
+            if (!TOKEN_PATTERN.test(copierToken)) throw new Error('Enter a valid Deriv trade token.');
+            const { data: profile, error: profileError } = await supabase
+                .from('copy_trading_profiles')
+                .select('id')
+                .eq('trader_loginid', loginid)
+                .maybeSingle();
+            if (profileError) throw profileError;
+            if (!profile)
+                throw Object.assign(new Error('Create your Share My Trades profile first.'), { statusCode: 409 });
+
+            const copierAccounts = (await listDerivAccountsForToken(copierToken)).filter(
+                account => account.loginid !== loginid
+            );
+            if (!copierAccounts.length) throw new Error('This token does not contain an eligible copier account.');
+            const now = new Date().toISOString();
+            const { data, error } = await supabase
+                .from('copy_trading_copier_credentials')
+                .upsert(
+                    buildCredentialRecords(profile.id, copierAccounts, copierToken, now),
+                    { onConflict: 'trader_profile_id,copier_loginid' }
+                )
+                .select('id,copier_loginid,copier_account_type,copier_currency,is_enabled,last_validated_at,updated_at')
+                .order('copier_loginid');
+            if (error) throw error;
+            const relationshipResults = await Promise.all(
+                (data || []).map(credential =>
+                    supabase
+                        .from('copy_trading_subscriptions')
+                        .update({
+                            copier_account_type: credential.copier_account_type,
+                            copier_currency: credential.copier_currency,
+                            updated_at: now,
+                        })
+                        .eq('credential_id', credential.id)
+                )
+            );
+            const relationshipError = relationshipResults.find(result => result.error)?.error;
+            if (relationshipError) throw relationshipError;
+            return sendJson(response, 200, { credentials: (data || []).map(publicCredential) });
+        }
+
+        if (action === 'remove_copier_token') {
+            const credentialId = String(body.credential_id || '');
+            const { data: profile, error: profileError } = await supabase
+                .from('copy_trading_profiles')
+                .select('id')
+                .eq('trader_loginid', loginid)
+                .maybeSingle();
+            if (profileError) throw profileError;
+            if (!profile) throw Object.assign(new Error('Trader profile was not found.'), { statusCode: 404 });
+            const { data: credential, error: credentialError } = await supabase
+                .from('copy_trading_copier_credentials')
+                .select('id')
+                .eq('id', credentialId)
+                .eq('trader_profile_id', profile.id)
+                .maybeSingle();
+            if (credentialError) throw credentialError;
+            if (!credential) throw Object.assign(new Error('Copier access was not found.'), { statusCode: 404 });
+
+            const now = new Date().toISOString();
+            const { error: subscriptionError } = await supabase
+                .from('copy_trading_subscriptions')
+                .update({ status: 'revoked', is_enabled: false, updated_at: now })
+                .eq('credential_id', credential.id);
+            if (subscriptionError) throw subscriptionError;
+            const { error } = await supabase
+                .from('copy_trading_copier_credentials')
+                .delete()
+                .eq('id', credential.id)
+                .eq('trader_profile_id', profile.id);
+            if (error) throw error;
+            return sendJson(response, 200, { removed: true });
+        }
+
         if (action === 'request_copy') {
             const code = String(body.trader_code || '')
                 .trim()
                 .toUpperCase();
-            const copierToken = String(body.copier_token || '').trim();
             if (!CODE_PATTERN.test(code)) throw new Error('Enter a valid trader code.');
-            if (!TOKEN_PATTERN.test(copierToken)) throw new Error('Enter a valid Deriv trade token.');
             const { data: profile, error: profileError } = await supabase
                 .from('copy_trading_profiles')
                 .select('*')
@@ -254,24 +389,36 @@ module.exports = async (request, response) => {
             if (!profile)
                 throw Object.assign(new Error('This trader code is not accepting copiers.'), { statusCode: 404 });
             if (profile.trader_loginid === loginid) throw new Error('You cannot copy your own account.');
-            const tokenAccount = await authorizeDerivToken(copierToken, loginid);
-            const encrypted = encryptToken(copierToken);
+            const { data: credential, error: credentialError } = await supabase
+                .from('copy_trading_copier_credentials')
+                .select('*')
+                .eq('trader_profile_id', profile.id)
+                .eq('copier_loginid', loginid)
+                .eq('is_enabled', true)
+                .maybeSingle();
+            if (credentialError) throw credentialError;
+            if (!credential) {
+                throw Object.assign(
+                    new Error('The trader has not registered copy access for your active Deriv account.'),
+                    { statusCode: 409 }
+                );
+            }
+            try {
+                await authorizeDerivToken(decryptToken(credential), loginid);
+            } catch (error) {
+                if (Number(error?.statusCode) >= 500) throw error;
+                throw Object.assign(
+                    new Error('Ask the trader to register a new trade-enabled token for your account.'),
+                    {
+                        statusCode: 409,
+                    }
+                );
+            }
             const { data, error } = await supabase
                 .from('copy_trading_subscriptions')
-                .upsert(
-                    {
-                        trader_profile_id: profile.id,
-                        copier_loginid: loginid,
-                        copier_account_type: tokenAccount.is_virtual ? 'demo' : 'real',
-                        copier_currency: String(tokenAccount.currency || '').toUpperCase(),
-                        ...encrypted,
-                        max_stake: null,
-                        status: 'pending',
-                        is_enabled: true,
-                        updated_at: new Date().toISOString(),
-                    },
-                    { onConflict: 'trader_profile_id,copier_loginid' }
-                )
+                .upsert(buildCopyRequestRecord(profile, credential, loginid), {
+                    onConflict: 'trader_profile_id,copier_loginid',
+                })
                 .select('*,copy_trading_profiles(display_name,public_code)')
                 .single();
             if (error) throw error;
@@ -295,25 +442,33 @@ module.exports = async (request, response) => {
         if (action === 'revoke_subscription') {
             const id = String(body.subscription_id || '');
             await requireOwnedSubscription(supabase, id, loginid);
-            const { error } = await supabase
+            const { data: subscription, error } = await supabase
                 .from('copy_trading_subscriptions')
                 .update({
                     status: 'revoked',
                     is_enabled: false,
-                    encrypted_token: '',
-                    token_iv: '',
-                    token_tag: '',
                     updated_at: new Date().toISOString(),
                 })
                 .eq('id', id)
-                .eq('copier_loginid', loginid);
+                .eq('copier_loginid', loginid)
+                .select('credential_id')
+                .single();
             if (error) throw error;
+            if (subscription.credential_id) {
+                const { error: credentialError } = await supabase
+                    .from('copy_trading_copier_credentials')
+                    .delete()
+                    .eq('id', subscription.credential_id)
+                    .eq('copier_loginid', loginid);
+                if (credentialError) throw credentialError;
+            }
             return sendJson(response, 200, { revoked: true });
         }
 
         if (action === 'review_request') {
             const id = String(body.subscription_id || '');
             const status = body.approved === true ? 'approved' : 'rejected';
+            let approvedCredentialId = '';
             const { data: profile, error: profileError } = await supabase
                 .from('copy_trading_profiles')
                 .select('id')
@@ -321,14 +476,42 @@ module.exports = async (request, response) => {
                 .maybeSingle();
             if (profileError) throw profileError;
             if (!profile) throw Object.assign(new Error('Trader profile was not found.'), { statusCode: 404 });
+            if (status === 'approved') {
+                const { data: pending, error: pendingError } = await supabase
+                    .from('copy_trading_subscriptions')
+                    .select('credential_id')
+                    .eq('id', id)
+                    .eq('trader_profile_id', profile.id)
+                    .eq('status', 'pending')
+                    .maybeSingle();
+                if (pendingError) throw pendingError;
+                if (!pending?.credential_id)
+                    throw Object.assign(new Error('Register this copier token before approving the request.'), {
+                        statusCode: 409,
+                    });
+                const { data: credential, error: credentialError } = await supabase
+                    .from('copy_trading_copier_credentials')
+                    .select('id')
+                    .eq('id', pending.credential_id)
+                    .eq('trader_profile_id', profile.id)
+                    .eq('is_enabled', true)
+                    .maybeSingle();
+                if (credentialError) throw credentialError;
+                if (!credential)
+                    throw Object.assign(new Error('Register this copier token before approving the request.'), {
+                        statusCode: 409,
+                    });
+                approvedCredentialId = credential.id;
+            }
             const updates = { status, is_enabled: status === 'approved', updated_at: new Date().toISOString() };
-            if (status === 'rejected') Object.assign(updates, { encrypted_token: '', token_iv: '', token_tag: '' });
-            const { data, error } = await supabase
+            let updateQuery = supabase
                 .from('copy_trading_subscriptions')
                 .update(updates)
                 .eq('id', id)
                 .eq('trader_profile_id', profile.id)
-                .eq('status', 'pending')
+                .eq('status', 'pending');
+            if (approvedCredentialId) updateQuery = updateQuery.eq('credential_id', approvedCredentialId);
+            const { data, error } = await updateQuery
                 .select('id,copier_loginid,copier_account_type,copier_currency,status,is_enabled,updated_at')
                 .maybeSingle();
             if (error) throw error;
@@ -369,7 +552,7 @@ module.exports = async (request, response) => {
                 const accountType = activeAccount.is_virtual ? 'demo' : 'real';
                 const { data: subscriptions, error: subscriptionsError } = await supabase
                     .from('copy_trading_subscriptions')
-                    .select('*')
+                    .select('id,credential_id,copier_loginid,copier_account_type,copier_currency')
                     .eq('trader_profile_id', profile.id)
                     .eq('status', 'approved')
                     .eq('is_enabled', true)
@@ -378,7 +561,9 @@ module.exports = async (request, response) => {
                     .limit(100);
                 if (subscriptionsError) throw subscriptionsError;
 
-                const eligible = (subscriptions || []).filter(item => item.copier_loginid !== loginid);
+                const eligible = (subscriptions || []).filter(
+                    item => item.credential_id && item.copier_loginid !== loginid
+                );
                 if (!eligible.length) {
                     await supabase
                         .from('copy_trading_executions')
@@ -391,7 +576,25 @@ module.exports = async (request, response) => {
                     return sendJson(response, 200, { copied: 0, skipped: true, reason: 'no_eligible_copiers' });
                 }
 
-                const accounts = eligible.map(item => ({ token: decryptToken(item), account_id: item.copier_loginid }));
+                const credentialIds = eligible.map(item => item.credential_id).filter(Boolean);
+                const { data: credentialRows, error: credentialError } = await supabase
+                    .from('copy_trading_copier_credentials')
+                    .select('id,copier_loginid,encrypted_token,token_iv,token_tag')
+                    .in('id', credentialIds)
+                    .eq('is_enabled', true);
+                if (credentialError) throw credentialError;
+                const accounts = buildBulkAccounts(eligible, credentialRows);
+                if (!accounts.length) {
+                    await supabase
+                        .from('copy_trading_executions')
+                        .update({
+                            status: 'skipped',
+                            completed_at: new Date().toISOString(),
+                            result_summary: { reason: 'no_active_credentials' },
+                        })
+                        .eq('id', execution.id);
+                    return sendJson(response, 200, { copied: 0, skipped: true, reason: 'no_active_credentials' });
+                }
                 const derivResponse = await fetch(
                     `${DERIV_REST_BASE_URL}/trading/v1/options/contracts/bulk-purchase/${accountType}`,
                     {
@@ -409,10 +612,10 @@ module.exports = async (request, response) => {
                 const copied = results.filter(
                     item => !item?.error && (item?.contract_id || item?.transaction_id || item?.buy)
                 ).length;
-                const failed = Math.max(0, eligible.length - copied);
+                const failed = Math.max(0, accounts.length - copied);
                 const status = !derivResponse.ok || copied === 0 ? 'failed' : failed > 0 ? 'partial' : 'completed';
                 const summary = {
-                    requested: eligible.length,
+                    requested: accounts.length,
                     copied,
                     failed,
                     upstream_status: derivResponse.status,
@@ -453,8 +656,12 @@ module.exports = async (request, response) => {
 };
 
 module.exports.__test = {
+    buildBulkAccounts,
+    buildCredentialRecords,
+    buildCopyRequestRecord,
     decryptToken,
     encryptToken,
+    publicCredential,
     publicSubscription,
     validateContractParameters,
 };

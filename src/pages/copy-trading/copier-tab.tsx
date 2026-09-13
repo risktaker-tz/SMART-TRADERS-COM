@@ -17,7 +17,6 @@ import CopyTradingGuidance from './copy-trading-guidance';
 const CopierTab = observer(() => {
     const [overview, setOverview] = useState<CopyTradingOverview | null>(null);
     const [traderCode, setTraderCode] = useState('');
-    const [copierToken, setCopierToken] = useState('');
     const [isLoading, setIsLoading] = useState(true);
     const [busyId, setBusyId] = useState('');
     const [error, setError] = useState('');
@@ -39,20 +38,16 @@ const CopierTab = observer(() => {
     }, [refresh]);
 
     const requestAccess = async () => {
-        if (!traderCode.trim() || !copierToken.trim()) {
-            setError(localize('Enter the trader code and a trade-enabled Deriv token.'));
+        if (!traderCode.trim()) {
+            setError(localize('Enter the trader code.'));
             return;
         }
         setIsLoading(true);
         setError('');
         setNotice('');
         try {
-            await submitCopyRequest({
-                traderCode: traderCode.trim(),
-                copierToken: copierToken.trim(),
-            });
+            await submitCopyRequest(traderCode.trim());
             setTraderCode('');
-            setCopierToken('');
             setNotice(localize('Request sent. Copying starts only after the trader approves it.'));
             await refresh();
         } catch (reason) {
@@ -93,7 +88,7 @@ const CopierTab = observer(() => {
         <div className='copy-trading__tab-content'>
             <CopyTradingGuidance
                 title='How copying works'
-                body='Ask the trader you want to copy for their trader code. Enter that code with a separate Deriv Personal Access Token that has trade permission for your active account. The token is encrypted on the server and is never shown to the trader.'
+                body='First, privately give the trader a separate trade-enabled Deriv token for the account you want to use. After the trader registers it, enter only their trader code here. Your signed-in account is matched to that protected access automatically.'
             />
 
             <section className='copy-trading__section'>
@@ -101,7 +96,7 @@ const CopierTab = observer(() => {
                     <Localize i18n_default_text='Request to copy a trader' />
                 </Text>
                 <div className='copy-trading__form'>
-                    <div className='copy-trading__form-grid'>
+                    <div className='copy-trading__form-row'>
                         <Input
                             type='text'
                             label={localize("Trader's code")}
@@ -110,16 +105,6 @@ const CopierTab = observer(() => {
                                 setTraderCode(event.target.value.toUpperCase())
                             }
                             placeholder={localize('Code shared with you by the trader')}
-                            className='copy-trading__input'
-                        />
-                        <Input
-                            type='password'
-                            label={localize('Your trade-enabled Deriv token')}
-                            value={copierToken}
-                            onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
-                                setCopierToken(event.target.value)
-                            }
-                            placeholder={localize('Token for the active account')}
                             className='copy-trading__input'
                         />
                     </div>

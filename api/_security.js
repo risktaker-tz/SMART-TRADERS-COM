@@ -113,7 +113,7 @@ const consumeRateLimit = (request, scope, maximum, windowMs) => {
     };
 };
 
-const authorizeDerivToken = async (token, expectedLoginid = '') => {
+const listDerivAccountsForToken = async token => {
     const response = await fetch(`${DERIV_REST_BASE_URL}/trading/v1/options/accounts`, {
         method: 'GET',
         headers: {
@@ -132,12 +132,31 @@ const authorizeDerivToken = async (token, expectedLoginid = '') => {
     }
 
     const accounts = Array.isArray(payload?.data) ? payload.data : [];
+    return accounts
+        .map(account => {
+            const loginid = normalizeDerivLoginid(account?.account_id);
+            const accountType = String(account?.account_type || '').toLowerCase();
+            const currency = String(account?.currency || '').trim().toUpperCase();
+            if (!isValidDerivLoginid(loginid) || !['demo', 'real'].includes(accountType)) return null;
+            if (!/^[A-Z0-9]{2,16}$/.test(currency)) return null;
+            return {
+                ...account,
+                loginid,
+                account_type: accountType,
+                currency,
+                is_virtual: accountType === 'demo' ? 1 : 0,
+            };
+        })
+        .filter(Boolean);
+};
+
+const authorizeDerivToken = async (token, expectedLoginid = '') => {
+    const accounts = await listDerivAccountsForToken(token);
     const normalizedExpectedLoginid = normalizeDerivLoginid(expectedLoginid);
     const account = normalizedExpectedLoginid
-        ? accounts.find(item => normalizeDerivLoginid(item?.account_id) === normalizedExpectedLoginid)
-        : accounts.find(item => item?.account_id);
-    const loginid = normalizeDerivLoginid(account?.account_id);
-    if (!loginid) {
+        ? accounts.find(item => item.loginid === normalizedExpectedLoginid)
+        : accounts[0];
+    if (!account) {
         const error = new Error(
             normalizedExpectedLoginid
                 ? 'Deriv token does not match the active account.'
@@ -147,11 +166,7 @@ const authorizeDerivToken = async (token, expectedLoginid = '') => {
         error.statusCode = 403;
         throw error;
     }
-    return {
-        ...account,
-        loginid,
-        is_virtual: String(account.account_type || '').toLowerCase() === 'demo' ? 1 : 0,
-    };
+    return account;
 };
 
 module.exports = {
@@ -160,6 +175,7 @@ module.exports = {
     getBearerToken,
     isValidDerivLoginid,
     isOriginAllowed,
+    listDerivAccountsForToken,
     normalizeDerivLoginid,
     prepareCors,
     readJsonBody,

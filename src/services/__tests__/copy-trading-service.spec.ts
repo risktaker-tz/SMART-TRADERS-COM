@@ -3,7 +3,7 @@ jest.mock('@/external/bot-skeleton/services/api/appId', () => ({
     V2GetActiveToken: () => 'active-account-token',
 }));
 
-import { notifyCopyTradingPurchase } from '../copy-trading-service';
+import { notifyCopyTradingPurchase, registerCopierToken, submitCopyRequest } from '../copy-trading-service';
 
 const parameters = {
     amount: 1,
@@ -58,5 +58,39 @@ describe('copy trading purchase notification', () => {
         await Promise.all([notifyCopyTradingPurchase(parameters, 303), notifyCopyTradingPurchase(parameters, 303)]);
 
         expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('copy trading enrollment flow', () => {
+    beforeEach(() => {
+        global.fetch = jest.fn();
+    });
+
+    it('sends copier token material only through the trader registration action', async () => {
+        (global.fetch as jest.Mock).mockResolvedValue({
+            ok: true,
+            json: async () => ({ credentials: [{ id: 'credential-id' }] }),
+        });
+
+        await registerCopierToken('trade-enabled-copier-token');
+
+        expect(JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body)).toEqual({
+            action: 'register_copier_token',
+            loginid: 'VRTC1234',
+            copier_token: 'trade-enabled-copier-token',
+        });
+    });
+
+    it('submits a copier request with only the trader code and active account identity', async () => {
+        (global.fetch as jest.Mock).mockResolvedValue({
+            ok: true,
+            json: async () => ({ subscription: { id: 'subscription-id' } }),
+        });
+
+        await submitCopyRequest('TRADER123');
+
+        const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+        expect(body).toEqual({ action: 'request_copy', loginid: 'VRTC1234', trader_code: 'TRADER123' });
+        expect(body).not.toHaveProperty('copier_token');
     });
 });

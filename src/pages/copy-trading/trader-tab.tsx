@@ -8,6 +8,8 @@ import {
     type CopyTradingOverview,
     createTraderProfile,
     getCopyTradingOverview,
+    registerCopierToken,
+    removeCopierToken,
     reviewCopyRequest,
     setTraderSharingEnabled,
 } from '@/services/copy-trading-service';
@@ -18,6 +20,7 @@ import CopyTradingGuidance from './copy-trading-guidance';
 const TraderTab = observer(() => {
     const [overview, setOverview] = useState<CopyTradingOverview | null>(null);
     const [displayName, setDisplayName] = useState('');
+    const [copierToken, setCopierToken] = useState('');
     const [isLoading, setIsLoading] = useState(true);
     const [busyId, setBusyId] = useState('');
     const [error, setError] = useState('');
@@ -77,6 +80,37 @@ const TraderTab = observer(() => {
         }
     };
 
+    const registerToken = async () => {
+        if (!copierToken.trim()) {
+            setError(localize("Enter the copier's trade-enabled Deriv token."));
+            return;
+        }
+        setIsLoading(true);
+        setError('');
+        try {
+            await registerCopierToken(copierToken.trim());
+            setCopierToken('');
+            await refresh();
+        } catch (reason) {
+            setError(reason instanceof Error ? reason.message : localize('Copier access could not be registered.'));
+            setIsLoading(false);
+        }
+    };
+
+    const removeToken = async (id: string) => {
+        if (!window.confirm(localize('Remove this copier access and stop its copy relationship?'))) return;
+        setBusyId(id);
+        setError('');
+        try {
+            await removeCopierToken(id);
+            await refresh();
+        } catch (reason) {
+            setError(reason instanceof Error ? reason.message : localize('Copier access could not be removed.'));
+        } finally {
+            setBusyId('');
+        }
+    };
+
     const copyCode = async () => {
         if (!overview?.profile?.public_code) return;
         await navigator.clipboard.writeText(overview.profile.public_code);
@@ -90,7 +124,7 @@ const TraderTab = observer(() => {
         <div className='copy-trading__tab-content'>
             <CopyTradingGuidance
                 title='How sharing works'
-                body='Choose the public name copiers will recognize, then create your trader code. Send only that generated code to people who want to copy you. Every copier remains pending until you approve them, and their Deriv token is never shown to you.'
+                body='Create your public trader profile and share its code. Each copier privately gives you a separate trade-enabled Deriv token. Register it here before they request to copy you. Tokens are encrypted immediately and are never displayed again.'
             />
 
             <section className='copy-trading__section'>
@@ -175,6 +209,75 @@ const TraderTab = observer(() => {
                     </div>
                 )}
             </section>
+
+            {overview?.profile && (
+                <section className='copy-trading__section'>
+                    <Text as='h3' size='m' weight='bold' className='copy-trading__section-title'>
+                        <Localize i18n_default_text='Register copier access' />
+                    </Text>
+                    <div className='copy-trading__form'>
+                        <div className='copy-trading__form-row'>
+                            <Input
+                                type='password'
+                                autoComplete='new-password'
+                                label={localize("Copier's trade-enabled Deriv token")}
+                                value={copierToken}
+                                onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+                                    setCopierToken(event.target.value)
+                                }
+                                placeholder={localize('Paste once to register securely')}
+                                className='copy-trading__input'
+                            />
+                            <Text as='p' size='xs' className='copy-trading__muted'>
+                                <Localize i18n_default_text="The token identifies the copier's account, is encrypted on the server, and is cleared from this form after registration." />
+                            </Text>
+                        </div>
+                        <div className='copy-trading__form-actions'>
+                            <Button
+                                text={localize('Register copier access')}
+                                onClick={registerToken}
+                                is_loading={isLoading}
+                                is_disabled={isLoading}
+                                primary
+                            />
+                        </div>
+                    </div>
+
+                    {overview.copier_credentials.length === 0 ? (
+                        <div className='copy-trading__empty'>
+                            <Text as='p' size='xs' className='copy-trading__empty-text'>
+                                <Localize i18n_default_text='No copier access has been registered yet.' />
+                            </Text>
+                        </div>
+                    ) : (
+                        <div className='copy-trading__relationship-list'>
+                            {overview.copier_credentials.map(credential => (
+                                <div className='copy-trading__relationship' key={credential.id}>
+                                    <div>
+                                        <Text as='strong' size='xs'>
+                                            {credential.copier_loginid}
+                                        </Text>
+                                        <Text as='p' size='xs' className='copy-trading__muted'>
+                                            {`${credential.copier_account_type.toUpperCase()} · ${credential.copier_currency}`}
+                                        </Text>
+                                    </div>
+                                    <div className='copy-trading__relationship-actions'>
+                                        <span className='copy-trading__status-badge copy-trading__status-badge--active'>
+                                            {localize('Stored securely')}
+                                        </span>
+                                        <Button
+                                            text={localize('Remove access')}
+                                            onClick={() => removeToken(credential.id)}
+                                            is_loading={busyId === credential.id}
+                                            secondary
+                                        />
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </section>
+            )}
 
             <section className='copy-trading__section'>
                 <Text as='h3' size='m' weight='bold' className='copy-trading__section-title'>
