@@ -6,9 +6,20 @@
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import { normalizeAutoMarketGroups } from '@/external/bot-skeleton/services/tradeEngine/utils/auto-market-groups';
 import { MatchesRank, normalizeMatchesRank, normalizeMatchesScannerMarkets } from './matches-tool-engine';
+import {
+    DEFAULT_OVER_UNDER_AUTO_DURATIONS,
+    DEFAULT_OVER_UNDER_BARRIERS,
+    normalizeOverUnderAutoDurations,
+    normalizeOverUnderBarrierSelection,
+    normalizeOverUnderMarketSelections,
+    OverUnderBarrierSelection,
+    OverUnderToolScope,
+} from './over-under-tool-engine';
 
 // ───────────── Types ─────────────
-export type DigitContractType = 'over_under' | 'even_odd' | 'matches_differs' | 'matches_tool' | 'rise_fall' | 'only_ups_downs' | 'strategy_builder';
+export type DigitContractType =
+    | 'over_under' | 'over_under_tool'
+    | 'even_odd' | 'matches_differs' | 'matches_tool' | 'rise_fall' | 'only_ups_downs' | 'strategy_builder';
 export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'compound_win' | 'compound_loss' | 'cwr';
 export type CwrRecoveryMode = 'none' | 'martingale' | 'add_fixed' | 'percentage_balance';
 export type TickSpeed = 'normal' | 'medium' | 'fast';
@@ -109,6 +120,14 @@ export interface ContractTypeConfig {
     matchesAbortTolerance: number;
     matchesScannerMarketGroups: Record<string, boolean>;
     matchesScannerMarkets: Record<string, boolean>;
+    overUnderAutoScan: boolean;
+    overUnderAutoPurchase: boolean;
+    overUnderScannerScope: OverUnderToolScope;
+    overUnderMarketGroups: Record<string, boolean>;
+    overUnderMarkets: Record<string, boolean>;
+    overUnderAutoBarriers: OverUnderBarrierSelection;
+    overUnderAutoDurations: Record<string, number>;
+    overUnderManualBarrier: number;
 }
 
 export interface StrategyMarketSupport {
@@ -219,6 +238,14 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     matchesAbortTolerance: 0.3,
     matchesScannerMarketGroups: normalizeAutoMarketGroups(),
     matchesScannerMarkets: {},
+    overUnderAutoScan: false,
+    overUnderAutoPurchase: false,
+    overUnderScannerScope: 'both',
+    overUnderMarketGroups: normalizeAutoMarketGroups(),
+    overUnderMarkets: {},
+    overUnderAutoBarriers: { ...DEFAULT_OVER_UNDER_BARRIERS },
+    overUnderAutoDurations: { ...DEFAULT_OVER_UNDER_AUTO_DURATIONS },
+    overUnderManualBarrier: 5,
 };
 
 export const DEFAULT_SESSION: SessionState = {
@@ -1755,6 +1782,7 @@ const mergeStoredConfig = (
         matchesScannerMinimumTolerance,
         finiteStoredNumber(stored?.matchesScannerTolerance, 0.2),
     );
+    const overUnderAutoPurchase = stored?.overUnderAutoPurchase === true;
 
     return {
         ...DEFAULT_CONFIG,
@@ -1781,6 +1809,20 @@ const mergeStoredConfig = (
         matchesAbortTolerance: Math.max(0, finiteStoredNumber(stored?.matchesAbortTolerance, 0.3)),
         matchesScannerMarketGroups: normalizeAutoMarketGroups(stored?.matchesScannerMarketGroups),
         matchesScannerMarkets: normalizeMatchesScannerMarkets(stored?.matchesScannerMarkets),
+        overUnderAutoScan: overUnderAutoPurchase || stored?.overUnderAutoScan === true,
+        overUnderAutoPurchase,
+        overUnderScannerScope:
+            stored?.overUnderScannerScope === 'over' || stored?.overUnderScannerScope === 'under'
+                ? stored.overUnderScannerScope
+                : 'both',
+        overUnderMarketGroups: normalizeAutoMarketGroups(stored?.overUnderMarketGroups),
+        overUnderMarkets: normalizeOverUnderMarketSelections(stored?.overUnderMarkets),
+        overUnderAutoBarriers: normalizeOverUnderBarrierSelection(stored?.overUnderAutoBarriers),
+        overUnderAutoDurations: normalizeOverUnderAutoDurations(stored?.overUnderAutoDurations),
+        overUnderManualBarrier: Math.min(
+            9,
+            Math.max(0, Math.round(finiteStoredNumber(stored?.overUnderManualBarrier, 5)))
+        ),
     };
 };
 
@@ -1789,6 +1831,14 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return {
             over_under: mergeStoredConfig(),
+            over_under_tool: mergeStoredConfig(undefined, {
+                baseStake: 1,
+                takeProfit: 1,
+                stopLoss: 10,
+                mmType: 'martingale',
+                mmParam: 1.3,
+                prediction: 'over',
+            }),
             even_odd: mergeStoredConfig(),
             matches_differs: mergeStoredConfig(),
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
@@ -1799,6 +1849,14 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
         const parsed = JSON.parse(raw) as StoredConfig;
         return {
             over_under: mergeStoredConfig(parsed.over_under),
+            over_under_tool: mergeStoredConfig(parsed.over_under_tool, {
+                baseStake: 1,
+                takeProfit: 1,
+                stopLoss: 10,
+                mmType: 'martingale',
+                mmParam: 1.3,
+                prediction: 'over',
+            }),
             even_odd: mergeStoredConfig(parsed.even_odd),
             matches_differs: mergeStoredConfig(parsed.matches_differs),
             matches_tool: mergeStoredConfig(parsed.matches_tool, { prediction: 'matches', executionMode: 'continuous' }),
@@ -1809,6 +1867,14 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
     } catch {
         return {
             over_under: mergeStoredConfig(),
+            over_under_tool: mergeStoredConfig(undefined, {
+                baseStake: 1,
+                takeProfit: 1,
+                stopLoss: 10,
+                mmType: 'martingale',
+                mmParam: 1.3,
+                prediction: 'over',
+            }),
             even_odd: mergeStoredConfig(),
             matches_differs: mergeStoredConfig(),
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),

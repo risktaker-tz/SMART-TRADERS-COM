@@ -37,6 +37,76 @@ import {
 const digitsFromCounts = (counts: number[]) => counts.flatMap((count, digit) => Array(count).fill(digit));
 
 describe('Trading Lab entry condition', () => {
+    it('loads isolated Over and Under Tool defaults without changing existing Over/Under defaults', () => {
+        localStorage.removeItem('digit_trading_lab_config');
+        const configs = loadAllConfigs();
+        expect(configs.over_under_tool).toMatchObject({
+            baseStake: 1,
+            takeProfit: 1,
+            stopLoss: 10,
+            mmType: 'martingale',
+            mmParam: 1.3,
+            prediction: 'over',
+            purchaseDuration: 1,
+            overUnderAutoScan: false,
+            overUnderAutoPurchase: false,
+            overUnderScannerScope: 'both',
+            overUnderManualBarrier: 5,
+            overUnderAutoBarriers: {
+                over_2: true,
+                over_3: true,
+                over_4: false,
+                under_7: true,
+                under_6: true,
+                under_5: false,
+            },
+        });
+        expect(configs.over_under.baseStake).toBe(DEFAULT_CONFIG.baseStake);
+        expect(configs.over_under.mmType).toBe(DEFAULT_CONFIG.mmType);
+    });
+
+    it('normalizes persisted Over and Under Tool settings independently', () => {
+        localStorage.setItem(
+            'digit_trading_lab_config',
+            JSON.stringify({
+                over_under_tool: {
+                    overUnderAutoScan: true,
+                    overUnderAutoPurchase: true,
+                    overUnderScannerScope: 'under',
+                    overUnderManualBarrier: 12,
+                    overUnderMarkets: { R_100: false },
+                    overUnderAutoDurations: { continuous_indices: 7, jump_indices: 3 },
+                },
+                over_under: { baseStake: 4 },
+            })
+        );
+        const configs = loadAllConfigs();
+        expect(configs.over_under_tool).toMatchObject({
+            overUnderAutoScan: true,
+            overUnderAutoPurchase: true,
+            overUnderScannerScope: 'under',
+            overUnderManualBarrier: 9,
+            overUnderMarkets: { R_100: false },
+            overUnderAutoDurations: { continuous_indices: 7, jump_indices: 3 },
+        });
+        expect(configs.over_under.baseStake).toBe(4);
+        localStorage.removeItem('digit_trading_lab_config');
+    });
+
+    it('never restores the unsupported Auto Purchase ON and Auto Scan OFF state', () => {
+        localStorage.setItem(
+            'digit_trading_lab_config',
+            JSON.stringify({
+                over_under_tool: { overUnderAutoScan: false, overUnderAutoPurchase: true },
+            })
+        );
+        expect(loadAllConfigs().over_under_tool).toMatchObject({
+            overUnderAutoScan: true,
+            overUnderAutoPurchase: true,
+        });
+        localStorage.removeItem('digit_trading_lab_config');
+    });
+
     it('loads isolated backward-compatible Matches Tool defaults', () => {
         localStorage.removeItem('digit_trading_lab_config');
         const config = loadAllConfigs().matches_tool;

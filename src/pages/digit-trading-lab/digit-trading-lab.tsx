@@ -10,6 +10,10 @@ import ToggleSwitch from '@/components/shared_ui/toggle-switch/toggle-switch';
 import { contract_stages } from '@/constants/contract-stage';
 import { LogTypes } from '@/external/bot-skeleton/constants/messages';
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
+import {
+    CONNECTION_STATUS,
+    connectionStatus$,
+} from '@/external/bot-skeleton/services/api/observables/connection-status-stream';
 import { observer } from '@/external/bot-skeleton/utils';
 import { useOnClickOutside } from '@/hooks/useOnClickOutside';
 import { useStore } from '@/hooks/useStore';
@@ -214,6 +218,33 @@ import {
     sortMatchesScannerResults,
     TRADING_LAB_CONTRACT_TYPE_OPTIONS,
 } from './matches-tool-engine';
+import {
+    advanceOverUnderAutomation,
+    appendOverUnderDigit,
+    buildOverUnderScannerResults,
+    canExecuteOverUnderDecision,
+    clearInvalidOverUnderOverride,
+    createOverUnderAutomationState,
+    createOverUnderDistribution,
+    createOverUnderDistributionFromCounts,
+    evaluateOverUnderQualification,
+    getOverUnderAutoDuration,
+    getOverUnderMarketGroup,
+    getOverUnderResultKey,
+    isOverUnderCycleBoundary,
+    isOverUnderScannerMarketEnabled,
+    lockOverUnderOpportunity,
+    normalizeOverUnderAutoDurations,
+    OverUnderAutomationState,
+    OverUnderDistributionSnapshot,
+    OverUnderExecutionDecision,
+    OverUnderScannerResult,
+    OverUnderToolSide,
+    resetOverUnderCycleSession,
+    resolveOverUnderDisplayResult,
+    sortOverUnderScannerResults,
+    toggleOverUnderOverride,
+} from './over-under-tool-engine';
 import './digit-trading-lab.scss';
 
 // --------------- Types ---------------
@@ -465,6 +496,29 @@ type MatchesSequencePlan = {
     rankedBarrierResolved: boolean;
 };
 
+type OverUnderScannerMarketState = {
+    symbol: string;
+    displayName: string;
+    digits: number[];
+    counts: number[];
+    decimalPlaces: number;
+    revision: number;
+    hasFreshLiveTick: boolean;
+    lastTickEpoch: number | null;
+    subscriptionId: string | null;
+};
+
+type OverUnderScannerSelection = {
+    symbol: string;
+    displayName: string;
+    snapshot: OverUnderDistributionSnapshot;
+    lastDigit: number | null;
+};
+
+type OverUnderExecutionPlan = {
+    decision: OverUnderExecutionDecision;
+};
+
 // --------------- Drawer integration helpers ---------------
 // These emit the same observer events that XML bots use, so the RunPanel drawer
 // (Summary, Transactions, Journal tabs) shows lab trades just like a real bot.
@@ -520,6 +574,7 @@ const DigitTradingLabInner = () => {
     // Set after purchase, cleared on settlement or stop.
     const activeContractRef = useRef<Record<DigitContractType, { expiryEpoch: number | null; isTicks: boolean }>>({
         over_under: { expiryEpoch: null, isTicks: true },
+        over_under_tool: { expiryEpoch: null, isTicks: true },
         even_odd: { expiryEpoch: null, isTicks: true },
         matches_differs: { expiryEpoch: null, isTicks: true },
         matches_tool: { expiryEpoch: null, isTicks: true },
@@ -565,8 +620,16 @@ const DigitTradingLabInner = () => {
     const [matchesScannerResults, setMatchesScannerResults] = useState<MatchesScannerResult[]>([]);
     const [matchesScannerStatus, setMatchesScannerStatus] = useState<'idle' | 'loading' | 'scanning'>('idle');
     const [matchesScannerSelection, setMatchesScannerSelection] = useState<MatchesScannerSelection | null>(null);
+    const [overUnderScannerResults, setOverUnderScannerResults] = useState<OverUnderScannerResult[]>([]);
+    const [overUnderScannerStatus, setOverUnderScannerStatus] = useState<'idle' | 'loading' | 'scanning'>('idle');
+    const [overUnderScannerSelection, setOverUnderScannerSelection] = useState<OverUnderScannerSelection | null>(null);
+    const [overUnderLockedResult, setOverUnderLockedResult] = useState<OverUnderScannerResult | null>(null);
+    const [overUnderOverrideKey, setOverUnderOverrideKey] = useState<string | null>(null);
+    const [overUnderAutomationPhase, setOverUnderAutomationPhase] = useState<OverUnderAutomationState['phase']>('IDLE');
+    const [overUnderConnectionRevision, setOverUnderConnectionRevision] = useState(0);
     const [sessions, setSessions] = useState<Record<DigitContractType, SessionState>>({
         over_under: { ...DEFAULT_SESSION },
+        over_under_tool: { ...DEFAULT_SESSION },
         even_odd: { ...DEFAULT_SESSION },
         matches_differs: { ...DEFAULT_SESSION },
         matches_tool: { ...DEFAULT_SESSION },
@@ -578,6 +641,7 @@ const DigitTradingLabInner = () => {
     // ── Refs to avoid stale closures ──
     const configsRef = useRef(configs);
     const sessionsRef = useRef(sessions);
+    const contractTypeRef = useRef(contractType);
     const barrierRef = useRef(barrier);
     const barrierModeRef = useRef(barrierMode);
     const barrierRankRef = useRef(barrierRank);
@@ -589,6 +653,7 @@ const DigitTradingLabInner = () => {
     const quoteRevisionRef = useRef(0);
     const fastTradeRevisionRef = useRef<Record<DigitContractType, number>>({
         over_under: -1,
+        over_under_tool: -1,
         even_odd: -1,
         matches_differs: -1,
         matches_tool: -1,
@@ -598,6 +663,7 @@ const DigitTradingLabInner = () => {
     });
     const fastTriggerRevisionRef = useRef<Record<DigitContractType, number>>({
         over_under: 0,
+        over_under_tool: 0,
         even_odd: 0,
         matches_differs: 0,
         matches_tool: 0,
@@ -621,6 +687,7 @@ const DigitTradingLabInner = () => {
     const strategySignalLatchesRef = useRef<Record<string, boolean>>({});
     const continuousExecutionReadyRef = useRef<Record<DigitContractType, boolean>>({
         over_under: false,
+        over_under_tool: false,
         even_odd: false,
         matches_differs: false,
         matches_tool: false,
@@ -630,6 +697,7 @@ const DigitTradingLabInner = () => {
     });
     const continuousRecoveryAnalysisPendingRef = useRef<Record<DigitContractType, boolean>>({
         over_under: false,
+        over_under_tool: false,
         even_odd: false,
         matches_differs: false,
         matches_tool: false,
@@ -639,6 +707,7 @@ const DigitTradingLabInner = () => {
     });
     const continuousRecoveryAnalysisRevisionRef = useRef<Record<DigitContractType, number>>({
         over_under: -1,
+        over_under_tool: -1,
         even_odd: -1,
         matches_differs: -1,
         matches_tool: -1,
@@ -662,6 +731,7 @@ const DigitTradingLabInner = () => {
     const strategyOpenContractCountRef = useRef<Record<string, number>>({});
     const openContractCountRef = useRef<Record<DigitContractType, number>>({
         over_under: 0,
+        over_under_tool: 0,
         even_odd: 0,
         matches_differs: 0,
         matches_tool: 0,
@@ -692,7 +762,11 @@ const DigitTradingLabInner = () => {
     const manualSymbolRef = useRef<string | undefined>(chart_store?.symbol);
     useEffect(() => { configsRef.current = configs; }, [configs]);
     useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
-    useEffect(() => { barrierRef.current = barrier; }, [barrier]);
+    useEffect(() => {
+        contractTypeRef.current = contractType;
+    }, [contractType]);
+    useEffect(() => {
+        barrierRef.current = barrier; }, [barrier]);
     useEffect(() => { barrierModeRef.current = barrierMode; }, [barrierMode]);
     useEffect(() => { barrierRankRef.current = barrierRank; }, [barrierRank]);
     useEffect(() => { strategiesRef.current = strategies; }, [strategies]);
@@ -722,23 +796,31 @@ const DigitTradingLabInner = () => {
 
     // Unsubscribe refs per contract type
     const unsubRefs = useRef<Record<DigitContractType, (() => void) | null>>({
-        over_under: null, even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
+        over_under: null,
+        over_under_tool: null,
+        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
         strategy_builder: null,
     });
 
     // Running loop refs per contract type
     const runningLoopRef = useRef<Record<DigitContractType, boolean>>({
-        over_under: false, even_odd: false, matches_differs: false, matches_tool: false, rise_fall: false, only_ups_downs: false,
+        over_under: false,
+        over_under_tool: false,
+        even_odd: false, matches_differs: false, matches_tool: false, rise_fall: false, only_ups_downs: false,
         strategy_builder: false,
     });
 
     const runGenerationRef = useRef<Record<DigitContractType, number>>({
-        over_under: 0, even_odd: 0, matches_differs: 0, matches_tool: 0, rise_fall: 0, only_ups_downs: 0,
+        over_under: 0,
+        over_under_tool: 0,
+        even_odd: 0, matches_differs: 0, matches_tool: 0, rise_fall: 0, only_ups_downs: 0,
         strategy_builder: 0,
     });
     const runSequenceRef = useRef(0);
     const runContextRef = useRef<Record<DigitContractType, TradingLabRunContext | null>>({
-        over_under: null, even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
+        over_under: null,
+        over_under_tool: null,
+        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
         strategy_builder: null,
     });
     const isRunActive = useCallback((ct: DigitContractType, generation: number, runId?: string) => {
@@ -749,15 +831,21 @@ const DigitTradingLabInner = () => {
     }, []);
 
     const nextTradeTimerRef = useRef<Record<DigitContractType, ReturnType<typeof setTimeout> | null>>({
-        over_under: null, even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
+        over_under: null,
+        over_under_tool: null,
+        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
         strategy_builder: null,
     });
     const nextTradeDueAtRef = useRef<Record<DigitContractType, number | null>>({
-        over_under: null, even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
+        over_under: null,
+        over_under_tool: null,
+        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
         strategy_builder: null,
     });
     const runIntervalsRef = useRef<Record<DigitContractType, Set<ReturnType<typeof setInterval>>>>({
-        over_under: new Set(), even_odd: new Set(), matches_differs: new Set(), matches_tool: new Set(), rise_fall: new Set(),
+        over_under: new Set(),
+        over_under_tool: new Set(),
+        even_odd: new Set(), matches_differs: new Set(), matches_tool: new Set(), rise_fall: new Set(),
         only_ups_downs: new Set(), strategy_builder: new Set(),
     });
 
@@ -786,11 +874,15 @@ const DigitTradingLabInner = () => {
 
     // Purchase-in-flight guard per contract type (serializes proposal/buy at every speed)
     const purchaseInFlightRef = useRef<Record<DigitContractType, boolean>>({
-        over_under: false, even_odd: false, matches_differs: false, matches_tool: false, rise_fall: false, only_ups_downs: false,
+        over_under: false,
+        over_under_tool: false,
+        even_odd: false, matches_differs: false, matches_tool: false, rise_fall: false, only_ups_downs: false,
         strategy_builder: false,
     });
     const purchaseInFlightRunIdRef = useRef<Record<DigitContractType, string | null>>({
-        over_under: null, even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
+        over_under: null,
+        over_under_tool: null,
+        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
         strategy_builder: null,
     });
 
@@ -820,7 +912,9 @@ const DigitTradingLabInner = () => {
     // ── Entry condition refs for matches/differs ──
     // Tracks the previous digit count snapshot to detect changes
     const conditionSnapshotRef = useRef<Record<DigitContractType, DigitDistributionSnapshot | null>>({
-        over_under: null, even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
+        over_under: null,
+        over_under_tool: null,
+        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
         strategy_builder: null,
     });
     // For auto-mode: stores the resolved { symbol, barrier } when condition triggers
@@ -837,6 +931,40 @@ const DigitTradingLabInner = () => {
     const matchesSequenceAttemptsRef = useRef(0);
     const matchesLastTriggerRevisionRef = useRef(-1);
     const matchesSequencePlanRef = useRef<MatchesSequencePlan | null>(null);
+    const overUnderScannerCleanupRef = useRef<() => void>(() => {});
+    const overUnderScannerRecalculateRef = useRef<() => void>(() => {});
+    const overUnderScannerDataRef = useRef<Record<string, OverUnderScannerSelection>>({});
+    const overUnderOverrideKeyRef = useRef<string | null>(null);
+    const overUnderLockedResultRef = useRef<OverUnderScannerResult | null>(null);
+    const overUnderAutomationRef = useRef<OverUnderAutomationState>(createOverUnderAutomationState());
+    const overUnderAutomationByMarketRef = useRef<Record<string, OverUnderAutomationState>>({});
+    const overUnderExecutionPlanRef = useRef<OverUnderExecutionPlan | null>(null);
+    const overUnderDisconnectedRef = useRef(false);
+
+    useEffect(() => {
+        const subscription = connectionStatus$.subscribe(status => {
+            if (status === CONNECTION_STATUS.CLOSED) {
+                overUnderDisconnectedRef.current = true;
+                overUnderScannerCleanupRef.current();
+                overUnderScannerCleanupRef.current = () => {};
+                overUnderExecutionPlanRef.current = null;
+                overUnderLockedResultRef.current = null;
+                overUnderAutomationByMarketRef.current = {};
+                overUnderAutomationRef.current = createOverUnderAutomationState('INVALIDATED');
+                setOverUnderLockedResult(null);
+                setOverUnderScannerResults([]);
+                setOverUnderScannerSelection(null);
+                setOverUnderScannerStatus(configsRef.current.over_under_tool.overUnderAutoScan ? 'loading' : 'idle');
+                setOverUnderAutomationPhase('INVALIDATED');
+                return;
+            }
+            if (status === CONNECTION_STATUS.OPENED && overUnderDisconnectedRef.current) {
+                overUnderDisconnectedRef.current = false;
+                setOverUnderConnectionRevision(revision => revision + 1);
+            }
+        });
+        return () => subscription.unsubscribe();
+    }, []);
 
     useEffect(() => {
         let active = true;
@@ -1074,6 +1202,330 @@ const DigitTradingLabInner = () => {
         configs.matches_tool.matchesScannerTolerance,
     ]);
 
+    const overUnderAutoScan = configs.over_under_tool.overUnderAutoScan;
+    const overUnderAutoPurchase = configs.over_under_tool.overUnderAutoPurchase;
+    const overUnderMarketGroups = configs.over_under_tool.overUnderMarketGroups;
+    const overUnderMarkets = configs.over_under_tool.overUnderMarkets;
+
+    useEffect(() => {
+        overUnderScannerCleanupRef.current();
+        overUnderScannerCleanupRef.current = () => {};
+        overUnderScannerDataRef.current = {};
+        overUnderExecutionPlanRef.current = null;
+        overUnderLockedResultRef.current = null;
+        overUnderAutomationByMarketRef.current = {};
+        overUnderAutomationRef.current = createOverUnderAutomationState(overUnderAutoScan ? 'SCANNING' : 'IDLE');
+        setOverUnderLockedResult(null);
+        setOverUnderScannerSelection(null);
+        setOverUnderAutomationPhase(overUnderAutoScan ? 'SCANNING' : 'IDLE');
+        setOverUnderScannerResults([]);
+
+        if (!overUnderAutoScan || !api_base?.api) {
+            overUnderOverrideKeyRef.current = null;
+            overUnderLockedResultRef.current = null;
+            overUnderExecutionPlanRef.current = null;
+            overUnderAutomationByMarketRef.current = {};
+            overUnderAutomationRef.current = createOverUnderAutomationState('IDLE');
+            setOverUnderOverrideKey(null);
+            setOverUnderLockedResult(null);
+            setOverUnderScannerSelection(null);
+            setOverUnderAutomationPhase('IDLE');
+            setOverUnderScannerStatus('idle');
+            return;
+        }
+
+        let active = true;
+        let publishTimer: ReturnType<typeof setTimeout> | null = null;
+        const states: OverUnderScannerMarketState[] = [];
+        const statesBySymbol = new Map<string, OverUnderScannerMarketState>();
+        const resultMap = new Map<string, OverUnderScannerResult>();
+        let messageSubscription: { unsubscribe?: () => void } | null = null;
+        const requiredSampleSize = Math.max(1, Math.round(tickCount));
+        setOverUnderScannerStatus('loading');
+        const publish = () => {
+            if (!active || publishTimer) return;
+            publishTimer = setTimeout(() => {
+                publishTimer = null;
+                if (!active) return;
+                const ranked = sortOverUnderScannerResults(Array.from(resultMap.values()));
+                setOverUnderScannerResults(ranked);
+
+                const currentOverrideKey = overUnderOverrideKeyRef.current;
+                const validOverrideKey = clearInvalidOverUnderOverride(ranked, currentOverrideKey);
+                if (validOverrideKey !== currentOverrideKey) {
+                    overUnderOverrideKeyRef.current = validOverrideKey;
+                    setOverUnderOverrideKey(null);
+                }
+
+                const locked = overUnderLockedResultRef.current;
+                if (locked) {
+                    const current = ranked.find(
+                        result => getOverUnderResultKey(result) === getOverUnderResultKey(locked)
+                    );
+                    if (current) {
+                        overUnderLockedResultRef.current = current;
+                        setOverUnderLockedResult(current);
+                    } else {
+                        overUnderLockedResultRef.current = null;
+                        overUnderExecutionPlanRef.current = null;
+                        overUnderAutomationByMarketRef.current = {};
+                        overUnderAutomationRef.current = createOverUnderAutomationState('INVALIDATED');
+                        setOverUnderLockedResult(null);
+                        setOverUnderAutomationPhase('INVALIDATED');
+                    }
+                }
+
+                const selectedResult = resolveOverUnderDisplayResult(
+                    ranked,
+                    overUnderOverrideKeyRef.current,
+                    overUnderLockedResultRef.current
+                );
+                const selectedData = selectedResult ? overUnderScannerDataRef.current[selectedResult.symbol] : null;
+                if (selectedData) {
+                    setOverUnderScannerSelection(selectedData);
+                    if (
+                        contractTypeRef.current === 'over_under_tool' &&
+                        selectedMarketSymbolRef.current !== selectedResult.symbol
+                    ) {
+                        manualSymbolRef.current = selectedResult.symbol;
+                        selectedMarketSymbolRef.current = selectedResult.symbol;
+                        setSelectedMarketSymbol(selectedResult.symbol);
+                        chart_store?.onSymbolChange(selectedResult.symbol);
+                    }
+                } else {
+                    setOverUnderScannerSelection(null);
+                }
+            }, 250);
+        };
+
+        const updateResult = (state: OverUnderScannerMarketState) => {
+            const snapshot = createOverUnderDistributionFromCounts(
+                state.counts,
+                state.digits.length,
+                requiredSampleSize,
+                state.revision,
+                Date.now(),
+                state.hasFreshLiveTick
+            );
+            const selection: OverUnderScannerSelection = {
+                symbol: state.symbol,
+                displayName: state.displayName,
+                snapshot,
+                lastDigit: state.digits[state.digits.length - 1] ?? null,
+            };
+            overUnderScannerDataRef.current[state.symbol] = selection;
+
+            Array.from(resultMap.keys())
+                .filter(key => key.startsWith(`${state.symbol}:`))
+                .forEach(key => resultMap.delete(key));
+            buildOverUnderScannerResults(
+                state.symbol,
+                state.displayName,
+                snapshot,
+                configsRef.current.over_under_tool.overUnderScannerScope,
+                configsRef.current.over_under_tool.overUnderAutoBarriers
+            ).forEach(result => resultMap.set(getOverUnderResultKey(result), result));
+            publish();
+            return snapshot;
+        };
+
+        const appendDigit = (state: OverUnderScannerMarketState, digit: number) => {
+            appendOverUnderDigit(state.digits, state.counts, digit, requiredSampleSize);
+            state.revision += 1;
+            state.hasFreshLiveTick = true;
+            const snapshot = updateResult(state);
+            const locked = overUnderLockedResultRef.current;
+            if (!locked || locked.symbol !== state.symbol) return;
+
+            const config = configsRef.current.over_under_tool;
+            const automationKey = getOverUnderResultKey(locked);
+            const outcome = advanceOverUnderAutomation(
+                overUnderAutomationByMarketRef.current[automationKey] || overUnderAutomationRef.current,
+                digit,
+                snapshot,
+                config.overUnderAutoBarriers
+            );
+            overUnderAutomationByMarketRef.current[automationKey] = outcome.state;
+            overUnderAutomationRef.current = outcome.state;
+            setOverUnderAutomationPhase(outcome.state.phase);
+            if (outcome.state.phase === 'INVALIDATED') {
+                overUnderLockedResultRef.current = null;
+                overUnderExecutionPlanRef.current = null;
+                overUnderAutomationByMarketRef.current = {};
+                setOverUnderScannerResults([]);
+                setOverUnderLockedResult(null);
+                return;
+            }
+            if (
+                outcome.decision &&
+                config.overUnderAutoPurchase &&
+                runningLoopRef.current.over_under_tool &&
+                !purchaseInFlightRef.current.over_under_tool &&
+                !sessionsRef.current.over_under_tool.isWaitingForSettlement &&
+                !overUnderExecutionPlanRef.current
+            ) {
+                overUnderExecutionPlanRef.current = {
+                    decision: outcome.decision,
+                };
+                scheduleTrade('over_under_tool', runGenerationRef.current.over_under_tool, 0);
+            }
+        };
+
+        const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
+        const eligibleMarkets = digitMarkets.filter(market => {
+            const metadata = activeSymbols.find(symbol => symbol.symbol === market.symbol);
+            if (!metadata) return false;
+            return isOverUnderScannerMarketEnabled(metadata, overUnderMarketGroups, overUnderMarkets);
+        });
+
+        const subscribeMarket = async (market: { symbol: string; display_name: string }) => {
+            if (!active || !api_base?.api) return;
+            try {
+                const history: any = await api_base.api.send({
+                    ticks_history: market.symbol,
+                    end: 'latest',
+                    style: 'ticks',
+                    count: requiredSampleSize,
+                    adjust_start_time: 1,
+                });
+                if (!active || history?.error) return;
+                const rawPrecision =
+                    history?.pip_size ??
+                    history?.history?.pip_size ??
+                    (api_base?.pip_sizes as Record<string, number>)?.[market.symbol];
+                const parsedPrecision = Number(rawPrecision);
+                if (!Number.isInteger(parsedPrecision) || parsedPrecision < 0) return;
+                const decimalPlaces = parsedPrecision;
+                const prices: Array<number | string> = (history?.history?.prices || []).slice(-requiredSampleSize);
+                const digits = prices
+                    .map(quote => extractRawDigit(quote, decimalPlaces))
+                    .filter((digit): digit is number => digit !== null);
+                const counts = new Array(10).fill(0) as number[];
+                digits.forEach(digit => {
+                    counts[digit] += 1;
+                });
+                const times: number[] = (history?.history?.times || []).map((epoch: unknown) => Number(epoch));
+                const latestEpoch = times[times.length - 1];
+                const state: OverUnderScannerMarketState = {
+                    symbol: market.symbol,
+                    displayName: market.display_name,
+                    digits,
+                    counts,
+                    decimalPlaces,
+                    revision: 1,
+                    hasFreshLiveTick: false,
+                    lastTickEpoch: Number.isFinite(latestEpoch) ? latestEpoch : null,
+                    subscriptionId: null,
+                };
+                states.push(state);
+                statesBySymbol.set(state.symbol, state);
+                updateResult(state);
+
+                const subscription: any = await api_base.api.send({ ticks: market.symbol, subscribe: 1 });
+                const subscriptionId: string | null = subscription?.subscription?.id || null;
+                if (!active || subscription?.error) {
+                    if (subscriptionId) {
+                        void Promise.resolve(api_base.api.send({ forget: subscriptionId })).catch(() => undefined);
+                    }
+                    return;
+                }
+                state.subscriptionId = subscriptionId;
+                const acceptTick = (tick: any) => {
+                    if (!active || tick?.quote === undefined) return;
+                    const digit = extractRawDigit(tick.quote, state.decimalPlaces);
+                    if (digit === null) return;
+                    const epoch = Number(tick.epoch);
+                    if (Number.isFinite(epoch)) state.lastTickEpoch = epoch;
+                    appendDigit(state, digit);
+                };
+                const initialTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, subscription);
+                if (initialTick) {
+                    if (initialTick.subscriptionId) state.subscriptionId = initialTick.subscriptionId;
+                    acceptTick(initialTick.tick);
+                }
+            } catch {
+                // One unavailable market must not interrupt the other scanner workers.
+            }
+        };
+
+        const start = async () => {
+            messageSubscription =
+                api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
+                    if (!active || data?.msg_type !== 'tick') return;
+                    const symbol = data?.tick?.symbol || data?.echo_req?.ticks;
+                    if (typeof symbol !== 'string') return;
+                    const state = statesBySymbol.get(symbol);
+                    if (!state) return;
+                    const liveTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, data);
+                    if (!liveTick) return;
+                    if (liveTick.subscriptionId) state.subscriptionId = liveTick.subscriptionId;
+                    const digit = extractRawDigit(liveTick.tick.quote, state.decimalPlaces);
+                    if (digit === null) return;
+                    const epoch = Number(liveTick.tick.epoch);
+                    if (Number.isFinite(epoch)) state.lastTickEpoch = epoch;
+                    appendDigit(state, digit);
+                }) || null;
+            const concurrency = 4;
+            for (let index = 0; index < eligibleMarkets.length && active; index += concurrency) {
+                await Promise.all(eligibleMarkets.slice(index, index + concurrency).map(subscribeMarket));
+            }
+            if (active) setOverUnderScannerStatus('scanning');
+        };
+        const cleanup = () => {
+            if (!active) return;
+            active = false;
+            if (publishTimer) clearTimeout(publishTimer);
+            publishTimer = null;
+            messageSubscription?.unsubscribe?.();
+            messageSubscription = null;
+            states.forEach(state => {
+                if (state.subscriptionId && api_base?.api) {
+                    try {
+                        void Promise.resolve(api_base.api.send({ forget: state.subscriptionId })).catch(() => undefined);
+                    } catch {
+                        /* best effort */
+                    }
+                }
+                state.subscriptionId = null;
+                state.digits.length = 0;
+            });
+            states.length = 0;
+            statesBySymbol.clear();
+            resultMap.clear();
+            overUnderScannerDataRef.current = {};
+            overUnderScannerRecalculateRef.current = () => {};
+        };
+        overUnderScannerCleanupRef.current = cleanup;
+        overUnderScannerRecalculateRef.current = () => states.forEach(updateResult);
+        void start();
+        return cleanup;
+    }, [
+        chart_store,
+        digitMarkets,
+        overUnderAutoScan,
+        overUnderConnectionRevision,
+        overUnderMarketGroups,
+        overUnderMarkets,
+        scheduleTrade,
+        tickCount,
+    ]);
+
+    useEffect(() => {
+        overUnderExecutionPlanRef.current = null;
+        overUnderLockedResultRef.current = null;
+        overUnderAutomationByMarketRef.current = {};
+        overUnderAutomationRef.current = createOverUnderAutomationState(
+            configs.over_under_tool.overUnderAutoScan ? 'SCANNING' : 'IDLE'
+        );
+        setOverUnderLockedResult(null);
+        setOverUnderAutomationPhase(configs.over_under_tool.overUnderAutoScan ? 'SCANNING' : 'IDLE');
+        overUnderScannerRecalculateRef.current();
+    }, [
+        configs.over_under_tool.overUnderAutoScan,
+        configs.over_under_tool.overUnderAutoBarriers,
+        configs.over_under_tool.overUnderScannerScope,
+    ]);
+
     // ── Tick countdown re-render every second via common.server_time ──
     useEffect(() => {
         if (!common) return;
@@ -1129,6 +1581,28 @@ const DigitTradingLabInner = () => {
         }
     }, [chart_store]);
 
+    const selectOverUnderScannerResult = useCallback(
+        (result: OverUnderScannerResult) => {
+            if (configsRef.current.over_under_tool.overUnderAutoPurchase) return;
+            const nextKey = toggleOverUnderOverride(
+                overUnderOverrideKeyRef.current,
+                result,
+                configsRef.current.over_under_tool.overUnderAutoPurchase
+            );
+            overUnderOverrideKeyRef.current = nextKey;
+            setOverUnderOverrideKey(nextKey);
+            const nextResult = nextKey ? result : overUnderScannerResults[0] || result;
+            const selectedData = overUnderScannerDataRef.current[nextResult.symbol];
+            if (selectedData) setOverUnderScannerSelection(selectedData);
+            manualSymbolRef.current = nextResult.symbol;
+            selectedMarketSymbolRef.current = nextResult.symbol;
+            setSelectedMarketSymbol(nextResult.symbol);
+            chart_store?.onSymbolChange(nextResult.symbol);
+            updateConfig('over_under_tool', { prediction: nextResult.side });
+        },
+        [chart_store, overUnderScannerResults, updateConfig]
+    );
+
     useEffect(() => {
         const config = configs.matches_tool;
         if (
@@ -1161,6 +1635,49 @@ const DigitTradingLabInner = () => {
         matchesScannerResults,
         selectMatchesScannerMarket,
     ]);
+
+    useEffect(() => {
+        if (!overUnderAutoScan || !overUnderAutoPurchase || !sessions.over_under_tool.isRunning) return;
+        if (overUnderLockedResultRef.current) return;
+        if (purchaseInFlightRef.current.over_under_tool || sessionsRef.current.over_under_tool.isWaitingForSettlement)
+            return;
+        const next = overUnderScannerResults[0];
+        if (!next) {
+            overUnderAutomationRef.current = createOverUnderAutomationState('SCANNING');
+            setOverUnderAutomationPhase('SCANNING');
+            return;
+        }
+        overUnderLockedResultRef.current = next;
+        overUnderAutomationRef.current = lockOverUnderOpportunity(next);
+        overUnderAutomationByMarketRef.current = {
+            [getOverUnderResultKey(next)]: overUnderAutomationRef.current,
+        };
+        setOverUnderLockedResult(next);
+        setOverUnderAutomationPhase('WAITING_FOR_TRIGGER');
+        const selectedData = overUnderScannerDataRef.current[next.symbol];
+        if (selectedData) setOverUnderScannerSelection(selectedData);
+        if (contractTypeRef.current === 'over_under_tool') {
+            manualSymbolRef.current = next.symbol;
+            selectedMarketSymbolRef.current = next.symbol;
+            setSelectedMarketSymbol(next.symbol);
+            chart_store?.onSymbolChange(next.symbol);
+        }
+    }, [
+        chart_store,
+        overUnderAutoPurchase,
+        overUnderAutoScan,
+        overUnderScannerResults,
+        sessions.over_under_tool.isRunning,
+    ]);
+
+    const overUnderScannerSelectedSymbol = overUnderScannerSelection?.symbol || null;
+    useEffect(() => {
+        if (contractType !== 'over_under_tool' || !overUnderScannerSelectedSymbol) return;
+        manualSymbolRef.current = overUnderScannerSelectedSymbol;
+        selectedMarketSymbolRef.current = overUnderScannerSelectedSymbol;
+        setSelectedMarketSymbol(overUnderScannerSelectedSymbol);
+        chart_store?.onSymbolChange(overUnderScannerSelectedSymbol);
+    }, [chart_store, contractType, overUnderScannerSelectedSymbol]);
 
     const updateStrategies = useCallback((updater: (current: StrategyRule[]) => StrategyRule[]) => {
         strategyAutoScannerCleanupRef.current();
@@ -1981,7 +2498,7 @@ const DigitTradingLabInner = () => {
             strategiesRef.current,
             strategyExecutionSettingsRef.current,
         ).some(strategy => strategy.conditionGroups.some(group => (group.tradeActions?.length || 0) > 1));
-        const canOverlapContracts = ct === 'matches_tool'
+        const canOverlapContracts = ct === 'matches_tool' || ct === 'over_under_tool'
             ? false
             : ct === 'strategy_builder'
                 ? isMultipleStrategies || (
@@ -2005,6 +2522,81 @@ const DigitTradingLabInner = () => {
             emitError('Trading Lab is waiting for a selected market. Choose a market and start again.');
             if (!isFast) scheduleTrade(ct, generation, 250);
             return;
+        }
+
+        if (ct === 'over_under_tool') {
+            if (config.overUnderAutoPurchase) {
+                const plan = overUnderExecutionPlanRef.current;
+                if (!plan) return;
+                const scannerData = overUnderScannerDataRef.current[plan.decision.symbol];
+                if (
+                    !scannerData ||
+                    !overUnderLockedResultRef.current ||
+                    !canExecuteOverUnderDecision(
+                        plan.decision,
+                        overUnderAutomationRef.current,
+                        scannerData.snapshot,
+                        config.overUnderAutoBarriers,
+                        {
+                            autoScan: config.overUnderAutoScan,
+                            autoPurchase: config.overUnderAutoPurchase,
+                            startActive: isRunActive(ct, generation, runId),
+                            cycleOpen:
+                                (config.takeProfit <= 0 || session.sessionPnl < config.takeProfit) &&
+                                (config.stopLoss <= 0 || session.sessionPnl > -config.stopLoss),
+                            feedCurrent: scannerData.snapshot.ready,
+                            orderInFlight: purchaseInFlightRef.current[ct],
+                            lockedSymbol: overUnderLockedResultRef.current?.symbol || null,
+                            lockedSide: overUnderLockedResultRef.current?.side || null,
+                        }
+                    )
+                ) {
+                    overUnderExecutionPlanRef.current = null;
+                    overUnderLockedResultRef.current = null;
+                    overUnderAutomationByMarketRef.current = {};
+                    overUnderAutomationRef.current = createOverUnderAutomationState('INVALIDATED');
+                    setOverUnderLockedResult(null);
+                    setOverUnderAutomationPhase('INVALIDATED');
+                    return;
+                }
+                tradeSymbol = plan.decision.symbol;
+                prediction = plan.decision.prediction;
+                currentBarrier = plan.decision.barrier;
+                const marketMetadata = (
+                    api_base.active_symbols as Array<Record<string, unknown>> | undefined
+                )?.find(market => market.symbol === plan.decision.symbol);
+                if (!marketMetadata) {
+                    overUnderScannerCleanupRef.current();
+                    overUnderScannerCleanupRef.current = () => {};
+                    overUnderExecutionPlanRef.current = null;
+                    overUnderLockedResultRef.current = null;
+                    overUnderAutomationByMarketRef.current = {};
+                    overUnderAutomationRef.current = createOverUnderAutomationState('INVALIDATED');
+                    setOverUnderScannerResults([]);
+                    setOverUnderScannerSelection(null);
+                    setOverUnderConnectionRevision(revision => revision + 1);
+                    setOverUnderLockedResult(null);
+                    setOverUnderAutomationPhase('INVALIDATED');
+                    return;
+                }
+                const automaticDuration = getOverUnderAutoDuration(marketMetadata, config.overUnderAutoDurations);
+                if (automaticDuration === null) {
+                    overUnderExecutionPlanRef.current = null;
+                    overUnderLockedResultRef.current = null;
+                    overUnderAutomationByMarketRef.current = {};
+                    overUnderAutomationRef.current = createOverUnderAutomationState('INVALIDATED');
+                    setOverUnderLockedResult(null);
+                    setOverUnderAutomationPhase('INVALIDATED');
+                    return;
+                }
+                tradeDuration = automaticDuration;
+                tradeDurationUnit = 't';
+                overUnderExecutionPlanRef.current = null;
+            } else {
+                currentBarrier = config.overUnderManualBarrier;
+                tradeDuration = config.purchaseDuration;
+                tradeDurationUnit = config.durationUnit;
+            }
         }
 
         if (ct === 'matches_tool') {
@@ -2365,7 +2957,9 @@ const DigitTradingLabInner = () => {
             }
         }
 
-        if (ct !== 'strategy_builder' && config.entryPoint.enabled && !(isContinuous && continuousExecutionReadyRef.current[ct])) {
+        if (ct !== 'strategy_builder' &&
+                !(ct === 'over_under_tool' && config.overUnderAutoPurchase) &&
+                config.entryPoint.enabled && !(isContinuous && continuousExecutionReadyRef.current[ct])) {
             const entryPointMatched = await evaluateFixedEntryPoint(ct, tradeSymbol, config);
             if (!isRunActive(ct, generation, runId)) {
                 if (strategyResolutionReserved) releaseStrategyReservation();
@@ -2498,10 +3092,22 @@ const DigitTradingLabInner = () => {
             try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
             updateSession(ct, { isRunning: false, isWaitingForSettlement: false });
             emitError(`Digit Lab purchase failed: ${result?.error || 'Unknown error'}`);
+            if (ct === 'over_under_tool') {
+                overUnderExecutionPlanRef.current = null;
+                overUnderAutomationRef.current = createOverUnderAutomationState('STOPPED');
+                setOverUnderAutomationPhase('STOPPED');
+            }
             return;
         }
 
         if (ct === 'matches_tool') matchesSequenceAttemptsRef.current += 1;
+        if (ct === 'over_under_tool' && config.overUnderAutoPurchase) {
+            overUnderAutomationRef.current = {
+                ...overUnderAutomationRef.current,
+                phase: 'WAITING_FOR_RESULT',
+            };
+            setOverUnderAutomationPhase('WAITING_FOR_RESULT');
+        }
 
         try { run_panel?.setHasOpenContract(true); } catch { /* non-critical */ }
         openContractCountRef.current[ct] += 1;
@@ -2802,6 +3408,10 @@ const DigitTradingLabInner = () => {
                     latestConfig.executionMode,
                     mmCycleJustReset,
                 );
+                const overUnderCycleBoundary =
+                    ct === 'over_under_tool' &&
+                    isOverUnderCycleBoundary(latestConfig.overUnderAutoPurchase, shouldStop, stopReason);
+                const mustStop = shouldStop && !overUnderCycleBoundary;
 
                 if (resumeAnalysisAfterCycleReset) {
                     continuousExecutionReadyRef.current[ct] = false;
@@ -2960,7 +3570,7 @@ const DigitTradingLabInner = () => {
                     return;
                 }
 
-                if (shouldStop) {
+                if (mustStop) {
                     runningLoopRef.current[ct] = false;
                     newSession.isRunning = false;
                     try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
@@ -2969,11 +3579,33 @@ const DigitTradingLabInner = () => {
 
                 // Calculate next stake using latest balance
                 const bal = settlementBalance;
-                if (!shouldStop && runningLoopRef.current[ct]) {
+                if (!mustStop && runningLoopRef.current[ct]) {
                     const actualNext = calculateNextStake(latestConfig, newSession, bal);
                     newSession.currentStake = actualNext;
                 } else {
                     newSession.currentStake = latestConfig.baseStake;
+                }
+
+                if (ct === 'over_under_tool' && latestConfig.overUnderAutoPurchase) {
+                    overUnderExecutionPlanRef.current = null;
+                    if (overUnderCycleBoundary) {
+                        Object.assign(newSession, resetOverUnderCycleSession(newSession, latestConfig.baseStake));
+                        overUnderLockedResultRef.current = null;
+                        overUnderAutomationByMarketRef.current = {};
+                        overUnderAutomationRef.current = createOverUnderAutomationState('SCANNING');
+                        setOverUnderScannerResults([]);
+                        setOverUnderLockedResult(null);
+                        setOverUnderAutomationPhase('SCANNING');
+                        overUnderScannerRecalculateRef.current();
+                        safeEmit('ui.log.notify', { message: `${stopReason}. Starting a fresh Over/Under cycle.` });
+                    } else if (!mustStop && overUnderLockedResultRef.current) {
+                        overUnderAutomationRef.current = lockOverUnderOpportunity(overUnderLockedResultRef.current);
+                        overUnderAutomationByMarketRef.current = {
+                            [getOverUnderResultKey(overUnderLockedResultRef.current)]:
+                                overUnderAutomationRef.current,
+                        };
+                        setOverUnderAutomationPhase('WAITING_FOR_TRIGGER');
+                    }
                 }
 
                 if (ct === 'matches_tool') {
@@ -3007,12 +3639,13 @@ const DigitTradingLabInner = () => {
                 // Auto-fire after settlement unless fixed-stake fast mode already pre-scheduled.
                 const latestSpeed = configsRef.current[ct].tickSpeed;
                 if (
-                    !shouldStop &&
+                    !mustStop &&
                     runningLoopRef.current[ct] &&
                     (
-                        !canOverlapContracts ||
-                        routedActionArmed ||
-                        latestConfig.executionMode === 'continuous_recovery_analysis'
+                        !(ct === 'over_under_tool' && latestConfig.overUnderAutoPurchase) &&
+                        (!canOverlapContracts ||
+                            routedActionArmed ||
+                            latestConfig.executionMode === 'continuous_recovery_analysis')
                     ) &&
                     latestSpeed !== 'fast'
                 ) {
@@ -3133,6 +3766,16 @@ const DigitTradingLabInner = () => {
             matchesLastTriggerRevisionRef.current = selectedScannerData?.snapshot.revision ?? quoteRevisionRef.current;
             matchesSequencePlanRef.current = null;
         }
+        if (ct === 'over_under_tool') {
+            overUnderExecutionPlanRef.current = null;
+            overUnderLockedResultRef.current = null;
+            overUnderAutomationByMarketRef.current = {};
+            overUnderAutomationRef.current = createOverUnderAutomationState(
+                config.overUnderAutoPurchase ? 'SCANNING' : 'IDLE'
+            );
+            setOverUnderLockedResult(null);
+            setOverUnderAutomationPhase(config.overUnderAutoPurchase ? 'SCANNING' : 'IDLE');
+        }
         if (ct === 'strategy_builder') {
             lastStrategySignalRef.current = {};
             pendingStrategySignalsRef.current = [];
@@ -3197,7 +3840,7 @@ const DigitTradingLabInner = () => {
             if (txHandler) { observer.unregister('bot.contract', txHandler); observer.register('bot.contract', txHandler); }
         } catch { /* non-critical */ }
 
-        if (config.tickSpeed !== 'fast') {
+        if (config.tickSpeed !== 'fast' && !(ct === 'over_under_tool' && config.overUnderAutoPurchase)) {
             scheduleTrade(ct, generation, getTickDelay(config.tickSpeed));
         }
     }, [client.balance, run_panel, scheduleTrade, summary_card, transactions]);
@@ -3246,6 +3889,14 @@ const DigitTradingLabInner = () => {
         if (ct === 'matches_tool') {
             matchesLastTriggerRevisionRef.current = -1;
             matchesSequencePlanRef.current = null;
+        }
+        if (ct === 'over_under_tool') {
+            overUnderExecutionPlanRef.current = null;
+            overUnderLockedResultRef.current = null;
+            overUnderAutomationByMarketRef.current = {};
+            overUnderAutomationRef.current = createOverUnderAutomationState('STOPPED');
+            setOverUnderLockedResult(null);
+            setOverUnderAutomationPhase('STOPPED');
         }
         if (ct === 'matches_differs') {
             autoScannerCleanupRef.current();
@@ -4185,6 +4836,46 @@ const DigitTradingLabInner = () => {
                         />
                     </>
                 )}
+                {contractType === 'over_under_tool' && (
+                    <>
+                        <OverUnderToolWorkspace
+                            config={configs.over_under_tool}
+                            tickCount={tickCount}
+                            digits={streamDigits}
+                            streamLatestDigit={streamLatestDigit}
+                            streamSymbol={streamSymbol}
+                            markets={digitMarkets}
+                            marketMetadataRevision={overUnderConnectionRevision}
+                            scannerResults={overUnderScannerResults}
+                            scannerStatus={overUnderScannerStatus}
+                            selectedScannerSnapshot={overUnderScannerSelection}
+                            lockedResult={overUnderLockedResult}
+                            overrideKey={overUnderOverrideKey}
+                            automationPhase={overUnderAutomationPhase}
+                            isRunning={sessions.over_under_tool.isRunning}
+                            onConfigChange={patch => {
+                                if (
+                                    patch.overUnderAutoPurchase === false &&
+                                    sessionsRef.current.over_under_tool.isRunning
+                                ) {
+                                    stopTrading('over_under_tool');
+                                }
+                                updateConfig('over_under_tool', patch);
+                            }}
+                            onSelectScannerResult={selectOverUnderScannerResult}
+                        />
+                        <OverUnderToolTradingControls
+                            config={configs.over_under_tool}
+                            session={sessions.over_under_tool}
+                            updateConfig={patch => updateConfig('over_under_tool', patch)}
+                            startTrading={() => startTrading('over_under_tool')}
+                            stopTrading={() => stopTrading('over_under_tool')}
+                            resetSession={() => resetSession('over_under_tool')}
+                            contractInfo={activeContractRef.current.over_under_tool}
+                            serverTimeEpoch={serverTimeEpoch}
+                        />
+                    </>
+                )}
                 {contractType === 'even_odd' && (
                     <>
                         <EvenOddPanel quotes={quotes} decimalPlaces={streamDecimalPlaces} tickCount={tickCount} />
@@ -5094,6 +5785,9 @@ const MatchesMarketGroupSelector = ({
     disabled,
     onEnabledChange,
     onMarketChange,
+    duration,
+    durationDisabled,
+    onDurationChange,
 }: {
     label: string;
     enabled: boolean;
@@ -5102,6 +5796,9 @@ const MatchesMarketGroupSelector = ({
     disabled: boolean;
     onEnabledChange: (enabled: boolean) => void;
     onMarketChange: (symbol: string, enabled: boolean) => void;
+    duration?: number;
+    durationDisabled?: boolean;
+    onDurationChange?: (duration: number) => void;
 }) => {
     const [open, setOpen] = useState(false);
     const selectedCount = markets.filter(market => marketSelections[market.symbol] !== false).length;
@@ -5126,6 +5823,23 @@ const MatchesMarketGroupSelector = ({
                         </span>
                     </span>
                 </label>
+                {duration !== undefined && onDurationChange && (
+                    <label className='dtl__over-under-duration'>
+                        <span>Auto duration</span>
+                        <input
+                            type='number'
+                            min={1}
+                            max={10}
+                            step={1}
+                            value={duration}
+                            disabled={durationDisabled ?? disabled}
+                            onChange={event =>
+                                onDurationChange(Math.min(10, Math.max(1, Math.round(Number(event.target.value) || 1))))
+                            }
+                        />
+                        <span>ticks</span>
+                    </label>
+                )}
                 <button
                     type='button'
                     className='dtl__matches-market-group-toggle'
@@ -5161,7 +5875,8 @@ const MatchesMarketGroupSelector = ({
     );
 };
 
-const MatchesRankCard = ({ label, digit, percentage }: { label: string; digit: number | null; percentage: number | null }) => (
+const MatchesRankCard = ({ label, digit, percentage }: { label: string; digit: number | null; percentage: number | null;
+}) => (
     <div className='dtl__matches-rank-card'>
         <span className='dtl__matches-rank-label'>{label}</span>
         <span className='dtl__matches-rank-digit'>{digit ?? '–'}</span>
@@ -5170,7 +5885,361 @@ const MatchesRankCard = ({ label, digit, percentage }: { label: string; digit: n
 );
 
 // --------------- Matches/Differs Panel (unchanged) ---------------
-const MatchesDiffersPanel = ({ quotes, decimalPlaces, tickCount, barrier }: { quotes: number[]; decimalPlaces: number | null; tickCount: number; barrier: number }) => {
+const OVER_UNDER_BARRIER_OPTIONS: Array<{ key: keyof ContractTypeConfig['overUnderAutoBarriers']; label: string }> = [
+    { key: 'over_2', label: 'Over 2' },
+    { key: 'over_3', label: 'Over 3' },
+    { key: 'over_4', label: 'Over 4' },
+    { key: 'under_7', label: 'Under 7' },
+    { key: 'under_6', label: 'Under 6' },
+    { key: 'under_5', label: 'Under 5' },
+];
+
+const OverUnderToolWorkspace = ({
+    config,
+    tickCount,
+    digits,
+    streamLatestDigit,
+    streamSymbol,
+    markets,
+    marketMetadataRevision,
+    scannerResults,
+    scannerStatus,
+    selectedScannerSnapshot,
+    lockedResult,
+    overrideKey,
+    automationPhase,
+    isRunning,
+    onConfigChange,
+    onSelectScannerResult,
+}: {
+    config: ContractTypeConfig;
+    tickCount: number;
+    digits: number[];
+    streamLatestDigit: number | null;
+    streamSymbol?: string;
+    markets: { symbol: string; display_name: string }[];
+    marketMetadataRevision: number;
+    scannerResults: OverUnderScannerResult[];
+    scannerStatus: 'idle' | 'loading' | 'scanning';
+    selectedScannerSnapshot: OverUnderScannerSelection | null;
+    lockedResult: OverUnderScannerResult | null;
+    overrideKey: string | null;
+    automationPhase: OverUnderAutomationState['phase'];
+    isRunning: boolean;
+    onConfigChange: (patch: Partial<ContractTypeConfig>) => void;
+    onSelectScannerResult: (result: OverUnderScannerResult) => void;
+}) => {
+    const manualDigits = useMemo(() => digits.slice(-tickCount), [digits, tickCount]);
+    const useScannerSnapshot = config.overUnderAutoScan && Boolean(selectedScannerSnapshot);
+    const distribution = useMemo(
+        () =>
+            useScannerSnapshot && selectedScannerSnapshot
+                ? selectedScannerSnapshot.snapshot
+                : createOverUnderDistribution(manualDigits, tickCount, manualDigits.length, Date.now(), true),
+        [manualDigits, selectedScannerSnapshot, tickCount, useScannerSnapshot]
+    );
+    const latestDigit = useScannerSnapshot
+        ? (selectedScannerSnapshot?.lastDigit ?? null)
+        : (streamLatestDigit ?? manualDigits[manualDigits.length - 1] ?? null);
+    const selectedName = useScannerSnapshot
+        ? selectedScannerSnapshot?.displayName
+        : markets.find(market => market.symbol === streamSymbol)?.display_name || streamSymbol || 'Selected market';
+    const qualification = evaluateOverUnderQualification(distribution);
+    const marketsByGroup = useMemo(() => {
+        void marketMetadataRevision;
+        const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
+        const grouped = Object.fromEntries(MATCHES_MARKET_GROUP_OPTIONS.map(option => [option.value, []])) as Record<
+            string,
+            { symbol: string; display_name: string }[]
+        >;
+        markets.forEach(market => {
+            const metadata = activeSymbols.find(symbol => symbol.symbol === market.symbol);
+            if (!metadata) return;
+            const group = getOverUnderMarketGroup(metadata);
+            if (grouped[group]) grouped[group].push(market);
+        });
+        Object.values(grouped).forEach(groupMarkets =>
+            groupMarkets.sort((left, right) => left.display_name.localeCompare(right.display_name))
+        );
+        return grouped;
+    }, [marketMetadataRevision, markets]);
+    const updateGroup = (group: string, enabled: boolean) =>
+        onConfigChange({
+            overUnderMarketGroups: { ...config.overUnderMarketGroups, [group]: enabled },
+        });
+    const updateMarket = (symbol: string, enabled: boolean) =>
+        onConfigChange({
+            overUnderMarkets: { ...config.overUnderMarkets, [symbol]: enabled },
+        });
+    const updateDuration = (group: string, duration: number) =>
+        onConfigChange({
+            overUnderAutoDurations: normalizeOverUnderAutoDurations({
+                ...config.overUnderAutoDurations,
+                [group]: duration,
+            }),
+        });
+    const selectedResult =
+        lockedResult ||
+        scannerResults.find(result => `${result.symbol}:${result.side}` === overrideKey) ||
+        scannerResults[0];
+
+    return (
+        <>
+            <CollapsibleCard
+                title='Over / Under Analysis'
+                subtitle={`${selectedName || 'Selected market'} · ${distribution.sampleSize} of ${tickCount} ticks`}
+            >
+                <div className='dtl__over-under-analysis-grid'>
+                    <div
+                        className={classNames('dtl__over-under-analysis-side', {
+                            'dtl__over-under-analysis-side--qualified': qualification?.baseOver,
+                        })}
+                    >
+                        <Text size='s' weight='bold' color='prominent'>
+                            Over
+                        </Text>
+                        <span>Digits 0–3 ≤ 9.6%</span>
+                        <strong>{qualification?.baseOver ? 'Qualified' : 'Not qualified'}</strong>
+                        <span>Score {qualification ? `${qualification.overBaseScore.toFixed(2)}%` : '—'}</span>
+                        <span>Current trigger {qualification?.baseOver ? qualification.baseOverTrigger : '—'}</span>
+                    </div>
+                    <div
+                        className={classNames('dtl__over-under-analysis-side', {
+                            'dtl__over-under-analysis-side--qualified': qualification?.baseUnder,
+                        })}
+                    >
+                        <Text size='s' weight='bold' color='prominent'>
+                            Under
+                        </Text>
+                        <span>Digits 6–9 ≤ 9.6%</span>
+                        <strong>{qualification?.baseUnder ? 'Qualified' : 'Not qualified'}</strong>
+                        <span>Score {qualification ? `${qualification.underBaseScore.toFixed(2)}%` : '—'}</span>
+                        <span>Current trigger {qualification?.baseUnder ? qualification.baseUnderTrigger : '—'}</span>
+                    </div>
+                </div>
+                {(lockedResult || isRunning) && (
+                    <div className='dtl__over-under-state' role='status'>
+                        <span>
+                            {lockedResult
+                                ? `Locked: ${lockedResult.displayName} · ${lockedResult.side.toUpperCase()}`
+                                : 'No active market lock'}
+                        </span>
+                        <span>{automationPhase.replace(/_/g, ' ')}</span>
+                    </div>
+                )}
+            </CollapsibleCard>
+
+            <CollapsibleCard
+                title='Live Digit Distribution'
+                subtitle={`${distribution.sampleSize} of ${tickCount} ticks`}
+            >
+                <div className='dtl__over-under-digit-grid'>
+                    {distribution.percentages.map((percentage, digit) => (
+                        <div
+                            key={digit}
+                            className={classNames('dtl__over-under-digit', {
+                                'dtl__over-under-digit--latest': latestDigit === digit,
+                            })}
+                        >
+                            <strong>{digit}</strong>
+                            <span>{percentage.toFixed(2)}%</span>
+                            <small>{distribution.counts[digit]} ticks</small>
+                        </div>
+                    ))}
+                </div>
+            </CollapsibleCard>
+
+            <CollapsibleCard
+                title='Auto Market Scan'
+                subtitle={config.overUnderAutoScan ? 'Continuous scanning active' : 'Scanning is off'}
+            >
+                <div className='dtl__over-under-toggle-row'>
+                    <label className='dtl__strategy-auto-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.overUnderAutoScan}
+                            disabled={config.overUnderAutoPurchase}
+                            onChange={event => onConfigChange({ overUnderAutoScan: event.target.checked })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Auto Scan</span>
+                    </label>
+                    <label className='dtl__strategy-auto-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.overUnderAutoPurchase}
+                            onChange={event =>
+                                onConfigChange({
+                                    overUnderAutoPurchase: event.target.checked,
+                                    ...(event.target.checked ? { overUnderAutoScan: true } : {}),
+                                })
+                            }
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Auto Purchase</span>
+                    </label>
+                    <DropdownField
+                        label='Scanner Side'
+                        value={config.overUnderScannerScope}
+                        options={[
+                            { value: 'over', label: 'Over' },
+                            { value: 'under', label: 'Under' },
+                            { value: 'both', label: 'Both' },
+                        ]}
+                        onChange={value =>
+                            onConfigChange({
+                                overUnderScannerScope: value as ContractTypeConfig['overUnderScannerScope'],
+                            })
+                        }
+                    />
+                </div>
+                {config.overUnderAutoScan && (
+                    <>
+                        <div className='dtl__over-under-results' aria-live='polite'>
+                            {scannerResults.map(result => {
+                                const key = `${result.symbol}:${result.side}`;
+                                const isOverride = overrideKey === key;
+                                const isLocked =
+                                    lockedResult?.symbol === result.symbol && lockedResult.side === result.side;
+                                return (
+                                    <button
+                                        type='button'
+                                        key={key}
+                                        className={classNames('dtl__over-under-result', {
+                                            'dtl__over-under-result--selected':
+                                                selectedResult?.symbol === result.symbol &&
+                                                selectedResult.side === result.side,
+                                        })}
+                                        disabled={config.overUnderAutoPurchase}
+                                        onClick={() => onSelectScannerResult(result)}
+                                    >
+                                        <span className='dtl__over-under-result-rank'>#{result.rank}</span>
+                                        <span className='dtl__over-under-result-market'>
+                                            <strong>{result.displayName}</strong>
+                                            <small>{result.symbol}</small>
+                                        </span>
+                                        <span
+                                            className={`dtl__over-under-result-side dtl__over-under-result-side--${result.side}`}
+                                        >
+                                            {result.side.toUpperCase()}
+                                        </span>
+                                        <span>Digits {result.watchedDigits.join(', ')}</span>
+                                        <span>
+                                            {result.watchedPercentages.map(value => `${value.toFixed(2)}%`).join(' · ')}
+                                        </span>
+                                        <span>Score {result.score.toFixed(2)}%</span>
+                                        <span>
+                                            {result.eligibleBarriers.map(item => item.replace('_', ' ')).join(', ')}
+                                        </span>
+                                        {isOverride && <span className='dtl__over-under-badge'>Override</span>}
+                                        {isLocked && <span className='dtl__over-under-badge'>Locked</span>}
+                                    </button>
+                                );
+                            })}
+                            {!scannerResults.length && (
+                                <Text size='xs' color='less-prominent'>
+                                    {scannerStatus === 'loading'
+                                        ? 'Loading complete market histories…'
+                                        : 'Scanning for qualified Over/Under opportunities…'}
+                                </Text>
+                            )}
+                        </div>
+                        <MatchesToolFold
+                            title='Market Categories'
+                            subtitle={`${MATCHES_MARKET_GROUP_OPTIONS.filter(option => config.overUnderMarketGroups[option.value] !== false).length} of ${MATCHES_MARKET_GROUP_OPTIONS.length} categories selected`}
+                        >
+                            <div className='dtl__matches-category-grid'>
+                                {MATCHES_MARKET_GROUP_OPTIONS.map(option => (
+                                    <MatchesMarketGroupSelector
+                                        key={option.value}
+                                        label={option.label}
+                                        enabled={config.overUnderMarketGroups[option.value] !== false}
+                                        markets={marketsByGroup[option.value] || []}
+                                        marketSelections={config.overUnderMarkets}
+                                        disabled={isRunning && config.overUnderAutoPurchase}
+                                        duration={config.overUnderAutoDurations[option.value] ?? 1}
+                                        durationDisabled={false}
+                                        onEnabledChange={enabled => updateGroup(option.value, enabled)}
+                                        onMarketChange={updateMarket}
+                                        onDurationChange={duration => updateDuration(option.value, duration)}
+                                    />
+                                ))}
+                            </div>
+                        </MatchesToolFold>
+                    </>
+                )}
+            </CollapsibleCard>
+
+            <CollapsibleCard
+                title='Over / Under Trading Configuration'
+                subtitle={config.overUnderAutoPurchase ? 'Automated barriers' : 'Manual contract selection'}
+            >
+                <div className='dtl__over-under-config'>
+                    <div>
+                        <Text size='xs' weight='bold' color='less-prominent'>
+                            MANUAL TRADING
+                        </Text>
+                        <div className='dtl__prediction-group'>
+                            {(['over', 'under'] as OverUnderToolSide[]).map(side => (
+                                <button
+                                    type='button'
+                                    key={side}
+                                    className={classNames('dtl__prediction-btn', {
+                                        'dtl__prediction-btn--active': config.prediction === side,
+                                    })}
+                                    onClick={() => onConfigChange({ prediction: side })}
+                                >
+                                    {side === 'over' ? 'Over' : 'Under'}
+                                </button>
+                            ))}
+                        </div>
+                        <NumberField
+                            label='Manual Barrier'
+                            value={config.overUnderManualBarrier}
+                            onChange={value =>
+                                onConfigChange({ overUnderManualBarrier: Math.min(9, Math.max(0, Math.round(value))) })
+                            }
+                            min={0}
+                            max={9}
+                            step={1}
+                        />
+                    </div>
+                    <div>
+                        <Text size='xs' weight='bold' color='less-prominent'>
+                            AUTO PURCHASE BARRIERS
+                        </Text>
+                        <div className='dtl__over-under-barriers'>
+                            {OVER_UNDER_BARRIER_OPTIONS.map(option => (
+                                <label key={option.key}>
+                                    <input
+                                        type='checkbox'
+                                        checked={config.overUnderAutoBarriers[option.key]}
+                                        onChange={event =>
+                                            onConfigChange({
+                                                overUnderAutoBarriers: {
+                                                    ...config.overUnderAutoBarriers,
+                                                    [option.key]: event.target.checked,
+                                                },
+                                            })
+                                        }
+                                    />
+                                    <span>{option.label}</span>
+                                    {(option.key === 'over_4' || option.key === 'under_5') && (
+                                        <small>optional · added digit ≤ 9.4%</small>
+                                    )}
+                                </label>
+                            ))}
+                        </div>
+                    </div>
+                </div>
+            </CollapsibleCard>
+        </>
+    );
+};
+
+// --------------- Matches/Differs Panel (unchanged) ---------------
+const MatchesDiffersPanel = ({ quotes, decimalPlaces, tickCount, barrier }: { quotes: number[]; decimalPlaces: number | null; tickCount: number; barrier: number;
+}) => {
     const [consecutiveCount, setConsecutiveCount] = useState(0);
     const [currentType, setCurrentType] = useState<'matches' | 'differs' | null>(null);
     const lastProcessedRef = useRef<number | null>(null);
@@ -8729,6 +9798,304 @@ const DropdownField: React.FC<{
                 )}
             </div>
         </div>
+    );
+};
+
+// --------------- Main Export ---------------
+const OverUnderToolTradingControls = ({
+    config,
+    session,
+    updateConfig,
+    startTrading,
+    stopTrading,
+    resetSession,
+    contractInfo,
+    serverTimeEpoch,
+}: {
+    config: ContractTypeConfig;
+    session: SessionState;
+    updateConfig: (patch: Partial<ContractTypeConfig>) => void;
+    startTrading: () => void;
+    stopTrading: () => void;
+    resetSession: () => void;
+    contractInfo: { expiryEpoch: number | null; isTicks: boolean };
+    serverTimeEpoch: number | null;
+}) => {
+    const pnlColor = session.sessionPnl > 0 ? '#22c55e' : session.sessionPnl < 0 ? '#f87171' : 'var(--text-prominent)';
+    const mmDescription = getMmDescription(config.mmType);
+    return (
+        <>
+            <CollapsibleCard
+                title='Trade Settings'
+                subtitle={
+                    config.overUnderAutoPurchase
+                        ? 'Manual duration remains separate from group auto durations'
+                        : 'Manual execution settings'
+                }
+            >
+                <div className='dtl__mm-row'>
+                    <DropdownField
+                        label='Stake Mode'
+                        value={config.stakeMode}
+                        options={STAKE_MODE_OPTIONS.map(option => ({ value: option.value, label: option.label }))}
+                        onChange={value => updateConfig({ stakeMode: value as StakeMode })}
+                    />
+                    {config.stakeMode === 'fixed' ? (
+                        <NumberField
+                            label='Base Stake ($)'
+                            value={config.baseStake}
+                            onChange={baseStake => updateConfig({ baseStake })}
+                            min={0.35}
+                            step={0.01}
+                        />
+                    ) : (
+                        <NumberField
+                            label='Balance %'
+                            value={config.percentageStake}
+                            onChange={percentageStake => updateConfig({ percentageStake })}
+                            min={0.01}
+                            max={100}
+                            step={0.01}
+                            suffix='%'
+                        />
+                    )}
+                    <NumberField
+                        label='Take Profit ($)'
+                        value={config.takeProfit}
+                        onChange={takeProfit => updateConfig({ takeProfit })}
+                        min={0}
+                        step={0.5}
+                    />
+                    <NumberField
+                        label='Stop Loss ($)'
+                        value={config.stopLoss}
+                        onChange={stopLoss => updateConfig({ stopLoss })}
+                        min={0}
+                        step={0.5}
+                    />
+                    <NumberField
+                        label='Trade Limit'
+                        hint='0 means unlimited'
+                        value={config.tradeLimit}
+                        onChange={tradeLimit => updateConfig({ tradeLimit: Math.round(tradeLimit) })}
+                        min={0}
+                        step={1}
+                    />
+                    <NumberField
+                        label='Manual Duration (ticks)'
+                        hint='Used only when Auto Purchase is off'
+                        value={config.purchaseDuration}
+                        onChange={purchaseDuration =>
+                            updateConfig({ purchaseDuration: Math.min(10, Math.max(1, Math.round(purchaseDuration))) })
+                        }
+                        min={1}
+                        max={10}
+                        step={1}
+                    />
+                    <DropdownField
+                        label='Tick Speed'
+                        value={config.tickSpeed}
+                        options={TICK_SPEED_OPTIONS.map(option => ({ value: option.value, label: option.label }))}
+                        onChange={value => updateConfig({ tickSpeed: value as TickSpeed })}
+                    />
+                    <DropdownField
+                        label='Execution Mode'
+                        value={config.executionMode}
+                        options={[
+                            { value: 'conditions', label: 'Check conditions each trade' },
+                            { value: 'continuous', label: 'Back to back after first signal' },
+                            { value: 'continuous_recovery_analysis', label: 'Back to back + analysis after recovery' },
+                        ]}
+                        onChange={value => updateConfig({ executionMode: value as ExecutionMode })}
+                        disabled={config.overUnderAutoPurchase || session.isRunning}
+                    />
+                </div>
+            </CollapsibleCard>
+
+            <CollapsibleCard title='Money Management' subtitle={mmDescription || 'Fixed base stake'}>
+                <div className='dtl__mm-row'>
+                    <DropdownField
+                        label='Money Management'
+                        value={config.mmType}
+                        options={MM_TYPE_OPTIONS.map(option => ({ value: option.value, label: option.label }))}
+                        onChange={value => {
+                            const mmType = value as MmType;
+                            updateConfig({
+                                mmType,
+                                mmParam: getMmDefaultParam(mmType),
+                                activationTrigger: mmType === 'none' ? null : config.activationTrigger || 'loss',
+                            });
+                        }}
+                    />
+                    {!['none', 'compound_win', 'compound_loss', 'cwr'].includes(config.mmType) && (
+                        <NumberField
+                            label={getMmParamLabel(config.mmType)}
+                            hint={getMmParamHint(config.mmType)}
+                            value={config.mmParam}
+                            onChange={mmParam => updateConfig({ mmParam })}
+                            min={config.mmType === 'martingale' ? 1.1 : 0.01}
+                            max={config.mmType === 'percentage' ? 100 : undefined}
+                            step={config.mmType === 'percentage' ? 0.01 : 0.1}
+                        />
+                    )}
+                    {config.mmType !== 'none' && (
+                        <>
+                            <DropdownField
+                                label='Activation Trigger'
+                                value={config.activationTrigger || 'loss'}
+                                options={ACTIVATION_OPTIONS.map(option => ({
+                                    value: option.value,
+                                    label: option.label,
+                                }))}
+                                onChange={value => updateConfig({ activationTrigger: value as ActivationTrigger })}
+                            />
+                            <NumberField
+                                label='Activation Value'
+                                value={config.activationCount}
+                                onChange={activationCount => updateConfig({ activationCount })}
+                                min={0.01}
+                                step={1}
+                            />
+                        </>
+                    )}
+                    {config.mmType === 'cwr' && (
+                        <>
+                            <DropdownField
+                                label='Recovery Strategy'
+                                value={config.cwrRecoveryMode}
+                                options={CWR_RECOVERY_OPTIONS.map(option => ({
+                                    value: option.value,
+                                    label: option.label,
+                                }))}
+                                onChange={value =>
+                                    updateConfig({
+                                        cwrRecoveryMode: value as CwrRecoveryMode,
+                                        cwrRecoveryMultiplier: getCwrRecoveryDefaultParam(value as CwrRecoveryMode),
+                                    })
+                                }
+                            />
+                            {config.cwrRecoveryMode !== 'none' && (
+                                <NumberField
+                                    label={getCwrRecoveryParamLabel(config.cwrRecoveryMode)}
+                                    hint={getCwrRecoveryParamHint(config.cwrRecoveryMode)}
+                                    value={config.cwrRecoveryMultiplier}
+                                    onChange={cwrRecoveryMultiplier => updateConfig({ cwrRecoveryMultiplier })}
+                                    min={0.01}
+                                    step={0.1}
+                                />
+                            )}
+                        </>
+                    )}
+                </div>
+                {config.mmType !== 'none' && (
+                    <div className='dtl__over-under-reset-settings'>
+                        <label>
+                            <input
+                                type='checkbox'
+                                checked={config.resetStakeEnabled}
+                                onChange={event => updateConfig({ resetStakeEnabled: event.target.checked })}
+                            />
+                            <span>Reset stake rule</span>
+                        </label>
+                        {config.resetStakeEnabled && (
+                            <>
+                                <DropdownField
+                                    label='Reset Trigger'
+                                    value={config.resetStakeTrigger}
+                                    options={[
+                                        { value: 'win', label: 'Wins' },
+                                        { value: 'loss', label: 'Losses' },
+                                        { value: 'profit_gte', label: 'Profit threshold' },
+                                    ]}
+                                    onChange={value => updateConfig({ resetStakeTrigger: value as ResetStakeTrigger })}
+                                />
+                                {config.resetStakeTrigger === 'profit_gte' ? (
+                                    <>
+                                        <DropdownField
+                                            label='Reset Profit Mode'
+                                            value={config.resetStakeProfitMode}
+                                            options={[
+                                                { value: 'base_stake', label: 'Base stake profit' },
+                                                { value: 'custom', label: 'Custom profit' },
+                                            ]}
+                                            onChange={value =>
+                                                updateConfig({ resetStakeProfitMode: value as ResetStakeProfitMode })
+                                            }
+                                        />
+                                        {config.resetStakeProfitMode === 'custom' && (
+                                            <NumberField
+                                                label='Profit Threshold ($)'
+                                                value={config.resetStakeProfitThreshold}
+                                                onChange={resetStakeProfitThreshold =>
+                                                    updateConfig({ resetStakeProfitThreshold })
+                                                }
+                                                min={0.01}
+                                                step={0.01}
+                                            />
+                                        )}
+                                    </>
+                                ) : (
+                                    <NumberField
+                                        label='Reset Count'
+                                        value={config.resetStakeCount}
+                                        onChange={resetStakeCount =>
+                                            updateConfig({ resetStakeCount: Math.max(1, Math.round(resetStakeCount)) })
+                                        }
+                                        min={1}
+                                        step={1}
+                                    />
+                                )}
+                            </>
+                        )}
+                    </div>
+                )}
+            </CollapsibleCard>
+
+            <CollapsibleCard
+                title='Start / Stop controls'
+                subtitle={config.overUnderAutoPurchase ? 'Automated cycle control' : 'Manual trading control'}
+            >
+                <div className='dtl__over-under-start-row'>
+                    {!session.isRunning ? (
+                        <button className='dtl__start-btn' onClick={startTrading}>
+                            Start
+                        </button>
+                    ) : (
+                        <button className='dtl__stop-btn' onClick={stopTrading}>
+                            Stop
+                        </button>
+                    )}
+                    {session.totalTrades > 0 && !session.isRunning && (
+                        <button className='dtl__reset-btn' onClick={resetSession}>
+                            Reset
+                        </button>
+                    )}
+                    <div className='dtl__stats-bar'>
+                        <div className='dtl__stat'>
+                            <span className='dtl__stat-label'>PnL</span>
+                            <span className='dtl__stat-value' style={{ color: pnlColor }}>
+                                {session.sessionPnl >= 0 ? '+' : ''}
+                                {session.sessionPnl.toFixed(2)}
+                            </span>
+                        </div>
+                        <div className='dtl__stat'>
+                            <span className='dtl__stat-label'>Stake</span>
+                            <span className='dtl__stat-value'>{session.currentStake.toFixed(2)}</span>
+                        </div>
+                        <div className='dtl__stat'>
+                            <span className='dtl__stat-label'>W / L</span>
+                            <span className='dtl__stat-value'>
+                                <span style={{ color: '#22c55e' }}>{session.wins}</span> /{' '}
+                                <span style={{ color: '#f87171' }}>{session.losses}</span>
+                            </span>
+                        </div>
+                        {session.isWaitingForSettlement && (
+                            <ContractCountdown contractInfo={contractInfo} serverTimeEpoch={serverTimeEpoch} />
+                        )}
+                    </div>
+                </div>
+            </CollapsibleCard>
+        </>
     );
 };
 

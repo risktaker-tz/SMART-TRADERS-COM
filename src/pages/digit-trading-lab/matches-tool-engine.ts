@@ -51,6 +51,7 @@ export type FreshMatchesLiveTick = {
 
 export const TRADING_LAB_CONTRACT_TYPE_OPTIONS = [
     { value: 'over_under', label: 'Over/Under' },
+    { value: 'over_under_tool', label: 'Over and Under Tool' },
     { value: 'even_odd', label: 'Even/Odd' },
     { value: 'matches_differs', label: 'Matches/Differs' },
     { value: 'matches_tool', label: 'Matches Tool' },

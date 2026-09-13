@@ -24,9 +24,10 @@ describe('Trading Lab Matches Tool', () => {
         100,
     );
 
-    it('appears between Match and Differs and Rise and Fall', () => {
+    it('keeps the exact Trading Lab tool order with Over and Under Tool second', () => {
         expect(TRADING_LAB_CONTRACT_TYPE_OPTIONS.map(option => option.value)).toEqual([
             'over_under',
+            'over_under_tool',
             'even_odd',
             'matches_differs',
             'matches_tool',
