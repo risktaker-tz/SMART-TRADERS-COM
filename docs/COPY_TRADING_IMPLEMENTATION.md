@@ -25,7 +25,7 @@ Smart Traders copy trading uses Deriv's V2 Bulk Purchase API. The legacy browser
 
 ## Deployment
 
-Apply the copy-trading migrations through `025_trader_managed_copy_credentials.sql`. Configure these server-only Vercel variables:
+Apply the copy-trading migrations through `026_remove_subscription_token_material.sql`. Configure these server-only Vercel variables:
 
 - `SUPABASE_URL`
 - `SUPABASE_SERVICE_ROLE_KEY`
