@@ -3066,39 +3066,10 @@
     }
 
     &__over-under-digit-grid {
-        display: grid;
-        grid-template-columns: repeat(10, minmax(5rem, 1fr));
-        gap: 0.6rem;
-    }
-
-    &__over-under-digit {
-        display: grid;
-        justify-items: center;
-        gap: 0.35rem;
-        padding: 0.9rem 0.4rem;
-        border: 1px solid var(--border-disabled);
-        border-radius: 7px;
-        color: var(--text-general);
-
-        strong {
-            color: var(--text-prominent);
-            font-size: 1.8rem;
-        }
-
-        span {
-            font-size: 1.2rem;
-            font-weight: 700;
-        }
-
-        small {
-            color: var(--text-less-prominent);
-            font-size: 1rem;
-        }
-
-        &--latest {
-            border-color: var(--brand-red-coral);
-            box-shadow: inset 0 0 0 1px var(--brand-red-coral);
-        }
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 1rem;
+        max-width: 52rem;
+        margin: 0 auto;
     }
 
     &__over-under-toggle-row,
@@ -3211,20 +3182,40 @@
         grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 0.7rem;
 
-        label {
-            display: flex;
-            flex-wrap: wrap;
+        .dtl__over-under-barrier {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) auto;
             align-items: center;
-            gap: 0.55rem;
+            gap: 0.4rem 0.75rem;
+            width: 100%;
             padding: 0.75rem;
             border: 1px solid var(--border-disabled);
             border-radius: 6px;
+            background: var(--general-main-1);
             color: var(--text-prominent);
+            text-align: left;
+            cursor: pointer;
+
+            strong {
+                color: var(--text-less-prominent);
+                font-size: 1.05rem;
+            }
+
+            &:hover,
+            &:focus-visible {
+                border-color: var(--brand-red-coral);
+            }
+
+            &--enabled {
+                border-color: #22c55e;
+                background: rgba(34, 197, 94, 0.08);
+
+                strong { color: #22c55e; }
+            }
         }
 
         small {
-            width: 100%;
-            padding-left: 1.7rem;
+            grid-column: 1 / -1;
             color: var(--text-less-prominent);
         }
     }

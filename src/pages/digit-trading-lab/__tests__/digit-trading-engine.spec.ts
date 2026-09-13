@@ -17,6 +17,7 @@ import {
     getPreferredAutoMarketCandidateIndex,
     getTickDelay,
     getTrailingBarrierRunLength,
+    hasExecutionPrediction,
     isContinuousExecutionMode,
     isPurchaseBlocked,
     loadAllConfigs,
@@ -37,6 +38,12 @@ import {
 const digitsFromCounts = (counts: number[]) => counts.flatMap((count, digit) => Array(count).fill(digit));
 
 describe('Trading Lab entry condition', () => {
+    it('lets scanner-driven Over/Under Auto Purchase start without a stale manual prediction', () => {
+        expect(hasExecutionPrediction('over_under_tool', { prediction: null, overUnderAutoPurchase: true })).toBe(true);
+        expect(hasExecutionPrediction('over_under_tool', { prediction: null, overUnderAutoPurchase: false })).toBe(false);
+        expect(hasExecutionPrediction('over_under', { prediction: null, overUnderAutoPurchase: true })).toBe(false);
+    });
+
     it('loads isolated Over and Under Tool defaults without changing existing Over/Under defaults', () => {
         localStorage.removeItem('digit_trading_lab_config');
         const configs = loadAllConfigs();

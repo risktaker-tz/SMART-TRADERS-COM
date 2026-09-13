@@ -60,6 +60,7 @@ import {
     getCwrRecoveryParamHint,
     getCwrRecoveryParamLabel,
     getDerivContractType,
+    hasExecutionPrediction,
     getDigitMarkets,
     getDurationLimits,
     getLastDigitForSymbol,
@@ -218,6 +219,7 @@ import {
     sortMatchesScannerResults,
     TRADING_LAB_CONTRACT_TYPE_OPTIONS,
 } from './matches-tool-engine';
+import { OverUnderBarrierSelector, OverUnderDigitDistribution } from './over-under-tool-controls';
 import {
     advanceOverUnderAutomation,
     appendOverUnderDigit,
@@ -2516,7 +2518,7 @@ const DigitTradingLabInner = () => {
         };
 
         // Guard: check runningLoopRef (immediate) — the authoritative stop signal
-        if ((!config.prediction && ct !== 'strategy_builder') || !isRunActive(ct, generation, runId)) return;
+        if (!hasExecutionPrediction(ct, config) || !isRunActive(ct, generation, runId)) return;
 
         if (!tradeSymbol && !(ct === 'strategy_builder' && config.strategyAutoMarkets)) {
             emitError('Trading Lab is waiting for a selected market. Choose a market and start again.');
@@ -3710,7 +3712,7 @@ const DigitTradingLabInner = () => {
     // Start trading
     const startTrading = useCallback((ct: DigitContractType) => {
         const config = configsRef.current[ct];
-        if ((!config.prediction && ct !== 'strategy_builder') || runningLoopRef.current[ct]) return;
+        if (!hasExecutionPrediction(ct, config) || runningLoopRef.current[ct]) return;
         if (ct === 'strategy_builder' && !strategiesRef.current.some(strategy => strategy.enabled)) return;
         const selectedStrategies = ct === 'strategy_builder'
             ? getSelectedExecutionStrategies(strategiesRef.current, strategyExecutionSettingsRef.current)
@@ -4853,6 +4855,17 @@ const DigitTradingLabInner = () => {
                             overrideKey={overUnderOverrideKey}
                             automationPhase={overUnderAutomationPhase}
                             isRunning={sessions.over_under_tool.isRunning}
+                            startStopControls={
+                                <OverUnderToolStartStopControls
+                                    config={configs.over_under_tool}
+                                    session={sessions.over_under_tool}
+                                    startTrading={() => startTrading('over_under_tool')}
+                                    stopTrading={() => stopTrading('over_under_tool')}
+                                    resetSession={() => resetSession('over_under_tool')}
+                                    contractInfo={activeContractRef.current.over_under_tool}
+                                    serverTimeEpoch={serverTimeEpoch}
+                                />
+                            }
                             onConfigChange={patch => {
                                 if (
                                     patch.overUnderAutoPurchase === false &&
@@ -4868,11 +4881,6 @@ const DigitTradingLabInner = () => {
                             config={configs.over_under_tool}
                             session={sessions.over_under_tool}
                             updateConfig={patch => updateConfig('over_under_tool', patch)}
-                            startTrading={() => startTrading('over_under_tool')}
-                            stopTrading={() => stopTrading('over_under_tool')}
-                            resetSession={() => resetSession('over_under_tool')}
-                            contractInfo={activeContractRef.current.over_under_tool}
-                            serverTimeEpoch={serverTimeEpoch}
                         />
                     </>
                 )}
@@ -5885,15 +5893,6 @@ const MatchesRankCard = ({ label, digit, percentage }: { label: string; digit: n
 );
 
 // --------------- Matches/Differs Panel (unchanged) ---------------
-const OVER_UNDER_BARRIER_OPTIONS: Array<{ key: keyof ContractTypeConfig['overUnderAutoBarriers']; label: string }> = [
-    { key: 'over_2', label: 'Over 2' },
-    { key: 'over_3', label: 'Over 3' },
-    { key: 'over_4', label: 'Over 4' },
-    { key: 'under_7', label: 'Under 7' },
-    { key: 'under_6', label: 'Under 6' },
-    { key: 'under_5', label: 'Under 5' },
-];
-
 const OverUnderToolWorkspace = ({
     config,
     tickCount,
@@ -5909,6 +5908,7 @@ const OverUnderToolWorkspace = ({
     overrideKey,
     automationPhase,
     isRunning,
+    startStopControls,
     onConfigChange,
     onSelectScannerResult,
 }: {
@@ -5926,6 +5926,7 @@ const OverUnderToolWorkspace = ({
     overrideKey: string | null;
     automationPhase: OverUnderAutomationState['phase'];
     isRunning: boolean;
+    startStopControls: React.ReactNode;
     onConfigChange: (patch: Partial<ContractTypeConfig>) => void;
     onSelectScannerResult: (result: OverUnderScannerResult) => void;
 }) => {
@@ -5988,6 +5989,7 @@ const OverUnderToolWorkspace = ({
             <CollapsibleCard
                 title='Over / Under Analysis'
                 subtitle={`${selectedName || 'Selected market'} · ${distribution.sampleSize} of ${tickCount} ticks`}
+                defaultOpen={false}
             >
                 <div className='dtl__over-under-analysis-grid'>
                     <div
@@ -6033,21 +6035,10 @@ const OverUnderToolWorkspace = ({
                 title='Live Digit Distribution'
                 subtitle={`${distribution.sampleSize} of ${tickCount} ticks`}
             >
-                <div className='dtl__over-under-digit-grid'>
-                    {distribution.percentages.map((percentage, digit) => (
-                        <div
-                            key={digit}
-                            className={classNames('dtl__over-under-digit', {
-                                'dtl__over-under-digit--latest': latestDigit === digit,
-                            })}
-                        >
-                            <strong>{digit}</strong>
-                            <span>{percentage.toFixed(2)}%</span>
-                            <small>{distribution.counts[digit]} ticks</small>
-                        </div>
-                    ))}
-                </div>
+                <OverUnderDigitDistribution distribution={distribution} latestDigit={latestDigit} />
             </CollapsibleCard>
+
+            {startStopControls}
 
             <CollapsibleCard
                 title='Auto Market Scan'
@@ -6208,28 +6199,10 @@ const OverUnderToolWorkspace = ({
                         <Text size='xs' weight='bold' color='less-prominent'>
                             AUTO PURCHASE BARRIERS
                         </Text>
-                        <div className='dtl__over-under-barriers'>
-                            {OVER_UNDER_BARRIER_OPTIONS.map(option => (
-                                <label key={option.key}>
-                                    <input
-                                        type='checkbox'
-                                        checked={config.overUnderAutoBarriers[option.key]}
-                                        onChange={event =>
-                                            onConfigChange({
-                                                overUnderAutoBarriers: {
-                                                    ...config.overUnderAutoBarriers,
-                                                    [option.key]: event.target.checked,
-                                                },
-                                            })
-                                        }
-                                    />
-                                    <span>{option.label}</span>
-                                    {(option.key === 'over_4' || option.key === 'under_5') && (
-                                        <small>optional · added digit ≤ 9.4%</small>
-                                    )}
-                                </label>
-                            ))}
-                        </div>
+                        <OverUnderBarrierSelector
+                            selection={config.overUnderAutoBarriers}
+                            onChange={overUnderAutoBarriers => onConfigChange({ overUnderAutoBarriers })}
+                        />
                     </div>
                 </div>
             </CollapsibleCard>
@@ -9806,22 +9779,11 @@ const OverUnderToolTradingControls = ({
     config,
     session,
     updateConfig,
-    startTrading,
-    stopTrading,
-    resetSession,
-    contractInfo,
-    serverTimeEpoch,
 }: {
     config: ContractTypeConfig;
     session: SessionState;
     updateConfig: (patch: Partial<ContractTypeConfig>) => void;
-    startTrading: () => void;
-    stopTrading: () => void;
-    resetSession: () => void;
-    contractInfo: { expiryEpoch: number | null; isTicks: boolean };
-    serverTimeEpoch: number | null;
 }) => {
-    const pnlColor = session.sessionPnl > 0 ? '#22c55e' : session.sessionPnl < 0 ? '#f87171' : 'var(--text-prominent)';
     const mmDescription = getMmDescription(config.mmType);
     return (
         <>
@@ -10051,51 +10013,35 @@ const OverUnderToolTradingControls = ({
                 )}
             </CollapsibleCard>
 
-            <CollapsibleCard
-                title='Start / Stop controls'
-                subtitle={config.overUnderAutoPurchase ? 'Automated cycle control' : 'Manual trading control'}
-            >
-                <div className='dtl__over-under-start-row'>
-                    {!session.isRunning ? (
-                        <button className='dtl__start-btn' onClick={startTrading}>
-                            Start
-                        </button>
-                    ) : (
-                        <button className='dtl__stop-btn' onClick={stopTrading}>
-                            Stop
-                        </button>
-                    )}
-                    {session.totalTrades > 0 && !session.isRunning && (
-                        <button className='dtl__reset-btn' onClick={resetSession}>
-                            Reset
-                        </button>
-                    )}
-                    <div className='dtl__stats-bar'>
-                        <div className='dtl__stat'>
-                            <span className='dtl__stat-label'>PnL</span>
-                            <span className='dtl__stat-value' style={{ color: pnlColor }}>
-                                {session.sessionPnl >= 0 ? '+' : ''}
-                                {session.sessionPnl.toFixed(2)}
-                            </span>
-                        </div>
-                        <div className='dtl__stat'>
-                            <span className='dtl__stat-label'>Stake</span>
-                            <span className='dtl__stat-value'>{session.currentStake.toFixed(2)}</span>
-                        </div>
-                        <div className='dtl__stat'>
-                            <span className='dtl__stat-label'>W / L</span>
-                            <span className='dtl__stat-value'>
-                                <span style={{ color: '#22c55e' }}>{session.wins}</span> /{' '}
-                                <span style={{ color: '#f87171' }}>{session.losses}</span>
-                            </span>
-                        </div>
-                        {session.isWaitingForSettlement && (
-                            <ContractCountdown contractInfo={contractInfo} serverTimeEpoch={serverTimeEpoch} />
-                        )}
-                    </div>
-                </div>
-            </CollapsibleCard>
         </>
+    );
+};
+
+const OverUnderToolStartStopControls = ({
+    config, session, startTrading, stopTrading, resetSession, contractInfo, serverTimeEpoch,
+}: {
+    config: ContractTypeConfig;
+    session: SessionState;
+    startTrading: () => void;
+    stopTrading: () => void;
+    resetSession: () => void;
+    contractInfo: { expiryEpoch: number | null; isTicks: boolean };
+    serverTimeEpoch: number | null;
+}) => {
+    const pnlColor = session.sessionPnl > 0 ? '#22c55e' : session.sessionPnl < 0 ? '#f87171' : 'var(--text-prominent)';
+    return (
+        <CollapsibleCard title='Start / Stop controls' subtitle={config.overUnderAutoPurchase ? 'Automated cycle control' : 'Manual trading control'}>
+            <div className='dtl__over-under-start-row'>
+                {!session.isRunning ? <button className='dtl__start-btn' onClick={startTrading}>Start</button> : <button className='dtl__stop-btn' onClick={stopTrading}>Stop</button>}
+                {session.totalTrades > 0 && !session.isRunning && <button className='dtl__reset-btn' onClick={resetSession}>Reset</button>}
+                <div className='dtl__stats-bar'>
+                    <div className='dtl__stat'><span className='dtl__stat-label'>PnL</span><span className='dtl__stat-value' style={{ color: pnlColor }}>{session.sessionPnl >= 0 ? '+' : ''}{session.sessionPnl.toFixed(2)}</span></div>
+                    <div className='dtl__stat'><span className='dtl__stat-label'>Stake</span><span className='dtl__stat-value'>{session.currentStake.toFixed(2)}</span></div>
+                    <div className='dtl__stat'><span className='dtl__stat-label'>W / L</span><span className='dtl__stat-value'><span style={{ color: '#22c55e' }}>{session.wins}</span> / <span style={{ color: '#f87171' }}>{session.losses}</span></span></div>
+                    {session.isWaitingForSettlement && <ContractCountdown contractInfo={contractInfo} serverTimeEpoch={serverTimeEpoch} />}
+                </div>
+            </div>
+        </CollapsibleCard>
     );
 };
 

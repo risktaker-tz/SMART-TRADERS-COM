@@ -248,6 +248,14 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     overUnderManualBarrier: 5,
 };
 
+export const hasExecutionPrediction = (
+    contractType: DigitContractType,
+    config: Pick<ContractTypeConfig, 'prediction' | 'overUnderAutoPurchase'>
+): boolean =>
+    contractType === 'strategy_builder' ||
+    Boolean(config.prediction) ||
+    (contractType === 'over_under_tool' && config.overUnderAutoPurchase);
+
 export const DEFAULT_SESSION: SessionState = {
     isRunning: false,
     currentStake: DEFAULT_CONFIG.baseStake,
