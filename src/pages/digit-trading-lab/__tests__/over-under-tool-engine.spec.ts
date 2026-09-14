@@ -604,4 +604,35 @@ describe('Trading Lab Over and Under Tool', () => {
             expect(r.label).toBe(nearA.label);
         });
     });
+
+    it('protects committed phases from tick-driven invalidation', () => {
+        const result = buildOverUnderScannerResults(
+            'R_100', 'R 100', overSnapshot(), 'over', DEFAULT_OVER_UNDER_BARRIERS
+        )[0];
+        const locked = lockOverUnderOpportunity(result);
+        // Trigger digit 1 arms the automation, gate digit 8 confirms → ORDER_IN_FLIGHT
+        const armed = advanceOverUnderAutomation(locked, 1, overSnapshot(2), DEFAULT_OVER_UNDER_BARRIERS).state;
+        expect(armed.phase).toBe('ARMED');
+        const outcome = advanceOverUnderAutomation(armed, 8, overSnapshot(3), DEFAULT_OVER_UNDER_BARRIERS);
+        expect(outcome.state.phase).toBe('ORDER_IN_FLIGHT');
+        expect(outcome.decision).toBeTruthy();
+
+        // A subsequent tick with a disqualified snapshot must NOT invalidate
+        // the committed ORDER_IN_FLIGHT phase — the pre-purchase revalidation
+        // in fireTrade is the proper gate, not the state machine tick handler.
+        const disqualified = snapshotFromCounts([97, 91, 92, 93, 94, 107, 107, 107, 107, 105], 4);
+        const afterDisqualified = advanceOverUnderAutomation(
+            outcome.state, 5, disqualified, DEFAULT_OVER_UNDER_BARRIERS
+        );
+        expect(afterDisqualified.state.phase).toBe('ORDER_IN_FLIGHT');
+        expect(afterDisqualified.decision).toBeNull();
+
+        // WAITING_FOR_RESULT is also protected
+        const waitingForResult = { ...outcome.state, phase: 'WAITING_FOR_RESULT' as const };
+        const afterSettlement = advanceOverUnderAutomation(
+            waitingForResult, 5, disqualified, DEFAULT_OVER_UNDER_BARRIERS
+        );
+        expect(afterSettlement.state.phase).toBe('WAITING_FOR_RESULT');
+        expect(afterSettlement.decision).toBeNull();
+    });
 });

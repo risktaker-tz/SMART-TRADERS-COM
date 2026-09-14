@@ -622,14 +622,28 @@ export const advanceOverUnderAutomation = (
     if (!Number.isInteger(digit) || digit < 0 || digit > 9 || snapshot.revision <= state.lastProcessedRevision) {
         return { state, decision: null };
     }
+    const nextBase = { ...state, lastProcessedRevision: snapshot.revision };
+
+    // Committed phases: ORDER_IN_FLIGHT, WAITING_FOR_RESULT, STOPPED
+    // A decision has already been committed or the purchase is in progress.
+    // Subsequent ticks must NOT invalidate the automation — the proper gate
+    // is the pre-purchase revalidation in fireTrade via canExecuteOverUnderDecision.
+    // Just advance the revision and return without changing phase.
+    if (
+        state.phase === 'ORDER_IN_FLIGHT'
+        || state.phase === 'WAITING_FOR_RESULT'
+        || state.phase === 'STOPPED'
+    ) {
+        return { state: nextBase, decision: null };
+    }
+
     const result = resultForLockedSide(state, snapshot, barriers);
     if (!result) {
         return {
-            state: invalidateOverUnderAutomation({ ...state, lastProcessedRevision: snapshot.revision }),
+            state: invalidateOverUnderAutomation(nextBase),
             decision: null,
         };
     }
-    const nextBase = { ...state, lastProcessedRevision: snapshot.revision };
     if (state.phase === 'WAITING_FOR_TRIGGER' || state.phase === 'MARKET_LOCKED') {
         const qualification = evaluateOverUnderQualification(snapshot);
         if (!qualification) return { state: invalidateOverUnderAutomation(nextBase), decision: null };
