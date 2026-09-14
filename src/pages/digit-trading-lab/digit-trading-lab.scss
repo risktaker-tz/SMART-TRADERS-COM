@@ -487,13 +487,56 @@
         }
 
         &--active {
-            border-width: 2px;
+            border-color: var(--brand-red-coral);
+            background-color: var(--brand-red-coral);
+            color: #fff;
             font-weight: 800;
+            box-shadow: 0 0 0 3px rgba(255, 68, 79, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+
+            &:hover:not(:disabled) {
+                background-color: var(--brand-red-coral);
+                border-color: var(--brand-red-coral);
+                filter: brightness(1.1);
+            }
+        }
+
+        &--over-active {
+            border-color: #f59e0b;
+            background-color: #f59e0b;
+            color: #1a1a2e;
+            font-weight: 800;
+            box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+
+            &:hover:not(:disabled) {
+                background-color: #f59e0b;
+                border-color: #f59e0b;
+                filter: brightness(1.1);
+            }
+        }
+
+        &--under-active {
+            border-color: #6366f1;
+            background-color: #6366f1;
+            color: #fff;
+            font-weight: 800;
+            box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+
+            &:hover:not(:disabled) {
+                background-color: #6366f1;
+                border-color: #6366f1;
+                filter: brightness(1.1);
+            }
         }
 
         &:disabled {
             opacity: 0.5;
             cursor: not-allowed;
+        }
+
+        &--auto-suppressed {
+            opacity: 0.35;
+            cursor: default;
+            pointer-events: none;
         }
     }
 

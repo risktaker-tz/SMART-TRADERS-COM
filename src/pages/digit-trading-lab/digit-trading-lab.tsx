@@ -6184,21 +6184,28 @@ const OverUnderToolWorkspace = ({
                 <div className='dtl__over-under-config'>
                     <div>
                         <Text size='xs' weight='bold' color='less-prominent'>
-                            MANUAL TRADING
+                            {config.overUnderAutoPurchase ? 'MANUAL TRADING (suppressed — auto purchase is on)' : 'MANUAL TRADING'}
                         </Text>
                         <div className='dtl__prediction-group'>
-                            {(['over', 'under'] as OverUnderToolSide[]).map(side => (
-                                <button
-                                    type='button'
-                                    key={side}
-                                    className={classNames('dtl__prediction-btn', {
-                                        'dtl__prediction-btn--active': config.prediction === side,
-                                    })}
-                                    onClick={() => onConfigChange({ prediction: side })}
-                                >
-                                    {side === 'over' ? 'Over' : 'Under'}
-                                </button>
-                            ))}
+                            {(['over', 'under'] as OverUnderToolSide[]).map(side => {
+                                const isManualActive = !config.overUnderAutoPurchase && config.prediction === side;
+                                return (
+                                    <button
+                                        type='button'
+                                        key={side}
+                                        className={classNames('dtl__prediction-btn', {
+                                            'dtl__prediction-btn--over-active': isManualActive && side === 'over',
+                                            'dtl__prediction-btn--under-active': isManualActive && side === 'under',
+                                            'dtl__prediction-btn--auto-suppressed': config.overUnderAutoPurchase,
+                                        })}
+                                        disabled={config.overUnderAutoPurchase}
+                                        aria-pressed={isManualActive}
+                                        onClick={() => onConfigChange({ prediction: side })}
+                                    >
+                                        {side === 'over' ? 'Over' : 'Under'}
+                                    </button>
+                                );
+                            })}
                         </div>
                         <NumberField
                             label='Manual Barrier'
