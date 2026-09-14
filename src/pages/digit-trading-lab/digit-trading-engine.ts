@@ -1782,6 +1782,16 @@ const mergeStoredConfig = (
     const migratedCwrActivation = (isLegacyCwr || isCurrentCwr) && !legacy?.activationTrigger
         ? { activationTrigger: 'loss' as ActivationTrigger }
         : {};
+    // General MM activation migration: if a non-none MM mode is active but
+    // activationTrigger was never set (null/undefined), default to 'loss'.
+    // This fixes the case where stored configs have mmType='martingale' with
+    // activationTrigger=null, causing calculateNextStake to always return base.
+    const resolvedMmType = migratedCwr.mmType ?? legacy?.mmType ?? defaults.mmType;
+    const migratedMmActivation = !migratedCwrActivation.activationTrigger
+        && resolvedMmType && resolvedMmType !== 'none'
+        && !legacy?.activationTrigger
+        ? { activationTrigger: 'loss' as ActivationTrigger }
+        : {};
     const matchesScannerMinimumTolerance = Math.max(
         0,
         finiteStoredNumber(stored?.matchesScannerMinimumTolerance, 0.1),
@@ -1799,6 +1809,7 @@ const mergeStoredConfig = (
         ...migratedProfitReset,
         ...migratedCwr,
         ...migratedCwrActivation,
+        ...migratedMmActivation,
         entryPoint: { ...DEFAULT_ENTRY_POINT, ...stored?.entryPoint },
         matchesEntryMode: stored?.matchesEntryMode === 'manual' ? 'manual' : 'ranked',
         matchesEntryDigit: Math.min(9, Math.max(0, Math.round(finiteStoredNumber(stored?.matchesEntryDigit, 0)))),
@@ -1845,6 +1856,8 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 stopLoss: 10,
                 mmType: 'martingale',
                 mmParam: 1.3,
+                activationTrigger: 'loss',
+                activationCount: 1,
                 prediction: 'over',
             }),
             even_odd: mergeStoredConfig(),
@@ -1863,6 +1876,8 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 stopLoss: 10,
                 mmType: 'martingale',
                 mmParam: 1.3,
+                activationTrigger: 'loss',
+                activationCount: 1,
                 prediction: 'over',
             }),
             even_odd: mergeStoredConfig(parsed.even_odd),
@@ -1881,6 +1896,8 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 stopLoss: 10,
                 mmType: 'martingale',
                 mmParam: 1.3,
+                activationTrigger: 'loss',
+                activationCount: 1,
                 prediction: 'over',
             }),
             even_odd: mergeStoredConfig(),
