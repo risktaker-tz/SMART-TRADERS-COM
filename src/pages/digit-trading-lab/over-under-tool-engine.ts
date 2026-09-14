@@ -50,6 +50,8 @@ export type OverUnderQualification = {
     under5Trigger: number;
 };
 
+export type OverUnderScannerLabel = 'Qualified' | 'Near Qualifying' | 'Monitoring';
+
 export type OverUnderScannerResult = {
     symbol: string;
     displayName: string;
@@ -64,6 +66,7 @@ export type OverUnderScannerResult = {
     updatedAt: number;
     rank: number;
     isNear: boolean;
+    label: OverUnderScannerLabel;
 };
 
 export type OverUnderExecutionDecision = {
@@ -345,6 +348,7 @@ export const buildOverUnderScannerResults = (
             updatedAt: snapshot.updatedAt,
             rank: 0,
             isNear: false,
+            label: 'Qualified',
         });
     }
     const underBaseEligible = qualification.baseUnder && enabledBaseUnder(barriers);
@@ -377,6 +381,7 @@ export const buildOverUnderScannerResults = (
             updatedAt: snapshot.updatedAt,
             rank: 0,
             isNear: false,
+            label: 'Qualified',
         });
     }
     return results;
@@ -410,6 +415,7 @@ export const buildOverUnderNearResults = (
             updatedAt: snapshot.updatedAt,
             rank: 0,
             isNear: true,
+            label: 'Monitoring',
         });
     }
     if (scope === 'under' || scope === 'both') {
@@ -429,22 +435,41 @@ export const buildOverUnderNearResults = (
             updatedAt: snapshot.updatedAt,
             rank: 0,
             isNear: true,
+            label: 'Monitoring',
         });
     }
     return results;
 };
 
+const NEAR_QUALIFYING_MAX = 3;
+
+export const labelOverUnderScannerResults = (results: OverUnderScannerResult[]): OverUnderScannerResult[] => {
+    let nearCount = 0;
+    return results.map(result => {
+        if (!result.isNear) return { ...result, label: 'Qualified' as OverUnderScannerLabel };
+        nearCount += 1;
+        return {
+            ...result,
+            label: nearCount <= NEAR_QUALIFYING_MAX
+                ? ('Near Qualifying' as OverUnderScannerLabel)
+                : ('Monitoring' as OverUnderScannerLabel),
+        };
+    });
+};
+
 export const sortOverUnderScannerResults = (results: OverUnderScannerResult[]): OverUnderScannerResult[] =>
-    [...results]
-        .sort(
-            (left, right) =>
-                Number(left.isNear) - Number(right.isNear) ||
-                left.score - right.score ||
-                left.highestWatchedPercentage - right.highestWatchedPercentage ||
-                left.symbol.localeCompare(right.symbol) ||
-                left.side.localeCompare(right.side)
-        )
-        .map((result, index) => ({ ...result, rank: index + 1 }));
+    labelOverUnderScannerResults(
+        [...results]
+            .sort(
+                (left, right) =>
+                    Number(left.isNear) - Number(right.isNear) ||
+                    left.score - right.score ||
+                    left.highestWatchedPercentage - right.highestWatchedPercentage ||
+                    left.symbol.localeCompare(right.symbol) ||
+                    left.side.localeCompare(right.side)
+            )
+            .map((result, index) => ({ ...result, rank: index + 1 }))
+    );
 
 export const getOverUnderResultKey = (result: Pick<OverUnderScannerResult, 'symbol' | 'side'>): string =>
     `${result.symbol}:${result.side}`;

@@ -3157,6 +3157,11 @@
             background: var(--status-warning);
             color: var(--text-prominent);
         }
+
+        &--monitoring {
+            background: var(--status-disabled);
+            color: var(--text-less-prominent);
+        }
     }
 
     &__over-under-result--near {

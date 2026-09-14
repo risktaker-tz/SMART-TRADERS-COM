@@ -6132,13 +6132,14 @@ const OverUnderToolWorkspace = ({
                                         </span>
                                         <span>Score {result.score.toFixed(2)}%</span>
                                         <span>
-                                            {result.isNear
-                                                ? 'Near qualifying'
-                                                : result.eligibleBarriers.map(item => item.replace('_', ' ')).join(', ')}
+                                            {result.label === 'Qualified'
+                                                ? result.eligibleBarriers.map(item => item.replace('_', ' ')).join(', ')
+                                                : result.label}
                                         </span>
                                         {isOverride && <span className='dtl__over-under-badge'>Override</span>}
                                         {isLocked && <span className='dtl__over-under-badge'>Locked</span>}
-                                        {result.isNear && <span className='dtl__over-under-badge dtl__over-under-badge--near'>Near</span>}
+                                        {result.label === 'Near Qualifying' && <span className='dtl__over-under-badge dtl__over-under-badge--near'>Near</span>}
+                                        {result.label === 'Monitoring' && <span className='dtl__over-under-badge dtl__over-under-badge--monitoring'>Monitor</span>}
                                     </button>
                                 );
                             })}

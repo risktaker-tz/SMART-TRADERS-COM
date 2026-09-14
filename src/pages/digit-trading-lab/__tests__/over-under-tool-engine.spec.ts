@@ -16,6 +16,7 @@ import {
     getOverUnderResultKey,
     isOverUnderCycleBoundary,
     isOverUnderScannerMarketEnabled,
+    labelOverUnderScannerResults,
     lockOverUnderOpportunity,
     normalizeOverUnderAutoDurations,
     normalizeOverUnderBarrierSelection,
@@ -547,5 +548,60 @@ describe('Trading Lab Over and Under Tool', () => {
         expect(display).not.toBeNull();
         expect(display!.isNear).toBe(false);
         expect(display!.symbol).toBe('R_50');
+    });
+
+    it('assigns Qualified label to all qualified results', () => {
+        const results = buildOverUnderScannerResults('R_100', 'R 100', overSnapshot(), 'over', DEFAULT_OVER_UNDER_BARRIERS);
+        expect(results.length).toBeGreaterThan(0);
+        expect(results.every(r => r.label === 'Qualified')).toBe(true);
+    });
+
+    it('assigns Near Qualifying to the first 3 non-qualified and Monitoring to the rest', () => {
+        const unqualified = snapshotFromCounts([110, 100, 100, 100, 90, 100, 100, 100, 100, 100]);
+        const nearA = buildOverUnderNearResults('A', 'A', unqualified, 'over')[0];
+        const nearB = buildOverUnderNearResults('B', 'B', unqualified, 'over')[0];
+        const nearC = buildOverUnderNearResults('C', 'C', unqualified, 'over')[0];
+        const nearD = buildOverUnderNearResults('D', 'D', unqualified, 'over')[0];
+        const nearE = buildOverUnderNearResults('E', 'E', unqualified, 'over')[0];
+        const sorted = sortOverUnderScannerResults([nearA, nearB, nearC, nearD, nearE]);
+        expect(sorted.filter(r => r.label === 'Near Qualifying').length).toBe(3);
+        expect(sorted.filter(r => r.label === 'Monitoring').length).toBe(2);
+    });
+
+    it('assigns all near results as Near Qualifying when fewer than 3', () => {
+        const unqualified = snapshotFromCounts([110, 100, 100, 100, 90, 100, 100, 100, 100, 100]);
+        const nearA = buildOverUnderNearResults('A', 'A', unqualified, 'over')[0];
+        const nearB = buildOverUnderNearResults('B', 'B', unqualified, 'over')[0];
+        const sorted = sortOverUnderScannerResults([nearA, nearB]);
+        expect(sorted.every(r => r.label === 'Near Qualifying')).toBe(true);
+    });
+
+    it('assigns correct labels when qualified and near results are mixed', () => {
+        const qualifiedResult = buildOverUnderScannerResults('R_50', 'R 50', overSnapshot(), 'over', DEFAULT_OVER_UNDER_BARRIERS)[0];
+        const unqualified = snapshotFromCounts([110, 100, 100, 100, 90, 100, 100, 100, 100, 100]);
+        const nearA = buildOverUnderNearResults('A', 'A', unqualified, 'over')[0];
+        const nearB = buildOverUnderNearResults('B', 'B', unqualified, 'over')[0];
+        const nearC = buildOverUnderNearResults('C', 'C', unqualified, 'over')[0];
+        const nearD = buildOverUnderNearResults('D', 'D', unqualified, 'over')[0];
+        const sorted = sortOverUnderScannerResults([nearA, nearB, nearC, nearD, qualifiedResult]);
+        expect(sorted[0].label).toBe('Qualified');
+        expect(sorted[0].symbol).toBe('R_50');
+        expect(sorted[1].label).toBe('Near Qualifying');
+        expect(sorted[2].label).toBe('Near Qualifying');
+        expect(sorted[3].label).toBe('Near Qualifying');
+        expect(sorted[4].label).toBe('Monitoring');
+    });
+
+    it('labelOverUnderScannerResults is a pure function that does not mutate input', () => {
+        const unqualified = snapshotFromCounts([110, 100, 100, 100, 90, 100, 100, 100, 100, 100]);
+        const nearA = buildOverUnderNearResults('A', 'A', unqualified, 'over')[0];
+        const nearB = buildOverUnderNearResults('B', 'B', unqualified, 'over')[0];
+        const nearC = buildOverUnderNearResults('C', 'C', unqualified, 'over')[0];
+        const original = [nearA, nearB, nearC].map(r => ({ ...r }));
+        const labeled = labelOverUnderScannerResults([nearA, nearB, nearC]);
+        expect(labeled).not.toBe(original);
+        original.forEach((r, i) => {
+            expect(r.label).toBe(nearA.label);
+        });
     });
 });
