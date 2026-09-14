@@ -63,6 +63,7 @@ export type OverUnderScannerResult = {
     revision: number;
     updatedAt: number;
     rank: number;
+    isNear: boolean;
 };
 
 export type OverUnderExecutionDecision = {
@@ -343,6 +344,7 @@ export const buildOverUnderScannerResults = (
             revision: snapshot.revision,
             updatedAt: snapshot.updatedAt,
             rank: 0,
+            isNear: false,
         });
     }
     const underBaseEligible = qualification.baseUnder && enabledBaseUnder(barriers);
@@ -374,6 +376,59 @@ export const buildOverUnderScannerResults = (
             revision: snapshot.revision,
             updatedAt: snapshot.updatedAt,
             rank: 0,
+            isNear: false,
+        });
+    }
+    return results;
+};
+
+const maxOverPercentage = (percentages: number[], digits: number[]): number =>
+    Math.max(...digits.map(d => percentages[d]));
+
+export const buildOverUnderNearResults = (
+    symbol: string,
+    displayName: string,
+    snapshot: OverUnderDistributionSnapshot,
+    scope: OverUnderToolScope
+): OverUnderScannerResult[] => {
+    if (!snapshot.ready || snapshot.percentages.length !== 10) return [];
+    const results: OverUnderScannerResult[] = [];
+    if (scope === 'over' || scope === 'both') {
+        const overDigits = [0, 1, 2, 3];
+        const overScore = average(overDigits.map(d => snapshot.percentages[d]));
+        results.push({
+            symbol,
+            displayName,
+            side: 'over',
+            watchedDigits: overDigits,
+            watchedPercentages: overDigits.map(d => snapshot.percentages[d]),
+            score: overScore,
+            highestWatchedPercentage: maxOverPercentage(snapshot.percentages, overDigits),
+            eligibleBarriers: [],
+            triggerDigits: [],
+            revision: snapshot.revision,
+            updatedAt: snapshot.updatedAt,
+            rank: 0,
+            isNear: true,
+        });
+    }
+    if (scope === 'under' || scope === 'both') {
+        const underDigits = [6, 7, 8, 9];
+        const underScore = average(underDigits.map(d => snapshot.percentages[d]));
+        results.push({
+            symbol,
+            displayName,
+            side: 'under',
+            watchedDigits: underDigits,
+            watchedPercentages: underDigits.map(d => snapshot.percentages[d]),
+            score: underScore,
+            highestWatchedPercentage: maxOverPercentage(snapshot.percentages, underDigits),
+            eligibleBarriers: [],
+            triggerDigits: [],
+            revision: snapshot.revision,
+            updatedAt: snapshot.updatedAt,
+            rank: 0,
+            isNear: true,
         });
     }
     return results;
@@ -383,6 +438,7 @@ export const sortOverUnderScannerResults = (results: OverUnderScannerResult[]): 
     [...results]
         .sort(
             (left, right) =>
+                Number(left.isNear) - Number(right.isNear) ||
                 left.score - right.score ||
                 left.highestWatchedPercentage - right.highestWatchedPercentage ||
                 left.symbol.localeCompare(right.symbol) ||
@@ -397,8 +453,13 @@ export const resolveOverUnderDisplayResult = (
     results: OverUnderScannerResult[],
     overrideKey: string | null,
     lockedResult: OverUnderScannerResult | null
-): OverUnderScannerResult | null =>
-    lockedResult || results.find(result => getOverUnderResultKey(result) === overrideKey) || results[0] || null;
+): OverUnderScannerResult | null => {
+    if (lockedResult && !lockedResult.isNear) return lockedResult;
+    const override = overrideKey ? results.find(result => getOverUnderResultKey(result) === overrideKey) : null;
+    if (override) return override;
+    const firstQualified = results.find(result => !result.isNear);
+    return firstQualified || null;
+};
 
 export const toggleOverUnderOverride = (
     currentKey: string | null,

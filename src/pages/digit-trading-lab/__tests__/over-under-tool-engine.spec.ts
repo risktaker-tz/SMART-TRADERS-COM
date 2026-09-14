@@ -1,6 +1,7 @@
 import {
     advanceOverUnderAutomation,
     appendOverUnderDigit,
+    buildOverUnderNearResults,
     buildOverUnderScannerResults,
     canExecuteOverUnderDecision,
     clearInvalidOverUnderOverride,
@@ -501,5 +502,50 @@ describe('Trading Lab Over and Under Tool', () => {
             under_6: true,
             under_5: false,
         });
+    });
+
+    it('marks qualified results as isNear=false', () => {
+        const results = buildOverUnderScannerResults('R_100', 'R 100', overSnapshot(), 'over', DEFAULT_OVER_UNDER_BARRIERS);
+        expect(results.length).toBeGreaterThan(0);
+        expect(results.every(r => r.isNear === false)).toBe(true);
+    });
+
+    it('builds near-qualifying results for markets that do not fully qualify', () => {
+        const unqualified = snapshotFromCounts([110, 100, 100, 100, 90, 100, 100, 100, 100, 100]);
+        const qualified = buildOverUnderScannerResults('R_100', 'R 100', unqualified, 'both', DEFAULT_OVER_UNDER_BARRIERS);
+        expect(qualified).toEqual([]);
+        const near = buildOverUnderNearResults('R_100', 'R 100', unqualified, 'both');
+        expect(near.length).toBe(2);
+        expect(near[0]).toMatchObject({ side: 'over', isNear: true, eligibleBarriers: [], triggerDigits: [] });
+        expect(near[1]).toMatchObject({ side: 'under', isNear: true, eligibleBarriers: [], triggerDigits: [] });
+    });
+
+    it('ranks qualified results before near results', () => {
+        const qualifiedResult = buildOverUnderScannerResults('R_50', 'R 50', overSnapshot(), 'over', DEFAULT_OVER_UNDER_BARRIERS)[0];
+        const unqualified = snapshotFromCounts([110, 100, 100, 100, 90, 100, 100, 100, 100, 100]);
+        const nearResults = buildOverUnderNearResults('R_100', 'R 100', unqualified, 'over');
+        const sorted = sortOverUnderScannerResults([nearResults[0], qualifiedResult]);
+        expect(sorted[0].isNear).toBe(false);
+        expect(sorted[0].symbol).toBe('R_50');
+        expect(sorted[1].isNear).toBe(true);
+        expect(sorted[1].symbol).toBe('R_100');
+    });
+
+    it('resolveOverUnderDisplayResult skips near results for auto-routing', () => {
+        const unqualified = snapshotFromCounts([110, 100, 100, 100, 90, 100, 100, 100, 100, 100]);
+        const near = buildOverUnderNearResults('R_100', 'R 100', unqualified, 'over');
+        const sorted = sortOverUnderScannerResults(near);
+        expect(resolveOverUnderDisplayResult(sorted, null, null)).toBeNull();
+    });
+
+    it('resolveOverUnderDisplayResult routes to qualified #1 when mixed with near results', () => {
+        const qualifiedResult = buildOverUnderScannerResults('R_50', 'R 50', overSnapshot(), 'over', DEFAULT_OVER_UNDER_BARRIERS)[0];
+        const unqualified = snapshotFromCounts([110, 100, 100, 100, 90, 100, 100, 100, 100, 100]);
+        const nearResults = buildOverUnderNearResults('R_100', 'R 100', unqualified, 'over');
+        const sorted = sortOverUnderScannerResults([nearResults[0], qualifiedResult]);
+        const display = resolveOverUnderDisplayResult(sorted, null, null);
+        expect(display).not.toBeNull();
+        expect(display!.isNear).toBe(false);
+        expect(display!.symbol).toBe('R_50');
     });
 });

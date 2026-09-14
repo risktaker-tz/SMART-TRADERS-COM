@@ -223,6 +223,7 @@ import { OverUnderBarrierSelector, OverUnderDigitDistribution } from './over-und
 import {
     advanceOverUnderAutomation,
     appendOverUnderDigit,
+    buildOverUnderNearResults,
     buildOverUnderScannerResults,
     canExecuteOverUnderDecision,
     clearInvalidOverUnderOverride,
@@ -1222,7 +1223,7 @@ const DigitTradingLabInner = () => {
         setOverUnderAutomationPhase(overUnderAutoScan ? 'SCANNING' : 'IDLE');
         setOverUnderScannerResults([]);
 
-        if (!overUnderAutoScan || !api_base?.api) {
+        if (!overUnderAutoScan || !api_base?.api || contractType !== 'over_under_tool') {
             overUnderOverrideKeyRef.current = null;
             overUnderLockedResultRef.current = null;
             overUnderExecutionPlanRef.current = null;
@@ -1320,13 +1321,23 @@ const DigitTradingLabInner = () => {
             Array.from(resultMap.keys())
                 .filter(key => key.startsWith(`${state.symbol}:`))
                 .forEach(key => resultMap.delete(key));
-            buildOverUnderScannerResults(
+            const qualified = buildOverUnderScannerResults(
                 state.symbol,
                 state.displayName,
                 snapshot,
                 configsRef.current.over_under_tool.overUnderScannerScope,
                 configsRef.current.over_under_tool.overUnderAutoBarriers
-            ).forEach(result => resultMap.set(getOverUnderResultKey(result), result));
+            );
+            if (qualified.length) {
+                qualified.forEach(result => resultMap.set(getOverUnderResultKey(result), result));
+            } else {
+                buildOverUnderNearResults(
+                    state.symbol,
+                    state.displayName,
+                    snapshot,
+                    configsRef.current.over_under_tool.overUnderScannerScope
+                ).forEach(result => resultMap.set(getOverUnderResultKey(result), result));
+            }
             publish();
             return snapshot;
         };
@@ -1503,6 +1514,7 @@ const DigitTradingLabInner = () => {
         return cleanup;
     }, [
         chart_store,
+        contractType,
         digitMarkets,
         overUnderAutoScan,
         overUnderConnectionRevision,
@@ -5989,7 +6001,6 @@ const OverUnderToolWorkspace = ({
             <CollapsibleCard
                 title='Over / Under Analysis'
                 subtitle={`${selectedName || 'Selected market'} · ${distribution.sampleSize} of ${tickCount} ticks`}
-                defaultOpen={false}
             >
                 <div className='dtl__over-under-analysis-grid'>
                     <div
@@ -6100,6 +6111,7 @@ const OverUnderToolWorkspace = ({
                                             'dtl__over-under-result--selected':
                                                 selectedResult?.symbol === result.symbol &&
                                                 selectedResult.side === result.side,
+                                            'dtl__over-under-result--near': result.isNear,
                                         })}
                                         disabled={config.overUnderAutoPurchase}
                                         onClick={() => onSelectScannerResult(result)}
@@ -6120,10 +6132,13 @@ const OverUnderToolWorkspace = ({
                                         </span>
                                         <span>Score {result.score.toFixed(2)}%</span>
                                         <span>
-                                            {result.eligibleBarriers.map(item => item.replace('_', ' ')).join(', ')}
+                                            {result.isNear
+                                                ? 'Near qualifying'
+                                                : result.eligibleBarriers.map(item => item.replace('_', ' ')).join(', ')}
                                         </span>
                                         {isOverride && <span className='dtl__over-under-badge'>Override</span>}
                                         {isLocked && <span className='dtl__over-under-badge'>Locked</span>}
+                                        {result.isNear && <span className='dtl__over-under-badge dtl__over-under-badge--near'>Near</span>}
                                     </button>
                                 );
                             })}
