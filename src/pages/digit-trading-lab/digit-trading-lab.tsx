@@ -576,6 +576,8 @@ type EvenOddScannerSelection = {
     displayName: string;
     snapshot: EvenOddDistributionSnapshot;
     lastDigit: number | null;
+    /** Last N digits in arrival order (for E/O live strip). */
+    lastDigits: number[];
 };
 
 type EvenOddExecutionPlan = {
@@ -1770,6 +1772,7 @@ const DigitTradingLabInner = () => {
                 displayName: state.displayName,
                 snapshot,
                 lastDigit: state.digits[state.digits.length - 1] ?? null,
+                lastDigits: state.digits.slice(-10),
             };
             evenOddScannerDataRef.current[state.symbol] = selection;
 
@@ -6978,6 +6981,24 @@ const EvenOddToolWorkspace = ({
         ? selectedScannerSnapshot?.displayName
         : markets.find(market => market.symbol === streamSymbol)?.display_name || streamSymbol || 'Selected market';
     const qualification = evaluateEvenOddQualification(distribution);
+    // ── Even/Odd parity analysis from the same distribution ──
+    const evenOddParity = useMemo(() => {
+        const counts = distribution.counts;
+        const evenCount = counts[0] + counts[2] + counts[4] + counts[6] + counts[8];
+        const oddCount = counts[1] + counts[3] + counts[5] + counts[7] + counts[9];
+        const total = evenCount + oddCount || 1;
+        const evenPct = (evenCount / total) * 100;
+        const oddPct = (oddCount / total) * 100;
+        // Resolve the last 10 digits for the E/O strip
+        const last10Source = useScannerSnapshot
+            ? (selectedScannerSnapshot?.lastDigits ?? [])
+            : manualDigits;
+        const last10 = last10Source.slice(-10);
+        const strip: { letter: string; type: string }[] = last10.map(d =>
+            EVEN_DIGITS.includes(d) ? { letter: 'E', type: 'even' } : { letter: 'O', type: 'odd' }
+        );
+        return { evenCount, oddCount, evenPct, oddPct, strip };
+    }, [distribution, manualDigits, selectedScannerSnapshot, useScannerSnapshot]);
     const marketsByGroup = useMemo(() => {
         void marketMetadataRevision;
         const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
@@ -7022,6 +7043,12 @@ const EvenOddToolWorkspace = ({
                 title='Even / Odd Analysis'
                 subtitle={`${selectedName || 'Selected market'} · ${distribution.sampleSize} of ${tickCount} ticks`}
             >
+                {evenOddParity.strip.length > 0 && (
+                    <>
+                        <LiveStrip items={evenOddParity.strip} />
+                        <CompetitionBar leftLabel='Even' rightLabel='Odd' leftPct={evenOddParity.evenPct} rightPct={evenOddParity.oddPct} leftColor='#22c55e' rightColor='#f87171' />
+                    </>
+                )}
                 <div className='dtl__over-under-analysis-grid'>
                     <div
                         className={classNames('dtl__over-under-analysis-side', {
