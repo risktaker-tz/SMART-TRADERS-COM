@@ -3382,6 +3382,16 @@
         margin: 0 auto;
     }
 
+    &__even-odd-digit--even {
+        /* Teal left-border accent is applied inline by EvenOddDigitDistribution;
+           this class is reserved for additional even-digit styling if needed. */
+    }
+
+    &__even-odd-digit--odd {
+        /* Amber left-border accent is applied inline by EvenOddDigitDistribution;
+           this class is reserved for additional odd-digit styling if needed. */
+    }
+
     &__even-odd-toggle-row,
     &__even-odd-start-row {
         display: flex;

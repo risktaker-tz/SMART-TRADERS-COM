@@ -220,6 +220,7 @@ import {
     TRADING_LAB_CONTRACT_TYPE_OPTIONS,
 } from './matches-tool-engine';
 import { OverUnderBarrierSelector, OverUnderDigitDistribution } from './over-under-tool-controls';
+import { EvenOddDigitDistribution } from './even-odd-tool-controls';
 import {
     advanceOverUnderAutomation,
     appendOverUnderDigit,
@@ -7063,24 +7064,7 @@ const EvenOddToolWorkspace = ({
                 title='Live Digit Distribution'
                 subtitle={`${distribution.sampleSize} of ${tickCount} ticks`}
             >
-                <div className='dtl__digit-distribution'>
-                    <div className='dtl__digit-distribution-row'>
-                        {distribution.counts.map((count, digit) => (
-                            <div
-                                key={digit}
-                                className={classNames('dtl__digit-cell', {
-                                    'dtl__digit-cell--even': digit % 2 === 0,
-                                    'dtl__digit-cell--odd': digit % 2 !== 0,
-                                    'dtl__digit-cell--latest': digit === latestDigit,
-                                })}
-                            >
-                                <span className='dtl__digit-cell-digit'>{digit}</span>
-                                <span className='dtl__digit-cell-count'>{count}</span>
-                                <span className='dtl__digit-cell-pct'>{distribution.percentages[digit].toFixed(1)}%</span>
-                            </div>
-                        ))}
-                    </div>
-                </div>
+                <EvenOddDigitDistribution distribution={distribution} latestDigit={latestDigit} scope={config.evenOddScannerScope} />
             </CollapsibleCard>
 
             {startStopControls}
