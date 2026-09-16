@@ -29,6 +29,7 @@ describe('Trading Lab Matches Tool', () => {
             'over_under',
             'over_under_tool',
             'even_odd',
+            'even_odd_tool',
             'matches_differs',
             'matches_tool',
             'rise_fall',

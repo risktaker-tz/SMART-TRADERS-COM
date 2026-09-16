@@ -248,6 +248,42 @@ import {
     sortOverUnderScannerResults,
     toggleOverUnderOverride,
 } from './over-under-tool-engine';
+import {
+    EvenOddToolScope,
+    EvenOddToolSide,
+    EvenOddStrengthTier,
+    EvenOddScannerResult,
+    EvenOddAutomationPhase,
+    EvenOddAutomationState,
+    EvenOddExecutionDecision,
+    EvenOddDistributionSnapshot,
+    EvenOddCycleSession,
+    evaluateEvenOddQualification,
+    buildEvenOddScannerResults,
+    buildEvenOddNearResults,
+    sortEvenOddScannerResults,
+    getEvenOddResultKey,
+    resolveEvenOddDisplayResult,
+    toggleEvenOddOverride,
+    clearInvalidEvenOddOverride,
+    createEvenOddAutomationState,
+    lockEvenOddOpportunity,
+    invalidateEvenOddAutomation,
+    advanceEvenOddAutomation,
+    validateEvenOddDecision,
+    canExecuteEvenOddDecision,
+    isEvenOddCycleBoundary,
+    resetEvenOddCycleSession,
+    getEvenOddAutoDuration,
+    createEvenOddDistribution,
+    createEvenOddDistributionFromCounts,
+    appendEvenOddDigit,
+    normalizeEvenOddAutoDurations,
+    normalizeEvenOddMarketSelections,
+    isEvenOddScannerMarketEnabled,
+    getEvenOddMarketGroup,
+    DEFAULT_EVEN_ODD_AUTO_DURATIONS,
+} from './even-odd-tool-engine';
 import './digit-trading-lab.scss';
 
 // --------------- Types ---------------
@@ -522,6 +558,29 @@ type OverUnderExecutionPlan = {
     decision: OverUnderExecutionDecision;
 };
 
+type EvenOddScannerMarketState = {
+    symbol: string;
+    displayName: string;
+    digits: number[];
+    counts: number[];
+    decimalPlaces: number;
+    revision: number;
+    hasFreshLiveTick: boolean;
+    lastTickEpoch: number | null;
+    subscriptionId: string | null;
+};
+
+type EvenOddScannerSelection = {
+    symbol: string;
+    displayName: string;
+    snapshot: EvenOddDistributionSnapshot;
+    lastDigit: number | null;
+};
+
+type EvenOddExecutionPlan = {
+    decision: EvenOddExecutionDecision;
+};
+
 // --------------- Drawer integration helpers ---------------
 // These emit the same observer events that XML bots use, so the RunPanel drawer
 // (Summary, Transactions, Journal tabs) shows lab trades just like a real bot.
@@ -578,6 +637,7 @@ const DigitTradingLabInner = () => {
     const activeContractRef = useRef<Record<DigitContractType, { expiryEpoch: number | null; isTicks: boolean }>>({
         over_under: { expiryEpoch: null, isTicks: true },
         over_under_tool: { expiryEpoch: null, isTicks: true },
+        even_odd_tool: { expiryEpoch: null, isTicks: true },
         even_odd: { expiryEpoch: null, isTicks: true },
         matches_differs: { expiryEpoch: null, isTicks: true },
         matches_tool: { expiryEpoch: null, isTicks: true },
@@ -630,9 +690,17 @@ const DigitTradingLabInner = () => {
     const [overUnderOverrideKey, setOverUnderOverrideKey] = useState<string | null>(null);
     const [overUnderAutomationPhase, setOverUnderAutomationPhase] = useState<OverUnderAutomationState['phase']>('IDLE');
     const [overUnderConnectionRevision, setOverUnderConnectionRevision] = useState(0);
+    const [evenOddScannerResults, setEvenOddScannerResults] = useState<EvenOddScannerResult[]>([]);
+    const [evenOddScannerStatus, setEvenOddScannerStatus] = useState<'idle' | 'loading' | 'scanning'>('idle');
+    const [evenOddScannerSelection, setEvenOddScannerSelection] = useState<EvenOddScannerSelection | null>(null);
+    const [evenOddLockedResult, setEvenOddLockedResult] = useState<EvenOddScannerResult | null>(null);
+    const [evenOddOverrideKey, setEvenOddOverrideKey] = useState<string | null>(null);
+    const [evenOddAutomationPhase, setEvenOddAutomationPhase] = useState<EvenOddAutomationState['phase']>('IDLE');
+    const [evenOddConnectionRevision, setEvenOddConnectionRevision] = useState(0);
     const [sessions, setSessions] = useState<Record<DigitContractType, SessionState>>({
         over_under: { ...DEFAULT_SESSION },
         over_under_tool: { ...DEFAULT_SESSION },
+        even_odd_tool: { ...DEFAULT_SESSION },
         even_odd: { ...DEFAULT_SESSION },
         matches_differs: { ...DEFAULT_SESSION },
         matches_tool: { ...DEFAULT_SESSION },
@@ -657,6 +725,7 @@ const DigitTradingLabInner = () => {
     const fastTradeRevisionRef = useRef<Record<DigitContractType, number>>({
         over_under: -1,
         over_under_tool: -1,
+        even_odd_tool: -1,
         even_odd: -1,
         matches_differs: -1,
         matches_tool: -1,
@@ -667,6 +736,7 @@ const DigitTradingLabInner = () => {
     const fastTriggerRevisionRef = useRef<Record<DigitContractType, number>>({
         over_under: 0,
         over_under_tool: 0,
+        even_odd_tool: 0,
         even_odd: 0,
         matches_differs: 0,
         matches_tool: 0,
@@ -691,6 +761,7 @@ const DigitTradingLabInner = () => {
     const continuousExecutionReadyRef = useRef<Record<DigitContractType, boolean>>({
         over_under: false,
         over_under_tool: false,
+        even_odd_tool: false,
         even_odd: false,
         matches_differs: false,
         matches_tool: false,
@@ -701,6 +772,7 @@ const DigitTradingLabInner = () => {
     const continuousRecoveryAnalysisPendingRef = useRef<Record<DigitContractType, boolean>>({
         over_under: false,
         over_under_tool: false,
+        even_odd_tool: false,
         even_odd: false,
         matches_differs: false,
         matches_tool: false,
@@ -711,6 +783,7 @@ const DigitTradingLabInner = () => {
     const continuousRecoveryAnalysisRevisionRef = useRef<Record<DigitContractType, number>>({
         over_under: -1,
         over_under_tool: -1,
+        even_odd_tool: -1,
         even_odd: -1,
         matches_differs: -1,
         matches_tool: -1,
@@ -735,6 +808,7 @@ const DigitTradingLabInner = () => {
     const openContractCountRef = useRef<Record<DigitContractType, number>>({
         over_under: 0,
         over_under_tool: 0,
+        even_odd_tool: 0,
         even_odd: 0,
         matches_differs: 0,
         matches_tool: 0,
@@ -801,6 +875,7 @@ const DigitTradingLabInner = () => {
     const unsubRefs = useRef<Record<DigitContractType, (() => void) | null>>({
         over_under: null,
         over_under_tool: null,
+        even_odd_tool: null,
         even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
         strategy_builder: null,
     });
@@ -809,6 +884,7 @@ const DigitTradingLabInner = () => {
     const runningLoopRef = useRef<Record<DigitContractType, boolean>>({
         over_under: false,
         over_under_tool: false,
+        even_odd_tool: false,
         even_odd: false, matches_differs: false, matches_tool: false, rise_fall: false, only_ups_downs: false,
         strategy_builder: false,
     });
@@ -816,6 +892,7 @@ const DigitTradingLabInner = () => {
     const runGenerationRef = useRef<Record<DigitContractType, number>>({
         over_under: 0,
         over_under_tool: 0,
+        even_odd_tool: 0,
         even_odd: 0, matches_differs: 0, matches_tool: 0, rise_fall: 0, only_ups_downs: 0,
         strategy_builder: 0,
     });
@@ -823,6 +900,7 @@ const DigitTradingLabInner = () => {
     const runContextRef = useRef<Record<DigitContractType, TradingLabRunContext | null>>({
         over_under: null,
         over_under_tool: null,
+        even_odd_tool: null,
         even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
         strategy_builder: null,
     });
@@ -836,18 +914,21 @@ const DigitTradingLabInner = () => {
     const nextTradeTimerRef = useRef<Record<DigitContractType, ReturnType<typeof setTimeout> | null>>({
         over_under: null,
         over_under_tool: null,
+        even_odd_tool: null,
         even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
         strategy_builder: null,
     });
     const nextTradeDueAtRef = useRef<Record<DigitContractType, number | null>>({
         over_under: null,
         over_under_tool: null,
+        even_odd_tool: null,
         even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
         strategy_builder: null,
     });
     const runIntervalsRef = useRef<Record<DigitContractType, Set<ReturnType<typeof setInterval>>>>({
         over_under: new Set(),
         over_under_tool: new Set(),
+        even_odd_tool: new Set(),
         even_odd: new Set(), matches_differs: new Set(), matches_tool: new Set(), rise_fall: new Set(),
         only_ups_downs: new Set(), strategy_builder: new Set(),
     });
@@ -879,12 +960,14 @@ const DigitTradingLabInner = () => {
     const purchaseInFlightRef = useRef<Record<DigitContractType, boolean>>({
         over_under: false,
         over_under_tool: false,
+        even_odd_tool: false,
         even_odd: false, matches_differs: false, matches_tool: false, rise_fall: false, only_ups_downs: false,
         strategy_builder: false,
     });
     const purchaseInFlightRunIdRef = useRef<Record<DigitContractType, string | null>>({
         over_under: null,
         over_under_tool: null,
+        even_odd_tool: null,
         even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
         strategy_builder: null,
     });
@@ -917,6 +1000,7 @@ const DigitTradingLabInner = () => {
     const conditionSnapshotRef = useRef<Record<DigitContractType, DigitDistributionSnapshot | null>>({
         over_under: null,
         over_under_tool: null,
+        even_odd_tool: null,
         even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
         strategy_builder: null,
     });
@@ -944,6 +1028,16 @@ const DigitTradingLabInner = () => {
     const overUnderExecutionPlanRef = useRef<OverUnderExecutionPlan | null>(null);
     const overUnderDisconnectedRef = useRef(false);
 
+    const evenOddScannerCleanupRef = useRef<() => void>(() => {});
+    const evenOddScannerRecalculateRef = useRef<() => void>(() => {});
+    const evenOddScannerDataRef = useRef<Record<string, EvenOddScannerSelection>>({});
+    const evenOddOverrideKeyRef = useRef<string | null>(null);
+    const evenOddLockedResultRef = useRef<EvenOddScannerResult | null>(null);
+    const evenOddAutomationRef = useRef<EvenOddAutomationState>(createEvenOddAutomationState());
+    const evenOddAutomationByMarketRef = useRef<Record<string, EvenOddAutomationState>>({});
+    const evenOddExecutionPlanRef = useRef<EvenOddExecutionPlan | null>(null);
+    const evenOddDisconnectedRef = useRef(false);
+
     useEffect(() => {
         const subscription = connectionStatus$.subscribe(status => {
             if (status === CONNECTION_STATUS.CLOSED) {
@@ -964,6 +1058,31 @@ const DigitTradingLabInner = () => {
             if (status === CONNECTION_STATUS.OPENED && overUnderDisconnectedRef.current) {
                 overUnderDisconnectedRef.current = false;
                 setOverUnderConnectionRevision(revision => revision + 1);
+            }
+        });
+        return () => subscription.unsubscribe();
+    }, []);
+
+    useEffect(() => {
+        const subscription = connectionStatus$.subscribe(status => {
+            if (status === CONNECTION_STATUS.CLOSED) {
+                evenOddDisconnectedRef.current = true;
+                evenOddScannerCleanupRef.current();
+                evenOddScannerCleanupRef.current = () => {};
+                evenOddExecutionPlanRef.current = null;
+                evenOddLockedResultRef.current = null;
+                evenOddAutomationByMarketRef.current = {};
+                evenOddAutomationRef.current = createEvenOddAutomationState('INVALIDATED');
+                setEvenOddLockedResult(null);
+                setEvenOddScannerResults([]);
+                setEvenOddScannerSelection(null);
+                setEvenOddScannerStatus(configsRef.current.even_odd_tool.evenOddAutoScan ? 'loading' : 'idle');
+                setEvenOddAutomationPhase('INVALIDATED');
+                return;
+            }
+            if (status === CONNECTION_STATUS.OPENED && evenOddDisconnectedRef.current) {
+                evenOddDisconnectedRef.current = false;
+                setEvenOddConnectionRevision(revision => revision + 1);
             }
         });
         return () => subscription.unsubscribe();
@@ -1540,6 +1659,337 @@ const DigitTradingLabInner = () => {
         configs.over_under_tool.overUnderScannerScope,
     ]);
 
+    const evenOddAutoScan = configs.even_odd_tool.evenOddAutoScan;
+    const evenOddAutoPurchase = configs.even_odd_tool.evenOddAutoPurchase;
+    const evenOddMarketGroups = configs.even_odd_tool.evenOddMarketGroups;
+    const evenOddMarkets = configs.even_odd_tool.evenOddMarkets;
+
+    useEffect(() => {
+        evenOddScannerCleanupRef.current();
+        evenOddScannerCleanupRef.current = () => {};
+        evenOddScannerDataRef.current = {};
+        evenOddExecutionPlanRef.current = null;
+        evenOddLockedResultRef.current = null;
+        evenOddAutomationByMarketRef.current = {};
+        evenOddAutomationRef.current = createEvenOddAutomationState(evenOddAutoScan ? 'SCANNING' : 'IDLE');
+        setEvenOddLockedResult(null);
+        setEvenOddScannerSelection(null);
+        setEvenOddAutomationPhase(evenOddAutoScan ? 'SCANNING' : 'IDLE');
+        setEvenOddScannerResults([]);
+
+        if (!evenOddAutoScan || !api_base?.api || contractType !== 'even_odd_tool') {
+            evenOddOverrideKeyRef.current = null;
+            evenOddLockedResultRef.current = null;
+            evenOddExecutionPlanRef.current = null;
+            evenOddAutomationByMarketRef.current = {};
+            evenOddAutomationRef.current = createEvenOddAutomationState('IDLE');
+            setEvenOddOverrideKey(null);
+            setEvenOddLockedResult(null);
+            setEvenOddScannerSelection(null);
+            setEvenOddAutomationPhase('IDLE');
+            setEvenOddScannerStatus('idle');
+            return;
+        }
+
+        let active = true;
+        let publishTimer: ReturnType<typeof setTimeout> | null = null;
+        const states: EvenOddScannerMarketState[] = [];
+        const statesBySymbol = new Map<string, EvenOddScannerMarketState>();
+        const resultMap = new Map<string, EvenOddScannerResult>();
+        let messageSubscription: { unsubscribe?: () => void } | null = null;
+        const requiredSampleSize = Math.max(1, Math.round(tickCount));
+        setEvenOddScannerStatus('loading');
+        const publish = () => {
+            if (!active || publishTimer) return;
+            publishTimer = setTimeout(() => {
+                publishTimer = null;
+                if (!active) return;
+                const ranked = sortEvenOddScannerResults(Array.from(resultMap.values()));
+                setEvenOddScannerResults(ranked);
+
+                const currentOverrideKey = evenOddOverrideKeyRef.current;
+                const validOverrideKey = clearInvalidEvenOddOverride(ranked, currentOverrideKey);
+                if (validOverrideKey !== currentOverrideKey) {
+                    evenOddOverrideKeyRef.current = validOverrideKey;
+                    setEvenOddOverrideKey(null);
+                }
+
+                const locked = evenOddLockedResultRef.current;
+                if (locked) {
+                    const current = ranked.find(
+                        result => getEvenOddResultKey(result) === getEvenOddResultKey(locked)
+                    );
+                    if (current) {
+                        evenOddLockedResultRef.current = current;
+                        setEvenOddLockedResult(current);
+                    } else {
+                        evenOddLockedResultRef.current = null;
+                        evenOddExecutionPlanRef.current = null;
+                        evenOddAutomationByMarketRef.current = {};
+                        evenOddAutomationRef.current = createEvenOddAutomationState('INVALIDATED');
+                        setEvenOddLockedResult(null);
+                        setEvenOddAutomationPhase('INVALIDATED');
+                    }
+                }
+
+                const selectedResult = resolveEvenOddDisplayResult(
+                    ranked,
+                    evenOddOverrideKeyRef.current,
+                    evenOddLockedResultRef.current
+                );
+                const selectedData = selectedResult ? evenOddScannerDataRef.current[selectedResult.symbol] : null;
+                if (selectedData) {
+                    setEvenOddScannerSelection(selectedData);
+                    if (
+                        contractTypeRef.current === 'even_odd_tool' &&
+                        selectedMarketSymbolRef.current !== selectedResult.symbol
+                    ) {
+                        manualSymbolRef.current = selectedResult.symbol;
+                        selectedMarketSymbolRef.current = selectedResult.symbol;
+                        setSelectedMarketSymbol(selectedResult.symbol);
+                        chart_store?.onSymbolChange(selectedResult.symbol);
+                    }
+                } else {
+                    setEvenOddScannerSelection(null);
+                }
+            }, 250);
+        };
+
+        const updateResult = (state: EvenOddScannerMarketState) => {
+            const snapshot = createEvenOddDistributionFromCounts(
+                state.counts,
+                state.digits.length,
+                requiredSampleSize,
+                state.revision,
+                Date.now(),
+                state.hasFreshLiveTick
+            );
+            const selection: EvenOddScannerSelection = {
+                symbol: state.symbol,
+                displayName: state.displayName,
+                snapshot,
+                lastDigit: state.digits[state.digits.length - 1] ?? null,
+            };
+            evenOddScannerDataRef.current[state.symbol] = selection;
+
+            Array.from(resultMap.keys())
+                .filter(key => key.startsWith(`${state.symbol}:`))
+                .forEach(key => resultMap.delete(key));
+            const qualified = buildEvenOddScannerResults(
+                state.symbol,
+                state.displayName,
+                snapshot,
+                configsRef.current.even_odd_tool.evenOddScannerScope
+            );
+            if (qualified.length) {
+                qualified.forEach(result => resultMap.set(getEvenOddResultKey(result), result));
+            } else {
+                buildEvenOddNearResults(
+                    state.symbol,
+                    state.displayName,
+                    snapshot,
+                    configsRef.current.even_odd_tool.evenOddScannerScope
+                ).forEach(result => resultMap.set(getEvenOddResultKey(result), result));
+            }
+            publish();
+            return snapshot;
+        };
+
+        const appendDigit = (state: EvenOddScannerMarketState, digit: number) => {
+            appendEvenOddDigit(state.digits, state.counts, digit, requiredSampleSize);
+            state.revision += 1;
+            state.hasFreshLiveTick = true;
+            const snapshot = updateResult(state);
+            const locked = evenOddLockedResultRef.current;
+            if (!locked || locked.symbol !== state.symbol) return;
+
+            const automationKey = getEvenOddResultKey(locked);
+            const outcome = advanceEvenOddAutomation(
+                evenOddAutomationByMarketRef.current[automationKey] || evenOddAutomationRef.current,
+                digit,
+                snapshot
+            );
+            evenOddAutomationByMarketRef.current[automationKey] = outcome.state;
+            evenOddAutomationRef.current = outcome.state;
+            setEvenOddAutomationPhase(outcome.state.phase);
+            if (outcome.state.phase === 'INVALIDATED') {
+                evenOddLockedResultRef.current = null;
+                evenOddExecutionPlanRef.current = null;
+                evenOddAutomationByMarketRef.current = {};
+                setEvenOddScannerResults([]);
+                setEvenOddLockedResult(null);
+                return;
+            }
+            if (
+                outcome.decision &&
+                configsRef.current.even_odd_tool.evenOddAutoPurchase &&
+                runningLoopRef.current.even_odd_tool &&
+                !purchaseInFlightRef.current.even_odd_tool &&
+                !sessionsRef.current.even_odd_tool.isWaitingForSettlement &&
+                !evenOddExecutionPlanRef.current
+            ) {
+                evenOddExecutionPlanRef.current = {
+                    decision: outcome.decision,
+                };
+                scheduleTrade('even_odd_tool', runGenerationRef.current.even_odd_tool, 0);
+            }
+        };
+
+        const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
+        const eligibleMarkets = digitMarkets.filter(market => {
+            const metadata = activeSymbols.find(symbol => symbol.symbol === market.symbol);
+            if (!metadata) return false;
+            return isEvenOddScannerMarketEnabled(metadata, evenOddMarketGroups, evenOddMarkets);
+        });
+
+        const subscribeMarket = async (market: { symbol: string; display_name: string }) => {
+            if (!active || !api_base?.api) return;
+            try {
+                const history: any = await api_base.api.send({
+                    ticks_history: market.symbol,
+                    end: 'latest',
+                    style: 'ticks',
+                    count: requiredSampleSize,
+                    adjust_start_time: 1,
+                });
+                if (!active || history?.error) return;
+                const rawPrecision =
+                    history?.pip_size ??
+                    history?.history?.pip_size ??
+                    (api_base?.pip_sizes as Record<string, number>)?.[market.symbol];
+                const parsedPrecision = Number(rawPrecision);
+                if (!Number.isInteger(parsedPrecision) || parsedPrecision < 0) return;
+                const decimalPlaces = parsedPrecision;
+                const prices: Array<number | string> = (history?.history?.prices || []).slice(-requiredSampleSize);
+                const digits = prices
+                    .map(quote => extractRawDigit(quote, decimalPlaces))
+                    .filter((digit): digit is number => digit !== null);
+                const counts = new Array(10).fill(0) as number[];
+                digits.forEach(digit => {
+                    counts[digit] += 1;
+                });
+                const times: number[] = (history?.history?.times || []).map((epoch: unknown) => Number(epoch));
+                const latestEpoch = times[times.length - 1];
+                const state: EvenOddScannerMarketState = {
+                    symbol: market.symbol,
+                    displayName: market.display_name,
+                    digits,
+                    counts,
+                    decimalPlaces,
+                    revision: 1,
+                    hasFreshLiveTick: false,
+                    lastTickEpoch: Number.isFinite(latestEpoch) ? latestEpoch : null,
+                    subscriptionId: null,
+                };
+                states.push(state);
+                statesBySymbol.set(state.symbol, state);
+                updateResult(state);
+
+                const subscription: any = await api_base.api.send({ ticks: market.symbol, subscribe: 1 });
+                const subscriptionId: string | null = subscription?.subscription?.id || null;
+                if (!active || subscription?.error) {
+                    if (subscriptionId) {
+                        void Promise.resolve(api_base.api.send({ forget: subscriptionId })).catch(() => undefined);
+                    }
+                    return;
+                }
+                state.subscriptionId = subscriptionId;
+                const acceptTick = (tick: any) => {
+                    if (!active || tick?.quote === undefined) return;
+                    const digit = extractRawDigit(tick.quote, state.decimalPlaces);
+                    if (digit === null) return;
+                    const epoch = Number(tick.epoch);
+                    if (Number.isFinite(epoch)) state.lastTickEpoch = epoch;
+                    appendDigit(state, digit);
+                };
+                const initialTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, subscription);
+                if (initialTick) {
+                    if (initialTick.subscriptionId) state.subscriptionId = initialTick.subscriptionId;
+                    acceptTick(initialTick.tick);
+                }
+            } catch {
+                // One unavailable market must not interrupt the other scanner workers.
+            }
+        };
+
+        const start = async () => {
+            messageSubscription =
+                api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
+                    if (!active || data?.msg_type !== 'tick') return;
+                    const symbol = data?.tick?.symbol || data?.echo_req?.ticks;
+                    if (typeof symbol !== 'string') return;
+                    const state = statesBySymbol.get(symbol);
+                    if (!state) return;
+                    const liveTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, data);
+                    if (!liveTick) return;
+                    if (liveTick.subscriptionId) state.subscriptionId = liveTick.subscriptionId;
+                    const digit = extractRawDigit(liveTick.tick.quote, state.decimalPlaces);
+                    if (digit === null) return;
+                    const epoch = Number(liveTick.tick.epoch);
+                    if (Number.isFinite(epoch)) state.lastTickEpoch = epoch;
+                    appendDigit(state, digit);
+                }) || null;
+            const concurrency = 4;
+            for (let index = 0; index < eligibleMarkets.length && active; index += concurrency) {
+                await Promise.all(eligibleMarkets.slice(index, index + concurrency).map(subscribeMarket));
+            }
+            if (active) setEvenOddScannerStatus('scanning');
+        };
+        const cleanup = () => {
+            if (!active) return;
+            active = false;
+            if (publishTimer) clearTimeout(publishTimer);
+            publishTimer = null;
+            messageSubscription?.unsubscribe?.();
+            messageSubscription = null;
+            states.forEach(state => {
+                if (state.subscriptionId && api_base?.api) {
+                    try {
+                        void Promise.resolve(api_base.api.send({ forget: state.subscriptionId })).catch(() => undefined);
+                    } catch {
+                        /* best effort */
+                    }
+                }
+                state.subscriptionId = null;
+                state.digits.length = 0;
+            });
+            states.length = 0;
+            statesBySymbol.clear();
+            resultMap.clear();
+            evenOddScannerDataRef.current = {};
+            evenOddScannerRecalculateRef.current = () => {};
+        };
+        evenOddScannerCleanupRef.current = cleanup;
+        evenOddScannerRecalculateRef.current = () => states.forEach(updateResult);
+        void start();
+        return cleanup;
+    }, [
+        chart_store,
+        contractType,
+        digitMarkets,
+        evenOddAutoScan,
+        evenOddConnectionRevision,
+        evenOddMarketGroups,
+        evenOddMarkets,
+        scheduleTrade,
+        tickCount,
+    ]);
+
+    useEffect(() => {
+        evenOddExecutionPlanRef.current = null;
+        evenOddLockedResultRef.current = null;
+        evenOddAutomationByMarketRef.current = {};
+        evenOddAutomationRef.current = createEvenOddAutomationState(
+            configs.even_odd_tool.evenOddAutoScan ? 'SCANNING' : 'IDLE'
+        );
+        setEvenOddLockedResult(null);
+        setEvenOddAutomationPhase(configs.even_odd_tool.evenOddAutoScan ? 'SCANNING' : 'IDLE');
+        evenOddScannerRecalculateRef.current();
+    }, [
+        configs.even_odd_tool.evenOddAutoScan,
+        configs.even_odd_tool.evenOddScannerScope,
+    ]);
+
     // ── Tick countdown re-render every second via common.server_time ──
     useEffect(() => {
         if (!common) return;
@@ -1692,6 +2142,71 @@ const DigitTradingLabInner = () => {
         setSelectedMarketSymbol(overUnderScannerSelectedSymbol);
         chart_store?.onSymbolChange(overUnderScannerSelectedSymbol);
     }, [chart_store, contractType, overUnderScannerSelectedSymbol]);
+
+    const selectEvenOddScannerResult = useCallback(
+        (result: EvenOddScannerResult) => {
+            if (configsRef.current.even_odd_tool.evenOddAutoPurchase) return;
+            const nextKey = toggleEvenOddOverride(
+                evenOddOverrideKeyRef.current,
+                result,
+                configsRef.current.even_odd_tool.evenOddAutoPurchase
+            );
+            evenOddOverrideKeyRef.current = nextKey;
+            setEvenOddOverrideKey(nextKey);
+            const nextResult = nextKey ? result : evenOddScannerResults[0] || result;
+            const selectedData = evenOddScannerDataRef.current[nextResult.symbol];
+            if (selectedData) setEvenOddScannerSelection(selectedData);
+            manualSymbolRef.current = nextResult.symbol;
+            selectedMarketSymbolRef.current = nextResult.symbol;
+            setSelectedMarketSymbol(nextResult.symbol);
+            chart_store?.onSymbolChange(nextResult.symbol);
+            updateConfig('even_odd_tool', { prediction: nextResult.side });
+        },
+        [chart_store, evenOddScannerResults, updateConfig]
+    );
+
+    useEffect(() => {
+        if (!evenOddAutoScan || !evenOddAutoPurchase || !sessions.even_odd_tool.isRunning) return;
+        if (evenOddLockedResultRef.current) return;
+        if (purchaseInFlightRef.current.even_odd_tool || sessionsRef.current.even_odd_tool.isWaitingForSettlement)
+            return;
+        const next = evenOddScannerResults[0];
+        if (!next) {
+            evenOddAutomationRef.current = createEvenOddAutomationState('SCANNING');
+            setEvenOddAutomationPhase('SCANNING');
+            return;
+        }
+        evenOddLockedResultRef.current = next;
+        evenOddAutomationRef.current = lockEvenOddOpportunity(next);
+        evenOddAutomationByMarketRef.current = {
+            [getEvenOddResultKey(next)]: evenOddAutomationRef.current,
+        };
+        setEvenOddLockedResult(next);
+        setEvenOddAutomationPhase('WAITING_FOR_TRIGGER');
+        const selectedData = evenOddScannerDataRef.current[next.symbol];
+        if (selectedData) setEvenOddScannerSelection(selectedData);
+        if (contractTypeRef.current === 'even_odd_tool') {
+            manualSymbolRef.current = next.symbol;
+            selectedMarketSymbolRef.current = next.symbol;
+            setSelectedMarketSymbol(next.symbol);
+            chart_store?.onSymbolChange(next.symbol);
+        }
+    }, [
+        chart_store,
+        evenOddAutoPurchase,
+        evenOddAutoScan,
+        evenOddScannerResults,
+        sessions.even_odd_tool.isRunning,
+    ]);
+
+    const evenOddScannerSelectedSymbol = evenOddScannerSelection?.symbol || null;
+    useEffect(() => {
+        if (contractType !== 'even_odd_tool' || !evenOddScannerSelectedSymbol) return;
+        manualSymbolRef.current = evenOddScannerSelectedSymbol;
+        selectedMarketSymbolRef.current = evenOddScannerSelectedSymbol;
+        setSelectedMarketSymbol(evenOddScannerSelectedSymbol);
+        chart_store?.onSymbolChange(evenOddScannerSelectedSymbol);
+    }, [chart_store, contractType, evenOddScannerSelectedSymbol]);
 
     const updateStrategies = useCallback((updater: (current: StrategyRule[]) => StrategyRule[]) => {
         strategyAutoScannerCleanupRef.current();
@@ -2512,7 +3027,7 @@ const DigitTradingLabInner = () => {
             strategiesRef.current,
             strategyExecutionSettingsRef.current,
         ).some(strategy => strategy.conditionGroups.some(group => (group.tradeActions?.length || 0) > 1));
-        const canOverlapContracts = ct === 'matches_tool' || ct === 'over_under_tool'
+        const canOverlapContracts = ct === 'matches_tool' || ct === 'over_under_tool' || ct === 'even_odd_tool'
             ? false
             : ct === 'strategy_builder'
                 ? isMultipleStrategies || (
@@ -2608,6 +3123,78 @@ const DigitTradingLabInner = () => {
                 overUnderExecutionPlanRef.current = null;
             } else {
                 currentBarrier = config.overUnderManualBarrier;
+                tradeDuration = config.purchaseDuration;
+                tradeDurationUnit = config.durationUnit;
+            }
+        }
+
+        if (ct === 'even_odd_tool') {
+            if (config.evenOddAutoPurchase) {
+                const plan = evenOddExecutionPlanRef.current;
+                if (!plan) return;
+                const scannerData = evenOddScannerDataRef.current[plan.decision.symbol];
+                if (
+                    !scannerData ||
+                    !evenOddLockedResultRef.current ||
+                    !canExecuteEvenOddDecision(
+                        plan.decision,
+                        evenOddAutomationRef.current,
+                        scannerData.snapshot,
+                        {
+                            autoScan: config.evenOddAutoScan,
+                            autoPurchase: config.evenOddAutoPurchase,
+                            startActive: isRunActive(ct, generation, runId),
+                            cycleOpen:
+                                (config.takeProfit <= 0 || session.sessionPnl < config.takeProfit) &&
+                                (config.stopLoss <= 0 || session.sessionPnl > -config.stopLoss),
+                            feedCurrent: scannerData.snapshot.ready,
+                            orderInFlight: purchaseInFlightRef.current[ct],
+                            lockedSymbol: evenOddLockedResultRef.current?.symbol || null,
+                            lockedSide: evenOddLockedResultRef.current?.side || null,
+                        }
+                    )
+                ) {
+                    evenOddExecutionPlanRef.current = null;
+                    evenOddLockedResultRef.current = null;
+                    evenOddAutomationByMarketRef.current = {};
+                    evenOddAutomationRef.current = createEvenOddAutomationState('INVALIDATED');
+                    setEvenOddLockedResult(null);
+                    setEvenOddAutomationPhase('INVALIDATED');
+                    return;
+                }
+                tradeSymbol = plan.decision.symbol;
+                prediction = plan.decision.prediction;
+                const marketMetadata = (
+                    api_base.active_symbols as Array<Record<string, unknown>> | undefined
+                )?.find(market => market.symbol === plan.decision.symbol);
+                if (!marketMetadata) {
+                    evenOddScannerCleanupRef.current();
+                    evenOddScannerCleanupRef.current = () => {};
+                    evenOddExecutionPlanRef.current = null;
+                    evenOddLockedResultRef.current = null;
+                    evenOddAutomationByMarketRef.current = {};
+                    evenOddAutomationRef.current = createEvenOddAutomationState('INVALIDATED');
+                    setEvenOddScannerResults([]);
+                    setEvenOddScannerSelection(null);
+                    setEvenOddConnectionRevision(revision => revision + 1);
+                    setEvenOddLockedResult(null);
+                    setEvenOddAutomationPhase('INVALIDATED');
+                    return;
+                }
+                const automaticDuration = getEvenOddAutoDuration(marketMetadata, config.evenOddAutoDurations);
+                if (automaticDuration === null) {
+                    evenOddExecutionPlanRef.current = null;
+                    evenOddLockedResultRef.current = null;
+                    evenOddAutomationByMarketRef.current = {};
+                    evenOddAutomationRef.current = createEvenOddAutomationState('INVALIDATED');
+                    setEvenOddLockedResult(null);
+                    setEvenOddAutomationPhase('INVALIDATED');
+                    return;
+                }
+                tradeDuration = automaticDuration;
+                tradeDurationUnit = 't';
+                evenOddExecutionPlanRef.current = null;
+            } else {
                 tradeDuration = config.purchaseDuration;
                 tradeDurationUnit = config.durationUnit;
             }
@@ -2973,6 +3560,7 @@ const DigitTradingLabInner = () => {
 
         if (ct !== 'strategy_builder' &&
                 !(ct === 'over_under_tool' && config.overUnderAutoPurchase) &&
+                !(ct === 'even_odd_tool' && config.evenOddAutoPurchase) &&
                 config.entryPoint.enabled && !(isContinuous && continuousExecutionReadyRef.current[ct])) {
             const entryPointMatched = await evaluateFixedEntryPoint(ct, tradeSymbol, config);
             if (!isRunActive(ct, generation, runId)) {
@@ -3111,6 +3699,11 @@ const DigitTradingLabInner = () => {
                 overUnderAutomationRef.current = createOverUnderAutomationState('STOPPED');
                 setOverUnderAutomationPhase('STOPPED');
             }
+            if (ct === 'even_odd_tool') {
+                evenOddExecutionPlanRef.current = null;
+                evenOddAutomationRef.current = createEvenOddAutomationState('STOPPED');
+                setEvenOddAutomationPhase('STOPPED');
+            }
             return;
         }
 
@@ -3121,6 +3714,13 @@ const DigitTradingLabInner = () => {
                 phase: 'WAITING_FOR_RESULT',
             };
             setOverUnderAutomationPhase('WAITING_FOR_RESULT');
+        }
+        if (ct === 'even_odd_tool' && config.evenOddAutoPurchase) {
+            evenOddAutomationRef.current = {
+                ...evenOddAutomationRef.current,
+                phase: 'WAITING_FOR_RESULT',
+            };
+            setEvenOddAutomationPhase('WAITING_FOR_RESULT');
         }
 
         try { run_panel?.setHasOpenContract(true); } catch { /* non-critical */ }
@@ -3425,7 +4025,10 @@ const DigitTradingLabInner = () => {
                 const overUnderCycleBoundary =
                     ct === 'over_under_tool' &&
                     isOverUnderCycleBoundary(latestConfig.overUnderAutoPurchase, shouldStop, stopReason);
-                const mustStop = shouldStop && !overUnderCycleBoundary;
+                const evenOddCycleBoundary =
+                    ct === 'even_odd_tool' &&
+                    isEvenOddCycleBoundary(latestConfig.evenOddAutoPurchase, shouldStop, stopReason);
+                const mustStop = shouldStop && !overUnderCycleBoundary && !evenOddCycleBoundary;
 
                 if (resumeAnalysisAfterCycleReset) {
                     continuousExecutionReadyRef.current[ct] = false;
@@ -3622,6 +4225,28 @@ const DigitTradingLabInner = () => {
                     }
                 }
 
+                if (ct === 'even_odd_tool' && latestConfig.evenOddAutoPurchase) {
+                    evenOddExecutionPlanRef.current = null;
+                    if (evenOddCycleBoundary) {
+                        Object.assign(newSession, resetEvenOddCycleSession(newSession, latestConfig.baseStake));
+                        evenOddLockedResultRef.current = null;
+                        evenOddAutomationByMarketRef.current = {};
+                        evenOddAutomationRef.current = createEvenOddAutomationState('SCANNING');
+                        setEvenOddScannerResults([]);
+                        setEvenOddLockedResult(null);
+                        setEvenOddAutomationPhase('SCANNING');
+                        evenOddScannerRecalculateRef.current();
+                        safeEmit('ui.log.notify', { message: `${stopReason}. Starting a fresh Even/Odd cycle.` });
+                    } else if (!mustStop && evenOddLockedResultRef.current) {
+                        evenOddAutomationRef.current = lockEvenOddOpportunity(evenOddLockedResultRef.current);
+                        evenOddAutomationByMarketRef.current = {
+                            [getEvenOddResultKey(evenOddLockedResultRef.current)]:
+                                evenOddAutomationRef.current,
+                        };
+                        setEvenOddAutomationPhase('WAITING_FOR_TRIGGER');
+                    }
+                }
+
                 if (ct === 'matches_tool') {
                     const sequenceDecision = getMatchesSequenceDecision(
                         profit,
@@ -3657,6 +4282,7 @@ const DigitTradingLabInner = () => {
                     runningLoopRef.current[ct] &&
                     (
                         !(ct === 'over_under_tool' && latestConfig.overUnderAutoPurchase) &&
+                        !(ct === 'even_odd_tool' && latestConfig.evenOddAutoPurchase) &&
                         (!canOverlapContracts ||
                             routedActionArmed ||
                             latestConfig.executionMode === 'continuous_recovery_analysis')
@@ -3790,6 +4416,16 @@ const DigitTradingLabInner = () => {
             setOverUnderLockedResult(null);
             setOverUnderAutomationPhase(config.overUnderAutoPurchase ? 'SCANNING' : 'IDLE');
         }
+        if (ct === 'even_odd_tool') {
+            evenOddExecutionPlanRef.current = null;
+            evenOddLockedResultRef.current = null;
+            evenOddAutomationByMarketRef.current = {};
+            evenOddAutomationRef.current = createEvenOddAutomationState(
+                config.evenOddAutoPurchase ? 'SCANNING' : 'IDLE'
+            );
+            setEvenOddLockedResult(null);
+            setEvenOddAutomationPhase(config.evenOddAutoPurchase ? 'SCANNING' : 'IDLE');
+        }
         if (ct === 'strategy_builder') {
             lastStrategySignalRef.current = {};
             pendingStrategySignalsRef.current = [];
@@ -3854,7 +4490,7 @@ const DigitTradingLabInner = () => {
             if (txHandler) { observer.unregister('bot.contract', txHandler); observer.register('bot.contract', txHandler); }
         } catch { /* non-critical */ }
 
-        if (config.tickSpeed !== 'fast' && !(ct === 'over_under_tool' && config.overUnderAutoPurchase)) {
+        if (config.tickSpeed !== 'fast' && !(ct === 'over_under_tool' && config.overUnderAutoPurchase) && !(ct === 'even_odd_tool' && config.evenOddAutoPurchase)) {
             scheduleTrade(ct, generation, getTickDelay(config.tickSpeed));
         }
     }, [client.balance, run_panel, scheduleTrade, summary_card, transactions]);
@@ -3911,6 +4547,14 @@ const DigitTradingLabInner = () => {
             overUnderAutomationRef.current = createOverUnderAutomationState('STOPPED');
             setOverUnderLockedResult(null);
             setOverUnderAutomationPhase('STOPPED');
+        }
+        if (ct === 'even_odd_tool') {
+            evenOddExecutionPlanRef.current = null;
+            evenOddLockedResultRef.current = null;
+            evenOddAutomationByMarketRef.current = {};
+            evenOddAutomationRef.current = createEvenOddAutomationState('STOPPED');
+            setEvenOddLockedResult(null);
+            setEvenOddAutomationPhase('STOPPED');
         }
         if (ct === 'matches_differs') {
             autoScannerCleanupRef.current();
@@ -4893,6 +5537,52 @@ const DigitTradingLabInner = () => {
                             config={configs.over_under_tool}
                             session={sessions.over_under_tool}
                             updateConfig={patch => updateConfig('over_under_tool', patch)}
+                        />
+                    </>
+                )}
+                {contractType === 'even_odd_tool' && (
+                    <>
+                        <EvenOddToolWorkspace
+                            config={configs.even_odd_tool}
+                            tickCount={tickCount}
+                            digits={streamDigits}
+                            streamLatestDigit={streamLatestDigit}
+                            streamSymbol={streamSymbol}
+                            markets={digitMarkets}
+                            marketMetadataRevision={evenOddConnectionRevision}
+                            scannerResults={evenOddScannerResults}
+                            scannerStatus={evenOddScannerStatus}
+                            selectedScannerSnapshot={evenOddScannerSelection}
+                            lockedResult={evenOddLockedResult}
+                            overrideKey={evenOddOverrideKey}
+                            automationPhase={evenOddAutomationPhase}
+                            isRunning={sessions.even_odd_tool.isRunning}
+                            startStopControls={
+                                <EvenOddToolStartStopControls
+                                    config={configs.even_odd_tool}
+                                    session={sessions.even_odd_tool}
+                                    startTrading={() => startTrading('even_odd_tool')}
+                                    stopTrading={() => stopTrading('even_odd_tool')}
+                                    resetSession={() => resetSession('even_odd_tool')}
+                                    contractInfo={activeContractRef.current.even_odd_tool}
+                                    serverTimeEpoch={serverTimeEpoch}
+                                />
+                            }
+                            onConfigChange={patch => {
+                                if (
+                                    patch.evenOddAutoPurchase === false &&
+                                    sessionsRef.current.even_odd_tool.isRunning
+                                ) {
+                                    stopTrading('even_odd_tool');
+                                }
+                                updateConfig('even_odd_tool', patch);
+                            }}
+                            onSelectScannerResult={selectEvenOddScannerResult}
+                        />
+                        <EvenOddToolTradingControls
+                            config={configs.even_odd_tool}
+                            session={sessions.even_odd_tool}
+                            updateConfig={patch => updateConfig('even_odd_tool', patch)}
                         />
                     </>
                 )}
@@ -6226,6 +6916,327 @@ const OverUnderToolWorkspace = ({
                             selection={config.overUnderAutoBarriers}
                             onChange={overUnderAutoBarriers => onConfigChange({ overUnderAutoBarriers })}
                         />
+                    </div>
+                </div>
+            </CollapsibleCard>
+        </>
+    );
+};
+
+// --------------- Even/Odd Tool Workspace ---------------
+const EvenOddToolWorkspace = ({
+    config,
+    tickCount,
+    digits,
+    streamLatestDigit,
+    streamSymbol,
+    markets,
+    marketMetadataRevision,
+    scannerResults,
+    scannerStatus,
+    selectedScannerSnapshot,
+    lockedResult,
+    overrideKey,
+    automationPhase,
+    isRunning,
+    startStopControls,
+    onConfigChange,
+    onSelectScannerResult,
+}: {
+    config: ContractTypeConfig;
+    tickCount: number;
+    digits: number[];
+    streamLatestDigit: number | null;
+    streamSymbol?: string;
+    markets: { symbol: string; display_name: string }[];
+    marketMetadataRevision: number;
+    scannerResults: EvenOddScannerResult[];
+    scannerStatus: 'idle' | 'loading' | 'scanning';
+    selectedScannerSnapshot: EvenOddScannerSelection | null;
+    lockedResult: EvenOddScannerResult | null;
+    overrideKey: string | null;
+    automationPhase: EvenOddAutomationState['phase'];
+    isRunning: boolean;
+    startStopControls: React.ReactNode;
+    onConfigChange: (patch: Partial<ContractTypeConfig>) => void;
+    onSelectScannerResult: (result: EvenOddScannerResult) => void;
+}) => {
+    const manualDigits = useMemo(() => digits.slice(-tickCount), [digits, tickCount]);
+    const useScannerSnapshot = config.evenOddAutoScan && Boolean(selectedScannerSnapshot);
+    const distribution = useMemo(
+        () =>
+            useScannerSnapshot && selectedScannerSnapshot
+                ? selectedScannerSnapshot.snapshot
+                : createEvenOddDistribution(manualDigits, tickCount, manualDigits.length, Date.now(), true),
+        [manualDigits, selectedScannerSnapshot, tickCount, useScannerSnapshot]
+    );
+    const latestDigit = useScannerSnapshot
+        ? (selectedScannerSnapshot?.lastDigit ?? null)
+        : (streamLatestDigit ?? manualDigits[manualDigits.length - 1] ?? null);
+    const selectedName = useScannerSnapshot
+        ? selectedScannerSnapshot?.displayName
+        : markets.find(market => market.symbol === streamSymbol)?.display_name || streamSymbol || 'Selected market';
+    const qualification = evaluateEvenOddQualification(distribution);
+    const marketsByGroup = useMemo(() => {
+        void marketMetadataRevision;
+        const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
+        const grouped = Object.fromEntries(MATCHES_MARKET_GROUP_OPTIONS.map(option => [option.value, []])) as Record<
+            string,
+            { symbol: string; display_name: string }[]
+        >;
+        markets.forEach(market => {
+            const metadata = activeSymbols.find(symbol => symbol.symbol === market.symbol);
+            if (!metadata) return;
+            const group = getEvenOddMarketGroup(metadata);
+            if (grouped[group]) grouped[group].push(market);
+        });
+        Object.values(grouped).forEach(groupMarkets =>
+            groupMarkets.sort((left, right) => left.display_name.localeCompare(right.display_name))
+        );
+        return grouped;
+    }, [marketMetadataRevision, markets]);
+    const updateGroup = (group: string, enabled: boolean) =>
+        onConfigChange({
+            evenOddMarketGroups: { ...config.evenOddMarketGroups, [group]: enabled },
+        });
+    const updateMarket = (symbol: string, enabled: boolean) =>
+        onConfigChange({
+            evenOddMarkets: { ...config.evenOddMarkets, [symbol]: enabled },
+        });
+    const updateDuration = (group: string, duration: number) =>
+        onConfigChange({
+            evenOddAutoDurations: normalizeEvenOddAutoDurations({
+                ...config.evenOddAutoDurations,
+                [group]: duration,
+            }),
+        });
+    const selectedResult =
+        lockedResult ||
+        scannerResults.find(result => `${result.symbol}:${result.side}` === overrideKey) ||
+        scannerResults[0];
+
+    return (
+        <>
+            <CollapsibleCard
+                title='Even / Odd Analysis'
+                subtitle={`${selectedName || 'Selected market'} · ${distribution.sampleSize} of ${tickCount} ticks`}
+            >
+                <div className='dtl__over-under-analysis-grid'>
+                    <div
+                        className={classNames('dtl__over-under-analysis-side', {
+                            'dtl__over-under-analysis-side--qualified': qualification?.evenQualified,
+                        })}
+                    >
+                        <Text size='s' weight='bold' color='prominent'>
+                            Even
+                        </Text>
+                        <span>Digits 0, 2, 4, 6, 8</span>
+                        <strong>{qualification?.evenQualified ? 'Qualified' : 'Not qualified'}</strong>
+                        <span>Tier {qualification?.evenAutoEligible ? (qualification.tier?.startsWith('E') ? qualification.tier : '—') : '—'}</span>
+                    </div>
+                    <div
+                        className={classNames('dtl__over-under-analysis-side', {
+                            'dtl__over-under-analysis-side--qualified': qualification?.oddQualified,
+                        })}
+                    >
+                        <Text size='s' weight='bold' color='prominent'>
+                            Odd
+                        </Text>
+                        <span>Digits 1, 3, 5, 7, 9</span>
+                        <strong>{qualification?.oddQualified ? 'Qualified' : 'Not qualified'}</strong>
+                        <span>Tier {qualification?.oddAutoEligible ? (qualification.tier?.startsWith('O') ? qualification.tier : '—') : '—'}</span>
+                    </div>
+                </div>
+                {(lockedResult || isRunning) && (
+                    <div className='dtl__over-under-state' role='status'>
+                        <span>
+                            {lockedResult
+                                ? `Locked: ${lockedResult.displayName} · ${lockedResult.side.toUpperCase()}`
+                                : 'No active market lock'}
+                        </span>
+                        <span>{automationPhase.replace(/_/g, ' ')}</span>
+                    </div>
+                )}
+            </CollapsibleCard>
+
+            <CollapsibleCard
+                title='Live Digit Distribution'
+                subtitle={`${distribution.sampleSize} of ${tickCount} ticks`}
+            >
+                <div className='dtl__digit-distribution'>
+                    <div className='dtl__digit-distribution-row'>
+                        {distribution.counts.map((count, digit) => (
+                            <div
+                                key={digit}
+                                className={classNames('dtl__digit-cell', {
+                                    'dtl__digit-cell--even': digit % 2 === 0,
+                                    'dtl__digit-cell--odd': digit % 2 !== 0,
+                                    'dtl__digit-cell--latest': digit === latestDigit,
+                                })}
+                            >
+                                <span className='dtl__digit-cell-digit'>{digit}</span>
+                                <span className='dtl__digit-cell-count'>{count}</span>
+                                <span className='dtl__digit-cell-pct'>{distribution.percentages[digit].toFixed(1)}%</span>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            </CollapsibleCard>
+
+            {startStopControls}
+
+            <CollapsibleCard
+                title='Auto Market Scan'
+                subtitle={config.evenOddAutoScan ? 'Continuous scanning active' : 'Scanning is off'}
+            >
+                <div className='dtl__over-under-toggle-row'>
+                    <label className='dtl__strategy-auto-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.evenOddAutoScan}
+                            disabled={config.evenOddAutoPurchase}
+                            onChange={event => onConfigChange({ evenOddAutoScan: event.target.checked })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Auto Scan</span>
+                    </label>
+                    <label className='dtl__strategy-auto-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.evenOddAutoPurchase}
+                            onChange={event =>
+                                onConfigChange({
+                                    evenOddAutoPurchase: event.target.checked,
+                                    ...(event.target.checked ? { evenOddAutoScan: true } : {}),
+                                })
+                            }
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Auto Purchase</span>
+                    </label>
+                    <DropdownField
+                        label='Scanner Side'
+                        value={config.evenOddScannerScope}
+                        options={[
+                            { value: 'even', label: 'Even' },
+                            { value: 'odd', label: 'Odd' },
+                            { value: 'both', label: 'Both' },
+                        ]}
+                        onChange={value =>
+                            onConfigChange({
+                                evenOddScannerScope: value as ContractTypeConfig['evenOddScannerScope'],
+                            })
+                        }
+                    />
+                </div>
+                {config.evenOddAutoScan && (
+                    <>
+                        <div className='dtl__over-under-results' aria-live='polite'>
+                            {scannerResults.map(result => {
+                                const key = `${result.symbol}:${result.side}`;
+                                const isOverride = overrideKey === key;
+                                const isLocked =
+                                    lockedResult?.symbol === result.symbol && lockedResult.side === result.side;
+                                return (
+                                    <button
+                                        type='button'
+                                        key={key}
+                                        className={classNames('dtl__over-under-result', {
+                                            'dtl__over-under-result--selected':
+                                                selectedResult?.symbol === result.symbol &&
+                                                selectedResult.side === result.side,
+                                            'dtl__over-under-result--near': result.isNear,
+                                        })}
+                                        disabled={config.evenOddAutoPurchase}
+                                        onClick={() => onSelectScannerResult(result)}
+                                    >
+                                        <span className='dtl__over-under-result-rank'>#{result.rank}</span>
+                                        <span className='dtl__over-under-result-market'>
+                                            <strong>{result.displayName}</strong>
+                                            <small>{result.symbol}</small>
+                                        </span>
+                                        <span
+                                            className={`dtl__over-under-result-side dtl__over-under-result-side--${result.side}`}
+                                        >
+                                            {result.side.toUpperCase()}
+                                        </span>
+                                        <span>Digits {result.watchedDigits.join(', ')}</span>
+                                        <span>
+                                            {result.watchedPercentages.map(value => `${value.toFixed(2)}%`).join(' · ')}
+                                        </span>
+                                        <span>Score {result.score.toFixed(2)}%</span>
+                                        <span>Tier {result.tier}</span>
+                                        {isOverride && <span className='dtl__over-under-badge'>Override</span>}
+                                        {isLocked && <span className='dtl__over-under-badge'>Locked</span>}
+                                        {result.label === 'Near Qualifying' && <span className='dtl__over-under-badge dtl__over-under-badge--near'>Near</span>}
+                                        {result.label === 'Monitoring' && <span className='dtl__over-under-badge dtl__over-under-badge--monitoring'>Monitor</span>}
+                                    </button>
+                                );
+                            })}
+                            {!scannerResults.length && (
+                                <Text size='xs' color='less-prominent'>
+                                    {scannerStatus === 'loading'
+                                        ? 'Loading complete market histories…'
+                                        : 'Scanning for qualified Even/Odd opportunities…'}
+                                </Text>
+                            )}
+                        </div>
+                        <MatchesToolFold
+                            title='Market Categories'
+                            subtitle={`${MATCHES_MARKET_GROUP_OPTIONS.filter(option => config.evenOddMarketGroups[option.value] !== false).length} of ${MATCHES_MARKET_GROUP_OPTIONS.length} categories selected`}
+                        >
+                            <div className='dtl__matches-category-grid'>
+                                {MATCHES_MARKET_GROUP_OPTIONS.map(option => (
+                                    <MatchesMarketGroupSelector
+                                        key={option.value}
+                                        label={option.label}
+                                        enabled={config.evenOddMarketGroups[option.value] !== false}
+                                        markets={marketsByGroup[option.value] || []}
+                                        marketSelections={config.evenOddMarkets}
+                                        disabled={isRunning && config.evenOddAutoPurchase}
+                                        duration={config.evenOddAutoDurations[option.value] ?? 1}
+                                        durationDisabled={false}
+                                        onEnabledChange={enabled => updateGroup(option.value, enabled)}
+                                        onMarketChange={updateMarket}
+                                        onDurationChange={duration => updateDuration(option.value, duration)}
+                                    />
+                                ))}
+                            </div>
+                        </MatchesToolFold>
+                    </>
+                )}
+            </CollapsibleCard>
+
+            <CollapsibleCard
+                title='Even / Odd Trading Configuration'
+                subtitle={config.evenOddAutoPurchase ? 'Automated selection' : 'Manual contract selection'}
+            >
+                <div className='dtl__over-under-config'>
+                    <div>
+                        <Text size='xs' weight='bold' color='less-prominent'>
+                            {config.evenOddAutoPurchase ? 'MANUAL TRADING (suppressed — auto purchase is on)' : 'MANUAL TRADING'}
+                        </Text>
+                        <div className='dtl__prediction-group'>
+                            {(['even', 'odd'] as EvenOddToolSide[]).map(side => {
+                                const isManualActive = !config.evenOddAutoPurchase && config.prediction === side;
+                                return (
+                                    <button
+                                        type='button'
+                                        key={side}
+                                        className={classNames('dtl__prediction-btn', {
+                                            'dtl__prediction-btn--over-active': isManualActive && side === 'even',
+                                            'dtl__prediction-btn--under-active': isManualActive && side === 'odd',
+                                            'dtl__prediction-btn--auto-suppressed': config.evenOddAutoPurchase,
+                                        })}
+                                        disabled={config.evenOddAutoPurchase}
+                                        aria-pressed={isManualActive}
+                                        onClick={() => onConfigChange({ prediction: side })}
+                                    >
+                                        {side === 'even' ? 'Even' : 'Odd'}
+                                    </button>
+                                );
+                            })}
+                        </div>
                     </div>
                 </div>
             </CollapsibleCard>
@@ -10054,6 +11065,277 @@ const OverUnderToolStartStopControls = ({
     const pnlColor = session.sessionPnl > 0 ? '#22c55e' : session.sessionPnl < 0 ? '#f87171' : 'var(--text-prominent)';
     return (
         <CollapsibleCard title='Start / Stop controls' subtitle={config.overUnderAutoPurchase ? 'Automated cycle control' : 'Manual trading control'}>
+            <div className='dtl__over-under-start-row'>
+                {!session.isRunning ? <button className='dtl__start-btn' onClick={startTrading}>Start</button> : <button className='dtl__stop-btn' onClick={stopTrading}>Stop</button>}
+                {session.totalTrades > 0 && !session.isRunning && <button className='dtl__reset-btn' onClick={resetSession}>Reset</button>}
+                <div className='dtl__stats-bar'>
+                    <div className='dtl__stat'><span className='dtl__stat-label'>PnL</span><span className='dtl__stat-value' style={{ color: pnlColor }}>{session.sessionPnl >= 0 ? '+' : ''}{session.sessionPnl.toFixed(2)}</span></div>
+                    <div className='dtl__stat'><span className='dtl__stat-label'>Stake</span><span className='dtl__stat-value'>{session.currentStake.toFixed(2)}</span></div>
+                    <div className='dtl__stat'><span className='dtl__stat-label'>W / L</span><span className='dtl__stat-value'><span style={{ color: '#22c55e' }}>{session.wins}</span> / <span style={{ color: '#f87171' }}>{session.losses}</span></span></div>
+                    {session.isWaitingForSettlement && <ContractCountdown contractInfo={contractInfo} serverTimeEpoch={serverTimeEpoch} />}
+                </div>
+            </div>
+        </CollapsibleCard>
+    );
+};
+
+// --------------- Even/Odd Tool Trading Controls ---------------
+const EvenOddToolTradingControls = ({
+    config,
+    session,
+    updateConfig,
+}: {
+    config: ContractTypeConfig;
+    session: SessionState;
+    updateConfig: (patch: Partial<ContractTypeConfig>) => void;
+}) => {
+    const mmDescription = getMmDescription(config.mmType);
+    return (
+        <>
+            <CollapsibleCard
+                title='Trade Settings'
+                subtitle={
+                    config.evenOddAutoPurchase
+                        ? 'Manual duration remains separate from group auto durations'
+                        : 'Manual execution settings'
+                }
+            >
+                <div className='dtl__mm-row'>
+                    <DropdownField
+                        label='Stake Mode'
+                        value={config.stakeMode}
+                        options={STAKE_MODE_OPTIONS.map(option => ({ value: option.value, label: option.label }))}
+                        onChange={value => updateConfig({ stakeMode: value as StakeMode })}
+                    />
+                    {config.stakeMode === 'fixed' ? (
+                        <NumberField
+                            label='Base Stake ($)'
+                            value={config.baseStake}
+                            onChange={baseStake => updateConfig({ baseStake })}
+                            min={0.35}
+                            step={0.01}
+                        />
+                    ) : (
+                        <NumberField
+                            label='Balance %'
+                            value={config.percentageStake}
+                            onChange={percentageStake => updateConfig({ percentageStake })}
+                            min={0.01}
+                            max={100}
+                            step={0.01}
+                            suffix='%'
+                        />
+                    )}
+                    <NumberField
+                        label='Take Profit ($)'
+                        value={config.takeProfit}
+                        onChange={takeProfit => updateConfig({ takeProfit })}
+                        min={0}
+                        step={0.5}
+                    />
+                    <NumberField
+                        label='Stop Loss ($)'
+                        value={config.stopLoss}
+                        onChange={stopLoss => updateConfig({ stopLoss })}
+                        min={0}
+                        step={0.5}
+                    />
+                    <NumberField
+                        label='Trade Limit'
+                        hint='0 means unlimited'
+                        value={config.tradeLimit}
+                        onChange={tradeLimit => updateConfig({ tradeLimit: Math.round(tradeLimit) })}
+                        min={0}
+                        step={1}
+                    />
+                    <NumberField
+                        label='Manual Duration (ticks)'
+                        hint='Used only when Auto Purchase is off'
+                        value={config.purchaseDuration}
+                        onChange={purchaseDuration =>
+                            updateConfig({ purchaseDuration: Math.min(10, Math.max(1, Math.round(purchaseDuration))) })
+                        }
+                        min={1}
+                        max={10}
+                        step={1}
+                    />
+                    <DropdownField
+                        label='Tick Speed'
+                        value={config.tickSpeed}
+                        options={TICK_SPEED_OPTIONS.map(option => ({ value: option.value, label: option.label }))}
+                        onChange={value => updateConfig({ tickSpeed: value as TickSpeed })}
+                    />
+                    <DropdownField
+                        label='Execution Mode'
+                        value={config.executionMode}
+                        options={[
+                            { value: 'conditions', label: 'Check conditions each trade' },
+                            { value: 'continuous', label: 'Back to back after first signal' },
+                            { value: 'continuous_recovery_analysis', label: 'Back to back + analysis after recovery' },
+                        ]}
+                        onChange={value => updateConfig({ executionMode: value as ExecutionMode })}
+                        disabled={config.evenOddAutoPurchase || session.isRunning}
+                    />
+                </div>
+            </CollapsibleCard>
+
+            <CollapsibleCard title='Money Management' subtitle={mmDescription || 'Fixed base stake'}>
+                <div className='dtl__mm-row'>
+                    <DropdownField
+                        label='Money Management'
+                        value={config.mmType}
+                        options={MM_TYPE_OPTIONS.map(option => ({ value: option.value, label: option.label }))}
+                        onChange={value => {
+                            const mmType = value as MmType;
+                            updateConfig({
+                                mmType,
+                                mmParam: getMmDefaultParam(mmType),
+                                activationTrigger: mmType === 'none' ? null : config.activationTrigger || 'loss',
+                            });
+                        }}
+                    />
+                    {!['none', 'compound_win', 'compound_loss', 'cwr'].includes(config.mmType) && (
+                        <NumberField
+                            label={getMmParamLabel(config.mmType)}
+                            hint={getMmParamHint(config.mmType)}
+                            value={config.mmParam}
+                            onChange={mmParam => updateConfig({ mmParam })}
+                            min={config.mmType === 'martingale' ? 1.1 : 0.01}
+                            max={config.mmType === 'percentage' ? 100 : undefined}
+                            step={config.mmType === 'percentage' ? 0.01 : 0.1}
+                        />
+                    )}
+                    {config.mmType !== 'none' && (
+                        <>
+                            <DropdownField
+                                label='Activation Trigger'
+                                value={config.activationTrigger || 'loss'}
+                                options={ACTIVATION_OPTIONS.map(option => ({
+                                    value: option.value,
+                                    label: option.label,
+                                }))}
+                                onChange={value => updateConfig({ activationTrigger: value as ActivationTrigger })}
+                            />
+                            <NumberField
+                                label='Activation Value'
+                                value={config.activationCount}
+                                onChange={activationCount => updateConfig({ activationCount })}
+                                min={0.01}
+                                step={1}
+                            />
+                        </>
+                    )}
+                    {config.mmType === 'cwr' && (
+                        <>
+                            <DropdownField
+                                label='Recovery Strategy'
+                                value={config.cwrRecoveryMode}
+                                options={CWR_RECOVERY_OPTIONS.map(option => ({
+                                    value: option.value,
+                                    label: option.label,
+                                }))}
+                                onChange={value =>
+                                    updateConfig({
+                                        cwrRecoveryMode: value as CwrRecoveryMode,
+                                        cwrRecoveryMultiplier: getCwrRecoveryDefaultParam(value as CwrRecoveryMode),
+                                    })
+                                }
+                            />
+                            {config.cwrRecoveryMode !== 'none' && (
+                                <NumberField
+                                    label={getCwrRecoveryParamLabel(config.cwrRecoveryMode)}
+                                    hint={getCwrRecoveryParamHint(config.cwrRecoveryMode)}
+                                    value={config.cwrRecoveryMultiplier}
+                                    onChange={cwrRecoveryMultiplier => updateConfig({ cwrRecoveryMultiplier })}
+                                    min={0.01}
+                                    step={0.1}
+                                />
+                            )}
+                        </>
+                    )}
+                </div>
+                {config.mmType !== 'none' && (
+                    <div className='dtl__over-under-reset-settings'>
+                        <label>
+                            <input
+                                type='checkbox'
+                                checked={config.resetStakeEnabled}
+                                onChange={event => updateConfig({ resetStakeEnabled: event.target.checked })}
+                            />
+                            <span>Reset stake rule</span>
+                        </label>
+                        {config.resetStakeEnabled && (
+                            <>
+                                <DropdownField
+                                    label='Reset Trigger'
+                                    value={config.resetStakeTrigger}
+                                    options={[
+                                        { value: 'win', label: 'Wins' },
+                                        { value: 'loss', label: 'Losses' },
+                                        { value: 'profit_gte', label: 'Profit threshold' },
+                                    ]}
+                                    onChange={value => updateConfig({ resetStakeTrigger: value as ResetStakeTrigger })}
+                                />
+                                {config.resetStakeTrigger === 'profit_gte' ? (
+                                    <>
+                                        <DropdownField
+                                            label='Reset Profit Mode'
+                                            value={config.resetStakeProfitMode}
+                                            options={[
+                                                { value: 'base_stake', label: 'Base stake profit' },
+                                                { value: 'custom', label: 'Custom profit' },
+                                            ]}
+                                            onChange={value =>
+                                                updateConfig({ resetStakeProfitMode: value as ResetStakeProfitMode })
+                                            }
+                                        />
+                                        {config.resetStakeProfitMode === 'custom' && (
+                                            <NumberField
+                                                label='Profit Threshold ($)'
+                                                value={config.resetStakeProfitThreshold}
+                                                onChange={resetStakeProfitThreshold =>
+                                                    updateConfig({ resetStakeProfitThreshold })
+                                                }
+                                                min={0.01}
+                                                step={0.01}
+                                            />
+                                        )}
+                                    </>
+                                ) : (
+                                    <NumberField
+                                        label='Reset Count'
+                                        value={config.resetStakeCount}
+                                        onChange={resetStakeCount =>
+                                            updateConfig({ resetStakeCount: Math.max(1, Math.round(resetStakeCount)) })
+                                        }
+                                        min={1}
+                                        step={1}
+                                    />
+                                )}
+                            </>
+                        )}
+                    </div>
+                )}
+            </CollapsibleCard>
+
+        </>
+    );
+};
+
+const EvenOddToolStartStopControls = ({
+    config, session, startTrading, stopTrading, resetSession, contractInfo, serverTimeEpoch,
+}: {
+    config: ContractTypeConfig;
+    session: SessionState;
+    startTrading: () => void;
+    stopTrading: () => void;
+    resetSession: () => void;
+    contractInfo: { expiryEpoch: number | null; isTicks: boolean };
+    serverTimeEpoch: number | null;
+}) => {
+    const pnlColor = session.sessionPnl > 0 ? '#22c55e' : session.sessionPnl < 0 ? '#f87171' : 'var(--text-prominent)';
+    return (
+        <CollapsibleCard title='Start / Stop controls' subtitle={config.evenOddAutoPurchase ? 'Automated cycle control' : 'Manual trading control'}>
             <div className='dtl__over-under-start-row'>
                 {!session.isRunning ? <button className='dtl__start-btn' onClick={startTrading}>Start</button> : <button className='dtl__stop-btn' onClick={stopTrading}>Stop</button>}
                 {session.totalTrades > 0 && !session.isRunning && <button className='dtl__reset-btn' onClick={resetSession}>Reset</button>}

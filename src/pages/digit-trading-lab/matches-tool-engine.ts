@@ -53,6 +53,7 @@ export const TRADING_LAB_CONTRACT_TYPE_OPTIONS = [
     { value: 'over_under', label: 'Over/Under' },
     { value: 'over_under_tool', label: 'Over and Under Tool' },
     { value: 'even_odd', label: 'Even/Odd' },
+    { value: 'even_odd_tool', label: 'Even and Odd Tool' },
     { value: 'matches_differs', label: 'Matches/Differs' },
     { value: 'matches_tool', label: 'Matches Tool' },
     { value: 'rise_fall', label: 'Rise/Fall' },

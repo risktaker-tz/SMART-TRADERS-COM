@@ -15,11 +15,16 @@ import {
     OverUnderBarrierSelection,
     OverUnderToolScope,
 } from './over-under-tool-engine';
+import {
+    DEFAULT_EVEN_ODD_AUTO_DURATIONS,
+    EvenOddToolScope,
+} from './even-odd-tool-engine';
 
 // ───────────── Types ─────────────
 export type DigitContractType =
     | 'over_under' | 'over_under_tool'
-    | 'even_odd' | 'matches_differs' | 'matches_tool' | 'rise_fall' | 'only_ups_downs' | 'strategy_builder';
+    | 'even_odd' | 'even_odd_tool'
+    | 'matches_differs' | 'matches_tool' | 'rise_fall' | 'only_ups_downs' | 'strategy_builder';
 export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'compound_win' | 'compound_loss' | 'cwr';
 export type CwrRecoveryMode = 'none' | 'martingale' | 'add_fixed' | 'percentage_balance';
 export type TickSpeed = 'normal' | 'medium' | 'fast';
@@ -128,6 +133,12 @@ export interface ContractTypeConfig {
     overUnderAutoBarriers: OverUnderBarrierSelection;
     overUnderAutoDurations: Record<string, number>;
     overUnderManualBarrier: number;
+    evenOddAutoScan: boolean;
+    evenOddAutoPurchase: boolean;
+    evenOddScannerScope: EvenOddToolScope;
+    evenOddMarketGroups: Record<string, boolean>;
+    evenOddMarkets: Record<string, boolean>;
+    evenOddAutoDurations: Record<string, number>;
 }
 
 export interface StrategyMarketSupport {
@@ -246,15 +257,22 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     overUnderAutoBarriers: { ...DEFAULT_OVER_UNDER_BARRIERS },
     overUnderAutoDurations: { ...DEFAULT_OVER_UNDER_AUTO_DURATIONS },
     overUnderManualBarrier: 5,
+    evenOddAutoScan: false,
+    evenOddAutoPurchase: false,
+    evenOddScannerScope: 'both',
+    evenOddMarketGroups: normalizeAutoMarketGroups(),
+    evenOddMarkets: {},
+    evenOddAutoDurations: { ...DEFAULT_EVEN_ODD_AUTO_DURATIONS },
 };
 
 export const hasExecutionPrediction = (
     contractType: DigitContractType,
-    config: Pick<ContractTypeConfig, 'prediction' | 'overUnderAutoPurchase'>
+    config: Pick<ContractTypeConfig, 'prediction' | 'overUnderAutoPurchase' | 'evenOddAutoPurchase'>
 ): boolean =>
     contractType === 'strategy_builder' ||
     Boolean(config.prediction) ||
-    (contractType === 'over_under_tool' && config.overUnderAutoPurchase);
+    (contractType === 'over_under_tool' && config.overUnderAutoPurchase) ||
+    (contractType === 'even_odd_tool' && config.evenOddAutoPurchase);
 
 export const DEFAULT_SESSION: SessionState = {
     isRunning: false,
@@ -1861,6 +1879,16 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 prediction: 'over',
             }),
             even_odd: mergeStoredConfig(),
+            even_odd_tool: mergeStoredConfig(undefined, {
+                baseStake: 1,
+                takeProfit: 1,
+                stopLoss: 10,
+                mmType: 'martingale',
+                mmParam: 1.3,
+                activationTrigger: 'loss',
+                activationCount: 1,
+                prediction: 'even',
+            }),
             matches_differs: mergeStoredConfig(),
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 3 }),
@@ -1881,6 +1909,16 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 prediction: 'over',
             }),
             even_odd: mergeStoredConfig(parsed.even_odd),
+            even_odd_tool: mergeStoredConfig(parsed.even_odd_tool, {
+                baseStake: 1,
+                takeProfit: 1,
+                stopLoss: 10,
+                mmType: 'martingale',
+                mmParam: 1.3,
+                activationTrigger: 'loss',
+                activationCount: 1,
+                prediction: 'even',
+            }),
             matches_differs: mergeStoredConfig(parsed.matches_differs),
             matches_tool: mergeStoredConfig(parsed.matches_tool, { prediction: 'matches', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(parsed.rise_fall, { purchaseDuration: 3 }),
@@ -1901,6 +1939,16 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 prediction: 'over',
             }),
             even_odd: mergeStoredConfig(),
+            even_odd_tool: mergeStoredConfig(undefined, {
+                baseStake: 1,
+                takeProfit: 1,
+                stopLoss: 10,
+                mmType: 'martingale',
+                mmParam: 1.3,
+                activationTrigger: 'loss',
+                activationCount: 1,
+                prediction: 'even',
+            }),
             matches_differs: mergeStoredConfig(),
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 3 }),
