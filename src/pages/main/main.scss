@@ -52,37 +52,6 @@
         &__tabs-wrapper {
             position: relative;
             height: 100%;
-
-            // Narrowly-scoped horizontal-scroll modifier for the navigation strip only.
-            // Constrains horizontal overflow to this wrapper so the navigation row can
-            // scroll when items overflow without affecting body, application root,
-            // main content, Trading Lab container, or any other page layout.
-            &--scrollable {
-                // The Tabs component renders a grid (auto 1fr). Keep the rows layout
-                // but allow the tab list row to overflow horizontally on its own line.
-                .dc-tabs {
-                    min-width: 0;
-                    max-width: 100%;
-                }
-
-                .dc-tabs__list {
-                    // Single horizontal row that can scroll without wrapping.
-                    overflow-x: auto;
-                    overflow-y: hidden;
-                    -ms-overflow-style: none;
-                    scrollbar-width: none;
-
-                    &::-webkit-scrollbar {
-                        display: none;
-                    }
-
-                    // Tab items keep their natural width and never wrap to a new row.
-                    .dc-tabs__item {
-                        flex: 0 0 auto;
-                        white-space: nowrap;
-                    }
-                }
-            }
         }
 
         .dc-tabs {

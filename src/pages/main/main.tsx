@@ -37,9 +37,10 @@ import {
     LabelPairedObjectsColumnCaptionRegularIcon,
     LabelPairedPuzzlePieceTwoCaptionBoldIcon,
     LabelPairedCircleStarCaptionRegularIcon,
+    LabelPairedCircleEllipsisCaptionRegularIcon,
     LabelPairedCopySmRegularIcon,
 } from '@deriv/quill-icons/LabelPaired';
-import { FlaskConical, Radar } from 'lucide-react';
+import { CreditCard, Trophy, FlaskConical, Radar } from 'lucide-react';
 import { LegacyHomeNewIcon } from '@deriv/quill-icons/Legacy';
 import { Localize, localize } from '@deriv-com/translations';
 import { useDevice } from '@deriv-com/ui';
@@ -48,6 +49,8 @@ import ChartModal from '../chart/chart-modal';
 import Dashboard from '../dashboard';
 import Home from '../home';
 import RunStrategy from '../dashboard/run-strategy';
+import Icon from '@/components/shared_ui/icon/icon';
+import MoreDropdown from '@/components/more-dropdown/more-dropdown';
 import './main.scss';
 
 const Analysis = lazy(() => import('../analysis'));
@@ -116,30 +119,8 @@ const AppWrapper = observer(() => {
     const navigate = useNavigate();
     const [left_tab_shadow, setLeftTabShadow] = useState<boolean>(false);
     const [right_tab_shadow, setRightTabShadow] = useState<boolean>(false);
-
-    // Visible top-level navigation in the required final order.
-    // Free Bots is included only when its feature flag is enabled.
-    // Payments and Competitions remain accessible via Home cards and direct URL hash
-    // (rendered via the fallback content block below the Tabs).
-    const visible_tabs = React.useMemo<number[]>(
-        () =>
-            [
-                DBOT_TABS.HOME,
-                DBOT_TABS.DASHBOARD,
-                DBOT_TABS.BOT_BUILDER,
-                DBOT_TABS.SMART_TRADER_PRO,
-                DBOT_TABS.CHART,
-                DBOT_TABS.ANALYSIS_TOOL,
-                DBOT_TABS.DIGIT_TRADING_LAB,
-                DBOT_TABS.TRADING_VIEW,
-                DBOT_TABS.COPY_TRADING,
-                DBOT_TABS.FREE_BOTS,
-                DBOT_TABS.AUTO_PATTERN_DETECTOR,
-                DBOT_TABS.ANALYSIS,
-            ].filter(tab => tab !== DBOT_TABS.FREE_BOTS || flags.free_bots_enabled),
-        [flags.free_bots_enabled]
-    );
-
+    const [is_more_dropdown_visible, setMoreDropdownVisible] = useState(false);
+    const [open_tabs_after_more, setOpenTabsAfterMore] = useState<number[]>([]);
     const is_smart_trader_focused = active_tab === SMART_TRADER_PRO;
     const is_home_focused = active_tab === HOME;
     const is_dashboard_focused = active_tab === DASHBOARD;
@@ -167,21 +148,144 @@ const AppWrapper = observer(() => {
         return nextSearch ? `?${nextSearch}` : '';
     };
 
+    const handleMoreClick = () => {
+        setMoreDropdownVisible(!is_more_dropdown_visible);
+    };
+
+    // Helper function to get tab label for dynamic tabs
+    const getTabLabel = (tab_index: number) => {
+        switch (tab_index) {
+            case DBOT_TABS.TRADING_VIEW:
+                return (
+                    <>
+                        <LabelPairedChartTradingviewMdRegularIcon
+                            height='24px'
+                            width='24px'
+                            fill='var(--text-general)'
+                        />
+                        <Localize i18n_default_text='Trading View' />
+                    </>
+                );
+            case DBOT_TABS.ANALYSIS:
+                return (
+                    <>
+                        <LabelPairedChartMixedCaptionRegularIcon
+                            height='24px'
+                            width='24px'
+                            fill='var(--text-general)'
+                        />
+                        <Localize i18n_default_text='Analysis' />
+                    </>
+                );
+            case DBOT_TABS.FREE_BOTS:
+                if (!flags.free_bots_enabled) return null;
+                return (
+                    <>
+                        <LabelPairedCircleStarCaptionRegularIcon
+                            height='24px'
+                            width='24px'
+                            fill='var(--text-general)'
+                        />
+                        <Localize i18n_default_text='Free Bots' />
+                    </>
+                );
+            case DBOT_TABS.COPY_TRADING:
+                return (
+                    <>
+                        <LabelPairedCopySmRegularIcon
+                            height='24px'
+                            width='24px'
+                            fill='var(--text-general)'
+                        />
+                        <Localize i18n_default_text='Copy Trading' />
+                    </>
+                );
+            case DBOT_TABS.COMPETITIONS:
+                return (
+                    <>
+                        <Trophy size={24} color='var(--text-general)' />
+                        <Localize i18n_default_text='Competition' />
+                    </>
+                );
+            case DBOT_TABS.PAYMENTS:
+                return (
+                    <>
+                        <CreditCard size={24} color='var(--text-general)' />
+                        <Localize i18n_default_text='Payments' />
+                    </>
+                );
+            case DBOT_TABS.DIGIT_TRADING_LAB:
+                return (
+                    <>
+                        <FlaskConical size={24} color='var(--text-general)' />
+                        <Localize i18n_default_text='Trading Lab' />
+                    </>
+                );
+            case DBOT_TABS.AUTO_PATTERN_DETECTOR:
+                return (
+                    <>
+                        <Radar size={24} color='var(--text-general)' />
+                        <Localize i18n_default_text='Auto Pattern Detector' />
+                    </>
+                );
+            default:
+                return null;
+        }
+    };
+
+    const getDynamicTabId = (tab_index: number) => {
+        if (tab_index === DBOT_TABS.TRADING_VIEW) return 'id-trading-view';
+        if (tab_index === DBOT_TABS.ANALYSIS) return 'id-analysis';
+        if (tab_index === DBOT_TABS.COPY_TRADING) return 'id-copy-trading';
+        if (tab_index === DBOT_TABS.COMPETITIONS) return 'id-competitions';
+        if (tab_index === DBOT_TABS.PAYMENTS) return 'id-payments';
+        if (tab_index === DBOT_TABS.DIGIT_TRADING_LAB) return 'id-digit-trading-lab';
+        if (tab_index === DBOT_TABS.AUTO_PATTERN_DETECTOR) return 'id-auto-pattern-detector';
+        return 'id-free-bots';
+    };
+
+    // Handle More navbar tab clicks
     const handleMoreNavbarTabClick = (tab_index: number) => {
         if (tab_index === DBOT_TABS.FREE_BOTS && !flags.free_bots_enabled) return;
         if (tab_index === DBOT_TABS.PAYMENTS && !flags.payment_agents_enabled) return;
-        // With the More dropdown removed, sub-tab destinations are reached directly
-        // by setting the active tab. The visible top nav highlights the matching
-        // tab via visible_tabs.indexOf(active_tab); destinations not in the top
-        // nav (Payments, Competitions) still render via the fallback content block.
+
+        // On desktop: keep More tabs inside the dropdown only, no dynamic tab injection
+        if (isDesktop) {
+            setActiveTab(tab_index);
+            // Keep dropdown open so the sub-navbar stays visible with active state
+            setMoreDropdownVisible(true);
+            return;
+        }
+
+        // Mobile: use dynamic tab injection (original behavior)
+        const tab_index_in_array = open_tabs_after_more.indexOf(tab_index);
+        if (tab_index_in_array !== -1) {
+            setActiveTab(tab_index);
+            setMoreDropdownVisible(false);
+            return;
+        }
+
+        let new_open_tabs = [...open_tabs_after_more];
+        if (new_open_tabs.length >= 2) {
+            new_open_tabs = new_open_tabs.slice(1);
+        }
+        new_open_tabs.push(tab_index);
+        setOpenTabsAfterMore(new_open_tabs);
         setActiveTab(tab_index);
+        setMoreDropdownVisible(false);
     };
 
-    // If the Payments feature flag is disabled while the user is on the Payments
-    // tab, fall back to Home (preserves the pre-rearrangement safety behavior).
+    // On desktop: auto-close More dropdown when navigating away from a More sub-tab
+    React.useEffect(() => {
+        if (isDesktop && active_tab <= DBOT_TABS.MORE) {
+            setMoreDropdownVisible(false);
+        }
+    }, [active_tab, isDesktop]);
+
     React.useEffect(() => {
         if (areFeatureFlagsLoaded && !flags.payment_agents_enabled && active_tab === DBOT_TABS.PAYMENTS) {
             setActiveTab(HOME);
+            setOpenTabsAfterMore(prev => prev.filter(tab_index => tab_index !== DBOT_TABS.PAYMENTS));
         }
     }, [active_tab, areFeatureFlagsLoaded, flags.payment_agents_enabled, HOME, setActiveTab]);
 
@@ -228,9 +332,7 @@ const AppWrapper = observer(() => {
     };
     const active_hash_tab = GetHashedValue(active_tab);
 
-    // Handle URL hash for destinations accessible via direct URL.
-    // This covers all sub-tab destinations (including Payments and Competitions,
-    // which are reachable via URL hash but not in the visible top nav).
+    // Handle URL hash for More navbar tabs on initial load
     React.useEffect(() => {
         if (init_render.current) {
             const url_hash = location.hash?.split('#')[1];
@@ -247,6 +349,17 @@ const AppWrapper = observer(() => {
             if (url_hash && allowed_hashes.includes(url_hash)) {
                 const hash_index = hash.indexOf(url_hash);
                 if (hash_index > DBOT_TABS.MORE && hash_index <= DBOT_TABS.AUTO_PATTERN_DETECTOR) {
+                    // Add tab to open_tabs_after_more if not already present
+                    setOpenTabsAfterMore(prev => {
+                        if (!prev.includes(hash_index)) {
+                            const new_tabs = prev.length >= 2 ? prev.slice(1) : [...prev];
+                            new_tabs.push(hash_index);
+                            return new_tabs;
+                        }
+                        return prev;
+                    });
+                    setMoreDropdownVisible(true);
+                    // Set active tab after adding to open_tabs_after_more
                     setTimeout(() => {
                         setActiveTab(hash_index);
                     }, 0);
@@ -397,10 +510,8 @@ const AppWrapper = observer(() => {
                 (requested_tab === DBOT_TABS.PAYMENTS && !flags.payment_agents_enabled)
                     ? HOME
                     : requested_tab;
-            if (guarded_tab === BOT_BUILDER && active_tab !== BOT_BUILDER) {
-                resetBotBuilderStrategy();
-            }
             setActiveTab(guarded_tab);
+            if (!isDesktop) handleTabChange(guarded_tab);
             init_render.current = false;
         } else {
             // Preserve URL parameters when navigating and use /home as base path
@@ -458,15 +569,32 @@ const AppWrapper = observer(() => {
 
     const handleTabChange = React.useCallback(
         (tab_index: number) => {
-            // tab_index is the positional index of the clicked tab in <Tabs>.
-            // Map it to the corresponding semantic DBOT_TABS index via visible_tabs.
-            const semantic_tab = visible_tabs[tab_index];
-            if (semantic_tab === undefined) return;
-            if (semantic_tab === BOT_BUILDER && active_tab !== BOT_BUILDER) {
+            // Handle More tab
+            if (tab_index === DBOT_TABS.MORE) {
+                handleMoreClick();
+                return;
+            }
+            // Handle dynamic tabs after More
+            if (tab_index > DBOT_TABS.MORE) {
+                const actual_tab_index = open_tabs_after_more[tab_index - (DBOT_TABS.MORE + 1)];
+                if (actual_tab_index !== undefined) {
+                    setActiveTab(actual_tab_index);
+                    const el_id = getDynamicTabId(actual_tab_index);
+                    if (el_id) {
+                        const el_tab = document.getElementById(el_id);
+                        setTimeout(() => {
+                            el_tab?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+                        }, 10);
+                    }
+                }
+                return;
+            }
+            // Handle regular tabs before More
+            if (tab_index === BOT_BUILDER && active_tab !== BOT_BUILDER) {
                 resetBotBuilderStrategy();
             }
-            setActiveTab(semantic_tab);
-            const el_id = TAB_IDS[semantic_tab];
+            setActiveTab(tab_index);
+            const el_id = TAB_IDS[tab_index];
             if (el_id) {
                 const el_tab = document.getElementById(el_id);
                 setTimeout(() => {
@@ -475,7 +603,7 @@ const AppWrapper = observer(() => {
             }
         },
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [active_tab, visible_tabs]
+        [active_tab, is_more_dropdown_visible, open_tabs_after_more]
     );
 
     const handleLoginGeneration = async () => {
@@ -491,12 +619,19 @@ const AppWrapper = observer(() => {
                         'main__container--smart-trader-focused': is_smart_trader_focused,
                     })}
                 >
-                    <div className='main__container__tabs-wrapper main__container__tabs-wrapper--scrollable'>
+                    <div className='main__container__tabs-wrapper'>
                         {!isDesktop && left_tab_shadow && <span className='tabs-shadow tabs-shadow--left' />}{' '}
                         <Tabs
-                            active_index={visible_tabs.indexOf(active_tab)}
+                            active_index={
+                                active_tab <= DBOT_TABS.MORE
+                                    ? active_tab
+                                    : isDesktop
+                                    ? DBOT_TABS.MORE
+                                    : open_tabs_after_more.indexOf(active_tab) !== -1
+                                    ? DBOT_TABS.MORE + 1 + open_tabs_after_more.indexOf(active_tab)
+                                    : -1
+                            }
                             className='main__tabs'
-                            is_scrollable
                             onTabItemClick={handleTabChange}
                             top
                             history={{
@@ -611,142 +746,165 @@ const AppWrapper = observer(() => {
                             <div
                                 label={
                                     <>
-                                        <FlaskConical size={24} color='var(--text-general)' />
-                                        <Localize i18n_default_text='Trading Lab' />
-                                    </>
-                                }
-                                id='id-digit-trading-lab'
-                            >
-                                <Suspense
-                                    fallback={<ChunkLoader message={localize('Please wait, loading trading lab...')} />}
-                                >
-                                    <DigitTradingLab />
-                                </Suspense>
-                            </div>
-                            <div
-                                label={
-                                    <>
-                                        <LabelPairedChartTradingviewMdRegularIcon
+                                        <LabelPairedCircleEllipsisCaptionRegularIcon
                                             height='24px'
                                             width='24px'
                                             fill='var(--text-general)'
+                                            className='more-dropdown__icon'
                                         />
-                                        <Localize i18n_default_text='Trading View' />
+                                        <Localize i18n_default_text='More' />
+                                        <Icon
+                                            icon='IcChevronDown'
+                                            className={classNames('more-dropdown__arrow', {
+                                                'more-dropdown__arrow--inverted': is_more_dropdown_visible,
+                                            })}
+                                            size={24}
+                                        />
                                     </>
                                 }
-                                id='id-trading-view'
+                                id='id-more-dropdown'
+                                is_trigger={true}
                             >
-                                <Suspense
-                                    fallback={<ChunkLoader message={localize('Please wait, loading trading view...')} />}
-                                >
-                                    <TradingView />
-                                </Suspense>
+                                {/* Desktop: render More sub-tab content here so it lives inside dc-tabs__content */}
+                                {isDesktop && active_tab > DBOT_TABS.MORE && (
+                                    <div className='main__container__more-content'>
+                                        {active_tab === DBOT_TABS.TRADING_VIEW ? (
+                                            <Suspense
+                                                fallback={<ChunkLoader message={localize('Please wait, loading trading view...')} />}
+                                            >
+                                                <TradingView />
+                                            </Suspense>
+                                        ) : active_tab === DBOT_TABS.ANALYSIS ? (
+                                            <Suspense
+                                                fallback={<ChunkLoader message={localize('Please wait, loading analysis...')} />}
+                                            >
+                                                <Analysis />
+                                            </Suspense>
+                                        ) : active_tab === DBOT_TABS.COPY_TRADING ? (
+                                            <Suspense
+                                                fallback={<ChunkLoader message={localize('Please wait, loading copy trading...')} />}
+                                            >
+                                                <CopyTrading />
+                                            </Suspense>
+                                        ) : active_tab === DBOT_TABS.COMPETITIONS ? (
+                                            <Suspense
+                                                fallback={<ChunkLoader message={localize('Please wait, loading competition...')} />}
+                                            >
+                                                <Competition />
+                                            </Suspense>
+                                        ) : active_tab === DBOT_TABS.PAYMENTS ? (
+                                            flags.payment_agents_enabled ? (
+                                                <Suspense
+                                                    fallback={<ChunkLoader message={localize('Please wait, loading payments...')} />}
+                                                >
+                                                    <Payments />
+                                                </Suspense>
+                                            ) : null
+                                        ) : active_tab === DBOT_TABS.FREE_BOTS ? (
+                                            flags.free_bots_enabled ? (
+                                                <div className='free-bots-wrapper'>
+                                                    <Suspense
+                                                        fallback={<ChunkLoader message={localize('Please wait, loading free bots...')} />}
+                                                    >
+                                                        <FreeBots handleTabChange={handleTabChange} />
+                                                    </Suspense>
+                                                </div>
+                                            ) : null
+                                        ) : active_tab === DBOT_TABS.DIGIT_TRADING_LAB ? (
+                                            <Suspense
+                                                fallback={<ChunkLoader message={localize('Please wait, loading trading lab...')} />}
+                                            >
+                                                <DigitTradingLab />
+                                            </Suspense>
+                                        ) : active_tab === DBOT_TABS.AUTO_PATTERN_DETECTOR ? (
+                                            <Suspense fallback={<ChunkLoader message={localize('Please wait, loading APD...')} />}>
+                                                <AutoPatternDetector />
+                                            </Suspense>
+                                        ) : null}
+                                    </div>
+                                )}
                             </div>
-                            <div
-                                label={
-                                    <>
-                                        <LabelPairedCopySmRegularIcon
-                                            height='24px'
-                                            width='24px'
-                                            fill='var(--text-general)'
-                                        />
-                                        <Localize i18n_default_text='Copy Trading' />
-                                    </>
-                                }
-                                id='id-copy-trading'
-                            >
-                                <Suspense
-                                    fallback={<ChunkLoader message={localize('Please wait, loading copy trading...')} />}
+                            {/* Dynamically render tabs from More navbar */}
+                            {(open_tabs_after_more || [])
+                                .filter(tab_index => flags.free_bots_enabled || tab_index !== DBOT_TABS.FREE_BOTS)
+                                .filter(tab_index => flags.payment_agents_enabled || tab_index !== DBOT_TABS.PAYMENTS)
+                                .map((tab_index) => (
+                                <div
+                                    key={tab_index}
+                                    label={getTabLabel(tab_index)}
+                                    id={getDynamicTabId(tab_index)}
                                 >
-                                    <CopyTrading />
-                                </Suspense>
-                            </div>
-                            {[
-                                flags.free_bots_enabled && (
-                                    <div
-                                        label={
-                                            <>
-                                                <LabelPairedCircleStarCaptionRegularIcon
-                                                    height='24px'
-                                                    width='24px'
-                                                    fill='var(--text-general)'
-                                                />
-                                                <Localize i18n_default_text='Free Bots' />
-                                            </>
-                                        }
-                                        id='id-free-bots'
-                                        key='id-free-bots'
-                                    >
+                                    {tab_index === DBOT_TABS.TRADING_VIEW ? (
+                                        <Suspense
+                                            fallback={
+                                                <ChunkLoader message={localize('Please wait, loading trading view...')} />
+                                            }
+                                        >
+                                            <TradingView />
+                                        </Suspense>
+                                    ) : tab_index === DBOT_TABS.ANALYSIS ? (
+                                        <Suspense
+                                            fallback={<ChunkLoader message={localize('Please wait, loading analysis...')} />}
+                                        >
+                                            <Analysis />
+                                        </Suspense>
+                                    ) : tab_index === DBOT_TABS.COPY_TRADING ? (
+                                        <Suspense
+                                            fallback={<ChunkLoader message={localize('Please wait, loading copy trading...')} />}
+                                        >
+                                            <CopyTrading />
+                                        </Suspense>
+                                    ) : tab_index === DBOT_TABS.COMPETITIONS ? (
+                                        <Suspense
+                                            fallback={<ChunkLoader message={localize('Please wait, loading competition...')} />}
+                                        >
+                                            <Competition />
+                                        </Suspense>
+                                    ) : tab_index === DBOT_TABS.PAYMENTS ? (
+                                        <Suspense
+                                            fallback={<ChunkLoader message={localize('Please wait, loading payments...')} />}
+                                        >
+                                            <Payments />
+                                        </Suspense>
+                                    ) : tab_index === DBOT_TABS.DIGIT_TRADING_LAB ? (
+                                        <Suspense
+                                            fallback={<ChunkLoader message={localize('Please wait, loading trading lab...')} />}
+                                        >
+                                            <DigitTradingLab />
+                                        </Suspense>
+                                    ) : tab_index === DBOT_TABS.AUTO_PATTERN_DETECTOR ? (
+                                        <Suspense fallback={<ChunkLoader message={localize('Please wait, loading APD...')} />}>
+                                            <AutoPatternDetector />
+                                        </Suspense>
+                                    ) : (
                                         <div className='free-bots-wrapper'>
                                             <Suspense
-                                                fallback={<ChunkLoader message={localize('Please wait, loading free bots...')} />}
+                                                fallback={
+                                                    <ChunkLoader message={localize('Please wait, loading free bots...')} />
+                                                }
                                             >
                                                 <FreeBots handleTabChange={handleTabChange} />
                                             </Suspense>
                                         </div>
-                                    </div>
-                                ),
-                            ].filter(Boolean)}
-                            <div
-                                label={
-                                    <>
-                                        <Radar size={24} color='var(--text-general)' />
-                                        <Localize i18n_default_text='Auto Pattern Detector' />
-                                    </>
-                                }
-                                id='id-auto-pattern-detector'
-                            >
-                                <Suspense fallback={<ChunkLoader message={localize('Please wait, loading APD...')} />}>
-                                    <AutoPatternDetector />
-                                </Suspense>
-                            </div>
-                            <div
-                                label={
-                                    <>
-                                        <LabelPairedChartMixedCaptionRegularIcon
-                                            height='24px'
-                                            width='24px'
-                                            fill='var(--text-general)'
-                                        />
-                                        <Localize i18n_default_text='Analysis' />
-                                    </>
-                                }
-                                id='id-analysis'
-                            >
-                                <Suspense
-                                    fallback={<ChunkLoader message={localize('Please wait, loading analysis...')} />}
-                                >
-                                    <Analysis />
-                                </Suspense>
-                            </div>
+                                    )}
+                                </div>
+                            ))}
                         </Tabs>
                         {!isDesktop && right_tab_shadow && <span className='tabs-shadow tabs-shadow--right' />}{' '}
                     </div>
-                    {/*
-                     * Render content for destinations that remain reachable via Home cards
-                     * and direct URL hash but are NOT in the visible top nav (Payments and
-                     * Competitions). This preserves their existing accessibility while
-                     * keeping the top navigation a single horizontal row.
-                     */}
-                    {(active_tab === DBOT_TABS.PAYMENTS || active_tab === DBOT_TABS.COMPETITIONS) && (
-                        <div className='main__container__more-content'>
-                            {active_tab === DBOT_TABS.PAYMENTS
-                                ? flags.payment_agents_enabled ? (
-                                    <Suspense
-                                        fallback={<ChunkLoader message={localize('Please wait, loading payments...')} />}
-                                    >
-                                        <Payments />
-                                    </Suspense>
-                                ) : null
-                                : active_tab === DBOT_TABS.COMPETITIONS ? (
-                                    <Suspense
-                                        fallback={<ChunkLoader message={localize('Please wait, loading competition...')} />}
-                                    >
-                                        <Competition />
-                                    </Suspense>
-                                ) : null}
-                        </div>
-                    )}
+                    {/* Render More navbar below main tabs */}
+                    <div className='main__container__more-navbar-wrapper'>
+                        <MoreDropdown
+                            is_open={is_more_dropdown_visible}
+                            onClose={() => {
+                                // On desktop with a More sub-tab active, keep the sub-navbar visible
+                                if (isDesktop && active_tab > DBOT_TABS.MORE) return;
+                                setMoreDropdownVisible(false);
+                            }}
+                            onTabClick={handleMoreNavbarTabClick}
+                            active_tab={active_tab}
+                        />
+                    </div>
                 </div>
             </div>
             <DesktopWrapper>
