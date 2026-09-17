@@ -41,10 +41,12 @@ const evenE3Snapshot = (revision = 1) =>
 
 /**
  * Build an E4-qualified snapshot: top 4 are Even digits (0,2,4,6), least is Odd (9).
- * Digits sorted by count desc: 0 > 2 > 4 > 6 > 1 > 3 > 5 > 7 > 8 > 9
+ * Digits sorted by count desc: 0 > 2 > 4 > 6 > 1 > 3 > 8 > 5 > 7 > 9
+ * Hardened to pass qualification gates: 2nd ≥ 10.7%, 3rd ≥ 10.5%, 4th > 10.1%,
+ * each odd digit ≤ 9.7% individually.
  */
 const evenE4Snapshot = (revision = 1) =>
-    snapshotFromCounts([130, 100, 120, 90, 115, 85, 110, 80, 100, 70], revision);
+    snapshotFromCounts([150, 95, 130, 90, 115, 85, 105, 80, 90, 60], revision);
 
 /**
  * Build an E5-qualified snapshot: top 5 are Even digits (0,2,4,6,8), least is Odd (9).
@@ -105,6 +107,92 @@ const oddNotQualifiedTop2Only = (revision = 1) =>
 const unqualifiedSnapshot = (revision = 1) =>
     snapshotFromCounts([110, 100, 100, 100, 90, 100, 100, 100, 100, 100], revision);
 
+// ───────────── Qualification Hardening Snapshots ─────────────
+// The following snapshots exercise the percentage gates added to qualification.
+// Gates (apply only to qualification + ranking, NOT to execution):
+//   - 2nd most appearing digit ≥ 10.7%
+//   - 3rd most appearing digit ≥ 10.5%
+//   - 4th most appearing digit > 10.1% (strict)
+//   - For Even signal: each odd digit (1,3,5,7,9) ≤ 9.7% individually
+//   - For Odd signal:  each even digit (0,2,4,6,8) ≤ 9.7% individually
+// No averages, no compensation.
+
+/**
+ * Even E4 at exact threshold boundaries.
+ * ranked: 0 (20.0%) > 2 (10.7%) > 4 (10.5%) > 6 (10.2%) > 1 (9.7%) > 3 > 5 > 7 > 8 > 9 (least, odd)
+ * - 2nd most = 10.7% (passes ≥)
+ * - 3rd most = 10.5% (passes ≥)
+ * - 4th most = 10.2% (passes strict >)
+ * - Each odd digit ≤ 9.7% (digit 1 is exactly 9.7%, the boundary)
+ */
+const evenE4BoundarySnapshot = (revision = 1) =>
+    snapshotFromCounts([200, 97, 107, 95, 105, 85, 102, 80, 70, 59], revision);
+
+/**
+ * Odd O4 at exact threshold boundaries.
+ * ranked: 1 (20.0%) > 3 (10.7%) > 5 (10.5%) > 7 (10.2%) > 0 (9.7%) > 2 > 4 > 6 > 9 > 8 (least, even)
+ */
+const oddO4BoundarySnapshot = (revision = 1) =>
+    snapshotFromCounts([97, 200, 95, 107, 85, 105, 80, 102, 59, 70], revision);
+
+/**
+ * Even-side: 2nd most appearing digit is below 10.7% (10.6%).
+ * All other gates pass. Top 4 are even, least is odd.
+ */
+const evenGate2ndMostLow = (revision = 1) =>
+    snapshotFromCounts([200, 97, 106, 90, 105, 85, 102, 80, 75, 60], revision);
+
+/**
+ * Even-side: 3rd most appearing digit is below 10.5% (10.4%).
+ * All other gates pass. Top 4 are even, least is odd.
+ */
+const evenGate3rdMostLow = (revision = 1) =>
+    snapshotFromCounts([200, 97, 115, 90, 104, 85, 102, 80, 75, 52], revision);
+
+/**
+ * Even-side: 4th most appearing digit equals 10.1% exactly.
+ * Strict > required, so this must FAIL qualification.
+ * All other gates pass. Top 4 are even, least is odd.
+ */
+const evenGate4thMostEquals = (revision = 1) =>
+    snapshotFromCounts([200, 97, 115, 90, 110, 85, 101, 80, 75, 47], revision);
+
+/**
+ * Even-side: one odd digit (5) exceeds 9.7% (at 9.8%).
+ * All ranking gates pass. Top 4 are even, least is odd.
+ */
+const evenGateOddDigitExceeds = (revision = 1) =>
+    snapshotFromCounts([200, 90, 115, 85, 110, 98, 102, 80, 75, 45], revision);
+
+/**
+ * Odd-side: 2nd most appearing digit is below 10.7% (10.6%).
+ * All other gates pass. Top 4 are odd, least is even.
+ */
+const oddGate2ndMostLow = (revision = 1) =>
+    snapshotFromCounts([97, 200, 95, 106, 85, 105, 80, 102, 50, 80], revision);
+
+/**
+ * Odd-side: 3rd most appearing digit is below 10.5% (10.4%).
+ * All other gates pass. Top 4 are odd, least is even.
+ */
+const oddGate3rdMostLow = (revision = 1) =>
+    snapshotFromCounts([97, 200, 90, 115, 85, 104, 80, 102, 47, 80], revision);
+
+/**
+ * Odd-side: 4th most appearing digit equals 10.1% exactly.
+ * Strict > required, so this must FAIL qualification.
+ * All other gates pass. Top 4 are odd, least is even.
+ */
+const oddGate4thMostEquals = (revision = 1) =>
+    snapshotFromCounts([97, 200, 90, 115, 85, 110, 80, 101, 42, 80], revision);
+
+/**
+ * Odd-side: one even digit (2) exceeds 9.7% (at 9.8%).
+ * All ranking gates pass. Top 4 are odd, least is even.
+ */
+const oddGateEvenDigitExceeds = (revision = 1) =>
+    snapshotFromCounts([90, 200, 98, 115, 85, 110, 80, 102, 45, 75], revision);
+
 describe('Trading Lab Even and Odd Tool', () => {
     // ───────────── Placement ─────────────
 
@@ -119,11 +207,17 @@ describe('Trading Lab Even and Odd Tool', () => {
 
     // ───────────── Qualification: Even ─────────────
 
-    it('qualifies Even E3 when top 3 Even and least is Odd', () => {
+    it('does not qualify Even E3 when gates fail (gate hardening on E3-style snapshot)', () => {
         const qual = evaluateEvenOddQualification(evenE3Snapshot());
         expect(qual).not.toBeNull();
-        expect(qual!.evenQualified).toBe(true);
-        expect(qual!.tier).toBe('E3');
+        // evenE3Snapshot has top 3 Even and least Odd (parity structure for E3),
+        // and ranking gates (2nd, 3rd, 4th most) all pass, but odd digits 1 (10.5%)
+        // and 3 (10.0%) exceed the 9.7% ceiling — so qualification must fail.
+        expect(qual!.evenQualified).toBe(false);
+        expect(qual!.tier).toBeNull();
+        expect(qual!.rankingGatesPassed).toBe(true);
+        expect(qual!.oddDigitsWithinLimit).toBe(false);
+        // Parity structure is still present, only the gates fail.
         expect(qual!.top3.every(d => d % 2 === 0)).toBe(true);
         expect(qual!.least % 2 !== 0).toBe(true);
     });
@@ -160,11 +254,17 @@ describe('Trading Lab Even and Odd Tool', () => {
 
     // ───────────── Qualification: Odd ─────────────
 
-    it('qualifies Odd O3 when top 3 Odd and least is Even', () => {
+    it('does not qualify Odd O3 when gates fail (gate hardening on O3-style snapshot)', () => {
         const qual = evaluateEvenOddQualification(oddO3Snapshot());
         expect(qual).not.toBeNull();
-        expect(qual!.oddQualified).toBe(true);
-        expect(qual!.tier).toBe('O3');
+        // oddO3Snapshot has top 3 Odd and least Even (parity structure for O3), but
+        // the 4th most (digit 0 at 10.0%) does not exceed the strict 10.1% threshold
+        // AND even digit 0 (10.0%) exceeds the 9.7% ceiling — so qualification must fail.
+        expect(qual!.oddQualified).toBe(false);
+        expect(qual!.tier).toBeNull();
+        expect(qual!.rankingGatesPassed).toBe(false);
+        expect(qual!.evenDigitsWithinLimit).toBe(false);
+        // Parity structure is still present, only the gates fail.
         expect(qual!.top3.every(d => d % 2 !== 0)).toBe(true);
         expect(qual!.least % 2 === 0).toBe(true);
     });
@@ -239,34 +339,175 @@ describe('Trading Lab Even and Odd Tool', () => {
         expect(evenE3Snapshot().ready).toBe(true);
     });
 
-    // ───────────── Scanner Ranking ─────────────
+    // ───────────── Qualification Hardening Gates ─────────────
+    // These tests verify the percentage gates added to qualification and ranking.
+    // Gates (apply only to qualification + ranking, NOT to execution):
+    //   - 2nd most appearing digit ≥ 10.7%
+    //   - 3rd most appearing digit ≥ 10.5%
+    //   - 4th most appearing digit > 10.1% (strict)
+    //   - For Even signal: each odd digit (1,3,5,7,9) ≤ 9.7% individually
+    //   - For Odd signal:  each even digit (0,2,4,6,8) ≤ 9.7% individually
+    // No averages, no compensation.
 
-    it('ranks Even tiers by strength: E5 > E4 > E3', () => {
-        const e5 = buildEvenOddScannerResults('R_100', 'R 100', evenE5Snapshot(), 'even')[0];
-        const e4 = buildEvenOddScannerResults('R_50', 'R 50', evenE4Snapshot(), 'even')[0];
-        const e3 = buildEvenOddScannerResults('R_25', 'R 25', evenE3Snapshot(), 'even')[0];
-        const sorted = sortEvenOddScannerResults([e3, e5, e4]);
-        expect(sorted.map(r => r.tier)).toEqual(['E5', 'E4', 'E3']);
-        expect(sorted.map(r => r.rank)).toEqual([1, 2, 3]);
+    it('qualifies Even E4 at exact threshold boundaries (2nd=10.7, 3rd=10.5, 4th=10.2, odd=9.7)', () => {
+        const qual = evaluateEvenOddQualification(evenE4BoundarySnapshot());
+        expect(qual).not.toBeNull();
+        expect(qual!.secondMostPct).toBe(10.7);
+        expect(qual!.thirdMostPct).toBe(10.5);
+        expect(qual!.fourthMostPct).toBe(10.2);
+        expect(qual!.rankingGatesPassed).toBe(true);
+        expect(qual!.oddDigitsWithinLimit).toBe(true);
+        expect(qual!.evenQualified).toBe(true);
+        expect(qual!.tier).toBe('E4');
+        expect(qual!.evenAutoEligible).toBe(true);
     });
 
-    it('ranks Odd tiers by strength: O5 > O4 > O3', () => {
+    it('qualifies Odd O4 at exact threshold boundaries (2nd=10.7, 3rd=10.5, 4th=10.2, even=9.7)', () => {
+        const qual = evaluateEvenOddQualification(oddO4BoundarySnapshot());
+        expect(qual).not.toBeNull();
+        expect(qual!.secondMostPct).toBe(10.7);
+        expect(qual!.thirdMostPct).toBe(10.5);
+        expect(qual!.fourthMostPct).toBe(10.2);
+        expect(qual!.rankingGatesPassed).toBe(true);
+        expect(qual!.evenDigitsWithinLimit).toBe(true);
+        expect(qual!.oddQualified).toBe(true);
+        expect(qual!.tier).toBe('O4');
+        expect(qual!.oddAutoEligible).toBe(true);
+    });
+
+    it('does not qualify Even when 2nd most appearing digit is below 10.7%', () => {
+        const qual = evaluateEvenOddQualification(evenGate2ndMostLow());
+        expect(qual).not.toBeNull();
+        expect(qual!.secondMostPct).toBe(10.6);
+        expect(qual!.rankingGatesPassed).toBe(false);
+        expect(qual!.oddDigitsWithinLimit).toBe(true);
+        expect(qual!.evenQualified).toBe(false);
+        expect(qual!.tier).toBeNull();
+        // Parity structure is E4 (top 4 even, least odd); only the 2nd-most gate fails.
+        expect(qual!.top4.every(d => d % 2 === 0)).toBe(true);
+        expect(qual!.least % 2 !== 0).toBe(true);
+    });
+
+    it('does not qualify Even when 3rd most appearing digit is below 10.5%', () => {
+        const qual = evaluateEvenOddQualification(evenGate3rdMostLow());
+        expect(qual).not.toBeNull();
+        expect(qual!.thirdMostPct).toBe(10.4);
+        expect(qual!.rankingGatesPassed).toBe(false);
+        expect(qual!.oddDigitsWithinLimit).toBe(true);
+        expect(qual!.evenQualified).toBe(false);
+        expect(qual!.tier).toBeNull();
+        expect(qual!.top4.every(d => d % 2 === 0)).toBe(true);
+        expect(qual!.least % 2 !== 0).toBe(true);
+    });
+
+    it('does not qualify Even when 4th most appearing digit equals 10.1% (strictly greater required)', () => {
+        const qual = evaluateEvenOddQualification(evenGate4thMostEquals());
+        expect(qual).not.toBeNull();
+        expect(qual!.fourthMostPct).toBe(10.1);
+        expect(qual!.rankingGatesPassed).toBe(false);
+        expect(qual!.oddDigitsWithinLimit).toBe(true);
+        expect(qual!.evenQualified).toBe(false);
+        expect(qual!.tier).toBeNull();
+        expect(qual!.top4.every(d => d % 2 === 0)).toBe(true);
+        expect(qual!.least % 2 !== 0).toBe(true);
+    });
+
+    it('does not qualify Even when any odd digit exceeds 9.7% (no averages, no compensation)', () => {
+        const qual = evaluateEvenOddQualification(evenGateOddDigitExceeds());
+        expect(qual).not.toBeNull();
+        // Ranking gates all pass; only the per-digit odd ceiling fails (digit 5 at 9.8%).
+        expect(qual!.rankingGatesPassed).toBe(true);
+        expect(qual!.oddDigitsWithinLimit).toBe(false);
+        expect(qual!.evenQualified).toBe(false);
+        expect(qual!.tier).toBeNull();
+        expect(qual!.top4.every(d => d % 2 === 0)).toBe(true);
+        expect(qual!.least % 2 !== 0).toBe(true);
+    });
+
+    it('does not qualify Odd when 2nd most appearing digit is below 10.7%', () => {
+        const qual = evaluateEvenOddQualification(oddGate2ndMostLow());
+        expect(qual).not.toBeNull();
+        expect(qual!.secondMostPct).toBe(10.6);
+        expect(qual!.rankingGatesPassed).toBe(false);
+        expect(qual!.evenDigitsWithinLimit).toBe(true);
+        expect(qual!.oddQualified).toBe(false);
+        expect(qual!.tier).toBeNull();
+        expect(qual!.top4.every(d => d % 2 !== 0)).toBe(true);
+        expect(qual!.least % 2 === 0).toBe(true);
+    });
+
+    it('does not qualify Odd when 3rd most appearing digit is below 10.5%', () => {
+        const qual = evaluateEvenOddQualification(oddGate3rdMostLow());
+        expect(qual).not.toBeNull();
+        expect(qual!.thirdMostPct).toBe(10.4);
+        expect(qual!.rankingGatesPassed).toBe(false);
+        expect(qual!.evenDigitsWithinLimit).toBe(true);
+        expect(qual!.oddQualified).toBe(false);
+        expect(qual!.tier).toBeNull();
+        expect(qual!.top4.every(d => d % 2 !== 0)).toBe(true);
+        expect(qual!.least % 2 === 0).toBe(true);
+    });
+
+    it('does not qualify Odd when 4th most appearing digit equals 10.1% (strictly greater required)', () => {
+        const qual = evaluateEvenOddQualification(oddGate4thMostEquals());
+        expect(qual).not.toBeNull();
+        expect(qual!.fourthMostPct).toBe(10.1);
+        expect(qual!.rankingGatesPassed).toBe(false);
+        expect(qual!.evenDigitsWithinLimit).toBe(true);
+        expect(qual!.oddQualified).toBe(false);
+        expect(qual!.tier).toBeNull();
+        expect(qual!.top4.every(d => d % 2 !== 0)).toBe(true);
+        expect(qual!.least % 2 === 0).toBe(true);
+    });
+
+    it('does not qualify Odd when any even digit exceeds 9.7% (no averages, no compensation)', () => {
+        const qual = evaluateEvenOddQualification(oddGateEvenDigitExceeds());
+        expect(qual).not.toBeNull();
+        // Ranking gates all pass; only the per-digit even ceiling fails (digit 2 at 9.8%).
+        expect(qual!.rankingGatesPassed).toBe(true);
+        expect(qual!.evenDigitsWithinLimit).toBe(false);
+        expect(qual!.oddQualified).toBe(false);
+        expect(qual!.tier).toBeNull();
+        expect(qual!.top4.every(d => d % 2 !== 0)).toBe(true);
+        expect(qual!.least % 2 === 0).toBe(true);
+    });
+
+    it('Even and Odd qualification is symmetric: same ranking thresholds apply to both sides', () => {
+        // The 2nd/3rd/4th thresholds (10.7/10.5/10.1) apply to both sides;
+        // only the opposite-side ceiling (9.7%) differs by side.
+        const evenQual = evaluateEvenOddQualification(evenE4BoundarySnapshot());
+        const oddQual = evaluateEvenOddQualification(oddO4BoundarySnapshot());
+        expect(evenQual!.secondMostPct).toBe(oddQual!.secondMostPct);
+        expect(evenQual!.thirdMostPct).toBe(oddQual!.thirdMostPct);
+        expect(evenQual!.fourthMostPct).toBe(oddQual!.fourthMostPct);
+        expect(evenQual!.rankingGatesPassed).toBe(true);
+        expect(oddQual!.rankingGatesPassed).toBe(true);
+    });
+
+    // ───────────── Scanner Ranking ─────────────
+
+    it('ranks Even tiers by strength: E5 > E4', () => {
+        const e5 = buildEvenOddScannerResults('R_100', 'R 100', evenE5Snapshot(), 'even')[0];
+        const e4 = buildEvenOddScannerResults('R_50', 'R 50', evenE4Snapshot(), 'even')[0];
+        const sorted = sortEvenOddScannerResults([e4, e5]);
+        expect(sorted.map(r => r.tier)).toEqual(['E5', 'E4']);
+        expect(sorted.map(r => r.rank)).toEqual([1, 2]);
+    });
+
+    it('ranks Odd tiers by strength: O5 > O4', () => {
         const o5 = buildEvenOddScannerResults('R_100', 'R 100', oddO5Snapshot(), 'odd')[0];
         const o4 = buildEvenOddScannerResults('R_50', 'R 50', oddO4Snapshot(), 'odd')[0];
-        const o3 = buildEvenOddScannerResults('R_25', 'R 25', oddO3Snapshot(), 'odd')[0];
-        const sorted = sortEvenOddScannerResults([o3, o5, o4]);
-        expect(sorted.map(r => r.tier)).toEqual(['O5', 'O4', 'O3']);
+        const sorted = sortEvenOddScannerResults([o4, o5]);
+        expect(sorted.map(r => r.tier)).toEqual(['O5', 'O4']);
     });
 
     it('uses tier priority to determine rank in Both mode', () => {
         const e5 = buildEvenOddScannerResults('R_100', 'R 100', evenE5Snapshot(), 'both')[0];
         const o4 = buildEvenOddScannerResults('R_50', 'R 50', oddO4Snapshot(), 'both')[0];
-        const e3 = buildEvenOddScannerResults('R_25', 'R 25', evenE3Snapshot(), 'both')[0];
-        const sorted = sortEvenOddScannerResults([e3, o4, e5]);
-        // E5 (priority 5) > O4 (priority 4) > E3 (priority 3)
+        const sorted = sortEvenOddScannerResults([o4, e5]);
+        // E5 (priority 5) > O4 (priority 4)
         expect(sorted[0].tier).toBe('E5');
         expect(sorted[1].tier).toBe('O4');
-        expect(sorted[2].tier).toBe('E3');
     });
 
     it('ranks qualified markets before Near Qualifying', () => {

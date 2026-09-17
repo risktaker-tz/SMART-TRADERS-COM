@@ -55,9 +55,9 @@ export type EvenOddQualification = {
     top5Score: number;
     /** Highest percentage among top digits */
     highestPercentage: number;
-    /** Even qualified: at minimum top 3 even + least odd */
+    /** Even qualified: at minimum top 3 even + least odd, AND ranking + opposite-side gates pass */
     evenQualified: boolean;
-    /** Odd qualified: at minimum top 3 odd + least even */
+    /** Odd qualified: at minimum top 3 odd + least even, AND ranking + opposite-side gates pass */
     oddQualified: boolean;
     /** Even tier meets auto gate (E4+ required) */
     evenAutoEligible: boolean;
@@ -67,6 +67,18 @@ export type EvenOddQualification = {
     leastOdd: number | null;
     /** Least appearing digit that is Even (trigger for Odd entry) */
     leastEven: number | null;
+    /** Percentage of the 2nd most appearing digit (ranked[1]) */
+    secondMostPct: number;
+    /** Percentage of the 3rd most appearing digit (ranked[2]) */
+    thirdMostPct: number;
+    /** Percentage of the 4th most appearing digit (ranked[3]) */
+    fourthMostPct: number;
+    /** Ranking gates passed: 2nd >= 10.7%, 3rd >= 10.5%, 4th > 10.1% */
+    rankingGatesPassed: boolean;
+    /** Each odd digit (1, 3, 5, 7, 9) is <= 9.7% individually (required for Even qualification) */
+    oddDigitsWithinLimit: boolean;
+    /** Each even digit (0, 2, 4, 6, 8) is <= 9.7% individually (required for Odd qualification) */
+    evenDigitsWithinLimit: boolean;
 };
 
 export type EvenOddScannerLabel = 'Qualified' | 'Near Qualifying' | 'Monitoring';
@@ -158,6 +170,15 @@ export const DEFAULT_EVEN_ODD_AUTO_DURATIONS: Record<string, number> = {
 };
 
 const NEAR_QUALIFYING_MAX = 3;
+
+// Qualification hardening gates (apply only to qualification + ranking, not execution)
+const SECOND_MOST_MIN_PERCENT = 10.7; // 2nd most appearing digit must be >= 10.7%
+const THIRD_MOST_MIN_PERCENT = 10.5; // 3rd most appearing digit must be >= 10.5%
+const FOURTH_MOST_MIN_PERCENT = 10.1; // 4th most appearing digit must be > 10.1% (strict)
+const OPPOSITE_SIDE_MAX_PERCENT = 9.7; // Each opposite-side digit must be <= 9.7% individually
+
+const ODD_DIGITS = [1, 3, 5, 7, 9];
+const EVEN_DIGITS = [0, 2, 4, 6, 8];
 
 const isEven = (digit: number): boolean => digit % 2 === 0;
 const isOdd = (digit: number): boolean => digit % 2 !== 0;
@@ -291,6 +312,23 @@ export const evaluateEvenOddQualification = (
     const top5 = ranked.slice(0, 5);
     const least = ranked[9]; // 10th position = least appearing
 
+    // Qualification hardening: ranking gates on 2nd, 3rd, 4th most appearing digits.
+    // These thresholds apply to the side being evaluated (both Even and Odd).
+    const secondMostPct = snapshot.percentages[ranked[1]];
+    const thirdMostPct = snapshot.percentages[ranked[2]];
+    const fourthMostPct = snapshot.percentages[ranked[3]];
+    const rankingGatesPassed =
+        secondMostPct >= SECOND_MOST_MIN_PERCENT &&
+        thirdMostPct >= THIRD_MOST_MIN_PERCENT &&
+        fourthMostPct > FOURTH_MOST_MIN_PERCENT; // strict > for 4th most
+
+    // Qualification hardening: opposite-side digit ceilings.
+    // For an Even signal, each odd digit (1, 3, 5, 7, 9) must be <= 9.7% individually.
+    // For an Odd signal, each even digit (0, 2, 4, 6, 8) must be <= 9.7% individually.
+    // No averages, no compensation.
+    const oddDigitsWithinLimit = ODD_DIGITS.every(d => snapshot.percentages[d] <= OPPOSITE_SIDE_MAX_PERCENT);
+    const evenDigitsWithinLimit = EVEN_DIGITS.every(d => snapshot.percentages[d] <= OPPOSITE_SIDE_MAX_PERCENT);
+
     // Even qualification checks
     const top3AllEven = top3.every(isEven);
     const top4AllEven = top4.every(isEven);
@@ -303,17 +341,20 @@ export const evaluateEvenOddQualification = (
     const top5AllOdd = top5.every(isOdd);
     const leastIsEven = isEven(least);
 
-    // Determine tier
+    // Determine tier — only when parity structure AND hardening gates pass.
+    // Under the new gates, E3/O3 are practically unreachable because the 4th most
+    // must be > 10.1% while opposite-side digits must be <= 9.7%, forcing the 4th
+    // most to be on the same side as the signal (i.e., top 4 same parity = E4/O4 minimum).
     let tier: EvenOddStrengthTier | null = null;
-    if (top5AllEven && leastIsOdd) tier = 'E5';
-    else if (top4AllEven && leastIsOdd) tier = 'E4';
-    else if (top3AllEven && leastIsOdd) tier = 'E3';
-    else if (top5AllOdd && leastIsEven) tier = 'O5';
-    else if (top4AllOdd && leastIsEven) tier = 'O4';
-    else if (top3AllOdd && leastIsEven) tier = 'O3';
+    if (rankingGatesPassed && oddDigitsWithinLimit && top5AllEven && leastIsOdd) tier = 'E5';
+    else if (rankingGatesPassed && oddDigitsWithinLimit && top4AllEven && leastIsOdd) tier = 'E4';
+    else if (rankingGatesPassed && oddDigitsWithinLimit && top3AllEven && leastIsOdd) tier = 'E3';
+    else if (rankingGatesPassed && evenDigitsWithinLimit && top5AllOdd && leastIsEven) tier = 'O5';
+    else if (rankingGatesPassed && evenDigitsWithinLimit && top4AllOdd && leastIsEven) tier = 'O4';
+    else if (rankingGatesPassed && evenDigitsWithinLimit && top3AllOdd && leastIsEven) tier = 'O3';
 
-    const evenQualified = top3AllEven && leastIsOdd;
-    const oddQualified = top3AllOdd && leastIsEven;
+    const evenQualified = top3AllEven && leastIsOdd && rankingGatesPassed && oddDigitsWithinLimit;
+    const oddQualified = top3AllOdd && leastIsEven && rankingGatesPassed && evenDigitsWithinLimit;
 
     // Auto purchase gate: E4+ for Even, O4+ for Odd
     const evenAutoEligible = (tier === 'E4' || tier === 'E5');
@@ -342,6 +383,9 @@ export const evaluateEvenOddQualification = (
         evenQualified, oddQualified,
         evenAutoEligible, oddAutoEligible,
         leastOdd, leastEven,
+        secondMostPct, thirdMostPct, fourthMostPct,
+        rankingGatesPassed,
+        oddDigitsWithinLimit, evenDigitsWithinLimit,
     };
 };
 
