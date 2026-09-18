@@ -11,18 +11,6 @@ export type EvenOddToolScope = EvenOddToolSide | 'both';
 
 export type EvenOddStrengthTier = 'E5' | 'E4' | 'E3' | 'O5' | 'O4' | 'O3';
 
-// ─── Qualification Type 2 (secondary qualification, surgical overlay) ───
-// Type 2 strength tiers (parity concentration based). Medium is ranking
-// intelligence only — NEVER auto-executes. Strong and Maximum can feed the
-// existing Auto Purchase flow as a fallback when Type 1 is unavailable.
-export type EvenOddType2Tier = 'E2_MAX' | 'E2_STRONG' | 'E2_MEDIUM' | 'O2_MAX' | 'O2_STRONG' | 'O2_MEDIUM';
-
-// Qualification Type identifier. 'T1' is the existing restored primary
-// qualification (hardening gates). 'T2' is the secondary qualification
-// (parity concentration). Both can coexist for the same market:side and
-// produce separate scanner rows with distinct keys.
-export type EvenOddQualificationType = 'T1' | 'T2';
-
 export type EvenOddAutomationPhase =
     | 'IDLE'
     | 'SCANNING'
@@ -91,53 +79,15 @@ export type EvenOddQualification = {
     oddDigitsWithinLimit: boolean;
     /** Each even digit (0, 2, 4, 6, 8) is <= 9.7% individually (required for Odd qualification) */
     evenDigitsWithinLimit: boolean;
-    // ─── Qualification Type 2 (parity concentration, ranking intelligence) ───
-    /** Type 2 Even tier (E2_MAX / E2_STRONG / E2_MEDIUM) or null if not Type-2-qualified */
-    type2EvenTier: EvenOddType2Tier | null;
-    /** Type 2 Odd tier (O2_MAX / O2_STRONG / O2_MEDIUM) or null if not Type-2-qualified */
-    type2OddTier: EvenOddType2Tier | null;
-    /** Type 2 Even core satisfied: top3 all even AND each > 11% AND each odd < 9.8% individually */
-    type2EvenCore: boolean;
-    /** Type 2 Odd core satisfied: top3 all odd AND each > 11% AND each even < 9.8% individually */
-    type2OddCore: boolean;
-    /** Type 2 Even qualified (core + strength tier assigned). True for Medium/Strong/Maximum. */
-    type2EvenQualified: boolean;
-    /** Type 2 Odd qualified (core + strength tier assigned). True for Medium/Strong/Maximum. */
-    type2OddQualified: boolean;
-    /** Type 2 Even auto-purchase eligible (Strong or Maximum only). Medium never auto-purchases. */
-    type2EvenAutoEligible: boolean;
-    /** Type 2 Odd auto-purchase eligible (Strong or Maximum only). Medium never auto-purchases. */
-    type2OddAutoEligible: boolean;
-    /** Each of top3 digits has percentage > 11% (Type 2 core threshold, strict >). */
-    top3AllAbove11: boolean;
-    /** Each odd digit (1, 3, 5, 7, 9) is < 9.8% individually (Type 2 Even suppression ceiling, strict <). */
-    oddDigitsWithinType2Limit: boolean;
-    /** Each even digit (0, 2, 4, 6, 8) is < 9.8% individually (Type 2 Odd suppression ceiling, strict <). */
-    evenDigitsWithinType2Limit: boolean;
 };
 
-export type EvenOddScannerLabel =
-    | 'Qualified'
-    | 'Near Qualifying'
-    | 'Monitoring'
-    | 'Type 2 · Medium Even'
-    | 'Type 2 · Strong Even'
-    | 'Type 2 · Maximum Even'
-    | 'Type 2 · Medium Odd'
-    | 'Type 2 · Strong Odd'
-    | 'Type 2 · Maximum Odd'
-    | 'Near Qualifying · Type 2';
+export type EvenOddScannerLabel = 'Qualified' | 'Near Qualifying' | 'Monitoring';
 
 export type EvenOddScannerResult = {
     symbol: string;
     displayName: string;
     side: EvenOddToolSide;
     tier: EvenOddStrengthTier;
-    /** Which qualification path produced this result. 'T1' for the existing
-     *  Type 1 hardening gates, 'T2' for the new parity-concentration ranking. */
-    qualificationType: EvenOddQualificationType;
-    /** Type 2 strength tier when qualificationType === 'T2' (null for Type 1). */
-    type2Tier: EvenOddType2Tier | null;
     watchedDigits: number[];
     watchedPercentages: number[];
     top3: number[];
@@ -203,15 +153,6 @@ export type EvenOddAutomationState = {
     confirmation1: number | null;
     confirmationTicks: number;
     lastProcessedRevision: number;
-    /**
-     * Which qualification path locked this automation. 'T1' for the existing
-     * Type 1 hardening gates (default for backward compatibility), 'T2' for
-     * Strong/Maximum Type 2 fallback when Type 1 is unavailable. Medium Type 2
-     * never auto-purchases, so this field is never 'T2' for a Medium-locked
-     * automation (Medium Type 2 rows are not auto-eligible and thus never lock
-     * the automation in the first place).
-     */
-    qualificationType: EvenOddQualificationType;
 };
 
 // ───────────── Constants ─────────────
@@ -235,14 +176,6 @@ const SECOND_MOST_MIN_PERCENT = 10.7; // 2nd most appearing digit must be >= 10.
 const THIRD_MOST_MIN_PERCENT = 10.5; // 3rd most appearing digit must be >= 10.5%
 const FOURTH_MOST_MIN_PERCENT = 10.1; // 4th most appearing digit must be > 10.1% (strict)
 const OPPOSITE_SIDE_MAX_PERCENT = 9.7; // Each opposite-side digit must be <= 9.7% individually
-
-// ─── Qualification Type 2 thresholds (parity concentration, ranking intelligence) ───
-// Type 2 core: each of the top 3 digits must be > 11% STRICT (11.00% fails, 11.01% passes).
-// Opposite-side ceiling: each opposite-side digit must be < 9.8% STRICT
-// (9.80% fails, 9.79% passes — strict less-than per MD Section 43).
-// No averaging, no compensation.
-const TYPE2_TOP3_MIN_PERCENT = 11; // strict > — 11.00% fails, 11.01% passes
-const TYPE2_OPPOSITE_SIDE_MAX_PERCENT = 9.8; // strict < — 9.80% fails, 9.79% passes
 
 const ODD_DIGITS = [1, 3, 5, 7, 9];
 const EVEN_DIGITS = [0, 2, 4, 6, 8];
@@ -441,47 +374,6 @@ export const evaluateEvenOddQualification = (
     const top5Score = average(top5.map(d => snapshot.percentages[d]));
     const highestPercentage = Math.max(...top5.map(d => snapshot.percentages[d]));
 
-    // ─── Qualification Type 2 (parity concentration, ranking intelligence) ───
-    // Type 2 core (per side being evaluated):
-    //   - Each of the top 3 digits must be > 11% STRICT (11.00% fails, 11.01% passes).
-    //   - All top 3 digits must share the target parity.
-    //   - Each opposite-side digit must be < 9.8% STRICT (9.80% fails, 9.79% passes).
-    //   - No averaging, no compensation.
-    // Strength by parity concentration:
-    //   - Maximum: 5th most digit also matches target parity (top5 same parity).
-    //   - Strong:  4th most digit also matches target parity (top4 same parity).
-    //   - Medium:  top3 satisfy core but 4th is opposite parity — ranking
-    //              intelligence only, NEVER automatic execution.
-    // Type 2 is separate from Type 1: a market can be Type 1 only, Type 2 only,
-    // both, or neither. The Type 1 fields above are computed exactly as before;
-    // the Type 2 fields below are additive and do not alter Type 1 behavior.
-    const top3Pcts = top3.map(d => snapshot.percentages[d]);
-    const top3AllAbove11 = top3Pcts.every(pct => pct > TYPE2_TOP3_MIN_PERCENT); // strict >
-    const oddDigitsWithinType2Limit = ODD_DIGITS.every(d => snapshot.percentages[d] < TYPE2_OPPOSITE_SIDE_MAX_PERCENT); // strict <
-    const evenDigitsWithinType2Limit = EVEN_DIGITS.every(d => snapshot.percentages[d] < TYPE2_OPPOSITE_SIDE_MAX_PERCENT); // strict <
-
-    const type2EvenCore = top3AllEven && top3AllAbove11 && oddDigitsWithinType2Limit;
-    const type2OddCore = top3AllOdd && top3AllAbove11 && evenDigitsWithinType2Limit;
-
-    let type2EvenTier: EvenOddType2Tier | null = null;
-    if (type2EvenCore) {
-        if (top5AllEven) type2EvenTier = 'E2_MAX';
-        else if (top4AllEven) type2EvenTier = 'E2_STRONG';
-        else type2EvenTier = 'E2_MEDIUM'; // top3 satisfies core, 4th is opposite parity
-    }
-    let type2OddTier: EvenOddType2Tier | null = null;
-    if (type2OddCore) {
-        if (top5AllOdd) type2OddTier = 'O2_MAX';
-        else if (top4AllOdd) type2OddTier = 'O2_STRONG';
-        else type2OddTier = 'O2_MEDIUM';
-    }
-
-    const type2EvenQualified = type2EvenTier !== null;
-    const type2OddQualified = type2OddTier !== null;
-    // Auto-purchase eligibility for Type 2: Strong or Maximum only. Medium never auto-purchases.
-    const type2EvenAutoEligible = type2EvenTier === 'E2_STRONG' || type2EvenTier === 'E2_MAX';
-    const type2OddAutoEligible = type2OddTier === 'O2_STRONG' || type2OddTier === 'O2_MAX';
-
     return {
         tier,
         rankedDigits: ranked,
@@ -494,12 +386,6 @@ export const evaluateEvenOddQualification = (
         secondMostPct, thirdMostPct, fourthMostPct,
         rankingGatesPassed,
         oddDigitsWithinLimit, evenDigitsWithinLimit,
-        type2EvenTier, type2OddTier,
-        type2EvenCore, type2OddCore,
-        type2EvenQualified, type2OddQualified,
-        type2EvenAutoEligible, type2OddAutoEligible,
-        top3AllAbove11,
-        oddDigitsWithinType2Limit, evenDigitsWithinType2Limit,
     };
 };
 
@@ -515,7 +401,7 @@ export const buildEvenOddScannerResults = (
     if (!qualification) return [];
     const results: EvenOddScannerResult[] = [];
 
-    // Even qualified results (Type 1)
+    // Even qualified results
     if ((scope === 'even' || scope === 'both') && qualification.evenQualified && qualification.tier) {
         const tier = qualification.tier as EvenOddStrengthTier;
         results.push({
@@ -523,8 +409,6 @@ export const buildEvenOddScannerResults = (
             displayName,
             side: 'even',
             tier,
-            qualificationType: 'T1',
-            type2Tier: null,
             watchedDigits: qualification.top5,
             watchedPercentages: qualification.top5.map(d => snapshot.percentages[d]),
             top3: qualification.top3,
@@ -541,7 +425,7 @@ export const buildEvenOddScannerResults = (
         });
     }
 
-    // Odd qualified results (Type 1)
+    // Odd qualified results
     if ((scope === 'odd' || scope === 'both') && qualification.oddQualified && qualification.tier) {
         const tier = qualification.tier as EvenOddStrengthTier;
         // If the market qualified for both (shouldn't happen but defensive), we already pushed even
@@ -551,8 +435,6 @@ export const buildEvenOddScannerResults = (
             displayName,
             side: 'odd',
             tier,
-            qualificationType: 'T1',
-            type2Tier: null,
             watchedDigits: qualification.top5,
             watchedPercentages: qualification.top5.map(d => snapshot.percentages[d]),
             top3: qualification.top3,
@@ -569,81 +451,7 @@ export const buildEvenOddScannerResults = (
         });
     }
 
-    // ─── Qualification Type 2 results (separate from Type 1) ───
-    // A market can simultaneously produce Type 1 and Type 2 results for the same
-    // side — these are kept as separate scanner rows with distinct keys
-    // (symbol:side:T2) so the existing per-result override/lock logic continues to
-    // work for Type 1 rows without collision. Type 2 rows expose their strength
-    // tier via type2Tier and use dedicated labels so badges/ranking show Type 2
-    // explicitly. Medium Type 2 is exposed as a separate qualified row (NOT a Near
-    // row) so users can see ranking intelligence without enabling auto execution.
-    if ((scope === 'even' || scope === 'both') && qualification.type2EvenQualified && qualification.type2EvenTier) {
-        const type2Tier = qualification.type2EvenTier;
-        results.push({
-            symbol,
-            displayName,
-            side: 'even',
-            tier: 'E3', // placeholder Type 1 tier for shape compatibility (Type 2 rows carry their own type2Tier)
-            qualificationType: 'T2',
-            type2Tier,
-            watchedDigits: qualification.top5,
-            watchedPercentages: qualification.top5.map(d => snapshot.percentages[d]),
-            top3: qualification.top3,
-            least: qualification.least,
-            score: qualification.top3Score,
-            highestPercentage: qualification.highestPercentage,
-            eligibleForAuto: qualification.type2EvenAutoEligible,
-            triggerDigit: qualification.leastOdd ?? qualification.least,
-            revision: snapshot.revision,
-            updatedAt: snapshot.updatedAt,
-            rank: 0,
-            isNear: false,
-            label: type2LabelFor(type2Tier),
-        });
-    }
-
-    if ((scope === 'odd' || scope === 'both') && qualification.type2OddQualified && qualification.type2OddTier) {
-        const type2Tier = qualification.type2OddTier;
-        results.push({
-            symbol,
-            displayName,
-            side: 'odd',
-            tier: 'O3', // placeholder Type 1 tier for shape compatibility
-            qualificationType: 'T2',
-            type2Tier,
-            watchedDigits: qualification.top5,
-            watchedPercentages: qualification.top5.map(d => snapshot.percentages[d]),
-            top3: qualification.top3,
-            least: qualification.least,
-            score: qualification.top3Score,
-            highestPercentage: qualification.highestPercentage,
-            eligibleForAuto: qualification.type2OddAutoEligible,
-            triggerDigit: qualification.leastEven ?? qualification.least,
-            revision: snapshot.revision,
-            updatedAt: snapshot.updatedAt,
-            rank: 0,
-            isNear: false,
-            label: type2LabelFor(type2Tier),
-        });
-    }
-
     return results;
-};
-
-// Maps a Type 2 strength tier to its display label, so scanner badges show
-// Type and strength explicitly (e.g., "Type 2 · Maximum Even", "Type 2 · Strong
-// Odd") — letting users distinguish quality at a glance. The separator is the
-// middle dot (·, U+00B7) per MD Section 39.
-const type2LabelFor = (tier: EvenOddType2Tier): EvenOddScannerLabel => {
-    switch (tier) {
-        case 'E2_MAX': return 'Type 2 · Maximum Even';
-        case 'E2_STRONG': return 'Type 2 · Strong Even';
-        case 'E2_MEDIUM': return 'Type 2 · Medium Even';
-        case 'O2_MAX': return 'Type 2 · Maximum Odd';
-        case 'O2_STRONG': return 'Type 2 · Strong Odd';
-        case 'O2_MEDIUM': return 'Type 2 · Medium Odd';
-        default: return 'Type 2 · Medium Even';
-    }
 };
 
 export const buildEvenOddNearResults = (
@@ -662,28 +470,12 @@ export const buildEvenOddNearResults = (
     const top3Score = average(top3.map(d => snapshot.percentages[d]));
     const highestPercentage = Math.max(...top5.map(d => snapshot.percentages[d]));
 
-    // ─── Near Type 2 detection (kept separate from Near Type 1) ───
-    // A market is "Near Type 2" when it satisfies the parity core
-    // (top3 all same parity) but missed at least one Type 2 threshold
-    // (one of top3 not > 11%, or one opposite-side digit not < 9.8%).
-    // These rows are labeled 'Near Qualifying · Type 2' and ranked separately
-    // from the Type 1 'Near Qualifying' bucket (per MD Section 19, 20).
-    const qualification = evaluateEvenOddQualification(snapshot);
-    const top3AllEven = top3.every(isEven);
-    const top3AllOdd = top3.every(isOdd);
-    // Near Type 2 Even: top3 all even but Type 2 Even core not satisfied.
-    const type2EvenNear = top3AllEven && qualification !== null && !qualification.type2EvenCore;
-    // Near Type 2 Odd: top3 all odd but Type 2 Odd core not satisfied.
-    const type2OddNear = top3AllOdd && qualification !== null && !qualification.type2OddCore;
-
     if (scope === 'even' || scope === 'both') {
         results.push({
             symbol,
             displayName,
             side: 'even',
             tier: 'E3', // placeholder, not actually qualified
-            qualificationType: type2EvenNear ? 'T2' : 'T1',
-            type2Tier: null,
             watchedDigits: top5,
             watchedPercentages: top5.map(d => snapshot.percentages[d]),
             top3,
@@ -696,7 +488,7 @@ export const buildEvenOddNearResults = (
             updatedAt: snapshot.updatedAt,
             rank: 0,
             isNear: true,
-            label: type2EvenNear ? 'Near Qualifying · Type 2' : 'Monitoring',
+            label: 'Monitoring',
         });
     }
 
@@ -706,8 +498,6 @@ export const buildEvenOddNearResults = (
             displayName,
             side: 'odd',
             tier: 'O3', // placeholder
-            qualificationType: type2OddNear ? 'T2' : 'T1',
-            type2Tier: null,
             watchedDigits: top5,
             watchedPercentages: top5.map(d => snapshot.percentages[d]),
             top3,
@@ -720,7 +510,7 @@ export const buildEvenOddNearResults = (
             updatedAt: snapshot.updatedAt,
             rank: 0,
             isNear: true,
-            label: type2OddNear ? 'Near Qualifying · Type 2' : 'Monitoring',
+            label: 'Monitoring',
         });
     }
 
@@ -730,18 +520,7 @@ export const buildEvenOddNearResults = (
 export const labelEvenOddScannerResults = (results: EvenOddScannerResult[]): EvenOddScannerResult[] => {
     let nearCount = 0;
     return results.map(result => {
-        // Type 2 qualified rows already carry their strength label (Medium/Strong/Maximum Even/Odd)
-        // from buildEvenOddScannerResults — preserve it so badges show Type and strength.
-        if (!result.isNear && result.qualificationType === 'T2') {
-            return { ...result, label: type2LabelFor(result.type2Tier!) };
-        }
-        // Type 1 qualified rows keep the standard 'Qualified' label (unchanged).
         if (!result.isNear) return { ...result, label: 'Qualified' as EvenOddScannerLabel };
-        // Near rows: 'Near Qualifying · Type 2' rows already have their label set by
-        // buildEvenOddNearResults — preserve it. Only Type 1 near rows get the
-        // 'Near Qualifying' (first 3) / 'Monitoring' (rest) labeling, counted separately
-        // so Type 2 Near rows don't consume the Type 1 Near budget.
-        if (result.label === 'Near Qualifying · Type 2') return result;
         nearCount += 1;
         return {
             ...result,
@@ -752,7 +531,7 @@ export const labelEvenOddScannerResults = (results: EvenOddScannerResult[]): Eve
     });
 };
 
-// Tier priority: E5=5, E4=4, E3=3, O5=5, O4=4, O3=3 (Type 1, unchanged)
+// Tier priority: E5=5, E4=4, E3=3, O5=5, O4=4, O3=3
 const tierPriority = (tier: EvenOddStrengthTier): number => {
     switch (tier) {
         case 'E5': case 'O5': return 5;
@@ -762,79 +541,23 @@ const tierPriority = (tier: EvenOddStrengthTier): number => {
     }
 };
 
-// Type 2 strength priority: Maximum=5, Strong=4, Medium=3.
-// Used to interleave Type 2 rows with the fallback ranking per MD Section 17:
-//   Type 1 Qualified > Type 2 Maximum > Type 2 Strong > Type 2 Medium
-//   > Type 1 Near Qualifying > Type 2 Near Qualifying > Monitoring
-const type2TierPriority = (tier: EvenOddType2Tier): number => {
-    switch (tier) {
-        case 'E2_MAX': case 'O2_MAX': return 5;
-        case 'E2_STRONG': case 'O2_STRONG': return 4;
-        case 'E2_MEDIUM': case 'O2_MEDIUM': return 3;
-        default: return 0;
-    }
-};
-
-// Rank class for the fallback ordering per MD Section 17:
-//   0 = Type 1 Qualified
-//   1 = Type 2 Maximum Qualified
-//   2 = Type 2 Strong Qualified
-//   3 = Type 2 Medium Qualified
-//   4 = Type 1 Near Qualifying
-//   5 = Type 2 Near Qualifying
-//   6 = Monitoring
-// Lower rank class = ranks higher in the sorted list.
-const scannerRankClass = (result: EvenOddScannerResult): number => {
-    if (!result.isNear && result.qualificationType === 'T1') return 0;
-    if (!result.isNear && result.qualificationType === 'T2') {
-        if (result.type2Tier === 'E2_MAX' || result.type2Tier === 'O2_MAX') return 1;
-        if (result.type2Tier === 'E2_STRONG' || result.type2Tier === 'O2_STRONG') return 2;
-        return 3; // Medium
-    }
-    if (result.isNear && result.qualificationType === 'T1') return 4;
-    if (result.isNear && result.qualificationType === 'T2') return 5;
-    return 6; // Monitoring
-};
-
 export const sortEvenOddScannerResults = (results: EvenOddScannerResult[]): EvenOddScannerResult[] =>
     labelEvenOddScannerResults(
         [...results]
-            .sort((left, right) => {
-                // Primary sort: rank class (Type 1 first, then Type 2 by strength,
-                // then Type 1 Near, then Type 2 Near, then Monitoring).
-                const leftClass = scannerRankClass(left);
-                const rightClass = scannerRankClass(right);
-                if (leftClass !== rightClass) return leftClass - rightClass;
-                // Within the same rank class, use the existing deterministic sort
-                // (Type 1: tierPriority, score, highest%, symbol, side;
-                //  Type 2: type2TierPriority, score, highest%, symbol, side).
-                if (leftClass === 0 && rightClass === 0) {
-                    const lp = tierPriority(left.tier);
-                    const rp = tierPriority(right.tier);
-                    if (lp !== rp) return rp - lp;
-                } else if (leftClass >= 1 && leftClass <= 3 && rightClass >= 1 && rightClass <= 3) {
-                    const lp = type2TierPriority(left.type2Tier!);
-                    const rp = type2TierPriority(right.type2Tier!);
-                    if (lp !== rp) return rp - lp;
-                }
-                // Common tiebreakers (stable deterministic sort per MD Section 14).
-                return (
+            .sort(
+                (left, right) =>
+                    Number(left.isNear) - Number(right.isNear) ||
+                    tierPriority(right.tier) - tierPriority(left.tier) ||
                     left.score - right.score ||
                     left.highestPercentage - right.highestPercentage ||
                     left.symbol.localeCompare(right.symbol) ||
                     left.side.localeCompare(right.side)
-                );
-            })
+            )
             .map((result, index) => ({ ...result, rank: index + 1 }))
     );
 
-// Result key — Type 2 rows get a ':T2' suffix so they have a distinct key
-// from any Type 1 row of the same symbol:side. This keeps the existing
-// per-result override/lock state machine working without collision.
-export const getEvenOddResultKey = (
-    result: Pick<EvenOddScannerResult, 'symbol' | 'side' | 'qualificationType'>
-): string =>
-    `${result.symbol}:${result.side}${result.qualificationType === 'T2' ? ':T2' : ''}`;
+export const getEvenOddResultKey = (result: Pick<EvenOddScannerResult, 'symbol' | 'side'>): string =>
+    `${result.symbol}:${result.side}`;
 
 export const resolveEvenOddDisplayResult = (
     results: EvenOddScannerResult[],
@@ -871,7 +594,6 @@ export const createEvenOddAutomationState = (phase: EvenOddAutomationPhase = 'ID
     confirmation1: null,
     confirmationTicks: 0,
     lastProcessedRevision: -1,
-    qualificationType: 'T1',
 });
 
 export const lockEvenOddOpportunity = (result: EvenOddScannerResult): EvenOddAutomationState => ({
@@ -879,11 +601,6 @@ export const lockEvenOddOpportunity = (result: EvenOddScannerResult): EvenOddAut
     symbol: result.symbol,
     side: result.side,
     lastProcessedRevision: result.revision,
-    // Lock with the result's qualification path so the re-qualification check
-    // during automation uses the correct gate (Type 1 hardening gates or
-    // Type 2 Strong/Maximum parity-concentration gate). Medium Type 2 rows
-    // are not auto-eligible and therefore never reach this lock step.
-    qualificationType: result.qualificationType,
 });
 
 export const invalidateEvenOddAutomation = (state: EvenOddAutomationState): EvenOddAutomationState => ({
@@ -897,19 +614,8 @@ export const invalidateEvenOddAutomation = (state: EvenOddAutomationState): Even
  * Entry pattern for Even: least-appearing Odd digit → Even → Even
  * Entry pattern for Odd:  least-appearing Even digit → Odd → Odd
  *
- * Auto purchase gate (Type 1, default): Even requires E4+, Odd requires O4+.
- * Auto purchase gate (Type 2 fallback): when a Strong or Maximum Type 2 result
- * locked the automation (because no Type 1 opportunity was available), Even
- * requires type2EvenAutoEligible and Odd requires type2OddAutoEligible. Medium
- * Type 2 never reaches this gate (not auto-eligible).
- *
- * Re-qualification on every tick: the locked side must remain qualified under
- * the SAME path that locked it. A Type 1 lock invalidates when Type 1 fails.
- * A Type 2 Strong/Maximum lock invalidates when Type 2 Strong/Maximum fails.
- *
- * Entry triggers, confirmation pattern, market locking, settlement, money
- * management, TP/SL, manual Stop, and back-to-back lifecycle are exactly as
- * implemented — Type 2 only changes the eligibility gate, not the execution.
+ * Auto purchase gate: Even requires E4+ (top 4 even), Odd requires O4+ (top 4 odd).
+ * This gate is enforced via eligibleForAuto on the scanner result.
  */
 export const advanceEvenOddAutomation = (
     state: EvenOddAutomationState,
@@ -936,24 +642,12 @@ export const advanceEvenOddAutomation = (
         return { state: invalidateEvenOddAutomation(nextBase), decision: null };
     }
 
-    // Check if still qualified for the locked side under the SAME path that locked it.
-    // Type 1 lock → Type 1 qualification + Type 1 auto-eligibility required.
-    // Type 2 lock → Type 2 qualification + Type 2 auto-eligibility (Strong/Maximum) required.
-    if (state.qualificationType === 'T2') {
-        if (state.side === 'even' && !(qualification.type2EvenQualified && qualification.type2EvenAutoEligible)) {
-            return { state: invalidateEvenOddAutomation(nextBase), decision: null };
-        }
-        if (state.side === 'odd' && !(qualification.type2OddQualified && qualification.type2OddAutoEligible)) {
-            return { state: invalidateEvenOddAutomation(nextBase), decision: null };
-        }
-    } else {
-        // Type 1 (default): unchanged from existing implementation.
-        if (state.side === 'even' && !qualification.evenQualified) {
-            return { state: invalidateEvenOddAutomation(nextBase), decision: null };
-        }
-        if (state.side === 'odd' && !qualification.oddQualified) {
-            return { state: invalidateEvenOddAutomation(nextBase), decision: null };
-        }
+    // Check if still qualified for the locked side
+    if (state.side === 'even' && !qualification.evenQualified) {
+        return { state: invalidateEvenOddAutomation(nextBase), decision: null };
+    }
+    if (state.side === 'odd' && !qualification.oddQualified) {
+        return { state: invalidateEvenOddAutomation(nextBase), decision: null };
     }
 
     // WAITING_FOR_TRIGGER / MARKET_LOCKED
@@ -1082,20 +776,12 @@ export const validateEvenOddDecision = (
     if (!snapshot.ready || snapshot.revision < decision.revision) return false;
     const qualification = evaluateEvenOddQualification(snapshot);
     if (!qualification) return false;
-    // Apply the SAME qualification path that locked the automation.
-    if (state.qualificationType === 'T2') {
-        // Type 2 Strong/Maximum fallback: must still be Type 2 qualified AND
-        // Type 2 auto-eligible (Strong or Maximum). Medium never reaches here.
-        if (decision.side === 'even' && !(qualification.type2EvenQualified && qualification.type2EvenAutoEligible)) return false;
-        if (decision.side === 'odd' && !(qualification.type2OddQualified && qualification.type2OddAutoEligible)) return false;
-    } else {
-        // Type 1 (default, unchanged): must still be qualified + auto-eligible.
-        if (decision.side === 'even' && !qualification.evenQualified) return false;
-        if (decision.side === 'odd' && !qualification.oddQualified) return false;
-        // Auto purchase gate: Even requires E4+, Odd requires O4+
-        if (decision.side === 'even' && !qualification.evenAutoEligible) return false;
-        if (decision.side === 'odd' && !qualification.oddAutoEligible) return false;
-    }
+    // Must still be qualified for the side
+    if (decision.side === 'even' && !qualification.evenQualified) return false;
+    if (decision.side === 'odd' && !qualification.oddQualified) return false;
+    // Auto purchase gate: Even requires E4+, Odd requires O4+
+    if (decision.side === 'even' && !qualification.evenAutoEligible) return false;
+    if (decision.side === 'odd' && !qualification.oddAutoEligible) return false;
     return true;
 };
 
