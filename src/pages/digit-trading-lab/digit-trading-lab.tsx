@@ -950,7 +950,7 @@ const DigitTradingLabInner = () => {
         nextTradeTimerRef.current[ct] = setTimeout(() => {
             nextTradeTimerRef.current[ct] = null;
             nextTradeDueAtRef.current[ct] = null;
-            if (!isRunActive(ct, generation, runId)) return;
+            if (!isRunActive(ct, generation, runId) || contractTypeRef.current !== ct) return;
             fireTradeRef.current(ct, generation);
         }, Math.max(0, requestedDueAt - Date.now()));
     }, [isRunActive]);
@@ -1108,6 +1108,13 @@ const DigitTradingLabInner = () => {
         matchesScannerCleanupRef.current = () => {};
         matchesScannerDataRef.current = {};
         setMatchesScannerResults([]);
+
+        if (contractType !== 'matches_tool') {
+            matchesScannerSelectedSymbolRef.current = null;
+            setMatchesScannerSelection(null);
+            setMatchesScannerStatus('idle');
+            return;
+        }
 
         if (!matchesScannerEnabled || !api_base?.api) {
             matchesScannerSelectedSymbolRef.current = null;
@@ -1310,6 +1317,7 @@ const DigitTradingLabInner = () => {
         void start();
         return cleanup;
     }, [
+        contractType,
         digitMarkets,
         matchesScannerEnabled,
         matchesScannerMarketGroups,
@@ -4714,6 +4722,13 @@ const DigitTradingLabInner = () => {
             return;
         }
 
+        // Lifecycle hardening: stop single-market monitoring when the user
+        // is not on the Matches/Differs tool.
+        if (contractType !== 'matches_differs') {
+            singleMarketCleanupRef.current();
+            return;
+        }
+
         const targetSymbol = mdConfig.entryConditionMarket;
         if (!targetSymbol || !api_base?.api) return;
         const runContext = runContextRef.current.matches_differs;
@@ -4795,7 +4810,7 @@ const DigitTradingLabInner = () => {
         };
 
         return () => { singleMarketCleanupRef.current(); };
-    }, [sessions.matches_differs.isRunning, configs.matches_differs.entryCondition, configs.matches_differs.entryConditionMarket, isRunActive, tickCount]);
+    }, [contractType, sessions.matches_differs.isRunning, configs.matches_differs.entryCondition, configs.matches_differs.entryConditionMarket, isRunActive, tickCount]);
 
     // ── Auto-market condition scanner for matches/differs ──
     // When entryConditionMarket === '__auto__', subscribes to ticks from all R_* markets
@@ -4811,6 +4826,14 @@ const DigitTradingLabInner = () => {
         }
         if (!runningLoopRef.current.matches_differs) {
             autoScannerCleanupRef.current();
+            return;
+        }
+
+        // Lifecycle hardening: stop auto-market scanner when the user is not
+        // on the Matches/Differs tool.
+        if (contractType !== 'matches_differs') {
+            autoScannerCleanupRef.current();
+            autoScannerSnapshotsRef.current = {};
             return;
         }
         const runContext = runContextRef.current.matches_differs;
@@ -4928,7 +4951,7 @@ const DigitTradingLabInner = () => {
         };
 
         return () => { autoScannerCleanupRef.current(); };
-    }, [sessions.matches_differs.isRunning, configs.matches_differs.entryCondition, configs.matches_differs.entryConditionMarket, digitMarkets, isRunActive, tickCount]);
+    }, [contractType, sessions.matches_differs.isRunning, configs.matches_differs.entryCondition, configs.matches_differs.entryConditionMarket, digitMarkets, isRunActive, tickCount]);
 
     // Every auto-monitored market owns its history, candle cache, runtime state,
     // and subscription. Unsupported market/action pairs never reach execution.
@@ -4945,6 +4968,12 @@ const DigitTradingLabInner = () => {
         const enabledStrategies = executionSettings.mode === 'multiple'
             ? selectedStrategies
             : selectedStrategies.slice(0, 1);
+        // Lifecycle hardening: only run the Strategy Builder auto-scanner when
+        // the user is on the Strategy Builder tool.
+        if (contractType !== 'strategy_builder') {
+            return;
+        }
+
         const strategyConfig = configsRef.current.strategy_builder;
         if (
             !strategyConfig.strategyAutoMarkets ||
@@ -5392,6 +5421,7 @@ const DigitTradingLabInner = () => {
         void startScanner();
         return cleanup;
     }, [
+        contractType,
         configs.strategy_builder.strategyAutoMarkets,
         sessions.strategy_builder.isRunning,
         strategies,
