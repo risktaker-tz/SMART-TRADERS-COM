@@ -682,6 +682,17 @@ export class SuperIntelligenceService {
         this.flushData();
     }
 
+    /**
+     * Suspend learning infrastructure WITHOUT changing user settings.
+     * Called when the APD tab is unmounted (user navigates away) so that
+     * background tick subscriptions, workers, and intervals stop. When
+     * the user returns to APD, the activateMarkets/syncScope effects
+     * re-enter learning infrastructure (settings are preserved).
+     */
+    suspendForNavigation(): void {
+        this.exitLearningInfrastructure();
+    }
+
     private enterLearningInfrastructureIfEligible(): void {
         if (!this.isLearningEnabled() || this.ageTimer) return;
         this.ageTimer = setInterval(() => this.guarded(() => this.heartbeat()), AGE_HEARTBEAT_MS);

@@ -506,6 +506,12 @@ const AutoPatternDetector = mobxObserver(() => {
             unsubscribe();
             intelligenceService.onNotice(null);
             intelligenceService.flush();
+            // Lifecycle hardening: suspend AMI background learning when the
+            // user navigates away from APD. Releases standalone tick
+            // subscriptions and clears per-market workers. User settings
+            // (enabled flag, market groups) are preserved — the
+            // activateMarkets effect re-activates learning on remount.
+            intelligenceService.deactivateLearning();
         };
     }, []);
 
@@ -522,6 +528,13 @@ const AutoPatternDetector = mobxObserver(() => {
             unsubscribe();
             superIntelligenceService.onNotice(null);
             superIntelligenceService.flush();
+            // Lifecycle hardening: suspend Super Intelligence background
+            // learning when the user navigates away from APD. Releases
+            // standalone tick subscriptions, clears the age heartbeat
+            // interval, and flushes data. User settings (enabled, learning,
+            // research toggles) are preserved — the syncScope effect
+            // re-enters learning infrastructure on remount.
+            superIntelligenceService.suspendForNavigation();
         };
     }, []);
 
