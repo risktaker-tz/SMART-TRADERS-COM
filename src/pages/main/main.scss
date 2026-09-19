@@ -270,6 +270,10 @@
                                 background: rgb(44 185 243 / 9%);
                             }
                         }
+
+                        &.dc-tabs__item--is-scrollable-and-active::after {
+                            display: none;
+                        }
                     }
 
                     &__active--main__tabs {
@@ -278,7 +282,7 @@
                     }
                 }
 
-                .dc-themed-scrollbars-wrapper {
+                .dc-tabs__list--main__tabs > .dc-themed-scrollbars-wrapper {
                     width: 100%;
                     min-width: 0;
                     max-width: 100%;
