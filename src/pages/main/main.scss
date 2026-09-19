@@ -218,6 +218,7 @@
                 --primary-navigation-background: #061a2a;
                 --primary-navigation-active: #0c4278;
                 --primary-navigation-icon: #2cb9f3;
+                --primary-navigation-height: 4rem;
                 --primary-navigation-text: #f7f9fc;
 
                 width: 100%;
@@ -232,6 +233,9 @@
                     }
 
                     &__list--main__tabs {
+                        align-items: stretch;
+                        height: var(--primary-navigation-height);
+                        min-height: var(--primary-navigation-height);
                         min-width: 0;
                         max-width: 100%;
                         overflow: hidden;
@@ -243,11 +247,18 @@
                         border: 0;
                         border-inline-end: 1px solid rgb(44 185 243 / 16%);
                         border-radius: 0;
+                        display: flex;
                         flex: 0 0 auto;
                         font-family: 'IBM Plex Sans', sans-serif;
                         font-size: 1.6rem;
                         font-weight: 700;
+                        height: var(--primary-navigation-height);
+                        min-height: var(--primary-navigation-height);
+                        align-items: center;
+                        justify-content: center;
                         letter-spacing: 0.01em;
+                        line-height: 1.2;
+                        padding-block: 0;
                         color: var(--primary-navigation-text);
                         scroll-snap-align: start;
 
@@ -287,7 +298,12 @@
                     min-width: 0;
                     max-width: 100%;
                     box-sizing: border-box;
+                    height: var(--primary-navigation-height);
+                    min-height: var(--primary-navigation-height);
+                    align-items: stretch;
                     justify-content: flex-start;
+                    margin-bottom: 0;
+                    padding-bottom: 0;
                     background: var(--primary-navigation-background);
                     overscroll-behavior-inline: contain;
                     scroll-snap-type: inline proximity;
