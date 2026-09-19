@@ -491,7 +491,15 @@
     min-height: 56rem;
     overflow: auto;
     position: relative;
+    scrollbar-width: none;
     width: 100%;
+    -ms-overflow-style: none;
+
+    &::-webkit-scrollbar {
+        display: none;
+        width: 0;
+        height: 0;
+    }
 
     @include mobile-or-tablet-screen {
         height: calc(100vh - 13.6rem);
