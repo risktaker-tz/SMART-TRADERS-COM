@@ -9,9 +9,6 @@ import {
 import { APDExecutionArbiter } from './engine/execution-arbiter';
 import { APDPatternEngine } from './engine/pattern-engine';
 import { APDRecoveryLedgerStore, calculateSystematicRecoveryStake, makeRecoveryKey } from './engine/recovery-ledger';
-import type { APDIntelligenceController } from './intelligence/types';
-import type { SuperRecommendation } from './super-intelligence/models';
-import type { APDSuperIntelligenceController } from './super-intelligence/types';
 import type { AnyDigitTrendState, DigitTrendSnapshot } from './trend/types';
 import { compareAutoModeSignals, describeAutoSignalRoute } from './auto-mode';
 import {
@@ -72,20 +69,6 @@ type APDRuntimeDependencies = {
     onEvent: (event: APDEvent) => void;
     onContract: (contract: Record<string, unknown>) => void;
     onContractStatus: (contract: Record<string, unknown>) => void;
-    /**
-     * Optional Adaptive Market Intelligence observer. Absent, disabled or
-     * failing hooks leave every code path identical to the protected
-     * baseline behaviour.
-     */
-    intelligence?: APDIntelligenceController;
-    /**
-     * Optional Super Intelligence observer/researcher. Same law: absent,
-     * disabled or failing hooks change nothing. When Decision Influence is
-     * explicitly armed it may AVOID an already-qualified non-recovery signal
-     * or recommend a same-family entry trigger — the ONLY sanctioned
-     * execution-param touch point (purchase barrier substitution).
-     */
-    superIntelligence?: APDSuperIntelligenceController;
 };
 
 type MarketWorker = {
@@ -136,21 +119,6 @@ const makeSystematicRecoveryState = (): SystematicRecoveryState => ({
     pendingActivationId: null,
     lastLossMarket: null,
 });
-
-const SUPER_INFLUENCE_BUDGET_MS = 25;
-
-/**
- * Fail-safe Super Intelligence invocation: ANY failure inside the optional
- * research layer collapses to null so the protected execution pipeline can
- * never be disturbed by it (document section 88).
- */
-const safeSuper = <T>(operation: () => T | undefined | null): T | null => {
-    try {
-        return operation() ?? null;
-    } catch {
-        return null;
-    }
-};
 
 const HISTORY_BATCH_LIMIT = 1_000;
 const HISTORY_BATCH_DELAY_MS = 250;
@@ -364,35 +332,6 @@ export class APDRuntime {
         const marketDiscovery = discoverStrategyMarkets(
             Array.from(new Set(enabledPredictions.map(target => target.kind as PredictionSide)))
         );
-        // Intelligence layers are optional observers. Start their session
-        // hand-off, but never let storage or standalone-stream cleanup delay
-        // the protected APD market discovery and execution path.
-        void Promise.resolve()
-            .then(() =>
-                this.dependencies.intelligence?.sessionStarted?.(
-                    { historySize: this.config.historySize, duration: this.config.duration },
-                    this.dependencies.getLoginId()
-                )
-            )
-            .catch(() => undefined);
-        void Promise.resolve()
-            .then(() =>
-                safeSuper(() =>
-                    this.dependencies.superIntelligence?.sessionStarted?.(
-                        {
-                            historySize: this.config!.historySize,
-                            duration: this.config!.duration,
-                            enabledPredictions: enabledPredictions.map(target => ({
-                                kind: target.kind,
-                                barrier: target.barrier,
-                            })),
-                        },
-                        this.dependencies.getLoginId(),
-                        this.sessionId
-                    )
-                )
-            )
-            .catch(() => undefined);
         this.workers.clear();
         this.recovery.clear();
         this.systematicRecovery = makeSystematicRecoveryState();
@@ -497,8 +436,6 @@ export class APDRuntime {
         if (this.summary.runState !== 'stopped') this.summary.runState = 'stopping';
         this.controller?.abort();
         this.controller = null;
-        this.dependencies.intelligence?.sessionStopped?.();
-        safeSuper(() => this.dependencies.superIntelligence?.sessionStopped?.());
         this.arbiter.stop();
         this.activeExecutions.forEach((execution, activationId) => {
             if (execution.contractId !== null) return;
@@ -567,11 +504,11 @@ export class APDRuntime {
     private isSessionActive(sessionId: string | null): boolean {
         return Boolean(
             sessionId &&
-                this.sessionId === sessionId &&
-                this.controller &&
-                !this.controller.signal.aborted &&
-                this.summary.runState !== 'stopped' &&
-                this.summary.runState !== 'stopping'
+            this.sessionId === sessionId &&
+            this.controller &&
+            !this.controller.signal.aborted &&
+            this.summary.runState !== 'stopped' &&
+            this.summary.runState !== 'stopping'
         );
     }
 
@@ -652,22 +589,6 @@ export class APDRuntime {
         try {
             const history = await this.fetchHistory(worker.symbol, this.config!.historySize, sessionId, generation);
             if (!this.isWorkerCurrent(worker, sessionId, generation)) return;
-            // Share the already-fetched window with the optional learning
-            // observer so it never needs its own historical API requests.
-            this.dependencies.intelligence?.hydrateMarket?.(
-                worker.symbol,
-                worker.displayName,
-                history,
-                this.config!.historySize
-            );
-            safeSuper(() =>
-                this.dependencies.superIntelligence?.hydrateMarket?.(
-                    worker.symbol,
-                    worker.displayName,
-                    history,
-                    this.config!.historySize
-                )
-            );
             await yieldToRenderer();
             if (!this.isWorkerCurrent(worker, sessionId, generation)) return;
             worker.engine.seed(history);
@@ -769,8 +690,6 @@ export class APDRuntime {
         }
         if (!subscriptionId) throw new Error('Tick subscription did not return an identifier.');
         worker.subscriptionId = subscriptionId;
-        this.dependencies.intelligence?.marketStreamReady?.(worker.symbol);
-        safeSuper(() => this.dependencies.superIntelligence?.marketStreamReady?.(worker.symbol));
         if (response?.tick?.quote !== undefined) this.processWorkerTick(worker, response.tick, sessionId, generation);
     }
 
@@ -796,19 +715,7 @@ export class APDRuntime {
         worker.trendState = worker.trendSnapshot
             ? selectUserEligibleTrend(worker.trendSnapshot, worker.trendTargets).state
             : null;
-        const tickObservation = {
-            symbol: worker.symbol,
-            displayName: worker.displayName,
-            tick,
-            ...(worker.trendSnapshot ? { trend: worker.trendSnapshot } : {}),
-        };
-        this.dependencies.intelligence?.observeTick?.(tickObservation);
-        safeSuper(() => this.dependencies.superIntelligence?.observeTick?.(tickObservation));
         const signals = worker.engine.ingest(tick);
-        if (signals.length) {
-            this.dependencies.intelligence?.observeSignals?.(signals);
-            safeSuper(() => this.dependencies.superIntelligence?.observeSignals?.(signals));
-        }
         worker.state = this.getVisiblePatterns(worker).some(pattern => pattern.state === 'armed')
             ? 'armed'
             : 'scanning';
@@ -917,56 +824,6 @@ export class APDRuntime {
         });
     }
 
-    private isSignalCurrentAfterOptionalReview(
-        signal: APDSignal,
-        worker: MarketWorker,
-        prediction: APDPredictionTarget
-    ): boolean {
-        if (!this.isSessionActive(signal.sessionId) || this.workers.get(signal.market) !== worker) return false;
-        if (this.predictionById.get(signal.target.targetId) !== prediction || !prediction.enabled) return false;
-        if (signal.target.kind !== prediction.kind) return false;
-        if (
-            (prediction.kind === 'over' || prediction.kind === 'under') &&
-            signal.target.barrier !== prediction.barrier
-        ) {
-            return false;
-        }
-        const ageMs = Date.now() - signal.createdAt;
-        return ageMs >= 0 && ageMs <= 5_000 && worker.engine.isPatternCurrent(signal.patternId, signal.patternVersion);
-    }
-
-    private validateSuperTriggerRecommendation(
-        signal: APDSignal,
-        recommendation: SuperRecommendation | null,
-        config: APDConfig
-    ): { barrier: number | null; reason: string | null } {
-        if (recommendation?.action !== 'recommend_trigger') return { barrier: null, reason: null };
-        const trigger = recommendation.trigger;
-        if (!trigger) return { barrier: null, reason: 'The recommendation did not include a trigger.' };
-        const originalBarrier = Number(signal.target.barrier);
-        const recommendedBarrier = Number(trigger.recommendedBarrier);
-        if (trigger.kind !== signal.target.kind) {
-            return { barrier: null, reason: 'The recommendation changed the configured contract family.' };
-        }
-        if (!Number.isInteger(originalBarrier) || trigger.originalBarrier !== originalBarrier) {
-            return { barrier: null, reason: 'The recommendation did not match the current signal barrier.' };
-        }
-        const validBarrier =
-            (trigger.kind === 'over' && recommendedBarrier >= 0 && recommendedBarrier <= 8) ||
-            (trigger.kind === 'under' && recommendedBarrier >= 1 && recommendedBarrier <= 9) ||
-            (trigger.kind === 'differs' && recommendedBarrier >= 0 && recommendedBarrier <= 9);
-        if (!Number.isInteger(recommendedBarrier) || !validBarrier) {
-            return { barrier: null, reason: 'The recommendation supplied an invalid contract barrier.' };
-        }
-        const targetEnabled = config.predictions.some(
-            target => target.enabled && target.kind === trigger.kind && target.barrier === recommendedBarrier
-        );
-        if (!targetEnabled) {
-            return { barrier: null, reason: 'The recommended target is not enabled by the user for this run.' };
-        }
-        return { barrier: recommendedBarrier, reason: null };
-    }
-
     private async executeSignal(signal: APDSignal, round: number): Promise<void> {
         const config = this.config;
         if (!config || !this.isSessionActive(signal.sessionId)) return;
@@ -1002,7 +859,7 @@ export class APDRuntime {
                 market: signal.market,
                 targetId: signal.target.targetId,
                 activationId: signal.activationId,
-                message: `${signal.marketName}: the signal expired before intelligence review; scanning continues for current evidence.`,
+                message: `${signal.marketName}: the signal expired before execution; scanning continues for current evidence.`,
             });
             return;
         }
@@ -1041,100 +898,6 @@ export class APDRuntime {
             const trendDecision = evaluateTrendEntry(worker.trendSnapshot, trendTarget);
             if (!trendDecision.allowed) {
                 this.emitTrendRejection(signal, trendDecision);
-                return;
-            }
-        }
-        let superRecommendation: SuperRecommendation | null = null;
-        if (!signal.isRecovery) {
-            const assessment = this.dependencies.intelligence?.assessSignal?.(signal);
-            if (!this.isSignalCurrentAfterOptionalReview(signal, worker, prediction)) {
-                this.emit({
-                    name: 'APD_EXECUTION_REJECTED',
-                    timestamp: Date.now(),
-                    sessionId: signal.sessionId,
-                    market: signal.market,
-                    targetId: signal.target.targetId,
-                    activationId: signal.activationId,
-                    message: `${signal.marketName}: the signal changed during intelligence review; scanning continues for current evidence.`,
-                });
-                return;
-            }
-            // Adaptive Decision Control may only SUPPRESS a qualified signal,
-            // and only with an explicit AVOID decision. SUPPORT / NEUTRAL /
-            // CAUTION / INSUFFICIENT all continue into the unchanged pipeline.
-            if (assessment?.action === 'skip_shadow') {
-                this.emit({
-                    name: 'APD_EXECUTION_REJECTED',
-                    timestamp: Date.now(),
-                    sessionId: signal.sessionId,
-                    market: signal.market,
-                    targetId: signal.target.targetId,
-                    activationId: signal.activationId,
-                    message:
-                        `${signal.marketName}: Skipped by Adaptive Decision Control — comparable contexts have repeatedly underperformed. ${assessment.reasons[0] || ''}`.trim(),
-                    details: {
-                        adaptiveDecision: assessment.state,
-                        adaptiveSource: assessment.source,
-                        adaptiveReliability: assessment.reliability,
-                        adaptiveSampleCount: assessment.sampleCount,
-                    },
-                });
-                return;
-            }
-            // Super Intelligence speaks only AFTER qualification and the AMI
-            // gate, never for recovery signals. It may AVOID (suppress with
-            // shadow evidence) or recommend an eligible same-family entry
-            // trigger; every other verdict continues unchanged.
-            const influenceStartedAt = Date.now();
-            const influenceArmed =
-                this.dependencies.superIntelligence?.canInfluence?.() ??
-                Boolean(this.dependencies.superIntelligence?.assessQualifiedSignal);
-            const candidateRecommendation = safeSuper(() =>
-                this.dependencies.superIntelligence?.assessQualifiedSignal?.(signal, assessment?.state ?? null)
-            );
-            const influenceElapsedMs = Date.now() - influenceStartedAt;
-            if (!this.isSignalCurrentAfterOptionalReview(signal, worker, prediction)) {
-                this.emit({
-                    name: 'APD_EXECUTION_REJECTED',
-                    timestamp: Date.now(),
-                    sessionId: signal.sessionId,
-                    market: signal.market,
-                    targetId: signal.target.targetId,
-                    activationId: signal.activationId,
-                    message: `${signal.marketName}: the signal changed during Super Intelligence review; scanning continues for current evidence.`,
-                });
-                return;
-            }
-            if (influenceArmed && influenceElapsedMs <= SUPER_INFLUENCE_BUDGET_MS) {
-                superRecommendation = candidateRecommendation;
-            } else if (influenceArmed) {
-                this.emit({
-                    name: 'APD_INTELLIGENCE',
-                    timestamp: Date.now(),
-                    sessionId: signal.sessionId,
-                    market: signal.market,
-                    targetId: signal.target.targetId,
-                    activationId: signal.activationId,
-                    message: `${signal.marketName}: Super Intelligence advice exceeded its execution budget and was ignored; baseline APD continues unchanged.`,
-                    details: { influenceElapsedMs, influenceBudgetMs: SUPER_INFLUENCE_BUDGET_MS },
-                });
-            }
-            if (superRecommendation?.action === 'avoid_shadow') {
-                this.emit({
-                    name: 'APD_EXECUTION_REJECTED',
-                    timestamp: Date.now(),
-                    sessionId: signal.sessionId,
-                    market: signal.market,
-                    targetId: signal.target.targetId,
-                    activationId: signal.activationId,
-                    message:
-                        `${signal.marketName}: Skipped by Super Intelligence — promoted knowledge for this context is underperforming. ${superRecommendation.reasons[0] || ''}`.trim(),
-                    details: {
-                        superDecision: superRecommendation.state,
-                        superReliability: superRecommendation.reliability,
-                        superSampleCount: superRecommendation.sampleCount,
-                    },
-                });
                 return;
             }
         }
@@ -1282,27 +1045,6 @@ export class APDRuntime {
                       this.systematicRecovery.cyclePnl
                   )
                 : this.recovery.getStakeForExecution(signal.market, signal.target, prediction, config, balance);
-        // The ONLY sanctioned Super Intelligence execution touch point: a
-        // same-family purchase-barrier substitution backed by promoted mature
-        // knowledge. Locks, stake, duration and recovery were already derived
-        // from the ORIGINAL target above and remain untouched.
-        const recommendedTrigger =
-            superRecommendation?.action === 'recommend_trigger' && superRecommendation.trigger
-                ? superRecommendation.trigger
-                : null;
-        const validatedTrigger = this.validateSuperTriggerRecommendation(signal, superRecommendation, config);
-        const appliedBarrier = validatedTrigger.barrier;
-        if (recommendedTrigger && validatedTrigger.reason) {
-            this.emit({
-                name: 'APD_INTELLIGENCE',
-                timestamp: Date.now(),
-                sessionId: signal.sessionId,
-                market: signal.market,
-                targetId: signal.target.targetId,
-                activationId: signal.activationId,
-                message: `${signal.marketName}: Super Intelligence advice was ignored. ${validatedTrigger.reason} Baseline APD continues unchanged.`,
-            });
-        }
         this.emit({
             name: 'APD_EXECUTION_REQUESTED',
             timestamp: Date.now(),
@@ -1323,8 +1065,6 @@ export class APDRuntime {
                 executionBarrier: config.runtimeMode === 'auto' ? signal.target.barrier : undefined,
                 autoRiskPreference: config.runtimeMode === 'auto' ? config.autoRiskPreference : undefined,
                 autoPolicyVersion: config.runtimeMode === 'auto' ? config.autoPolicyVersion : undefined,
-                superOriginalTrigger: appliedBarrier !== null ? Number(signal.target.barrier) : undefined,
-                superAppliedTrigger: appliedBarrier ?? undefined,
             },
         });
 
@@ -1366,7 +1106,7 @@ export class APDRuntime {
                     currency: this.dependencies.getCurrency(),
                     stake,
                     contractType: contractTypeForPrediction(signal.target),
-                    barrier: appliedBarrier ?? signal.target.barrier,
+                    barrier: signal.target.barrier,
                     duration: config.duration,
                     durationUnit: 't',
                 },
@@ -1416,7 +1156,7 @@ export class APDRuntime {
             }
             return;
         }
-        this.registerPurchasedContract(effectiveSignal, result, round, stake, reservation.release, appliedBarrier);
+        this.registerPurchasedContract(effectiveSignal, result, round, stake, reservation.release);
     }
 
     private emitPurchaseFailure(signal: APDSignal, result: DigitContractPurchaseResult | null): void {
@@ -1438,8 +1178,7 @@ export class APDRuntime {
         result: DigitContractPurchaseResult,
         round: number,
         stake: number,
-        reservationRelease: () => void,
-        appliedBarrier: number | null = null
+        reservationRelease: () => void
     ): void {
         const rawContractId = result.contract_id;
         const contractId = String(result.contract_id);
@@ -1468,8 +1207,6 @@ export class APDRuntime {
             transaction_ids: result.transaction_ids,
         };
         this.dependencies.onContract(initialContract);
-        this.dependencies.intelligence?.executionStarted?.(signal, stake);
-        safeSuper(() => this.dependencies.superIntelligence?.executionStarted?.(signal, stake, appliedBarrier));
         this.emit({
             name: 'APD_EXECUTION_PURCHASED',
             timestamp: Date.now(),
@@ -1486,8 +1223,6 @@ export class APDRuntime {
                 marketName: signal.marketName,
                 round,
                 stake,
-                superOriginalTrigger: appliedBarrier !== null ? Number(signal.target.barrier) : undefined,
-                superAppliedTrigger: appliedBarrier ?? undefined,
             },
         });
 
@@ -1537,8 +1272,6 @@ export class APDRuntime {
         };
         this.dependencies.onContract(settledContract);
         this.dependencies.onContractStatus(settledContract);
-        this.dependencies.intelligence?.settlementRecorded?.(signal, profit, contractId);
-        safeSuper(() => this.dependencies.superIntelligence?.settlementRecorded?.(signal, profit, contractId));
         const isCurrentSession = this.isSessionActive(signal.sessionId);
         if (!isCurrentSession) return;
         const config = this.config!;
@@ -1695,10 +1428,10 @@ export class APDRuntime {
             const prediction = this.predictionById.get(signal.target.targetId);
             const resetAfterNextRecoveryTrade = Boolean(
                 this.config?.runtimeMode === 'auto' &&
-                    this.summary.sessionPnl > 0 &&
-                    prediction?.moneyManagement.enabled &&
-                    prediction.moneyManagement.type === 'martingale' &&
-                    prediction.moneyManagement.activationTrigger === 'loss'
+                this.summary.sessionPnl > 0 &&
+                prediction?.moneyManagement.enabled &&
+                prediction.moneyManagement.type === 'martingale' &&
+                prediction.moneyManagement.activationTrigger === 'loss'
             );
             this.systematicRecoveryCycleSequence += 1;
             this.systematicRecovery = {

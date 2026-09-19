@@ -28,9 +28,6 @@ export const DEFAULT_APP_SETTINGS = {
     community_modal_enabled: 'true',
     apk_download_prompt_enabled: 'true',
     theme_selector_enabled: 'true',
-    apd_si_v2_enabled: 'true',
-    apd_si_v2_research_cohort: 'DOT92632356,VRTC1',
-    apd_si_v2_influence_cohort: '',
     competition_feature_enabled: 'false',
     competition_public_summary:
         '{"feature_enabled":false,"status":"disabled","title":"Trading Competition","description":"Competitions are currently closed.","prizes":[]}',

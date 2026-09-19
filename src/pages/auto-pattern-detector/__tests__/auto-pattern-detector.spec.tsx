@@ -10,23 +10,6 @@ const mockRuntimeStart = jest.fn();
 const mockRuntimeSetTrend = jest.fn(() => true);
 const mockToggleDrawer = jest.fn();
 const mockApi = { send: jest.fn() };
-const mockDiscoverDigitMarkets = jest.fn(async () => [{ symbol: 'R_10', display_name: 'Volatility 10 Index' }]);
-const mockTrainDigitTrends = jest.fn(
-    (_markets: unknown[], signal: AbortSignal) =>
-        new Promise((_resolve, reject) => {
-            signal.addEventListener(
-                'abort',
-                () => reject(new DOMException('Digit Trend training cancelled.', 'AbortError')),
-                { once: true }
-            );
-        })
-);
-const mockGetReleaseAccess = jest.fn(async () => ({
-    sandboxAllowed: true,
-    researchAllowed: true,
-    influenceAllowed: false,
-    reason: 'available' as const,
-}));
 const mockClient = {
     balance: 10000,
     currency: 'USD',
@@ -46,7 +29,7 @@ const mockRunPanel = {
 const renderDetector = async () => {
     const view = render(<AutoPatternDetector />);
     fireEvent.click(screen.getByRole('button', { name: /Manual Mode/ }));
-    await screen.findByRole('checkbox', { name: 'Super Intelligence' });
+    await screen.findByRole('heading', { name: 'Trade Settings' });
     return view;
 };
 
@@ -60,28 +43,7 @@ jest.mock('@/hooks/useStore', () => ({
     }),
 }));
 
-jest.mock('../super-intelligence/release-client', () => ({
-    getSuperIntelligenceReleaseAccess: () => mockGetReleaseAccess(),
-}));
-
 jest.mock('@/external/bot-skeleton/services/api/api-base', () => ({ api_base: { api: mockApi } }));
-
-jest.mock('../../digit-trading-lab/digit-trading-engine', () => {
-    const actual = jest.requireActual('../../digit-trading-lab/digit-trading-engine');
-    return { ...actual, discoverDigitMarkets: () => mockDiscoverDigitMarkets() };
-});
-
-jest.mock('../trend', () => {
-    const actual = jest.requireActual('../trend');
-    return {
-        ...actual,
-        DigitTrendTrainingScheduler: class {
-            train(markets: unknown[], signal: AbortSignal) {
-                return mockTrainDigitTrends(markets, signal);
-            }
-        },
-    };
-});
 
 jest.mock('@/external/bot-skeleton/utils', () => ({
     observer: {
@@ -162,20 +124,13 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         mockRuntimeStart.mockClear();
         mockRuntimeSetTrend.mockClear();
         mockToggleDrawer.mockClear();
-        mockGetReleaseAccess.mockClear();
         mockApi.send.mockClear();
-        mockDiscoverDigitMarkets.mockClear();
-        mockTrainDigitTrends.mockClear();
     });
 
-    it('connects both optional intelligence controllers to the protected APD runtime', async () => {
+    it('connects the protected APD runtime once', async () => {
         await renderDetector();
 
         expect(mockRuntimeDependencies).toHaveBeenCalledTimes(1);
-        const dependencies = mockRuntimeDependencies.mock.calls[0][0];
-        expect(dependencies.intelligence).toBeDefined();
-        expect(dependencies.superIntelligence).toBeDefined();
-        expect(dependencies.superIntelligence.assessQualifiedSignal).toEqual(expect.any(Function));
     });
 
     it('always opens the mode gateway even when an older release stored a visible mode', () => {
@@ -278,73 +233,6 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         expect(screen.getByRole('region', { name: 'Choose APD operating mode' })).toBeVisible();
         fireEvent.click(screen.getByRole('button', { name: /Auto Mode/ }));
         expect(screen.getByRole('spinbutton', { name: 'Base stake' })).toHaveValue(2.5);
-    });
-
-    it('keeps explicit 20,000-tick training visible, release-gated and off until the user starts it', async () => {
-        await renderDetector();
-        const superToggle = screen.getByRole('checkbox', { name: 'Super Intelligence' });
-        const details = superToggle.closest('details');
-        if (!details) throw new Error('missing Super Intelligence panel');
-        fireEvent.click(details.querySelector('summary')!);
-        const training = screen.getByRole('button', { name: 'Train Digit Trends (20,000 ticks per market)' });
-
-        expect(training).toBeVisible();
-        expect(training).toBeDisabled();
-        expect(screen.getByText('Ready for explicit research training.')).toBeVisible();
-
-        fireEvent.click(superToggle);
-        fireEvent.click(screen.getByRole('checkbox', { name: 'Learning' }));
-        fireEvent.click(screen.getByRole('checkbox', { name: 'Research' }));
-        expect(training).toBeEnabled();
-        if ((superToggle as HTMLInputElement).checked) fireEvent.click(superToggle);
-    });
-
-    it('keeps Super Intelligence discoverable while account access remains fail-closed', async () => {
-        mockGetReleaseAccess.mockResolvedValueOnce({
-            sandboxAllowed: false,
-            researchAllowed: false,
-            influenceAllowed: false,
-            reason: 'outside_research_cohort',
-        });
-
-        await renderDetector();
-        const superToggle = screen.getByRole('checkbox', { name: 'Super Intelligence' });
-        const details = superToggle.closest('details');
-        if (!details) throw new Error('missing Super Intelligence panel');
-        fireEvent.click(details.querySelector('summary')!);
-
-        expect(superToggle).toBeDisabled();
-        expect(screen.getByText('Not available for this account')).toBeVisible();
-        expect(screen.getByText(/Baseline APD remains fully available and unchanged/)).toBeVisible();
-    });
-
-    it('mutually excludes historical training from APD start and configuration changes', async () => {
-        await renderDetector();
-        const superToggle = screen.getByRole('checkbox', { name: 'Super Intelligence' });
-        const details = superToggle.closest('details');
-        if (!details) throw new Error('missing Super Intelligence panel');
-        fireEvent.click(details.querySelector('summary')!);
-        await waitFor(() => expect(superToggle).toBeEnabled());
-        if (!(superToggle as HTMLInputElement).checked) fireEvent.click(superToggle);
-        const learning = screen.getByRole('checkbox', { name: 'Learning' });
-        await waitFor(() => expect(learning).toBeEnabled());
-        if (!(learning as HTMLInputElement).checked) fireEvent.click(learning);
-        const research = screen.getByRole('checkbox', { name: 'Research' });
-        await waitFor(() => expect(research).toBeEnabled());
-        if (!(research as HTMLInputElement).checked) fireEvent.click(research);
-
-        const training = screen.getByRole('button', { name: 'Train Digit Trends (20,000 ticks per market)' });
-        await waitFor(() => expect(training).toBeEnabled());
-        fireEvent.click(training);
-
-        expect(await screen.findByRole('button', { name: 'Cancel training' })).toBeVisible();
-        expect(screen.getByRole('button', { name: 'Start APD' })).toBeDisabled();
-        expect(screen.getByRole('checkbox', { name: 'Simulation only' })).toBeDisabled();
-        expect(mockTrainDigitTrends).toHaveBeenCalledTimes(1);
-
-        fireEvent.click(screen.getByRole('button', { name: 'Cancel training' }));
-        await waitFor(() => expect(screen.getByRole('button', { name: 'Start APD' })).toBeEnabled());
-        if ((superToggle as HTMLInputElement).checked) fireEvent.click(superToggle);
     });
 
     it('enables Even and Odd without crashing or blanking the workspace', async () => {
@@ -540,27 +428,5 @@ describe('<AutoPatternDetector /> prediction controls', () => {
         expect(screen.getByText('Trend Type')).toBeVisible();
         expect(screen.getByText('Volatility 10 Index')).toBeVisible();
         expect(screen.getByText('OVER · STRONG · 87%')).toBeVisible();
-    });
-
-    it('labels the sandbox as virtual-only and keeps advanced evidence collapsed', async () => {
-        await renderDetector();
-
-        const superToggle = (await screen.findByRole('checkbox', {
-            name: 'Super Intelligence',
-        })) as HTMLInputElement;
-        const superSection = superToggle.closest('details');
-        fireEvent.click(superSection?.querySelector('summary') as HTMLElement);
-        if (!superToggle.checked) fireEvent.click(superToggle);
-
-        expect(screen.getByText('Virtual Research Account · Simulation only')).toBeVisible();
-        expect(screen.getByText(/It never debits Demo or real accounts/)).toBeVisible();
-        expect(screen.getByText('Virtual cash')).toBeVisible();
-        expect(screen.getByText('Reserved exposure')).toBeVisible();
-        expect(screen.getByText('Virtual equity')).toBeVisible();
-
-        const advancedSummary = screen.getByText('Advanced research evidence');
-        expect(advancedSummary.closest('details')).not.toHaveAttribute('open');
-
-        if (superToggle.checked) fireEvent.click(superToggle);
     });
 });

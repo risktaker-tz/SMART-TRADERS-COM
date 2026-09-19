@@ -167,8 +167,7 @@ export type APDEventName =
     | 'APD_RECOVERY_ACTIVATED'
     | 'APD_RECOVERY_CLEARED'
     | 'APD_TREND_FILTER_CHANGED'
-    | 'APD_SESSION_STOPPED'
-    | 'APD_INTELLIGENCE';
+    | 'APD_SESSION_STOPPED';
 
 export interface APDEvent {
     name: APDEventName;

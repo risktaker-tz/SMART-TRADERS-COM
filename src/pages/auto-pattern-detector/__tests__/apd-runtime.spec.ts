@@ -5,7 +5,6 @@ import {
 } from '../../digit-trading-lab/digit-trading-engine';
 import { APDRuntime } from '../apd-runtime';
 import { DEFAULT_APD_CONFIG } from '../configuration';
-import type { APDIntelligenceController } from '../intelligence/types';
 import { DigitTrendEngine } from '../trend';
 import type { DigitTrendSnapshot } from '../trend/types';
 import type { APDConfig, APDPredictionTarget, APDSignal } from '../types';
@@ -175,7 +174,7 @@ const makeNormalSignal = (sessionId: string, activationId = 'activation-1'): APD
     return signal;
 };
 
-const createHarness = (intelligence?: APDIntelligenceController) => {
+const createHarness = () => {
     let messageHandler: ((message: unknown) => void) | null = null;
     let balance = 1_000;
     const api = {
@@ -212,7 +211,6 @@ const createHarness = (intelligence?: APDIntelligenceController) => {
         onEvent,
         onContract,
         onContractStatus,
-        intelligence,
     });
     return {
         runtime,
@@ -329,8 +327,7 @@ describe('APDRuntime safety boundaries', () => {
     });
 
     it('preserves the baseline signal path when digit trend filtering is off', async () => {
-        const observeTick = jest.fn();
-        const { runtime, onEvent, getMessageHandler } = createHarness({ observeTick });
+        const { runtime, onEvent } = createHarness();
         await runtime.start({ ...makeConfig(), trendFilterEnabled: false });
         const sessionId = runtime.getSummary().sessionId!;
         const access = runtime as unknown as RuntimeTestAccess;
@@ -348,17 +345,6 @@ describe('APDRuntime safety boundaries', () => {
                 details: expect.objectContaining({ trendDecision: expect.anything() }),
             })
         );
-        getMessageHandler()?.({
-            data: {
-                msg_type: 'tick',
-                subscription: { id: 'ticks-R_10' },
-                tick: { symbol: 'R_10', quote: 100.08, epoch: 5_000 },
-            },
-        });
-        expect(observeTick).toHaveBeenCalledWith(
-            expect.objectContaining({ symbol: 'R_10', tick: expect.objectContaining({ digit: 8 }) })
-        );
-        expect(observeTick.mock.calls.at(-1)?.[0]).not.toHaveProperty('trend');
         runtime.dispose();
     });
 
@@ -498,10 +484,12 @@ describe('APDRuntime safety boundaries', () => {
 
         expect(runtime.getSummary().runState).toBe('scanning');
         expect(runtime.getSummary().activeTrades).toBe(0);
-        expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
-            name: 'APD_EXECUTION_REJECTED',
-            details: { reason: 'Proposal transport unavailable' },
-        }));
+        expect(onEvent).toHaveBeenCalledWith(
+            expect.objectContaining({
+                name: 'APD_EXECUTION_REJECTED',
+                details: { reason: 'Proposal transport unavailable' },
+            })
+        );
         await access.executeSignal(makeNormalSignal(sessionId, 'fresh-request'), 1);
         expect(mockedPurchase).toHaveBeenCalledTimes(2);
         runtime.dispose();
@@ -1198,8 +1186,7 @@ describe('APDRuntime safety boundaries', () => {
     };
 
     it('seeds trend from existing history and advances it on the canonical tick without extra transport work', async () => {
-        const observeTick = jest.fn();
-        const { runtime, api, getMessageHandler } = createHarness({ observeTick });
+        const { runtime, api, getMessageHandler } = createHarness();
         mockedDiscover.mockResolvedValueOnce([
             { symbol: 'R_10', display_name: 'Volatility 10 Index', contractTypes: ['DIGITOVER'] },
         ]);
@@ -1228,8 +1215,6 @@ describe('APDRuntime safety boundaries', () => {
             strength: 'strong',
             sampleSize: 100,
         });
-        expect(observeTick).not.toHaveBeenCalled();
-
         const historyRequests = api.send.mock.calls.filter(([request]) => request.ticks_history).length;
         const subscriptionRequests = api.send.mock.calls.filter(([request]) => request.ticks).length;
         const requestCount = api.send.mock.calls.length;
@@ -1248,21 +1233,12 @@ describe('APDRuntime safety boundaries', () => {
         expect(api.send).toHaveBeenCalledTimes(requestCount);
         expect(api.send.mock.calls.filter(([request]) => request.ticks_history)).toHaveLength(historyRequests);
         expect(api.send.mock.calls.filter(([request]) => request.ticks)).toHaveLength(subscriptionRequests);
-        expect(observeTick).toHaveBeenCalledTimes(1);
-        expect(observeTick).toHaveBeenCalledWith(
-            expect.objectContaining({
-                symbol: 'R_10',
-                tick: expect.objectContaining({ digit: 8, epoch: 5_000 }),
-                trend: expect.objectContaining({ sequence: 101, sampleSize: 100 }),
-            })
-        );
         expect(runtime.getSummary().markets[0]).toMatchObject({ latestDigit: 8 });
         runtime.dispose();
     });
 
     it('keeps each market trend projection isolated when only one canonical stream advances', async () => {
-        const observeTick = jest.fn();
-        const { runtime, api, getMessageHandler } = createHarness({ observeTick });
+        const { runtime, api, getMessageHandler } = createHarness();
         api.send.mockImplementation(async (request: Record<string, unknown>) => {
             if (request.ticks_history) {
                 const count = Number(request.count) || 100;
@@ -1317,8 +1293,6 @@ describe('APDRuntime safety boundaries', () => {
 
         const after = new Map(runtime.getSummary().markets.map(market => [market.symbol, market]));
         expect(api.send).toHaveBeenCalledTimes(requestCount);
-        expect(observeTick).toHaveBeenCalledTimes(1);
-        expect(observeTick).toHaveBeenCalledWith(expect.objectContaining({ symbol: 'R_10' }));
         expect(after.get('R_10')).toMatchObject({ latestDigit: 8 });
         expect(after.get('R_100')).toEqual(untouchedMarket);
         runtime.dispose();

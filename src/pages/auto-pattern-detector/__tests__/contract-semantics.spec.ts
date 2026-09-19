@@ -1,6 +1,5 @@
 import { contractTypeForPrediction, evaluatePrediction } from '../configuration';
 import type { APDPredictionKind, APDResolvedTarget } from '../types';
-import { buildVirtualProposalRequest, isValidVirtualProposalBarrier } from '../virtual-proposal';
 
 const contractTypes: Record<APDPredictionKind, string> = {
     over: 'DIGITOVER',
@@ -48,55 +47,5 @@ describe('APD digit contract truth', () => {
             expect(evaluatePrediction(targetFor('even'), digit)).toBe(digit % 2 === 0);
             expect(evaluatePrediction(targetFor('odd'), digit)).toBe(digit % 2 === 1);
         }
-    });
-
-    it.each([
-        ['over', 0, 8],
-        ['under', 1, 9],
-        ['differs', 0, 9],
-    ] as const)('quotes every valid %s barrier exactly as configured', (kind, firstBarrier, lastBarrier) => {
-        for (let barrier = firstBarrier; barrier <= lastBarrier; barrier += 1) {
-            const request = buildVirtualProposalRequest({
-                symbol: 'R_100',
-                kind,
-                barrier,
-                durationTicks: 1,
-                stake: 0.35,
-                currency: 'USD',
-            });
-            expect(request).toMatchObject({
-                proposal: 1,
-                contract_type: contractTypes[kind],
-                barrier: String(barrier),
-            });
-            expect(request).not.toHaveProperty('buy');
-            expect(request).not.toHaveProperty('price');
-        }
-    });
-
-    it('rejects impossible Over 9, Under 0, and barrier-bearing parity requests', () => {
-        expect(isValidVirtualProposalBarrier('over', 9)).toBe(false);
-        expect(isValidVirtualProposalBarrier('under', 0)).toBe(false);
-        expect(isValidVirtualProposalBarrier('even', 2)).toBe(false);
-        expect(() =>
-            buildVirtualProposalRequest({
-                symbol: 'R_100',
-                kind: 'over',
-                barrier: 9,
-                durationTicks: 1,
-                stake: 0.35,
-                currency: 'USD',
-            })
-        ).toThrow('Invalid sandbox proposal parameters.');
-        expect(() =>
-            buildVirtualProposalRequest({
-                symbol: 'R_100',
-                kind: 'under',
-                barrier: 0,
-                durationTicks: 1,
-                stake: 0.35,
-                currency: 'USD',
-            })
-        ).toThrow('Invalid sandbox proposal parameters.');
     });
 });

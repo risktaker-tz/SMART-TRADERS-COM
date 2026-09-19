@@ -16,9 +16,7 @@ It must not replace:
 - current Prediction / Barrier handling;
 - current Signal Qualification Digit behavior where already implemented;
 - current Digit Trend Intelligence;
-- Adaptive Market Intelligence;
 - Differs Intelligence;
-- Super Intelligence;
 - current money management;
 - current recovery logic;
 - execution locks;
@@ -77,9 +75,7 @@ Document exactly:
 - current signal extraction;
 - current pattern qualification;
 - current Digit Trend Intelligence;
-- Adaptive Market Intelligence;
 - Differs Intelligence;
-- Super Intelligence;
 - existing user intelligence toggles;
 - current money-management methods;
 - current recovery modes;
@@ -562,8 +558,6 @@ The overlap gives intelligence room to choose the safest valid execution based o
 - Digit Trend strength;
 - signal quality;
 - current market context;
-- Adaptive Market Intelligence where enabled;
-- Super Intelligence where enabled and governed;
 - data quality;
 - user-selected risk ceiling.
 
@@ -827,8 +821,6 @@ Use existing evidence, such as:
 - trend stability;
 - current market data quality;
 - recent qualification consistency;
-- Adaptive Market Intelligence evidence when enabled;
-- Super Intelligence promoted evidence when Decision Influence permits;
 - user risk preference.
 
 The ranking must be explainable.
@@ -969,18 +961,6 @@ Digit Trend context must help prove persistence.
 
 ---
 
-# 35. ADAPTIVE MARKET INTELLIGENCE
-
-Use the full existing **Adaptive Market Intelligence** architecture where enabled.
-
-Do not create another Adaptive Market Intelligence worker for Auto Mode.
-
-Auto Mode may consume its current evidence.
-
-It must not change its learning lifecycle.
-
----
-
 # 36. DIFFERS INTELLIGENCE
 
 Differs Intelligence remains completely intact.
@@ -990,27 +970,6 @@ This Auto Mode specification is currently Over/Under-focused.
 Do not route Auto Mode Over/Under barrier mapping through Differs Intelligence.
 
 Do not contaminate stores.
-
----
-
-# 37. SUPER INTELLIGENCE
-
-Where Super Intelligence is enabled and its governance permits influence:
-
-it may help rank mapped execution candidates using mature promoted knowledge.
-
-It may not:
-
-- invent a barrier outside the approved mapping;
-- exceed the user's risk ceiling;
-- change contract family;
-- bypass promotion;
-- bypass Decision Influence;
-- bypass the existing purchase pipeline.
-
-If Super Intelligence is OFF:
-
-Auto Mode continues using baseline Auto Pattern Detector behavior plus other currently enabled approved intelligence.
 
 ---
 
@@ -1998,9 +1957,7 @@ Prove:
 Prove:
 
 - Digit Trend Intelligence continues normally;
-- Adaptive Market Intelligence continues normally;
 - Differs Intelligence remains isolated;
-- Super Intelligence governance remains intact;
 - Auto Mode cannot bypass Decision Influence;
 - Auto Mode cannot invent promoted knowledge;
 - Auto Mode cannot use disabled/unapproved mapping.
@@ -2038,8 +1995,6 @@ Inject failures into:
 - qualification mapping;
 - candidate ranking;
 - Digit Trend context;
-- Adaptive Market Intelligence;
-- Super Intelligence;
 - sound;
 - Activity Log;
 - persistence;
@@ -2085,9 +2040,7 @@ Run:
 - execution arbiter;
 - recovery;
 - Digit Trend Intelligence;
-- Adaptive Market Intelligence;
 - Differs Intelligence;
-- Super Intelligence;
 - canonical market stream stabilization;
 - Auto Mode new suites;
 - UI tests;
@@ -2220,9 +2173,7 @@ Before commit return:
 ## Intelligence
 
 - Digit Trend Intelligence;
-- Adaptive Market Intelligence;
 - Differs Intelligence;
-- Super Intelligence;
 - governance preservation.
 
 ## Execution
@@ -2616,7 +2567,6 @@ Baseline evidence before implementation:
 ## Intentionally preserved
 
 - Manual contract configuration, including Differs, Even, and Odd.
-- Existing intelligence and Super Intelligence learning/influence governance.
 - Existing Digit Trend implementation and its default-off baseline behavior.
 - Existing money-management calculations, stake calculation timing, recovery semantics, and session limits.
 - Existing Stop guards, abort controller, signal freshness checks, activation locks, and accepted-contract settlement behavior.
