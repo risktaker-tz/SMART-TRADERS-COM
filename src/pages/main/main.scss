@@ -63,20 +63,6 @@
             overflow: hidden;
         }
 
-        &__more-navbar-wrapper {
-            position: relative;
-            width: 100%;
-        }
-
-        &__more-content {
-            height: 100%;
-            min-height: 0;
-            overflow: hidden;
-            width: 100%;
-        }
-
-
-
         &--active {
             // css for onboard tour overlay
             &:before {
@@ -225,6 +211,82 @@
                     @include mobile-or-tablet-screen {
                         padding-top: 0.5rem;
                     }
+                }
+            }
+
+            &--main__tabs {
+                --primary-navigation-background: #061a2a;
+                --primary-navigation-active: #0c4278;
+                --primary-navigation-icon: #2cb9f3;
+                --primary-navigation-text: #f7f9fc;
+
+                width: 100%;
+                min-width: 0;
+                max-width: 100%;
+
+                .dc-tabs {
+                    &__list--header--main__tabs {
+                        min-width: 0;
+                        max-width: 100%;
+                        overflow: hidden;
+                    }
+
+                    &__list--main__tabs {
+                        min-width: 0;
+                        max-width: 100%;
+                        overflow: hidden;
+                        background: var(--primary-navigation-background);
+                        border-bottom-color: var(--primary-navigation-background);
+                    }
+
+                    &__item--main__tabs {
+                        border: 0;
+                        border-inline-end: 1px solid rgb(44 185 243 / 16%);
+                        border-radius: 0;
+                        flex: 0 0 auto;
+                        font-family: 'IBM Plex Sans', sans-serif;
+                        font-size: 1.6rem;
+                        font-weight: 700;
+                        letter-spacing: 0.01em;
+                        color: var(--primary-navigation-text);
+                        scroll-snap-align: start;
+
+                        &#id-competitions,
+                        &#id-payments,
+                        &#id-free-bots--disabled {
+                            display: none;
+                        }
+
+                        svg {
+                            color: var(--primary-navigation-icon);
+                            fill: var(--primary-navigation-icon);
+                            stroke: var(--primary-navigation-icon);
+                        }
+
+                        &:not(.dc-tabs__active) {
+                            color: var(--primary-navigation-text);
+
+                            &:hover {
+                                background: rgb(44 185 243 / 9%);
+                            }
+                        }
+                    }
+
+                    &__active--main__tabs {
+                        background: var(--primary-navigation-active);
+                        color: var(--primary-navigation-text);
+                    }
+                }
+
+                .dc-themed-scrollbars-wrapper {
+                    width: 100%;
+                    min-width: 0;
+                    max-width: 100%;
+                    box-sizing: border-box;
+                    justify-content: flex-start;
+                    background: var(--primary-navigation-background);
+                    overscroll-behavior-inline: contain;
+                    scroll-snap-type: inline proximity;
                 }
             }
         }
