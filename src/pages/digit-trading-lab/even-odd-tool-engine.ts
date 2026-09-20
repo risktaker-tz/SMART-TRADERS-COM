@@ -10,6 +10,8 @@ export type EvenOddToolSide = 'even' | 'odd';
 export type EvenOddToolScope = EvenOddToolSide | 'both';
 
 export type EvenOddStrengthTier = 'E5' | 'E4' | 'E3' | 'O5' | 'O4' | 'O3';
+export type EvenOddQualificationType = 'type1' | 'type2';
+export type EvenOddType2Strength = 'medium' | 'strong' | 'maximum';
 
 export type EvenOddAutomationPhase =
     | 'IDLE'
@@ -81,6 +83,26 @@ export type EvenOddQualification = {
     evenDigitsWithinLimit: boolean;
 };
 
+export type EvenOddType2SideQualification = {
+    qualified: boolean;
+    strength: EvenOddType2Strength | null;
+    autoEligible: boolean;
+};
+
+export type EvenOddType2Qualification = {
+    rankedDigits: number[];
+    top3: number[];
+    top4: number[];
+    top5: number[];
+    least: number;
+    top3Score: number;
+    highestPercentage: number;
+    leastOdd: number | null;
+    leastEven: number | null;
+    even: EvenOddType2SideQualification;
+    odd: EvenOddType2SideQualification;
+};
+
 export type EvenOddScannerLabel = 'Qualified' | 'Near Qualifying' | 'Monitoring';
 
 export type EvenOddScannerResult = {
@@ -101,6 +123,9 @@ export type EvenOddScannerResult = {
     rank: number;
     isNear: boolean;
     label: EvenOddScannerLabel;
+    qualificationType?: EvenOddQualificationType;
+    type2Strength?: EvenOddType2Strength | null;
+    secondaryType2Strength?: EvenOddType2Strength | null;
 };
 
 export type EvenOddExecutionDecision = {
@@ -112,6 +137,8 @@ export type EvenOddExecutionDecision = {
     confirmation2: number;
     tier: EvenOddStrengthTier;
     revision: number;
+    qualificationType?: EvenOddQualificationType;
+    type2Strength?: EvenOddType2Strength | null;
 };
 
 export type EvenOddExecutionContext = {
@@ -153,6 +180,8 @@ export type EvenOddAutomationState = {
     confirmation1: number | null;
     confirmationTicks: number;
     lastProcessedRevision: number;
+    qualificationType?: EvenOddQualificationType | null;
+    type2Strength?: EvenOddType2Strength | null;
 };
 
 // ───────────── Constants ─────────────
@@ -176,6 +205,8 @@ const SECOND_MOST_MIN_PERCENT = 10.7; // 2nd most appearing digit must be >= 10.
 const THIRD_MOST_MIN_PERCENT = 10.5; // 3rd most appearing digit must be >= 10.5%
 const FOURTH_MOST_MIN_PERCENT = 10.1; // 4th most appearing digit must be > 10.1% (strict)
 const OPPOSITE_SIDE_MAX_PERCENT = 9.7; // Each opposite-side digit must be <= 9.7% individually
+const TYPE_2_TOP_THREE_MIN_PERCENT = 11;
+const TYPE_2_OPPOSITE_SIDE_MAX_PERCENT = 9.8;
 
 const ODD_DIGITS = [1, 3, 5, 7, 9];
 const EVEN_DIGITS = [0, 2, 4, 6, 8];
@@ -389,6 +420,46 @@ export const evaluateEvenOddQualification = (
     };
 };
 
+const classifyEvenOddType2Strength = (
+    top4: number[],
+    top5: number[],
+    matchesSide: (digit: number) => boolean
+): EvenOddType2Strength => {
+    if (top5.every(matchesSide)) return 'maximum';
+    if (top4.every(matchesSide)) return 'strong';
+    return 'medium';
+};
+
+/** Secondary qualification using the same immutable per-market snapshot as Type 1. */
+export const evaluateEvenOddType2Qualification = (
+    snapshot: EvenOddDistributionSnapshot
+): EvenOddType2Qualification | null => {
+    if (!snapshot.ready || snapshot.percentages.length !== 10) return null;
+    const rankedDigits = rankDigitsByCount(snapshot.counts);
+    const top3 = rankedDigits.slice(0, 3);
+    const top4 = rankedDigits.slice(0, 4);
+    const top5 = rankedDigits.slice(0, 5);
+    const least = rankedDigits[9];
+    const topThreeAboveMinimum = top3.every(digit => snapshot.percentages[digit] > TYPE_2_TOP_THREE_MIN_PERCENT);
+    const oddDigitsBelowLimit = ODD_DIGITS.every(digit => snapshot.percentages[digit] < TYPE_2_OPPOSITE_SIDE_MAX_PERCENT);
+    const evenDigitsBelowLimit = EVEN_DIGITS.every(digit => snapshot.percentages[digit] < TYPE_2_OPPOSITE_SIDE_MAX_PERCENT);
+    const evenQualified = top3.every(isEven) && topThreeAboveMinimum && oddDigitsBelowLimit;
+    const oddQualified = top3.every(isOdd) && topThreeAboveMinimum && evenDigitsBelowLimit;
+    const evenStrength = evenQualified ? classifyEvenOddType2Strength(top4, top5, isEven) : null;
+    const oddStrength = oddQualified ? classifyEvenOddType2Strength(top4, top5, isOdd) : null;
+    const oddRankedDigits = rankedDigits.filter(isOdd);
+    const evenRankedDigits = rankedDigits.filter(isEven);
+    return {
+        rankedDigits, top3, top4, top5, least,
+        top3Score: average(top3.map(digit => snapshot.percentages[digit])),
+        highestPercentage: Math.max(...top5.map(digit => snapshot.percentages[digit])),
+        leastOdd: oddRankedDigits[oddRankedDigits.length - 1] ?? null,
+        leastEven: evenRankedDigits[evenRankedDigits.length - 1] ?? null,
+        even: { qualified: evenQualified, strength: evenStrength, autoEligible: evenStrength === 'strong' || evenStrength === 'maximum' },
+        odd: { qualified: oddQualified, strength: oddStrength, autoEligible: oddStrength === 'strong' || oddStrength === 'maximum' },
+    };
+};
+
 // ───────────── Scanner Results ─────────────
 
 export const buildEvenOddScannerResults = (
@@ -422,6 +493,7 @@ export const buildEvenOddScannerResults = (
             rank: 0,
             isNear: false,
             label: 'Qualified',
+            qualificationType: 'type1',
         });
     }
 
@@ -448,6 +520,7 @@ export const buildEvenOddScannerResults = (
             rank: 0,
             isNear: false,
             label: 'Qualified',
+            qualificationType: 'type1',
         });
     }
 
@@ -489,6 +562,7 @@ export const buildEvenOddNearResults = (
             rank: 0,
             isNear: true,
             label: 'Monitoring',
+            qualificationType: 'type1',
         });
     }
 
@@ -511,20 +585,118 @@ export const buildEvenOddNearResults = (
             rank: 0,
             isNear: true,
             label: 'Monitoring',
+            qualificationType: 'type1',
         });
     }
 
     return results;
 };
 
+const type2StrengthTier = (side: EvenOddToolSide, strength: EvenOddType2Strength): EvenOddStrengthTier => {
+    const suffix = strength === 'maximum' ? '5' : strength === 'strong' ? '4' : '3';
+    return `${side === 'even' ? 'E' : 'O'}${suffix}` as EvenOddStrengthTier;
+};
+
+export const buildEvenOddType2ScannerResults = (
+    symbol: string,
+    displayName: string,
+    snapshot: EvenOddDistributionSnapshot,
+    scope: EvenOddToolScope
+): EvenOddScannerResult[] => {
+    const qualification = evaluateEvenOddType2Qualification(snapshot);
+    if (!qualification) return [];
+    return (['even', 'odd'] as EvenOddToolSide[])
+        .filter(side => scope === 'both' || scope === side)
+        .flatMap(side => {
+            const sideQualification = qualification[side];
+            if (!sideQualification.qualified || !sideQualification.strength) return [];
+            return [{
+                symbol, displayName, side,
+                tier: type2StrengthTier(side, sideQualification.strength),
+                watchedDigits: qualification.top5,
+                watchedPercentages: qualification.top5.map(digit => snapshot.percentages[digit]),
+                top3: qualification.top3,
+                least: qualification.least,
+                score: qualification.top3Score,
+                highestPercentage: qualification.highestPercentage,
+                eligibleForAuto: sideQualification.autoEligible,
+                triggerDigit: side === 'even' ? (qualification.leastOdd ?? qualification.least) : (qualification.leastEven ?? qualification.least),
+                revision: snapshot.revision,
+                updatedAt: snapshot.updatedAt,
+                rank: 0,
+                isNear: false,
+                label: 'Qualified' as EvenOddScannerLabel,
+                qualificationType: 'type2' as EvenOddQualificationType,
+                type2Strength: sideQualification.strength,
+            }];
+        });
+};
+
+export const buildEvenOddType2NearResults = (
+    symbol: string,
+    displayName: string,
+    snapshot: EvenOddDistributionSnapshot,
+    scope: EvenOddToolScope
+): EvenOddScannerResult[] => {
+    const qualification = evaluateEvenOddType2Qualification(snapshot);
+    if (!qualification) return [];
+    return (['even', 'odd'] as EvenOddToolSide[])
+        .filter(side => (scope === 'both' || scope === side) && !qualification[side].qualified)
+        .map(side => ({
+            symbol, displayName, side,
+            tier: side === 'even' ? 'E3' : 'O3',
+            watchedDigits: qualification.top5,
+            watchedPercentages: qualification.top5.map(digit => snapshot.percentages[digit]),
+            top3: qualification.top3,
+            least: qualification.least,
+            score: qualification.top3Score,
+            highestPercentage: qualification.highestPercentage,
+            eligibleForAuto: false,
+            triggerDigit: side === 'even' ? (qualification.leastOdd ?? qualification.least) : (qualification.leastEven ?? qualification.least),
+            revision: snapshot.revision,
+            updatedAt: snapshot.updatedAt,
+            rank: 0,
+            isNear: true,
+            label: 'Monitoring' as EvenOddScannerLabel,
+            qualificationType: 'type2' as EvenOddQualificationType,
+            type2Strength: null,
+        }));
+};
+
+export const buildEvenOddScannerCandidates = (
+    symbol: string,
+    displayName: string,
+    snapshot: EvenOddDistributionSnapshot,
+    scope: EvenOddToolScope
+): EvenOddScannerResult[] => {
+    const type2Qualification = evaluateEvenOddType2Qualification(snapshot);
+    const primaryQualified = buildEvenOddScannerResults(symbol, displayName, snapshot, scope);
+    const primaryCandidates = primaryQualified.length ? primaryQualified : buildEvenOddNearResults(symbol, displayName, snapshot, scope);
+    const type2Qualified = buildEvenOddType2ScannerResults(symbol, displayName, snapshot, scope);
+    const type2Candidates = type2Qualified.length ? type2Qualified : buildEvenOddType2NearResults(symbol, displayName, snapshot, scope);
+    const primarySides = new Set(primaryQualified.map(result => result.side));
+    return [
+        ...primaryCandidates.map(result => ({
+            ...result,
+            secondaryType2Strength: !result.isNear && type2Qualification?.[result.side].qualified
+                ? type2Qualification[result.side].strength
+                : null,
+        })),
+        ...type2Candidates.filter(result => !primarySides.has(result.side)),
+    ];
+};
+
 export const labelEvenOddScannerResults = (results: EvenOddScannerResult[]): EvenOddScannerResult[] => {
-    let nearCount = 0;
+    let type1NearCount = 0;
+    let type2NearCount = 0;
     return results.map(result => {
         if (!result.isNear) return { ...result, label: 'Qualified' as EvenOddScannerLabel };
-        nearCount += 1;
+        const isType2 = result.qualificationType === 'type2';
+        if (isType2) type2NearCount += 1;
+        else type1NearCount += 1;
         return {
             ...result,
-            label: nearCount <= NEAR_QUALIFYING_MAX
+            label: (isType2 ? type2NearCount : type1NearCount) <= NEAR_QUALIFYING_MAX
                 ? ('Near Qualifying' as EvenOddScannerLabel)
                 : ('Monitoring' as EvenOddScannerLabel),
         };
@@ -541,23 +713,46 @@ const tierPriority = (tier: EvenOddStrengthTier): number => {
     }
 };
 
-export const sortEvenOddScannerResults = (results: EvenOddScannerResult[]): EvenOddScannerResult[] =>
-    labelEvenOddScannerResults(
-        [...results]
-            .sort(
-                (left, right) =>
-                    Number(left.isNear) - Number(right.isNear) ||
-                    tierPriority(right.tier) - tierPriority(left.tier) ||
-                    left.score - right.score ||
-                    left.highestPercentage - right.highestPercentage ||
-                    left.symbol.localeCompare(right.symbol) ||
-                    left.side.localeCompare(right.side)
-            )
-            .map((result, index) => ({ ...result, rank: index + 1 }))
-    );
+const type2StrengthPriority = (strength: EvenOddType2Strength | null | undefined): number => {
+    if (strength === 'maximum') return 3;
+    if (strength === 'strong') return 2;
+    if (strength === 'medium') return 1;
+    return 0;
+};
 
-export const getEvenOddResultKey = (result: Pick<EvenOddScannerResult, 'symbol' | 'side'>): string =>
-    `${result.symbol}:${result.side}`;
+const resultQualificationType = (result: EvenOddScannerResult): EvenOddQualificationType => result.qualificationType ?? 'type1';
+
+const compareEvenOddScannerResults = (left: EvenOddScannerResult, right: EvenOddScannerResult): number => {
+    const strengthDifference = resultQualificationType(left) === 'type2' && resultQualificationType(right) === 'type2'
+        ? type2StrengthPriority(right.type2Strength) - type2StrengthPriority(left.type2Strength)
+        : tierPriority(right.tier) - tierPriority(left.tier);
+    return strengthDifference || left.score - right.score || left.highestPercentage - right.highestPercentage ||
+        left.symbol.localeCompare(right.symbol) || left.side.localeCompare(right.side);
+};
+
+export const sortEvenOddScannerResults = (results: EvenOddScannerResult[]): EvenOddScannerResult[] => {
+    const hasType1Qualified = results.some(result => !result.isNear && resultQualificationType(result) === 'type1');
+    const preliminaryBucket = (result: EvenOddScannerResult): number => {
+        const isType2 = resultQualificationType(result) === 'type2';
+        if (!result.isNear) return isType2 && hasType1Qualified ? 1 : 0;
+        return isType2 ? 3 : 2;
+    };
+    const labeled = labelEvenOddScannerResults([...results].sort((left, right) =>
+        preliminaryBucket(left) - preliminaryBucket(right) || compareEvenOddScannerResults(left, right)
+    ));
+    const finalBucket = (result: EvenOddScannerResult): number => {
+        if (result.label === 'Monitoring') return 4;
+        const isType2 = resultQualificationType(result) === 'type2';
+        if (!result.isNear) return isType2 && hasType1Qualified ? 1 : 0;
+        return isType2 ? 3 : 2;
+    };
+    return labeled.sort((left, right) =>
+        finalBucket(left) - finalBucket(right) || compareEvenOddScannerResults(left, right)
+    ).map((result, index) => ({ ...result, rank: index + 1 }));
+};
+
+export const getEvenOddResultKey = (result: Pick<EvenOddScannerResult, 'symbol' | 'side' | 'qualificationType'>): string =>
+    `${result.symbol}:${result.side}:${result.qualificationType ?? 'type1'}`;
 
 export const resolveEvenOddDisplayResult = (
     results: EvenOddScannerResult[],
@@ -569,6 +764,12 @@ export const resolveEvenOddDisplayResult = (
     if (override) return override;
     const firstQualified = results.find(result => !result.isNear);
     return firstQualified || null;
+};
+
+export const resolveEvenOddAutoPurchaseResult = (results: EvenOddScannerResult[]): EvenOddScannerResult | null => {
+    const eligible = (result: EvenOddScannerResult) => !result.isNear && result.eligibleForAuto;
+    return results.find(result => eligible(result) && resultQualificationType(result) === 'type1') ||
+        results.find(result => eligible(result) && resultQualificationType(result) === 'type2') || null;
 };
 
 export const toggleEvenOddOverride = (
@@ -594,6 +795,8 @@ export const createEvenOddAutomationState = (phase: EvenOddAutomationPhase = 'ID
     confirmation1: null,
     confirmationTicks: 0,
     lastProcessedRevision: -1,
+    qualificationType: null,
+    type2Strength: null,
 });
 
 export const lockEvenOddOpportunity = (result: EvenOddScannerResult): EvenOddAutomationState => ({
@@ -601,6 +804,8 @@ export const lockEvenOddOpportunity = (result: EvenOddScannerResult): EvenOddAut
     symbol: result.symbol,
     side: result.side,
     lastProcessedRevision: result.revision,
+    qualificationType: result.qualificationType ?? 'type1',
+    type2Strength: result.type2Strength ?? null,
 });
 
 export const invalidateEvenOddAutomation = (state: EvenOddAutomationState): EvenOddAutomationState => ({
@@ -638,22 +843,32 @@ export const advanceEvenOddAutomation = (
 
     // Re-qualify the locked market
     const qualification = evaluateEvenOddQualification(snapshot);
-    if (!qualification) {
+    const type2Qualification = evaluateEvenOddType2Qualification(snapshot);
+    if (!qualification || !type2Qualification) {
         return { state: invalidateEvenOddAutomation(nextBase), decision: null };
     }
 
-    // Check if still qualified for the locked side
-    if (state.side === 'even' && !qualification.evenQualified) {
-        return { state: invalidateEvenOddAutomation(nextBase), decision: null };
-    }
-    if (state.side === 'odd' && !qualification.oddQualified) {
-        return { state: invalidateEvenOddAutomation(nextBase), decision: null };
+    const usesType2 = state.qualificationType === 'type2';
+    if (usesType2) {
+        const type2Side = state.side ? type2Qualification[state.side] : null;
+        if (!type2Side?.qualified || !type2Side.autoEligible) {
+            return { state: invalidateEvenOddAutomation(nextBase), decision: null };
+        }
+    } else {
+        if (state.side === 'even' && !qualification.evenQualified) {
+            return { state: invalidateEvenOddAutomation(nextBase), decision: null };
+        }
+        if (state.side === 'odd' && !qualification.oddQualified) {
+            return { state: invalidateEvenOddAutomation(nextBase), decision: null };
+        }
     }
 
     // WAITING_FOR_TRIGGER / MARKET_LOCKED
     if (state.phase === 'WAITING_FOR_TRIGGER' || state.phase === 'MARKET_LOCKED') {
         // Determine current trigger digit based on current distribution
-        const triggerDigit = state.side === 'even' ? qualification.leastOdd : qualification.leastEven;
+        const triggerDigit = state.side === 'even'
+            ? (usesType2 ? type2Qualification.leastOdd : qualification.leastOdd)
+            : (usesType2 ? type2Qualification.leastEven : qualification.leastEven);
         if (triggerDigit === null || digit !== triggerDigit) {
             return { state: nextBase, decision: null };
         }
@@ -733,7 +948,10 @@ export const advanceEvenOddAutomation = (
         if (digitMatches && state.confirmation1 !== null) {
             // Pattern complete! Return execution decision.
             // Determine tier for decision
-            const tier = qualification.tier ?? (state.side === 'even' ? 'E3' : 'O3');
+            const currentType2Strength = state.side ? type2Qualification[state.side].strength : null;
+            const tier = usesType2 && currentType2Strength
+                ? type2StrengthTier(state.side!, currentType2Strength)
+                : qualification.tier ?? (state.side === 'even' ? 'E3' : 'O3');
             return {
                 state: { ...nextBase, phase: 'ORDER_IN_FLIGHT', confirmationTicks: 2 },
                 decision: {
@@ -745,6 +963,8 @@ export const advanceEvenOddAutomation = (
                     confirmation2: digit,
                     tier: tier as EvenOddStrengthTier,
                     revision: snapshot.revision,
+                    qualificationType: usesType2 ? 'type2' : 'type1',
+                    type2Strength: usesType2 ? currentType2Strength : null,
                 },
             };
         }
@@ -776,6 +996,13 @@ export const validateEvenOddDecision = (
     if (!snapshot.ready || snapshot.revision < decision.revision) return false;
     const qualification = evaluateEvenOddQualification(snapshot);
     if (!qualification) return false;
+    if ((decision.qualificationType ?? 'type1') === 'type2') {
+        if (state.qualificationType !== 'type2') return false;
+        const type2Qualification = evaluateEvenOddType2Qualification(snapshot);
+        if (!type2Qualification) return false;
+        const sideQualification = type2Qualification[decision.side];
+        return sideQualification.qualified && sideQualification.autoEligible;
+    }
     // Must still be qualified for the side
     if (decision.side === 'even' && !qualification.evenQualified) return false;
     if (decision.side === 'odd' && !qualification.oddQualified) return false;

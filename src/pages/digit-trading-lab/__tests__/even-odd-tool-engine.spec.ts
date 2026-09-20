@@ -2,7 +2,10 @@ import {
     advanceEvenOddAutomation,
     appendEvenOddDigit,
     buildEvenOddNearResults,
+    buildEvenOddScannerCandidates,
     buildEvenOddScannerResults,
+    buildEvenOddType2NearResults,
+    buildEvenOddType2ScannerResults,
     canExecuteEvenOddDecision,
     clearInvalidEvenOddOverride,
     createEvenOddAutomationState,
@@ -10,6 +13,7 @@ import {
     createEvenOddDistributionFromCounts,
     DEFAULT_EVEN_ODD_AUTO_DURATIONS,
     evaluateEvenOddQualification,
+    evaluateEvenOddType2Qualification,
     getEvenOddAutoDuration,
     getEvenOddMarketGroup,
     getEvenOddResultKey,
@@ -20,6 +24,7 @@ import {
     normalizeEvenOddAutoDurations,
     normalizeEvenOddMarketSelections,
     resetEvenOddCycleSession,
+    resolveEvenOddAutoPurchaseResult,
     resolveEvenOddDisplayResult,
     sortEvenOddScannerResults,
     toggleEvenOddOverride,
@@ -106,6 +111,15 @@ const oddNotQualifiedTop2Only = (revision = 1) =>
  */
 const unqualifiedSnapshot = (revision = 1) =>
     snapshotFromCounts([110, 100, 100, 100, 90, 100, 100, 100, 100, 100], revision);
+
+const type2EvenMediumSnapshot = (revision = 1) => snapshotFromCounts([130, 95, 125, 95, 120, 95, 75, 95, 75, 95], revision);
+const type2EvenStrongSnapshot = (revision = 1) => snapshotFromCounts([150, 92, 140, 92, 130, 92, 100, 92, 20, 92], revision);
+const type2EvenMaximumSnapshot = (revision = 1) => snapshotFromCounts([140, 85, 130, 84, 120, 84, 95, 84, 94, 84], revision);
+const type2OddMediumSnapshot = (revision = 1) => snapshotFromCounts([95, 130, 95, 125, 95, 120, 95, 75, 95, 75], revision);
+const type2OddStrongSnapshot = (revision = 1) => snapshotFromCounts([92, 150, 92, 140, 92, 130, 92, 100, 92, 20], revision);
+const type2OddMaximumSnapshot = (revision = 1) => snapshotFromCounts([85, 140, 84, 130, 84, 120, 84, 95, 84, 94], revision);
+const type2EvenThirdAtBoundarySnapshot = (revision = 1) => snapshotFromCounts([130, 95, 125, 95, 110, 95, 85, 95, 75, 95], revision);
+const type2EvenOppositeAtBoundarySnapshot = (revision = 1) => snapshotFromCounts([130, 98, 125, 95, 120, 95, 72, 95, 75, 95], revision);
 
 // ───────────── Qualification Hardening Snapshots ─────────────
 // The following snapshots exercise the percentage gates added to qualification.
@@ -484,6 +498,40 @@ describe('Trading Lab Even and Odd Tool', () => {
         expect(oddQual!.rankingGatesPassed).toBe(true);
     });
 
+    // ───────────── Secondary Qualification (Type 2) ─────────────
+
+    it('qualifies Type 2 Even only when top 3 are Even above 11% and every Odd digit is below 9.8%', () => {
+        const qualified = evaluateEvenOddType2Qualification(type2EvenMediumSnapshot());
+        expect(qualified?.even).toEqual({ qualified: true, strength: 'medium', autoEligible: false });
+        expect(evaluateEvenOddType2Qualification(type2EvenThirdAtBoundarySnapshot())?.even.qualified).toBe(false);
+        expect(evaluateEvenOddType2Qualification(type2EvenOppositeAtBoundarySnapshot())?.even.qualified).toBe(false);
+    });
+
+    it('qualifies Type 2 Odd only when top 3 are Odd above 11% and every Even digit is below 9.8%', () => {
+        const qualified = evaluateEvenOddType2Qualification(type2OddMediumSnapshot());
+        expect(qualified?.odd).toEqual({ qualified: true, strength: 'medium', autoEligible: false });
+        expect(evaluateEvenOddType2Qualification(type2EvenMediumSnapshot())?.odd.qualified).toBe(false);
+    });
+
+    it.each([
+        ['even', type2EvenMediumSnapshot(), 'medium', false],
+        ['even', type2EvenStrongSnapshot(), 'strong', true],
+        ['even', type2EvenMaximumSnapshot(), 'maximum', true],
+        ['odd', type2OddMediumSnapshot(), 'medium', false],
+        ['odd', type2OddStrongSnapshot(), 'strong', true],
+        ['odd', type2OddMaximumSnapshot(), 'maximum', true],
+    ] as const)('classifies Type 2 %s strength correctly', (side, snapshot, strength, autoEligible) => {
+        const qualification = evaluateEvenOddType2Qualification(snapshot);
+        expect(qualification?.[side].strength).toBe(strength);
+        expect(qualification?.[side].autoEligible).toBe(autoEligible);
+    });
+
+    it('adds Type 2 status beside a primary result without changing its Type 1 identity', () => {
+        const candidates = buildEvenOddScannerCandidates('R_100', 'R 100', evenE4Snapshot(), 'even');
+        expect(candidates).toHaveLength(1);
+        expect(candidates[0]).toMatchObject({ qualificationType: 'type1', isNear: false, secondaryType2Strength: 'strong' });
+    });
+
     // ───────────── Scanner Ranking ─────────────
 
     it('ranks Even tiers by strength: E5 > E4', () => {
@@ -540,6 +588,37 @@ describe('Trading Lab Even and Odd Tool', () => {
         const sorted = sortEvenOddScannerResults([nearA, nearB, nearC, nearD, nearE]);
         expect(sorted.filter(r => r.label === 'Near Qualifying').length).toBe(3);
         expect(sorted.filter(r => r.label === 'Monitoring').length).toBe(2);
+    });
+
+    it('keeps Type 1 qualified ordering unchanged when Type 2 opportunities are present', () => {
+        const primaryE5 = buildEvenOddScannerResults('P5', 'Primary 5', evenE5Snapshot(), 'even')[0];
+        const primaryE4 = buildEvenOddScannerResults('P4', 'Primary 4', evenE4Snapshot(), 'even')[0];
+        const secondaryMaximum = buildEvenOddType2ScannerResults('S5', 'Secondary 5', type2EvenMaximumSnapshot(), 'even')[0];
+        const sorted = sortEvenOddScannerResults([secondaryMaximum, primaryE4, primaryE5]);
+        expect(sorted.slice(0, 2).map(result => result.symbol)).toEqual(['P5', 'P4']);
+        expect(sorted.slice(0, 2).every(result => result.qualificationType === 'type1')).toBe(true);
+    });
+
+    it('uses Type 2 strength fallback before separate Type 1 and Type 2 near sections', () => {
+        const maximum = buildEvenOddType2ScannerResults('MAX', 'Maximum', type2EvenMaximumSnapshot(), 'even')[0];
+        const strong = buildEvenOddType2ScannerResults('STR', 'Strong', type2EvenStrongSnapshot(), 'even')[0];
+        const medium = buildEvenOddType2ScannerResults('MED', 'Medium', type2EvenMediumSnapshot(), 'even')[0];
+        const type1Near = ['P1', 'P2', 'P3', 'P4'].map(symbol => buildEvenOddNearResults(symbol, symbol, unqualifiedSnapshot(), 'even')[0]);
+        const type2Near = ['S1', 'S2', 'S3', 'S4'].map(symbol => buildEvenOddType2NearResults(symbol, symbol, unqualifiedSnapshot(), 'even')[0]);
+        const sorted = sortEvenOddScannerResults([...type2Near, ...type1Near, medium, strong, maximum]);
+        expect(sorted.slice(0, 3).map(result => result.type2Strength)).toEqual(['maximum', 'strong', 'medium']);
+        expect(sorted.slice(3, 6).every(result => result.qualificationType === 'type1' && result.label === 'Near Qualifying')).toBe(true);
+        expect(sorted.slice(6, 9).every(result => result.qualificationType === 'type2' && result.label === 'Near Qualifying')).toBe(true);
+        expect(sorted.slice(9).every(result => result.label === 'Monitoring')).toBe(true);
+    });
+
+    it('never selects Type 2 Medium for Auto Purchase and preserves Type 1 priority', () => {
+        const medium = buildEvenOddType2ScannerResults('MED', 'Medium', type2EvenMediumSnapshot(), 'even')[0];
+        const strong = buildEvenOddType2ScannerResults('STR', 'Strong', type2EvenStrongSnapshot(), 'even')[0];
+        const primary = buildEvenOddScannerResults('PRI', 'Primary', evenE4Snapshot(), 'even')[0];
+        expect(resolveEvenOddAutoPurchaseResult([medium])).toBeNull();
+        expect(resolveEvenOddAutoPurchaseResult([medium, strong])?.symbol).toBe('STR');
+        expect(resolveEvenOddAutoPurchaseResult([strong, primary])?.symbol).toBe('PRI');
     });
 
     // ───────────── Side Filter ─────────────
@@ -688,6 +767,24 @@ describe('Trading Lab Even and Odd Tool', () => {
         const wrong = advanceEvenOddAutomation(confirmation1.state, 2, oddO4Snapshot(4));
         expect(wrong.state.phase).toBe('WAITING_FOR_TRIGGER');
         expect(wrong.decision).toBeNull();
+    });
+
+    it('feeds Type 2 Strong through the existing trigger and confirmation state machine', () => {
+        const result = buildEvenOddType2ScannerResults('R_T2', 'Type 2', type2EvenStrongSnapshot(), 'even')[0];
+        const trigger = evaluateEvenOddType2Qualification(type2EvenStrongSnapshot(2))!.leastOdd!;
+        const armed = advanceEvenOddAutomation(lockEvenOddOpportunity(result), trigger, type2EvenStrongSnapshot(2));
+        const confirmation1 = advanceEvenOddAutomation(armed.state, 2, type2EvenStrongSnapshot(3));
+        const outcome = advanceEvenOddAutomation(confirmation1.state, 4, type2EvenStrongSnapshot(4));
+        expect(outcome.state.phase).toBe('ORDER_IN_FLIGHT');
+        expect(outcome.decision).toMatchObject({ symbol: 'R_T2', side: 'even', qualificationType: 'type2', type2Strength: 'strong' });
+        expect(outcome.decision && validateEvenOddDecision(outcome.decision, outcome.state, type2EvenStrongSnapshot(4))).toBe(true);
+    });
+
+    it('invalidates a Type 2 lock if live strength falls below Strong', () => {
+        const strong = buildEvenOddType2ScannerResults('R_T2', 'Type 2', type2EvenStrongSnapshot(), 'even')[0];
+        const next = advanceEvenOddAutomation(lockEvenOddOpportunity(strong), 1, type2EvenMediumSnapshot(2));
+        expect(next.state.phase).toBe('INVALIDATED');
+        expect(next.decision).toBeNull();
     });
 
     // ───────────── Cycle ─────────────

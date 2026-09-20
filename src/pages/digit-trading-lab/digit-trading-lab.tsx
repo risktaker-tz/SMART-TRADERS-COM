@@ -260,10 +260,10 @@ import {
     EvenOddDistributionSnapshot,
     EvenOddCycleSession,
     evaluateEvenOddQualification,
-    buildEvenOddScannerResults,
-    buildEvenOddNearResults,
+    buildEvenOddScannerCandidates,
     sortEvenOddScannerResults,
     getEvenOddResultKey,
+    resolveEvenOddAutoPurchaseResult,
     resolveEvenOddDisplayResult,
     toggleEvenOddOverride,
     clearInvalidEvenOddOverride,
@@ -1727,7 +1727,11 @@ const DigitTradingLabInner = () => {
 
                 const locked = evenOddLockedResultRef.current;
                 if (locked) {
-                    const current = ranked.find(
+                    const preferredAutoResult = resolveEvenOddAutoPurchaseResult(ranked);
+                    const shouldYieldType2Lock = configsRef.current.even_odd_tool.evenOddAutoPurchase &&
+                        locked.qualificationType === 'type2' && preferredAutoResult &&
+                        preferredAutoResult.qualificationType !== 'type2';
+                    const current = shouldYieldType2Lock ? null : ranked.find(
                         result => getEvenOddResultKey(result) === getEvenOddResultKey(locked)
                     );
                     if (current) {
@@ -1787,22 +1791,12 @@ const DigitTradingLabInner = () => {
             Array.from(resultMap.keys())
                 .filter(key => key.startsWith(`${state.symbol}:`))
                 .forEach(key => resultMap.delete(key));
-            const qualified = buildEvenOddScannerResults(
+            buildEvenOddScannerCandidates(
                 state.symbol,
                 state.displayName,
                 snapshot,
                 configsRef.current.even_odd_tool.evenOddScannerScope
-            );
-            if (qualified.length) {
-                qualified.forEach(result => resultMap.set(getEvenOddResultKey(result), result));
-            } else {
-                buildEvenOddNearResults(
-                    state.symbol,
-                    state.displayName,
-                    snapshot,
-                    configsRef.current.even_odd_tool.evenOddScannerScope
-                ).forEach(result => resultMap.set(getEvenOddResultKey(result), result));
-            }
+            ).forEach(result => resultMap.set(getEvenOddResultKey(result), result));
             publish();
             return snapshot;
         };
@@ -2182,7 +2176,7 @@ const DigitTradingLabInner = () => {
         if (evenOddLockedResultRef.current) return;
         if (purchaseInFlightRef.current.even_odd_tool || sessionsRef.current.even_odd_tool.isWaitingForSettlement)
             return;
-        const next = evenOddScannerResults[0];
+        const next = resolveEvenOddAutoPurchaseResult(evenOddScannerResults);
         if (!next) {
             evenOddAutomationRef.current = createEvenOddAutomationState('SCANNING');
             setEvenOddAutomationPhase('SCANNING');
@@ -6717,7 +6711,7 @@ const OverUnderToolWorkspace = ({
         });
     const selectedResult =
         lockedResult ||
-        scannerResults.find(result => `${result.symbol}:${result.side}` === overrideKey) ||
+        scannerResults.find(result => getEvenOddResultKey(result) === overrideKey) ||
         scannerResults[0];
 
     return (
@@ -6823,18 +6817,17 @@ const OverUnderToolWorkspace = ({
                     <>
                         <div className='dtl__over-under-results' aria-live='polite'>
                             {scannerResults.map(result => {
-                                const key = `${result.symbol}:${result.side}`;
+                                const key = getEvenOddResultKey(result);
                                 const isOverride = overrideKey === key;
-                                const isLocked =
-                                    lockedResult?.symbol === result.symbol && lockedResult.side === result.side;
+                                const isLocked = Boolean(lockedResult && getEvenOddResultKey(lockedResult) === key);
                                 return (
                                     <button
                                         type='button'
                                         key={key}
                                         className={classNames('dtl__over-under-result', {
-                                            'dtl__over-under-result--selected':
-                                                selectedResult?.symbol === result.symbol &&
-                                                selectedResult.side === result.side,
+                                            'dtl__over-under-result--selected': Boolean(
+                                                selectedResult && getEvenOddResultKey(selectedResult) === key
+                                            ),
                                             'dtl__over-under-result--near': result.isNear,
                                         })}
                                         disabled={config.overUnderAutoPurchase}
@@ -7209,8 +7202,11 @@ const EvenOddToolWorkspace = ({
                                         <span>Tier {result.tier}</span>
                                         {isOverride && <span className='dtl__over-under-badge'>Override</span>}
                                         {isLocked && <span className='dtl__over-under-badge'>Locked</span>}
-                                        {result.label === 'Near Qualifying' && <span className='dtl__over-under-badge dtl__over-under-badge--near'>Near</span>}
-                                        {result.label === 'Monitoring' && <span className='dtl__over-under-badge dtl__over-under-badge--monitoring'>Monitor</span>}
+                                        {!result.isNear && result.qualificationType !== 'type2' && <span className='dtl__over-under-badge'>Qualified · Type 1</span>}
+                                        {!result.isNear && result.qualificationType === 'type2' && result.type2Strength && <span className='dtl__over-under-badge'>Type 2 · {result.type2Strength[0].toUpperCase() + result.type2Strength.slice(1)} {result.side === 'even' ? 'Even' : 'Odd'}</span>}
+                                        {result.secondaryType2Strength && <span className='dtl__over-under-badge'>Type 2 · {result.secondaryType2Strength[0].toUpperCase() + result.secondaryType2Strength.slice(1)} {result.side === 'even' ? 'Even' : 'Odd'}</span>}
+                                        {result.label === 'Near Qualifying' && <span className='dtl__over-under-badge dtl__over-under-badge--near'>Near Qualifying · {result.qualificationType === 'type2' ? 'Type 2' : 'Type 1'}</span>}
+                                        {result.label === 'Monitoring' && <span className='dtl__over-under-badge dtl__over-under-badge--monitoring'>Monitoring</span>}
                                     </button>
                                 );
                             })}
