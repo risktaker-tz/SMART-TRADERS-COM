@@ -532,6 +532,60 @@ describe('Trading Lab Over and Under Tool', () => {
         expect(sorted[1].symbol).toBe('R_100');
     });
 
+    it('shows one entry per market and records both legitimately qualified directions', () => {
+        const over = buildOverUnderScannerResults(
+            'R_BOTH',
+            'R Both',
+            overSnapshot(),
+            'over',
+            DEFAULT_OVER_UNDER_BARRIERS
+        )[0];
+        const under = {
+            ...over,
+            side: 'under' as const,
+            score: over.score + 0.5,
+            highestWatchedPercentage: over.highestWatchedPercentage + 0.5,
+        };
+        const sorted = sortOverUnderScannerResults([under, over]);
+        expect(sorted).toHaveLength(1);
+        expect(sorted[0]).toMatchObject({ symbol: 'R_BOTH', side: 'over', qualifiedSides: ['over', 'under'] });
+    });
+
+    it('lets a qualified direction replace a lower-state duplicate for the same market', () => {
+        const qualified = buildOverUnderScannerResults(
+            'R_SAME',
+            'R Same',
+            overSnapshot(),
+            'over',
+            DEFAULT_OVER_UNDER_BARRIERS
+        )[0];
+        const near = { ...qualified, side: 'under' as const, isNear: true, label: 'Monitoring' as const };
+        const sorted = sortOverUnderScannerResults([near, qualified]);
+        expect(sorted).toHaveLength(1);
+        expect(sorted[0]).toMatchObject({ symbol: 'R_SAME', side: 'over', label: 'Qualified' });
+    });
+
+    it('keeps one market row when the stronger direction changes between live ranking frames', () => {
+        const base = buildOverUnderScannerResults(
+            'R_FLIP',
+            'R Flip',
+            overSnapshot(),
+            'over',
+            DEFAULT_OVER_UNDER_BARRIERS
+        )[0];
+        const over = { ...base, side: 'over' as const, score: 8.5 };
+        const under = { ...base, side: 'under' as const, score: 9.5 };
+        const firstFrame = sortOverUnderScannerResults([under, over]);
+        const secondFrame = sortOverUnderScannerResults([
+            { ...under, score: 7.5 },
+            { ...over, score: 8.5 },
+        ]);
+        expect(firstFrame).toHaveLength(1);
+        expect(secondFrame).toHaveLength(1);
+        expect(firstFrame[0]).toMatchObject({ side: 'over', qualifiedSides: ['over', 'under'] });
+        expect(secondFrame[0]).toMatchObject({ side: 'under', qualifiedSides: ['under', 'over'] });
+    });
+
     it('resolveOverUnderDisplayResult skips near results for auto-routing', () => {
         const unqualified = snapshotFromCounts([110, 100, 100, 100, 90, 100, 100, 100, 100, 100]);
         const near = buildOverUnderNearResults('R_100', 'R 100', unqualified, 'over');

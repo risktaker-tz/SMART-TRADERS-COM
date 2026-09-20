@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { api_base, analysis_api } from '@/external/bot-skeleton';
 import { useStore } from '@/hooks/useStore';
+import {
+    DIGIT_STREAM_ENSURE_EVENT,
+    LIVE_FEED_WATCHDOG_INTERVAL_MS,
+    shouldRecoverLiveFeed,
+} from '@/utils/live-feed-health';
 import { reaction } from 'mobx';
 
 const MAX_DIGIT_HISTORY = 20000;
@@ -125,12 +130,15 @@ export const useDigitStream = (enabled = true) => {
     const [isLoading, setIsLoading] = useState<boolean>(false);
     const [error, setError] = useState<string | null>(null);
     const [decimalPlaces, setDecimalPlaces] = useState<number | null>(null);
+    const [recoveryRevision, setRecoveryRevision] = useState(0);
     const subscriptionIdRef = useRef<string | null>(null);
     const messageSubscriptionRef = useRef<{ unsubscribe?: () => void } | null>(null);
     const latestEpochRef = useRef<number | null>(null);
     const decimalPlacesRef = useRef<number | null>(null);
     const isSubscribingRef = useRef<boolean>(false);
     const currentSymbolRef = useRef<string | null>(null);
+    const lastLiveTickAtRef = useRef(0);
+    const recoveryPendingRef = useRef(false);
 
     useEffect(() => {
         if (!chart_store) return;
@@ -143,6 +151,16 @@ export const useDigitStream = (enabled = true) => {
 
     useEffect(() => {
         let isMounted = true;
+        let retryTimer: number | null = null;
+        recoveryPendingRef.current = false;
+
+        const requestRecovery = (force = false) => {
+            if (!isMounted || !enabled || !symbol || recoveryPendingRef.current) return;
+            if (!force && !shouldRecoverLiveFeed(true, lastLiveTickAtRef.current)) return;
+            recoveryPendingRef.current = true;
+            lastLiveTickAtRef.current = Date.now();
+            setRecoveryRevision(revision => revision + 1);
+        };
 
         const resetState = () => {
             setDataSymbol(undefined);
@@ -152,9 +170,11 @@ export const useDigitStream = (enabled = true) => {
             setDecimalPlaces(null);
             latestEpochRef.current = null;
             decimalPlacesRef.current = null;
+            lastLiveTickAtRef.current = 0;
         };
 
         const cleanupSubscription = async () => {
+            isSubscribingRef.current = false;
             if (messageSubscriptionRef.current) {
                 messageSubscriptionRef.current.unsubscribe?.();
                 messageSubscriptionRef.current = null;
@@ -169,9 +189,6 @@ export const useDigitStream = (enabled = true) => {
                     // ignore cleanup errors
                 }
             }
-
-            // Reset subscription lock after cleanup
-            isSubscribingRef.current = false;
         };
 
         const appendTick = (digit: number, quoteValue: number) => {
@@ -217,6 +234,8 @@ export const useDigitStream = (enabled = true) => {
                 latestEpochRef.current = epochNumber;
             }
 
+            lastLiveTickAtRef.current = Date.now();
+            setError(null);
             appendTick(digit, numericQuote);
         };
 
@@ -374,6 +393,7 @@ export const useDigitStream = (enabled = true) => {
 
         // If we have it, good. If not, we'll try history.
 
+        lastLiveTickAtRef.current = Date.now();
         setIsLoading(true);
         setError(null);
 
@@ -387,7 +407,7 @@ export const useDigitStream = (enabled = true) => {
                     return;
                 }
 
-                await analysis_api.init();
+                await analysis_api.init(analysis_api.api?.connection?.readyState !== 1);
                 if (!analysis_api.api) {
                     throw new Error('Analysis API unavailable');
                 }
@@ -441,6 +461,7 @@ export const useDigitStream = (enabled = true) => {
                 const lastEpochRaw = times.slice(-1)?.[0];
                 latestEpochRef.current =
                     typeof lastEpochRaw === 'string' ? Number(lastEpochRaw) : (lastEpochRaw as number | null);
+                lastLiveTickAtRef.current = Date.now();
 
                 // Empty history is normal in Deriv - don't treat as error
                 // Continue to subscribe to live ticks even with empty history
@@ -458,6 +479,7 @@ export const useDigitStream = (enabled = true) => {
                 if (err?.code === 'MarketIsClosed' || err?.error?.code === 'MarketIsClosed') {
                     setError('Market is closed');
                     resetState();
+                    retryTimer = window.setTimeout(() => requestRecovery(true), 30_000);
                 } else if (err?.code === 'AlreadySubscribed' || err?.error?.code === 'AlreadySubscribed' || message?.includes('already subscribed')) {
                     // AlreadySubscribed is not a fatal error - try to continue
                     setError(null);
@@ -468,19 +490,36 @@ export const useDigitStream = (enabled = true) => {
                 } else {
                     // Only set error for real errors
                     setError(message ?? 'Failed to load digit stats');
-                    resetState();
+                    retryTimer = window.setTimeout(() => requestRecovery(true), 3_000);
                 }
             }
         };
 
         requestHistory();
 
+        const watchdog = window.setInterval(() => requestRecovery(false), LIVE_FEED_WATCHDOG_INTERVAL_MS);
+        const ensureLive = () => requestRecovery(true);
+        const recoverIfStale = () => requestRecovery(false);
+        const recoverWhenVisible = () => {
+            if (document.visibilityState === 'visible') recoverIfStale();
+        };
+        window.addEventListener(DIGIT_STREAM_ENSURE_EVENT, ensureLive);
+        window.addEventListener('online', recoverIfStale);
+        window.addEventListener('focus', recoverIfStale);
+        document.addEventListener('visibilitychange', recoverWhenVisible);
+
         return () => {
             isMounted = false;
+            if (retryTimer !== null) window.clearTimeout(retryTimer);
+            window.clearInterval(watchdog);
+            window.removeEventListener(DIGIT_STREAM_ENSURE_EVENT, ensureLive);
+            window.removeEventListener('online', recoverIfStale);
+            window.removeEventListener('focus', recoverIfStale);
+            document.removeEventListener('visibilitychange', recoverWhenVisible);
             currentSymbolRef.current = null;
             cleanupSubscription();
         };
-    }, [enabled, symbol]);
+    }, [enabled, recoveryRevision, symbol]);
 
     return {
         symbol: dataSymbol,

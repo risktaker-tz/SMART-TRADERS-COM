@@ -67,6 +67,7 @@ export type OverUnderScannerResult = {
     rank: number;
     isNear: boolean;
     label: OverUnderScannerLabel;
+    qualifiedSides?: OverUnderToolSide[];
 };
 
 export type OverUnderExecutionDecision = {
@@ -457,19 +458,35 @@ export const labelOverUnderScannerResults = (results: OverUnderScannerResult[]):
     });
 };
 
-export const sortOverUnderScannerResults = (results: OverUnderScannerResult[]): OverUnderScannerResult[] =>
-    labelOverUnderScannerResults(
-        [...results]
-            .sort(
-                (left, right) =>
-                    Number(left.isNear) - Number(right.isNear) ||
-                    left.score - right.score ||
-                    left.highestWatchedPercentage - right.highestWatchedPercentage ||
-                    left.symbol.localeCompare(right.symbol) ||
-                    left.side.localeCompare(right.side)
-            )
-            .map((result, index) => ({ ...result, rank: index + 1 }))
-    );
+const compareOverUnderScannerResults = (left: OverUnderScannerResult, right: OverUnderScannerResult): number =>
+    Number(left.isNear) - Number(right.isNear) ||
+    left.score - right.score ||
+    left.highestWatchedPercentage - right.highestWatchedPercentage ||
+    left.symbol.localeCompare(right.symbol) ||
+    left.side.localeCompare(right.side);
+
+export const sortOverUnderScannerResults = (results: OverUnderScannerResult[]): OverUnderScannerResult[] => {
+    const uniqueBySymbol = new Map<string, OverUnderScannerResult>();
+    [...results].sort(compareOverUnderScannerResults).forEach(result => {
+        const existing = uniqueBySymbol.get(result.symbol);
+        if (!existing) {
+            uniqueBySymbol.set(result.symbol, {
+                ...result,
+                qualifiedSides: result.isNear ? undefined : [result.side],
+            });
+            return;
+        }
+        if (existing.isNear && !result.isNear) {
+            uniqueBySymbol.set(result.symbol, { ...result, qualifiedSides: [result.side] });
+            return;
+        }
+        if (!existing.isNear && !result.isNear && existing.side !== result.side) {
+            existing.qualifiedSides = Array.from(new Set([...(existing.qualifiedSides || [existing.side]), result.side]));
+        }
+    });
+    return labelOverUnderScannerResults(Array.from(uniqueBySymbol.values()))
+        .map((result, index) => ({ ...result, rank: index + 1 }));
+};
 
 export const getOverUnderResultKey = (result: Pick<OverUnderScannerResult, 'symbol' | 'side'>): string =>
     `${result.symbol}:${result.side}`;

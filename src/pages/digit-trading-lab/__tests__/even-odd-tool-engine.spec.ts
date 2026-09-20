@@ -576,10 +576,11 @@ describe('Trading Lab Even and Odd Tool', () => {
         const nearE = buildEvenOddNearResults('E', 'E', unqualifiedSnapshot(), 'even')[0];
         const sorted = sortEvenOddScannerResults([nearA, nearB, nearC, nearD, nearE]);
         expect(sorted.filter(r => r.label === 'Near Qualifying').length).toBe(3);
-        expect(sorted.filter(r => r.label === 'Monitoring').length).toBe(2);
+        expect(sorted.filter(r => r.label === 'Monitoring').length).toBe(0);
+        expect(sorted).toHaveLength(3);
     });
 
-    it('labels remaining non-qualified as Monitoring', () => {
+    it('keeps only the strongest three unique Type 1 near markets visible', () => {
         const nearA = buildEvenOddNearResults('A', 'A', unqualifiedSnapshot(), 'even')[0];
         const nearB = buildEvenOddNearResults('B', 'B', unqualifiedSnapshot(), 'even')[0];
         const nearC = buildEvenOddNearResults('C', 'C', unqualifiedSnapshot(), 'even')[0];
@@ -587,7 +588,8 @@ describe('Trading Lab Even and Odd Tool', () => {
         const nearE = buildEvenOddNearResults('E', 'E', unqualifiedSnapshot(), 'even')[0];
         const sorted = sortEvenOddScannerResults([nearA, nearB, nearC, nearD, nearE]);
         expect(sorted.filter(r => r.label === 'Near Qualifying').length).toBe(3);
-        expect(sorted.filter(r => r.label === 'Monitoring').length).toBe(2);
+        expect(sorted.filter(r => r.label === 'Monitoring').length).toBe(0);
+        expect(sorted).toHaveLength(3);
     });
 
     it('keeps Type 1 qualified ordering unchanged when Type 2 opportunities are present', () => {
@@ -599,26 +601,88 @@ describe('Trading Lab Even and Odd Tool', () => {
         expect(sorted.slice(0, 2).every(result => result.qualificationType === 'type1')).toBe(true);
     });
 
-    it('uses Type 2 strength fallback before separate Type 1 and Type 2 near sections', () => {
+    it('uses qualified Type 2 strength, then Type 1 near, without a Type 2 near section', () => {
         const maximum = buildEvenOddType2ScannerResults('MAX', 'Maximum', type2EvenMaximumSnapshot(), 'even')[0];
         const strong = buildEvenOddType2ScannerResults('STR', 'Strong', type2EvenStrongSnapshot(), 'even')[0];
         const medium = buildEvenOddType2ScannerResults('MED', 'Medium', type2EvenMediumSnapshot(), 'even')[0];
         const type1Near = ['P1', 'P2', 'P3', 'P4'].map(symbol => buildEvenOddNearResults(symbol, symbol, unqualifiedSnapshot(), 'even')[0]);
         const type2Near = ['S1', 'S2', 'S3', 'S4'].map(symbol => buildEvenOddType2NearResults(symbol, symbol, unqualifiedSnapshot(), 'even')[0]);
         const sorted = sortEvenOddScannerResults([...type2Near, ...type1Near, medium, strong, maximum]);
-        expect(sorted.slice(0, 3).map(result => result.type2Strength)).toEqual(['maximum', 'strong', 'medium']);
-        expect(sorted.slice(3, 6).every(result => result.qualificationType === 'type1' && result.label === 'Near Qualifying')).toBe(true);
-        expect(sorted.slice(6, 9).every(result => result.qualificationType === 'type2' && result.label === 'Near Qualifying')).toBe(true);
-        expect(sorted.slice(9).every(result => result.label === 'Monitoring')).toBe(true);
+        expect(sorted.slice(0, 2).map(result => result.type2Strength)).toEqual(['maximum', 'strong']);
+        expect(sorted[2]).toMatchObject({
+            qualificationType: 'type2',
+            type2Strength: 'medium',
+            label: 'Medium Qualified – Type 2',
+        });
+        expect(sorted.slice(3).every(result => result.qualificationType === 'type1' && result.label === 'Near Qualifying')).toBe(true);
+        expect(sorted.every(result => !(result.qualificationType === 'type2' && result.isNear))).toBe(true);
     });
 
     it('never selects Type 2 Medium for Auto Purchase and preserves Type 1 priority', () => {
         const medium = buildEvenOddType2ScannerResults('MED', 'Medium', type2EvenMediumSnapshot(), 'even')[0];
         const strong = buildEvenOddType2ScannerResults('STR', 'Strong', type2EvenStrongSnapshot(), 'even')[0];
         const primary = buildEvenOddScannerResults('PRI', 'Primary', evenE4Snapshot(), 'even')[0];
+        const nonEligiblePrimary = {
+            ...primary,
+            symbol: 'SAME',
+            displayName: 'Same',
+            eligibleForAuto: false,
+        };
+        const eligibleSecondary = {
+            ...strong,
+            symbol: 'SAME',
+            displayName: 'Same',
+        };
         expect(resolveEvenOddAutoPurchaseResult([medium])).toBeNull();
         expect(resolveEvenOddAutoPurchaseResult([medium, strong])?.symbol).toBe('STR');
         expect(resolveEvenOddAutoPurchaseResult([strong, primary])?.symbol).toBe('PRI');
+        expect(resolveEvenOddAutoPurchaseResult([nonEligiblePrimary, eligibleSecondary])).toMatchObject({
+            symbol: 'SAME',
+            qualificationType: 'type2',
+            eligibleForAuto: true,
+        });
+    });
+
+    it('deduplicates visible ranking by market and lets Qualified override lower states', () => {
+        const qualified = buildEvenOddScannerResults('SAME', 'Same', evenE4Snapshot(), 'even')[0];
+        const near = buildEvenOddNearResults('SAME', 'Same', unqualifiedSnapshot(), 'odd')[0];
+        const medium = buildEvenOddType2ScannerResults('SAME', 'Same', type2EvenMediumSnapshot(), 'even')[0];
+        const ranked = sortEvenOddScannerResults([near, medium, qualified]);
+        expect(ranked).toHaveLength(1);
+        expect(ranked[0]).toMatchObject({ symbol: 'SAME', qualificationType: 'type1', label: 'Qualified' });
+    });
+
+    it('limits Medium Qualified Type 2 to three unique markets and backfills after deduplication', () => {
+        const medium = ['A', 'B', 'C', 'D'].map(symbol =>
+            buildEvenOddType2ScannerResults(symbol, symbol, type2EvenMediumSnapshot(), 'even')[0]
+        );
+        const near = ['A', 'N1', 'N2', 'N3', 'N4'].map(symbol =>
+            buildEvenOddNearResults(symbol, symbol, unqualifiedSnapshot(), 'even')[0]
+        );
+        const ranked = sortEvenOddScannerResults([...near, ...medium]);
+        expect(ranked.filter(result => result.label === 'Medium Qualified – Type 2')).toHaveLength(3);
+        expect(ranked.filter(result => result.label === 'Near Qualifying')).toHaveLength(3);
+        expect(new Set(ranked.map(result => result.symbol)).size).toBe(ranked.length);
+    });
+
+    it('keeps rapid ranking transitions unique while backfilling each visibility tier', () => {
+        const qualifiedA = buildEvenOddScannerResults('A', 'A', evenE4Snapshot(), 'even')[0];
+        const medium = ['A', 'B', 'C', 'D'].map(symbol =>
+            buildEvenOddType2ScannerResults(symbol, symbol, type2EvenMediumSnapshot(), 'even')[0]
+        );
+        const near = ['A', 'B', 'N1', 'N2', 'N3', 'N4'].map(symbol =>
+            buildEvenOddNearResults(symbol, symbol, unqualifiedSnapshot(), 'even')[0]
+        );
+        const firstFrame = sortEvenOddScannerResults([qualifiedA, ...medium, ...near]);
+        const secondFrame = sortEvenOddScannerResults([...medium, ...near]);
+        [firstFrame, secondFrame].forEach(frame => {
+            expect(new Set(frame.map(result => result.symbol)).size).toBe(frame.length);
+            expect(frame.filter(result => result.label === 'Medium Qualified – Type 2').length).toBeLessThanOrEqual(3);
+            expect(frame.filter(result => result.label === 'Near Qualifying').length).toBeLessThanOrEqual(3);
+        });
+        expect(firstFrame[0]).toMatchObject({ symbol: 'A', label: 'Qualified' });
+        expect(secondFrame.slice(0, 3).every(result => result.label === 'Medium Qualified – Type 2')).toBe(true);
+        expect(secondFrame.slice(3).every(result => result.label === 'Near Qualifying')).toBe(true);
     });
 
     // ───────────── Side Filter ─────────────
@@ -1099,7 +1163,7 @@ describe('Trading Lab Even and Odd Tool', () => {
         expect(results.every(r => r.label === 'Qualified')).toBe(true);
     });
 
-    it('assigns Near Qualifying to the first 3 non-qualified and Monitoring to the rest', () => {
+    it('assigns Near Qualifying to only the first 3 non-qualified visible results', () => {
         const nearA = buildEvenOddNearResults('A', 'A', unqualifiedSnapshot(), 'even')[0];
         const nearB = buildEvenOddNearResults('B', 'B', unqualifiedSnapshot(), 'even')[0];
         const nearC = buildEvenOddNearResults('C', 'C', unqualifiedSnapshot(), 'even')[0];
@@ -1107,7 +1171,8 @@ describe('Trading Lab Even and Odd Tool', () => {
         const nearE = buildEvenOddNearResults('E', 'E', unqualifiedSnapshot(), 'even')[0];
         const sorted = sortEvenOddScannerResults([nearA, nearB, nearC, nearD, nearE]);
         expect(sorted.filter(r => r.label === 'Near Qualifying').length).toBe(3);
-        expect(sorted.filter(r => r.label === 'Monitoring').length).toBe(2);
+        expect(sorted.filter(r => r.label === 'Monitoring').length).toBe(0);
+        expect(sorted).toHaveLength(3);
     });
 
     it('assigns all near results as Near Qualifying when fewer than 3', () => {
@@ -1129,7 +1194,7 @@ describe('Trading Lab Even and Odd Tool', () => {
         expect(sorted[1].label).toBe('Near Qualifying');
         expect(sorted[2].label).toBe('Near Qualifying');
         expect(sorted[3].label).toBe('Near Qualifying');
-        expect(sorted[4].label).toBe('Monitoring');
+        expect(sorted).toHaveLength(4);
     });
 
     it('labelEvenOddScannerResults is a pure function that does not mutate input', () => {

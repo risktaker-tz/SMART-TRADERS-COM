@@ -103,7 +103,7 @@ export type EvenOddType2Qualification = {
     odd: EvenOddType2SideQualification;
 };
 
-export type EvenOddScannerLabel = 'Qualified' | 'Near Qualifying' | 'Monitoring';
+export type EvenOddScannerLabel = 'Qualified' | 'Medium Qualified – Type 2' | 'Near Qualifying' | 'Monitoring';
 
 export type EvenOddScannerResult = {
     symbol: string;
@@ -625,7 +625,9 @@ export const buildEvenOddType2ScannerResults = (
                 updatedAt: snapshot.updatedAt,
                 rank: 0,
                 isNear: false,
-                label: 'Qualified' as EvenOddScannerLabel,
+                label: sideQualification.strength === 'medium'
+                    ? 'Medium Qualified – Type 2'
+                    : 'Qualified' as EvenOddScannerLabel,
                 qualificationType: 'type2' as EvenOddQualificationType,
                 type2Strength: sideQualification.strength,
             }];
@@ -673,7 +675,6 @@ export const buildEvenOddScannerCandidates = (
     const primaryQualified = buildEvenOddScannerResults(symbol, displayName, snapshot, scope);
     const primaryCandidates = primaryQualified.length ? primaryQualified : buildEvenOddNearResults(symbol, displayName, snapshot, scope);
     const type2Qualified = buildEvenOddType2ScannerResults(symbol, displayName, snapshot, scope);
-    const type2Candidates = type2Qualified.length ? type2Qualified : buildEvenOddType2NearResults(symbol, displayName, snapshot, scope);
     const primarySides = new Set(primaryQualified.map(result => result.side));
     return [
         ...primaryCandidates.map(result => ({
@@ -682,21 +683,27 @@ export const buildEvenOddScannerCandidates = (
                 ? type2Qualification[result.side].strength
                 : null,
         })),
-        ...type2Candidates.filter(result => !primarySides.has(result.side)),
+        ...type2Qualified.filter(result => !primarySides.has(result.side)),
     ];
 };
 
 export const labelEvenOddScannerResults = (results: EvenOddScannerResult[]): EvenOddScannerResult[] => {
     let type1NearCount = 0;
-    let type2NearCount = 0;
     return results.map(result => {
-        if (!result.isNear) return { ...result, label: 'Qualified' as EvenOddScannerLabel };
         const isType2 = result.qualificationType === 'type2';
-        if (isType2) type2NearCount += 1;
-        else type1NearCount += 1;
+        if (!result.isNear) {
+            return {
+                ...result,
+                label: isType2 && result.type2Strength === 'medium'
+                    ? 'Medium Qualified – Type 2'
+                    : 'Qualified' as EvenOddScannerLabel,
+            };
+        }
+        if (isType2) return { ...result, label: 'Monitoring' as EvenOddScannerLabel };
+        type1NearCount += 1;
         return {
             ...result,
-            label: (isType2 ? type2NearCount : type1NearCount) <= NEAR_QUALIFYING_MAX
+            label: type1NearCount <= NEAR_QUALIFYING_MAX
                 ? ('Near Qualifying' as EvenOddScannerLabel)
                 : ('Monitoring' as EvenOddScannerLabel),
         };
@@ -731,24 +738,36 @@ const compareEvenOddScannerResults = (left: EvenOddScannerResult, right: EvenOdd
 };
 
 export const sortEvenOddScannerResults = (results: EvenOddScannerResult[]): EvenOddScannerResult[] => {
-    const hasType1Qualified = results.some(result => !result.isNear && resultQualificationType(result) === 'type1');
-    const preliminaryBucket = (result: EvenOddScannerResult): number => {
-        const isType2 = resultQualificationType(result) === 'type2';
-        if (!result.isNear) return isType2 && hasType1Qualified ? 1 : 0;
-        return isType2 ? 3 : 2;
+    const sorted = [...results].sort(compareEvenOddScannerResults);
+    const uniqueSymbols = new Set<string>();
+    const takeUnique = (candidates: EvenOddScannerResult[], limit = Number.POSITIVE_INFINITY) => {
+        const selected: EvenOddScannerResult[] = [];
+        for (const candidate of candidates) {
+            if (selected.length >= limit) break;
+            if (uniqueSymbols.has(candidate.symbol)) continue;
+            uniqueSymbols.add(candidate.symbol);
+            selected.push(candidate);
+        }
+        return selected;
     };
-    const labeled = labelEvenOddScannerResults([...results].sort((left, right) =>
-        preliminaryBucket(left) - preliminaryBucket(right) || compareEvenOddScannerResults(left, right)
-    ));
-    const finalBucket = (result: EvenOddScannerResult): number => {
-        if (result.label === 'Monitoring') return 4;
-        const isType2 = resultQualificationType(result) === 'type2';
-        if (!result.isNear) return isType2 && hasType1Qualified ? 1 : 0;
-        return isType2 ? 3 : 2;
-    };
-    return labeled.sort((left, right) =>
-        finalBucket(left) - finalBucket(right) || compareEvenOddScannerResults(left, right)
-    ).map((result, index) => ({ ...result, rank: index + 1 }));
+    const primaryQualified = sorted.filter(result =>
+        !result.isNear && resultQualificationType(result) === 'type1'
+    );
+    const strongerType2Qualified = sorted.filter(result =>
+        !result.isNear && resultQualificationType(result) === 'type2' && result.type2Strength !== 'medium'
+    );
+    const mediumType2 = sorted.filter(result =>
+        !result.isNear && resultQualificationType(result) === 'type2' && result.type2Strength === 'medium'
+    );
+    const nearType1 = sorted.filter(result => result.isNear && resultQualificationType(result) === 'type1');
+    const visible = [
+        ...takeUnique(primaryQualified),
+        ...takeUnique(strongerType2Qualified),
+        ...takeUnique(mediumType2, 3),
+        ...takeUnique(nearType1, 3),
+    ];
+    return labelEvenOddScannerResults(visible)
+        .map((result, index) => ({ ...result, rank: index + 1 }));
 };
 
 export const getEvenOddResultKey = (result: Pick<EvenOddScannerResult, 'symbol' | 'side' | 'qualificationType'>): string =>
@@ -768,8 +787,9 @@ export const resolveEvenOddDisplayResult = (
 
 export const resolveEvenOddAutoPurchaseResult = (results: EvenOddScannerResult[]): EvenOddScannerResult | null => {
     const eligible = (result: EvenOddScannerResult) => !result.isNear && result.eligibleForAuto;
-    return results.find(result => eligible(result) && resultQualificationType(result) === 'type1') ||
-        results.find(result => eligible(result) && resultQualificationType(result) === 'type2') || null;
+    const rankedEligible = [...results].filter(eligible).sort(compareEvenOddScannerResults);
+    return rankedEligible.find(result => resultQualificationType(result) === 'type1') ||
+        rankedEligible.find(result => resultQualificationType(result) === 'type2') || null;
 };
 
 export const toggleEvenOddOverride = (

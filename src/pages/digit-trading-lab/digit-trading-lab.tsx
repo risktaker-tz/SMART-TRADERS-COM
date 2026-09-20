@@ -20,6 +20,11 @@ import { useStore } from '@/hooks/useStore';
 import Last10Digits from '@/pages/analysis-tool/tabs/tick-analyser/components/last-10-digits';
 import { APD_MARKET_GROUP_OPTIONS } from '@/pages/auto-pattern-detector/configuration';
 import {
+    DIGIT_STREAM_ENSURE_EVENT,
+    LIVE_FEED_WATCHDOG_INTERVAL_MS,
+    shouldRecoverLiveFeed,
+} from '@/utils/live-feed-health';
+import {
     consumeRecommendedStrategy,
     fetchAdminGuides,
     getPublishedStrategyRecommendations,
@@ -521,7 +526,6 @@ type MatchesScannerMarketState = {
     revision: number;
     lastTickEpoch: number | null;
     subscriptionId: string | null;
-    messageSubscription: { unsubscribe?: () => void } | null;
 };
 
 type MatchesScannerSelection = {
@@ -704,6 +708,7 @@ const DigitTradingLabInner = () => {
     const [matchesScannerResults, setMatchesScannerResults] = useState<MatchesScannerResult[]>([]);
     const [matchesScannerStatus, setMatchesScannerStatus] = useState<'idle' | 'loading' | 'scanning'>('idle');
     const [matchesScannerSelection, setMatchesScannerSelection] = useState<MatchesScannerSelection | null>(null);
+    const [matchesScannerConnectionRevision, setMatchesScannerConnectionRevision] = useState(0);
     const [overUnderScannerResults, setOverUnderScannerResults] = useState<OverUnderScannerResult[]>([]);
     const [overUnderScannerStatus, setOverUnderScannerStatus] = useState<'idle' | 'loading' | 'scanning'>('idle');
     const [overUnderScannerSelection, setOverUnderScannerSelection] = useState<OverUnderScannerSelection | null>(null);
@@ -1041,6 +1046,8 @@ const DigitTradingLabInner = () => {
     const matchesSequenceAttemptsRef = useRef(0);
     const matchesLastTriggerRevisionRef = useRef(-1);
     const matchesSequencePlanRef = useRef<MatchesSequencePlan | null>(null);
+    const matchesScannerTickAtBySymbolRef = useRef<Record<string, number>>({});
+    const matchesDisconnectedRef = useRef(false);
     const overUnderScannerCleanupRef = useRef<() => void>(() => {});
     const overUnderScannerRecalculateRef = useRef<() => void>(() => {});
     const overUnderScannerDataRef = useRef<Record<string, OverUnderScannerSelection>>({});
@@ -1050,16 +1057,43 @@ const DigitTradingLabInner = () => {
     const overUnderAutomationByMarketRef = useRef<Record<string, OverUnderAutomationState>>({});
     const overUnderExecutionPlanRef = useRef<OverUnderExecutionPlan | null>(null);
     const overUnderDisconnectedRef = useRef(false);
+    const overUnderScannerTickAtBySymbolRef = useRef<Record<string, number>>({});
 
     const evenOddScannerCleanupRef = useRef<() => void>(() => {});
     const evenOddScannerRecalculateRef = useRef<() => void>(() => {});
     const evenOddScannerDataRef = useRef<Record<string, EvenOddScannerSelection>>({});
+    const evenOddExecutionCandidatesRef = useRef<EvenOddScannerResult[]>([]);
     const evenOddOverrideKeyRef = useRef<string | null>(null);
     const evenOddLockedResultRef = useRef<EvenOddScannerResult | null>(null);
     const evenOddAutomationRef = useRef<EvenOddAutomationState>(createEvenOddAutomationState());
     const evenOddAutomationByMarketRef = useRef<Record<string, EvenOddAutomationState>>({});
     const evenOddExecutionPlanRef = useRef<EvenOddExecutionPlan | null>(null);
     const evenOddDisconnectedRef = useRef(false);
+    const evenOddScannerTickAtBySymbolRef = useRef<Record<string, number>>({});
+
+    useEffect(() => {
+        const subscription = connectionStatus$.subscribe(status => {
+            if (status === CONNECTION_STATUS.CLOSED) {
+                matchesDisconnectedRef.current = true;
+                matchesScannerCleanupRef.current();
+                matchesScannerCleanupRef.current = () => {};
+                matchesScannerDataRef.current = {};
+                setMatchesScannerResults([]);
+                setMatchesScannerSelection(null);
+                setMatchesScannerStatus(
+                    contractTypeRef.current === 'matches_tool' && configsRef.current.matches_tool.matchesScannerEnabled
+                        ? 'loading'
+                        : 'idle'
+                );
+                return;
+            }
+            if (status === CONNECTION_STATUS.OPENED && matchesDisconnectedRef.current) {
+                matchesDisconnectedRef.current = false;
+                setMatchesScannerConnectionRevision(revision => revision + 1);
+            }
+        });
+        return () => subscription.unsubscribe();
+    }, []);
 
     useEffect(() => {
         const subscription = connectionStatus$.subscribe(status => {
@@ -1074,7 +1108,11 @@ const DigitTradingLabInner = () => {
                 setOverUnderLockedResult(null);
                 setOverUnderScannerResults([]);
                 setOverUnderScannerSelection(null);
-                setOverUnderScannerStatus(configsRef.current.over_under_tool.overUnderAutoScan ? 'loading' : 'idle');
+                setOverUnderScannerStatus(
+                    contractTypeRef.current === 'over_under_tool' && configsRef.current.over_under_tool.overUnderAutoScan
+                        ? 'loading'
+                        : 'idle'
+                );
                 setOverUnderAutomationPhase('INVALIDATED');
                 return;
             }
@@ -1096,10 +1134,15 @@ const DigitTradingLabInner = () => {
                 evenOddLockedResultRef.current = null;
                 evenOddAutomationByMarketRef.current = {};
                 evenOddAutomationRef.current = createEvenOddAutomationState('INVALIDATED');
+                evenOddExecutionCandidatesRef.current = [];
                 setEvenOddLockedResult(null);
                 setEvenOddScannerResults([]);
                 setEvenOddScannerSelection(null);
-                setEvenOddScannerStatus(configsRef.current.even_odd_tool.evenOddAutoScan ? 'loading' : 'idle');
+                setEvenOddScannerStatus(
+                    contractTypeRef.current === 'even_odd_tool' && configsRef.current.even_odd_tool.evenOddAutoScan
+                        ? 'loading'
+                        : 'idle'
+                );
                 setEvenOddAutomationPhase('INVALIDATED');
                 return;
             }
@@ -1146,8 +1189,11 @@ const DigitTradingLabInner = () => {
         let active = true;
         let publishTimer: ReturnType<typeof setTimeout> | null = null;
         const states: MatchesScannerMarketState[] = [];
+        const statesBySymbol = new Map<string, MatchesScannerMarketState>();
         const resultMap = new Map<string, MatchesScannerResult>();
+        let messageSubscription: { unsubscribe?: () => void } | null = null;
         const requiredSampleSize = Math.max(1, Math.round(tickCount));
+        matchesScannerTickAtBySymbolRef.current = {};
         setMatchesScannerStatus('loading');
 
         const publish = () => {
@@ -1235,6 +1281,7 @@ const DigitTradingLabInner = () => {
 
         const subscribeMarket = async (market: { symbol: string; display_name: string }) => {
             if (!active || !api_base?.api) return;
+            matchesScannerTickAtBySymbolRef.current[market.symbol] = Date.now();
             try {
                 const history: any = await api_base.api.send({
                     ticks_history: market.symbol,
@@ -1266,9 +1313,10 @@ const DigitTradingLabInner = () => {
                     revision: 1,
                     lastTickEpoch: Number.isFinite(latestEpoch) ? latestEpoch : null,
                     subscriptionId: null,
-                    messageSubscription: null,
                 };
                 states.push(state);
+                statesBySymbol.set(state.symbol, state);
+                matchesScannerTickAtBySymbolRef.current[state.symbol] = Date.now();
                 updateResult(state);
 
                 const subscription: any = await api_base.api.send({ ticks: market.symbol, subscribe: 1 });
@@ -1285,6 +1333,7 @@ const DigitTradingLabInner = () => {
                     const digit = extractRawDigit(tick.quote, state.decimalPlaces);
                     if (digit === null) return;
                     if (Number.isFinite(epoch)) state.lastTickEpoch = epoch;
+                    matchesScannerTickAtBySymbolRef.current[state.symbol] = Date.now();
                     appendDigit(state, digit);
                 };
                 const initialTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, subscription);
@@ -1292,19 +1341,28 @@ const DigitTradingLabInner = () => {
                     if (initialTick.subscriptionId) state.subscriptionId = initialTick.subscriptionId;
                     acceptTick(initialTick.tick);
                 }
-                state.messageSubscription = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
-                    if (!active || data?.msg_type !== 'tick') return;
-                    const liveTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, data);
-                    if (!liveTick) return;
-                    if (liveTick.subscriptionId) state.subscriptionId = liveTick.subscriptionId;
-                    acceptTick(liveTick.tick);
-                }) || null;
             } catch {
                 // One unavailable market must not interrupt the other scanner workers.
             }
         };
 
         const start = async () => {
+            messageSubscription = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
+                if (!active || data?.msg_type !== 'tick') return;
+                const symbol = data?.tick?.symbol || data?.echo_req?.ticks;
+                if (typeof symbol !== 'string') return;
+                const state = statesBySymbol.get(symbol);
+                if (!state) return;
+                const liveTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, data);
+                if (!liveTick) return;
+                if (liveTick.subscriptionId) state.subscriptionId = liveTick.subscriptionId;
+                const digit = extractRawDigit(liveTick.tick.quote, state.decimalPlaces);
+                if (digit === null) return;
+                const epoch = Number(liveTick.tick.epoch);
+                if (Number.isFinite(epoch)) state.lastTickEpoch = epoch;
+                matchesScannerTickAtBySymbolRef.current[state.symbol] = Date.now();
+                appendDigit(state, digit);
+            }) || null;
             const concurrency = 4;
             for (let index = 0; index < eligibleMarkets.length && active; index += concurrency) {
                 await Promise.all(eligibleMarkets.slice(index, index + concurrency).map(subscribeMarket));
@@ -1317,17 +1375,23 @@ const DigitTradingLabInner = () => {
             active = false;
             if (publishTimer) clearTimeout(publishTimer);
             publishTimer = null;
+            messageSubscription?.unsubscribe?.();
+            messageSubscription = null;
             states.forEach(state => {
-                state.messageSubscription?.unsubscribe?.();
-                state.messageSubscription = null;
                 if (state.subscriptionId && api_base?.api) {
-                    try { void api_base.api.send({ forget: state.subscriptionId }); } catch { /* best effort */ }
+                    try {
+                        void Promise.resolve(api_base.api.send({ forget: state.subscriptionId })).catch(() => undefined);
+                    } catch {
+                        /* best effort */
+                    }
                 }
                 state.subscriptionId = null;
                 state.digits.length = 0;
             });
             states.length = 0;
+            statesBySymbol.clear();
             resultMap.clear();
+            matchesScannerTickAtBySymbolRef.current = {};
             matchesScannerDataRef.current = {};
             matchesScannerRecalculateRef.current = () => {};
         };
@@ -1340,6 +1404,7 @@ const DigitTradingLabInner = () => {
         contractType,
         digitMarkets,
         matchesScannerEnabled,
+        matchesScannerConnectionRevision,
         matchesScannerMarketGroups,
         matchesScannerMarkets,
         scheduleTrade,
@@ -1394,6 +1459,7 @@ const DigitTradingLabInner = () => {
         const resultMap = new Map<string, OverUnderScannerResult>();
         let messageSubscription: { unsubscribe?: () => void } | null = null;
         const requiredSampleSize = Math.max(1, Math.round(tickCount));
+        overUnderScannerTickAtBySymbolRef.current = {};
         setOverUnderScannerStatus('loading');
         const publish = () => {
             if (!active || publishTimer) return;
@@ -1496,6 +1562,7 @@ const DigitTradingLabInner = () => {
             appendOverUnderDigit(state.digits, state.counts, digit, requiredSampleSize);
             state.revision += 1;
             state.hasFreshLiveTick = true;
+            overUnderScannerTickAtBySymbolRef.current[state.symbol] = Date.now();
             const snapshot = updateResult(state);
             const locked = overUnderLockedResultRef.current;
             if (!locked || locked.symbol !== state.symbol) return;
@@ -1543,6 +1610,7 @@ const DigitTradingLabInner = () => {
 
         const subscribeMarket = async (market: { symbol: string; display_name: string }) => {
             if (!active || !api_base?.api) return;
+            overUnderScannerTickAtBySymbolRef.current[market.symbol] = Date.now();
             try {
                 const history: any = await api_base.api.send({
                     ticks_history: market.symbol,
@@ -1582,6 +1650,7 @@ const DigitTradingLabInner = () => {
                 };
                 states.push(state);
                 statesBySymbol.set(state.symbol, state);
+                overUnderScannerTickAtBySymbolRef.current[state.symbol] = Date.now();
                 updateResult(state);
 
                 const subscription: any = await api_base.api.send({ ticks: market.symbol, subscribe: 1 });
@@ -1655,6 +1724,7 @@ const DigitTradingLabInner = () => {
             states.length = 0;
             statesBySymbol.clear();
             resultMap.clear();
+            overUnderScannerTickAtBySymbolRef.current = {};
             overUnderScannerDataRef.current = {};
             overUnderScannerRecalculateRef.current = () => {};
         };
@@ -1699,6 +1769,7 @@ const DigitTradingLabInner = () => {
         evenOddScannerCleanupRef.current();
         evenOddScannerCleanupRef.current = () => {};
         evenOddScannerDataRef.current = {};
+        evenOddExecutionCandidatesRef.current = [];
         evenOddExecutionPlanRef.current = null;
         evenOddLockedResultRef.current = null;
         evenOddAutomationByMarketRef.current = {};
@@ -1729,13 +1800,16 @@ const DigitTradingLabInner = () => {
         const resultMap = new Map<string, EvenOddScannerResult>();
         let messageSubscription: { unsubscribe?: () => void } | null = null;
         const requiredSampleSize = Math.max(1, Math.round(tickCount));
+        evenOddScannerTickAtBySymbolRef.current = {};
         setEvenOddScannerStatus('loading');
         const publish = () => {
             if (!active || publishTimer) return;
             publishTimer = setTimeout(() => {
                 publishTimer = null;
                 if (!active) return;
-                const ranked = sortEvenOddScannerResults(Array.from(resultMap.values()));
+                const rawCandidates = Array.from(resultMap.values());
+                evenOddExecutionCandidatesRef.current = rawCandidates;
+                const ranked = sortEvenOddScannerResults(rawCandidates);
                 setEvenOddScannerResults(ranked);
 
                 const currentOverrideKey = evenOddOverrideKeyRef.current;
@@ -1747,7 +1821,7 @@ const DigitTradingLabInner = () => {
 
                 const locked = evenOddLockedResultRef.current;
                 if (locked) {
-                    const preferredAutoResult = resolveEvenOddAutoPurchaseResult(ranked);
+                    const preferredAutoResult = resolveEvenOddAutoPurchaseResult(rawCandidates);
                     const shouldYieldType2Lock = configsRef.current.even_odd_tool.evenOddAutoPurchase &&
                         locked.qualificationType === 'type2' && preferredAutoResult &&
                         preferredAutoResult.qualificationType !== 'type2';
@@ -1825,6 +1899,7 @@ const DigitTradingLabInner = () => {
             appendEvenOddDigit(state.digits, state.counts, digit, requiredSampleSize);
             state.revision += 1;
             state.hasFreshLiveTick = true;
+            evenOddScannerTickAtBySymbolRef.current[state.symbol] = Date.now();
             const snapshot = updateResult(state);
             const locked = evenOddLockedResultRef.current;
             if (!locked || locked.symbol !== state.symbol) return;
@@ -1842,6 +1917,7 @@ const DigitTradingLabInner = () => {
                 evenOddLockedResultRef.current = null;
                 evenOddExecutionPlanRef.current = null;
                 evenOddAutomationByMarketRef.current = {};
+                evenOddExecutionCandidatesRef.current = [];
                 setEvenOddScannerResults([]);
                 setEvenOddLockedResult(null);
                 return;
@@ -1870,6 +1946,7 @@ const DigitTradingLabInner = () => {
 
         const subscribeMarket = async (market: { symbol: string; display_name: string }) => {
             if (!active || !api_base?.api) return;
+            evenOddScannerTickAtBySymbolRef.current[market.symbol] = Date.now();
             try {
                 const history: any = await api_base.api.send({
                     ticks_history: market.symbol,
@@ -1909,6 +1986,7 @@ const DigitTradingLabInner = () => {
                 };
                 states.push(state);
                 statesBySymbol.set(state.symbol, state);
+                evenOddScannerTickAtBySymbolRef.current[state.symbol] = Date.now();
                 updateResult(state);
 
                 const subscription: any = await api_base.api.send({ ticks: market.symbol, subscribe: 1 });
@@ -1982,7 +2060,9 @@ const DigitTradingLabInner = () => {
             states.length = 0;
             statesBySymbol.clear();
             resultMap.clear();
+            evenOddScannerTickAtBySymbolRef.current = {};
             evenOddScannerDataRef.current = {};
+            evenOddExecutionCandidatesRef.current = [];
             evenOddScannerRecalculateRef.current = () => {};
         };
         evenOddScannerCleanupRef.current = cleanup;
@@ -2014,6 +2094,70 @@ const DigitTradingLabInner = () => {
     }, [
         configs.even_odd_tool.evenOddAutoScan,
         configs.even_odd_tool.evenOddScannerScope,
+    ]);
+
+    useEffect(() => {
+        const recoverStaleScanner = () => {
+            const now = Date.now();
+            const hasStaleMarket = (lastTicks: Record<string, number>) =>
+                Object.values(lastTicks).some(lastTickAt => shouldRecoverLiveFeed(true, lastTickAt, now));
+            if (
+                contractType === 'matches_tool' &&
+                matchesScannerEnabled &&
+                matchesScannerStatus !== 'idle' &&
+                hasStaleMarket(matchesScannerTickAtBySymbolRef.current)
+            ) {
+                Object.keys(matchesScannerTickAtBySymbolRef.current).forEach(symbol => {
+                    matchesScannerTickAtBySymbolRef.current[symbol] = now;
+                });
+                setMatchesScannerConnectionRevision(revision => revision + 1);
+                return;
+            }
+            if (
+                contractType === 'over_under_tool' &&
+                overUnderAutoScan &&
+                overUnderScannerStatus !== 'idle' &&
+                hasStaleMarket(overUnderScannerTickAtBySymbolRef.current)
+            ) {
+                Object.keys(overUnderScannerTickAtBySymbolRef.current).forEach(symbol => {
+                    overUnderScannerTickAtBySymbolRef.current[symbol] = now;
+                });
+                setOverUnderConnectionRevision(revision => revision + 1);
+                return;
+            }
+            if (
+                contractType === 'even_odd_tool' &&
+                evenOddAutoScan &&
+                evenOddScannerStatus !== 'idle' &&
+                hasStaleMarket(evenOddScannerTickAtBySymbolRef.current)
+            ) {
+                Object.keys(evenOddScannerTickAtBySymbolRef.current).forEach(symbol => {
+                    evenOddScannerTickAtBySymbolRef.current[symbol] = now;
+                });
+                setEvenOddConnectionRevision(revision => revision + 1);
+            }
+        };
+        const recoverWhenVisible = () => {
+            if (document.visibilityState === 'visible') recoverStaleScanner();
+        };
+        const watchdog = window.setInterval(recoverStaleScanner, LIVE_FEED_WATCHDOG_INTERVAL_MS);
+        window.addEventListener('online', recoverStaleScanner);
+        window.addEventListener('focus', recoverStaleScanner);
+        document.addEventListener('visibilitychange', recoverWhenVisible);
+        return () => {
+            window.clearInterval(watchdog);
+            window.removeEventListener('online', recoverStaleScanner);
+            window.removeEventListener('focus', recoverStaleScanner);
+            document.removeEventListener('visibilitychange', recoverWhenVisible);
+        };
+    }, [
+        contractType,
+        evenOddAutoScan,
+        evenOddScannerStatus,
+        matchesScannerEnabled,
+        matchesScannerStatus,
+        overUnderAutoScan,
+        overUnderScannerStatus,
     ]);
 
     // ── Tick countdown re-render every second via common.server_time ──
@@ -2196,7 +2340,7 @@ const DigitTradingLabInner = () => {
         if (evenOddLockedResultRef.current) return;
         if (purchaseInFlightRef.current.even_odd_tool || sessionsRef.current.even_odd_tool.isWaitingForSettlement)
             return;
-        const next = resolveEvenOddAutoPurchaseResult(evenOddScannerResults);
+        const next = resolveEvenOddAutoPurchaseResult(evenOddExecutionCandidatesRef.current);
         if (!next) {
             evenOddAutomationRef.current = createEvenOddAutomationState('SCANNING');
             setEvenOddAutomationPhase('SCANNING');
@@ -3185,6 +3329,7 @@ const DigitTradingLabInner = () => {
                     evenOddLockedResultRef.current = null;
                     evenOddAutomationByMarketRef.current = {};
                     evenOddAutomationRef.current = createEvenOddAutomationState('INVALIDATED');
+                    evenOddExecutionCandidatesRef.current = [];
                     setEvenOddLockedResult(null);
                     setEvenOddAutomationPhase('INVALIDATED');
                     return;
@@ -4260,6 +4405,7 @@ const DigitTradingLabInner = () => {
                         evenOddLockedResultRef.current = null;
                         evenOddAutomationByMarketRef.current = {};
                         evenOddAutomationRef.current = createEvenOddAutomationState('SCANNING');
+                        evenOddExecutionCandidatesRef.current = [];
                         setEvenOddScannerResults([]);
                         setEvenOddLockedResult(null);
                         setEvenOddAutomationPhase('SCANNING');
@@ -4507,6 +4653,7 @@ const DigitTradingLabInner = () => {
             run_panel?.setContractStage(contract_stages.RUNNING);
             run_panel?.toggleDrawer(true);
         } catch { /* non-critical */ }
+        window.dispatchEvent(new Event(DIGIT_STREAM_ENSURE_EVENT));
 
         // ── Ensure bot.contract listeners are registered for Summary + Transactions ──
         // run_panel.registerBotListeners() already registers these, but the lab bypasses
@@ -4627,6 +4774,7 @@ const DigitTradingLabInner = () => {
             run_panel?.setHasOpenContract(false);
             run_panel?.setContractStage(contract_stages.NOT_RUNNING);
         } catch { /* non-critical */ }
+        window.dispatchEvent(new Event(DIGIT_STREAM_ENSURE_EVENT));
 
         // ── When stopped from drawer, emit bot.stop so the drawer transitions properly ──
         if (fromDrawer) {
@@ -4645,6 +4793,14 @@ const DigitTradingLabInner = () => {
 
     // Keep stopTradingRef updated so the reaction always calls the latest version
     stopTradingRef.current = stopTrading;
+
+    useEffect(() => {
+        (Object.keys(runningLoopRef.current) as DigitContractType[]).forEach(activeContractType => {
+            if (activeContractType !== contractType && runningLoopRef.current[activeContractType]) {
+                stopTradingRef.current(activeContractType);
+            }
+        });
+    }, [contractType]);
 
     // ── Watch drawer Stop button via MobX reactions ──
     // Two reactions are needed because the store's stopBot() has two code paths:
@@ -6893,6 +7049,7 @@ const OverUnderToolWorkspace = ({
                                         </span>
                                         {isOverride && <span className='dtl__over-under-badge'>Override</span>}
                                         {isLocked && <span className='dtl__over-under-badge'>Locked</span>}
+                                        {result.qualifiedSides?.length === 2 && <span className='dtl__over-under-badge'>Over + Under Qualified</span>}
                                         {result.label === 'Near Qualifying' && <span className='dtl__over-under-badge dtl__over-under-badge--near'>Near</span>}
                                         {result.label === 'Monitoring' && <span className='dtl__over-under-badge dtl__over-under-badge--monitoring'>Monitor</span>}
                                     </button>
@@ -7205,7 +7362,7 @@ const EvenOddToolWorkspace = ({
                     <>
                         <div className='dtl__over-under-results' aria-live='polite'>
                             {scannerResults.map(result => {
-                                const key = `${result.symbol}:${result.side}`;
+                                const key = getEvenOddResultKey(result);
                                 const isOverride = overrideKey === key;
                                 const isLocked =
                                     lockedResult?.symbol === result.symbol && lockedResult.side === result.side;
@@ -7241,9 +7398,9 @@ const EvenOddToolWorkspace = ({
                                         {isOverride && <span className='dtl__over-under-badge'>Override</span>}
                                         {isLocked && <span className='dtl__over-under-badge'>Locked</span>}
                                         {!result.isNear && result.qualificationType !== 'type2' && <span className='dtl__over-under-badge'>Qualified · Type 1</span>}
-                                        {!result.isNear && result.qualificationType === 'type2' && result.type2Strength && <span className='dtl__over-under-badge'>Type 2 · {result.type2Strength[0].toUpperCase() + result.type2Strength.slice(1)} {result.side === 'even' ? 'Even' : 'Odd'}</span>}
+                                        {!result.isNear && result.qualificationType === 'type2' && result.type2Strength && <span className='dtl__over-under-badge'>{result.type2Strength === 'medium' ? 'Medium Qualified · Type 2' : `Qualified · Type 2 · ${result.type2Strength[0].toUpperCase() + result.type2Strength.slice(1)}`} · {result.side === 'even' ? 'Even' : 'Odd'}</span>}
                                         {result.secondaryType2Strength && <span className='dtl__over-under-badge'>Type 2 · {result.secondaryType2Strength[0].toUpperCase() + result.secondaryType2Strength.slice(1)} {result.side === 'even' ? 'Even' : 'Odd'}</span>}
-                                        {result.label === 'Near Qualifying' && <span className='dtl__over-under-badge dtl__over-under-badge--near'>Near Qualifying · {result.qualificationType === 'type2' ? 'Type 2' : 'Type 1'}</span>}
+                                        {result.label === 'Near Qualifying' && <span className='dtl__over-under-badge dtl__over-under-badge--near'>Near Qualifying · Type 1</span>}
                                         {result.label === 'Monitoring' && <span className='dtl__over-under-badge dtl__over-under-badge--monitoring'>Monitoring</span>}
                                     </button>
                                 );
