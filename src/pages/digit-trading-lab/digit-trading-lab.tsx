@@ -6711,7 +6711,7 @@ const OverUnderToolWorkspace = ({
         });
     const selectedResult =
         lockedResult ||
-        scannerResults.find(result => getEvenOddResultKey(result) === overrideKey) ||
+        scannerResults.find(result => getOverUnderResultKey(result) === overrideKey) ||
         scannerResults[0];
 
     return (
@@ -6817,16 +6817,16 @@ const OverUnderToolWorkspace = ({
                     <>
                         <div className='dtl__over-under-results' aria-live='polite'>
                             {scannerResults.map(result => {
-                                const key = getEvenOddResultKey(result);
+                                const key = getOverUnderResultKey(result);
                                 const isOverride = overrideKey === key;
-                                const isLocked = Boolean(lockedResult && getEvenOddResultKey(lockedResult) === key);
+                                const isLocked = Boolean(lockedResult && getOverUnderResultKey(lockedResult) === key);
                                 return (
                                     <button
                                         type='button'
                                         key={key}
                                         className={classNames('dtl__over-under-result', {
                                             'dtl__over-under-result--selected': Boolean(
-                                                selectedResult && getEvenOddResultKey(selectedResult) === key
+                                                selectedResult && getOverUnderResultKey(selectedResult) === key
                                             ),
                                             'dtl__over-under-result--near': result.isNear,
                                         })}
