@@ -126,6 +126,10 @@ export type EvenOddScannerResult = {
     qualificationType?: EvenOddQualificationType;
     type2Strength?: EvenOddType2Strength | null;
     secondaryType2Strength?: EvenOddType2Strength | null;
+    type1Status?: 'Qualified' | 'Near Qualifying' | 'Monitoring';
+    type1Side?: EvenOddToolSide | null;
+    type2Status?: 'Qualified' | 'Medium Qualified – Type 2' | 'Monitoring';
+    type2Side?: EvenOddToolSide | null;
 };
 
 export type EvenOddExecutionDecision = {
@@ -739,35 +743,79 @@ const compareEvenOddScannerResults = (left: EvenOddScannerResult, right: EvenOdd
 
 export const sortEvenOddScannerResults = (results: EvenOddScannerResult[]): EvenOddScannerResult[] => {
     const sorted = [...results].sort(compareEvenOddScannerResults);
-    const uniqueSymbols = new Set<string>();
-    const takeUnique = (candidates: EvenOddScannerResult[], limit = Number.POSITIVE_INFINITY) => {
-        const selected: EvenOddScannerResult[] = [];
-        for (const candidate of candidates) {
-            if (selected.length >= limit) break;
-            if (uniqueSymbols.has(candidate.symbol)) continue;
-            uniqueSymbols.add(candidate.symbol);
-            selected.push(candidate);
-        }
-        return selected;
-    };
-    const primaryQualified = sorted.filter(result =>
+    const candidatesBySymbol = new Map<string, EvenOddScannerResult[]>();
+    sorted.forEach(result => {
+        const candidates = candidatesBySymbol.get(result.symbol) || [];
+        candidates.push(result);
+        candidatesBySymbol.set(result.symbol, candidates);
+    });
+
+    const representatives = Array.from(candidatesBySymbol.values()).map(candidates => {
+        const type1Qualified = candidates.find(result =>
+            !result.isNear && resultQualificationType(result) === 'type1'
+        );
+        const strongerType2Qualified = candidates.find(result =>
+            !result.isNear && resultQualificationType(result) === 'type2' && result.type2Strength !== 'medium'
+        );
+        const mediumType2 = candidates.find(result =>
+            !result.isNear && resultQualificationType(result) === 'type2' && result.type2Strength === 'medium'
+        );
+        const nearType1 = candidates.find(result =>
+            result.isNear && resultQualificationType(result) === 'type1'
+        );
+        const representative = type1Qualified || strongerType2Qualified || mediumType2 || nearType1 || candidates[0];
+        const explicitType2 = candidates.find(result => resultQualificationType(result) === 'type2' && !result.isNear);
+        const type2Strength = explicitType2?.type2Strength || type1Qualified?.secondaryType2Strength || null;
+        return {
+            ...representative,
+            type1Status: type1Qualified
+                ? 'Qualified' as const
+                : nearType1
+                    ? 'Near Qualifying' as const
+                    : 'Monitoring' as const,
+            type1Side: type1Qualified?.side || nearType1?.side || null,
+            type2Status: type2Strength === 'medium'
+                ? 'Medium Qualified – Type 2' as const
+                : type2Strength
+                    ? 'Qualified' as const
+                    : 'Monitoring' as const,
+            type2Side: explicitType2?.side || (type1Qualified?.secondaryType2Strength ? type1Qualified.side : null),
+        };
+    }).sort(compareEvenOddScannerResults);
+
+    const primaryQualified = representatives.filter(result =>
         !result.isNear && resultQualificationType(result) === 'type1'
     );
-    const strongerType2Qualified = sorted.filter(result =>
+    const strongerType2Qualified = representatives.filter(result =>
         !result.isNear && resultQualificationType(result) === 'type2' && result.type2Strength !== 'medium'
     );
-    const mediumType2 = sorted.filter(result =>
+    const mediumType2 = representatives.filter(result =>
         !result.isNear && resultQualificationType(result) === 'type2' && result.type2Strength === 'medium'
     );
-    const nearType1 = sorted.filter(result => result.isNear && resultQualificationType(result) === 'type1');
-    const visible = [
-        ...takeUnique(primaryQualified),
-        ...takeUnique(strongerType2Qualified),
-        ...takeUnique(mediumType2, 3),
-        ...takeUnique(nearType1, 3),
+    const nearType1 = representatives.filter(result => result.isNear && resultQualificationType(result) === 'type1');
+    const ranked = [
+        ...primaryQualified,
+        ...strongerType2Qualified,
+        ...mediumType2.slice(0, 3),
+        ...nearType1.slice(0, 3),
     ];
-    return labelEvenOddScannerResults(visible)
-        .map((result, index) => ({ ...result, rank: index + 1 }));
+    const rankedSymbols = new Set(ranked.map(result => result.symbol));
+    const rankedWithLabels = labelEvenOddScannerResults(ranked).map((result, index) => ({
+        ...result,
+        rank: index + 1,
+        type1Status: result.qualificationType === 'type1' && result.isNear
+            ? 'Near Qualifying' as const
+            : result.type1Status,
+    }));
+    const monitoring = representatives
+        .filter(result => !rankedSymbols.has(result.symbol))
+        .map(result => ({
+            ...result,
+            rank: 0,
+            label: 'Monitoring' as EvenOddScannerLabel,
+        }));
+
+    return [...rankedWithLabels, ...monitoring];
 };
 
 export const getEvenOddResultKey = (result: Pick<EvenOddScannerResult, 'symbol' | 'side' | 'qualificationType'>): string =>

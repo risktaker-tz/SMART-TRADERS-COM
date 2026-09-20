@@ -7379,7 +7379,9 @@ const EvenOddToolWorkspace = ({
                                         disabled={config.evenOddAutoPurchase}
                                         onClick={() => onSelectScannerResult(result)}
                                     >
-                                        <span className='dtl__over-under-result-rank'>#{result.rank}</span>
+                                        <span className='dtl__over-under-result-rank'>
+                                            {result.rank > 0 ? `#${result.rank}` : 'Live'}
+                                        </span>
                                         <span className='dtl__over-under-result-market'>
                                             <strong>{result.displayName}</strong>
                                             <small>{result.symbol}</small>
@@ -7397,11 +7399,21 @@ const EvenOddToolWorkspace = ({
                                         <span>Tier {result.tier}</span>
                                         {isOverride && <span className='dtl__over-under-badge'>Override</span>}
                                         {isLocked && <span className='dtl__over-under-badge'>Locked</span>}
-                                        {!result.isNear && result.qualificationType !== 'type2' && <span className='dtl__over-under-badge'>Qualified · Type 1</span>}
-                                        {!result.isNear && result.qualificationType === 'type2' && result.type2Strength && <span className='dtl__over-under-badge'>{result.type2Strength === 'medium' ? 'Medium Qualified · Type 2' : `Qualified · Type 2 · ${result.type2Strength[0].toUpperCase() + result.type2Strength.slice(1)}`} · {result.side === 'even' ? 'Even' : 'Odd'}</span>}
-                                        {result.secondaryType2Strength && <span className='dtl__over-under-badge'>Type 2 · {result.secondaryType2Strength[0].toUpperCase() + result.secondaryType2Strength.slice(1)} {result.side === 'even' ? 'Even' : 'Odd'}</span>}
-                                        {result.label === 'Near Qualifying' && <span className='dtl__over-under-badge dtl__over-under-badge--near'>Near Qualifying · Type 1</span>}
-                                        {result.label === 'Monitoring' && <span className='dtl__over-under-badge dtl__over-under-badge--monitoring'>Monitoring</span>}
+                                        <span className={classNames('dtl__over-under-badge', {
+                                            'dtl__over-under-badge--near': result.type1Status === 'Near Qualifying',
+                                            'dtl__over-under-badge--monitoring': result.type1Status === 'Monitoring',
+                                        })}>
+                                            Type 1 · {result.type1Status || 'Monitoring'}
+                                            {result.type1Side ? ` · ${result.type1Side === 'even' ? 'Even' : 'Odd'}` : ''}
+                                        </span>
+                                        <span className={classNames('dtl__over-under-badge', {
+                                            'dtl__over-under-badge--monitoring': result.type2Status === 'Monitoring',
+                                        })}>
+                                            Type 2 · {result.type2Status === 'Medium Qualified – Type 2'
+                                                ? 'Medium Qualified'
+                                                : result.type2Status || 'Monitoring'}
+                                            {result.type2Side ? ` · ${result.type2Side === 'even' ? 'Even' : 'Odd'}` : ''}
+                                        </span>
                                     </button>
                                 );
                             })}
