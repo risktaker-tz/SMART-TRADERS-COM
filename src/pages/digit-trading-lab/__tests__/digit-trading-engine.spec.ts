@@ -15,6 +15,7 @@ import {
     getHotProposalKey,
     getLastDigitForSymbol,
     getPreferredAutoMarketCandidateIndex,
+    getSettlementSoundId,
     getTickDelay,
     getTrailingBarrierRunLength,
     hasExecutionPrediction,
@@ -186,6 +187,20 @@ describe('Trading Lab entry condition', () => {
         const repeated = checkSecondLeastToLeastCondition(shifted, 100, triggered.newSnapshot);
 
         expect(repeated.triggered).toBe(false);
+    });
+});
+
+describe('Trading Lab settlement sounds', () => {
+    it('keeps settlement sounds disabled unless the user opts in', () => {
+        expect(getSettlementSoundId(1.25, false)).toBeNull();
+        expect(getSettlementSoundId(-1, false)).toBeNull();
+    });
+
+    it('selects the existing win and loss sounds only for settled profit or loss', () => {
+        expect(getSettlementSoundId(1.25, true)).toBe('earned-money');
+        expect(getSettlementSoundId(-1, true)).toBe('error');
+        expect(getSettlementSoundId(0, true)).toBeNull();
+        expect(getSettlementSoundId(Number.NaN, true)).toBeNull();
     });
 });
 

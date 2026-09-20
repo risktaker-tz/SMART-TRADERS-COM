@@ -69,6 +69,7 @@ import {
     getMmParamHint,
     getMmParamLabel,
     getPreferredAutoMarketCandidateIndex,
+    getSettlementSoundId,
     getSettlementPollInterval,
     getTickDelay,
     isContinuousExecutionMode,
@@ -610,6 +611,20 @@ const emitContractStatus = (data: number | Record<string, unknown>) => {
     safeEmit('contract.status', data);
 };
 
+const playSettlementSound = (profit: number, enabled: boolean) => {
+    const soundId = getSettlementSoundId(profit, enabled);
+    const sound = soundId ? document.getElementById(soundId) : null;
+    if (!(sound instanceof HTMLAudioElement)) return;
+
+    sound.currentTime = 0;
+    try {
+        const playback = sound.play();
+        if (playback) void playback.catch(() => undefined);
+    } catch {
+        // Settlement processing must never depend on optional audio playback.
+    }
+};
+
 // Extract last decimal digit from a raw price, matching useDigitStream's logic.
 const extractRawDigit = (quote: number | string, dp: number): number | null => {
     const num = Number(quote);
@@ -666,6 +681,9 @@ const DigitTradingLabInner = () => {
     const [barrierRank, setBarrierRank] = useState<PercentageRank>(() => {
         return 'most_1' as PercentageRank;
     });
+    const [settlementSoundsEnabled, setSettlementSoundsEnabled] = useState<boolean>(() => {
+        try { const s = localStorage.getItem(ANALYSIS_STORAGE_KEY); return s ? JSON.parse(s).settlementSoundsEnabled === true : false; } catch { return false; }
+    });
     const [strategies, setStrategies] = useState<StrategyRule[]>(loadStrategies);
     const [strategyExecutionSettings, setStrategyExecutionSettings] = useState<StrategyExecutionSettings>(loadStrategyExecutionSettings);
     const [strategyScannerMarketCount, setStrategyScannerMarketCount] = useState(0);
@@ -718,6 +736,7 @@ const DigitTradingLabInner = () => {
     const contractTypeRef = useRef(contractType);
     const barrierRef = useRef(barrier);
     const barrierModeRef = useRef(barrierMode);
+    const settlementSoundsEnabledRef = useRef(settlementSoundsEnabled);
     const barrierRankRef = useRef(barrierRank);
     const strategiesRef = useRef(strategies);
     const strategyExecutionSettingsRef = useRef(strategyExecutionSettings);
@@ -849,6 +868,7 @@ const DigitTradingLabInner = () => {
         barrierRef.current = barrier; }, [barrier]);
     useEffect(() => { barrierModeRef.current = barrierMode; }, [barrierMode]);
     useEffect(() => { barrierRankRef.current = barrierRank; }, [barrierRank]);
+    useEffect(() => { settlementSoundsEnabledRef.current = settlementSoundsEnabled; }, [settlementSoundsEnabled]);
     useEffect(() => { strategiesRef.current = strategies; }, [strategies]);
     useEffect(() => { strategyExecutionSettingsRef.current = strategyExecutionSettings; }, [strategyExecutionSettings]);
     useEffect(() => {
@@ -2006,7 +2026,7 @@ const DigitTradingLabInner = () => {
         return dispose;
     }, [common]);
 
-    useEffect(() => { saveAnalysisPrefs({ contractType, tickCount, barrier, barrierMode, barrierRank }); }, [contractType, tickCount, barrier, barrierMode, barrierRank]);
+    useEffect(() => { saveAnalysisPrefs({ contractType, tickCount, barrier, barrierMode, barrierRank, settlementSoundsEnabled }); }, [contractType, tickCount, barrier, barrierMode, barrierRank, settlementSoundsEnabled]);
 
     // ── Listen for drawer Stop button — allows user to stop lab bot from drawer ──
     const startTradingRef = useRef<(ct: DigitContractType) => void>(() => {});
@@ -2739,6 +2759,7 @@ const DigitTradingLabInner = () => {
                     settledProfits[strategy.id] = profit;
                     settledContracts[strategy.id] = settledContract;
                     const isWin = profit > 0;
+                    playSettlementSound(profit, settlementSoundsEnabledRef.current);
                     if (settledContract) {
                         emitContract({
                             ...settledContract,
@@ -4015,6 +4036,7 @@ const DigitTradingLabInner = () => {
                 const latestConfig = configsRef.current[ct];
                 const latestSession = sessionsRef.current[ct];
                 const isWin = profit > 0;
+                playSettlementSound(profit, settlementSoundsEnabledRef.current);
 
                 // Process the settled result before changing continuous state or scheduling.
                 const settlementBalance = parseFloat(client.balance) || 0;
@@ -5494,6 +5516,8 @@ const DigitTradingLabInner = () => {
                     setBarrierMode={setBarrierMode}
                     barrierRank={barrierRank}
                     setBarrierRank={setBarrierRank}
+                    settlementSoundsEnabled={settlementSoundsEnabled}
+                    setSettlementSoundsEnabled={setSettlementSoundsEnabled}
                     mdEntryCondition={configs.matches_differs.entryCondition}
                 />
 
@@ -5845,6 +5869,8 @@ type ConfigProps = {
     setBarrierMode: (m: BarrierMode) => void;
     barrierRank: PercentageRank;
     setBarrierRank: (r: PercentageRank) => void;
+    settlementSoundsEnabled: boolean;
+    setSettlementSoundsEnabled: (enabled: boolean) => void;
     mdEntryCondition?: string; // matches/differs entry condition — controls barrier visibility
 };
 
@@ -5853,7 +5879,7 @@ const BARRIER_MODE_OPTIONS: { value: BarrierMode; label: string }[] = [
     { value: 'ranked', label: 'Ranked Digit' },
 ];
 
-const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount, barrier, setBarrier, barrierMode, setBarrierMode, barrierRank, setBarrierRank, mdEntryCondition }: ConfigProps) => {
+const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount, barrier, setBarrier, barrierMode, setBarrierMode, barrierRank, setBarrierRank, settlementSoundsEnabled, setSettlementSoundsEnabled, mdEntryCondition }: ConfigProps) => {
     const [open, setOpen] = useState(false);
     const ref = useRef<HTMLDivElement>(null);
     const [localTick, setLocalTick] = useState(tickCount.toString());
@@ -5953,6 +5979,18 @@ const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount,
                         />
                     </div>
                 )}
+                <div className='dtl__config-field dtl__config-field--settlement-sounds'>
+                    <div className='dtl__settlement-sound-copy'>
+                        <Text size='xs' color='less-prominent'>Settlement Sounds</Text>
+                        <Text size='xxs' color='less-prominent'>Play the existing win or loss sound after a trade settles.</Text>
+                    </div>
+                    <ToggleSwitch
+                        id='dtl-settlement-sounds'
+                        name='Settlement sounds'
+                        is_enabled={settlementSoundsEnabled}
+                        handleToggle={() => setSettlementSoundsEnabled(!settlementSoundsEnabled)}
+                    />
+                </div>
             </div>
         </CollapsibleCard>
     );

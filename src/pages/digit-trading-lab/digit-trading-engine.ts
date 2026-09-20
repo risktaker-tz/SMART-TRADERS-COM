@@ -1759,6 +1759,13 @@ export function getDerivContractType(prediction: PredictionSide): string {
     return PREDICTION_TO_CONTRACT[prediction];
 }
 
+export type SettlementSoundId = 'earned-money' | 'error';
+
+export function getSettlementSoundId(profit: number, enabled: boolean): SettlementSoundId | null {
+    if (!enabled || !Number.isFinite(profit) || profit === 0) return null;
+    return profit > 0 ? 'earned-money' : 'error';
+}
+
 // ───────────── LocalStorage helpers ─────────────
 const STORAGE_KEY = 'digit_trading_lab_config';
 
@@ -1969,7 +1976,7 @@ export function saveConfig(contractType: DigitContractType, config: ContractType
     } catch { /* silent */ }
 }
 
-export function saveAnalysisPrefs(data: { contractType: DigitContractType; tickCount: number; barrier: number; barrierMode?: BarrierMode; barrierRank?: string }): void {
+export function saveAnalysisPrefs(data: { contractType: DigitContractType; tickCount: number; barrier: number; barrierMode?: BarrierMode; barrierRank?: string; settlementSoundsEnabled?: boolean }): void {
     try {
         const raw = localStorage.getItem(STORAGE_KEY);
         let existing: Record<string, unknown> = {};

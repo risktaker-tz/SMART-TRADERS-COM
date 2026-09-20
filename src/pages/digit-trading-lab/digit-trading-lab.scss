@@ -4,6 +4,8 @@
 // SCROLLABLE WRAPPER — overrides parent .dc-tabs__content overflow:hidden
 // ═══════════════════════════════════════════════════════════════
 .dtl__scroll-wrap {
+    width: 100%;
+    min-width: 0;
     height: var(--tab-content-height, calc(100svh - 16.6rem));
     overflow-y: auto;
     overflow-x: hidden;
@@ -182,6 +184,24 @@
         gap: 0.35rem;
         min-width: 140px;
         flex: 1;
+
+        &--settlement-sounds {
+            flex-direction: row;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.8rem;
+            min-width: 220px;
+
+            .dc-toggle-switch__label {
+                flex: 0 0 auto;
+                margin: 0;
+            }
+        }
+    }
+
+    &__settlement-sound-copy {
+        display: grid;
+        gap: 0.2rem;
     }
 
     &__input {
