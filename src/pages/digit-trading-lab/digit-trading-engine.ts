@@ -504,9 +504,25 @@ export const ENTRY_CONDITION_OPTIONS: { value: EntryCondition; label: string; de
     { value: 'second_least_to_least', label: '2nd Least → Least Digit', description: 'Wait for the second-least digit to become least after a 2-point distribution drop' },
 ];
 
+// Duration limits specific to the Rise and Fall Tool's Trade Settings.
+// These are independent from the Deriv API's DURATION_UNIT_OPTIONS limits
+// (which apply to the original Rise/Fall contract). The Rise and Fall Tool
+// uses its own limits per the user's specification:
+//   Ticks: 1-10, Seconds: 5-59, Minutes: 1-59, Hours: 1-23, Days: 1-365
+const RISE_FALL_TOOL_DURATION_LIMITS: Record<DurationUnit, { min: number; max: number }> = {
+    't': { min: 1, max: 10 },
+    's': { min: 5, max: 59 },
+    'm': { min: 1, max: 59 },
+    'h': { min: 1, max: 23 },
+    'd': { min: 1, max: 365 },
+};
+
 export function getDurationLimits(ct: DigitContractType, unit?: DurationUnit): { min: number; max: number } {
     if (ct === 'only_ups_downs') return { min: 2, max: 5 };
-    if ((ct === 'rise_fall' || ct === 'rise_fall_tool') && unit) {
+    if (ct === 'rise_fall_tool' && unit) {
+        return RISE_FALL_TOOL_DURATION_LIMITS[unit] || { min: 1, max: 10 };
+    }
+    if (ct === 'rise_fall' && unit) {
         const opt = DURATION_UNIT_OPTIONS.find(o => o.value === unit);
         return opt ? { min: opt.min, max: opt.max } : { min: 1, max: 10 };
     }

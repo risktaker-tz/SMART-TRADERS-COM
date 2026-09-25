@@ -6036,23 +6036,11 @@ const DigitTradingLabInner = () => {
                                                 label='Interval Value'
                                                 hint='Synchronization interval'
                                                 value={configs.rise_fall_tool.purchaseTimingValue}
-                                                onChange={v => {
-                                                    const unit = configs.rise_fall_tool.purchaseTimingUnit;
-                                                    const min = unit === 't' ? 1 : unit === 's' ? 5 : 1;
-                                                    const max = unit === 't' ? 10 : unit === 's' ? 59 : unit === 'm' ? 59 : unit === 'h' ? 23 : 365;
-                                                    updateConfig('rise_fall_tool', {
-                                                        ...configs.rise_fall_tool,
-                                                        purchaseTimingValue: Math.max(min, Math.min(max, Math.round(v))),
-                                                    });
-                                                }}
-                                                min={(() => {
-                                                    const u = configs.rise_fall_tool.purchaseTimingUnit;
-                                                    return u === 't' ? 1 : u === 's' ? 5 : 1;
-                                                })()}
-                                                max={(() => {
-                                                    const u = configs.rise_fall_tool.purchaseTimingUnit;
-                                                    return u === 't' ? 10 : u === 's' ? 59 : u === 'm' ? 59 : u === 'h' ? 23 : 365;
-                                                })()}
+                                                onChange={v => updateConfig('rise_fall_tool', {
+                                                    ...configs.rise_fall_tool,
+                                                    purchaseTimingValue: Math.max(1, Math.round(v)),
+                                                })}
+                                                min={1}
                                                 step={1}
                                             />
                                         </div>
