@@ -5968,51 +5968,54 @@ const DigitTradingLabInner = () => {
                             serverTimeEpoch={serverTimeEpoch}
                         />
                         <CollapsibleCard title='Purchase Timing' defaultOpen>
-                            <div className='dtl__config-row'>
-                                <label className='dtl__config-label'>Timing</label>
-                                <select
-                                    className='dtl__config-select'
-                                    value={configs.rise_fall_tool.purchaseTimingMode}
-                                    onChange={e => updateConfig('rise_fall_tool', {
-                                        ...configs.rise_fall_tool,
-                                        purchaseTimingMode: e.target.value as PurchaseTimingMode,
-                                    })}
-                                >
-                                    <option value='beginning'>Beginning</option>
-                                    <option value='immediate'>Immediate</option>
-                                    <option value='ending'>Ending</option>
-                                </select>
-                            </div>
-                            {configs.rise_fall_tool.purchaseTimingMode !== 'immediate' && (
-                                <div className='dtl__config-row'>
-                                    <label className='dtl__config-label'>Interval</label>
-                                    <input
-                                        type='number'
-                                        className='dtl__config-input'
-                                        min={1}
-                                        max={365}
-                                        value={configs.rise_fall_tool.purchaseTimingValue}
-                                        onChange={e => updateConfig('rise_fall_tool', {
+                            <div className='dtl__config'>
+                                <div className='dtl__config-field'>
+                                    <DropdownField
+                                        label='Timing'
+                                        hint='When the next purchase may begin'
+                                        value={configs.rise_fall_tool.purchaseTimingMode}
+                                        options={[
+                                            { value: 'beginning', label: 'Beginning' },
+                                            { value: 'immediate', label: 'Immediate' },
+                                            { value: 'ending', label: 'Ending' },
+                                        ]}
+                                        onChange={v => updateConfig('rise_fall_tool', {
                                             ...configs.rise_fall_tool,
-                                            purchaseTimingValue: Math.max(1, Math.min(365, Number(e.target.value) || 1)),
+                                            purchaseTimingMode: v as PurchaseTimingMode,
                                         })}
                                     />
-                                    <select
-                                        className='dtl__config-select'
-                                        value={configs.rise_fall_tool.purchaseTimingUnit}
-                                        onChange={e => updateConfig('rise_fall_tool', {
-                                            ...configs.rise_fall_tool,
-                                            purchaseTimingUnit: e.target.value as PurchaseTimingUnit,
-                                        })}
-                                    >
-                                        <option value='t'>Ticks</option>
-                                        <option value='s'>Seconds</option>
-                                        <option value='m'>Minutes</option>
-                                        <option value='h'>Hours</option>
-                                        <option value='d'>Days</option>
-                                    </select>
                                 </div>
-                            )}
+                                {configs.rise_fall_tool.purchaseTimingMode !== 'immediate' && (
+                                    <>
+                                        <div className='dtl__config-field'>
+                                            <NumberField
+                                                label='Interval Value'
+                                                hint='Synchronization interval'
+                                                value={configs.rise_fall_tool.purchaseTimingValue}
+                                                onChange={v => updateConfig('rise_fall_tool', {
+                                                    ...configs.rise_fall_tool,
+                                                    purchaseTimingValue: Math.max(1, Math.min(365, Math.round(v))),
+                                                })}
+                                                min={1}
+                                                max={365}
+                                                step={1}
+                                            />
+                                        </div>
+                                        <div className='dtl__config-field'>
+                                            <DropdownField
+                                                label='Interval Unit'
+                                                hint='Time unit for the synchronization interval'
+                                                value={configs.rise_fall_tool.purchaseTimingUnit}
+                                                options={DURATION_UNIT_OPTIONS.map(o => ({ value: o.value, label: o.label }))}
+                                                onChange={v => updateConfig('rise_fall_tool', {
+                                                    ...configs.rise_fall_tool,
+                                                    purchaseTimingUnit: v as PurchaseTimingUnit,
+                                                })}
+                                            />
+                                        </div>
+                                    </>
+                                )}
+                            </div>
                         </CollapsibleCard>
                     </>
                 )}
