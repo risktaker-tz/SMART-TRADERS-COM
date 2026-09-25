@@ -5722,6 +5722,16 @@ const DigitTradingLabInner = () => {
         if (ct === 'strategy_builder') setStrategyJournal([]);
     }, [stopTrading, updateSession]);
 
+    if (isLoading) {
+        return (
+            <div className='dtl'>
+                <CollapsibleCard title='Trading Lab'>
+                    <div className='dtl__loading'><Text size='xs' color='less-prominent'>Loading ticks...</Text></div>
+                </CollapsibleCard>
+            </div>
+        );
+    }
+
     // Server time epoch for countdown (updates every second via MobX reaction)
     const serverTimeEpoch = common?.server_time?.unix() ?? null;
     const selectedExecutionStrategies = getSelectedExecutionStrategies(strategies, strategyExecutionSettings);
@@ -5736,11 +5746,6 @@ const DigitTradingLabInner = () => {
     return (
         <div className='dtl__scroll-wrap'>
             <div className='dtl'>
-                {isLoading && (
-                    <div className='dtl__loading'>
-                        <Text size='xs' color='less-prominent'>Loading ticks...</Text>
-                    </div>
-                )}
                 <ConfigSection
                     contractType={contractType}
                     setContractType={setContractType}
