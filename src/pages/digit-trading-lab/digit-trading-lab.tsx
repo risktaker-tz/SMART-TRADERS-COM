@@ -83,6 +83,8 @@ import {
     MM_TYPE_OPTIONS,
     MmType,
     PredictionSide,
+    PurchaseTimingMode,
+    PurchaseTimingUnit,
     processTradeResult,
     purchaseDigitContract,
     purchaseDigitContractsBatch,
@@ -664,6 +666,7 @@ const DigitTradingLabInner = () => {
         matches_differs: { expiryEpoch: null, isTicks: true },
         matches_tool: { expiryEpoch: null, isTicks: true },
         rise_fall: { expiryEpoch: null, isTicks: true },
+        rise_fall_tool: { expiryEpoch: null, isTicks: true },
         only_ups_downs: { expiryEpoch: null, isTicks: true },
         strategy_builder: { expiryEpoch: null, isTicks: true },
     });
@@ -731,6 +734,7 @@ const DigitTradingLabInner = () => {
         matches_differs: { ...DEFAULT_SESSION },
         matches_tool: { ...DEFAULT_SESSION },
         rise_fall: { ...DEFAULT_SESSION },
+        rise_fall_tool: { ...DEFAULT_SESSION },
         only_ups_downs: { ...DEFAULT_SESSION },
         strategy_builder: { ...DEFAULT_SESSION },
     });
@@ -757,6 +761,7 @@ const DigitTradingLabInner = () => {
         matches_differs: -1,
         matches_tool: -1,
         rise_fall: -1,
+        rise_fall_tool: -1,
         only_ups_downs: -1,
         strategy_builder: -1,
     });
@@ -768,6 +773,7 @@ const DigitTradingLabInner = () => {
         matches_differs: 0,
         matches_tool: 0,
         rise_fall: 0,
+        rise_fall_tool: 0,
         only_ups_downs: 0,
         strategy_builder: 0,
     });
@@ -793,6 +799,7 @@ const DigitTradingLabInner = () => {
         matches_differs: false,
         matches_tool: false,
         rise_fall: false,
+        rise_fall_tool: false,
         only_ups_downs: false,
         strategy_builder: false,
     });
@@ -804,6 +811,7 @@ const DigitTradingLabInner = () => {
         matches_differs: false,
         matches_tool: false,
         rise_fall: false,
+        rise_fall_tool: false,
         only_ups_downs: false,
         strategy_builder: false,
     });
@@ -815,6 +823,7 @@ const DigitTradingLabInner = () => {
         matches_differs: -1,
         matches_tool: -1,
         rise_fall: -1,
+        rise_fall_tool: -1,
         only_ups_downs: -1,
         strategy_builder: -1,
     });
@@ -840,6 +849,7 @@ const DigitTradingLabInner = () => {
         matches_differs: 0,
         matches_tool: 0,
         rise_fall: 0,
+        rise_fall_tool: 0,
         only_ups_downs: 0,
         strategy_builder: 0,
     });
@@ -904,7 +914,7 @@ const DigitTradingLabInner = () => {
         over_under: null,
         over_under_tool: null,
         even_odd_tool: null,
-        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
+        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
     });
 
@@ -913,7 +923,7 @@ const DigitTradingLabInner = () => {
         over_under: false,
         over_under_tool: false,
         even_odd_tool: false,
-        even_odd: false, matches_differs: false, matches_tool: false, rise_fall: false, only_ups_downs: false,
+        even_odd: false, matches_differs: false, matches_tool: false, rise_fall: false, rise_fall_tool: false, only_ups_downs: false,
         strategy_builder: false,
     });
 
@@ -921,7 +931,7 @@ const DigitTradingLabInner = () => {
         over_under: 0,
         over_under_tool: 0,
         even_odd_tool: 0,
-        even_odd: 0, matches_differs: 0, matches_tool: 0, rise_fall: 0, only_ups_downs: 0,
+        even_odd: 0, matches_differs: 0, matches_tool: 0, rise_fall: 0, rise_fall_tool: 0, only_ups_downs: 0,
         strategy_builder: 0,
     });
     const runSequenceRef = useRef(0);
@@ -929,7 +939,7 @@ const DigitTradingLabInner = () => {
         over_under: null,
         over_under_tool: null,
         even_odd_tool: null,
-        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
+        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
     });
     const isRunActive = useCallback((ct: DigitContractType, generation: number, runId?: string) => {
@@ -943,21 +953,21 @@ const DigitTradingLabInner = () => {
         over_under: null,
         over_under_tool: null,
         even_odd_tool: null,
-        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
+        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
     });
     const nextTradeDueAtRef = useRef<Record<DigitContractType, number | null>>({
         over_under: null,
         over_under_tool: null,
         even_odd_tool: null,
-        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
+        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
     });
     const runIntervalsRef = useRef<Record<DigitContractType, Set<ReturnType<typeof setInterval>>>>({
         over_under: new Set(),
         over_under_tool: new Set(),
         even_odd_tool: new Set(),
-        even_odd: new Set(), matches_differs: new Set(), matches_tool: new Set(), rise_fall: new Set(),
+        even_odd: new Set(), matches_differs: new Set(), matches_tool: new Set(), rise_fall: new Set(), rise_fall_tool: new Set(),
         only_ups_downs: new Set(), strategy_builder: new Set(),
     });
 
@@ -989,14 +999,14 @@ const DigitTradingLabInner = () => {
         over_under: false,
         over_under_tool: false,
         even_odd_tool: false,
-        even_odd: false, matches_differs: false, matches_tool: false, rise_fall: false, only_ups_downs: false,
+        even_odd: false, matches_differs: false, matches_tool: false, rise_fall: false, rise_fall_tool: false, only_ups_downs: false,
         strategy_builder: false,
     });
     const purchaseInFlightRunIdRef = useRef<Record<DigitContractType, string | null>>({
         over_under: null,
         over_under_tool: null,
         even_odd_tool: null,
-        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
+        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
     });
 
@@ -1029,7 +1039,7 @@ const DigitTradingLabInner = () => {
         over_under: null,
         over_under_tool: null,
         even_odd_tool: null,
-        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, only_ups_downs: null,
+        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
     });
     // For auto-mode: stores the resolved { symbol, barrier } when condition triggers
@@ -3760,6 +3770,41 @@ const DigitTradingLabInner = () => {
             if (strategyResolutionReserved) releaseStrategyReservation();
             return;
         }
+
+        // ─── Rise and Fall Tool: Purchase Timing gate ───
+        // Independent from Purchase Duration. Controls WHEN the next purchase
+        // may begin. Beginning/Ending modes synchronize to interval boundaries.
+        // Immediate mode has no synchronization wait.
+        if (ct === 'rise_fall_tool' && config.purchaseTimingMode !== 'immediate') {
+            const timingMs = Date.now();
+            const intervalSeconds =
+                config.purchaseTimingUnit === 't' ? 0 :
+                config.purchaseTimingUnit === 's' ? 1 :
+                config.purchaseTimingUnit === 'm' ? 60 :
+                config.purchaseTimingUnit === 'h' ? 3600 :
+                config.purchaseTimingUnit === 'd' ? 86400 : 60;
+            if (intervalSeconds > 0) {
+                const totalInterval = intervalSeconds * config.purchaseTimingValue;
+                const secondsIntoInterval = (timingMs / 1000) % totalInterval;
+                const isAtBeginning = secondsIntoInterval < 1; // within first second of interval
+                const secondsToEnd = totalInterval - secondsIntoInterval;
+                const isAtEnding = secondsToEnd < 1; // within last second of interval
+                if (config.purchaseTimingMode === 'beginning' && !isAtBeginning) {
+                    if (strategyResolutionReserved) releaseStrategyReservation();
+                    // Reschedule for the next boundary
+                    const msToNext = Math.ceil((totalInterval - secondsIntoInterval) * 1000);
+                    scheduleTrade(ct, generation, msToNext);
+                    return;
+                }
+                if (config.purchaseTimingMode === 'ending' && !isAtEnding) {
+                    if (strategyResolutionReserved) releaseStrategyReservation();
+                    const msToEnd = Math.ceil(secondsToEnd * 1000);
+                    scheduleTrade(ct, generation, msToEnd);
+                    return;
+                }
+            }
+        }
+
         const strategyExecutionKey = triggeredStrategy && triggeredStrategySignalKey
             ? `${triggeredStrategy.id}:${triggeredStrategySignalKey}`
             : '';
@@ -5900,6 +5945,75 @@ const DigitTradingLabInner = () => {
                             contractInfo={activeContractRef.current.rise_fall}
                             serverTimeEpoch={serverTimeEpoch}
                         />
+                    </>
+                )}
+                {contractType === 'rise_fall_tool' && (
+                    <>
+                        <RiseFallPanel quotes={quotes} tickCount={tickCount} />
+                        <TradingPanel
+                            contractType='rise_fall_tool'
+                            config={configs.rise_fall_tool}
+                            session={sessions.rise_fall_tool}
+                            updateConfig={updateConfig}
+                            startTrading={startTrading}
+                            stopTrading={stopTrading}
+                            resetSession={resetSession}
+                            predictionOptions={[
+                                { value: 'rise' as PredictionSide, label: 'Rise' },
+                                { value: 'fall' as PredictionSide, label: 'Fall' },
+                            ]}
+                            panelLabel='Rise and Fall Tool'
+                            panelColor='#3b82f6'
+                            contractInfo={activeContractRef.current.rise_fall_tool}
+                            serverTimeEpoch={serverTimeEpoch}
+                        />
+                        <CollapsibleCard title='Purchase Timing' defaultOpen>
+                            <div className='dtl__config-row'>
+                                <label className='dtl__config-label'>Timing</label>
+                                <select
+                                    className='dtl__config-select'
+                                    value={configs.rise_fall_tool.purchaseTimingMode}
+                                    onChange={e => updateConfig('rise_fall_tool', {
+                                        ...configs.rise_fall_tool,
+                                        purchaseTimingMode: e.target.value as PurchaseTimingMode,
+                                    })}
+                                >
+                                    <option value='beginning'>Beginning</option>
+                                    <option value='immediate'>Immediate</option>
+                                    <option value='ending'>Ending</option>
+                                </select>
+                            </div>
+                            {configs.rise_fall_tool.purchaseTimingMode !== 'immediate' && (
+                                <div className='dtl__config-row'>
+                                    <label className='dtl__config-label'>Interval</label>
+                                    <input
+                                        type='number'
+                                        className='dtl__config-input'
+                                        min={1}
+                                        max={365}
+                                        value={configs.rise_fall_tool.purchaseTimingValue}
+                                        onChange={e => updateConfig('rise_fall_tool', {
+                                            ...configs.rise_fall_tool,
+                                            purchaseTimingValue: Math.max(1, Math.min(365, Number(e.target.value) || 1)),
+                                        })}
+                                    />
+                                    <select
+                                        className='dtl__config-select'
+                                        value={configs.rise_fall_tool.purchaseTimingUnit}
+                                        onChange={e => updateConfig('rise_fall_tool', {
+                                            ...configs.rise_fall_tool,
+                                            purchaseTimingUnit: e.target.value as PurchaseTimingUnit,
+                                        })}
+                                    >
+                                        <option value='t'>Ticks</option>
+                                        <option value='s'>Seconds</option>
+                                        <option value='m'>Minutes</option>
+                                        <option value='h'>Hours</option>
+                                        <option value='d'>Days</option>
+                                    </select>
+                                </div>
+                            )}
+                        </CollapsibleCard>
                     </>
                 )}
                 {contractType === 'only_ups_downs' && (
@@ -10352,7 +10466,7 @@ const FixedEntryPointEditor: React.FC<{
     onChange: (entryPoint: ContractTypeConfig['entryPoint']) => void;
 }> = ({ contractType, config, onChange }) => {
     const entry = config.entryPoint;
-    const directionalContract = contractType === 'rise_fall' || contractType === 'only_ups_downs';
+    const directionalContract = contractType === 'rise_fall' || contractType === 'rise_fall_tool' || contractType === 'only_ups_downs';
     const digitBarrierContract = contractType === 'over_under' || contractType === 'matches_differs';
     const parityContract = contractType === 'even_odd';
     const compatibleSource: FixedEntryPointSource = directionalContract && (entry.source === 'digits' || entry.source === 'percentage')
@@ -10651,8 +10765,8 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                         <NumberField label='Trade Limit' hint='Maximum settled trades; 0 means unlimited' value={config.tradeLimit} onChange={v => updateConfig(contractType, { tradeLimit: Math.round(v) })} min={0} step={1} />
                         {!hideDuration && (
                             <NumberField
-                                label={contractType === 'rise_fall' ? 'Duration' : 'Duration (ticks)'}
-                                hint={contractType === 'rise_fall' ? `Duration per contract (1-${getDurationLimits(contractType, config.durationUnit).max})` : 'Ticks per contract (1-10)'}
+                                label={contractType === 'rise_fall' || contractType === 'rise_fall_tool' ? 'Duration' : 'Duration (ticks)'}
+                                hint={contractType === 'rise_fall' || contractType === 'rise_fall_tool' ? `Duration per contract (1-${getDurationLimits(contractType, config.durationUnit).max})` : 'Ticks per contract (1-10)'}
                                 value={config.purchaseDuration}
                                 onChange={v => {
                                     const limits = getDurationLimits(contractType, config.durationUnit);
@@ -10663,7 +10777,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 step={1}
                             />
                         )}
-                        {!hideDuration && contractType === 'rise_fall' && (
+                        {!hideDuration && (contractType === 'rise_fall' || contractType === 'rise_fall_tool') && (
                             <DropdownField
                                 label='Duration Unit'
                                 hint='Time unit for contract duration'

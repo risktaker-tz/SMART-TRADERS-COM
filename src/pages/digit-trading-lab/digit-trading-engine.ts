@@ -24,7 +24,8 @@ import {
 export type DigitContractType =
     | 'over_under' | 'over_under_tool'
     | 'even_odd' | 'even_odd_tool'
-    | 'matches_differs' | 'matches_tool' | 'rise_fall' | 'only_ups_downs' | 'strategy_builder';
+    | 'matches_differs' | 'matches_tool'
+    | 'rise_fall' | 'rise_fall_tool' | 'only_ups_downs' | 'strategy_builder';
 export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'compound_win' | 'compound_loss' | 'cwr';
 export type CwrRecoveryMode = 'none' | 'martingale' | 'add_fixed' | 'percentage_balance';
 export type TickSpeed = 'normal' | 'medium' | 'fast';
@@ -64,6 +65,12 @@ export interface FixedEntryPointConfig {
     analysisWindowSeconds: number;
 }
 export type DurationUnit = 't' | 's' | 'm' | 'h' | 'd';
+
+// ─── Rise and Fall Tool: Purchase Timing ───
+// Controls WHEN the next automated purchase may begin. Independent from
+// Purchase Duration (HOW LONG the contract lasts).
+export type PurchaseTimingMode = 'beginning' | 'immediate' | 'ending';
+export type PurchaseTimingUnit = DurationUnit; // reuse same units (t/s/m/h/d)
 export type ActivationTrigger = 'loss' | 'win' | 'recovery_win' | 'drawdown' | 'total_trades' | 'profit_target';
 export type ResetStakeTrigger = 'win' | 'loss' | 'profit_gte';
 export type ResetStakeProfitMode = 'base_stake' | 'custom';
@@ -139,6 +146,12 @@ export interface ContractTypeConfig {
     evenOddMarketGroups: Record<string, boolean>;
     evenOddMarkets: Record<string, boolean>;
     evenOddAutoDurations: Record<string, number>;
+    // ─── Rise and Fall Tool: Purchase Timing ───
+    // Controls WHEN the next automated purchase may begin.
+    // Independent from Purchase Duration (purchaseDuration / durationUnit).
+    purchaseTimingMode: PurchaseTimingMode;
+    purchaseTimingValue: number;
+    purchaseTimingUnit: PurchaseTimingUnit;
 }
 
 export interface StrategyMarketSupport {
@@ -263,6 +276,10 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     evenOddMarketGroups: normalizeAutoMarketGroups(),
     evenOddMarkets: {},
     evenOddAutoDurations: { ...DEFAULT_EVEN_ODD_AUTO_DURATIONS },
+    // Rise and Fall Tool: Purchase Timing defaults
+    purchaseTimingMode: 'beginning',
+    purchaseTimingValue: 1,
+    purchaseTimingUnit: 'm',
 };
 
 export const hasExecutionPrediction = (
@@ -489,7 +506,7 @@ export const ENTRY_CONDITION_OPTIONS: { value: EntryCondition; label: string; de
 
 export function getDurationLimits(ct: DigitContractType, unit?: DurationUnit): { min: number; max: number } {
     if (ct === 'only_ups_downs') return { min: 2, max: 5 };
-    if (ct === 'rise_fall' && unit) {
+    if ((ct === 'rise_fall' || ct === 'rise_fall_tool') && unit) {
         const opt = DURATION_UNIT_OPTIONS.find(o => o.value === unit);
         return opt ? { min: opt.min, max: opt.max } : { min: 1, max: 10 };
     }
@@ -1899,6 +1916,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             matches_differs: mergeStoredConfig(),
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 3 }),
+            rise_fall_tool: mergeStoredConfig(undefined, { purchaseDuration: 3 }),
             only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
             strategy_builder: mergeStoredConfig(),
         };
@@ -1929,6 +1947,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             matches_differs: mergeStoredConfig(parsed.matches_differs),
             matches_tool: mergeStoredConfig(parsed.matches_tool, { prediction: 'matches', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(parsed.rise_fall, { purchaseDuration: 3 }),
+            rise_fall_tool: mergeStoredConfig(parsed.rise_fall_tool, { purchaseDuration: 3 }),
             only_ups_downs: mergeStoredConfig(parsed.only_ups_downs, { purchaseDuration: 2 }),
             strategy_builder: mergeStoredConfig(parsed.strategy_builder),
         };
@@ -1959,6 +1978,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             matches_differs: mergeStoredConfig(),
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 3 }),
+            rise_fall_tool: mergeStoredConfig(undefined, { purchaseDuration: 3 }),
             only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
             strategy_builder: mergeStoredConfig(),
         };

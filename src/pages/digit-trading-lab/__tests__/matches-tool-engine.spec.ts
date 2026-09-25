@@ -33,6 +33,7 @@ describe('Trading Lab Matches Tool', () => {
             'matches_differs',
             'matches_tool',
             'rise_fall',
+            'rise_fall_tool',
             'only_ups_downs',
             'strategy_builder',
         ]);
