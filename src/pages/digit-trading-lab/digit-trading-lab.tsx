@@ -3788,9 +3788,9 @@ const DigitTradingLabInner = () => {
             if (intervalSeconds > 0) {
                 const totalInterval = intervalSeconds * config.purchaseTimingValue;
                 const secondsIntoInterval = (timingMs / 1000) % totalInterval;
-                const isAtBeginning = secondsIntoInterval < 1;
+                const isAtBeginning = secondsIntoInterval < 2; // within first 2 seconds of interval (timer tolerance)
                 const secondsToEnd = totalInterval - secondsIntoInterval;
-                const isAtEnding = secondsToEnd < 1;
+                const isAtEnding = secondsToEnd < 2; // within last 2 seconds of interval (timer tolerance)
                 const unitLabel = config.purchaseTimingUnit === 's' ? 'second'
                     : config.purchaseTimingUnit === 'm' ? 'minute'
                     : config.purchaseTimingUnit === 'h' ? 'hour'
@@ -3800,9 +3800,11 @@ const DigitTradingLabInner = () => {
                     if (strategyResolutionReserved) releaseStrategyReservation();
                     const msToNext = Math.ceil((totalInterval - secondsIntoInterval) * 1000);
                     const secondsToNext = Math.ceil(msToNext / 1000);
-                    // Emit initial countdown to journal as info (not SELL)
-                    safeEmit('ui.log.notify', { message: `Purchase Timing (${intervalLabel}, beginning): next boundary in ${secondsToNext}s.` });
-                    // Start a 1-second countdown interval (same pattern as Bot Builder)
+                    const replaceKey = `purchase-timing-countdown:${ct}`;
+                    // Emit initial countdown to journal — uses replace_key so the same line
+                    // updates in place (no stacking of duplicate messages).
+                    safeEmit('ui.log.notify', { message: `Purchase Timing (${intervalLabel}, beginning): next boundary in ${secondsToNext}s.`, replace_key: replaceKey });
+                    // Start a 1-second countdown interval that updates the SAME journal line
                     let countdownSecs = secondsToNext;
                     const timingCountdown = setInterval(() => {
                         countdownSecs -= 1;
@@ -3811,7 +3813,7 @@ const DigitTradingLabInner = () => {
                             runIntervalsRef.current[ct].delete(timingCountdown);
                             return;
                         }
-                        safeEmit('ui.log.notify', { message: `Purchase Timing (${intervalLabel}, beginning): next boundary in ${countdownSecs}s.` });
+                        safeEmit('ui.log.notify', { message: `Purchase Timing (${intervalLabel}, beginning): next boundary in ${countdownSecs}s.`, replace_key: replaceKey });
                     }, 1000);
                     runIntervalsRef.current[ct].add(timingCountdown);
                     scheduleTrade(ct, generation, msToNext);
@@ -3821,9 +3823,11 @@ const DigitTradingLabInner = () => {
                     if (strategyResolutionReserved) releaseStrategyReservation();
                     const msToEnd = Math.ceil(secondsToEnd * 1000);
                     const secondsToEndRounded = Math.ceil(msToEnd / 1000);
-                    // Emit initial countdown to journal as info (not SELL)
-                    safeEmit('ui.log.notify', { message: `Purchase Timing (${intervalLabel}, ending): interval ends in ${secondsToEndRounded}s.` });
-                    // Start a 1-second countdown interval (same pattern as Bot Builder)
+                    const replaceKey = `purchase-timing-countdown:${ct}`;
+                    // Emit initial countdown to journal — uses replace_key so the same line
+                    // updates in place (no stacking of duplicate messages).
+                    safeEmit('ui.log.notify', { message: `Purchase Timing (${intervalLabel}, ending): interval ends in ${secondsToEndRounded}s.`, replace_key: replaceKey });
+                    // Start a 1-second countdown interval that updates the SAME journal line
                     let countdownSecs = secondsToEndRounded;
                     const timingCountdown = setInterval(() => {
                         countdownSecs -= 1;
@@ -3832,7 +3836,7 @@ const DigitTradingLabInner = () => {
                             runIntervalsRef.current[ct].delete(timingCountdown);
                             return;
                         }
-                        safeEmit('ui.log.notify', { message: `Purchase Timing (${intervalLabel}, ending): interval ends in ${countdownSecs}s.` });
+                        safeEmit('ui.log.notify', { message: `Purchase Timing (${intervalLabel}, ending): interval ends in ${countdownSecs}s.`, replace_key: replaceKey });
                     }, 1000);
                     runIntervalsRef.current[ct].add(timingCountdown);
                     scheduleTrade(ct, generation, msToEnd);
