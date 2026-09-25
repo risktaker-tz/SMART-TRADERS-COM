@@ -3800,10 +3800,8 @@ const DigitTradingLabInner = () => {
                     if (strategyResolutionReserved) releaseStrategyReservation();
                     const msToNext = Math.ceil((totalInterval - secondsIntoInterval) * 1000);
                     const secondsToNext = Math.ceil(msToNext / 1000);
-                    // Emit initial countdown to journal
-                    emitToJournal(LogTypes.SELL, {
-                        message: `Purchase Timing (${intervalLabel}, beginning): next boundary in ${secondsToNext}s.`,
-                    });
+                    // Emit initial countdown to journal as info (not SELL)
+                    safeEmit('ui.log.notify', { message: `Purchase Timing (${intervalLabel}, beginning): next boundary in ${secondsToNext}s.` });
                     // Start a 1-second countdown interval (same pattern as Bot Builder)
                     let countdownSecs = secondsToNext;
                     const timingCountdown = setInterval(() => {
@@ -3813,9 +3811,7 @@ const DigitTradingLabInner = () => {
                             runIntervalsRef.current[ct].delete(timingCountdown);
                             return;
                         }
-                        emitToJournal(LogTypes.SELL, {
-                            message: `Purchase Timing (${intervalLabel}, beginning): next boundary in ${countdownSecs}s.`,
-                        });
+                        safeEmit('ui.log.notify', { message: `Purchase Timing (${intervalLabel}, beginning): next boundary in ${countdownSecs}s.` });
                     }, 1000);
                     runIntervalsRef.current[ct].add(timingCountdown);
                     scheduleTrade(ct, generation, msToNext);
@@ -3825,10 +3821,8 @@ const DigitTradingLabInner = () => {
                     if (strategyResolutionReserved) releaseStrategyReservation();
                     const msToEnd = Math.ceil(secondsToEnd * 1000);
                     const secondsToEndRounded = Math.ceil(msToEnd / 1000);
-                    // Emit initial countdown to journal
-                    emitToJournal(LogTypes.SELL, {
-                        message: `Purchase Timing (${intervalLabel}, ending): interval ends in ${secondsToEndRounded}s.`,
-                    });
+                    // Emit initial countdown to journal as info (not SELL)
+                    safeEmit('ui.log.notify', { message: `Purchase Timing (${intervalLabel}, ending): interval ends in ${secondsToEndRounded}s.` });
                     // Start a 1-second countdown interval (same pattern as Bot Builder)
                     let countdownSecs = secondsToEndRounded;
                     const timingCountdown = setInterval(() => {
@@ -3838,9 +3832,7 @@ const DigitTradingLabInner = () => {
                             runIntervalsRef.current[ct].delete(timingCountdown);
                             return;
                         }
-                        emitToJournal(LogTypes.SELL, {
-                            message: `Purchase Timing (${intervalLabel}, ending): interval ends in ${countdownSecs}s.`,
-                        });
+                        safeEmit('ui.log.notify', { message: `Purchase Timing (${intervalLabel}, ending): interval ends in ${countdownSecs}s.` });
                     }, 1000);
                     runIntervalsRef.current[ct].add(timingCountdown);
                     scheduleTrade(ct, generation, msToEnd);
