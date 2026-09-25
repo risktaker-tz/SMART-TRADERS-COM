@@ -3775,6 +3775,8 @@ const DigitTradingLabInner = () => {
         // Independent from Purchase Duration. Controls WHEN the next purchase
         // may begin. Beginning/Ending modes synchronize to interval boundaries.
         // Immediate mode has no synchronization wait.
+        // A live countdown is published to the journal each second (same pattern
+        // as the Bot Builder Synchronized Entry's publishCandleOpenMonitorCountdown).
         if (ct === 'rise_fall_tool' && config.purchaseTimingMode !== 'immediate') {
             const timingMs = Date.now();
             const intervalSeconds =
@@ -3786,23 +3788,36 @@ const DigitTradingLabInner = () => {
             if (intervalSeconds > 0) {
                 const totalInterval = intervalSeconds * config.purchaseTimingValue;
                 const secondsIntoInterval = (timingMs / 1000) % totalInterval;
-                const isAtBeginning = secondsIntoInterval < 1; // within first second of interval
+                const isAtBeginning = secondsIntoInterval < 1;
                 const secondsToEnd = totalInterval - secondsIntoInterval;
-                const isAtEnding = secondsToEnd < 1; // within last second of interval
+                const isAtEnding = secondsToEnd < 1;
+                const unitLabel = config.purchaseTimingUnit === 's' ? 'second'
+                    : config.purchaseTimingUnit === 'm' ? 'minute'
+                    : config.purchaseTimingUnit === 'h' ? 'hour'
+                    : config.purchaseTimingUnit === 'd' ? 'day' : 'tick';
+                const intervalLabel = `${config.purchaseTimingValue} ${unitLabel}${config.purchaseTimingValue > 1 ? 's' : ''}`;
                 if (config.purchaseTimingMode === 'beginning' && !isAtBeginning) {
                     if (strategyResolutionReserved) releaseStrategyReservation();
-                    // Reschedule for the next boundary
                     const msToNext = Math.ceil((totalInterval - secondsIntoInterval) * 1000);
                     const secondsToNext = Math.ceil(msToNext / 1000);
-                    const unitLabel = config.purchaseTimingUnit === 's' ? 'second'
-                        : config.purchaseTimingUnit === 'm' ? 'minute'
-                        : config.purchaseTimingUnit === 'h' ? 'hour'
-                        : config.purchaseTimingUnit === 'd' ? 'day' : 'tick';
-                    // Emit countdown to journal — same pattern as Bot Builder
-                    // Synchronized Entry's getSynchronizedSniperCountdownStatus
+                    // Emit initial countdown to journal
                     emitToJournal(LogTypes.SELL, {
-                        message: `Purchase Timing: waiting ${secondsToNext}s for next ${config.purchaseTimingValue}-${unitLabel}${config.purchaseTimingValue > 1 ? 's' : ''} boundary (${config.purchaseTimingMode} mode).`,
+                        message: `Purchase Timing (${intervalLabel}, beginning): next boundary in ${secondsToNext}s.`,
                     });
+                    // Start a 1-second countdown interval (same pattern as Bot Builder)
+                    let countdownSecs = secondsToNext;
+                    const timingCountdown = setInterval(() => {
+                        countdownSecs -= 1;
+                        if (countdownSecs <= 0 || !isRunActive(ct, generation, runId) || contractTypeRef.current !== ct) {
+                            clearInterval(timingCountdown);
+                            runIntervalsRef.current[ct].delete(timingCountdown);
+                            return;
+                        }
+                        emitToJournal(LogTypes.SELL, {
+                            message: `Purchase Timing (${intervalLabel}, beginning): next boundary in ${countdownSecs}s.`,
+                        });
+                    }, 1000);
+                    runIntervalsRef.current[ct].add(timingCountdown);
                     scheduleTrade(ct, generation, msToNext);
                     return;
                 }
@@ -3810,15 +3825,24 @@ const DigitTradingLabInner = () => {
                     if (strategyResolutionReserved) releaseStrategyReservation();
                     const msToEnd = Math.ceil(secondsToEnd * 1000);
                     const secondsToEndRounded = Math.ceil(msToEnd / 1000);
-                    const unitLabel = config.purchaseTimingUnit === 's' ? 'second'
-                        : config.purchaseTimingUnit === 'm' ? 'minute'
-                        : config.purchaseTimingUnit === 'h' ? 'hour'
-                        : config.purchaseTimingUnit === 'd' ? 'day' : 'tick';
-                    // Emit countdown to journal — same pattern as Bot Builder
-                    // Synchronized Entry's getSynchronizedSniperCountdownStatus
+                    // Emit initial countdown to journal
                     emitToJournal(LogTypes.SELL, {
-                        message: `Purchase Timing: waiting ${secondsToEndRounded}s for end of ${config.purchaseTimingValue}-${unitLabel}${config.purchaseTimingValue > 1 ? 's' : ''} interval (ending mode).`,
+                        message: `Purchase Timing (${intervalLabel}, ending): interval ends in ${secondsToEndRounded}s.`,
                     });
+                    // Start a 1-second countdown interval (same pattern as Bot Builder)
+                    let countdownSecs = secondsToEndRounded;
+                    const timingCountdown = setInterval(() => {
+                        countdownSecs -= 1;
+                        if (countdownSecs <= 0 || !isRunActive(ct, generation, runId) || contractTypeRef.current !== ct) {
+                            clearInterval(timingCountdown);
+                            runIntervalsRef.current[ct].delete(timingCountdown);
+                            return;
+                        }
+                        emitToJournal(LogTypes.SELL, {
+                            message: `Purchase Timing (${intervalLabel}, ending): interval ends in ${countdownSecs}s.`,
+                        });
+                    }, 1000);
+                    runIntervalsRef.current[ct].add(timingCountdown);
                     scheduleTrade(ct, generation, msToEnd);
                     return;
                 }
@@ -6012,12 +6036,23 @@ const DigitTradingLabInner = () => {
                                                 label='Interval Value'
                                                 hint='Synchronization interval'
                                                 value={configs.rise_fall_tool.purchaseTimingValue}
-                                                onChange={v => updateConfig('rise_fall_tool', {
-                                                    ...configs.rise_fall_tool,
-                                                    purchaseTimingValue: Math.max(1, Math.min(365, Math.round(v))),
-                                                })}
-                                                min={1}
-                                                max={365}
+                                                onChange={v => {
+                                                    const unit = configs.rise_fall_tool.purchaseTimingUnit;
+                                                    const min = unit === 't' ? 1 : unit === 's' ? 5 : 1;
+                                                    const max = unit === 't' ? 10 : unit === 's' ? 59 : unit === 'm' ? 59 : unit === 'h' ? 23 : 365;
+                                                    updateConfig('rise_fall_tool', {
+                                                        ...configs.rise_fall_tool,
+                                                        purchaseTimingValue: Math.max(min, Math.min(max, Math.round(v))),
+                                                    });
+                                                }}
+                                                min={(() => {
+                                                    const u = configs.rise_fall_tool.purchaseTimingUnit;
+                                                    return u === 't' ? 1 : u === 's' ? 5 : 1;
+                                                })()}
+                                                max={(() => {
+                                                    const u = configs.rise_fall_tool.purchaseTimingUnit;
+                                                    return u === 't' ? 10 : u === 's' ? 59 : u === 'm' ? 59 : u === 'h' ? 23 : 365;
+                                                })()}
                                                 step={1}
                                             />
                                         </div>
