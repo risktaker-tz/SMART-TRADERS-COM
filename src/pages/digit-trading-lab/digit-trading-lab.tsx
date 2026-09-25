@@ -3793,12 +3793,32 @@ const DigitTradingLabInner = () => {
                     if (strategyResolutionReserved) releaseStrategyReservation();
                     // Reschedule for the next boundary
                     const msToNext = Math.ceil((totalInterval - secondsIntoInterval) * 1000);
+                    const secondsToNext = Math.ceil(msToNext / 1000);
+                    const unitLabel = config.purchaseTimingUnit === 's' ? 'second'
+                        : config.purchaseTimingUnit === 'm' ? 'minute'
+                        : config.purchaseTimingUnit === 'h' ? 'hour'
+                        : config.purchaseTimingUnit === 'd' ? 'day' : 'tick';
+                    // Emit countdown to journal — same pattern as Bot Builder
+                    // Synchronized Entry's getSynchronizedSniperCountdownStatus
+                    emitToJournal(LogTypes.SELL, {
+                        message: `Purchase Timing: waiting ${secondsToNext}s for next ${config.purchaseTimingValue}-${unitLabel}${config.purchaseTimingValue > 1 ? 's' : ''} boundary (${config.purchaseTimingMode} mode).`,
+                    });
                     scheduleTrade(ct, generation, msToNext);
                     return;
                 }
                 if (config.purchaseTimingMode === 'ending' && !isAtEnding) {
                     if (strategyResolutionReserved) releaseStrategyReservation();
                     const msToEnd = Math.ceil(secondsToEnd * 1000);
+                    const secondsToEndRounded = Math.ceil(msToEnd / 1000);
+                    const unitLabel = config.purchaseTimingUnit === 's' ? 'second'
+                        : config.purchaseTimingUnit === 'm' ? 'minute'
+                        : config.purchaseTimingUnit === 'h' ? 'hour'
+                        : config.purchaseTimingUnit === 'd' ? 'day' : 'tick';
+                    // Emit countdown to journal — same pattern as Bot Builder
+                    // Synchronized Entry's getSynchronizedSniperCountdownStatus
+                    emitToJournal(LogTypes.SELL, {
+                        message: `Purchase Timing: waiting ${secondsToEndRounded}s for end of ${config.purchaseTimingValue}-${unitLabel}${config.purchaseTimingValue > 1 ? 's' : ''} interval (ending mode).`,
+                    });
                     scheduleTrade(ct, generation, msToEnd);
                     return;
                 }

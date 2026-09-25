@@ -1947,7 +1947,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             matches_differs: mergeStoredConfig(parsed.matches_differs),
             matches_tool: mergeStoredConfig(parsed.matches_tool, { prediction: 'matches', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(parsed.rise_fall, { purchaseDuration: 3 }),
-            rise_fall_tool: mergeStoredConfig(parsed.rise_fall_tool, { purchaseDuration: 1, durationUnit: 'm' }),
+            rise_fall_tool: { ...mergeStoredConfig(parsed.rise_fall_tool, { purchaseDuration: 1, durationUnit: 'm' }), purchaseDuration: 1, durationUnit: 'm' as DurationUnit },
             only_ups_downs: mergeStoredConfig(parsed.only_ups_downs, { purchaseDuration: 2 }),
             strategy_builder: mergeStoredConfig(parsed.strategy_builder),
         };
