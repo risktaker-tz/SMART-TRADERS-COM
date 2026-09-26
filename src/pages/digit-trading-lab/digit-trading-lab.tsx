@@ -269,7 +269,9 @@ import {
     EvenOddCycleSession,
     evaluateEvenOddQualification,
     buildEvenOddScannerCandidates,
+    buildEvenOddGapScannerResults,
     sortEvenOddScannerResults,
+    sortEvenOddGapScannerResults,
     getEvenOddResultKey,
     resolveEvenOddAutoPurchaseResult,
     resolveEvenOddDisplayResult,
@@ -1819,7 +1821,10 @@ const DigitTradingLabInner = () => {
                 if (!active) return;
                 const rawCandidates = Array.from(resultMap.values());
                 evenOddExecutionCandidatesRef.current = rawCandidates;
-                const ranked = sortEvenOddScannerResults(rawCandidates);
+                const gapSortEnabled = configsRef.current.even_odd_tool.evenOddGapScannerEnabled;
+                const ranked = gapSortEnabled
+                    ? sortEvenOddGapScannerResults(rawCandidates)
+                    : sortEvenOddScannerResults(rawCandidates);
                 setEvenOddScannerResults(ranked);
 
                 const currentOverrideKey = evenOddOverrideKeyRef.current;
@@ -1895,12 +1900,28 @@ const DigitTradingLabInner = () => {
             Array.from(resultMap.keys())
                 .filter(key => key.startsWith(`${state.symbol}:`))
                 .forEach(key => resultMap.delete(key));
-            buildEvenOddScannerCandidates(
-                state.symbol,
-                state.displayName,
-                snapshot,
-                configsRef.current.even_odd_tool.evenOddScannerScope
-            ).forEach(result => resultMap.set(getEvenOddResultKey(result), result));
+            const gapEnabled = configsRef.current.even_odd_tool.evenOddGapScannerEnabled;
+            if (gapEnabled) {
+                // Gap scanner mode — EXCLUSIVE replacement of the default ranking.
+                // When ON, only gap-qualified results are emitted for this market;
+                // no fallback to buildEvenOddScannerCandidates.
+                buildEvenOddGapScannerResults(
+                    state.symbol,
+                    state.displayName,
+                    snapshot,
+                    configsRef.current.even_odd_tool.evenOddGap1Max,
+                    configsRef.current.even_odd_tool.evenOddGap2Max,
+                    configsRef.current.even_odd_tool.evenOddGap3Max,
+                    configsRef.current.even_odd_tool.evenOddGap4Max
+                ).forEach(result => resultMap.set(getEvenOddResultKey(result), result));
+            } else {
+                buildEvenOddScannerCandidates(
+                    state.symbol,
+                    state.displayName,
+                    snapshot,
+                    configsRef.current.even_odd_tool.evenOddScannerScope
+                ).forEach(result => resultMap.set(getEvenOddResultKey(result), result));
+            }
             publish();
             return snapshot;
         };
@@ -7604,6 +7625,63 @@ const EvenOddToolWorkspace = ({
                             </div>
                         </MatchesToolFold>
                     </>
+                )}
+            </CollapsibleCard>
+
+            <CollapsibleCard
+                title='Gap Pattern Scanner'
+                subtitle={config.evenOddGapScannerEnabled ? 'Replaces default ranking with Strong Even / Strong Odd pattern' : 'Disabled — default ranking is used'}
+            >
+                <div className='dtl__over-under-toggle-row'>
+                    <label className='dtl__strategy-auto-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.evenOddGapScannerEnabled}
+                            onChange={event => onConfigChange({ evenOddGapScannerEnabled: event.target.checked })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Gap Scanner</span>
+                    </label>
+                </div>
+                {config.evenOddGapScannerEnabled && (
+                    <div className='dtl__mm-row'>
+                        <NumberField
+                            label='Max Gap P1-P2'
+                            hint='Tolerated percentage-point gap between the 1st and 2nd most appearing digits'
+                            value={config.evenOddGap1Max}
+                            onChange={value => onConfigChange({ evenOddGap1Max: Math.max(0, value) })}
+                            min={0}
+                            step={0.01}
+                            suffix='pp'
+                        />
+                        <NumberField
+                            label='Max Gap P2-P3'
+                            hint='Tolerated percentage-point gap between the 2nd and 3rd most appearing digits'
+                            value={config.evenOddGap2Max}
+                            onChange={value => onConfigChange({ evenOddGap2Max: Math.max(0, value) })}
+                            min={0}
+                            step={0.01}
+                            suffix='pp'
+                        />
+                        <NumberField
+                            label='Max Gap P3-P4'
+                            hint='Tolerated percentage-point gap between the 3rd and 4th most appearing digits'
+                            value={config.evenOddGap3Max}
+                            onChange={value => onConfigChange({ evenOddGap3Max: Math.max(0, value) })}
+                            min={0}
+                            step={0.01}
+                            suffix='pp'
+                        />
+                        <NumberField
+                            label='Max Gap P4-P5'
+                            hint='Tolerated percentage-point gap between the 4th and 5th most appearing digits'
+                            value={config.evenOddGap4Max}
+                            onChange={value => onConfigChange({ evenOddGap4Max: Math.max(0, value) })}
+                            min={0}
+                            step={0.01}
+                            suffix='pp'
+                        />
+                    </div>
                 )}
             </CollapsibleCard>
 

@@ -146,6 +146,15 @@ export interface ContractTypeConfig {
     evenOddMarketGroups: Record<string, boolean>;
     evenOddMarkets: Record<string, boolean>;
     evenOddAutoDurations: Record<string, number>;
+    // ─── Even/Odd Tool: Gap Pattern Scanner ───
+    // When enabled, replaces the default scanner ranking with a gap-based
+    // pattern detector (Strong Even / Strong Odd) using P1-P2, P2-P3, P3-P4
+    // and P4-P5 gaps among the top 5 ranked digits.
+    evenOddGapScannerEnabled: boolean;
+    evenOddGap1Max: number; // max gap P1-P2 (percentage points), default 0.23
+    evenOddGap2Max: number; // max gap P2-P3 (percentage points), default 0.23
+    evenOddGap3Max: number; // max gap P3-P4 (percentage points), default 0.23
+    evenOddGap4Max: number; // max gap P4-P5 (percentage points), default 0.23
     // ─── Rise and Fall Tool: Purchase Timing ───
     // Controls WHEN the next automated purchase may begin.
     // Independent from Purchase Duration (purchaseDuration / durationUnit).
@@ -276,6 +285,11 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     evenOddMarketGroups: normalizeAutoMarketGroups(),
     evenOddMarkets: {},
     evenOddAutoDurations: { ...DEFAULT_EVEN_ODD_AUTO_DURATIONS },
+    evenOddGapScannerEnabled: false,
+    evenOddGap1Max: 0.23,
+    evenOddGap2Max: 0.23,
+    evenOddGap3Max: 0.23,
+    evenOddGap4Max: 0.23,
     // Rise and Fall Tool: Purchase Timing defaults
     purchaseTimingMode: 'beginning',
     purchaseTimingValue: 1,

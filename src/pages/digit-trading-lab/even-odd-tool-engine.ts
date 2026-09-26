@@ -103,7 +103,13 @@ export type EvenOddType2Qualification = {
     odd: EvenOddType2SideQualification;
 };
 
-export type EvenOddScannerLabel = 'Qualified' | 'Medium Qualified – Type 2' | 'Near Qualifying' | 'Monitoring';
+export type EvenOddScannerLabel =
+    | 'Qualified'
+    | 'Medium Qualified – Type 2'
+    | 'Near Qualifying'
+    | 'Monitoring'
+    | 'Gap · Strong Even'
+    | 'Gap · Strong Odd';
 
 export type EvenOddScannerResult = {
     symbol: string;
@@ -130,6 +136,9 @@ export type EvenOddScannerResult = {
     type1Side?: EvenOddToolSide | null;
     type2Status?: 'Qualified' | 'Medium Qualified – Type 2' | 'Monitoring';
     type2Side?: EvenOddToolSide | null;
+    // ─── Gap Pattern Scanner extras ───
+    gapStatus?: string;
+    gapStrength?: number;
 };
 
 export type EvenOddExecutionDecision = {
@@ -816,6 +825,130 @@ export const sortEvenOddScannerResults = (results: EvenOddScannerResult[]): Even
         }));
 
     return [...rankedWithLabels, ...monitoring];
+};
+
+// ───────────── Gap Pattern Scanner ─────────────
+//
+// A surgical, optional scanning mode that replaces the default Even/Odd
+// ranking when enabled. For each market's snapshot, the top 5 ranked digits
+// are inspected for the "Strong Even" or "Strong Odd" pattern:
+//
+//   Strong Even: Position 1 = ODD, Position 2 = EVEN, Position 3 = EVEN
+//   Strong Odd:  Position 1 = EVEN, Position 2 = ODD, Position 3 = ODD
+//
+// Position 5 contributes a strength bonus when it matches the prediction side
+// (EVEN for Strong Even, ODD for Strong Odd).
+//
+// All four consecutive gaps among the top 5 (G1=P1-P2, G2=P2-P3, G3=P3-P4,
+// G4=P4-P5) must be ≤ their configured max (with 2-decimal rounding) for the
+// market to qualify. Tighter gaps produce a higher `gapStrength` value.
+
+const roundGap = (value: number): number => Math.round(value * 100) / 100;
+
+export const buildEvenOddGapScannerResults = (
+    symbol: string,
+    displayName: string,
+    snapshot: EvenOddDistributionSnapshot,
+    gap1Max: number,
+    gap2Max: number,
+    gap3Max: number,
+    gap4Max: number
+): EvenOddScannerResult[] => {
+    if (!snapshot.ready || snapshot.percentages.length !== 10) return [];
+    const ranked = rankDigitsByCount(snapshot.counts);
+    if (ranked.length < 5) return [];
+
+    const top5 = ranked.slice(0, 5);
+    const top5Pct = top5.map(d => snapshot.percentages[d]);
+    const [p1, p2, p3, , p5] = top5;
+    const [p1Pct, p2Pct, p3Pct, p4Pct, p5Pct] = top5Pct;
+
+    const g1 = roundGap(p1Pct - p2Pct);
+    const g2 = roundGap(p2Pct - p3Pct);
+    const g3 = roundGap(p3Pct - p4Pct);
+    const g4 = roundGap(p4Pct - p5Pct);
+    // Each gap is independently evaluated against its configured max.
+    if (g1 > gap1Max || g2 > gap2Max || g3 > gap3Max || g4 > gap4Max) return [];
+
+    const top3 = top5.slice(0, 3);
+    const least = ranked[9];
+    const top3Score = average(top3.map(d => snapshot.percentages[d]));
+    const highestPercentage = Math.max(...top5Pct);
+    const sumOfGaps = g1 + g2 + g3 + g4;
+    const baseGapStatus = `G1=${g1.toFixed(2)}, G2=${g2.toFixed(2)}, G3=${g3.toFixed(2)}, G4=${g4.toFixed(2)}`;
+
+    const results: EvenOddScannerResult[] = [];
+
+    // Strong Even pattern: ODD → EVEN → EVEN. Position 5 EVEN adds strength bonus.
+    const strongEven = isOdd(p1) && isEven(p2) && isEven(p3);
+    if (strongEven) {
+        const bonus = isEven(p5);
+        const gapStrength = -sumOfGaps + (bonus ? 1 : 0);
+        results.push({
+            symbol,
+            displayName,
+            side: 'even',
+            tier: 'E4',
+            watchedDigits: top5,
+            watchedPercentages: top5Pct,
+            top3,
+            least,
+            score: top3Score,
+            highestPercentage,
+            eligibleForAuto: true,
+            triggerDigit: p1,
+            revision: snapshot.revision,
+            updatedAt: snapshot.updatedAt,
+            rank: 0,
+            isNear: false,
+            label: 'Gap · Strong Even',
+            gapStatus: bonus ? `${baseGapStatus}, P5 bonus` : baseGapStatus,
+            gapStrength,
+        });
+    }
+
+    // Strong Odd pattern: EVEN → ODD → ODD. Position 5 ODD adds strength bonus.
+    const strongOdd = isEven(p1) && isOdd(p2) && isOdd(p3);
+    if (strongOdd) {
+        const bonus = isOdd(p5);
+        const gapStrength = -sumOfGaps + (bonus ? 1 : 0);
+        results.push({
+            symbol,
+            displayName,
+            side: 'odd',
+            tier: 'O4',
+            watchedDigits: top5,
+            watchedPercentages: top5Pct,
+            top3,
+            least,
+            score: top3Score,
+            highestPercentage,
+            eligibleForAuto: true,
+            triggerDigit: p1,
+            revision: snapshot.revision,
+            updatedAt: snapshot.updatedAt,
+            rank: 0,
+            isNear: false,
+            label: 'Gap · Strong Odd',
+            gapStatus: bonus ? `${baseGapStatus}, P5 bonus` : baseGapStatus,
+            gapStrength,
+        });
+    }
+
+    return results;
+};
+
+export const sortEvenOddGapScannerResults = (results: EvenOddScannerResult[]): EvenOddScannerResult[] => {
+    const sorted = [...results].sort((left, right) => {
+        const leftStrength = typeof left.gapStrength === 'number' ? left.gapStrength : -Infinity;
+        const rightStrength = typeof right.gapStrength === 'number' ? right.gapStrength : -Infinity;
+        if (rightStrength !== leftStrength) return rightStrength - leftStrength;
+        return left.symbol.localeCompare(right.symbol);
+    });
+    return sorted.map((result, index) => ({
+        ...result,
+        rank: index + 1,
+    }));
 };
 
 export const getEvenOddResultKey = (result: Pick<EvenOddScannerResult, 'symbol' | 'side' | 'qualificationType'>): string =>
