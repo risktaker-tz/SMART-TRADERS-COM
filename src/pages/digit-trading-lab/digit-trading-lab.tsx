@@ -7576,21 +7576,43 @@ const EvenOddToolWorkspace = ({
                                         <span>Tier {result.tier}</span>
                                         {isOverride && <span className='dtl__over-under-badge'>Override</span>}
                                         {isLocked && <span className='dtl__over-under-badge'>Locked</span>}
-                                        <span className={classNames('dtl__over-under-badge', {
-                                            'dtl__over-under-badge--near': result.type1Status === 'Near Qualifying',
-                                            'dtl__over-under-badge--monitoring': result.type1Status === 'Monitoring',
-                                        })}>
-                                            Type 1 · {result.type1Status || 'Monitoring'}
-                                            {result.type1Side ? ` · ${result.type1Side === 'even' ? 'Even' : 'Odd'}` : ''}
-                                        </span>
-                                        <span className={classNames('dtl__over-under-badge', {
-                                            'dtl__over-under-badge--monitoring': result.type2Status === 'Monitoring',
-                                        })}>
-                                            Type 2 · {result.type2Status === 'Medium Qualified – Type 2'
-                                                ? 'Medium Qualified'
-                                                : result.type2Status || 'Monitoring'}
-                                            {result.type2Side ? ` · ${result.type2Side === 'even' ? 'Even' : 'Odd'}` : ''}
-                                        </span>
+                                        {config.evenOddGapScannerEnabled ? (
+                                            <>
+                                                <span className='dtl__over-under-badge'>
+                                                    {result.label}
+                                                </span>
+                                                {result.gapStatus && (
+                                                    <span className='dtl__over-under-badge'>
+                                                        {result.watchedDigits.map((d, i) =>
+                                                            `${['1st','2nd','3rd','4th','5th'][i]}: ${d} (${d % 2 === 0 ? 'EVEN' : 'ODD'}) \u2014 ${result.watchedPercentages[i].toFixed(2)}%`
+                                                        ).join(' | ')}
+                                                    </span>
+                                                )}
+                                                {result.gapStatus && (
+                                                    <span className='dtl__over-under-badge'>
+                                                        {result.gapStatus}
+                                                    </span>
+                                                )}
+                                            </>
+                                        ) : (
+                                            <>
+                                                <span className={classNames('dtl__over-under-badge', {
+                                                    'dtl__over-under-badge--near': result.type1Status === 'Near Qualifying',
+                                                    'dtl__over-under-badge--monitoring': result.type1Status === 'Monitoring',
+                                                })}>
+                                                    Type 1 · {result.type1Status || 'Monitoring'}
+                                                    {result.type1Side ? ` · \${result.type1Side === 'even' ? 'Even' : 'Odd'}` : ''}
+                                                </span>
+                                                <span className={classNames('dtl__over-under-badge', {
+                                                    'dtl__over-under-badge--monitoring': result.type2Status === 'Monitoring',
+                                                })}>
+                                                    Type 2 · {result.type2Status === 'Medium Qualified – Type 2'
+                                                        ? 'Medium Qualified'
+                                                        : result.type2Status || 'Monitoring'}
+                                                    {result.type2Side ? ` · \${result.type2Side === 'even' ? 'Even' : 'Odd'}` : ''}
+                                                </span>
+                                            </>
+                                        )}
                                     </button>
                                 );
                             })}

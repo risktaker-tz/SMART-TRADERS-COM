@@ -1464,11 +1464,13 @@ describe('Trading Lab Even and Odd Tool', () => {
         expect(results).toHaveLength(0);
     });
 
-    it('buildEvenOddGapScannerResults returns empty when first-digit parity is wrong', () => {
+    it('buildEvenOddGapScannerResults returns Monitoring row when first-digit parity is wrong', () => {
         // P1 = 0 (EVEN) — fails Strong Even (P1 must be ODD).
         // P3 = 2 (EVEN) — fails Strong Odd (P3 must be ODD).
         const results = buildEvenOddGapScannerResults('R_100', 'R 100', gapWrongParitySnapshot(), 0.23, 0.23, 0.23, 0.23);
-        expect(results).toHaveLength(0);
+        expect(results).toHaveLength(1);
+        expect(results[0].label).toBe('Monitoring');
+        expect(results[0].eligibleForAuto).toBe(false);
     });
 
     it('buildEvenOddGapScannerResults adds a strength bonus when Position 5 matches the prediction side', () => {
@@ -1487,12 +1489,16 @@ describe('Trading Lab Even and Odd Tool', () => {
         // Strong Even has G1=G2=G3=G4=0.20. If gap1Max=0.10, G1 fails even
         // though the other (looser) limits would pass.
         const tightGap1 = buildEvenOddGapScannerResults('R_100', 'R 100', gapStrongEvenSnapshot(), 0.10, 0.50, 0.50, 0.50);
-        expect(tightGap1).toHaveLength(0);
+        expect(tightGap1).toHaveLength(1);
+        expect(tightGap1[0].label).toBe('Monitoring');
+        expect(tightGap1[0].eligibleForAuto).toBe(false);
 
         // Conversely, gap1Max=0.50 (loose) and the others tight at 0.10 should also fail
         // because G2/G3/G4 (0.20) exceed 0.10.
         const tightOthers = buildEvenOddGapScannerResults('R_100', 'R 100', gapStrongEvenSnapshot(), 0.50, 0.10, 0.10, 0.10);
-        expect(tightOthers).toHaveLength(0);
+        expect(tightOthers).toHaveLength(1);
+        expect(tightOthers[0].label).toBe('Monitoring');
+        expect(tightOthers[0].eligibleForAuto).toBe(false);
 
         // All loose limits → pass.
         const allLoose = buildEvenOddGapScannerResults('R_100', 'R 100', gapStrongEvenSnapshot(), 0.50, 0.50, 0.50, 0.50);
@@ -1513,7 +1519,9 @@ describe('Trading Lab Even and Odd Tool', () => {
 
         // 0.24 pp gaps with max=0.23 → fail
         const fail024 = buildEvenOddGapScannerResults('R_C', 'R C', gapBoundary024Snapshot(), 0.23, 0.23, 0.23, 0.23);
-        expect(fail024).toHaveLength(0);
+        expect(fail024).toHaveLength(1);
+        expect(fail024[0].label).toBe('Monitoring');
+        expect(fail024[0].eligibleForAuto).toBe(false);
     });
 
     it('sortEvenOddGapScannerResults sorts by gapStrength descending then symbol ascending and assigns ranks', () => {
@@ -1537,12 +1545,14 @@ describe('Trading Lab Even and Odd Tool', () => {
         expect(sorted[1].symbol).toBe('BBB');
     });
 
-    it('buildEvenOddGapScannerResults returns empty when no Strong Even / Strong Odd pattern matches', () => {
+    it('buildEvenOddGapScannerResults returns Monitoring row when no Strong Even / Strong Odd pattern matches', () => {
         // P1 = 0 (EVEN) — fails Strong Even (P1 must be ODD).
         // P3 = 2 (EVEN) — fails Strong Odd (P3 must be ODD).
         // Neither pattern qualifies; engine returns [] and never panics.
         const results = buildEvenOddGapScannerResults('R_100', 'R 100', gapWrongParitySnapshot(), 0.23, 0.23, 0.23, 0.23);
-        expect(results).toHaveLength(0);
+        expect(results).toHaveLength(1);
+        expect(results[0].label).toBe('Monitoring');
+        expect(results[0].eligibleForAuto).toBe(false);
     });
 
     it('buildEvenOddGapScannerResults can emit both Strong Even and Strong Odd rows when both patterns match', () => {

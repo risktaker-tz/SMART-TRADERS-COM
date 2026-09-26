@@ -867,8 +867,7 @@ export const buildEvenOddGapScannerResults = (
     const g2 = roundGap(p2Pct - p3Pct);
     const g3 = roundGap(p3Pct - p4Pct);
     const g4 = roundGap(p4Pct - p5Pct);
-    // Each gap is independently evaluated against its configured max.
-    if (g1 > gap1Max || g2 > gap2Max || g3 > gap3Max || g4 > gap4Max) return [];
+    const gapsPass = g1 <= gap1Max && g2 <= gap2Max && g3 <= gap3Max && g4 <= gap4Max;
 
     const top3 = top5.slice(0, 3);
     const least = ranked[9];
@@ -879,9 +878,15 @@ export const buildEvenOddGapScannerResults = (
 
     const results: EvenOddScannerResult[] = [];
 
-    // Strong Even pattern: ODD → EVEN → EVEN. Position 5 EVEN adds strength bonus.
+    // Determine the best classification for this market.
+    // Strong Even: ODD → EVEN → EVEN
+    // Strong Odd:  EVEN → ODD → ODD
+    // If neither pattern matches, emit a "Monitoring" row so the market stays
+    // in the ranking with its live data visible but low strength.
     const strongEven = isOdd(p1) && isEven(p2) && isEven(p3);
-    if (strongEven) {
+    const strongOdd = isEven(p1) && isOdd(p2) && isOdd(p3);
+
+    if (strongEven && gapsPass) {
         const bonus = isEven(p5);
         const gapStrength = -sumOfGaps + (bonus ? 1 : 0);
         results.push({
@@ -905,11 +910,7 @@ export const buildEvenOddGapScannerResults = (
             gapStatus: bonus ? `${baseGapStatus}, P5 bonus` : baseGapStatus,
             gapStrength,
         });
-    }
-
-    // Strong Odd pattern: EVEN → ODD → ODD. Position 5 ODD adds strength bonus.
-    const strongOdd = isEven(p1) && isOdd(p2) && isOdd(p3);
-    if (strongOdd) {
+    } else if (strongOdd && gapsPass) {
         const bonus = isOdd(p5);
         const gapStrength = -sumOfGaps + (bonus ? 1 : 0);
         results.push({
@@ -931,6 +932,35 @@ export const buildEvenOddGapScannerResults = (
             isNear: false,
             label: 'Gap · Strong Odd',
             gapStatus: bonus ? `${baseGapStatus}, P5 bonus` : baseGapStatus,
+            gapStrength,
+        });
+    } else {
+        // Market does not fully qualify — emit a monitoring row so it remains
+        // visible in the ranking with its live data, but with low strength.
+        // Determine which side is "closer" based on parity match count.
+        const evenParityMatch = (isOdd(p1) ? 1 : 0) + (isEven(p2) ? 1 : 0) + (isEven(p3) ? 1 : 0);
+        const oddParityMatch = (isEven(p1) ? 1 : 0) + (isOdd(p2) ? 1 : 0) + (isOdd(p3) ? 1 : 0);
+        const side: EvenOddToolSide = evenParityMatch >= oddParityMatch ? 'even' : 'odd';
+        const gapStrength = -sumOfGaps - 100; // much lower than qualifying markets
+        results.push({
+            symbol,
+            displayName,
+            side,
+            tier: side === 'even' ? 'E3' : 'O3',
+            watchedDigits: top5,
+            watchedPercentages: top5Pct,
+            top3,
+            least,
+            score: top3Score,
+            highestPercentage,
+            eligibleForAuto: false,
+            triggerDigit: p1,
+            revision: snapshot.revision,
+            updatedAt: snapshot.updatedAt,
+            rank: 0,
+            isNear: false,
+            label: 'Monitoring',
+            gapStatus: baseGapStatus,
             gapStrength,
         });
     }
