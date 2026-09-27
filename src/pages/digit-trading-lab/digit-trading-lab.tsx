@@ -1824,24 +1824,6 @@ const DigitTradingLabInner = () => {
         configs.differs_tool.differsMaximumGap,
     ]);
 
-    // Auto Executor safety: force Auto Executor OFF when the user leaves
-    // the Differs Tool OR when the Differs session stops running (manual
-    // Stop, cycle completion, or any other stop path). This is a single
-    // effect that watches both signals — it does NOT call updateConfig
-    // from inside stopTrading (which runs from async callbacks and MobX
-    // reactions where state updates can be unsafe). The effect only fires
-    // when the config is currently true, avoiding unnecessary re-renders.
-    // When the user returns to Differs, Auto Executor remains OFF (the
-    // config was persisted to localStorage) — they must manually re-enable.
-    useEffect(() => {
-        if (
-            (contractType !== 'differs_tool' || !sessions.differs_tool.isRunning)
-            && configsRef.current.differs_tool.differsScannerAutoExecute
-        ) {
-            updateConfig('differs_tool', { differsScannerAutoExecute: false });
-        }
-    }, [contractType, sessions.differs_tool.isRunning, updateConfig]);
-
     const overUnderAutoScan = configs.over_under_tool.overUnderAutoScan;
     const overUnderAutoPurchase = configs.over_under_tool.overUnderAutoPurchase;
     const overUnderMarketGroups = configs.over_under_tool.overUnderMarketGroups;
