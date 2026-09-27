@@ -284,7 +284,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     matchesScannerMarkets: {},
     // Differs Tool defaults — see field docs in ContractTypeConfig.
     differsMaximumGap: 0.3,
-    differsMaximumRuns: 4,
+    differsMaximumRuns: 10,
     differsScannerEnabled: false,
     differsScannerAutoExecute: false,
     differsScannerMarketGroups: normalizeAutoMarketGroups(),
@@ -1923,7 +1923,7 @@ const mergeStoredConfig = (
         // isolated under the `differs*` keys; the Matches Tool's matches*
         // state is never read or written by the Differs Tool.
         differsMaximumGap: Math.max(0, finiteStoredNumber(stored?.differsMaximumGap, 0.3)),
-        differsMaximumRuns: Math.max(1, Math.round(finiteStoredNumber(stored?.differsMaximumRuns, 4))),
+        differsMaximumRuns: Math.max(1, Math.round(finiteStoredNumber(stored?.differsMaximumRuns, 10))),
         differsScannerEnabled: stored?.differsScannerEnabled === true,
         differsScannerAutoExecute: stored?.differsScannerAutoExecute === true,
         differsScannerMarketGroups: normalizeAutoMarketGroups(stored?.differsScannerMarketGroups),

@@ -1221,3 +1221,131 @@ describe('Trading Lab supported-market discovery', () => {
         expect(getLastDigitForSymbol(123.4567, 'R_100')).toBe(7);
     });
 });
+
+describe('Trading Lab Differs Tool defaults and lifecycle', () => {
+    it('defaults differsMaximumRuns to 10 (not 4)', () => {
+        expect(DEFAULT_CONFIG.differsMaximumRuns).toBe(10);
+    });
+
+    it('defaults differsMaximumGap to 0.3 percentage points', () => {
+        expect(DEFAULT_CONFIG.differsMaximumGap).toBe(0.3);
+    });
+
+    it('defaults differsScannerEnabled and differsScannerAutoExecute to false', () => {
+        expect(DEFAULT_CONFIG.differsScannerEnabled).toBe(false);
+        expect(DEFAULT_CONFIG.differsScannerAutoExecute).toBe(false);
+    });
+
+    it('defaults differsAbortOnGapDrift to true and differsAbortGap to 0.3', () => {
+        expect(DEFAULT_CONFIG.differsAbortOnGapDrift).toBe(true);
+        expect(DEFAULT_CONFIG.differsAbortGap).toBe(0.3);
+    });
+
+    it('loadAllConfigs restores differsMaximumRuns=10 when no stored value exists', () => {
+        localStorage.removeItem('digit_trading_lab_config');
+        const configs = loadAllConfigs();
+        expect(configs.differs_tool.differsMaximumRuns).toBe(10);
+        expect(configs.differs_tool.differsMaximumGap).toBe(0.3);
+        expect(configs.differs_tool.prediction).toBe('differs');
+        expect(configs.differs_tool.executionMode).toBe('continuous');
+    });
+
+    it('loadAllConfigs preserves a user-overridden differsMaximumRuns', () => {
+        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
+            differs_tool: { differsMaximumRuns: 5 },
+        }));
+        const configs = loadAllConfigs();
+        expect(configs.differs_tool.differsMaximumRuns).toBe(5);
+        localStorage.removeItem('digit_trading_lab_config');
+    });
+
+    it('loadAllConfigs clamps an invalid differsMaximumRuns to 1', () => {
+        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
+            differs_tool: { differsMaximumRuns: 0 },
+        }));
+        const configs = loadAllConfigs();
+        expect(configs.differs_tool.differsMaximumRuns).toBe(1);
+        localStorage.removeItem('digit_trading_lab_config');
+    });
+
+    it('loadAllConfigs falls back to 10 for a NaN stored differsMaximumRuns', () => {
+        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
+            differs_tool: { differsMaximumRuns: 'not-a-number' },
+        }));
+        const configs = loadAllConfigs();
+        expect(configs.differs_tool.differsMaximumRuns).toBe(10);
+        localStorage.removeItem('digit_trading_lab_config');
+    });
+
+    it('hasExecutionPrediction is true for differs_tool with default prediction', () => {
+        expect(hasExecutionPrediction('differs_tool', { prediction: 'differs', overUnderAutoPurchase: false, evenOddAutoPurchase: false })).toBe(true);
+    });
+
+    it('hasExecutionPrediction is false for differs_tool with null prediction', () => {
+        expect(hasExecutionPrediction('differs_tool', { prediction: null, overUnderAutoPurchase: false, evenOddAutoPurchase: false })).toBe(false);
+    });
+
+    it('isContinuousExecutionMode is true for differs_tool default executionMode (continuous)', () => {
+        localStorage.removeItem('digit_trading_lab_config');
+        const config = loadAllConfigs().differs_tool;
+        expect(isContinuousExecutionMode(config.executionMode)).toBe(true);
+    });
+
+    // ─────────────────────────────────────────────────────────────────
+    // Back-to-back execution lifecycle tests.
+    // The Differs settlement decision is: continue on win (back-to-back),
+    // end cycle on recovery complete (win after a loss) or max runs
+    // reached or mustStop (take-profit/stop-loss/trade-limit). This is
+    // DIFFERENT from getMatchesSequenceDecision (which returns stop_win
+    // on any positive profit). These tests verify the session state
+    // transitions that drive the settlement decision.
+    // ─────────────────────────────────────────────────────────────────
+
+    it('processTradeResult: a win after a loss marks the session with losses > 0 (recovery complete signal)', () => {
+        const config = { ...DEFAULT_CONFIG, mmType: 'none' as const };
+        let session = { ...DEFAULT_SESSION, isRunning: true, currentStake: 0.35 };
+        // Run 1: loss
+        session = processTradeResult(-1, config, session, 100).session;
+        expect(session.losses).toBe(1);
+        expect(session.totalTrades).toBe(1);
+        // Run 2: win — recovery complete (losses > 0 and isWin)
+        session = processTradeResult(2, config, session, 100).session;
+        expect(session.losses).toBe(1); // losses counter doesn't reset on win
+        expect(session.wins).toBe(1);
+        expect(session.totalTrades).toBe(2);
+        // The Differs settlement block uses `newSession.losses > 0 && isWin`
+        // to detect recovery complete — this session satisfies that.
+    });
+
+    it('processTradeResult: 10 clean wins keep losses at 0 (no recovery needed, cycle continues to max runs)', () => {
+        const config = { ...DEFAULT_CONFIG, mmType: 'none' as const };
+        let session = { ...DEFAULT_SESSION, isRunning: true, currentStake: 0.35 };
+        for (let i = 0; i < 10; i++) {
+            session = processTradeResult(1, config, session, 100).session;
+        }
+        expect(session.totalTrades).toBe(10);
+        expect(session.losses).toBe(0);
+        expect(session.wins).toBe(10);
+        // The Differs settlement block uses `attempts >= maxRuns` to detect
+        // max runs reached — 10 >= 10 = true → end cycle.
+    });
+
+    it('processTradeResult: take-profit reached returns shouldStop=true (mustStop flow ends the cycle)', () => {
+        const config = { ...DEFAULT_CONFIG, mmType: 'none' as const, takeProfit: 5 };
+        let session = { ...DEFAULT_SESSION, isRunning: true, currentStake: 0.35 };
+        // Accumulate 5 profit to hit take-profit
+        session = processTradeResult(5, config, session, 100).session;
+        const result = processTradeResult(1, config, session, 100);
+        expect(result.shouldStop).toBe(true);
+        expect(result.stopReason).toBe('Take Profit reached');
+    });
+
+    it('processTradeResult: stop-loss reached returns shouldStop=true (mustStop flow ends the cycle)', () => {
+        const config = { ...DEFAULT_CONFIG, mmType: 'none' as const, stopLoss: 3 };
+        let session = { ...DEFAULT_SESSION, isRunning: true, currentStake: 0.35 };
+        session = processTradeResult(-3, config, session, 100).session;
+        const result = processTradeResult(-1, config, session, 100);
+        expect(result.shouldStop).toBe(true);
+        expect(result.stopReason).toBe('Stop Loss reached');
+    });
+});

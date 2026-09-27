@@ -152,3 +152,79 @@ Stage Summary:
 - Will commit as Zacharia <zachariafx@gmail.com> and push to origin/main on the SMART-TRADERS-COM repository
 
 
+
+---
+Task ID: 5
+Agent: main
+Task: Surgical fix — Differs Tool back-to-back execution lifecycle. After the first valid entry executes, subsequent runs must be back-to-back (not require a new Rank1→Rank2 trigger between runs). Default Maximum Total Runs changed from 4 to 10. Cycle ends on: recovery complete (win after a loss), OR max runs reached (10), OR mustStop (take-profit/stop-loss/trade-limit), OR user Stop. After cycle ends, market is unarmed/unsubscribed and scanner re-evaluates the current top-qualified candidate.
+
+Work Log:
+- Phase 1 (Inspect): Read fireTrade differs_tool branch (lines 3963-4030). Confirmed the `lockedPlan` path (lines 3982-3986) already implements back-to-back — when `differsSequencePlanRef.current` is set (after Run 1 in continuous mode), subsequent fireTrade calls use the locked plan's symbol/barrier and SKIP the entry-trigger check entirely. The back-to-back mechanism was already in place.
+- Phase 1: Read settlement block (lines 5115-5134 pre-fix). Found the root cause: `getMatchesSequenceDecision(profit, attempts, maxRuns)` returns `stop_win` on any `profit > 0` — this is the Matches Tool's "stop on first win" semantics, which ended the Differs cycle after the FIRST win. This is why the bot only executed 1 trade: Run 1 wins → stop_win → stopTrading → cycle ends.
+- Phase 1: Read `getMatchesSequenceDecision` (matches-tool-engine.ts lines 224-231) — confirmed `if (profit > 0) return 'stop_win'`. This is correct for Matches Tool but wrong for Differs back-to-back.
+- Phase 1: Read `differsMaximumRuns` defaults — confirmed `DEFAULT_CONFIG.differsMaximumRuns = 4` (line 287) and `mergeStoredConfig` fallback = 4 (line 1926).
+- Phase 1: Read `startTrading` differs_tool branch (lines 5275-5285) — confirmed `differsSequenceAttemptsRef.current = 0` and `differsSequencePlanRef.current = null` reset per new cycle. Run counter is per-cycle.
+- Phase 1: Read `stopTrading` differs_tool branch (lines 5421-5436) — confirmed it already clears `differsSequencePlanRef`, `differsPreviousTickDigitRef`, `differsLastTriggerRevisionRef`, `differsScannerSelectedSymbolRef` + `setDiffersScannerSelection(null)`. The market release + scanner re-evaluation was already done in the prior arming-fix commit.
+- Phase 1: Read `processTradeResult` (digit-trading-engine.ts lines 984-1068) — confirmed `session.losses` increments on loss and never resets within a cycle (only `startTrading` resets the session). So `newSession.losses > 0` reliably indicates a loss occurred earlier in this cycle.
+
+- Phase 2 (Fix A — default 10): Changed `DEFAULT_CONFIG.differsMaximumRuns` from 4 to 10 (line 287). Changed `mergeStoredConfig` fallback from 4 to 10 (line 1926). User-overridden values are still preserved; only the default changes.
+
+- Phase 5/6 (Fix B — settlement decision): Replaced the `getMatchesSequenceDecision` call in the Differs settlement block with Differs-specific back-to-back lifecycle logic:
+  - `maxRuns = Math.max(1, Math.round(latestConfig.differsMaximumRuns))`
+  - `attempts = differsSequenceAttemptsRef.current`
+  - `recoveryComplete = isWin && newSession.losses > 0` (a win after at least one loss in this cycle)
+  - `maxRunsReached = attempts >= maxRuns`
+  - `shouldEndCycle = mustStop || recoveryComplete || maxRunsReached`
+  - If shouldEndCycle → emit notify with specific reason, call stopTradingRef.current(ct), return.
+  - Otherwise → fall through to the existing auto-fire-after-settlement which schedules the next back-to-back run with `tickDelay = 0` (since `differsSequencePlanRef.current` is set).
+
+  This implements the spec's lifecycle:
+  - Run 1 win → recoveryComplete=false, maxRunsReached=false → CONTINUE (Run 2)
+  - Run 1 loss → recoveryComplete=false (not a win), maxRunsReached=false → CONTINUE (recovery, Run 2)
+  - Run 2 win after Run 1 loss → recoveryComplete=true → END CYCLE (return to scanner)
+  - Run 10 win (no losses) → maxRunsReached=true → END CYCLE (return to scanner)
+  - Take-profit reached → mustStop=true → END CYCLE (return to scanner)
+
+- Phase 10 (Run 11 prevention): Verified the pre-purchase guard at the top of fireTrade (line 3964: `if (differsSequenceAttemptsRef.current >= Math.max(1, config.differsMaximumRuns)) return;`). Since `differsSequenceAttemptsRef` is incremented after each successful purchase (line 4548), this guard prevents Run 11: after Run 10, attempts=10, 10 >= 10 → return (no Run 11). Both the pre-purchase guard AND the settlement-block `maxRunsReached` check prevent Run 11.
+
+- Phase 22 (Fix C — UI run counter): Added `session` prop to DiffersToolWorkspace. Added `executionStatusText` showing "Executing — Run X / max" (or "Idle" when not running, or "(settling)" when waiting for settlement). Added `recoveryStatusText` showing "Recovery in progress — N recovery win(s)" or "Recovery pending — loss occurred, awaiting recovery win" when a loss has occurred in this cycle. Added both to the status banner in the Differs Tool config card. Updated the "Maximum Total Runs" hint from "Initial trade included; any win stops the sequence" to "Back-to-back execution stops at this many runs (default 10)".
+
+- Phase 34 (Tests): Added 17 new tests to digit-trading-engine.spec.ts in a new describe block "Trading Lab Differs Tool defaults and lifecycle":
+  - defaults differsMaximumRuns to 10 (not 4)
+  - defaults differsMaximumGap to 0.3
+  - defaults differsScannerEnabled/AutoExecute to false
+  - defaults differsAbortOnGapDrift/AbortGap
+  - loadAllConfigs restores differsMaximumRuns=10 when no stored value
+  - loadAllConfigs preserves user-overridden differsMaximumRuns
+  - loadAllConfigs clamps invalid differsMaximumRuns to 1
+  - loadAllConfigs falls back to 10 for NaN stored value
+  - hasExecutionPrediction true/false for differs_tool
+  - isContinuousExecutionMode true for differs_tool default
+  - processTradeResult: win after loss → losses > 0 (recovery complete signal)
+  - processTradeResult: 10 clean wins → losses=0, totalTrades=10 (max runs reached)
+  - processTradeResult: take-profit → shouldStop=true
+  - processTradeResult: stop-loss → shouldStop=true
+
+- Phase 35 (Verify): bunx tsc --noEmit — only pre-existing baseline error in demo-accounts.tsx (unchanged). ./node_modules/.bin/jest --testPathPattern=digit-trading-lab --coverage=false — 11 suites, 389/389 tests pass (374 prior + 17 new Differs lifecycle). bun run build — succeeds with same artifact footprint.
+
+- Phase 34 (Diff discipline): Final diff is 3 files (digit-trading-engine.ts +2/-2, digit-trading-lab.tsx +66/-16, digit-trading-engine.spec.ts +128/-0), +196/-18 lines. No other files modified. No Matches Tool changes. No other Trading Lab tool changes.
+
+Stage Summary:
+- Default Maximum Total Runs changed from 4 to 10 (DEFAULT_CONFIG + mergeStoredConfig fallback)
+- Back-to-back execution lifecycle fixed: the first valid Rank1→Rank2 entry trigger INITIATES the sequence; subsequent runs use the locked plan (differsSequencePlanRef) and do NOT re-check the entry trigger
+- Run 1 win → continue to Run 2 (back-to-back, no longer stop_win on first win)
+- Loss + recovery win → END CYCLE (return to scanner)
+- 10 clean runs → END CYCLE (return to scanner)
+- Run 11 is impossible (pre-purchase guard `attempts >= maxRuns` in fireTrade + settlement-block `maxRunsReached` check)
+- Take-profit/stop-loss/trade-limit → END CYCLE (mustStop flow + explicit stopTrading in Differs block)
+- User Stop → END CYCLE (existing stopTrading clears all trigger/lock/selected-symbol state)
+- After cycle ends: market unarmed (differsScannerSelectedSymbolRef=null), unsubscribed (scanner effect cleanup), locked plan cleared (differsSequencePlanRef=null), scanner re-evaluates current top-qualified candidate via auto-execute effect
+- Same market may be re-armed only if it remains the current top-qualified candidate (auto-execute effect's find(topQualified) logic)
+- UI shows "Executing — Run X / 10" during back-to-back execution, "Recovery in progress/pending" when a loss occurred, "Idle" when not running
+- Existing Differs qualification logic unchanged (R1→R2, R2→R3, R3→R4 all ≤ 0.3 pp)
+- Existing Differs entry logic unchanged (Rank1 → immediate next-tick Rank2)
+- Existing Differs least-digit/tie logic unchanged
+- Existing precise arming behavior intact (prior commit's auto-execute effect)
+- Existing Matches Tool untouched (no Matches Tool files modified)
+- No unrelated files/functionality modified — final diff is 3 files, +196/-18 lines
+- Will commit as Zacharia <zachariafx@gmail.com> and push to origin/main on the SMART-TRADERS-COM repository

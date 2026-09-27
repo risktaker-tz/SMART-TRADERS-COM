@@ -5108,26 +5108,53 @@ const DigitTradingLabInner = () => {
                     }
                 }
 
-                // Differs Tool — same back-to-back lifecycle as the Matches
-                // Tool: stop_win on first win, stop_limit at maxRuns, continue
-                // otherwise. This implements Phase 11's "loss → recovery
-                // win(s) → unlock" via the existing sequence-decision helper.
+                // Differs Tool — back-to-back execution lifecycle.
+                // The Differs rule is DIFFERENT from the Matches Tool's
+                // `getMatchesSequenceDecision` (which returns `stop_win` on
+                // any positive profit, ending the cycle after the first
+                // win). For Differs, the first valid Rank1→Rank2 entry
+                // trigger INITIATES the execution sequence, then the bot
+                // runs back-to-back until:
+                //   1. A loss occurs AND is followed by a recovery win
+                //      (a win after at least one loss in this cycle) →
+                //      END CYCLE (return to scanner).
+                //   2. The run counter reaches the configured maximum
+                //      (default 10) → END CYCLE (return to scanner).
+                //   3. The session-level take-profit / stop-loss / trade
+                //      limit is reached → END CYCLE (handled by the outer
+                //      `mustStop` flow, but we also stop here explicitly
+                //      to release the market and return to scanner).
+                // Otherwise, continue the back-to-back sequence — the
+                // existing `differsSequencePlanRef` lock keeps the market
+                // locked and the entry-trigger check is skipped on
+                // subsequent runs (see fireTrade differs_tool branch).
                 if (ct === 'differs_tool') {
-                    const sequenceDecision = getMatchesSequenceDecision(
-                        profit,
-                        differsSequenceAttemptsRef.current,
-                        latestConfig.differsMaximumRuns,
-                    );
-                    if (sequenceDecision !== 'continue') {
+                    const maxRuns = Math.max(1, Math.round(latestConfig.differsMaximumRuns));
+                    const attempts = differsSequenceAttemptsRef.current;
+                    // `newSession.losses` is reset only by `startTrading`
+                    // (fresh DEFAULT_SESSION), so `newSession.losses > 0`
+                    // means a loss occurred earlier in this cycle. A win
+                    // after that = recovery complete.
+                    const recoveryComplete = isWin && newSession.losses > 0;
+                    const maxRunsReached = attempts >= maxRuns;
+                    const shouldEndCycle = mustStop || recoveryComplete || maxRunsReached;
+                    if (shouldEndCycle) {
                         newSession.isWaitingForSettlement = false;
                         activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
                         sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
                         setSessions(previous => ({ ...previous, [ct]: newSession }));
-                        safeEmit('ui.log.notify', {
-                            message: sequenceDecision === 'stop_win'
-                                ? 'Differs Tool sequence stopped after a winning trade.'
-                                : `Differs Tool sequence reached ${latestConfig.differsMaximumRuns} total trades.`,
-                        });
+                        const endReason = mustStop
+                            ? stopReason
+                            : recoveryComplete
+                                ? 'Differs Tool recovery complete — cycle ended, returning to scanner.'
+                                : `Differs Tool reached ${maxRuns} total runs — cycle ended, returning to scanner.`;
+                        safeEmit('ui.log.notify', { message: endReason });
+                        // stopTrading releases the locked execution market,
+                        // clears differsSequencePlanRef /
+                        // differsPreviousTickDigitRef /
+                        // differsScannerSelectedSymbolRef, and lets the
+                        // auto-execute effect re-evaluate the current
+                        // top-qualified candidate from scratch.
                         stopTradingRef.current(ct);
                         return;
                     }
@@ -6642,6 +6669,7 @@ const DigitTradingLabInner = () => {
                             decimalPlaces={streamDecimalPlaces}
                             tickCount={tickCount}
                             config={configs.differs_tool}
+                            session={sessions.differs_tool}
                             scannerResults={differsScannerResults}
                             scannerStatus={differsScannerStatus}
                             markets={digitMarkets}
@@ -7592,6 +7620,7 @@ const DiffersToolWorkspace = ({
     decimalPlaces,
     tickCount,
     config,
+    session,
     scannerResults,
     scannerStatus,
     markets,
@@ -7608,6 +7637,7 @@ const DiffersToolWorkspace = ({
     decimalPlaces: number | null;
     tickCount: number;
     config: ContractTypeConfig;
+    session: SessionState;
     scannerResults: DiffersScannerResult[];
     scannerStatus: 'idle' | 'loading' | 'scanning';
     markets: { symbol: string; display_name: string }[];
@@ -7725,6 +7755,24 @@ const DiffersToolWorkspace = ({
     const activeMarketName = markets.find(m => m.symbol === selectedMarketSymbol)?.display_name
         || selectedMarketSymbol
         || 'No active market';
+    // Phase 22 (Live UI): show the run counter (X / max) and execution
+    // status during back-to-back execution. `session.totalTrades` is the
+    // number of completed contracts in this cycle (reset by startTrading).
+    // `session.losses > 0` means a loss occurred earlier in this cycle —
+    // a subsequent win = recovery complete.
+    const maxRuns = Math.max(1, Math.round(config.differsMaximumRuns));
+    const runsCompleted = session.totalTrades;
+    const lossOccurred = session.losses > 0;
+    const executionStatusText = !isRunning
+        ? 'Idle'
+        : session.isWaitingForSettlement
+            ? `Executing — Run ${runsCompleted} / ${maxRuns} (settling)`
+            : `Executing — Run ${runsCompleted} / ${maxRuns}`;
+    const recoveryStatusText = isRunning && lossOccurred
+        ? (session.isRecoveryMode
+            ? `Recovery in progress — ${session.recoveryWins} recovery win(s)`
+            : 'Recovery pending — loss occurred, awaiting recovery win')
+        : '';
     const activeMarketStateText = isRunning
         ? `Locked execution market — ${activeMarketName}`
         : (config.differsScannerEnabled && config.differsScannerAutoExecute
@@ -7750,7 +7798,7 @@ const DiffersToolWorkspace = ({
                     />
                     <NumberField
                         label='Maximum Total Runs'
-                        hint='Initial trade included; any win stops the sequence'
+                        hint='Back-to-back execution stops at this many runs (default 10)'
                         value={config.differsMaximumRuns}
                         onChange={value => onConfigChange({ differsMaximumRuns: Math.max(1, Math.round(value)) })}
                         min={1}
@@ -7759,6 +7807,8 @@ const DiffersToolWorkspace = ({
                 </div>
                 <div className='dtl__over-under-state' role='status'>
                     <span><strong>{activeMarketStateText}</strong></span>
+                    <span><strong>{executionStatusText}</strong></span>
+                    {recoveryStatusText && <span><strong>{recoveryStatusText}</strong></span>}
                     <span>{qualificationStatusText}</span>
                     <span>
                         Rank 1: <strong>{rank1Digit ?? '–'}</strong>
