@@ -1599,6 +1599,13 @@ const DigitTradingLabInner = () => {
             }
             state.revision += 1;
             updateResult(state);
+            // Phase 5 (Stale Callback Protection): only the currently armed
+            // candidate can schedule a Differs trade. Ticks from any other
+            // market (e.g. a previously armed market that has just been
+            // replaced by a new top-qualified candidate) update that
+            // market's scanner state for ranking purposes but CANNOT
+            // trigger a purchase, CANNOT update the active trigger state,
+            // and CANNOT alter the active execution market.
             if (
                 differsScannerSelectedSymbolRef.current === state.symbol
                 && runningLoopRef.current.differs_tool
@@ -1617,12 +1624,20 @@ const DigitTradingLabInner = () => {
             if (digit === null) return;
             if (Number.isFinite(epoch)) state.lastTickEpoch = epoch;
             differsScannerTickAtBySymbolRef.current[state.symbol] = Date.now();
-            // Update the previous-tick digit BEFORE appending the new digit,
-            // so fireTrade (reading `differsPreviousTickDigitRef.current`)
-            // sees the digit that immediately precedes the latest tick.
-            // Only track previous digit for the currently selected market
-            // — that's the only market fireTrade will purchase on.
-            if (differsScannerSelectedSymbolRef.current === state.symbol) {
+            // Phase 5 (Stale Callback Protection): only the currently armed
+            // candidate can update the Differs entry-trigger state. Ticks
+            // from any other market (e.g. a previously armed market that
+            // has just been replaced by a new top-qualified candidate)
+            // still update that market's scanner state for ranking
+            // purposes, but CANNOT update `differsPreviousTickDigitRef`
+            // (which fireTrade reads to detect Rank1 → next-tick Rank2).
+            // This guard is what makes the atomic handoff safe — once
+            // `selectDiffersScannerMarket` flips
+            // `differsScannerSelectedSymbolRef.current` to the new market,
+            // any in-flight tick from the old market is silently ignored
+            // for trigger purposes.
+            const isArmed = differsScannerSelectedSymbolRef.current === state.symbol;
+            if (isArmed) {
                 differsPreviousTickDigitRef.current =
                     previousDigitBySymbol.has(state.symbol)
                         ? previousDigitBySymbol.get(state.symbol) ?? null
@@ -2668,10 +2683,26 @@ const DigitTradingLabInner = () => {
     ]);
 
     // Differs Tool — surgical sibling of the Matches Tool auto-execute
-    // effect. Same lifecycle: if the selected market is qualified AND has
-    // a unique least digit, start trading; otherwise look for the next
-    // qualified+unique-least market and lock it. Tied-least markets are
-    // skipped (Phase 7 — WAIT, do not execute).
+    // effect. The Differs-specific correction: ALWAYS arm the current
+    // TOP-QUALIFIED market candidate. If the previously selected market is
+    // no longer the top-qualified candidate (either because it became
+    // unqualified, OR because another market now has a smaller total gap),
+    // perform an atomic handoff:
+    //   1. stop accepting new signals from the previous market
+    //      (handled by `differsScannerSelectedSymbolRef` guard in acceptTick
+    //       and appendDigit — only the selected symbol can update
+    //       differsPreviousTickDigitRef or call scheduleTrade)
+    //   2. unsubscribe the previous market's stale trigger/lock state
+    //      (selectDiffersScannerMarket clears differsSequencePlanRef,
+    //       differsPreviousTickDigitRef, differsLastTriggerRevisionRef)
+    //   3. arm the new top-qualified candidate
+    //   4. only the new candidate can produce live Differs events
+    // Tied-least markets are skipped (Phase 7 — WAIT, do not execute).
+    //
+    // During active execution (runningLoopRef.current.differs_tool === true)
+    // this effect returns early — the locked execution market remains
+    // active until the existing loss → recovery → unlock cycle completes
+    // (Phase 12 — DO NOT interrupt active execution).
     useEffect(() => {
         const config = configs.differs_tool;
         if (
@@ -2680,25 +2711,61 @@ const DigitTradingLabInner = () => {
             || !config.differsScannerAutoExecute
         ) return;
 
+        // Phase 12 — once execution has started, the locked execution market
+        // remains active until the existing loss → recovery → unlock cycle
+        // completes. Scanner ranking changes do NOT interrupt execution.
         if (runningLoopRef.current.differs_tool) return;
 
-        const selectedResult = differsScannerResults.find(
-            result => result.symbol === differsScannerSelectedSymbolRef.current,
+        // Phase 6 — determine the current TOP-QUALIFIED candidate.
+        // `differsScannerResults` is already sorted by
+        // `sortDiffersScannerResults` (qualified first, then smaller
+        // totalGap first, then symbol alpha), so `find()` returns the
+        // top-qualified candidate. Tied-least markets are NOT eligible for
+        // arming (Phase 7 — WAIT).
+        const topQualified = differsScannerResults.find(
+            result => result.qualified && !result.leastIsTied && result.leastDigit !== null,
         );
-        if (selectedResult?.qualified && !selectedResult.leastIsTied && selectedResult.leastDigit !== null) {
-            if (!runningLoopRef.current.differs_tool) startTradingRef.current('differs_tool');
-            return;
-        }
 
+        const selectedSymbol = differsScannerSelectedSymbolRef.current;
+        const selectedResult = selectedSymbol
+            ? differsScannerResults.find(result => result.symbol === selectedSymbol)
+            : null;
+
+        // Phase 11 — if the previously armed market is no longer the
+        // top-qualified candidate, perform the atomic handoff. This
+        // covers BOTH "selected became unqualified" AND "another market
+        // is now top-qualified with a smaller total gap". The previous
+        // market's stale callbacks cannot trigger anything because
+        // `selectDiffersScannerMarket` clears differsSequencePlanRef /
+        // differsPreviousTickDigitRef / differsLastTriggerRevisionRef,
+        // and the acceptTick/appendDigit guards in the scanner effect
+        // only act on `differsScannerSelectedSymbolRef.current === state.symbol`.
         if (
             purchaseInFlightRef.current.differs_tool
             || sessionsRef.current.differs_tool.isWaitingForSettlement
         ) return;
 
-        const nextQualified = differsScannerResults.find(
-            result => result.qualified && !result.leastIsTied && result.leastDigit !== null,
-        );
-        if (nextQualified) selectDiffersScannerMarket(nextQualified);
+        if (!topQualified) {
+            // Phase 14 — no qualified market. Do NOT fall back to the
+            // previously armed market if it is no longer top-qualified.
+            // Phase F — NO MARKET ARMED, NO PURCHASE, NO UNQUALIFIED
+            // FALLBACK. The scanner waits per its existing lifecycle.
+            return;
+        }
+
+        if (selectedResult && selectedResult.symbol === topQualified.symbol) {
+            // Already armed on the top-qualified candidate. Start trading
+            // if not already running.
+            if (!runningLoopRef.current.differs_tool) startTradingRef.current('differs_tool');
+            return;
+        }
+
+        // Phase 4 — atomic handoff. selectDiffersScannerMarket unsubscribes
+        // the previous market's armed state (clears the trigger/lock refs)
+        // and arms the new top-qualified candidate. It also calls
+        // chart_store?.onSymbolChange to switch the live chart stream to
+        // the new market, so the live UI follows the active candidate.
+        selectDiffersScannerMarket(topQualified);
     }, [
         contractType,
         configs.differs_tool.differsScannerAutoExecute,
@@ -3896,6 +3963,22 @@ const DigitTradingLabInner = () => {
         if (ct === 'differs_tool') {
             if (differsSequenceAttemptsRef.current >= Math.max(1, config.differsMaximumRuns)) return;
             const lockedPlan = isContinuous ? differsSequencePlanRef.current : null;
+            // Phase 5 / Phase 21 (Stale Callback Protection + Stale Data
+            // Protection): in the INITIAL arming phase (no locked plan
+            // yet), only the currently armed candidate may purchase. If
+            // `tradeSymbol` (resolved from the live chart's
+            // selectedMarketSymbol) does not match the Differs scanner's
+            // currently armed candidate, reject — this prevents a stale
+            // chart-stream tick from a previous market from triggering a
+            // purchase after the auto-execute effect has handed off to a
+            // new top-qualified candidate. In continuous mode with a
+            // locked plan, the locked execution market remains active
+            // until the existing loss → recovery → unlock cycle completes
+            // (Phase 12 — DO NOT interrupt active execution).
+            if (!lockedPlan && differsScannerSelectedSymbolRef.current !== tradeSymbol) {
+                if (!isFast) scheduleTrade(ct, generation, 100);
+                return;
+            }
             if (lockedPlan) {
                 tradeSymbol = lockedPlan.symbol;
                 currentBarrier = lockedPlan.barrierDigit;
@@ -5338,9 +5421,18 @@ const DigitTradingLabInner = () => {
         if (ct === 'differs_tool') {
             // Phase 23 (Manual Stop): immediately clear all trigger/lock
             // state so no delayed callback can fire a purchase afterward.
+            // Phase 13 (After Unlock): release the old execution market so
+            // the auto-execute effect re-evaluates from scratch and arms the
+            // CURRENT top-qualified candidate (not the just-unlocked one).
+            // Without this, a previously-armed market that just finished
+            // its loss → recovery → unlock cycle would remain "selected"
+            // and the auto-execute effect would re-arm it even if another
+            // market is now top-qualified.
             differsLastTriggerRevisionRef.current = -1;
             differsSequencePlanRef.current = null;
             differsPreviousTickDigitRef.current = null;
+            differsScannerSelectedSymbolRef.current = null;
+            setDiffersScannerSelection(null);
         }
         if (ct === 'over_under_tool') {
             overUnderExecutionPlanRef.current = null;
@@ -7622,6 +7714,23 @@ const DiffersToolWorkspace = ({
                 : evaluation.gap2To3 > config.differsMaximumGap ? 'R2→R3'
                 : 'R3→R4'} exceeds ${config.differsMaximumGap.toFixed(2)} pp`;
 
+    // Phase 8 / Phase 10 (Live Process Display + Candidate vs Locked):
+    // Show the active armed/locked market so the user can see which
+    // market the Differs Tool is currently acting on. The
+    // `selectedMarketSymbol` prop is the chart's currently selected
+    // market, which `selectDiffersScannerMarket` updates on every atomic
+    // handoff — so this display always corresponds to the active armed
+    // candidate (pre-execution) or the locked execution market (during
+    // execution).
+    const activeMarketName = markets.find(m => m.symbol === selectedMarketSymbol)?.display_name
+        || selectedMarketSymbol
+        || 'No active market';
+    const activeMarketStateText = isRunning
+        ? `Locked execution market — ${activeMarketName}`
+        : (config.differsScannerEnabled && config.differsScannerAutoExecute
+            ? `Armed candidate — ${activeMarketName}`
+            : `Selected market — ${activeMarketName}`);
+
     return (
         <>
             <CollapsibleCard
@@ -7649,6 +7758,7 @@ const DiffersToolWorkspace = ({
                     />
                 </div>
                 <div className='dtl__over-under-state' role='status'>
+                    <span><strong>{activeMarketStateText}</strong></span>
                     <span>{qualificationStatusText}</span>
                     <span>
                         Rank 1: <strong>{rank1Digit ?? '–'}</strong>

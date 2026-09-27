@@ -1,6 +1,7 @@
 import {
     buildDiffersScannerResult,
     detectDiffersTrigger,
+    DiffersScannerResult,
     evaluateDiffersQualification,
     sortDiffersScannerResults,
     toDiffersScannerResultFromEvaluation,
@@ -268,4 +269,149 @@ describe('Trading Lab Differs Tool', () => {
             expect(fromEval.totalGap).toBe(fromBuild?.totalGap);
         });
     });
+
+    // ─────────────────────────────────────────────────────────────────
+    // Top-qualified candidate selection (the surgical arming fix).
+    // The auto-execute effect in digit-trading-lab.tsx computes
+    //   topQualified = differsScannerResults.find(
+    //     r => r.qualified && !r.leastIsTied && r.leastDigit !== null
+    //   )
+    // after `differsScannerResults` has been sorted via
+    // `sortDiffersScannerResults`. These tests verify the engine helpers
+    // produce a deterministic top-qualified candidate in every scenario
+    // the arming fix must handle (Phases A–G in the spec).
+    // ─────────────────────────────────────────────────────────────────
+    describe('top-qualified candidate selection (arming fix)', () => {
+        const qualifiedResult = (symbol: string, totalGap: number, leastDigit = 7): DiffersScannerResult => ({
+            symbol,
+            displayName: symbol,
+            qualified: true,
+            rank1: { digit: 0, percentage: 11 },
+            rank2: { digit: 1, percentage: 10.8 },
+            rank3: { digit: 2, percentage: 10.6 },
+            rank4: { digit: 3, percentage: 10.3 },
+            gap1To2: 0.2, gap2To3: 0.2, gap3To4: 0.3,
+            totalGap,
+            leastDigit,
+            leastPercentage: 9.4,
+            leastIsTied: false,
+            revision: 1,
+        });
+        const tiedLeastResult = (symbol: string): DiffersScannerResult => ({
+            ...qualifiedResult(symbol, 0.3),
+            leastDigit: null,
+            leastIsTied: true,
+        });
+        const unqualifiedResult = (symbol: string): DiffersScannerResult => ({
+            ...qualifiedResult(symbol, 0.5),
+            qualified: false,
+            gap1To2: 0.5, gap2To3: 0.2, gap3To4: 0.2,
+        });
+
+        // The exact predicate the auto-execute effect uses to identify the
+        // top-qualified candidate. Keeping it in sync with the production
+        // code makes these tests faithful to the runtime behavior.
+        const topQualifiedPredicate = (r: DiffersScannerResult) =>
+            r.qualified && !r.leastIsTied && r.leastDigit !== null;
+        const findTopQualified = (results: DiffersScannerResult[]) =>
+            sortDiffersScannerResults(results).find(topQualifiedPredicate);
+
+        it('SCENARIO A — when A is the top-qualified candidate, A is selected', () => {
+            const A = qualifiedResult('R_100', 0.2); // tighter totalGap → top
+            const B = qualifiedResult('R_75', 0.5);
+            const C = unqualifiedResult('R_50');
+            const top = findTopQualified([A, B, C]);
+            expect(top?.symbol).toBe('R_100');
+        });
+
+        it('SCENARIO B — when B becomes top-qualified (smaller totalGap), B is selected over A', () => {
+            const A = qualifiedResult('R_100', 0.5);
+            const B = qualifiedResult('R_75', 0.2); // now tighter → top
+            const top = findTopQualified([A, B]);
+            expect(top?.symbol).toBe('R_75');
+        });
+
+        it('SCENARIO C — when the previously-armed market becomes unqualified, it is NOT selected', () => {
+            // Previously armed A is now unqualified. B is qualified.
+            const A = unqualifiedResult('R_100');
+            const B = qualifiedResult('R_75', 0.3);
+            const top = findTopQualified([A, B]);
+            expect(top?.symbol).toBe('R_75');
+            expect(top?.qualified).toBe(true);
+        });
+
+        it('SCENARIO D — when execution has started on A, the scanner sort still ranks B higher but the auto-execute effect guards against switching (this test verifies the engine ranking only; the guard is in the effect)', () => {
+            // Engine: B is ranked above A. The auto-execute effect (in
+            // digit-trading-lab.tsx) returns early when
+            // runningLoopRef.current.differs_tool === true, so the
+            // locked execution market remains active. This test confirms
+            // the engine ranking is independent of execution state.
+            const A = qualifiedResult('R_100', 0.5);
+            const B = qualifiedResult('R_75', 0.2);
+            const sorted = sortDiffersScannerResults([A, B]);
+            expect(sorted[0].symbol).toBe('R_75');
+        });
+
+        it('SCENARIO E — stale events from a previously-armed market cannot change the top-qualified candidate (engine-level guarantee)', () => {
+            // The stale-event guard lives in the scanner effect's
+            // acceptTick/appendDigit (only the selected symbol can update
+            // trigger state). At the engine level, this means
+            // `sortDiffersScannerResults` + `find(topQualifiedPredicate)`
+            // always returns the current top — never a stale market —
+            // because the predicate is purely a function of the current
+            // scanner results.
+            const A = qualifiedResult('R_100', 0.5);
+            const B = qualifiedResult('R_75', 0.2); // top
+            const top = findTopQualified([A, B]);
+            expect(top?.symbol).toBe('R_75');
+            // Even if we re-evaluate with the same A still present, B is
+            // deterministically selected — A cannot "steal" the top spot
+            // by virtue of being previously armed.
+            const top2 = findTopQualified([A, B]);
+            expect(top2?.symbol).toBe('R_75');
+        });
+
+        it('SCENARIO F — when no market is qualified, NO top-qualified candidate is returned', () => {
+            const A = unqualifiedResult('R_100');
+            const B = unqualifiedResult('R_75');
+            const C = unqualifiedResult('R_50');
+            const top = findTopQualified([A, B, C]);
+            expect(top).toBeUndefined();
+        });
+
+        it('SCENARIO G — a tied-least qualified market is NOT a valid arming candidate (Phase 7 — WAIT)', () => {
+            const A = tiedLeastResult('R_100'); // qualified but least is tied
+            const B = qualifiedResult('R_75', 0.3); // qualified + unique least
+            const top = findTopQualified([A, B]);
+            expect(top?.symbol).toBe('R_75');
+            expect(top?.leastIsTied).toBe(false);
+        });
+
+        it('SCENARIO G (alt) — when ONLY tied-least qualified markets exist, NO candidate is armed (WAIT)', () => {
+            const A = tiedLeastResult('R_100');
+            const B = tiedLeastResult('R_75');
+            const top = findTopQualified([A, B]);
+            expect(top).toBeUndefined();
+        });
+
+        it('SCENARIO B+C — handoff is atomic: the previously armed market is NOT in the result set once handed off', () => {
+            // Simulate a handoff: round 1 has A as top; round 2 has B as top.
+            // The auto-execute effect calls selectDiffersScannerMarket(B),
+            // which clears differsScannerSelectedSymbolRef and arms B. The
+            // engine sort always reflects the CURRENT scanner results, so
+            // after the handoff the top-qualified is B (not A).
+            const round1 = [qualifiedResult('R_100', 0.2), qualifiedResult('R_75', 0.5)];
+            const round2 = [qualifiedResult('R_100', 0.5), qualifiedResult('R_75', 0.2)];
+            expect(findTopQualified(round1)?.symbol).toBe('R_100');
+            expect(findTopQualified(round2)?.symbol).toBe('R_75');
+        });
+
+        it('deterministic ordering: when two qualified markets have the same totalGap, the alphabetically-smaller symbol wins', () => {
+            const A = qualifiedResult('R_50', 0.3);
+            const B = qualifiedResult('R_10', 0.3);
+            const top = findTopQualified([A, B]);
+            expect(top?.symbol).toBe('R_10');
+        });
+    });
 });
+

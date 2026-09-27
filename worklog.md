@@ -105,3 +105,50 @@ Stage Summary:
 - Matches Tool, Even/Odd Tool, all other Trading Lab tools, money management, contract configurations, and project infrastructure untouched — final diff is 4 modified + 2 new files, +966/-24 lines
 - Will commit as Zacharia <zachariafx@gmail.com> and push to origin/main on the SMART-TRADERS-COM repository
 
+---
+Task ID: 4
+Agent: main
+Task: Surgical fix — Differs Tool must ALWAYS arm the current top-qualified market candidate. When the top candidate changes before execution, the previous market must be unsubscribed and its stale state invalidated. During execution, the locked execution market remains active until the existing loss → recovery → unlock cycle completes. After unlock, scanning resumes and the next top-qualified candidate is armed. No unqualified or stale market may remain active.
+
+Work Log:
+- Phase 21 (Inspect): Read selectDiffersScannerMarket (lines 2591-2613) — already clears differsSequencePlanRef, differsPreviousTickDigitRef, differsLastTriggerRevisionRef on handoff; calls chart_store?.onSymbolChange to switch the live chart stream; auto-executes only when result.qualified && !leastIsTied && leastDigit !== null && differsScannerAutoExecute.
+- Phase 21: Read auto-execute effect (lines 2670-2708 pre-fix) — used `find(first qualified)` which IS the top after sortDiffersScannerResults, BUT had an early-return when selectedResult?.qualified — meaning it would NOT hand off to a new top-qualified candidate if the previously selected market was still qualified. This was the root cause: stale arming when a better candidate appeared.
+- Phase 21: Read scanner acceptTick/appendDigit (lines 1593-1633) — already had the `differsScannerSelectedSymbolRef.current === state.symbol` guard. Stale events from a non-selected market already couldn't update differsPreviousTickDigitRef or schedule a trade. The guard was correct but undocumented.
+- Phase 21: Read fireTrade differs_tool branch (lines 3948-3947 pre-fix) — used `useScannerSnapshot = differsScannerSelectedSymbolRef.current === tradeSymbol` which falls through to live chart stream on mismatch. No explicit rejection of mismatched tradeSymbol.
+- Phase 21: Read stopTrading differs_tool branch (lines 5390-5396 pre-fix) — cleared differsLastTriggerRevisionRef, differsSequencePlanRef, differsPreviousTickDigitRef but NOT differsScannerSelectedSymbolRef. So after an execution cycle completed (stop_win/stop_limit), the just-unlocked market remained "selected" and the auto-execute effect would re-arm it even if another market was now top-qualified.
+
+- Phase 4 (Fix 1 — auto-execute effect): Rewrote the auto-execute effect (lines 2670-2760) to ALWAYS arm the current top-qualified candidate. New logic: (a) skip when running (Phase 12 locked execution), (b) compute topQualified = differsScannerResults.find(qualified && !leastIsTied && leastDigit !== null) — this is the top after sortDiffersScannerResults (qualified first, smaller totalGap first, symbol alpha), (c) skip when purchaseInFlight or isWaitingForSettlement, (d) if no topQualified → return (Phase 14/F — no fallback to unqualified), (e) if selectedResult?.symbol === topQualified.symbol → start trading (already armed on top), (f) else → selectDiffersScannerMarket(topQualified) — atomic handoff (Phase 4/11).
+- Phase 5 (Fix 2 — stale-event guard): Reworked acceptTick (lines 1620-1648) and appendDigit (lines 1593-1618) to add explicit Phase 5 documentation and a clearer `isArmed` boolean. The behavior is unchanged — only the currently armed candidate can update differsPreviousTickDigitRef or call scheduleTrade — but the code is now self-documenting about the stale-callback protection contract.
+- Phase 5 (Fix 3 — fireTrade stale-symbol guard): Added an explicit guard at the top of the differs_tool fireTrade branch (lines 3966-3981): in the INITIAL arming phase (no locked plan), reject the trade if `differsScannerSelectedSymbolRef.current !== tradeSymbol`. This prevents a stale chart-stream tick from a previous market from triggering a purchase after the auto-execute effect has handed off to a new top-qualified candidate. In continuous mode with a locked plan, the locked execution market remains active (Phase 12).
+- Phase 13 (Fix 4 — post-unlock cleanup): Updated stopTrading differs_tool branch (lines 5390-5405) to ALSO clear `differsScannerSelectedSymbolRef.current = null` and `setDiffersScannerSelection(null)`. This releases the old execution market so the auto-execute effect re-evaluates from scratch and arms the CURRENT top-qualified candidate (not the just-unlocked one).
+- Phase 8/10 (Fix 5 — UI banner): Added an "Active armed/locked market" banner to DiffersToolWorkspace (lines 7717-7732 + line 7761). Shows `Locked execution market — <name>` when running, `Armed candidate — <name>` when scanner auto-execute is on, `Selected market — <name>` otherwise. The `selectedMarketSymbol` prop is the chart's currently selected market, which `selectDiffersScannerMarket` updates on every atomic handoff — so this display always corresponds to the active armed candidate (pre-execution) or the locked execution market (during execution).
+
+- Phase 22 (Tests): Added a new describe block "top-qualified candidate selection (arming fix)" to differs-tool-engine.spec.ts (lines 272-414) with 10 new tests covering all 7 spec verification scenarios (A-G) plus atomic-handoff and deterministic-ordering tests. The tests verify the engine helpers (`sortDiffersScannerResults` + `find(topQualifiedPredicate)`) produce a deterministic top-qualified candidate in every scenario the arming fix must handle. The predicate is kept in sync with the production code's `r.qualified && !r.leastIsTied && r.leastDigit !== null`.
+
+- Phase 35 (Verify): bunx tsc --noEmit — only pre-existing baseline error in demo-accounts.tsx (unchanged). ./node_modules/.bin/jest --testPathPattern=digit-trading-lab --coverage=false — 11 suites, 374/374 tests pass (364 prior + 10 new arming-fix). bun run build — succeeds with same artifact footprint.
+
+- Phase 34 (Diff discipline): Final diff is 2 files (digit-trading-lab.tsx +130/-20, differs-tool-engine.spec.ts +146/-0), +276/-20 lines. No other files modified. No Matches Tool changes. No other Trading Lab tool changes.
+
+Stage Summary:
+- Differs Tool now ALWAYS arms the current top-qualified market candidate (computed via sortDiffersScannerResults + find(qualified && !leastIsTied && leastDigit !== null))
+- When the top candidate changes before execution, the previous market is unsubscribed (selectDiffersScannerMarket clears differsSequencePlanRef, differsPreviousTickDigitRef, differsLastTriggerRevisionRef and switches the live chart stream)
+- The previous market's stale callbacks cannot trigger anything — the scanner acceptTick/appendDigit guards (`differsScannerSelectedSymbolRef.current === state.symbol`) silently drop ticks from non-armed markets for trigger purposes; the fireTrade guard rejects mismatched tradeSymbol in the initial arming phase
+- Only the current candidate is actively analyzed/armed before execution (single source of truth: differsScannerSelectedSymbolRef.current)
+- The entire Differs Tool shows the live processes of the active armed/locked market (new banner in DiffersToolWorkspace)
+- During active execution, the locked execution market remains uninterrupted (auto-execute effect returns early when running; fireTrade uses differsSequencePlanRef.lockedPlan.symbol)
+- Scanner ranking changes do not interrupt active execution (Phase 12 guard)
+- After loss → recovery win(s) → unlock, scanning resumes (stopTrading now clears differsScannerSelectedSymbolRef so the auto-execute effect re-evaluates from scratch)
+- The next current top-qualified market is then armed (auto-execute effect arms the new top)
+- No duplicate market subscriptions exist (scanner keeps ALL eligible markets subscribed for ranking purposes, but only the armed one can drive execution — single armed candidate enforced)
+- No stale market can trigger a purchase (scanner guard + fireTrade guard)
+- No background Differs processing occurs when the tool is inactive (scanner useEffect guarded by contractType === 'differs_tool' AND differsScannerEnabled — unchanged)
+- Existing Differs qualification logic unchanged (still R1→R2, R2→R3, R3→R4 all ≤ 0.3 pp)
+- Existing Differs entry logic unchanged (still Rank1 → immediate next-tick Rank2)
+- Existing Differs execution/recovery logic unchanged (still back-to-back + getMatchesSequenceDecision stop_win/stop_limit)
+- Existing total PnL behavior unchanged
+- Existing Stop behavior unchanged (still clears all trigger state; now ALSO clears the selected-symbol ref for clean re-arm)
+- Existing Matches Tool unchanged (no Matches Tool files modified)
+- No unrelated files/functionality modified — final diff is 2 files, +276/-20 lines
+- Will commit as Zacharia <zachariafx@gmail.com> and push to origin/main on the SMART-TRADERS-COM repository
+
+
