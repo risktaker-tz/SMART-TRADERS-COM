@@ -1117,6 +1117,13 @@ const DigitTradingLabInner = () => {
     const differsScannerTickAtBySymbolRef = useRef<Record<string, number>>({});
     const differsPreviousTickDigitRef = useRef<number | null>(null);
     const differsDisconnectedRef = useRef(false);
+    // Final-loss recovery: when the final configured run (attempts ===
+    // maxRuns) settles as a LOSS, the bot must execute exactly ONE extra
+    // recovery run before finalizing the cycle. This ref is set to true
+    // when the final run loses, and the settlement block + fireTrade guard
+    // use it to allow that one extra run. Reset on startTrading (new
+    // cycle) and stopTrading (manual stop / cycle end).
+    const differsFinalLossRecoveryPendingRef = useRef(false);
     const overUnderScannerCleanupRef = useRef<() => void>(() => {});
     const overUnderScannerRecalculateRef = useRef<() => void>(() => {});
     const overUnderScannerDataRef = useRef<Record<string, OverUnderScannerSelection>>({});
@@ -2745,6 +2752,34 @@ const DigitTradingLabInner = () => {
             || sessionsRef.current.differs_tool.isWaitingForSettlement
         ) return;
 
+        // Qualification-drift fix: if the currently armed market is no
+        // longer qualified (its gaps drifted outside the configured
+        // threshold, or it fell out of the scanner results entirely),
+        // unarm it immediately. This enforces the invariant:
+        //   armedMarket === null OR armedMarket is currently qualified.
+        // The armed market's stale callbacks cannot trigger the initial
+        // entry because the scanner acceptTick/appendDigit guards only
+        // act on `differsScannerSelectedSymbolRef.current === state.symbol`
+        // — once we clear that ref, ticks from the old market are ignored
+        // for trigger purposes.
+        const armedStillQualified = selectedResult
+            ? (selectedResult.qualified && !selectedResult.leastIsTied && selectedResult.leastDigit !== null)
+            : false;
+        if (selectedSymbol && !armedStillQualified) {
+            // Unarm the drifted market: clear the selected-symbol ref,
+            // clear the scanner selection state, and reset the trigger
+            // refs so no stale callback can fire the initial entry.
+            differsScannerSelectedSymbolRef.current = null;
+            setDiffersScannerSelection(null);
+            differsSequencePlanRef.current = null;
+            differsPreviousTickDigitRef.current = null;
+            differsLastTriggerRevisionRef.current = -1;
+            // If there IS a top-qualified candidate, arm it via the
+            // existing handoff path below. If there is NOT, the armed
+            // state is now null — no market is armed, and the scanner
+            // continues per its existing lifecycle (Phase 8 / Phase 14).
+        }
+
         if (!topQualified) {
             // Phase 14 — no qualified market. Do NOT fall back to the
             // previously armed market if it is no longer top-qualified.
@@ -2753,7 +2788,7 @@ const DigitTradingLabInner = () => {
             return;
         }
 
-        if (selectedResult && selectedResult.symbol === topQualified.symbol) {
+        if (selectedResult && selectedResult.symbol === topQualified.symbol && armedStillQualified) {
             // Already armed on the top-qualified candidate. Start trading
             // if not already running.
             if (!runningLoopRef.current.differs_tool) startTradingRef.current('differs_tool');
@@ -3961,7 +3996,18 @@ const DigitTradingLabInner = () => {
         // digit (immediate next tick). The barrier (purchase digit) is the
         // unique least-appearing digit among 0–9 — NOT Rank 4.
         if (ct === 'differs_tool') {
-            if (differsSequenceAttemptsRef.current >= Math.max(1, config.differsMaximumRuns)) return;
+            // Pre-purchase guard: prevent exceeding the configured maximum
+            // runs. The ONE exception is the final-loss recovery run: when
+            // the final configured run (attempts === maxRuns) settled as a
+            // loss, differsFinalLossRecoveryPendingRef is set to true, and
+            // exactly one extra recovery run is allowed. This prevents
+            // Run 11 in normal cases but permits the single recovery run
+            // after a final-run loss.
+            const maxRuns = Math.max(1, config.differsMaximumRuns);
+            if (
+                differsSequenceAttemptsRef.current >= maxRuns
+                && !differsFinalLossRecoveryPendingRef.current
+            ) return;
             const lockedPlan = isContinuous ? differsSequencePlanRef.current : null;
             // Phase 5 / Phase 21 (Stale Callback Protection + Stale Data
             // Protection): in the INITIAL arming phase (no locked plan
@@ -5137,26 +5183,64 @@ const DigitTradingLabInner = () => {
                     // after that = recovery complete.
                     const recoveryComplete = isWin && newSession.losses > 0;
                     const maxRunsReached = attempts >= maxRuns;
-                    const shouldEndCycle = mustStop || recoveryComplete || maxRunsReached;
-                    if (shouldEndCycle) {
-                        newSession.isWaitingForSettlement = false;
-                        activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
-                        sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
-                        setSessions(previous => ({ ...previous, [ct]: newSession }));
-                        const endReason = mustStop
-                            ? stopReason
-                            : recoveryComplete
-                                ? 'Differs Tool recovery complete — cycle ended, returning to scanner.'
-                                : `Differs Tool reached ${maxRuns} total runs — cycle ended, returning to scanner.`;
-                        safeEmit('ui.log.notify', { message: endReason });
-                        // stopTrading releases the locked execution market,
-                        // clears differsSequencePlanRef /
-                        // differsPreviousTickDigitRef /
-                        // differsScannerSelectedSymbolRef, and lets the
-                        // auto-execute effect re-evaluate the current
-                        // top-qualified candidate from scratch.
-                        stopTradingRef.current(ct);
-                        return;
+
+                    // Final-loss recovery: when the final configured run
+                    // (attempts === maxRuns) settles as a LOSS, do NOT
+                    // finalize the cycle immediately. Instead, set the
+                    // final-loss-recovery-pending flag and let the cycle
+                    // continue for exactly ONE extra recovery run. The
+                    // recovery run uses the existing locked plan (no new
+                    // Rank1→Rank2 trigger required). After the recovery run
+                    // settles, the cycle finalizes regardless of win/loss.
+                    // This prevents the bot from finally terminating while
+                    // carrying a loss on the final configured run.
+                    const finalLossRecoveryInProgress = differsFinalLossRecoveryPendingRef.current;
+                    const finalRunWasLoss = maxRunsReached && !isWin && !finalLossRecoveryInProgress;
+
+                    if (finalRunWasLoss) {
+                        // Set the flag so the next run (the recovery run) is
+                        // allowed by the fireTrade pre-purchase guard (which
+                        // normally blocks attempts >= maxRuns). The recovery
+                        // run will fire back-to-back via the existing
+                        // differsSequencePlanRef lock + tickDelay=0 auto-fire.
+                        differsFinalLossRecoveryPendingRef.current = true;
+                        // Do NOT end the cycle — fall through to the normal
+                        // auto-fire-after-settlement which schedules the
+                        // recovery run.
+                    } else {
+                        // Either the final run was a WIN (normal stop at max),
+                        // OR the recovery run just completed (win or loss).
+                        // In both cases, finalize the cycle. The recovery
+                        // run is exactly one — no second recovery.
+                        const shouldEndCycle = mustStop
+                            || recoveryComplete
+                            || (maxRunsReached && isWin)
+                            || finalLossRecoveryInProgress;
+                        if (shouldEndCycle) {
+                            differsFinalLossRecoveryPendingRef.current = false;
+                            newSession.isWaitingForSettlement = false;
+                            activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
+                            sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
+                            setSessions(previous => ({ ...previous, [ct]: newSession }));
+                            const endReason = mustStop
+                                ? stopReason
+                                : finalLossRecoveryInProgress
+                                    ? (isWin
+                                        ? 'Differs Tool final-loss recovery won — cycle ended, returning to scanner.'
+                                        : 'Differs Tool final-loss recovery lost — cycle ended, returning to scanner.')
+                                    : recoveryComplete
+                                        ? 'Differs Tool recovery complete — cycle ended, returning to scanner.'
+                                        : `Differs Tool reached ${maxRuns} total runs — cycle ended, returning to scanner.`;
+                            safeEmit('ui.log.notify', { message: endReason });
+                            // stopTrading releases the locked execution market,
+                            // clears differsSequencePlanRef /
+                            // differsPreviousTickDigitRef /
+                            // differsScannerSelectedSymbolRef, and lets the
+                            // auto-execute effect re-evaluate the current
+                            // top-qualified candidate from scratch.
+                            stopTradingRef.current(ct);
+                            return;
+                        }
                     }
                 }
 
@@ -5309,6 +5393,7 @@ const DigitTradingLabInner = () => {
             differsLastTriggerRevisionRef.current = selectedScannerData?.snapshot.revision ?? quoteRevisionRef.current;
             differsSequencePlanRef.current = null;
             differsPreviousTickDigitRef.current = null;
+            differsFinalLossRecoveryPendingRef.current = false;
         }
         if (ct === 'over_under_tool') {
             overUnderExecutionPlanRef.current = null;
@@ -5455,11 +5540,15 @@ const DigitTradingLabInner = () => {
             // its loss → recovery → unlock cycle would remain "selected"
             // and the auto-execute effect would re-arm it even if another
             // market is now top-qualified.
+            // Final-loss recovery: clear the pending flag so a manual Stop
+            // during the final-loss recovery window prevents the recovery
+            // run from firing. Manual Stop overrides everything.
             differsLastTriggerRevisionRef.current = -1;
             differsSequencePlanRef.current = null;
             differsPreviousTickDigitRef.current = null;
             differsScannerSelectedSymbolRef.current = null;
             setDiffersScannerSelection(null);
+            differsFinalLossRecoveryPendingRef.current = false;
         }
         if (ct === 'over_under_tool') {
             overUnderExecutionPlanRef.current = null;
