@@ -7703,13 +7703,15 @@ const DiffersToolWorkspace = ({
         return ranks;
     }, [distribution]);
 
-    // D-strip — 'L' when the tick matches the unique least digit (the
-    // Differs purchase target), 'D' otherwise. When the least digit is
+    // D-strip — 'M' when the tick matches the unique least digit (the
+    // Differs purchase target / barrier), 'D' when it differs. This
+    // mirrors the Matches Tool's M/D Analysis LiveStrip so the visual
+    // language is consistent across both tools. When the least digit is
     // tied, show '?' for the latest tick to signal the WAIT state.
     const ddItems = currentDigits.slice(-10).map(digit => {
         if (leastDigit === null || leastIsTied) return { letter: '?', type: 'differs-wait' };
         return digit === leastDigit
-            ? { letter: 'L', type: 'differs-least' }
+            ? { letter: 'M', type: 'matches' }
             : { letter: 'D', type: 'differs' };
     });
 
