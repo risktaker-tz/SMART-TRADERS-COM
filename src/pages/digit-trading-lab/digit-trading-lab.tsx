@@ -2862,18 +2862,32 @@ const DigitTradingLabInner = () => {
             return;
         }
 
-        if (selectedResult && selectedResult.symbol === topQualified.symbol && armedStillQualified) {
-            // Already armed on the top-qualified candidate. Start trading
-            // if not already running.
+        // STABILITY RULE: if the currently armed market is still qualified
+        // (all three gaps within the configured tolerance), KEEP it armed
+        // — even if another market now has a smaller total gap. This
+        // prevents subscription churn / blinking caused by the scanner
+        // constantly switching to the top-ranked candidate on every
+        // debounced publish. The armed market only gets unarmed and
+        // replaced when it actually drifts outside the tolerance (handled
+        // by the armedStillQualified check + the appendDigit drift check
+        // in the scanner effect). This is the user's requested behavior:
+        // "the market remains locked and armed as long as it is within
+        // the percentage qualification so this way no much noise but
+        // actual precision."
+        if (selectedSymbol && armedStillQualified) {
+            // The armed market is still qualified — keep it. Start
+            // trading if not already running.
             if (!runningLoopRef.current.differs_tool) startTradingRef.current('differs_tool');
             return;
         }
 
-        // Phase 4 — atomic handoff. selectDiffersScannerMarket unsubscribes
-        // the previous market's armed state (clears the trigger/lock refs)
-        // and arms the new top-qualified candidate. It also calls
-        // chart_store?.onSymbolChange to switch the live chart stream to
-        // the new market, so the live UI follows the active candidate.
+        // The armed market is NOT qualified (or nothing is armed). Arm
+        // the current top-qualified candidate. This only happens when:
+        //   - nothing was armed (initial arming), OR
+        //   - the armed market drifted outside the tolerance (drift
+        //     unarming already cleared the refs above).
+        // It does NOT happen merely because another market has a smaller
+        // total gap — that case is handled by the stability rule above.
         selectDiffersScannerMarket(topQualified);
     }, [
         contractType,
