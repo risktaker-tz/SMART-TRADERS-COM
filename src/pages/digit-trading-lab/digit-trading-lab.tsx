@@ -1788,6 +1788,19 @@ const DigitTradingLabInner = () => {
         configs.differs_tool.differsMaximumGap,
     ]);
 
+    // Safety patch: when the user switches away from the Differs Tool,
+    // force Auto Executor OFF. This prevents any automatic Differs purchase
+    // while the user is not actively using the tool. The config update
+    // persists to localStorage so the OFF state survives across sessions.
+    // When the user returns to Differs, Auto Executor remains OFF until
+    // they explicitly toggle it back ON (Phase 7/8 — do NOT auto-restore).
+    useEffect(() => {
+        if (contractType !== 'differs_tool'
+            && configsRef.current.differs_tool.differsScannerAutoExecute) {
+            updateConfig('differs_tool', { differsScannerAutoExecute: false });
+        }
+    }, [contractType, updateConfig]);
+
     const overUnderAutoScan = configs.over_under_tool.overUnderAutoScan;
     const overUnderAutoPurchase = configs.over_under_tool.overUnderAutoPurchase;
     const overUnderMarketGroups = configs.over_under_tool.overUnderMarketGroups;
@@ -5455,11 +5468,18 @@ const DigitTradingLabInner = () => {
             // its loss → recovery → unlock cycle would remain "selected"
             // and the auto-execute effect would re-arm it even if another
             // market is now top-qualified.
+            // Safety patch: Manual Stop forces Auto Executor OFF. This
+            // prevents the auto-execute effect from re-arming and starting
+            // a new execution cycle after the user explicitly stopped. The
+            // user must manually re-enable Auto Executor to resume. The
+            // config update persists to localStorage so the OFF state
+            // survives across sessions.
             differsLastTriggerRevisionRef.current = -1;
             differsSequencePlanRef.current = null;
             differsPreviousTickDigitRef.current = null;
             differsScannerSelectedSymbolRef.current = null;
             setDiffersScannerSelection(null);
+            updateConfig('differs_tool', { differsScannerAutoExecute: false });
         }
         if (ct === 'over_under_tool') {
             overUnderExecutionPlanRef.current = null;
@@ -5535,7 +5555,7 @@ const DigitTradingLabInner = () => {
         } catch { /* non-critical */ }
 
         emitToJournal(LogTypes.SELL, { sold_for: `${currentCurrency} — Lab stopped`, currency: currentCurrency });
-    }, [updateSession, currentCurrency, summary_card, transactions]);
+    }, [updateSession, updateConfig, currentCurrency, summary_card, transactions]);
 
     // Keep stopTradingRef updated so the reaction always calls the latest version
     stopTradingRef.current = stopTrading;

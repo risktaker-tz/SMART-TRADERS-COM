@@ -1348,4 +1348,41 @@ describe('Trading Lab Differs Tool defaults and lifecycle', () => {
         expect(result.shouldStop).toBe(true);
         expect(result.stopReason).toBe('Stop Loss reached');
     });
+
+    // ─────────────────────────────────────────────────────────────────
+    // Auto Executor safety patch tests.
+    // The Differs Tool's Auto Executor (differsScannerAutoExecute) must be
+    // forced OFF when:
+    //   1. The user manually clicks Stop (stopTrading forces it OFF).
+    //   2. The user switches away from the Differs Tool (contractType
+    //      change effect forces it OFF).
+    // The stop/leave behavior is implemented via updateConfig in the
+    // component, so these tests verify the config-level invariants that
+    // make the safety patch work: the field exists, defaults to false,
+    // and can be explicitly set to false via loadAllConfigs.
+    // ─────────────────────────────────────────────────────────────────
+
+    it('differsScannerAutoExecute defaults to false (safety: no auto-execution on fresh load)', () => {
+        localStorage.removeItem('digit_trading_lab_config');
+        const configs = loadAllConfigs();
+        expect(configs.differs_tool.differsScannerAutoExecute).toBe(false);
+    });
+
+    it('differsScannerAutoExecute can be explicitly disabled and persists across loadAllConfigs', () => {
+        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
+            differs_tool: { differsScannerAutoExecute: false },
+        }));
+        const configs = loadAllConfigs();
+        expect(configs.differs_tool.differsScannerAutoExecute).toBe(false);
+        localStorage.removeItem('digit_trading_lab_config');
+    });
+
+    it('differsScannerAutoExecute true is preserved when user explicitly enables it (editable)', () => {
+        localStorage.setItem('digit_trading_lab_config', JSON.stringify({
+            differs_tool: { differsScannerAutoExecute: true },
+        }));
+        const configs = loadAllConfigs();
+        expect(configs.differs_tool.differsScannerAutoExecute).toBe(true);
+        localStorage.removeItem('digit_trading_lab_config');
+    });
 });
