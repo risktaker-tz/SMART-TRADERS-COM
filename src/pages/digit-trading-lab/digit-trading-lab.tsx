@@ -318,6 +318,17 @@ const MATCHES_MARKET_GROUP_OPTIONS = [
     ...APD_MARKET_GROUP_OPTIONS.filter(option => !['continuous_indices', 'include_1s_indices'].includes(option.value)),
 ];
 
+// The set of market groups shown in the Differs Tool's "Markets to
+// Monitor" UI. Markets whose group is NOT in this set must never enter
+// the Differs scanner pipeline — they should not be analyzed, ranked,
+// armed, or purchased. `normalizeAutoMarketGroups()` defaults all 9
+// groups to true, but only these 4 are surfaced in the UI; the others
+// (crash_boom, range_break_indices, step_indices, forex_basket,
+// commodity_basket) are not Differs-compatible and must be excluded.
+const DIFFERS_ALLOWED_MARKET_GROUPS = new Set(
+    MATCHES_MARKET_GROUP_OPTIONS.map(option => option.value),
+);
+
 const ANALYSIS_STORAGE_KEY = 'digit_trading_lab_config';
 
 type StrategyAutoCandleCache = {
@@ -1704,6 +1715,14 @@ const DigitTradingLabInner = () => {
         const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
         const eligibleMarkets = filterMatchesScannerMarkets(digitMarkets, market => {
             const metadata = activeSymbols.find(symbol => symbol.symbol === market.symbol) || market;
+            // Exclude markets whose group is not in the 4 allowed groups
+            // shown in the Differs Tool's "Markets to Monitor" UI. This
+            // prevents crash_boom, step_indices, range_break_indices,
+            // forex_basket, and commodity_basket markets from entering
+            // the Differs scanner pipeline even though
+            // normalizeAutoMarketGroups() defaults them to true.
+            const group = getMatchesScannerMarketGroup(metadata);
+            if (!DIFFERS_ALLOWED_MARKET_GROUPS.has(group)) return false;
             return isMatchesScannerMarketEnabled(metadata, differsScannerMarketGroups, differsScannerMarkets);
         });
         const eligibleSymbols = new Set(eligibleMarkets.map(market => market.symbol));
