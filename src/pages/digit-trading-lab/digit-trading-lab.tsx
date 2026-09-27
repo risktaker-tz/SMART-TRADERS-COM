@@ -1615,24 +1615,43 @@ const DigitTradingLabInner = () => {
             // (which calls buildDiffersScannerResult with the current
             // live snapshot and the current configured tolerance), so it
             // is authoritative — not stale, not debounced.
-            if (differsScannerSelectedSymbolRef.current === state.symbol
-                && !runningLoopRef.current.differs_tool) {
-                const justBuilt = resultMap.get(state.symbol);
-                const stillQualified = justBuilt
-                    ? (justBuilt.qualified && !justBuilt.leastIsTied && justBuilt.leastDigit !== null)
-                    : false;
-                if (!stillQualified) {
-                    // Unarm the drifted market immediately. Clear all
-                    // armed/trigger state so no stale callback can fire
-                    // the initial entry. The auto-execute effect will
-                    // re-evaluate on the next debounced publish and arm
-                    // the current top-qualified candidate.
-                    differsScannerSelectedSymbolRef.current = null;
-                    setDiffersScannerSelection(null);
-                    differsSequencePlanRef.current = null;
-                    differsPreviousTickDigitRef.current = null;
-                    differsLastTriggerRevisionRef.current = -1;
-                    return;
+            //
+            // CRITICAL: this only fires in the PRE-EXECUTION phase —
+            // before any trade has been placed. The guard checks
+            // differsSequenceAttemptsRef (0 = no trades yet),
+            // purchaseInFlightRef (no buy request in flight), and
+            // isWaitingForSettlement (no settlement pending). Once the
+            // first trade is placed, the execution lock takes over and
+            // the drift check is skipped — the spec says "DO NOT
+            // interrupt active execution." Previously this checked
+            // !runningLoopRef.current.differs_tool, but that was wrong
+            // because runningLoopRef is set to true by startTrading
+            // BEFORE the first trade fires — so the drift check was
+            // always skipped, and armed markets stayed armed after
+            // drifting. The fix: use the actual "has a trade been
+            // placed" signals instead.
+            if (differsScannerSelectedSymbolRef.current === state.symbol) {
+                const executionStarted = differsSequenceAttemptsRef.current > 0
+                    || purchaseInFlightRef.current.differs_tool
+                    || sessionsRef.current.differs_tool.isWaitingForSettlement;
+                if (!executionStarted) {
+                    const justBuilt = resultMap.get(state.symbol);
+                    const stillQualified = justBuilt
+                        ? (justBuilt.qualified && !justBuilt.leastIsTied && justBuilt.leastDigit !== null)
+                        : false;
+                    if (!stillQualified) {
+                        // Unarm the drifted market immediately. Clear all
+                        // armed/trigger state so no stale callback can fire
+                        // the initial entry. The auto-execute effect will
+                        // re-evaluate on the next debounced publish and arm
+                        // the current top-qualified candidate.
+                        differsScannerSelectedSymbolRef.current = null;
+                        setDiffersScannerSelection(null);
+                        differsSequencePlanRef.current = null;
+                        differsPreviousTickDigitRef.current = null;
+                        differsLastTriggerRevisionRef.current = -1;
+                        return;
+                    }
                 }
             }
             // Phase 5 (Stale Callback Protection): only the currently armed
@@ -2640,7 +2659,18 @@ const DigitTradingLabInner = () => {
     // the qualified markets with a unique least-appearing digit are eligible
     // for auto-execution; a tied least digit means WAIT, not execute.
     const selectDiffersScannerMarket = useCallback((result: DiffersScannerResult) => {
-        if (runningLoopRef.current.differs_tool) return;
+        // Guard: don't re-arm if execution has already started (at least one
+        // trade placed, purchase in flight, or settlement pending). This
+        // allows re-arming during the pre-execution phase (when startTrading
+        // was called but no trade has fired yet) — which is exactly when
+        // the drift-unarming logic needs to hand off to a new candidate.
+        // Previously this checked runningLoopRef.current.differs_tool, but
+        // that is set to true by startTrading BEFORE the first trade fires,
+        // blocking all re-arming during the pre-execution phase.
+        const executionStarted = differsSequenceAttemptsRef.current > 0
+            || purchaseInFlightRef.current.differs_tool
+            || sessionsRef.current.differs_tool.isWaitingForSettlement;
+        if (executionStarted) return;
         differsScannerSelectedSymbolRef.current = result.symbol;
         const selectedData = differsScannerDataRef.current[result.symbol];
         if (selectedData) setDiffersScannerSelection(selectedData);
@@ -2657,7 +2687,6 @@ const DigitTradingLabInner = () => {
             && !result.leastIsTied
             && result.leastDigit !== null
             && configsRef.current.differs_tool.differsScannerAutoExecute
-            && !runningLoopRef.current.differs_tool
         ) {
             startTradingRef.current('differs_tool');
         }
@@ -2747,10 +2776,25 @@ const DigitTradingLabInner = () => {
             || !config.differsScannerAutoExecute
         ) return;
 
-        // Phase 12 — once execution has started, the locked execution market
-        // remains active until the existing loss → recovery → unlock cycle
-        // completes. Scanner ranking changes do NOT interrupt execution.
-        if (runningLoopRef.current.differs_tool) return;
+        // Phase 12 — once execution has STARTED (at least one trade placed),
+        // the locked execution market remains active until the existing
+        // loss → recovery → unlock cycle completes. Scanner ranking
+        // changes do NOT interrupt execution.
+        //
+        // CRITICAL FIX: Previously this checked runningLoopRef.current
+        // .differs_tool, but that is set to true by startTrading BEFORE
+        // the first trade fires. So the auto-execute effect was always
+        // skipped during the pre-execution arming phase — meaning the
+        // drift-unarming and re-arming logic never ran. The fix: use the
+        // actual "has a trade been placed" signals instead. If no trade
+        // has been placed, no purchase is in flight, and no settlement is
+        // pending, we're still in the pre-execution phase and the
+        // auto-execute effect should run (to arm, unarm drifted markets,
+        // and re-arm the next qualified candidate).
+        const executionStarted = differsSequenceAttemptsRef.current > 0
+            || purchaseInFlightRef.current.differs_tool
+            || sessionsRef.current.differs_tool.isWaitingForSettlement;
+        if (executionStarted) return;
 
         // Phase 6 — determine the current TOP-QUALIFIED candidate.
         // `differsScannerResults` is already sorted by
