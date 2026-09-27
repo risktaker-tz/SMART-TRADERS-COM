@@ -33,6 +33,7 @@ describe('Trading Lab Matches Tool', () => {
             'gap_pattern_ranking',
             'matches_differs',
             'matches_tool',
+            'differs_tool',
             'rise_fall',
             'rise_fall_tool',
             'only_ups_downs',

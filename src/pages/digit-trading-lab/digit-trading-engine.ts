@@ -24,7 +24,7 @@ import {
 export type DigitContractType =
     | 'over_under' | 'over_under_tool'
     | 'even_odd' | 'even_odd_tool' | 'gap_pattern_ranking'
-    | 'matches_differs' | 'matches_tool'
+    | 'matches_differs' | 'matches_tool' | 'differs_tool'
     | 'rise_fall' | 'rise_fall_tool' | 'only_ups_downs' | 'strategy_builder';
 export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'compound_win' | 'compound_loss' | 'cwr';
 export type CwrRecoveryMode = 'none' | 'martingale' | 'add_fixed' | 'percentage_balance';
@@ -132,6 +132,19 @@ export interface ContractTypeConfig {
     matchesAbortTolerance: number;
     matchesScannerMarketGroups: Record<string, boolean>;
     matchesScannerMarkets: Record<string, boolean>;
+    // ─── Differs Tool ───
+    // Surgical sibling of the Matches Tool. Ranks markets by the four-rank
+    // gap qualification rule (R1→R2, R2→R3, R3→R4 all ≤ differsMaximumGap),
+    // then purchases DIGITDIFF on the unique least-appearing digit after a
+    // Rank1 → next-tick Rank2 entry trigger.
+    differsMaximumGap: number;
+    differsMaximumRuns: number;
+    differsScannerEnabled: boolean;
+    differsScannerAutoExecute: boolean;
+    differsScannerMarketGroups: Record<string, boolean>;
+    differsScannerMarkets: Record<string, boolean>;
+    differsAbortOnGapDrift: boolean;
+    differsAbortGap: number;
     overUnderAutoScan: boolean;
     overUnderAutoPurchase: boolean;
     overUnderScannerScope: OverUnderToolScope;
@@ -269,6 +282,15 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     matchesAbortTolerance: 0.3,
     matchesScannerMarketGroups: normalizeAutoMarketGroups(),
     matchesScannerMarkets: {},
+    // Differs Tool defaults — see field docs in ContractTypeConfig.
+    differsMaximumGap: 0.3,
+    differsMaximumRuns: 4,
+    differsScannerEnabled: false,
+    differsScannerAutoExecute: false,
+    differsScannerMarketGroups: normalizeAutoMarketGroups(),
+    differsScannerMarkets: {},
+    differsAbortOnGapDrift: true,
+    differsAbortGap: 0.3,
     overUnderAutoScan: false,
     overUnderAutoPurchase: false,
     overUnderScannerScope: 'both',
@@ -1897,6 +1919,17 @@ const mergeStoredConfig = (
         matchesAbortTolerance: Math.max(0, finiteStoredNumber(stored?.matchesAbortTolerance, 0.3)),
         matchesScannerMarketGroups: normalizeAutoMarketGroups(stored?.matchesScannerMarketGroups),
         matchesScannerMarkets: normalizeMatchesScannerMarkets(stored?.matchesScannerMarkets),
+        // Differs Tool — surgical sibling of Matches Tool. Persistence is
+        // isolated under the `differs*` keys; the Matches Tool's matches*
+        // state is never read or written by the Differs Tool.
+        differsMaximumGap: Math.max(0, finiteStoredNumber(stored?.differsMaximumGap, 0.3)),
+        differsMaximumRuns: Math.max(1, Math.round(finiteStoredNumber(stored?.differsMaximumRuns, 4))),
+        differsScannerEnabled: stored?.differsScannerEnabled === true,
+        differsScannerAutoExecute: stored?.differsScannerAutoExecute === true,
+        differsScannerMarketGroups: normalizeAutoMarketGroups(stored?.differsScannerMarketGroups),
+        differsScannerMarkets: normalizeMatchesScannerMarkets(stored?.differsScannerMarkets),
+        differsAbortOnGapDrift: stored?.differsAbortOnGapDrift !== false,
+        differsAbortGap: Math.max(0, finiteStoredNumber(stored?.differsAbortGap, 0.3)),
         overUnderAutoScan: overUnderAutoPurchase || stored?.overUnderAutoScan === true,
         overUnderAutoPurchase,
         overUnderScannerScope:
@@ -1947,6 +1980,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             gap_pattern_ranking: mergeStoredConfig(undefined, { prediction: 'even' }),
             matches_differs: mergeStoredConfig(),
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
+            differs_tool: mergeStoredConfig(undefined, { prediction: 'differs', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 3 }),
             rise_fall_tool: mergeStoredConfig(undefined, { purchaseDuration: 1, durationUnit: 'm' }),
             only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
@@ -1979,6 +2013,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             gap_pattern_ranking: mergeStoredConfig(parsed.gap_pattern_ranking, { prediction: 'even' }),
             matches_differs: mergeStoredConfig(parsed.matches_differs),
             matches_tool: mergeStoredConfig(parsed.matches_tool, { prediction: 'matches', executionMode: 'continuous' }),
+            differs_tool: mergeStoredConfig(parsed.differs_tool, { prediction: 'differs', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(parsed.rise_fall, { purchaseDuration: 3 }),
             rise_fall_tool: { ...mergeStoredConfig(parsed.rise_fall_tool, { purchaseDuration: 1, durationUnit: 'm' }), purchaseDuration: 1, durationUnit: 'm' as DurationUnit },
             only_ups_downs: mergeStoredConfig(parsed.only_ups_downs, { purchaseDuration: 2 }),
@@ -2011,6 +2046,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             gap_pattern_ranking: mergeStoredConfig(undefined, { prediction: 'even' }),
             matches_differs: mergeStoredConfig(),
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
+            differs_tool: mergeStoredConfig(undefined, { prediction: 'differs', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 3 }),
             rise_fall_tool: mergeStoredConfig(undefined, { purchaseDuration: 1, durationUnit: 'm' }),
             only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),

@@ -299,6 +299,13 @@ import {
     GapPatternSignal,
     rankGapPatternMarkets,
 } from './gap-pattern-engine';
+import {
+    buildDiffersScannerResult,
+    detectDiffersTrigger,
+    DiffersScannerResult,
+    evaluateDiffersQualification,
+    sortDiffersScannerResults,
+} from './differs-tool-engine';
 import './digit-trading-lab.scss';
 
 // --------------- Types ---------------
@@ -672,6 +679,7 @@ const DigitTradingLabInner = () => {
         even_odd: { expiryEpoch: null, isTicks: true },
         matches_differs: { expiryEpoch: null, isTicks: true },
         matches_tool: { expiryEpoch: null, isTicks: true },
+        differs_tool: { expiryEpoch: null, isTicks: true },
         rise_fall: { expiryEpoch: null, isTicks: true },
         rise_fall_tool: { expiryEpoch: null, isTicks: true },
         only_ups_downs: { expiryEpoch: null, isTicks: true },
@@ -719,6 +727,13 @@ const DigitTradingLabInner = () => {
     const [matchesScannerStatus, setMatchesScannerStatus] = useState<'idle' | 'loading' | 'scanning'>('idle');
     const [matchesScannerSelection, setMatchesScannerSelection] = useState<MatchesScannerSelection | null>(null);
     const [matchesScannerConnectionRevision, setMatchesScannerConnectionRevision] = useState(0);
+    // Differs Tool — surgical sibling of the Matches Tool. The scanner state
+    // is isolated under the `differs*` prefix; the Matches Tool's state is
+    // never read or written by the Differs Tool.
+    const [differsScannerResults, setDiffersScannerResults] = useState<DiffersScannerResult[]>([]);
+    const [differsScannerStatus, setDiffersScannerStatus] = useState<'idle' | 'loading' | 'scanning'>('idle');
+    const [differsScannerSelection, setDiffersScannerSelection] = useState<MatchesScannerSelection | null>(null);
+    const [differsScannerConnectionRevision, setDiffersScannerConnectionRevision] = useState(0);
     const [overUnderScannerResults, setOverUnderScannerResults] = useState<OverUnderScannerResult[]>([]);
     const [overUnderScannerStatus, setOverUnderScannerStatus] = useState<'idle' | 'loading' | 'scanning'>('idle');
     const [overUnderScannerSelection, setOverUnderScannerSelection] = useState<OverUnderScannerSelection | null>(null);
@@ -741,6 +756,7 @@ const DigitTradingLabInner = () => {
         even_odd: { ...DEFAULT_SESSION },
         matches_differs: { ...DEFAULT_SESSION },
         matches_tool: { ...DEFAULT_SESSION },
+        differs_tool: { ...DEFAULT_SESSION },
         rise_fall: { ...DEFAULT_SESSION },
         rise_fall_tool: { ...DEFAULT_SESSION },
         only_ups_downs: { ...DEFAULT_SESSION },
@@ -769,6 +785,7 @@ const DigitTradingLabInner = () => {
         even_odd: -1,
         matches_differs: -1,
         matches_tool: -1,
+        differs_tool: -1,
         rise_fall: -1,
         rise_fall_tool: -1,
         only_ups_downs: -1,
@@ -782,6 +799,7 @@ const DigitTradingLabInner = () => {
         even_odd: 0,
         matches_differs: 0,
         matches_tool: 0,
+        differs_tool: 0,
         rise_fall: 0,
         rise_fall_tool: 0,
         only_ups_downs: 0,
@@ -809,6 +827,7 @@ const DigitTradingLabInner = () => {
         even_odd: false,
         matches_differs: false,
         matches_tool: false,
+        differs_tool: false,
         rise_fall: false,
         rise_fall_tool: false,
         only_ups_downs: false,
@@ -822,6 +841,7 @@ const DigitTradingLabInner = () => {
         even_odd: false,
         matches_differs: false,
         matches_tool: false,
+        differs_tool: false,
         rise_fall: false,
         rise_fall_tool: false,
         only_ups_downs: false,
@@ -835,6 +855,7 @@ const DigitTradingLabInner = () => {
         even_odd: -1,
         matches_differs: -1,
         matches_tool: -1,
+        differs_tool: -1,
         rise_fall: -1,
         rise_fall_tool: -1,
         only_ups_downs: -1,
@@ -862,6 +883,7 @@ const DigitTradingLabInner = () => {
         even_odd: 0,
         matches_differs: 0,
         matches_tool: 0,
+        differs_tool: 0,
         rise_fall: 0,
         rise_fall_tool: 0,
         only_ups_downs: 0,
@@ -929,7 +951,7 @@ const DigitTradingLabInner = () => {
         over_under_tool: null,
         even_odd_tool: null,
         gap_pattern_ranking: null,
-        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
+        even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
     });
 
@@ -939,7 +961,7 @@ const DigitTradingLabInner = () => {
         over_under_tool: false,
         even_odd_tool: false,
         gap_pattern_ranking: false,
-        even_odd: false, matches_differs: false, matches_tool: false, rise_fall: false, rise_fall_tool: false, only_ups_downs: false,
+        even_odd: false, matches_differs: false, matches_tool: false, differs_tool: false, rise_fall: false, rise_fall_tool: false, only_ups_downs: false,
         strategy_builder: false,
     });
 
@@ -948,7 +970,7 @@ const DigitTradingLabInner = () => {
         over_under_tool: 0,
         even_odd_tool: 0,
         gap_pattern_ranking: 0,
-        even_odd: 0, matches_differs: 0, matches_tool: 0, rise_fall: 0, rise_fall_tool: 0, only_ups_downs: 0,
+        even_odd: 0, matches_differs: 0, matches_tool: 0, differs_tool: 0, rise_fall: 0, rise_fall_tool: 0, only_ups_downs: 0,
         strategy_builder: 0,
     });
     const runSequenceRef = useRef(0);
@@ -957,7 +979,7 @@ const DigitTradingLabInner = () => {
         over_under_tool: null,
         even_odd_tool: null,
         gap_pattern_ranking: null,
-        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
+        even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
     });
     const isRunActive = useCallback((ct: DigitContractType, generation: number, runId?: string) => {
@@ -972,7 +994,7 @@ const DigitTradingLabInner = () => {
         over_under_tool: null,
         even_odd_tool: null,
         gap_pattern_ranking: null,
-        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
+        even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
     });
     const nextTradeDueAtRef = useRef<Record<DigitContractType, number | null>>({
@@ -980,7 +1002,7 @@ const DigitTradingLabInner = () => {
         over_under_tool: null,
         even_odd_tool: null,
         gap_pattern_ranking: null,
-        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
+        even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
     });
     const runIntervalsRef = useRef<Record<DigitContractType, Set<ReturnType<typeof setInterval>>>>({
@@ -988,7 +1010,7 @@ const DigitTradingLabInner = () => {
         over_under_tool: new Set(),
         even_odd_tool: new Set(),
         gap_pattern_ranking: new Set(),
-        even_odd: new Set(), matches_differs: new Set(), matches_tool: new Set(), rise_fall: new Set(), rise_fall_tool: new Set(),
+        even_odd: new Set(), matches_differs: new Set(), matches_tool: new Set(), differs_tool: new Set(), rise_fall: new Set(), rise_fall_tool: new Set(),
         only_ups_downs: new Set(), strategy_builder: new Set(),
     });
 
@@ -1021,7 +1043,7 @@ const DigitTradingLabInner = () => {
         over_under_tool: false,
         even_odd_tool: false,
         gap_pattern_ranking: false,
-        even_odd: false, matches_differs: false, matches_tool: false, rise_fall: false, rise_fall_tool: false, only_ups_downs: false,
+        even_odd: false, matches_differs: false, matches_tool: false, differs_tool: false, rise_fall: false, rise_fall_tool: false, only_ups_downs: false,
         strategy_builder: false,
     });
     const purchaseInFlightRunIdRef = useRef<Record<DigitContractType, string | null>>({
@@ -1029,7 +1051,7 @@ const DigitTradingLabInner = () => {
         over_under_tool: null,
         even_odd_tool: null,
         gap_pattern_ranking: null,
-        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
+        even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
     });
 
@@ -1063,7 +1085,7 @@ const DigitTradingLabInner = () => {
         over_under_tool: null,
         even_odd_tool: null,
         gap_pattern_ranking: null,
-        even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
+        even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
     });
     // For auto-mode: stores the resolved { symbol, barrier } when condition triggers
@@ -1082,6 +1104,19 @@ const DigitTradingLabInner = () => {
     const matchesSequencePlanRef = useRef<MatchesSequencePlan | null>(null);
     const matchesScannerTickAtBySymbolRef = useRef<Record<string, number>>({});
     const matchesDisconnectedRef = useRef(false);
+    // ── Differs Tool scanner state — surgical sibling of the Matches Tool.
+    //   All refs are isolated under the `differs*` prefix; the Matches Tool's
+    //   matches* refs are never read or written by the Differs Tool. ──
+    const differsScannerCleanupRef = useRef<() => void>(() => {});
+    const differsScannerRecalculateRef = useRef<() => void>(() => {});
+    const differsScannerDataRef = useRef<Record<string, MatchesScannerSelection>>({});
+    const differsScannerSelectedSymbolRef = useRef<string | null>(null);
+    const differsSequenceAttemptsRef = useRef(0);
+    const differsLastTriggerRevisionRef = useRef(-1);
+    const differsSequencePlanRef = useRef<MatchesSequencePlan | null>(null);
+    const differsScannerTickAtBySymbolRef = useRef<Record<string, number>>({});
+    const differsPreviousTickDigitRef = useRef<number | null>(null);
+    const differsDisconnectedRef = useRef(false);
     const overUnderScannerCleanupRef = useRef<() => void>(() => {});
     const overUnderScannerRecalculateRef = useRef<() => void>(() => {});
     const overUnderScannerDataRef = useRef<Record<string, OverUnderScannerSelection>>({});
@@ -1452,6 +1487,290 @@ const DigitTradingLabInner = () => {
         configs.matches_tool.matchesScannerRankB,
         configs.matches_tool.matchesScannerMinimumTolerance,
         configs.matches_tool.matchesScannerTolerance,
+    ]);
+
+    // ── Differs Tool scanner — surgical sibling of the Matches Tool scanner.
+    //   Lifecycle is identical (history fetch + tick subscribe + debounced
+    //   publish + cleanup on unmount/contractType switch/scan disable). The
+    //   only differences are:
+    //     - result type is `DiffersScannerResult` (qualified + 4 ranks +
+    //       3 gaps + unique least digit + tie flag)
+    //     - recalculation triggers on `differsMaximumGap` change, not on
+    //       matches rankA/rankB/tolerance change
+    //     - on each live tick, updates the per-market previous-tick digit
+    //       used by the Differs Rank1→Rank2 entry trigger
+    //   Reuses `MatchesScannerMarketState` / `MatchesScannerSelection` /
+    //   `readFreshMatchesLiveTick` / `isMatchesScannerMarketEnabled` /
+    //   `filterMatchesScannerMarkets` / `getMatchesScannerMarketGroup` /
+    //   `createMatchesDistributionFromCounts` — these are pure data helpers
+    //   with no Matches-specific coupling.
+    const differsScannerEnabled = configs.differs_tool.differsScannerEnabled;
+    const differsScannerMarketGroups = configs.differs_tool.differsScannerMarketGroups;
+    const differsScannerMarkets = configs.differs_tool.differsScannerMarkets;
+
+    useEffect(() => {
+        differsScannerCleanupRef.current();
+        differsScannerCleanupRef.current = () => {};
+        differsScannerDataRef.current = {};
+        setDiffersScannerResults([]);
+        differsPreviousTickDigitRef.current = null;
+
+        if (contractType !== 'differs_tool') {
+            differsScannerSelectedSymbolRef.current = null;
+            setDiffersScannerSelection(null);
+            setDiffersScannerStatus('idle');
+            return;
+        }
+
+        if (!differsScannerEnabled || !api_base?.api) {
+            differsScannerSelectedSymbolRef.current = null;
+            setDiffersScannerSelection(null);
+            setDiffersScannerStatus('idle');
+            return;
+        }
+
+        let active = true;
+        let publishTimer: ReturnType<typeof setTimeout> | null = null;
+        const states: MatchesScannerMarketState[] = [];
+        const statesBySymbol = new Map<string, MatchesScannerMarketState>();
+        // Per-market previous-tick digit, used by the Differs Rank1→Rank2
+        // entry trigger. Maintained inside the effect so it stays in sync
+        // with the scanner's own tick stream (independent of the live
+        // chart's stream that fireTrade reads via `digitsRef`).
+        const previousDigitBySymbol = new Map<string, number | null>();
+        const resultMap = new Map<string, DiffersScannerResult>();
+        let messageSubscription: { unsubscribe?: () => void } | null = null;
+        const requiredSampleSize = Math.max(1, Math.round(tickCount));
+        differsScannerTickAtBySymbolRef.current = {};
+        setDiffersScannerStatus('loading');
+
+        const publish = () => {
+            if (!active || publishTimer) return;
+            publishTimer = setTimeout(() => {
+                publishTimer = null;
+                if (!active) return;
+                setDiffersScannerResults(sortDiffersScannerResults(Array.from(resultMap.values())));
+                const selectedSymbol = differsScannerSelectedSymbolRef.current;
+                const selectedData = selectedSymbol ? differsScannerDataRef.current[selectedSymbol] : null;
+                if (selectedData) {
+                    setDiffersScannerSelection(previous => previous?.symbol === selectedData.symbol
+                        && previous.snapshot.revision === selectedData.snapshot.revision
+                        ? previous
+                        : selectedData);
+                }
+            }, 150);
+        };
+
+        const updateResult = (state: MatchesScannerMarketState) => {
+            const snapshot = createMatchesDistributionFromCounts(
+                state.counts,
+                state.digits.length,
+                state.revision,
+                Date.now(),
+            );
+            const selection: MatchesScannerSelection = {
+                symbol: state.symbol,
+                snapshot,
+                lastDigit: state.digits[state.digits.length - 1] ?? null,
+                recentDigits: state.digits.slice(-10),
+            };
+            differsScannerDataRef.current[state.symbol] = selection;
+            if (differsScannerSelectedSymbolRef.current === state.symbol) {
+                setDiffersScannerSelection(selection);
+            }
+            const result = buildDiffersScannerResult(
+                state.symbol,
+                state.displayName,
+                snapshot,
+                configsRef.current.differs_tool.differsMaximumGap,
+                requiredSampleSize,
+            );
+            if (result) resultMap.set(state.symbol, result);
+            else resultMap.delete(state.symbol);
+            publish();
+        };
+
+        const appendDigit = (state: MatchesScannerMarketState, digit: number) => {
+            state.digits.push(digit);
+            state.counts[digit] += 1;
+            if (state.digits.length > requiredSampleSize) {
+                const removed = state.digits.shift();
+                if (removed !== undefined) state.counts[removed] = Math.max(0, state.counts[removed] - 1);
+            }
+            state.revision += 1;
+            updateResult(state);
+            if (
+                differsScannerSelectedSymbolRef.current === state.symbol
+                && runningLoopRef.current.differs_tool
+                && !differsSequencePlanRef.current
+                && !purchaseInFlightRef.current.differs_tool
+                && !sessionsRef.current.differs_tool.isWaitingForSettlement
+            ) {
+                scheduleTrade('differs_tool', runGenerationRef.current.differs_tool, 0);
+            }
+        };
+
+        const acceptTick = (state: MatchesScannerMarketState, tick: any) => {
+            if (!active || tick?.quote === undefined) return;
+            const epoch = Number(tick.epoch);
+            const digit = extractRawDigit(tick.quote, state.decimalPlaces);
+            if (digit === null) return;
+            if (Number.isFinite(epoch)) state.lastTickEpoch = epoch;
+            differsScannerTickAtBySymbolRef.current[state.symbol] = Date.now();
+            // Update the previous-tick digit BEFORE appending the new digit,
+            // so fireTrade (reading `differsPreviousTickDigitRef.current`)
+            // sees the digit that immediately precedes the latest tick.
+            // Only track previous digit for the currently selected market
+            // — that's the only market fireTrade will purchase on.
+            if (differsScannerSelectedSymbolRef.current === state.symbol) {
+                differsPreviousTickDigitRef.current =
+                    previousDigitBySymbol.has(state.symbol)
+                        ? previousDigitBySymbol.get(state.symbol) ?? null
+                        : null;
+                previousDigitBySymbol.set(state.symbol, digit);
+            }
+            appendDigit(state, digit);
+        };
+
+        const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
+        const eligibleMarkets = filterMatchesScannerMarkets(digitMarkets, market => {
+            const metadata = activeSymbols.find(symbol => symbol.symbol === market.symbol) || market;
+            return isMatchesScannerMarketEnabled(metadata, differsScannerMarketGroups, differsScannerMarkets);
+        });
+        const eligibleSymbols = new Set(eligibleMarkets.map(market => market.symbol));
+        if (
+            differsScannerSelectedSymbolRef.current
+            && !eligibleSymbols.has(differsScannerSelectedSymbolRef.current)
+        ) {
+            differsScannerSelectedSymbolRef.current = null;
+            setDiffersScannerSelection(null);
+            differsPreviousTickDigitRef.current = null;
+        }
+
+        const subscribeMarket = async (market: { symbol: string; display_name: string }) => {
+            if (!active || !api_base?.api) return;
+            differsScannerTickAtBySymbolRef.current[market.symbol] = Date.now();
+            try {
+                const history: any = await api_base.api.send({
+                    ticks_history: market.symbol,
+                    end: 'latest',
+                    style: 'ticks',
+                    count: requiredSampleSize,
+                    adjust_start_time: 1,
+                });
+                if (!active || history?.error) return;
+                const rawPrecision = history?.pip_size
+                    ?? history?.history?.pip_size
+                    ?? (api_base?.pip_sizes as Record<string, number>)?.[market.symbol];
+                const parsedPrecision = Number(rawPrecision);
+                const decimalPlaces = Number.isInteger(parsedPrecision) && parsedPrecision >= 0 ? parsedPrecision : 2;
+                const prices: Array<number | string> = (history?.history?.prices || []).slice(-requiredSampleSize);
+                const digits = prices
+                    .map(quote => extractRawDigit(quote, decimalPlaces))
+                    .filter((digit): digit is number => digit !== null);
+                const counts = new Array(10).fill(0) as number[];
+                digits.forEach(digit => { counts[digit] += 1; });
+                const times: number[] = (history?.history?.times || []).map((epoch: unknown) => Number(epoch));
+                const latestEpoch = times[times.length - 1];
+                const state: MatchesScannerMarketState = {
+                    symbol: market.symbol,
+                    displayName: market.display_name,
+                    digits,
+                    counts,
+                    decimalPlaces,
+                    revision: 1,
+                    lastTickEpoch: Number.isFinite(latestEpoch) ? latestEpoch : null,
+                    subscriptionId: null,
+                };
+                states.push(state);
+                statesBySymbol.set(state.symbol, state);
+                differsScannerTickAtBySymbolRef.current[state.symbol] = Date.now();
+                updateResult(state);
+
+                const subscription: any = await api_base.api.send({ ticks: market.symbol, subscribe: 1 });
+                const subscriptionId: string | null = subscription?.subscription?.id || null;
+                if (!active || subscription?.error) {
+                    if (subscriptionId) void api_base.api.send({ forget: subscriptionId });
+                    return;
+                }
+                state.subscriptionId = subscriptionId;
+
+                const initialTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, subscription);
+                if (initialTick) {
+                    if (initialTick.subscriptionId) state.subscriptionId = initialTick.subscriptionId;
+                    acceptTick(state, initialTick.tick);
+                }
+            } catch {
+                // One unavailable market must not interrupt the other scanner workers.
+            }
+        };
+
+        const start = async () => {
+            messageSubscription = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
+                if (!active || data?.msg_type !== 'tick') return;
+                const symbol = data?.tick?.symbol || data?.echo_req?.ticks;
+                if (typeof symbol !== 'string') return;
+                const state = statesBySymbol.get(symbol);
+                if (!state) return;
+                const liveTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, data);
+                if (!liveTick) return;
+                if (liveTick.subscriptionId) state.subscriptionId = liveTick.subscriptionId;
+                acceptTick(state, liveTick.tick);
+            }) || null;
+            const concurrency = 4;
+            for (let index = 0; index < eligibleMarkets.length && active; index += concurrency) {
+                await Promise.all(eligibleMarkets.slice(index, index + concurrency).map(subscribeMarket));
+            }
+            if (active) setDiffersScannerStatus('scanning');
+        };
+
+        const cleanup = () => {
+            if (!active) return;
+            active = false;
+            if (publishTimer) clearTimeout(publishTimer);
+            publishTimer = null;
+            messageSubscription?.unsubscribe?.();
+            messageSubscription = null;
+            states.forEach(state => {
+                if (state.subscriptionId && api_base?.api) {
+                    try {
+                        void Promise.resolve(api_base.api.send({ forget: state.subscriptionId })).catch(() => undefined);
+                    } catch {
+                        /* best effort */
+                    }
+                }
+                state.subscriptionId = null;
+                state.digits.length = 0;
+            });
+            states.length = 0;
+            statesBySymbol.clear();
+            previousDigitBySymbol.clear();
+            resultMap.clear();
+            differsScannerTickAtBySymbolRef.current = {};
+            differsScannerDataRef.current = {};
+            differsPreviousTickDigitRef.current = null;
+            differsScannerRecalculateRef.current = () => {};
+        };
+
+        differsScannerCleanupRef.current = cleanup;
+        differsScannerRecalculateRef.current = () => states.forEach(updateResult);
+        void start();
+        return cleanup;
+    }, [
+        contractType,
+        digitMarkets,
+        differsScannerEnabled,
+        differsScannerConnectionRevision,
+        differsScannerMarketGroups,
+        differsScannerMarkets,
+        scheduleTrade,
+        tickCount,
+    ]);
+
+    useEffect(() => {
+        differsScannerRecalculateRef.current();
+    }, [
+        configs.differs_tool.differsMaximumGap,
     ]);
 
     const overUnderAutoScan = configs.over_under_tool.overUnderAutoScan;
@@ -2169,6 +2488,21 @@ const DigitTradingLabInner = () => {
                     evenOddScannerTickAtBySymbolRef.current[symbol] = now;
                 });
                 setEvenOddConnectionRevision(revision => revision + 1);
+                return;
+            }
+            // Differs Tool — surgical sibling of the Matches Tool recovery
+            // branch. Bumps the connection revision to force the scanner
+            // useEffect to re-subscribe stale markets.
+            if (
+                contractType === 'differs_tool' &&
+                differsScannerEnabled &&
+                differsScannerStatus !== 'idle' &&
+                hasStaleMarket(differsScannerTickAtBySymbolRef.current)
+            ) {
+                Object.keys(differsScannerTickAtBySymbolRef.current).forEach(symbol => {
+                    differsScannerTickAtBySymbolRef.current[symbol] = now;
+                });
+                setDiffersScannerConnectionRevision(revision => revision + 1);
             }
         };
         const recoverWhenVisible = () => {
@@ -2186,6 +2520,8 @@ const DigitTradingLabInner = () => {
         };
     }, [
         contractType,
+        differsScannerEnabled,
+        differsScannerStatus,
         evenOddAutoScan,
         evenOddScannerStatus,
         matchesScannerEnabled,
@@ -2249,6 +2585,33 @@ const DigitTradingLabInner = () => {
         }
     }, [chart_store]);
 
+    // Differs Tool — surgical sibling of `selectMatchesScannerMarket`. Only
+    // the qualified markets with a unique least-appearing digit are eligible
+    // for auto-execution; a tied least digit means WAIT, not execute.
+    const selectDiffersScannerMarket = useCallback((result: DiffersScannerResult) => {
+        if (runningLoopRef.current.differs_tool) return;
+        differsScannerSelectedSymbolRef.current = result.symbol;
+        const selectedData = differsScannerDataRef.current[result.symbol];
+        if (selectedData) setDiffersScannerSelection(selectedData);
+        manualSymbolRef.current = result.symbol;
+        selectedMarketSymbolRef.current = result.symbol;
+        setSelectedMarketSymbol(result.symbol);
+        differsLastTriggerRevisionRef.current = -1;
+        differsSequenceAttemptsRef.current = 0;
+        differsSequencePlanRef.current = null;
+        differsPreviousTickDigitRef.current = null;
+        chart_store?.onSymbolChange(result.symbol);
+        if (
+            result.qualified
+            && !result.leastIsTied
+            && result.leastDigit !== null
+            && configsRef.current.differs_tool.differsScannerAutoExecute
+            && !runningLoopRef.current.differs_tool
+        ) {
+            startTradingRef.current('differs_tool');
+        }
+    }, [chart_store]);
+
     const selectOverUnderScannerResult = useCallback(
         (result: OverUnderScannerResult) => {
             if (configsRef.current.over_under_tool.overUnderAutoPurchase) return;
@@ -2302,6 +2665,46 @@ const DigitTradingLabInner = () => {
         configs.matches_tool.matchesScannerEnabled,
         matchesScannerResults,
         selectMatchesScannerMarket,
+    ]);
+
+    // Differs Tool — surgical sibling of the Matches Tool auto-execute
+    // effect. Same lifecycle: if the selected market is qualified AND has
+    // a unique least digit, start trading; otherwise look for the next
+    // qualified+unique-least market and lock it. Tied-least markets are
+    // skipped (Phase 7 — WAIT, do not execute).
+    useEffect(() => {
+        const config = configs.differs_tool;
+        if (
+            contractType !== 'differs_tool'
+            || !config.differsScannerEnabled
+            || !config.differsScannerAutoExecute
+        ) return;
+
+        if (runningLoopRef.current.differs_tool) return;
+
+        const selectedResult = differsScannerResults.find(
+            result => result.symbol === differsScannerSelectedSymbolRef.current,
+        );
+        if (selectedResult?.qualified && !selectedResult.leastIsTied && selectedResult.leastDigit !== null) {
+            if (!runningLoopRef.current.differs_tool) startTradingRef.current('differs_tool');
+            return;
+        }
+
+        if (
+            purchaseInFlightRef.current.differs_tool
+            || sessionsRef.current.differs_tool.isWaitingForSettlement
+        ) return;
+
+        const nextQualified = differsScannerResults.find(
+            result => result.qualified && !result.leastIsTied && result.leastDigit !== null,
+        );
+        if (nextQualified) selectDiffersScannerMarket(nextQualified);
+    }, [
+        contractType,
+        configs.differs_tool.differsScannerAutoExecute,
+        configs.differs_tool.differsScannerEnabled,
+        differsScannerResults,
+        selectDiffersScannerMarket,
     ]);
 
     useEffect(() => {
@@ -3232,7 +3635,7 @@ const DigitTradingLabInner = () => {
             strategiesRef.current,
             strategyExecutionSettingsRef.current,
         ).some(strategy => strategy.conditionGroups.some(group => (group.tradeActions?.length || 0) > 1));
-        const canOverlapContracts = ct === 'matches_tool' || ct === 'over_under_tool' || ct === 'even_odd_tool'
+        const canOverlapContracts = ct === 'matches_tool' || ct === 'over_under_tool' || ct === 'even_odd_tool' || ct === 'differs_tool'
             ? false
             : ct === 'strategy_builder'
                 ? isMultipleStrategies || (
@@ -3478,6 +3881,66 @@ const DigitTradingLabInner = () => {
                         symbol: tradeSymbol,
                         barrierDigit,
                         rankedBarrierResolved,
+                    };
+                }
+            }
+        }
+
+        // Differs Tool — surgical sibling of the Matches Tool. Uses the
+        // Matches Tool's scanner snapshot format (`MatchesScannerSelection`)
+        // so it can share the same history-fetch + tick-subscribe
+        // infrastructure. The trigger is the Differs-specific two-tick
+        // sequence: previousTick === Rank1 digit AND latestTick === Rank2
+        // digit (immediate next tick). The barrier (purchase digit) is the
+        // unique least-appearing digit among 0–9 — NOT Rank 4.
+        if (ct === 'differs_tool') {
+            if (differsSequenceAttemptsRef.current >= Math.max(1, config.differsMaximumRuns)) return;
+            const lockedPlan = isContinuous ? differsSequencePlanRef.current : null;
+            if (lockedPlan) {
+                tradeSymbol = lockedPlan.symbol;
+                currentBarrier = lockedPlan.barrierDigit;
+                rankedBarrierResolved = lockedPlan.rankedBarrierResolved;
+                prediction = 'differs';
+            } else {
+                const scannerData = differsScannerDataRef.current[tradeSymbol];
+                const useScannerSnapshot = differsScannerSelectedSymbolRef.current === tradeSymbol
+                    && scannerData?.snapshot.sampleSize >= Math.max(1, tickCount);
+                const snapshot = useScannerSnapshot
+                    ? scannerData.snapshot
+                    : createMatchesDistribution(digitsRef.current, tickCount, quoteRevisionRef.current, Date.now());
+                const latestDigit = useScannerSnapshot
+                    ? scannerData.lastDigit
+                    : digitsRef.current[digitsRef.current.length - 1] ?? null;
+                const revision = useScannerSnapshot ? scannerData.snapshot.revision : quoteRevisionRef.current;
+                const evaluation = evaluateDiffersQualification(snapshot, config.differsMaximumGap);
+                const previousDigit = differsPreviousTickDigitRef.current;
+                // Stale-data protection (Phase 21): every guard must pass.
+                if (
+                    !evaluation
+                    || !evaluation.qualified
+                    || evaluation.leastDigit === null
+                    || evaluation.leastIsTied
+                    || snapshot.sampleSize < Math.max(1, tickCount)
+                    || latestDigit === null
+                    || (useScannerSnapshot && config.differsAbortOnGapDrift
+                        && (evaluation.gap1To2 > config.differsAbortGap + 1e-9
+                            || evaluation.gap2To3 > config.differsAbortGap + 1e-9
+                            || evaluation.gap3To4 > config.differsAbortGap + 1e-9))
+                    || revision <= differsLastTriggerRevisionRef.current
+                    || !detectDiffersTrigger(latestDigit, previousDigit, evaluation.rank1.digit, evaluation.rank2.digit)
+                ) {
+                    if (!isFast) scheduleTrade(ct, generation, 100);
+                    return;
+                }
+                differsLastTriggerRevisionRef.current = revision;
+                currentBarrier = evaluation.leastDigit;
+                prediction = 'differs';
+                rankedBarrierResolved = false;
+                if (isContinuous) {
+                    differsSequencePlanRef.current = {
+                        symbol: tradeSymbol,
+                        barrierDigit: evaluation.leastDigit,
+                        rankedBarrierResolved: false,
                     };
                 }
             }
@@ -3999,6 +4462,7 @@ const DigitTradingLabInner = () => {
         }
 
         if (ct === 'matches_tool') matchesSequenceAttemptsRef.current += 1;
+        if (ct === 'differs_tool') differsSequenceAttemptsRef.current += 1;
         if (ct === 'over_under_tool' && config.overUnderAutoPurchase) {
             overUnderAutomationRef.current = {
                 ...overUnderAutomationRef.current,
@@ -4561,6 +5025,31 @@ const DigitTradingLabInner = () => {
                     }
                 }
 
+                // Differs Tool — same back-to-back lifecycle as the Matches
+                // Tool: stop_win on first win, stop_limit at maxRuns, continue
+                // otherwise. This implements Phase 11's "loss → recovery
+                // win(s) → unlock" via the existing sequence-decision helper.
+                if (ct === 'differs_tool') {
+                    const sequenceDecision = getMatchesSequenceDecision(
+                        profit,
+                        differsSequenceAttemptsRef.current,
+                        latestConfig.differsMaximumRuns,
+                    );
+                    if (sequenceDecision !== 'continue') {
+                        newSession.isWaitingForSettlement = false;
+                        activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
+                        sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
+                        setSessions(previous => ({ ...previous, [ct]: newSession }));
+                        safeEmit('ui.log.notify', {
+                            message: sequenceDecision === 'stop_win'
+                                ? 'Differs Tool sequence stopped after a winning trade.'
+                                : `Differs Tool sequence reached ${latestConfig.differsMaximumRuns} total trades.`,
+                        });
+                        stopTradingRef.current(ct);
+                        return;
+                    }
+                }
+
                 // Update state AND ref immediately
                 newSession.isWaitingForSettlement = false;
                 // Clear countdown — contract settled
@@ -4582,7 +5071,8 @@ const DigitTradingLabInner = () => {
                     ) &&
                     latestSpeed !== 'fast'
                 ) {
-                    const tickDelay = ct === 'matches_tool' && matchesSequencePlanRef.current
+                    const tickDelay = (ct === 'matches_tool' && matchesSequencePlanRef.current)
+                            || (ct === 'differs_tool' && differsSequencePlanRef.current)
                         ? 0
                         : getTickDelay(latestSpeed);
                     scheduleTrade(ct, generation, tickDelay);
@@ -4698,6 +5188,17 @@ const DigitTradingLabInner = () => {
                 : null;
             matchesLastTriggerRevisionRef.current = selectedScannerData?.snapshot.revision ?? quoteRevisionRef.current;
             matchesSequencePlanRef.current = null;
+        }
+        if (ct === 'differs_tool') {
+            // Phase 24 (Restart): clean session. No stale locks, triggers,
+            // least-digit selections, recovery state, or pending purchases.
+            differsSequenceAttemptsRef.current = 0;
+            const selectedScannerData = differsScannerSelectedSymbolRef.current
+                ? differsScannerDataRef.current[differsScannerSelectedSymbolRef.current]
+                : null;
+            differsLastTriggerRevisionRef.current = selectedScannerData?.snapshot.revision ?? quoteRevisionRef.current;
+            differsSequencePlanRef.current = null;
+            differsPreviousTickDigitRef.current = null;
         }
         if (ct === 'over_under_tool') {
             overUnderExecutionPlanRef.current = null;
@@ -4833,6 +5334,13 @@ const DigitTradingLabInner = () => {
         if (ct === 'matches_tool') {
             matchesLastTriggerRevisionRef.current = -1;
             matchesSequencePlanRef.current = null;
+        }
+        if (ct === 'differs_tool') {
+            // Phase 23 (Manual Stop): immediately clear all trigger/lock
+            // state so no delayed callback can fire a purchase afterward.
+            differsLastTriggerRevisionRef.current = -1;
+            differsSequencePlanRef.current = null;
+            differsPreviousTickDigitRef.current = null;
         }
         if (ct === 'over_under_tool') {
             overUnderExecutionPlanRef.current = null;
@@ -6034,6 +6542,41 @@ const DigitTradingLabInner = () => {
                         />
                     </>
                 )}
+                {contractType === 'differs_tool' && (
+                    <>
+                        <DiffersToolWorkspace
+                            quotes={quotes}
+                            digits={streamDigits}
+                            decimalPlaces={streamDecimalPlaces}
+                            tickCount={tickCount}
+                            config={configs.differs_tool}
+                            scannerResults={differsScannerResults}
+                            scannerStatus={differsScannerStatus}
+                            markets={digitMarkets}
+                            selectedMarketSymbol={selectedMarketSymbol}
+                            selectedScannerSnapshot={differsScannerSelection}
+                            streamLatestDigit={streamLatestDigit}
+                            streamSymbol={streamSymbol}
+                            isRunning={sessions.differs_tool.isRunning}
+                            onConfigChange={patch => updateConfig('differs_tool', patch)}
+                            onSelectScannerMarket={selectDiffersScannerMarket}
+                        />
+                        <TradingPanel
+                            contractType='differs_tool'
+                            config={configs.differs_tool}
+                            session={sessions.differs_tool}
+                            updateConfig={updateConfig}
+                            startTrading={startTrading}
+                            stopTrading={stopTrading}
+                            resetSession={resetSession}
+                            predictionOptions={[{ value: 'differs' as PredictionSide, label: 'Differs' }]}
+                            panelLabel='Differs Tool'
+                            panelColor='#f87171'
+                            contractInfo={activeContractRef.current.differs_tool}
+                            serverTimeEpoch={serverTimeEpoch}
+                        />
+                    </>
+                )}
                 {contractType === 'rise_fall' && (
                     <>
                         <RiseFallPanel quotes={quotes} tickCount={tickCount} />
@@ -6922,6 +7465,367 @@ const MatchesToolWorkspace = ({
                                 enabled={checked}
                                 markets={marketsByGroup[option.value] || []}
                                 marketSelections={config.matchesScannerMarkets}
+                                disabled={isRunning}
+                                onEnabledChange={enabled => updateMarketGroup(option.value, enabled)}
+                                onMarketChange={updateScannerMarket}
+                            />
+                        );
+                    })}
+                </div>
+            </MatchesToolFold>
+        </>
+    );
+};
+
+// ─────────────────────────────────────────────────────────────────
+// DiffersToolWorkspace — surgical sibling of MatchesToolWorkspace.
+// Mirrors the Matches Tool card hierarchy so users see a familiar
+// interface, but every card surfaces the Differs-specific data:
+//   - Rank 1, 2, 3, 4 digits and their adjacent percentage gaps
+//   - Qualification status (all 3 gaps ≤ differsMaximumGap)
+//   - Unique least-appearing digit (purchase target) + tie/wait state
+//   - Current Rank1 → next-tick Rank2 entry-trigger status
+//
+// Reuses MatchesToolFold, MatchesRankCard, MatchesMarketGroupSelector,
+// LiveStrip, Icon, Text, DropdownField, NumberField, classNames, and
+// the shared matches-tool-engine helpers (createMatchesDistribution,
+// resolveMatchesRank, MATCHES_RANK_OPTIONS, MATCHES_MARKET_GROUP_OPTIONS,
+// getMatchesScannerMarketGroup). No Matches Tool state is read or
+// written by this component.
+// ─────────────────────────────────────────────────────────────────
+
+const DiffersToolWorkspace = ({
+    quotes,
+    digits,
+    decimalPlaces,
+    tickCount,
+    config,
+    scannerResults,
+    scannerStatus,
+    markets,
+    selectedMarketSymbol,
+    selectedScannerSnapshot,
+    streamLatestDigit,
+    streamSymbol,
+    isRunning,
+    onConfigChange,
+    onSelectScannerMarket,
+}: {
+    quotes: number[];
+    digits: number[];
+    decimalPlaces: number | null;
+    tickCount: number;
+    config: ContractTypeConfig;
+    scannerResults: DiffersScannerResult[];
+    scannerStatus: 'idle' | 'loading' | 'scanning';
+    markets: { symbol: string; display_name: string }[];
+    selectedMarketSymbol: string;
+    selectedScannerSnapshot: MatchesScannerSelection | null;
+    streamLatestDigit: number | null;
+    streamSymbol?: string;
+    isRunning: boolean;
+    onConfigChange: (patch: Partial<ContractTypeConfig>) => void;
+    onSelectScannerMarket: (result: DiffersScannerResult) => void;
+}) => {
+    const streamWindowDigits = useMemo(() => {
+        if (digits.length) return digits.slice(-tickCount);
+        const precision = decimalPlaces ?? 2;
+        return quotes.slice(-tickCount)
+            .map(quote => extractRawDigit(quote, precision))
+            .filter((digit): digit is number => digit !== null);
+    }, [decimalPlaces, digits, quotes, tickCount]);
+    const hasCurrentMarketStream = streamSymbol === selectedMarketSymbol && streamWindowDigits.length > 0;
+    const useScannerSnapshot = selectedScannerSnapshot?.symbol === selectedMarketSymbol && !hasCurrentMarketStream;
+    const currentDigits = useScannerSnapshot
+        ? selectedScannerSnapshot.recentDigits
+        : streamWindowDigits;
+    const distribution = useMemo(
+        () => useScannerSnapshot
+            ? selectedScannerSnapshot.snapshot
+            : createMatchesDistribution(streamWindowDigits, tickCount),
+        [selectedScannerSnapshot, streamWindowDigits, tickCount, useScannerSnapshot],
+    );
+    const latestDigit = hasCurrentMarketStream
+        ? streamLatestDigit ?? streamWindowDigits[streamWindowDigits.length - 1] ?? null
+        : useScannerSnapshot
+        ? selectedScannerSnapshot.lastDigit
+        : currentDigits[currentDigits.length - 1] ?? null;
+
+    // Differs qualification evaluation for the currently-selected market.
+    const evaluation = useMemo(
+        () => evaluateDiffersQualification(distribution, config.differsMaximumGap),
+        [distribution, config.differsMaximumGap],
+    );
+    const qualified = Boolean(evaluation?.qualified);
+    const leastDigit = evaluation?.leastDigit ?? null;
+    const leastIsTied = evaluation?.leastIsTied ?? false;
+    const rank1Digit = evaluation?.rank1.digit ?? null;
+    const rank2Digit = evaluation?.rank2.digit ?? null;
+    const rank3Digit = evaluation?.rank3.digit ?? null;
+    const rank4Digit = evaluation?.rank4.digit ?? null;
+
+    const rankedMost = MATCHES_RANK_OPTIONS.slice(0, 4).map(option => ({
+        ...option,
+        resolved: resolveMatchesRank(distribution, option.value),
+    }));
+    const rankedLeast = MATCHES_RANK_OPTIONS.slice(10, 13).map(option => ({
+        ...option,
+        resolved: resolveMatchesRank(distribution, option.value),
+    }));
+    const distributionRankByDigit = useMemo(() => {
+        const ranks = new Map<number, number>();
+        distribution.percentages
+            .map((percentage, digit) => ({ digit, percentage }))
+            .sort((left, right) => right.percentage - left.percentage || left.digit - right.digit)
+            .forEach((item, index) => ranks.set(item.digit, index + 1));
+        return ranks;
+    }, [distribution]);
+
+    // D-strip — 'L' when the tick matches the unique least digit (the
+    // Differs purchase target), 'D' otherwise. When the least digit is
+    // tied, show '?' for the latest tick to signal the WAIT state.
+    const ddItems = currentDigits.slice(-10).map(digit => {
+        if (leastDigit === null || leastIsTied) return { letter: '?', type: 'differs-wait' };
+        return digit === leastDigit
+            ? { letter: 'L', type: 'differs-least' }
+            : { letter: 'D', type: 'differs' };
+    });
+
+    const updateMarketGroup = (key: string, enabled: boolean) => onConfigChange({
+        differsScannerMarketGroups: { ...config.differsScannerMarketGroups, [key]: enabled },
+    });
+    const updateScannerMarket = (symbol: string, enabled: boolean) => onConfigChange({
+        differsScannerMarkets: { ...config.differsScannerMarkets, [symbol]: enabled },
+    });
+    const marketsByGroup = useMemo(() => {
+        const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
+        const grouped = Object.fromEntries(MATCHES_MARKET_GROUP_OPTIONS.map(option => [option.value, []])) as Record<
+            string,
+            { symbol: string; display_name: string }[]
+        >;
+        markets.forEach(market => {
+            const metadata = activeSymbols.find(symbol => symbol.symbol === market.symbol) || market;
+            const group = getMatchesScannerMarketGroup(metadata);
+            if (grouped[group]) grouped[group].push(market);
+        });
+        Object.values(grouped).forEach(groupMarkets => {
+            groupMarkets.sort((left, right) => left.display_name.localeCompare(right.display_name));
+        });
+        return grouped;
+    }, [markets]);
+
+    const qualificationStatusText = !evaluation
+        ? 'Waiting for full sample'
+        : qualified
+            ? (leastIsTied ? 'Qualified — least digit tied (WAIT)' : 'Qualified')
+            : `Not qualified — gap ${evaluation.gap1To2 > config.differsMaximumGap ? 'R1→R2'
+                : evaluation.gap2To3 > config.differsMaximumGap ? 'R2→R3'
+                : 'R3→R4'} exceeds ${config.differsMaximumGap.toFixed(2)} pp`;
+
+    return (
+        <>
+            <CollapsibleCard
+                title='Differs Tool'
+                subtitle='Four-rank DIGITDIFF analysis and execution'
+                className='dtl__matches-primary'
+            >
+                <div className='dtl__matches-config-grid'>
+                    <NumberField
+                        label='Maximum Adjacent Gap (R1→R2, R2→R3, R3→R4)'
+                        hint='Percentage-point tolerance for Differs qualification'
+                        value={config.differsMaximumGap}
+                        onChange={value => onConfigChange({ differsMaximumGap: Math.max(0, value) })}
+                        min={0}
+                        step={0.01}
+                        suffix='pp'
+                    />
+                    <NumberField
+                        label='Maximum Total Runs'
+                        hint='Initial trade included; any win stops the sequence'
+                        value={config.differsMaximumRuns}
+                        onChange={value => onConfigChange({ differsMaximumRuns: Math.max(1, Math.round(value)) })}
+                        min={1}
+                        step={1}
+                    />
+                </div>
+                <div className='dtl__over-under-state' role='status'>
+                    <span>{qualificationStatusText}</span>
+                    <span>
+                        Rank 1: <strong>{rank1Digit ?? '–'}</strong>
+                        {' · '}Rank 2: <strong>{rank2Digit ?? '–'}</strong>
+                        {' · '}Rank 3: <strong>{rank3Digit ?? '–'}</strong>
+                        {' · '}Rank 4: <strong>{rank4Digit ?? '–'}</strong>
+                    </span>
+                    <span>
+                        Gaps: {evaluation ? `${evaluation.gap1To2.toFixed(2)} / ${evaluation.gap2To3.toFixed(2)} / ${evaluation.gap3To4.toFixed(2)} pp` : '—'}
+                    </span>
+                    <span>
+                        Least digit: <strong>{leastIsTied ? 'tied — WAIT' : (leastDigit ?? '–')}</strong>
+                    </span>
+                </div>
+            </CollapsibleCard>
+
+            <MatchesToolFold title='D/D Analysis' subtitle={`Differs target digit ${leastIsTied ? '— tied (WAIT)' : (leastDigit ?? '–')}`}>
+                {ddItems.length ? <LiveStrip items={ddItems} /> : <Text size='xs' color='less-prominent'>Waiting for market data...</Text>}
+            </MatchesToolFold>
+
+            <MatchesToolFold title='Live Digit Distribution' subtitle={`${distribution.sampleSize} of ${tickCount} ticks`}>
+                <div className='dtl__matches-digit-grid'>
+                    {distribution.percentages.map((percentage, digit) => (
+                        <div key={digit} className='dtl__matches-digit-cell'>
+                            {latestDigit === digit && (
+                                <Icon
+                                    key={`latest-${distribution.revision}`}
+                                    icon='IcChevronDown'
+                                    className='dtl__matches-digit-pointer'
+                                    aria-label={`Latest digit ${digit}`}
+                                />
+                            )}
+                            <div
+                                className={classNames(
+                                    'dtl__matches-digit',
+                                    `dtl__matches-digit--rank-${distributionRankByDigit.get(digit) || 10}`,
+                                    { 'dtl__matches-digit--latest': latestDigit === digit },
+                                )}
+                            >
+                                <span className='dtl__matches-digit-value'>{digit}</span>
+                                <span className='dtl__matches-digit-percent'>{percentage.toFixed(1)}%</span>
+                            </div>
+                        </div>
+                    ))}
+                </div>
+            </MatchesToolFold>
+
+            <MatchesToolFold title='Most Appearing (Ranks 1–4)' defaultOpen={false}>
+                <div className='dtl__matches-rank-row'>
+                    {rankedMost.map(item => <MatchesRankCard key={item.value} label={item.label} digit={item.resolved?.digit ?? null} percentage={item.resolved?.percentage ?? null} />)}
+                </div>
+            </MatchesToolFold>
+
+            <MatchesToolFold title='Least Appearing' defaultOpen={false}>
+                <div className='dtl__matches-rank-row'>
+                    {rankedLeast.map(item => <MatchesRankCard key={item.value} label={item.label} digit={item.resolved?.digit ?? null} percentage={item.resolved?.percentage ?? null} />)}
+                </div>
+            </MatchesToolFold>
+
+            <MatchesToolFold title='Auto Scanner' subtitle={scannerStatus === 'loading' ? 'Loading market history' : scannerStatus === 'scanning' ? 'Live scan active' : 'Off'}>
+                <div className='dtl__matches-scanner-toggles'>
+                    <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.differsScannerEnabled}
+                            onChange={event => onConfigChange({
+                                differsScannerEnabled: event.target.checked,
+                                ...(!event.target.checked ? { differsScannerAutoExecute: false } : {}),
+                            })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Scan eligible markets</span>
+                    </label>
+                    <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.differsScannerAutoExecute}
+                            onChange={event => onConfigChange({
+                                differsScannerAutoExecute: event.target.checked,
+                                ...(event.target.checked ? { differsScannerEnabled: true } : {}),
+                            })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Auto Executor</span>
+                    </label>
+                </div>
+                <div className='dtl__matches-scanner-controls'>
+                    <NumberField
+                        label='Maximum Adjacent Gap'
+                        hint='Inclusive percentage-point gap (R1→R2, R2→R3, R3→R4)'
+                        value={config.differsMaximumGap}
+                        onChange={value => onConfigChange({ differsMaximumGap: Math.max(0, value) })}
+                        min={0}
+                        step={0.01}
+                        suffix='pp'
+                    />
+                </div>
+                <div className='dtl__matches-drift-guard'>
+                    <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.differsAbortOnGapDrift}
+                            onChange={event => onConfigChange({ differsAbortOnGapDrift: event.target.checked })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Abort execution if any gap drifts above</span>
+                    </label>
+                    {config.differsAbortOnGapDrift && (
+                        <NumberField
+                            label='Abort Above'
+                            hint='Rechecked immediately before purchase'
+                            value={config.differsAbortGap}
+                            onChange={value => onConfigChange({ differsAbortGap: Math.max(0, value) })}
+                            min={0}
+                            step={0.01}
+                            suffix='pp'
+                        />
+                    )}
+                </div>
+                <div className='dtl__matches-results' aria-live='polite'>
+                    {!config.differsScannerEnabled && <Text size='xs' color='less-prominent'>Enable scanning to compare supported markets continuously.</Text>}
+                    {config.differsScannerEnabled && !scannerResults.length && (
+                        <Text size='xs' color='less-prominent'>{scannerStatus === 'loading' ? 'Loading independent market histories...' : 'No market has a complete comparison yet. Scanning continues.'}</Text>
+                    )}
+                    {scannerResults.map(result => {
+                        const isSelected = result.symbol === selectedMarketSymbol;
+                        return (
+                            <button
+                                type='button'
+                                key={result.symbol}
+                                className={classNames('dtl__matches-result', {
+                                    'dtl__matches-result--qualified': result.qualified,
+                                    'dtl__matches-result--selected': isSelected,
+                                })}
+                                aria-pressed={isSelected}
+                                disabled={isRunning}
+                                onClick={event => {
+                                    event.currentTarget.blur();
+                                    onSelectScannerMarket(result);
+                                }}
+                            >
+                                <span className='dtl__matches-result-market'>{result.displayName}</span>
+                                <span>R1: {result.rank1.digit} · {result.rank1.percentage.toFixed(1)}%</span>
+                                <span>R2: {result.rank2.digit} · {result.rank2.percentage.toFixed(1)}%</span>
+                                <span>R3: {result.rank3.digit} · {result.rank3.percentage.toFixed(1)}%</span>
+                                <span>R4: {result.rank4.digit} · {result.rank4.percentage.toFixed(1)}%</span>
+                                <span className='dtl__matches-result-gap'>
+                                    Gaps {result.gap1To2.toFixed(2)} / {result.gap2To3.toFixed(2)} / {result.gap3To4.toFixed(2)} pp
+                                </span>
+                                <span>Least {result.leastIsTied ? 'tied (WAIT)' : (result.leastDigit ?? '–')}</span>
+                                <span className='dtl__matches-result-state'>
+                                    {isSelected ? (isRunning ? 'Armed' : 'Selected')
+                                        : result.qualified
+                                            ? (result.leastIsTied ? 'Waiting (tie)' : 'Qualified')
+                                            : 'Watching'}
+                                </span>
+                            </button>
+                        );
+                    })}
+                </div>
+            </MatchesToolFold>
+
+            <MatchesToolFold
+                title='Markets to Monitor'
+                subtitle={`${MATCHES_MARKET_GROUP_OPTIONS.filter(option => config.differsScannerMarketGroups[option.value] !== false).length} of ${MATCHES_MARKET_GROUP_OPTIONS.length} categories selected`}
+                defaultOpen={false}
+            >
+                <div className='dtl__matches-category-grid'>
+                    {MATCHES_MARKET_GROUP_OPTIONS.map(option => {
+                        const checked = config.differsScannerMarketGroups[option.value] !== false;
+                        return (
+                            <MatchesMarketGroupSelector
+                                key={option.value}
+                                label={option.label}
+                                enabled={checked}
+                                markets={marketsByGroup[option.value] || []}
+                                marketSelections={config.differsScannerMarkets}
                                 disabled={isRunning}
                                 onEnabledChange={enabled => updateMarketGroup(option.value, enabled)}
                                 onMarketChange={updateScannerMarket}

@@ -57,6 +57,7 @@ export const TRADING_LAB_CONTRACT_TYPE_OPTIONS = [
     { value: 'gap_pattern_ranking', label: 'Gap Pattern Market Ranking' },
     { value: 'matches_differs', label: 'Matches/Differs' },
     { value: 'matches_tool', label: 'Matches Tool' },
+    { value: 'differs_tool', label: 'Differs Tool' },
     { value: 'rise_fall', label: 'Rise/Fall' },
     { value: 'rise_fall_tool', label: 'Rise and Fall Tool' },
     { value: 'only_ups_downs', label: 'Only Ups/Downs' },
