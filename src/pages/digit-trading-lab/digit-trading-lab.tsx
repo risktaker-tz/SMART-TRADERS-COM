@@ -1635,8 +1635,18 @@ const DigitTradingLabInner = () => {
                     || sessionsRef.current.differs_tool.isWaitingForSettlement;
                 if (!executionStarted) {
                     const justBuilt = resultMap.get(state.symbol);
+                    // GAP-ONLY drift check: only unarm if the market's
+                    // gaps drifted beyond the configured tolerance (the
+                    // `qualified` flag). Do NOT unarm just because the
+                    // least digit is tied — a tie means WAIT (don't
+                    // execute), not ABANDON the market. The market stays
+                    // armed and subscribed as long as its gaps are within
+                    // the user's configured tolerance (0.0–0.3pp by
+                    // default). The leastIsTied/leastDigit check remains
+                    // in fireTrade and selectDiffersScannerMarket where
+                    // the actual purchase decision is made.
                     const stillQualified = justBuilt
-                        ? (justBuilt.qualified && !justBuilt.leastIsTied && justBuilt.leastDigit !== null)
+                        ? justBuilt.qualified
                         : false;
                     if (!stillQualified) {
                         // Unarm the drifted market immediately. Clear all
@@ -2836,8 +2846,17 @@ const DigitTradingLabInner = () => {
         // act on `differsScannerSelectedSymbolRef.current === state.symbol`
         // — once we clear that ref, ticks from the old market are ignored
         // for trigger purposes.
+        // GAP-ONLY drift check: only unarm if the market's gaps drifted
+        // beyond the configured tolerance (the `qualified` flag). Do NOT
+        // unarm just because the least digit is tied — a tie means WAIT
+        // (don't execute), not ABANDON the market. The market stays armed
+        // and subscribed as long as its gaps are within the user's
+        // configured tolerance (0.0–0.3pp by default). The leastIsTied /
+        // leastDigit check remains in fireTrade and
+        // selectDiffersScannerMarket where the actual purchase decision
+        // is made.
         const armedStillQualified = selectedResult
-            ? (selectedResult.qualified && !selectedResult.leastIsTied && selectedResult.leastDigit !== null)
+            ? selectedResult.qualified
             : false;
         if (selectedSymbol && !armedStillQualified) {
             // Unarm the drifted market: clear the selected-symbol ref,
