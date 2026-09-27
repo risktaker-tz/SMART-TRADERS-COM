@@ -3406,6 +3406,16 @@ const DigitTradingLabInner = () => {
             }
         }
 
+        // Gap Pattern Market Ranking — manual Even/Odd trading on the
+        // market selected from the ranking list. No auto-purchase path; the
+        // Gap Pattern scanner is purely informational (it ranks markets but
+        // does not lock or auto-execute). fireTrade uses the same manual
+        // duration / unit fields as even_odd_tool's manual mode.
+        if (ct === 'gap_pattern_ranking') {
+            tradeDuration = config.purchaseDuration;
+            tradeDurationUnit = config.durationUnit;
+        }
+
         if (ct === 'matches_tool') {
             if (matchesSequenceAttemptsRef.current >= Math.max(1, config.matchesMaximumRuns)) return;
             const lockedPlan = isContinuous ? matchesSequencePlanRef.current : null;
@@ -5904,22 +5914,39 @@ const DigitTradingLabInner = () => {
                     </>
                 )}
                 {contractType === 'gap_pattern_ranking' && (
-                    <GapPatternRankingPanel
-                        config={configs.gap_pattern_ranking}
-                        updateConfig={updateConfig}
-                        tickCount={tickCount}
-                        digitMarkets={digitMarkets}
-                        marketGroups={configs.even_odd_tool.evenOddMarketGroups}
-                        marketSelections={configs.even_odd_tool.evenOddMarkets}
-                        selectedMarketSymbol={selectedMarketSymbol}
-                        contractType={contractType}
-                        onSelectMarket={(symbol) => {
-                            manualSymbolRef.current = symbol;
-                            selectedMarketSymbolRef.current = symbol;
-                            setSelectedMarketSymbol(symbol);
-                            chart_store?.onSymbolChange(symbol);
-                        }}
-                    />
+                    <>
+                        <GapPatternRankingPanel
+                            config={configs.gap_pattern_ranking}
+                            updateConfig={updateConfig}
+                            tickCount={tickCount}
+                            digitMarkets={digitMarkets}
+                            marketGroups={configs.even_odd_tool.evenOddMarketGroups}
+                            marketSelections={configs.even_odd_tool.evenOddMarkets}
+                            selectedMarketSymbol={selectedMarketSymbol}
+                            contractType={contractType}
+                            onSelectMarket={(symbol) => {
+                                manualSymbolRef.current = symbol;
+                                selectedMarketSymbolRef.current = symbol;
+                                setSelectedMarketSymbol(symbol);
+                                chart_store?.onSymbolChange(symbol);
+                            }}
+                        />
+                        <GapPatternTradingControls
+                            config={configs.gap_pattern_ranking}
+                            session={sessions.gap_pattern_ranking}
+                            updateConfig={patch => updateConfig('gap_pattern_ranking', patch)}
+                            startTrading={() => startTrading('gap_pattern_ranking')}
+                            stopTrading={() => stopTrading('gap_pattern_ranking')}
+                            resetSession={() => resetSession('gap_pattern_ranking')}
+                            contractInfo={activeContractRef.current.gap_pattern_ranking}
+                            serverTimeEpoch={serverTimeEpoch}
+                            tickCount={tickCount}
+                            digits={streamDigits}
+                            streamLatestDigit={streamLatestDigit}
+                            streamSymbol={selectedMarketSymbol}
+                            markets={digitMarkets}
+                        />
+                    </>
                 )}
                 {contractType === 'even_odd' && (
                     <>
@@ -12192,6 +12219,225 @@ const GapPatternRankingPanel: React.FC<{
                     />
                 </div>
             </CollapsibleCard>
+        </>
+    );
+};
+
+// ─────────────────────────────────────────────────────────────────
+// Gap Pattern Trading Controls — surgically transplanted from the
+// Even/Odd Tool. Renders the manual-trading cards the Gap Pattern tool
+// needs to actually execute DIGITEVEN / DIGITODD contracts on the
+// market selected from the ranking list above.
+//
+// Cards transplanted (in the same order as the Even/Odd Tool):
+//   1. Even / Odd Analysis          — live parity strip + competition bar
+//   2. Live Digit Distribution      — EvenOddDigitDistribution grid
+//   3. Start / Stop controls        — reuses EvenOddToolStartStopControls
+//   4. Even / Odd Trading Config    — manual Even / Odd prediction picker
+//   5. Trade Settings               — reuses EvenOddToolTradingControls
+//   6. Money Management             — reuses EvenOddToolTradingControls
+//
+// Excluded (per spec): the Even/Odd Auto Market Scan card — the Gap
+// Pattern tool has its own scanner (GapPatternRankingPanel above).
+//
+// All cards operate on the live stream of the market selected inside
+// the Gap Pattern ranking (manualSymbolRef / selectedMarketSymbol),
+// NOT on a scanner snapshot. No duplicate market feed is created —
+// these cards read the same `streamDigits` / `streamLatestDigit` /
+// `streamSymbol` already provided by the DigitAnalysisContext that
+// every other Trading Lab tool reads.
+// ─────────────────────────────────────────────────────────────────
+
+const GapPatternTradingControls: React.FC<{
+    config: ContractTypeConfig;
+    session: SessionState;
+    updateConfig: (patch: Partial<ContractTypeConfig>) => void;
+    startTrading: () => void;
+    stopTrading: () => void;
+    resetSession: () => void;
+    contractInfo: { expiryEpoch: number | null; isTicks: boolean };
+    serverTimeEpoch: number | null;
+    tickCount: number;
+    digits: number[];
+    streamLatestDigit: number | null;
+    streamSymbol?: string;
+    markets: { symbol: string; display_name: string }[];
+}> = ({
+    config,
+    session,
+    updateConfig,
+    startTrading,
+    stopTrading,
+    resetSession,
+    contractInfo,
+    serverTimeEpoch,
+    tickCount,
+    digits,
+    streamLatestDigit,
+    streamSymbol,
+    markets,
+}) => {
+    // Always operate on the live stream of the selected market — never on
+    // a scanner snapshot (the Gap Pattern scanner is purely informational).
+    const manualDigits = useMemo(
+        () => digits.slice(-tickCount),
+        [digits, tickCount]
+    );
+    const distribution = useMemo(
+        () => createEvenOddDistribution(manualDigits, tickCount, manualDigits.length, Date.now(), true),
+        [manualDigits, tickCount]
+    );
+    const latestDigit = streamLatestDigit ?? manualDigits[manualDigits.length - 1] ?? null;
+    const selectedName = markets.find(market => market.symbol === streamSymbol)?.display_name
+        || streamSymbol
+        || 'Selected market';
+    const qualification = evaluateEvenOddQualification(distribution);
+
+    // Even/Odd parity strip — same logic as EvenOddToolWorkspace, but
+    // always reading from the live manual digits (no scanner branch).
+    const evenOddParity = useMemo(() => {
+        const counts = distribution.counts;
+        const evenCount = counts[0] + counts[2] + counts[4] + counts[6] + counts[8];
+        const oddCount = counts[1] + counts[3] + counts[5] + counts[7] + counts[9];
+        const total = evenCount + oddCount || 1;
+        const evenPct = (evenCount / total) * 100;
+        const oddPct = (oddCount / total) * 100;
+        const last10 = manualDigits.slice(-10);
+        const strip: { letter: string; type: string }[] = last10.map(d =>
+            EVEN_DIGITS.includes(d) ? { letter: 'E', type: 'even' } : { letter: 'O', type: 'odd' }
+        );
+        return { evenCount, oddCount, evenPct, oddPct, strip };
+    }, [distribution, manualDigits]);
+
+    return (
+        <>
+            <CollapsibleCard
+                title='Even / Odd Analysis'
+                subtitle={`${selectedName} · ${distribution.sampleSize} of ${tickCount} ticks`}
+            >
+                {evenOddParity.strip.length > 0 && (
+                    <>
+                        <LiveStrip items={evenOddParity.strip} />
+                        <CompetitionBar
+                            leftLabel='Even'
+                            rightLabel='Odd'
+                            leftPct={evenOddParity.evenPct}
+                            rightPct={evenOddParity.oddPct}
+                            leftColor='#22c55e'
+                            rightColor='#f87171'
+                        />
+                    </>
+                )}
+                <div className='dtl__over-under-analysis-grid'>
+                    <div
+                        className={classNames('dtl__over-under-analysis-side', {
+                            'dtl__over-under-analysis-side--qualified': qualification?.evenQualified,
+                        })}
+                    >
+                        <Text size='s' weight='bold' color='prominent'>
+                            Even
+                        </Text>
+                        <span>Digits 0, 2, 4, 6, 8</span>
+                        <strong>{qualification?.evenQualified ? 'Qualified' : 'Not qualified'}</strong>
+                        <span>
+                            Tier{' '}
+                            {qualification?.evenAutoEligible
+                                ? (qualification.tier?.startsWith('E') ? qualification.tier : '—')
+                                : '—'}
+                        </span>
+                    </div>
+                    <div
+                        className={classNames('dtl__over-under-analysis-side', {
+                            'dtl__over-under-analysis-side--qualified': qualification?.oddQualified,
+                        })}
+                    >
+                        <Text size='s' weight='bold' color='prominent'>
+                            Odd
+                        </Text>
+                        <span>Digits 1, 3, 5, 7, 9</span>
+                        <strong>{qualification?.oddQualified ? 'Qualified' : 'Not qualified'}</strong>
+                        <span>
+                            Tier{' '}
+                            {qualification?.oddAutoEligible
+                                ? (qualification.tier?.startsWith('O') ? qualification.tier : '—')
+                                : '—'}
+                        </span>
+                    </div>
+                </div>
+                {session.isRunning && (
+                    <div className='dtl__over-under-state' role='status'>
+                        <span>Manual Even / Odd cycle active</span>
+                    </div>
+                )}
+            </CollapsibleCard>
+
+            <CollapsibleCard
+                title='Live Digit Distribution'
+                subtitle={`${distribution.sampleSize} of ${tickCount} ticks`}
+            >
+                <EvenOddDigitDistribution
+                    distribution={distribution}
+                    latestDigit={latestDigit}
+                    scope={config.evenOddScannerScope}
+                />
+            </CollapsibleCard>
+
+            {/* Reuse the Even/Odd Tool's Start / Stop controls card verbatim.
+                The subtitle resolves to "Manual trading control" because the
+                Gap Pattern tool has no evenOddAutoPurchase path. */}
+            <EvenOddToolStartStopControls
+                config={config}
+                session={session}
+                startTrading={startTrading}
+                stopTrading={stopTrading}
+                resetSession={resetSession}
+                contractInfo={contractInfo}
+                serverTimeEpoch={serverTimeEpoch}
+            />
+
+            <CollapsibleCard
+                title='Even / Odd Trading Configuration'
+                subtitle='Manual contract selection'
+            >
+                <div className='dtl__over-under-config'>
+                    <div>
+                        <Text size='xs' weight='bold' color='less-prominent'>
+                            MANUAL TRADING
+                        </Text>
+                        <div className='dtl__prediction-group'>
+                            {(['even', 'odd'] as EvenOddToolSide[]).map(side => {
+                                const isManualActive = config.prediction === side;
+                                return (
+                                    <button
+                                        type='button'
+                                        key={side}
+                                        className={classNames('dtl__prediction-btn', {
+                                            'dtl__prediction-btn--over-active': isManualActive && side === 'even',
+                                            'dtl__prediction-btn--under-active': isManualActive && side === 'odd',
+                                        })}
+                                        aria-pressed={isManualActive}
+                                        onClick={() => updateConfig({ prediction: side })}
+                                    >
+                                        {side === 'even' ? 'Even' : 'Odd'}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+                </div>
+            </CollapsibleCard>
+
+            {/* Reuse the Even/Odd Tool's Trade Settings + Money Management
+                cards verbatim. The validation guard `disabled={config.evenOddAutoPurchase || session.isRunning}`
+                on Execution Mode resolves to `disabled={session.isRunning}`
+                for the Gap Pattern tool (no auto-purchase path), preserving
+                the Even/Odd tool's "lock execution mode while running"
+                validation behavior exactly. */}
+            <EvenOddToolTradingControls
+                config={config}
+                session={session}
+                updateConfig={updateConfig}
+            />
         </>
     );
 };
