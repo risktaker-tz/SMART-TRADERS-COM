@@ -293,6 +293,12 @@ import {
     getEvenOddMarketGroup,
     DEFAULT_EVEN_ODD_AUTO_DURATIONS,
 } from './even-odd-tool-engine';
+import {
+    evaluateGapPattern,
+    GapPatternMarketResult,
+    GapPatternSignal,
+    rankGapPatternMarkets,
+} from './gap-pattern-engine';
 import './digit-trading-lab.scss';
 
 // --------------- Types ---------------
@@ -662,6 +668,7 @@ const DigitTradingLabInner = () => {
         over_under: { expiryEpoch: null, isTicks: true },
         over_under_tool: { expiryEpoch: null, isTicks: true },
         even_odd_tool: { expiryEpoch: null, isTicks: true },
+        gap_pattern_ranking: { expiryEpoch: null, isTicks: true },
         even_odd: { expiryEpoch: null, isTicks: true },
         matches_differs: { expiryEpoch: null, isTicks: true },
         matches_tool: { expiryEpoch: null, isTicks: true },
@@ -730,6 +737,7 @@ const DigitTradingLabInner = () => {
         over_under: { ...DEFAULT_SESSION },
         over_under_tool: { ...DEFAULT_SESSION },
         even_odd_tool: { ...DEFAULT_SESSION },
+        gap_pattern_ranking: { ...DEFAULT_SESSION },
         even_odd: { ...DEFAULT_SESSION },
         matches_differs: { ...DEFAULT_SESSION },
         matches_tool: { ...DEFAULT_SESSION },
@@ -757,6 +765,7 @@ const DigitTradingLabInner = () => {
         over_under: -1,
         over_under_tool: -1,
         even_odd_tool: -1,
+        gap_pattern_ranking: -1,
         even_odd: -1,
         matches_differs: -1,
         matches_tool: -1,
@@ -769,6 +778,7 @@ const DigitTradingLabInner = () => {
         over_under: 0,
         over_under_tool: 0,
         even_odd_tool: 0,
+        gap_pattern_ranking: 0,
         even_odd: 0,
         matches_differs: 0,
         matches_tool: 0,
@@ -795,6 +805,7 @@ const DigitTradingLabInner = () => {
         over_under: false,
         over_under_tool: false,
         even_odd_tool: false,
+        gap_pattern_ranking: false,
         even_odd: false,
         matches_differs: false,
         matches_tool: false,
@@ -807,6 +818,7 @@ const DigitTradingLabInner = () => {
         over_under: false,
         over_under_tool: false,
         even_odd_tool: false,
+        gap_pattern_ranking: false,
         even_odd: false,
         matches_differs: false,
         matches_tool: false,
@@ -819,6 +831,7 @@ const DigitTradingLabInner = () => {
         over_under: -1,
         over_under_tool: -1,
         even_odd_tool: -1,
+        gap_pattern_ranking: -1,
         even_odd: -1,
         matches_differs: -1,
         matches_tool: -1,
@@ -845,6 +858,7 @@ const DigitTradingLabInner = () => {
         over_under: 0,
         over_under_tool: 0,
         even_odd_tool: 0,
+        gap_pattern_ranking: 0,
         even_odd: 0,
         matches_differs: 0,
         matches_tool: 0,
@@ -914,6 +928,7 @@ const DigitTradingLabInner = () => {
         over_under: null,
         over_under_tool: null,
         even_odd_tool: null,
+        gap_pattern_ranking: null,
         even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
     });
@@ -923,6 +938,7 @@ const DigitTradingLabInner = () => {
         over_under: false,
         over_under_tool: false,
         even_odd_tool: false,
+        gap_pattern_ranking: false,
         even_odd: false, matches_differs: false, matches_tool: false, rise_fall: false, rise_fall_tool: false, only_ups_downs: false,
         strategy_builder: false,
     });
@@ -931,6 +947,7 @@ const DigitTradingLabInner = () => {
         over_under: 0,
         over_under_tool: 0,
         even_odd_tool: 0,
+        gap_pattern_ranking: 0,
         even_odd: 0, matches_differs: 0, matches_tool: 0, rise_fall: 0, rise_fall_tool: 0, only_ups_downs: 0,
         strategy_builder: 0,
     });
@@ -939,6 +956,7 @@ const DigitTradingLabInner = () => {
         over_under: null,
         over_under_tool: null,
         even_odd_tool: null,
+        gap_pattern_ranking: null,
         even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
     });
@@ -953,6 +971,7 @@ const DigitTradingLabInner = () => {
         over_under: null,
         over_under_tool: null,
         even_odd_tool: null,
+        gap_pattern_ranking: null,
         even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
     });
@@ -960,6 +979,7 @@ const DigitTradingLabInner = () => {
         over_under: null,
         over_under_tool: null,
         even_odd_tool: null,
+        gap_pattern_ranking: null,
         even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
     });
@@ -967,6 +987,7 @@ const DigitTradingLabInner = () => {
         over_under: new Set(),
         over_under_tool: new Set(),
         even_odd_tool: new Set(),
+        gap_pattern_ranking: new Set(),
         even_odd: new Set(), matches_differs: new Set(), matches_tool: new Set(), rise_fall: new Set(), rise_fall_tool: new Set(),
         only_ups_downs: new Set(), strategy_builder: new Set(),
     });
@@ -999,6 +1020,7 @@ const DigitTradingLabInner = () => {
         over_under: false,
         over_under_tool: false,
         even_odd_tool: false,
+        gap_pattern_ranking: false,
         even_odd: false, matches_differs: false, matches_tool: false, rise_fall: false, rise_fall_tool: false, only_ups_downs: false,
         strategy_builder: false,
     });
@@ -1006,6 +1028,7 @@ const DigitTradingLabInner = () => {
         over_under: null,
         over_under_tool: null,
         even_odd_tool: null,
+        gap_pattern_ranking: null,
         even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
     });
@@ -1039,6 +1062,7 @@ const DigitTradingLabInner = () => {
         over_under: null,
         over_under_tool: null,
         even_odd_tool: null,
+        gap_pattern_ranking: null,
         even_odd: null, matches_differs: null, matches_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
     });
@@ -5878,6 +5902,24 @@ const DigitTradingLabInner = () => {
                             updateConfig={patch => updateConfig('even_odd_tool', patch)}
                         />
                     </>
+                )}
+                {contractType === 'gap_pattern_ranking' && (
+                    <GapPatternRankingPanel
+                        config={configs.gap_pattern_ranking}
+                        updateConfig={updateConfig}
+                        tickCount={tickCount}
+                        digitMarkets={digitMarkets}
+                        marketGroups={configs.even_odd_tool.evenOddMarketGroups}
+                        marketSelections={configs.even_odd_tool.evenOddMarkets}
+                        selectedMarketSymbol={selectedMarketSymbol}
+                        contractType={contractType}
+                        onSelectMarket={(symbol) => {
+                            manualSymbolRef.current = symbol;
+                            selectedMarketSymbolRef.current = symbol;
+                            setSelectedMarketSymbol(symbol);
+                            chart_store?.onSymbolChange(symbol);
+                        }}
+                    />
                 )}
                 {contractType === 'even_odd' && (
                     <>
@@ -11747,6 +11789,410 @@ const EvenOddToolStartStopControls = ({
                 </div>
             </div>
         </CollapsibleCard>
+    );
+};
+
+// ─────────────────────────────────────────────────────────────────
+// Gap Pattern Market Ranking — standalone Trading Lab tool
+// Ranks ALL monitored markets by their top-5 digit gap pattern strength.
+// Reuses the Even/Odd distribution snapshot infrastructure (history fetch
+// + tick subscription) so the scanner shares the same websocket (api_base).
+// ─────────────────────────────────────────────────────────────────
+
+const GAP_PATTERN_SIGNAL_LABELS: Record<GapPatternSignal, string> = {
+    strong_even: 'Strong Even',
+    strong_odd: 'Strong Odd',
+    weaker_even: 'Weaker Even',
+    weaker_odd: 'Weaker Odd',
+    no_pattern: 'No Pattern',
+};
+
+const GAP_PATTERN_SIGNAL_COLORS: Record<GapPatternSignal, string> = {
+    strong_even: '#0d9488',
+    strong_odd: '#d97706',
+    weaker_even: '#5eead4',
+    weaker_odd: '#fbbf24',
+    no_pattern: 'var(--text-less-prominent)',
+};
+
+const GAP_PATTERN_ORDINALS = ['1st', '2nd', '3rd', '4th', '5th'] as const;
+
+const GapPatternRankingPanel: React.FC<{
+    config: ContractTypeConfig;
+    updateConfig: (ct: DigitContractType, patch: Partial<ContractTypeConfig>) => void;
+    tickCount: number;
+    digitMarkets: { symbol: string; display_name: string }[];
+    marketGroups: Record<string, boolean>;
+    marketSelections: Record<string, boolean>;
+    selectedMarketSymbol: string;
+    contractType: DigitContractType;
+    onSelectMarket: (symbol: string) => void;
+}> = ({
+    config,
+    updateConfig,
+    tickCount,
+    digitMarkets,
+    marketGroups,
+    marketSelections,
+    selectedMarketSymbol,
+    contractType,
+    onSelectMarket,
+}) => {
+    const [results, setResults] = useState<GapPatternMarketResult[]>([]);
+    const [status, setStatus] = useState<'idle' | 'loading' | 'scanning'>('idle');
+
+    // Live ref to the latest config — the scanner reads gap thresholds from here
+    // on every evaluation, so editing thresholds does NOT tear down subscriptions.
+    const configRef = useRef(config);
+    useEffect(() => { configRef.current = config; }, [config]);
+
+    // Stable callback for selecting a market from the ranking list.
+    const onSelectMarketRef = useRef(onSelectMarket);
+    useEffect(() => { onSelectMarketRef.current = onSelectMarket; }, [onSelectMarket]);
+
+    // Force re-evaluation of all existing snapshots when gap thresholds change.
+    // Set inside the main scanner effect; called from a separate threshold watcher.
+    const recalculateRef = useRef<() => void>(() => {});
+
+    // Stable serialization of the market filter so we only re-subscribe when the
+    // monitored set actually changes (NOT on every threshold keystroke).
+    const marketGroupsKey = JSON.stringify(marketGroups);
+    const marketSelectionsKey = JSON.stringify(marketSelections);
+    const marketsKey = digitMarkets.map(market => market.symbol).join('|');
+    const thresholdKey =
+        `${config.gapPatternGap1Max}|${config.gapPatternGap2Max}|` +
+        `${config.gapPatternGap3Max}|${config.gapPatternGap4Max}`;
+
+    useEffect(() => {
+        if (contractType !== 'gap_pattern_ranking') {
+            setStatus('idle');
+            setResults([]);
+            recalculateRef.current = () => {};
+            return;
+        }
+        if (!api_base?.api) {
+            setStatus('idle');
+            setResults([]);
+            recalculateRef.current = () => {};
+            return;
+        }
+
+        let active = true;
+        let publishTimer: ReturnType<typeof setTimeout> | null = null;
+        const states: EvenOddScannerMarketState[] = [];
+        const statesBySymbol = new Map<string, EvenOddScannerMarketState>();
+        const resultMap = new Map<string, GapPatternMarketResult>();
+        let messageSubscription: { unsubscribe?: () => void } | null = null;
+        const requiredSampleSize = Math.max(1, Math.round(tickCount));
+        setStatus('loading');
+        setResults([]); // first-time mount: clear any stale rows from a previous tool
+
+        // Atomic, debounced publish — sort + setResults in ONE operation.
+        const publish = () => {
+            if (!active || publishTimer) return;
+            publishTimer = setTimeout(() => {
+                publishTimer = null;
+                if (!active) return;
+                const ranked = rankGapPatternMarkets(Array.from(resultMap.values()));
+                setResults(ranked);
+            }, 250);
+        };
+
+        const updateResult = (state: EvenOddScannerMarketState) => {
+            const snapshot = createEvenOddDistributionFromCounts(
+                state.counts,
+                state.digits.length,
+                requiredSampleSize,
+                state.revision,
+                Date.now(),
+                state.hasFreshLiveTick,
+            );
+            const evaluation = evaluateGapPattern(
+                snapshot,
+                configRef.current.gapPatternGap1Max,
+                configRef.current.gapPatternGap2Max,
+                configRef.current.gapPatternGap3Max,
+                configRef.current.gapPatternGap4Max,
+            );
+            if (evaluation) {
+                resultMap.set(state.symbol, {
+                    ...evaluation,
+                    symbol: state.symbol,
+                    displayName: state.displayName,
+                });
+            } else {
+                resultMap.delete(state.symbol);
+            }
+            publish();
+        };
+
+        const appendDigit = (state: EvenOddScannerMarketState, digit: number) => {
+            appendEvenOddDigit(state.digits, state.counts, digit, requiredSampleSize);
+            state.revision += 1;
+            state.hasFreshLiveTick = true;
+            updateResult(state);
+        };
+
+        const subscribeMarket = async (market: { symbol: string; display_name: string }) => {
+            if (!active || !api_base?.api) return;
+            try {
+                const history: any = await api_base.api.send({
+                    ticks_history: market.symbol,
+                    end: 'latest',
+                    style: 'ticks',
+                    count: requiredSampleSize,
+                    adjust_start_time: 1,
+                });
+                if (!active || history?.error) return;
+                const rawPrecision =
+                    history?.pip_size ??
+                    history?.history?.pip_size ??
+                    (api_base?.pip_sizes as Record<string, number>)?.[market.symbol];
+                const parsedPrecision = Number(rawPrecision);
+                if (!Number.isInteger(parsedPrecision) || parsedPrecision < 0) return;
+                const decimalPlaces = parsedPrecision;
+                const prices: Array<number | string> = (history?.history?.prices || []).slice(-requiredSampleSize);
+                const digits = prices
+                    .map(quote => extractRawDigit(quote, decimalPlaces))
+                    .filter((digit): digit is number => digit !== null);
+                const counts = new Array(10).fill(0) as number[];
+                digits.forEach(digit => { counts[digit] += 1; });
+                const times: number[] = (history?.history?.times || []).map((epoch: unknown) => Number(epoch));
+                const latestEpoch = times[times.length - 1];
+                const state: EvenOddScannerMarketState = {
+                    symbol: market.symbol,
+                    displayName: market.display_name,
+                    digits,
+                    counts,
+                    decimalPlaces,
+                    revision: 1,
+                    hasFreshLiveTick: false,
+                    lastTickEpoch: Number.isFinite(latestEpoch) ? latestEpoch : null,
+                    subscriptionId: null,
+                };
+                states.push(state);
+                statesBySymbol.set(state.symbol, state);
+                updateResult(state);
+
+                const subscription: any = await api_base.api.send({ ticks: market.symbol, subscribe: 1 });
+                const subscriptionId: string | null = subscription?.subscription?.id || null;
+                if (!active || subscription?.error) {
+                    if (subscriptionId) {
+                        void Promise.resolve(api_base.api.send({ forget: subscriptionId })).catch(() => undefined);
+                    }
+                    return;
+                }
+                state.subscriptionId = subscriptionId;
+                const acceptTick = (tick: any) => {
+                    if (!active || tick?.quote === undefined) return;
+                    const digit = extractRawDigit(tick.quote, state.decimalPlaces);
+                    if (digit === null) return;
+                    const epoch = Number(tick.epoch);
+                    if (Number.isFinite(epoch)) state.lastTickEpoch = epoch;
+                    appendDigit(state, digit);
+                };
+                const initialTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, subscription);
+                if (initialTick) {
+                    if (initialTick.subscriptionId) state.subscriptionId = initialTick.subscriptionId;
+                    acceptTick(initialTick.tick);
+                }
+            } catch {
+                // One unavailable market must not interrupt the other scanner workers.
+            }
+        };
+
+        const start = async () => {
+            messageSubscription =
+                api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
+                    if (!active || data?.msg_type !== 'tick') return;
+                    const symbol = data?.tick?.symbol || data?.echo_req?.ticks;
+                    if (typeof symbol !== 'string') return;
+                    const state = statesBySymbol.get(symbol);
+                    if (!state) return;
+                    const liveTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, data);
+                    if (!liveTick) return;
+                    if (liveTick.subscriptionId) state.subscriptionId = liveTick.subscriptionId;
+                    const digit = extractRawDigit(liveTick.tick.quote, state.decimalPlaces);
+                    if (digit === null) return;
+                    const epoch = Number(liveTick.tick.epoch);
+                    if (Number.isFinite(epoch)) state.lastTickEpoch = epoch;
+                    appendDigit(state, digit);
+                }) || null;
+            const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
+            const eligibleMarkets = digitMarkets.filter(market => {
+                const metadata = activeSymbols.find(symbol => symbol.symbol === market.symbol);
+                if (!metadata) return false;
+                return isEvenOddScannerMarketEnabled(metadata, marketGroups, marketSelections);
+            });
+            const concurrency = 4;
+            for (let index = 0; index < eligibleMarkets.length && active; index += concurrency) {
+                await Promise.all(eligibleMarkets.slice(index, index + concurrency).map(subscribeMarket));
+            }
+            if (active) setStatus('scanning');
+        };
+
+        const cleanup = () => {
+            if (!active) return;
+            active = false;
+            if (publishTimer) clearTimeout(publishTimer);
+            publishTimer = null;
+            messageSubscription?.unsubscribe?.();
+            messageSubscription = null;
+            states.forEach(state => {
+                if (state.subscriptionId && api_base?.api) {
+                    try {
+                        void Promise.resolve(api_base.api.send({ forget: state.subscriptionId })).catch(() => undefined);
+                    } catch {
+                        /* best effort */
+                    }
+                }
+                state.subscriptionId = null;
+                state.digits.length = 0;
+            });
+            states.length = 0;
+            statesBySymbol.clear();
+            resultMap.clear();
+        };
+
+        recalculateRef.current = () => { states.forEach(updateResult); };
+        void start();
+        return () => {
+            cleanup();
+            recalculateRef.current = () => {};
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [contractType, tickCount, marketsKey, marketGroupsKey, marketSelectionsKey]);
+
+    // Re-evaluate all existing snapshots when gap thresholds change.
+    // This avoids tearing down the live subscriptions on every keystroke.
+    useEffect(() => {
+        recalculateRef.current();
+    }, [thresholdKey]);
+
+    const updateGap = (patch: Partial<ContractTypeConfig>) => updateConfig('gap_pattern_ranking', patch);
+
+    return (
+        <>
+            <CollapsibleCard
+                title='Gap Pattern Market Ranking'
+                subtitle={
+                    status === 'loading'
+                        ? 'Loading market histories…'
+                        : status === 'scanning'
+                            ? `${results.length} market${results.length === 1 ? '' : 's'} ranked`
+                            : 'Scanner idle'
+                }
+            >
+                <Text size='xs' color='less-prominent'>
+                    Ranks every monitored market by the parity pattern of its top-5 most-appearing
+                    digits. Strong Even = ODD→EVEN→EVEN, Strong Odd = EVEN→ODD→ODD, with all four
+                    percentage-point gaps (P1−P2, P2−P3, P3−P4, P4−P5) below their thresholds.
+                    Weaker patterns keep the parity shape but miss at least one gap.
+                </Text>
+                <div className='dtl__gap-results' aria-live='polite'>
+                    {status === 'loading' && !results.length && (
+                        <Text size='xs' color='less-prominent'>
+                            Loading independent market histories…
+                        </Text>
+                    )}
+                    {status !== 'loading' && !results.length && (
+                        <Text size='xs' color='less-prominent'>
+                            No monitored market has a complete snapshot yet. Open the Even / Odd
+                            market picker above to choose categories.
+                        </Text>
+                    )}
+                    {results.map((result, index) => {
+                        const isSelected = result.symbol === selectedMarketSymbol;
+                        const signalColor = GAP_PATTERN_SIGNAL_COLORS[result.signal];
+                        const digitParts = result.rankedDigits.map((digit, position) => {
+                            const parity = digit % 2 === 0 ? 'EVEN' : 'ODD';
+                            const percentage = result.percentages[position];
+                            return `${GAP_PATTERN_ORDINALS[position]}: ${digit} (${parity}) — ${percentage.toFixed(2)}%`;
+                        }).join(' | ');
+                        const gapParts = result.gaps.map((gap, position) => `G${position + 1}=${gap.toFixed(2)}`).join(', ');
+                        return (
+                            <button
+                                type='button'
+                                key={result.symbol}
+                                className={classNames('dtl__gap-result', {
+                                    'dtl__gap-result--selected': isSelected,
+                                    'dtl__gap-result--strong': result.signal === 'strong_even' || result.signal === 'strong_odd',
+                                    'dtl__gap-result--weaker': result.signal === 'weaker_even' || result.signal === 'weaker_odd',
+                                })}
+                                aria-pressed={isSelected}
+                                onClick={event => {
+                                    event.currentTarget.blur();
+                                    onSelectMarketRef.current(result.symbol);
+                                }}
+                            >
+                                <span className='dtl__gap-result-rank'>#{index + 1}</span>
+                                <span className='dtl__gap-result-market'>
+                                    <strong>{result.displayName}</strong>
+                                    <small>{result.symbol}</small>
+                                </span>
+                                <span
+                                    className='dtl__gap-result-signal'
+                                    style={{ color: signalColor }}
+                                >
+                                    {GAP_PATTERN_SIGNAL_LABELS[result.signal]}
+                                </span>
+                                <span className='dtl__gap-result-digits'>{digitParts}</span>
+                                <span className='dtl__gap-result-gaps'>{gapParts}</span>
+                                <span className='dtl__gap-result-strength'>
+                                    Strength {result.strength.toFixed(2)}
+                                    {result.fifthDigitBonus && <span className='dtl__gap-result-bonus'> +5th</span>}
+                                </span>
+                            </button>
+                        );
+                    })}
+                </div>
+            </CollapsibleCard>
+
+            <CollapsibleCard
+                title='Gap Pattern Settings'
+                subtitle='Maximum percentage-point gaps between consecutive top digits'
+                defaultOpen={false}
+            >
+                <div className='dtl__gap-settings-grid'>
+                    <NumberField
+                        label='G1 Max (P1 − P2)'
+                        hint='Smaller = stricter separation between top two digits'
+                        value={config.gapPatternGap1Max}
+                        onChange={value => updateGap({ gapPatternGap1Max: Math.max(0, value) })}
+                        min={0}
+                        step={0.01}
+                        suffix='pp'
+                    />
+                    <NumberField
+                        label='G2 Max (P2 − P3)'
+                        hint='Smaller = stricter separation between 2nd and 3rd'
+                        value={config.gapPatternGap2Max}
+                        onChange={value => updateGap({ gapPatternGap2Max: Math.max(0, value) })}
+                        min={0}
+                        step={0.01}
+                        suffix='pp'
+                    />
+                    <NumberField
+                        label='G3 Max (P3 − P4)'
+                        hint='Smaller = stricter separation between 3rd and 4th'
+                        value={config.gapPatternGap3Max}
+                        onChange={value => updateGap({ gapPatternGap3Max: Math.max(0, value) })}
+                        min={0}
+                        step={0.01}
+                        suffix='pp'
+                    />
+                    <NumberField
+                        label='G4 Max (P4 − P5)'
+                        hint='Smaller = stricter separation between 4th and 5th'
+                        value={config.gapPatternGap4Max}
+                        onChange={value => updateGap({ gapPatternGap4Max: Math.max(0, value) })}
+                        min={0}
+                        step={0.01}
+                        suffix='pp'
+                    />
+                </div>
+            </CollapsibleCard>
+        </>
     );
 };
 

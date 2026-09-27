@@ -23,7 +23,7 @@ import {
 // ───────────── Types ─────────────
 export type DigitContractType =
     | 'over_under' | 'over_under_tool'
-    | 'even_odd' | 'even_odd_tool'
+    | 'even_odd' | 'even_odd_tool' | 'gap_pattern_ranking'
     | 'matches_differs' | 'matches_tool'
     | 'rise_fall' | 'rise_fall_tool' | 'only_ups_downs' | 'strategy_builder';
 export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'compound_win' | 'compound_loss' | 'cwr';
@@ -146,6 +146,13 @@ export interface ContractTypeConfig {
     evenOddMarketGroups: Record<string, boolean>;
     evenOddMarkets: Record<string, boolean>;
     evenOddAutoDurations: Record<string, number>;
+    // ─── Gap Pattern Market Ranking Tool ───
+    // Standalone contract type that ranks all monitored markets by their
+    // top-5 digit gap pattern strength (Strong Even / Strong Odd / Weaker …).
+    gapPatternGap1Max: number;
+    gapPatternGap2Max: number;
+    gapPatternGap3Max: number;
+    gapPatternGap4Max: number;
     // ─── Rise and Fall Tool: Purchase Timing ───
     // Controls WHEN the next automated purchase may begin.
     // Independent from Purchase Duration (purchaseDuration / durationUnit).
@@ -276,6 +283,10 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     evenOddMarketGroups: normalizeAutoMarketGroups(),
     evenOddMarkets: {},
     evenOddAutoDurations: { ...DEFAULT_EVEN_ODD_AUTO_DURATIONS },
+    gapPatternGap1Max: 0.20,
+    gapPatternGap2Max: 0.20,
+    gapPatternGap3Max: 0.30,
+    gapPatternGap4Max: 0.30,
     // Rise and Fall Tool: Purchase Timing defaults
     purchaseTimingMode: 'beginning',
     purchaseTimingValue: 1,
@@ -1900,6 +1911,10 @@ const mergeStoredConfig = (
             9,
             Math.max(0, Math.round(finiteStoredNumber(stored?.overUnderManualBarrier, 5)))
         ),
+        gapPatternGap1Max: Math.max(0, finiteStoredNumber(stored?.gapPatternGap1Max, 0.20)),
+        gapPatternGap2Max: Math.max(0, finiteStoredNumber(stored?.gapPatternGap2Max, 0.20)),
+        gapPatternGap3Max: Math.max(0, finiteStoredNumber(stored?.gapPatternGap3Max, 0.30)),
+        gapPatternGap4Max: Math.max(0, finiteStoredNumber(stored?.gapPatternGap4Max, 0.30)),
     };
 };
 
@@ -1929,6 +1944,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 activationCount: 1,
                 prediction: 'even',
             }),
+            gap_pattern_ranking: mergeStoredConfig(),
             matches_differs: mergeStoredConfig(),
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 3 }),
@@ -1960,6 +1976,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 activationCount: 1,
                 prediction: 'even',
             }),
+            gap_pattern_ranking: mergeStoredConfig(parsed.gap_pattern_ranking),
             matches_differs: mergeStoredConfig(parsed.matches_differs),
             matches_tool: mergeStoredConfig(parsed.matches_tool, { prediction: 'matches', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(parsed.rise_fall, { purchaseDuration: 3 }),
@@ -1991,6 +2008,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
                 activationCount: 1,
                 prediction: 'even',
             }),
+            gap_pattern_ranking: mergeStoredConfig(),
             matches_differs: mergeStoredConfig(),
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 3 }),
