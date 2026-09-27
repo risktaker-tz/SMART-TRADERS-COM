@@ -1606,6 +1606,35 @@ const DigitTradingLabInner = () => {
             }
             state.revision += 1;
             updateResult(state);
+            // LIVE DRIFT UNARMING: if this tick just caused the currently
+            // armed market to drift outside the configured gap tolerance,
+            // unarm it IMMEDIATELY — on this same tick, before any trade
+            // can be scheduled. This enforces the invariant:
+            //   armedMarket === null OR armedMarket is currently qualified.
+            // The check uses the JUST-COMPUTED result from updateResult
+            // (which calls buildDiffersScannerResult with the current
+            // live snapshot and the current configured tolerance), so it
+            // is authoritative — not stale, not debounced.
+            if (differsScannerSelectedSymbolRef.current === state.symbol
+                && !runningLoopRef.current.differs_tool) {
+                const justBuilt = resultMap.get(state.symbol);
+                const stillQualified = justBuilt
+                    ? (justBuilt.qualified && !justBuilt.leastIsTied && justBuilt.leastDigit !== null)
+                    : false;
+                if (!stillQualified) {
+                    // Unarm the drifted market immediately. Clear all
+                    // armed/trigger state so no stale callback can fire
+                    // the initial entry. The auto-execute effect will
+                    // re-evaluate on the next debounced publish and arm
+                    // the current top-qualified candidate.
+                    differsScannerSelectedSymbolRef.current = null;
+                    setDiffersScannerSelection(null);
+                    differsSequencePlanRef.current = null;
+                    differsPreviousTickDigitRef.current = null;
+                    differsLastTriggerRevisionRef.current = -1;
+                    return;
+                }
+            }
             // Phase 5 (Stale Callback Protection): only the currently armed
             // candidate can schedule a Differs trade. Ticks from any other
             // market (e.g. a previously armed market that has just been
