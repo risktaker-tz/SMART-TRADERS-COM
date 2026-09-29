@@ -13554,7 +13554,7 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                 </div>
             </div>
 
-            {contractType !== 'strategy_builder' && contractType !== 'matches_tool' && (
+            {contractType !== 'strategy_builder' && contractType !== 'matches_tool' && contractType !== 'differs_tool' && contractType !== 'advanced_over_under_pro' && (
                 <FixedEntryPointEditor
                     contractType={contractType}
                     config={config}
