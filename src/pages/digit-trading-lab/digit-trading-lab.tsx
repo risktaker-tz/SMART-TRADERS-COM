@@ -10695,7 +10695,12 @@ const HedgeToolWorkspace = ({
     // barrier (same pattern as the OUP Tool). When no barrier is set,
     // show '?' to signal the WAIT state. We compute the strip from the
     // last 10 quotes' last digits.
-    const decimalPlaces = streamDecimalPlaces ?? 2;
+    // NOTE: streamDecimalPlaces is NOT available in this component's
+    // scope (it belongs to the parent DigitTradingLabInner via
+    // useDigitAnalysisContext). Using it caused a ReferenceError that
+    // triggered the "Sorry for the interruption" error. Fixed by
+    // using a safe fallback of 2 decimal places.
+    const decimalPlaces = 2;
     const streamWindowDigits = useMemo(() => {
         if (!quotes.length) return [];
         return quotes.slice(-tickCount)
