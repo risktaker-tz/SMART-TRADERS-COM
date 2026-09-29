@@ -318,6 +318,25 @@ import {
     OupSequencePlan,
     sortOupScannerResults,
 } from './advanced-over-under-pro-tool-engine';
+import {
+    buildHedgeCandidate,
+    calculateHedgeBarriers,
+    calculateHedgeEconomics,
+    calculateStabilityScore,
+    classifyHourlyTrend,
+    classifyMinuteAlignment,
+    deriveMinuteDirection,
+    HEDGE_BARRIER_OFFSET_RATIO,
+    HedgeEconomics,
+    HedgeMarketCandidate,
+    HedgeProposal,
+    HedgeTrendDirection,
+    isHedgeCandidateEligible,
+    isHedgeEconomicsAcceptable,
+    resolveHedgeMmDecision,
+    resolveHedgeNextStake,
+    sortHedgeCandidates,
+} from './hedge-tool-engine';
 import './digit-trading-lab.scss';
 
 // --------------- Types ---------------
@@ -716,6 +735,7 @@ const DigitTradingLabInner = () => {
         only_ups_downs: { expiryEpoch: null, isTicks: true },
         strategy_builder: { expiryEpoch: null, isTicks: true },
         advanced_over_under_pro: { expiryEpoch: null, isTicks: true },
+        higher_lower_hedge: { expiryEpoch: null, isTicks: true },
     });
     // Force re-render every second for countdown by ticking a dummy state off server_time
     const [, setCountdownTick] = useState(0);
@@ -773,6 +793,16 @@ const DigitTradingLabInner = () => {
     const [oupScannerStatus, setOupScannerStatus] = useState<'idle' | 'loading' | 'scanning'>('idle');
     const [oupScannerSelection, setOupScannerSelection] = useState<MatchesScannerSelection | null>(null);
     const [oupScannerConnectionRevision, setOupScannerConnectionRevision] = useState(0);
+    // Higher & Lower Hedging Tool — surgical sibling of the OUP Tool.
+    // The scanner state is isolated under the `hedge*` prefix; the OUP
+    // Tool's oup* state is never read or written by the Hedge Tool.
+    const [hedgeCandidates, setHedgeCandidates] = useState<HedgeMarketCandidate[]>([]);
+    const [hedgeScannerStatus, setHedgeScannerStatus] = useState<'idle' | 'loading' | 'scanning'>('idle');
+    const [hedgeSelectedMarket, setHedgeSelectedMarket] = useState<string>('');
+    const [hedgeHigherProposal, setHedgeHigherProposal] = useState<HedgeProposal | null>(null);
+    const [hedgeLowerProposal, setHedgeLowerProposal] = useState<HedgeProposal | null>(null);
+    const [hedgeEconomics, setHedgeEconomics] = useState<HedgeEconomics | null>(null);
+    const [hedgeScannerConnectionRevision, setHedgeScannerConnectionRevision] = useState(0);
     const [overUnderScannerResults, setOverUnderScannerResults] = useState<OverUnderScannerResult[]>([]);
     const [overUnderScannerStatus, setOverUnderScannerStatus] = useState<'idle' | 'loading' | 'scanning'>('idle');
     const [overUnderScannerSelection, setOverUnderScannerSelection] = useState<OverUnderScannerSelection | null>(null);
@@ -801,6 +831,7 @@ const DigitTradingLabInner = () => {
         only_ups_downs: { ...DEFAULT_SESSION },
         strategy_builder: { ...DEFAULT_SESSION },
         advanced_over_under_pro: { ...DEFAULT_SESSION },
+        higher_lower_hedge: { ...DEFAULT_SESSION },
     });
 
     // ── Refs to avoid stale closures ──
@@ -831,6 +862,7 @@ const DigitTradingLabInner = () => {
         only_ups_downs: -1,
         strategy_builder: -1,
         advanced_over_under_pro: -1,
+        higher_lower_hedge: -1,
     });
     const fastTriggerRevisionRef = useRef<Record<DigitContractType, number>>({
         over_under: 0,
@@ -846,6 +878,7 @@ const DigitTradingLabInner = () => {
         only_ups_downs: 0,
         strategy_builder: 0,
         advanced_over_under_pro: 0,
+        higher_lower_hedge: 0,
     });
     const fixedEntrySmartStateRef = useRef<Partial<Record<DigitContractType, FixedEntrySmartState>>>({});
     const fixedEntryManualRevisionRef = useRef<Partial<Record<DigitContractType, number>>>({});
@@ -875,6 +908,7 @@ const DigitTradingLabInner = () => {
         only_ups_downs: false,
         strategy_builder: false,
         advanced_over_under_pro: false,
+        higher_lower_hedge: false,
     });
     const continuousRecoveryAnalysisPendingRef = useRef<Record<DigitContractType, boolean>>({
         over_under: false,
@@ -890,6 +924,7 @@ const DigitTradingLabInner = () => {
         only_ups_downs: false,
         strategy_builder: false,
         advanced_over_under_pro: false,
+        higher_lower_hedge: false,
     });
     const continuousRecoveryAnalysisRevisionRef = useRef<Record<DigitContractType, number>>({
         over_under: -1,
@@ -905,6 +940,7 @@ const DigitTradingLabInner = () => {
         only_ups_downs: -1,
         strategy_builder: -1,
         advanced_over_under_pro: -1,
+        higher_lower_hedge: -1,
     });
     const continuousStrategyExecutionRef = useRef<ContinuousStrategyExecution | null>(null);
     // Incremented on stay-on-winner loss to force the scanner useEffect to restart
@@ -934,6 +970,7 @@ const DigitTradingLabInner = () => {
         only_ups_downs: 0,
         strategy_builder: 0,
         advanced_over_under_pro: 0,
+        higher_lower_hedge: 0,
     });
     const strategyNextEligibleAtRef = useRef<Record<string, number>>({});
     const strategyLastTradeTickRef = useRef<Record<string, number>>({});
@@ -958,6 +995,12 @@ const DigitTradingLabInner = () => {
     const manualSymbolRef = useRef<string | undefined>(chart_store?.symbol);
     useEffect(() => { configsRef.current = configs; }, [configs]);
     useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
+    // Hedge Tool refs kept in sync with the state so fireTrade (a
+    // useCallback) always reads the freshest candidates / selected
+    // market without depending on the state directly (which would be
+    // stale in the closure).
+    useEffect(() => { hedgeCandidatesRef.current = hedgeCandidates; }, [hedgeCandidates]);
+    useEffect(() => { hedgeSelectedMarketRef.current = hedgeSelectedMarket; }, [hedgeSelectedMarket]);
     useEffect(() => {
         contractTypeRef.current = contractType;
     }, [contractType]);
@@ -1000,6 +1043,7 @@ const DigitTradingLabInner = () => {
         even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
         advanced_over_under_pro: null,
+        higher_lower_hedge: null,
     });
 
     // Running loop refs per contract type
@@ -1011,6 +1055,7 @@ const DigitTradingLabInner = () => {
         even_odd: false, matches_differs: false, matches_tool: false, differs_tool: false, rise_fall: false, rise_fall_tool: false, only_ups_downs: false,
         strategy_builder: false,
         advanced_over_under_pro: false,
+        higher_lower_hedge: false,
     });
 
     const runGenerationRef = useRef<Record<DigitContractType, number>>({
@@ -1021,6 +1066,7 @@ const DigitTradingLabInner = () => {
         even_odd: 0, matches_differs: 0, matches_tool: 0, differs_tool: 0, rise_fall: 0, rise_fall_tool: 0, only_ups_downs: 0,
         strategy_builder: 0,
         advanced_over_under_pro: 0,
+        higher_lower_hedge: 0,
     });
     const runSequenceRef = useRef(0);
     const runContextRef = useRef<Record<DigitContractType, TradingLabRunContext | null>>({
@@ -1031,6 +1077,7 @@ const DigitTradingLabInner = () => {
         even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
         advanced_over_under_pro: null,
+        higher_lower_hedge: null,
     });
     const isRunActive = useCallback((ct: DigitContractType, generation: number, runId?: string) => {
         const context = runContextRef.current[ct];
@@ -1047,6 +1094,7 @@ const DigitTradingLabInner = () => {
         even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
         advanced_over_under_pro: null,
+        higher_lower_hedge: null,
     });
     const nextTradeDueAtRef = useRef<Record<DigitContractType, number | null>>({
         over_under: null,
@@ -1056,6 +1104,7 @@ const DigitTradingLabInner = () => {
         even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
         advanced_over_under_pro: null,
+        higher_lower_hedge: null,
     });
     const runIntervalsRef = useRef<Record<DigitContractType, Set<ReturnType<typeof setInterval>>>>({
         over_under: new Set(),
@@ -1065,6 +1114,7 @@ const DigitTradingLabInner = () => {
         even_odd: new Set(), matches_differs: new Set(), matches_tool: new Set(), differs_tool: new Set(), rise_fall: new Set(), rise_fall_tool: new Set(),
         only_ups_downs: new Set(), strategy_builder: new Set(),
         advanced_over_under_pro: new Set(),
+        higher_lower_hedge: new Set(),
     });
 
     const fireTradeRef = useRef<(ct: DigitContractType, generation: number) => void>(() => {});
@@ -1099,6 +1149,7 @@ const DigitTradingLabInner = () => {
         even_odd: false, matches_differs: false, matches_tool: false, differs_tool: false, rise_fall: false, rise_fall_tool: false, only_ups_downs: false,
         strategy_builder: false,
         advanced_over_under_pro: false,
+        higher_lower_hedge: false,
     });
     const purchaseInFlightRunIdRef = useRef<Record<DigitContractType, string | null>>({
         over_under: null,
@@ -1108,6 +1159,7 @@ const DigitTradingLabInner = () => {
         even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
         advanced_over_under_pro: null,
+        higher_lower_hedge: null,
     });
 
     // Fast mode is driven by fresh websocket quotes. Each quote may open at
@@ -1143,6 +1195,7 @@ const DigitTradingLabInner = () => {
         even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
         advanced_over_under_pro: null,
+        higher_lower_hedge: null,
     });
     // For auto-mode: stores the resolved { symbol, barrier } when condition triggers
     const autoConditionResultRef = useRef<{ symbol: string; barrier: number } | null>(null);
@@ -1203,6 +1256,79 @@ const DigitTradingLabInner = () => {
     // by X, so the stake grows: base*X, base*X^2, base*X^3, ...).
     const oupRiskFullRecoveryActiveRef = useRef(false);
     const oupRiskFullRecoveryTradeCountRef = useRef(0);
+    // ── Higher & Lower Hedging Tool scanner + cycle state — surgical
+    //   sibling of the OUP Tool. All refs are isolated under the
+    //   `hedge*` prefix; the OUP Tool's oup* refs are never read or
+    //   written by the Hedge Tool. ──
+    // Per-market tick quotes cache (used by the 1H trend + 1M alignment
+    // classification + stability score computation). Mirrors the
+    // `MatchesScannerMarketState` shape but stores raw tick PRICES so
+    // the trend/alignment math has the data it needs (digits alone are
+    // insufficient for trend classification).
+    type HedgeScannerMarketState = {
+        symbol: string;
+        displayName: string;
+        quotes: number[];
+        decimalPlaces: number;
+        revision: number;
+        lastTickEpoch: number | null;
+        subscriptionId: string | null;
+    };
+    type HedgeScannerSelection = {
+        symbol: string;
+        quotes: number[];
+        lastQuote: number | null;
+        revision: number;
+        lastTickEpoch: number | null;
+    };
+    type HedgeTrendCacheEntry = { direction: HedgeTrendDirection; epoch: number };
+    const hedgeScannerCleanupRef = useRef<() => void>(() => {});
+    const hedgeScannerDataRef = useRef<Record<string, HedgeScannerSelection>>({});
+    // Execution lock — true once a paired Higher+Lower buy has been
+    // submitted and until both legs settle. While true the scanner
+    // stays subscribed but does NOT arm a new hedge cycle.
+    const hedgeCycleActiveRef = useRef(false);
+    // Active contract IDs for the two legs (null until purchased).
+    const hedgeHigherContractIdRef = useRef<string | null>(null);
+    const hedgeLowerContractIdRef = useRef<string | null>(null);
+    // Settlement tracking — set to the leg's profit when it settles.
+    // The hedge-level settlement block waits for BOTH to be non-null
+    // before computing the combined P/L and applying the MM decision.
+    const hedgeHigherSettledRef = useRef<number | null>(null);
+    const hedgeLowerSettledRef = useRef<number | null>(null);
+    // Cached combined P/L once both legs settle (kept for the next
+    // cycle's stake computation + UI display).
+    const hedgeCombinedPnlRef = useRef(0);
+    // Last 1-minute candle boundary epoch we targeted for execution.
+    // The auto-executor only fires when the wall-clock epoch crosses
+    // a new minute (epoch % 60 === 0) AND this ref is stale.
+    const hedgeLastCandleEpochRef = useRef<number | null>(null);
+    // Hourly trend cache — refreshed at most once per hour per market.
+    // Keyed by symbol, value = { direction, epoch } where epoch is
+    // the hour boundary (e.g. Math.floor(Date.now() / 3600_000) * 3600)
+    // the trend was last computed for.
+    const hedgeTrendCacheRef = useRef<Map<string, HedgeTrendCacheEntry>>(new Map());
+    // Wall-clock epoch of the last 1H trend refresh (ms). The scanner
+    // only re-runs the trend classification when more than an hour has
+    // passed since the last refresh.
+    const hedgeLastHourRefreshRef = useRef<number>(0);
+    // Live candidate ranking cache (kept in sync with the
+    // `hedgeCandidates` state via a useEffect). fireTrade reads this ref
+    // to find the top-eligible market on each cycle without depending
+    // on the React state directly (which would be stale in the
+    // useCallback closure).
+    const hedgeCandidatesRef = useRef<HedgeMarketCandidate[]>([]);
+    // Currently selected hedge market (top-eligible candidate). Kept
+    // in sync with `hedgeSelectedMarket` state via a useEffect.
+    const hedgeSelectedMarketRef = useRef<string>('');
+    // Number of completed hedge cycles in the current trading session.
+    // Incremented ONCE per paired buy (not per leg). Reset by
+    // startTrading.
+    const hedgeSequenceAttemptsRef = useRef(0);
+    // Wall-clock disconnect flag — the scanner connection effect sets
+    // this when the WS connection drops so the scanner can re-arm
+    // cleanly when it reconnects.
+    const hedgeDisconnectedRef = useRef(false);
     const overUnderScannerCleanupRef = useRef<() => void>(() => {});
     const overUnderScannerRecalculateRef = useRef<() => void>(() => {});
     const overUnderScannerDataRef = useRef<Record<string, OverUnderScannerSelection>>({});
@@ -2273,6 +2399,297 @@ const DigitTradingLabInner = () => {
         // Deep compare advancedGaps via JSON stringify since it's an array
         // of objects — React won't detect mutations within the array.
         JSON.stringify(configs.advanced_over_under_pro.oupAdvancedGaps),
+    ]);
+
+    // ─────────────────────────────────────────────────────────────────
+    // Higher & Lower Hedging Tool — scanner effect (surgical sibling of
+    // the OUP scanner effect). All scanner state is isolated under the
+    // `hedge*` prefix; the OUP Tool's oup* state is never read or
+    // written by this effect.
+    //
+    // Responsibilities:
+    //   1. Subscribe to ticks for every enabled Hedge-eligible market
+    //      (the 4 supported market groups: continuous_indices,
+    //      daily_reset_indices, jump_indices, include_1s_indices).
+    //   2. Cache the per-market tick PRICES in `hedgeScannerDataRef`.
+    //   3. On every tick, re-classify the 1-hour trend (cached at most
+    //      once per hour per market via `hedgeTrendCacheRef`) and the
+    //      1-minute alignment (computed from the last ~minute of
+    //      ticks).
+    //   4. Compute the stability score (signal-to-noise of the price
+    //      window) for each market.
+    //   5. Build a `HedgeMarketCandidate` per market, sort the
+    //      candidates via `sortHedgeCandidates` (eligible first, then
+    //      by stability score descending), and publish the sorted list
+    //      to `hedgeCandidates` state for the UI.
+    //   6. Update the selected market to the top-eligible candidate
+    //      (when manual market override is NOT set).
+    // ─────────────────────────────────────────────────────────────────
+    const hedgeAutoMonitor = configs.higher_lower_hedge.hedgeAutoMonitor;
+    const hedgeAutoExecute = configs.higher_lower_hedge.hedgeAutoExecute;
+    // Reuse the same 4 market groups as the OUP Tool — only these are
+    // compatible with the CALL/PUT contracts used by the Hedge execution
+    // path. The set is built once outside the effect (referential stable).
+    const HEDGE_ALLOWED_MARKET_GROUPS = ADVANCED_OVER_UNDER_PRO_ALLOWED_MARKET_GROUPS;
+    // We don't have separate per-market group toggles for the Hedge Tool
+    // (the spec only requires `hedgeAutoMonitor` + `hedgeAutoExecute` +
+    // `hedgeManualMarket`). When `hedgeAutoMonitor` is on, the scanner
+    // subscribes to EVERY market in the 4 allowed groups; when off,
+    // only the manually-selected market is monitored.
+    useEffect(() => {
+        // The hedge scanner only runs when the Hedge tool is the
+        // active contract type AND the auto monitor is on.
+        if (contractType !== 'higher_lower_hedge' || !hedgeAutoMonitor || !api_base?.api) {
+            hedgeScannerCleanupRef.current();
+            hedgeScannerCleanupRef.current = () => {};
+            hedgeScannerDataRef.current = {};
+            setHedgeCandidates([]);
+            if (contractType !== 'higher_lower_hedge') {
+                setHedgeScannerStatus('idle');
+            }
+            return;
+        }
+
+        let active = true;
+        let publishTimer: ReturnType<typeof setTimeout> | null = null;
+        const states: HedgeScannerMarketState[] = [];
+        const statesBySymbol = new Map<string, HedgeScannerMarketState>();
+        const resultMap = new Map<string, HedgeMarketCandidate>();
+        let messageSubscription: { unsubscribe?: () => void } | null = null;
+        // The 1H trend uses the LAST ~3600 ticks (which approximates the
+        // last hour of price action on synthetic indices emitting ~1 tick
+        // per second). The 1M alignment uses the last ~60 ticks.
+        const hourlyTickCount = Math.max(120, Math.round(tickCount) || 1000);
+        const minuteTickCount = 60;
+        setHedgeScannerStatus('loading');
+
+        const publish = () => {
+            if (!active || publishTimer) return;
+            publishTimer = setTimeout(() => {
+                publishTimer = null;
+                if (!active) return;
+                const sorted = sortHedgeCandidates(Array.from(resultMap.values()));
+                setHedgeCandidates(sorted);
+                // Auto-select the top eligible candidate when no manual
+                // market is set. This lets the user see which market the
+                // auto-executor will target on the next minute boundary.
+                const manualMarket = configsRef.current.higher_lower_hedge.hedgeManualMarket.trim();
+                if (!manualMarket) {
+                    const topEligible = sorted.find(c => isHedgeCandidateEligible(c, configsRef.current.higher_lower_hedge.hedgeMinimumStability));
+                    if (topEligible && topEligible.symbol !== hedgeSelectedMarketRef.current) {
+                        setHedgeSelectedMarket(topEligible.symbol);
+                    }
+                } else if (hedgeSelectedMarketRef.current !== manualMarket) {
+                    setHedgeSelectedMarket(manualMarket);
+                }
+            }, 200);
+        };
+
+        const updateCandidate = (state: HedgeScannerMarketState) => {
+            const selection: HedgeScannerSelection = {
+                symbol: state.symbol,
+                quotes: [...state.quotes],
+                lastQuote: state.quotes[state.quotes.length - 1] ?? null,
+                revision: state.revision,
+                lastTickEpoch: state.lastTickEpoch,
+            };
+            hedgeScannerDataRef.current[state.symbol] = selection;
+            // Re-classify the 1H trend at most once per hour per market
+            // (caches the direction in `hedgeTrendCacheRef`). The cache
+            // key is the hour boundary (e.g. epoch 1234567200 for
+            // 12:00:00 UTC).
+            const now = Date.now();
+            const hourBucket = Math.floor(now / 3_600_000);
+            const cached = hedgeTrendCacheRef.current.get(state.symbol);
+            if (!cached || cached.epoch !== hourBucket) {
+                const direction = classifyHourlyTrend(state.quotes, hourlyTickCount);
+                hedgeTrendCacheRef.current.set(state.symbol, { direction, epoch: hourBucket });
+                hedgeLastHourRefreshRef.current = now;
+            }
+            const trend1H = hedgeTrendCacheRef.current.get(state.symbol)?.direction ?? 'consolidation';
+            const minuteDirection = deriveMinuteDirection(state.quotes, minuteTickCount);
+            const alignment1M = classifyMinuteAlignment(trend1H, minuteDirection);
+            const stabilityScore = calculateStabilityScore(state.quotes, hourlyTickCount);
+            const displayName = state.displayName;
+            resultMap.set(state.symbol, {
+                symbol: state.symbol,
+                displayName,
+                trend1H,
+                alignment1M,
+                stabilityScore,
+                rank: 0,
+            });
+            publish();
+        };
+
+        const appendTick = (state: HedgeScannerMarketState, quote: number, epoch?: number) => {
+            state.quotes.push(quote);
+            // Cap the buffer to ~1 hour of ticks (or the configured
+            // tickCount if larger) to avoid unbounded growth.
+            const maxLen = Math.max(hourlyTickCount, 1000);
+            if (state.quotes.length > maxLen) state.quotes.shift();
+            state.revision += 1;
+            if (Number.isFinite(epoch)) state.lastTickEpoch = epoch as number;
+            updateCandidate(state);
+        };
+
+        const acceptTick = (state: HedgeScannerMarketState, tick: any) => {
+            if (!active || tick?.quote === undefined) return;
+            const epoch = Number(tick.epoch);
+            const quote = Number(tick.quote);
+            if (!Number.isFinite(quote)) return;
+            appendTick(state, quote, Number.isFinite(epoch) ? epoch : undefined);
+        };
+
+        const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
+        const eligibleMarkets = filterMatchesScannerMarkets(digitMarkets, market => {
+            const metadata = activeSymbols.find(symbol => symbol.symbol === market.symbol) || market;
+            const group = getMatchesScannerMarketGroup(metadata);
+            return HEDGE_ALLOWED_MARKET_GROUPS.has(group);
+        });
+
+        const subscribeMarket = async (market: { symbol: string; display_name: string }) => {
+            if (!active || !api_base?.api) return;
+            try {
+                const history: any = await api_base.api.send({
+                    ticks_history: market.symbol,
+                    end: 'latest',
+                    style: 'ticks',
+                    count: Math.min(2000, Math.max(hourlyTickCount, 1000)),
+                    adjust_start_time: 1,
+                });
+                if (!active || history?.error) return;
+                const rawPrecision = history?.pip_size
+                    ?? history?.history?.pip_size
+                    ?? (api_base?.pip_sizes as Record<string, number>)?.[market.symbol];
+                const parsedPrecision = Number(rawPrecision);
+                const decimalPlaces = Number.isInteger(parsedPrecision) && parsedPrecision >= 0 ? parsedPrecision : 2;
+                const prices: number[] = (history?.history?.prices || []).map((p: any) => Number(p)).filter((p: number) => Number.isFinite(p));
+                const times: number[] = (history?.history?.times || []).map((t: unknown) => Number(t));
+                const latestEpoch = times[times.length - 1];
+                const state: HedgeScannerMarketState = {
+                    symbol: market.symbol,
+                    displayName: market.display_name,
+                    quotes: prices,
+                    decimalPlaces,
+                    revision: 1,
+                    lastTickEpoch: Number.isFinite(latestEpoch) ? latestEpoch : null,
+                    subscriptionId: null,
+                };
+                states.push(state);
+                statesBySymbol.set(state.symbol, state);
+                updateCandidate(state);
+
+                const subscription: any = await api_base.api.send({ ticks: market.symbol, subscribe: 1 });
+                const subscriptionId: string | null = subscription?.subscription?.id || null;
+                if (!active || subscription?.error) {
+                    if (subscriptionId) void api_base.api.send({ forget: subscriptionId });
+                    return;
+                }
+                state.subscriptionId = subscriptionId;
+
+                const initialTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, subscription);
+                if (initialTick) {
+                    if (initialTick.subscriptionId) state.subscriptionId = initialTick.subscriptionId;
+                    acceptTick(state, initialTick.tick);
+                }
+            } catch {
+                // One unavailable market must not interrupt the other scanner workers.
+            }
+        };
+
+        const start = async () => {
+            messageSubscription = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
+                if (!active || data?.msg_type !== 'tick') return;
+                const symbol = data?.tick?.symbol || data?.echo_req?.ticks;
+                if (typeof symbol !== 'string') return;
+                const state = statesBySymbol.get(symbol);
+                if (!state) return;
+                const liveTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, data);
+                if (!liveTick) return;
+                if (liveTick.subscriptionId) state.subscriptionId = liveTick.subscriptionId;
+                acceptTick(state, liveTick.tick);
+            }) || null;
+            const concurrency = 4;
+            for (let index = 0; index < eligibleMarkets.length && active; index += concurrency) {
+                await Promise.all(eligibleMarkets.slice(index, index + concurrency).map(subscribeMarket));
+            }
+            if (active) setHedgeScannerStatus('scanning');
+        };
+
+        const cleanup = () => {
+            if (!active) return;
+            active = false;
+            if (publishTimer) clearTimeout(publishTimer);
+            publishTimer = null;
+            messageSubscription?.unsubscribe?.();
+            messageSubscription = null;
+            states.forEach(state => {
+                if (state.subscriptionId && api_base?.api) {
+                    try {
+                        void Promise.resolve(api_base.api.send({ forget: state.subscriptionId })).catch(() => undefined);
+                    } catch { /* best effort */ }
+                }
+                state.subscriptionId = null;
+                state.quotes.length = 0;
+            });
+            states.length = 0;
+            statesBySymbol.clear();
+            resultMap.clear();
+            hedgeScannerDataRef.current = {};
+        };
+
+        hedgeScannerCleanupRef.current = cleanup;
+        void start();
+        return cleanup;
+    }, [
+        contractType,
+        digitMarkets,
+        hedgeAutoMonitor,
+        hedgeScannerConnectionRevision,
+        scheduleTrade,
+        tickCount,
+    ]);
+
+    // ─────────────────────────────────────────────────────────────────
+    // Higher & Lower Hedging Tool — auto-execute effect. Targets the
+    // beginning of each new 1-minute candle (epoch % 60 === 0) and
+    // schedules a paired buy when the top-eligible candidate passes
+    // the hedge economics check.
+    //
+    // Manual mode (hedgeAutoExecute off) is handled by the TradingPanel
+    // Start button → startTrading → scheduleTrade.
+    // ─────────────────────────────────────────────────────────────────
+    useEffect(() => {
+        if (contractType !== 'higher_lower_hedge') return;
+        if (!hedgeAutoExecute) return;
+        if (!configs.higher_lower_hedge.hedgeAutoMonitor) return;
+        // Don't schedule a new cycle while one is in-flight.
+        if (hedgeCycleActiveRef.current) return;
+        if (purchaseInFlightRef.current.higher_lower_hedge) return;
+        if (sessionsRef.current.higher_lower_hedge.isWaitingForSettlement) return;
+        if (!runningLoopRef.current.higher_lower_hedge) return;
+
+        const interval = setInterval(() => {
+            if (!runningLoopRef.current.higher_lower_hedge) return;
+            if (hedgeCycleActiveRef.current) return;
+            if (purchaseInFlightRef.current.higher_lower_hedge) return;
+            if (sessionsRef.current.higher_lower_hedge.isWaitingForSettlement) return;
+            const epochSec = Math.floor(Date.now() / 1000);
+            // Fire on the first second of every new minute (epoch % 60 === 0)
+            // when the last-fired candle boundary is stale.
+            if (epochSec % 60 !== 0) return;
+            if (hedgeLastCandleEpochRef.current === epochSec) return;
+            hedgeLastCandleEpochRef.current = epochSec;
+            scheduleTrade('higher_lower_hedge', runGenerationRef.current.higher_lower_hedge, 0);
+        }, 1000);
+
+        return () => clearInterval(interval);
+    }, [
+        contractType,
+        hedgeAutoExecute,
+        configs.higher_lower_hedge.hedgeAutoMonitor,
+        scheduleTrade,
     ]);
 
     const overUnderAutoScan = configs.over_under_tool.overUnderAutoScan;
@@ -4387,7 +4804,7 @@ const DigitTradingLabInner = () => {
             strategiesRef.current,
             strategyExecutionSettingsRef.current,
         ).some(strategy => strategy.conditionGroups.some(group => (group.tradeActions?.length || 0) > 1));
-        const canOverlapContracts = ct === 'matches_tool' || ct === 'over_under_tool' || ct === 'even_odd_tool' || ct === 'differs_tool' || ct === 'advanced_over_under_pro'
+        const canOverlapContracts = ct === 'matches_tool' || ct === 'over_under_tool' || ct === 'even_odd_tool' || ct === 'differs_tool' || ct === 'advanced_over_under_pro' || ct === 'higher_lower_hedge'
             ? false
             : ct === 'strategy_builder'
                 ? isMultipleStrategies || (
@@ -4824,6 +5241,414 @@ const DigitTradingLabInner = () => {
                     };
                 }
             }
+        }
+
+        // ─────────────────────────────────────────────────────────────────
+        // Higher & Lower Hedging Tool — paired Higher (CALL) + Lower (PUT)
+        // execution branch. Surgical sibling of the OUP branch, but buys
+        // TWO contracts as a synchronized pair using
+        // `purchaseDigitContractsBatch`. Money management is applied at
+        // the HEDGE level (one logical cycle): after BOTH legs settle,
+        // the combined P/L drives the next stake decision (reset /
+        // martingale progress / keep).
+        //
+        // The branch:
+        //   1. Resolves the trade symbol (manual market override or the
+        //      top-eligible candidate from `hedgeCandidatesRef`).
+        //   2. Reads the live spot price from `hedgeScannerDataRef` (or
+        //      falls back to the live chart quotes).
+        //   3. Resolves the Higher (CALL) barrier and Lower (PUT) barrier
+        //      — manual override wins, otherwise auto-calc from the
+        //      spot using `calculateHedgeBarriers`.
+        //   4. Splits the configured `hedgeTotalStake` into two halves
+        //      (one per leg), each clamped to ≥ 0.35.
+        //   5. Pre-flight guards: no overlapping cycle, purchase not in
+        //      flight, session not waiting for settlement.
+        //   6. Calls `purchaseDigitContractsBatch` to buy both legs
+        //      atomically (the batch validates ALL proposals succeed
+        //      before any buy is sent — a single leg failure aborts the
+        //      whole hedge).
+        //   7. On success: stores the contract IDs, computes the live
+        //      hedge economics, increments the hedge sequence attempt
+        //      counter ONCE (not per leg), and subscribes to BOTH legs'
+        //      settlement via `subscribeToContractSettlement`.
+        //   8. After BOTH legs settle, the inline `finalizeHedgeCycle`
+        //      callback computes the combined P/L, applies the
+        //      hedge-level MM decision (reset / progress / keep), and
+        //      schedules the next cycle (auto mode) or stops (manual
+        //      mode / take-profit / stop-loss).
+        //   9. Returns — the single-contract flow below is skipped for
+        //      this branch.
+        // ─────────────────────────────────────────────────────────────────
+        if (ct === 'higher_lower_hedge') {
+            if (!hasExecutionPrediction(ct, config) || !isRunActive(ct, generation, runId)) return;
+            // Pre-flight: cycle already in flight or settlement pending.
+            if (hedgeCycleActiveRef.current) {
+                if (!isFast) scheduleTrade(ct, generation, 1000);
+                return;
+            }
+            if (purchaseInFlightRef.current.higher_lower_hedge) return;
+            if (sessionsRef.current.higher_lower_hedge.isWaitingForSettlement) return;
+
+            // ── 1. Resolve the trade symbol ──
+            const manualMarket = config.hedgeManualMarket.trim();
+            if (manualMarket) {
+                tradeSymbol = manualMarket;
+            } else {
+                const topCandidate = hedgeCandidatesRef.current.find(
+                    c => isHedgeCandidateEligible(c, config.hedgeMinimumStability),
+                );
+                if (!topCandidate) {
+                    // No eligible candidate — wait for the scanner to
+                    // surface one.
+                    if (!isFast) scheduleTrade(ct, generation, 1000);
+                    return;
+                }
+                tradeSymbol = topCandidate.symbol;
+            }
+
+            // ── 2. Resolve the live spot price ──
+            const hedgeData = hedgeScannerDataRef.current[tradeSymbol];
+            const fallbackQuote = Number(quotes[quotes.length - 1] ?? 0);
+            const spot = hedgeData?.lastQuote ?? (Number.isFinite(fallbackQuote) ? fallbackQuote : 0);
+            if (!Number.isFinite(spot) || spot <= 0) {
+                if (!isFast) scheduleTrade(ct, generation, 1000);
+                return;
+            }
+
+            // ── 3. Resolve the Higher / Lower barriers ──
+            const autoBarriers = calculateHedgeBarriers(spot, HEDGE_BARRIER_OFFSET_RATIO);
+            const higherBarrier = config.hedgeHigherBarrier ?? autoBarriers.higherBarrier;
+            const lowerBarrier = config.hedgeLowerBarrier ?? autoBarriers.lowerBarrier;
+            if (!Number.isFinite(higherBarrier) || higherBarrier <= 0
+                || !Number.isFinite(lowerBarrier) || lowerBarrier <= 0) {
+                emitError('Hedge Tool: invalid barrier values — check the manual barrier inputs.');
+                if (!isFast) scheduleTrade(ct, generation, 1000);
+                return;
+            }
+
+            // ── 4. Split the total stake into two halves ──
+            const safeTotal = Math.max(0.70, config.hedgeTotalStake);
+            const halfStake = Math.max(0.35, Math.round((safeTotal / 2) * 100) / 100);
+            const tradeDurationHedge = Math.min(10, Math.max(1, config.hedgeDurationTicks));
+
+            // ── 5. Mark purchase in-flight + cycle active ──
+            purchaseInFlightRef.current.higher_lower_hedge = true;
+            purchaseInFlightRunIdRef.current.higher_lower_hedge = runId;
+            hedgeCycleActiveRef.current = true;
+            hedgeHigherSettledRef.current = null;
+            hedgeLowerSettledRef.current = null;
+            hedgeCombinedPnlRef.current = 0;
+
+            // ── 6. Pre-validate the hedge economics with a non-binding
+            // proposal request for each leg. This is OPTIONAL — the
+            // batch purchase already validates both proposals succeed
+            // before buying. We do it here to give the user live
+            // payout feedback in the UI and to skip the cycle early
+            // when neither leg is profitable. ──
+            let higherPayout = 0;
+            let lowerPayout = 0;
+            try {
+                const higherProposalResp: any = await api_base.api.send({
+                    proposal: 1,
+                    amount: halfStake,
+                    basis: 'stake',
+                    contract_type: 'CALL',
+                    currency: currentCurrency,
+                    duration: tradeDurationHedge,
+                    duration_unit: 't',
+                    symbol: tradeSymbol,
+                    barrier: String(higherBarrier),
+                });
+                if (higherProposalResp?.proposal?.payout) {
+                    higherPayout = parseFloat(higherProposalResp.proposal.payout) || 0;
+                }
+            } catch { /* best-effort — the batch buy will re-validate */ }
+            try {
+                const lowerProposalResp: any = await api_base.api.send({
+                    proposal: 1,
+                    amount: halfStake,
+                    basis: 'stake',
+                    contract_type: 'PUT',
+                    currency: currentCurrency,
+                    duration: tradeDurationHedge,
+                    duration_unit: 't',
+                    symbol: tradeSymbol,
+                    barrier: String(lowerBarrier),
+                });
+                if (lowerProposalResp?.proposal?.payout) {
+                    lowerPayout = parseFloat(lowerProposalResp.proposal.payout) || 0;
+                }
+            } catch { /* best-effort — the batch buy will re-validate */ }
+
+            const preEconomics = calculateHedgeEconomics(higherPayout, lowerPayout, safeTotal);
+            setHedgeEconomics(preEconomics);
+            setHedgeHigherProposal({
+                barrier: higherBarrier, payout: higherPayout, stake: halfStake,
+                proposalId: null, spot,
+            });
+            setHedgeLowerProposal({
+                barrier: lowerBarrier, payout: lowerPayout, stake: halfStake,
+                proposalId: null, spot,
+            });
+            // Skip the cycle when neither leg's net is above the
+            // user-configured minimum net — there's no profitable edge.
+            if (!isHedgeEconomicsAcceptable(preEconomics, config.hedgeMinimumNet)) {
+                purchaseInFlightRef.current.higher_lower_hedge = false;
+                purchaseInFlightRunIdRef.current.higher_lower_hedge = null;
+                hedgeCycleActiveRef.current = false;
+                if (!isFast) scheduleTrade(ct, generation, 1000);
+                return;
+            }
+
+            // ── 7. Buy both legs atomically via the batch helper ──
+            const hedgeParams = [
+                {
+                    symbol: tradeSymbol,
+                    currency: currentCurrency,
+                    stake: halfStake,
+                    contractType: 'CALL',
+                    barrier: higherBarrier,
+                    duration: tradeDurationHedge,
+                    durationUnit: 't' as DurationUnit,
+                },
+                {
+                    symbol: tradeSymbol,
+                    currency: currentCurrency,
+                    stake: halfStake,
+                    contractType: 'PUT',
+                    barrier: lowerBarrier,
+                    duration: tradeDurationHedge,
+                    durationUnit: 't' as DurationUnit,
+                },
+            ];
+            let hedgeResults: Awaited<ReturnType<typeof purchaseDigitContractsBatch>> = [];
+            let hedgeLastError = '';
+            const hedgeMaxRetries = 3;
+            for (let attempt = 1; attempt <= hedgeMaxRetries; attempt++) {
+                if (!isRunActive(ct, generation, runId)) break;
+                hedgeResults = await purchaseDigitContractsBatch(hedgeParams, {
+                    shouldContinue: () => isRunActive(ct, generation, runId),
+                    signal: runContext.controller.signal,
+                });
+                const higherErr = hedgeResults[0]?.error;
+                const lowerErr = hedgeResults[1]?.error;
+                if (!higherErr && !lowerErr && hedgeResults[0]?.contract_id && hedgeResults[1]?.contract_id) break;
+                hedgeLastError = String(higherErr || lowerErr || 'Unknown hedge error');
+                const isDefinitive = hedgeLastError.includes('InputValidationFailed')
+                    || hedgeLastError.includes('InvalidContractProposal')
+                    || hedgeLastError.includes('Insufficient funds')
+                    || hedgeLastError.includes('MinMax')
+                    || hedgeLastError.includes('Authorization required');
+                if (isDefinitive || attempt === hedgeMaxRetries) break;
+                const mayRetry = await waitForPurchaseRetry(1000 * attempt, {
+                    shouldContinue: () => isRunActive(ct, generation, runId),
+                    signal: runContext.controller.signal,
+                });
+                if (!mayRetry) break;
+            }
+
+            purchaseInFlightRef.current.higher_lower_hedge = false;
+            purchaseInFlightRunIdRef.current.higher_lower_hedge = null;
+
+            if (!isRunActive(ct, generation, runId)) return;
+
+            const higherResult = hedgeResults[0];
+            const lowerResult = hedgeResults[1];
+            if (!higherResult?.contract_id || !lowerResult?.contract_id || higherResult.error || lowerResult.error) {
+                runningLoopRef.current[ct] = false;
+                sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isRunning: false, isWaitingForSettlement: false } };
+                try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
+                updateSession(ct, { isRunning: false, isWaitingForSettlement: false });
+                hedgeCycleActiveRef.current = false;
+                emitError(`Hedge Lab purchase failed: ${higherResult?.error || lowerResult?.error || hedgeLastError || 'Unknown error'}`);
+                return;
+            }
+
+            // ── 8. Success: store contract IDs + compute live economics ──
+            hedgeSequenceAttemptsRef.current += 1;
+            hedgeHigherContractIdRef.current = String(higherResult.contract_id);
+            hedgeLowerContractIdRef.current = String(lowerResult.contract_id);
+            const liveEconomics = calculateHedgeEconomics(
+                higherResult.payout, lowerResult.payout, safeTotal,
+            );
+            setHedgeEconomics(liveEconomics);
+            setHedgeHigherProposal({
+                barrier: higherBarrier, payout: higherResult.payout, stake: halfStake,
+                proposalId: null, spot,
+            });
+            setHedgeLowerProposal({
+                barrier: lowerBarrier, payout: lowerResult.payout, stake: halfStake,
+                proposalId: null, spot,
+            });
+
+            // Mark the cycle as waiting for settlement.
+            updateSession(ct, { isWaitingForSettlement: true });
+            sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isWaitingForSettlement: true } };
+            openContractCountRef.current[ct] += 2;
+            try { run_panel?.setHasOpenContract(true); } catch { /* non-critical */ }
+            // Track the active contract expiry (ticks — server determines).
+            activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
+
+            // ── 9. Journal + emit the open contracts to the Summary ──
+            const hedgeMarketName = (api_base?.active_symbols as any[])?.find((s: any) => s.symbol === tradeSymbol)?.display_name || tradeSymbol;
+            const hedgeLongcode = `Higher @ ${higherBarrier} + Lower @ ${lowerBarrier} on ${hedgeMarketName} (${tradeDurationHedge} ticks, paired hedge)`;
+            emitToJournal(LogTypes.PURCHASE, { longcode: hedgeLongcode, transaction_id: higherResult.transaction_ids?.buy });
+            emitContract({
+                contract_id: String(higherResult.contract_id),
+                id: String(higherResult.contract_id),
+                accountID: client.loginid,
+                contract_type: 'CALL',
+                longcode: hedgeLongcode,
+                underlying_symbol: tradeSymbol,
+                display_name: hedgeMarketName,
+                shortcode: 'CALL',
+                purchase_time: higherResult.buy_time,
+                date_start: higherResult.buy_time,
+                is_sold: 0,
+                is_expired: 0,
+                status: 'open',
+                buy_price: higherResult.buy_price,
+                payout: higherResult.payout,
+                bid_price: higherResult.buy_price,
+                profit: 0,
+                currency: currentCurrency,
+                sell_price: 0,
+                transaction_ids: higherResult.transaction_ids,
+            });
+            emitContract({
+                contract_id: String(lowerResult.contract_id),
+                id: String(lowerResult.contract_id),
+                accountID: client.loginid,
+                contract_type: 'PUT',
+                longcode: hedgeLongcode,
+                underlying_symbol: tradeSymbol,
+                display_name: hedgeMarketName,
+                shortcode: 'PUT',
+                purchase_time: lowerResult.buy_time,
+                date_start: lowerResult.buy_time,
+                is_sold: 0,
+                is_expired: 0,
+                status: 'open',
+                buy_price: lowerResult.buy_price,
+                payout: lowerResult.payout,
+                bid_price: lowerResult.buy_price,
+                profit: 0,
+                currency: currentCurrency,
+                sell_price: 0,
+                transaction_ids: lowerResult.transaction_ids,
+            });
+
+            // ── 10. Subscribe to BOTH legs' settlement. The inline
+            // `finalizeHedgeCycle` waits for both to settle, then
+            // applies the hedge-level MM decision and schedules the
+            // next cycle (or stops). ──
+            let hedgeSettledCount = 0;
+            let hedgeHigherProfit: number | null = null;
+            let hedgeLowerProfit: number | null = null;
+            let hedgeFinalizing = false;
+            const finalizeHedgeCycle = () => {
+                if (hedgeFinalizing) return;
+                hedgeFinalizing = true;
+                const combinedPnl = Math.round(((hedgeHigherProfit ?? 0) + (hedgeLowerProfit ?? 0)) * 100) / 100;
+                hedgeCombinedPnlRef.current = combinedPnl;
+                hedgeCycleActiveRef.current = false;
+                hedgeHigherContractIdRef.current = null;
+                hedgeLowerContractIdRef.current = null;
+                hedgeHigherSettledRef.current = null;
+                hedgeLowerSettledRef.current = null;
+                // Play the settlement sound based on the combined P/L.
+                playSettlementSound(combinedPnl, settlementSoundsEnabledRef.current);
+                // Apply the hedge-level MM decision.
+                const latestHedgeConfig = configsRef.current[ct];
+                const decision = resolveHedgeMmDecision(combinedPnl, latestHedgeConfig.hedgeMmEnabled);
+                const settlementBalance = parseFloat(client.balance) || 0;
+                const { session: newSession, shouldStop, stopReason } = processTradeResult(
+                    combinedPnl, latestHedgeConfig, sessionsRef.current[ct], settlementBalance,
+                );
+                const nextStake = resolveHedgeNextStake(
+                    decision,
+                    sessionsRef.current[ct].currentStake,
+                    latestHedgeConfig.hedgeTotalStake,
+                    latestHedgeConfig.hedgeMartingaleMultiplier,
+                );
+                newSession.currentStake = shouldStop ? latestHedgeConfig.hedgeTotalStake : nextStake;
+                newSession.isWaitingForSettlement = false;
+                activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
+                sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
+                setSessions(prev => ({ ...prev, [ct]: newSession }));
+                if (shouldStop) {
+                    runningLoopRef.current[ct] = false;
+                    try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
+                    emitError(`Hedge Lab: ${stopReason || 'Trading stopped'} — Final PnL: ${newSession.sessionPnl >= 0 ? '+' : ''}${newSession.sessionPnl.toFixed(2)}`);
+                    return;
+                }
+                // Auto: schedule the next hedge cycle (the auto-execute
+                // effect will fire on the next minute boundary).
+                if (latestHedgeConfig.hedgeAutoExecute && runningLoopRef.current[ct]) {
+                    scheduleTrade(ct, generation, 1000);
+                }
+            };
+            const hedgePollInterval = getSettlementPollInterval(config.tickSpeed);
+            const higherUnsub = subscribeToContractSettlement(
+                String(higherResult.contract_id),
+                (profit: number, settledContract: Record<string, unknown> | null) => {
+                    if (!isRunActive(ct, generation, runId)) return;
+                    hedgeHigherProfit = profit;
+                    hedgeHigherSettledRef.current = profit;
+                    hedgeSettledCount += 1;
+                    openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
+                    if (settledContract) {
+                        emitContract({
+                            ...settledContract,
+                            id: String(higherResult.contract_id),
+                            accountID: client.loginid,
+                            shortcode: 'CALL',
+                            contract_type: 'CALL',
+                            underlying_symbol: tradeSymbol,
+                            display_name: hedgeMarketName,
+                            currency: currentCurrency,
+                            transaction_ids: (settledContract as any).transaction_ids || higherResult.transaction_ids,
+                        });
+                    }
+                    if (hedgeSettledCount >= 2) finalizeHedgeCycle();
+                },
+                hedgePollInterval,
+            );
+            const lowerUnsub = subscribeToContractSettlement(
+                String(lowerResult.contract_id),
+                (profit: number, settledContract: Record<string, unknown> | null) => {
+                    if (!isRunActive(ct, generation, runId)) return;
+                    hedgeLowerProfit = profit;
+                    hedgeLowerSettledRef.current = profit;
+                    hedgeSettledCount += 1;
+                    openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
+                    if (settledContract) {
+                        emitContract({
+                            ...settledContract,
+                            id: String(lowerResult.contract_id),
+                            accountID: client.loginid,
+                            shortcode: 'PUT',
+                            contract_type: 'PUT',
+                            underlying_symbol: tradeSymbol,
+                            display_name: hedgeMarketName,
+                            currency: currentCurrency,
+                            transaction_ids: (settledContract as any).transaction_ids || lowerResult.transaction_ids,
+                        });
+                    }
+                    if (hedgeSettledCount >= 2) finalizeHedgeCycle();
+                },
+                hedgePollInterval,
+            );
+            strategySettlementUnsubsRef.current.add(higherUnsub);
+            strategySettlementUnsubsRef.current.add(lowerUnsub);
+            unsubRefs.current[ct] = () => {
+                higherUnsub.unsubscribe();
+                lowerUnsub.unsubscribe();
+            };
+            // Skip the single-contract settlement flow below — the
+            // hedge branch handled its own settlement subscriptions.
+            return;
         }
 
         if (
@@ -6317,6 +7142,23 @@ const DigitTradingLabInner = () => {
             oupRiskFullRecoveryActiveRef.current = false;
             oupRiskFullRecoveryTradeCountRef.current = 0;
         }
+        if (ct === 'higher_lower_hedge') {
+            // Phase 24 (Restart): clean hedge state. No stale locks,
+            // contract IDs, settlement tracking, or pending purchases.
+            hedgeSequenceAttemptsRef.current = 0;
+            hedgeCycleActiveRef.current = false;
+            hedgeHigherContractIdRef.current = null;
+            hedgeLowerContractIdRef.current = null;
+            hedgeHigherSettledRef.current = null;
+            hedgeLowerSettledRef.current = null;
+            hedgeCombinedPnlRef.current = 0;
+            hedgeLastCandleEpochRef.current = null;
+            hedgeTrendCacheRef.current.clear();
+            hedgeLastHourRefreshRef.current = 0;
+            setHedgeEconomics(null);
+            setHedgeHigherProposal(null);
+            setHedgeLowerProposal(null);
+        }
         if (ct === 'over_under_tool') {
             overUnderExecutionPlanRef.current = null;
             overUnderLockedResultRef.current = null;
@@ -6488,6 +7330,30 @@ const DigitTradingLabInner = () => {
             oupFinalLossRecoveryPendingRef.current = false;
             oupRiskFullRecoveryActiveRef.current = false;
             oupRiskFullRecoveryTradeCountRef.current = 0;
+        }
+        if (ct === 'higher_lower_hedge') {
+            // Manual Stop: immediately clear all hedge cycle + contract
+            // state so no delayed settlement callback can fire a new
+            // purchase afterward. Unsubscribe any in-flight settlement
+            // subscriptions via unsubRefs so the legs' onSettled
+            // callbacks stop after this point.
+            hedgeCycleActiveRef.current = false;
+            hedgeHigherContractIdRef.current = null;
+            hedgeLowerContractIdRef.current = null;
+            hedgeHigherSettledRef.current = null;
+            hedgeLowerSettledRef.current = null;
+            hedgeCombinedPnlRef.current = 0;
+            hedgeLastCandleEpochRef.current = null;
+            hedgeSequenceAttemptsRef.current = 0;
+            hedgeScannerCleanupRef.current();
+            hedgeScannerCleanupRef.current = () => {};
+            hedgeScannerDataRef.current = {};
+            setHedgeCandidates([]);
+            setHedgeEconomics(null);
+            setHedgeHigherProposal(null);
+            setHedgeLowerProposal(null);
+            setHedgeScannerStatus('idle');
+            setHedgeSelectedMarket('');
         }
         if (ct === 'over_under_tool') {
             overUnderExecutionPlanRef.current = null;
@@ -7763,6 +8629,48 @@ const DigitTradingLabInner = () => {
                             serverTimeEpoch={serverTimeEpoch}
                             toolbarContent={configs.advanced_over_under_pro.oupScannerAutoExecute && configs.advanced_over_under_pro.oupDirection === 'both'
                                 ? <div className='dtl__prediction-group'><span className='dtl__prediction-btn dtl__prediction-btn--auto'>Auto — qualified side</span></div>
+                                : undefined}
+                        />
+                    </>
+                )}
+                {contractType === 'higher_lower_hedge' && (
+                    <>
+                        <HedgeToolWorkspace
+                            quotes={quotes}
+                            tickCount={tickCount}
+                            config={configs.higher_lower_hedge}
+                            session={sessions.higher_lower_hedge}
+                            candidates={hedgeCandidates}
+                            scannerStatus={hedgeScannerStatus}
+                            markets={digitMarkets}
+                            selectedMarket={hedgeSelectedMarket}
+                            higherProposal={hedgeHigherProposal}
+                            lowerProposal={hedgeLowerProposal}
+                            economics={hedgeEconomics}
+                            isRunning={sessions.higher_lower_hedge.isRunning}
+                            cycleActive={hedgeCycleActiveRef.current}
+                            hedgeCount={hedgeSequenceAttemptsRef.current}
+                            onConfigChange={patch => updateConfig('higher_lower_hedge', patch)}
+                            onSelectMarket={symbol => setHedgeSelectedMarket(symbol)}
+                        />
+                        <TradingPanel
+                            contractType='higher_lower_hedge'
+                            config={configs.higher_lower_hedge}
+                            session={sessions.higher_lower_hedge}
+                            updateConfig={updateConfig}
+                            startTrading={startTrading}
+                            stopTrading={stopTrading}
+                            resetSession={resetSession}
+                            predictionOptions={[
+                                { value: 'rise' as PredictionSide, label: 'Higher (CALL)' },
+                                { value: 'fall' as PredictionSide, label: 'Lower (PUT)' },
+                            ]}
+                            panelLabel='Higher & Lower Hedging Tool'
+                            panelColor='#10b981'
+                            contractInfo={activeContractRef.current.higher_lower_hedge}
+                            serverTimeEpoch={serverTimeEpoch}
+                            toolbarContent={configs.higher_lower_hedge.hedgeAutoExecute
+                                ? <div className='dtl__prediction-group'><span className='dtl__prediction-btn dtl__prediction-btn--auto'>Auto — paired Higher + Lower</span></div>
                                 : undefined}
                         />
                     </>
@@ -9694,6 +10602,334 @@ const OupToolWorkspace = ({
                                 onEnabledChange={enabled => updateMarketGroup(option.value, enabled)}
                                 onMarketChange={updateScannerMarket}
                             />
+                        );
+                    })}
+                </div>
+            </MatchesToolFold>
+        </>
+    );
+};
+
+// ─────────────────────────────────────────────────────────────────
+// HedgeToolWorkspace — surgical sibling of OupToolWorkspace. Surfaces
+// every Hedge-specific config field + live state so the user can see
+// the scanner ranking, the live hedge economics, and the execution
+// status. Mirrors the OUP Tool's card hierarchy so users see a familiar
+// interface, but every card surfaces the Hedge-specific data:
+//   - Tool header: "Higher & Lower Hedging Tool"
+//   - Toggles: Auto Market Monitor, Auto Execution
+//   - Config: Total Stake, Duration (ticks), Martingale Multiplier,
+//             MM Enabled toggle, Minimum Stability, Minimum Net
+//   - Barrier config: Higher Barrier (auto/manual), Lower Barrier
+//                     (auto/manual)
+//   - Manual market override (empty = use top-eligible candidate)
+//   - Market ranking: ranked candidates with 1H direction, 1M
+//                      alignment, stability score
+//   - Live hedge economics: Higher payout, Lower payout, total stake,
+//                            net outcomes, validation status
+//   - Execution status: waiting/qualified/executing/active/settled
+//   - O/U Analysis strip (uses the Higher barrier as the effective
+//     barrier — same as the OUP Tool)
+//   - Live Digit Distribution
+// ─────────────────────────────────────────────────────────────────
+
+const HedgeToolWorkspace = ({
+    quotes,
+    tickCount,
+    config,
+    session,
+    candidates,
+    scannerStatus,
+    markets,
+    selectedMarket,
+    higherProposal,
+    lowerProposal,
+    economics,
+    isRunning,
+    cycleActive,
+    hedgeCount,
+    onConfigChange,
+    onSelectMarket,
+}: {
+    quotes: number[];
+    tickCount: number;
+    config: ContractTypeConfig;
+    session: SessionState;
+    candidates: HedgeMarketCandidate[];
+    scannerStatus: 'idle' | 'loading' | 'scanning';
+    markets: { symbol: string; display_name: string }[];
+    selectedMarket: string;
+    higherProposal: HedgeProposal | null;
+    lowerProposal: HedgeProposal | null;
+    economics: HedgeEconomics | null;
+    isRunning: boolean;
+    cycleActive: boolean;
+    hedgeCount: number;
+    onConfigChange: (patch: Partial<ContractTypeConfig>) => void;
+    onSelectMarket: (symbol: string) => void;
+}) => {
+    // Top-eligible candidate = first candidate with trend1H != consolidation,
+    // alignment1M == 'aligned', and stabilityScore >= hedgeMinimumStability.
+    const topEligible = useMemo(
+        () => candidates.find(c => isHedgeCandidateEligible(c, config.hedgeMinimumStability)) || null,
+        [candidates, config.hedgeMinimumStability],
+    );
+
+    // Effective market = manual override OR topEligible OR selectedMarket.
+    const effectiveMarket = config.hedgeManualMarket.trim() || topEligible?.symbol || selectedMarket || '';
+    const effectiveMarketName = markets.find(m => m.symbol === effectiveMarket)?.display_name || effectiveMarket || 'No active market';
+
+    // Resolve the effective Higher / Lower barriers from the live spot
+    // (or the manual overrides if set). The `economics` state already
+    // carries the live payouts, so the displayed barrier values match
+    // what was actually purchased in the last cycle.
+    const liveSpot = higherProposal?.spot ?? lowerProposal?.spot ?? null;
+    const autoBarriers = useMemo(
+        () => liveSpot ? calculateHedgeBarriers(liveSpot, HEDGE_BARRIER_OFFSET_RATIO) : null,
+        [liveSpot],
+    );
+    const effectiveHigherBarrier = config.hedgeHigherBarrier ?? autoBarriers?.higherBarrier ?? null;
+    const effectiveLowerBarrier = config.hedgeLowerBarrier ?? autoBarriers?.lowerBarrier ?? null;
+
+    // O/U Analysis strip — uses the Higher barrier as the effective
+    // barrier (same pattern as the OUP Tool). When no barrier is set,
+    // show '?' to signal the WAIT state. We compute the strip from the
+    // last 10 quotes' last digits.
+    const decimalPlaces = streamDecimalPlaces ?? 2;
+    const streamWindowDigits = useMemo(() => {
+        if (!quotes.length) return [];
+        return quotes.slice(-tickCount)
+            .map(q => extractRawDigit(q, decimalPlaces))
+            .filter((d): d is number => d !== null);
+    }, [decimalPlaces, quotes, tickCount]);
+    // Use the user's selected market digits when available (live chart
+    // stream); fall back to the empty strip.
+    const ouItems = streamWindowDigits.slice(-10).map(digit => {
+        if (effectiveHigherBarrier === null) return { letter: '?', type: 'neutral' };
+        // Use the spot-price-derived "above/below" comparison: a tick
+        // is 'O' (Over) when its last digit > the higher barrier's last
+        // digit, 'U' when below.
+        const barrierDigit = extractRawDigit(effectiveHigherBarrier, 0) ?? 5;
+        if (digit > barrierDigit) return { letter: 'O', type: 'over' };
+        if (digit < barrierDigit) return { letter: 'U', type: 'under' };
+        return { letter: '=', type: 'neutral' };
+    });
+
+    // Execution status text.
+    const executionStatusText = !isRunning
+        ? 'Idle'
+        : cycleActive
+            ? (session.isWaitingForSettlement ? `Active — settling (hedge #${hedgeCount + 1})` : `Executing — hedge #${hedgeCount + 1}`)
+            : topEligible
+                ? `Qualified — armed on ${effectiveMarketName}`
+                : 'Waiting — no eligible candidate';
+
+    // Hedge economics status.
+    const economicsStatusText = !economics
+        ? 'No live economics yet — start a hedge to compute'
+        : economics.isValid
+            ? `Valid — best leg net $${Math.max(economics.higherNet, economics.lowerNet).toFixed(2)}`
+            : 'INVALID — neither leg covers its half-stake. Cycle will be skipped.';
+
+    return (
+        <>
+            <CollapsibleCard
+                title='Higher & Lower Hedging Tool'
+                subtitle='Paired Higher (CALL) + Lower (PUT) hedge on the same market with hedge-level money management'
+                className='dtl__matches-primary'
+            >
+                <div className='dtl__matches-config-grid'>
+                    <NumberField
+                        label='Total Stake ($)'
+                        hint='Combined stake for both legs (each leg gets half, clamped to ≥ $0.35)'
+                        value={config.hedgeTotalStake}
+                        onChange={value => onConfigChange({ hedgeTotalStake: Math.max(0.70, value) })}
+                        min={0.70}
+                        step={0.01}
+                    />
+                    <NumberField
+                        label='Duration (ticks)'
+                        hint='Tick duration for BOTH legs (1–10, default 5)'
+                        value={config.hedgeDurationTicks}
+                        onChange={value => onConfigChange({ hedgeDurationTicks: Math.min(10, Math.max(1, Math.round(value))) })}
+                        min={1}
+                        max={10}
+                        step={1}
+                    />
+                    <NumberField
+                        label='Martingale Multiplier (X)'
+                        hint='Applied to the COMBINED stake after a losing hedge cycle (when MM is enabled)'
+                        value={config.hedgeMartingaleMultiplier}
+                        onChange={value => onConfigChange({ hedgeMartingaleMultiplier: Math.max(1, value) })}
+                        min={1}
+                        step={0.1}
+                    />
+                    <NumberField
+                        label='Minimum Stability (0–100)'
+                        hint='Skip markets whose stability score is below this threshold'
+                        value={config.hedgeMinimumStability}
+                        onChange={value => onConfigChange({ hedgeMinimumStability: Math.min(100, Math.max(0, value)) })}
+                        min={0}
+                        max={100}
+                        step={1}
+                    />
+                    <NumberField
+                        label='Minimum Net ($)'
+                        hint='Minimum net (best leg) required for the hedge to fire'
+                        value={config.hedgeMinimumNet}
+                        onChange={value => onConfigChange({ hedgeMinimumNet: Math.max(0, value) })}
+                        min={0}
+                        step={0.01}
+                    />
+                    <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.hedgeMmEnabled}
+                            onChange={event => onConfigChange({ hedgeMmEnabled: event.target.checked })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>MM Enabled (apply martingale on loss)</span>
+                    </label>
+                </div>
+
+                <div className='dtl__matches-config-grid' style={{ marginTop: '12px' }}>
+                    <NumberField
+                        label='Higher Barrier (auto = 0)'
+                        hint='Manual override for the CALL leg barrier. Leave at 0 for auto-calc from the live spot (±0.1%).'
+                        value={config.hedgeHigherBarrier ?? 0}
+                        onChange={value => onConfigChange({ hedgeHigherBarrier: value > 0 ? Math.max(0, value) : null })}
+                        min={0}
+                        step={0.0001}
+                    />
+                    <NumberField
+                        label='Lower Barrier (auto = 0)'
+                        hint='Manual override for the PUT leg barrier. Leave at 0 for auto-calc from the live spot (±0.1%).'
+                        value={config.hedgeLowerBarrier ?? 0}
+                        onChange={value => onConfigChange({ hedgeLowerBarrier: value > 0 ? Math.max(0, value) : null })}
+                        min={0}
+                        step={0.0001}
+                    />
+                    <DropdownField
+                        label='Manual Market Override'
+                        hint='Force the hedge to always use this market (empty = use the top-eligible candidate from the scanner)'
+                        value={config.hedgeManualMarket}
+                        options={[
+                            { value: '', label: 'Auto (top-eligible candidate)' },
+                            ...markets.map(m => ({ value: m.symbol, label: m.display_name })),
+                        ]}
+                        onChange={value => onConfigChange({ hedgeManualMarket: value })}
+                        disabled={isRunning}
+                    />
+                </div>
+
+                <div className='dtl__matches-config-grid' style={{ marginTop: '12px' }}>
+                    <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.hedgeAutoMonitor}
+                            onChange={event => onConfigChange({
+                                hedgeAutoMonitor: event.target.checked,
+                                ...(!event.target.checked ? { hedgeAutoExecute: false } : {}),
+                            })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Auto Market Monitor</span>
+                    </label>
+                    <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.hedgeAutoExecute}
+                            disabled={!config.hedgeAutoMonitor}
+                            onChange={event => onConfigChange({
+                                hedgeAutoExecute: event.target.checked,
+                                ...(event.target.checked ? { hedgeAutoMonitor: true } : {}),
+                            })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Auto Execution (new minute boundary)</span>
+                    </label>
+                </div>
+
+                <div className='dtl__over-under-state' role='status'>
+                    <span><strong>{executionStatusText}</strong></span>
+                    <span>Active market: <strong>{effectiveMarketName}</strong></span>
+                    <span>Live spot: <strong>{liveSpot ? liveSpot.toFixed(4) : '—'}</strong></span>
+                    <span>Higher barrier: <strong>{effectiveHigherBarrier !== null ? effectiveHigherBarrier.toFixed(4) : '— (auto)'}</strong></span>
+                    <span>Lower barrier: <strong>{effectiveLowerBarrier !== null ? effectiveLowerBarrier.toFixed(4) : '— (auto)'}</strong></span>
+                    <span><strong>{economicsStatusText}</strong></span>
+                    <span>Hedge cycles completed: <strong>{hedgeCount}</strong></span>
+                </div>
+            </CollapsibleCard>
+
+            <MatchesToolFold title='Live Hedge Economics' subtitle={economics ? `Total stake $${economics.totalStake.toFixed(2)}` : 'No live data'}>
+                {economics ? (
+                    <div className='dtl__matches-config-grid'>
+                        <div className='dtl__mm-field'>
+                            <Text size='xs' color='less-prominent'>Higher (CALL) payout</Text>
+                            <Text size='sm' color='prominent' styles={{ color: economics.higherNet > 0 ? '#22c55e' : '#f87171' }}>
+                                ${economics.higherPayout.toFixed(2)} (net ${economics.higherNet.toFixed(2)})
+                            </Text>
+                        </div>
+                        <div className='dtl__mm-field'>
+                            <Text size='xs' color='less-prominent'>Lower (PUT) payout</Text>
+                            <Text size='sm' color='prominent' styles={{ color: economics.lowerNet > 0 ? '#22c55e' : '#f87171' }}>
+                                ${economics.lowerPayout.toFixed(2)} (net ${economics.lowerNet.toFixed(2)})
+                            </Text>
+                        </div>
+                        <div className='dtl__mm-field'>
+                            <Text size='xs' color='less-prominent'>Total stake (both legs)</Text>
+                            <Text size='sm' color='prominent'>${economics.totalStake.toFixed(2)}</Text>
+                        </div>
+                        <div className='dtl__mm-field'>
+                            <Text size='xs' color='less-prominent'>Validation</Text>
+                            <Text size='sm' color='prominent' styles={{ color: economics.isValid ? '#22c55e' : '#f87171' }}>
+                                {economics.isValid ? 'VALID — best leg is profitable' : 'INVALID — skip'}
+                            </Text>
+                        </div>
+                    </div>
+                ) : (
+                    <Text size='xs' color='less-prominent'>Start a hedge cycle to compute the live economics.</Text>
+                )}
+            </MatchesToolFold>
+
+            <MatchesToolFold title='O/U Analysis' subtitle={`Effective Higher barrier ${effectiveHigherBarrier === null ? '— (auto)' : effectiveHigherBarrier.toFixed(4)}`}>
+                {ouItems.length ? <LiveStrip items={ouItems} /> : <Text size='xs' color='less-prominent'>Waiting for market data...</Text>}
+            </MatchesToolFold>
+
+            <MatchesToolFold title='Market Ranking' subtitle={scannerStatus === 'loading' ? 'Loading market history' : scannerStatus === 'scanning' ? 'Live scan active' : 'Off'}>
+                <div className='dtl__matches-results' aria-live='polite'>
+                    {!config.hedgeAutoMonitor && <Text size='xs' color='less-prominent'>Enable Auto Market Monitor to rank eligible markets continuously.</Text>}
+                    {config.hedgeAutoMonitor && !candidates.length && (
+                        <Text size='xs' color='less-prominent'>{scannerStatus === 'loading' ? 'Loading market histories...' : 'No market has a complete scan yet. Scanning continues.'}</Text>
+                    )}
+                    {candidates.map(candidate => {
+                        const isSelected = candidate.symbol === effectiveMarket;
+                        const eligible = isHedgeCandidateEligible(candidate, config.hedgeMinimumStability);
+                        return (
+                            <button
+                                type='button'
+                                key={candidate.symbol}
+                                className={classNames('dtl__matches-result', {
+                                    'dtl__matches-result--qualified': eligible,
+                                    'dtl__matches-result--selected': isSelected,
+                                })}
+                                aria-pressed={isSelected}
+                                disabled={isRunning}
+                                onClick={event => {
+                                    event.currentTarget.blur();
+                                    onSelectMarket(candidate.symbol);
+                                }}
+                            >
+                                <span className='dtl__matches-result-market'>{candidate.displayName}</span>
+                                <span>1H: {candidate.trend1H === 'up' ? 'UP' : candidate.trend1H === 'down' ? 'DOWN' : 'CONSOLIDATION'}</span>
+                                <span>1M: {candidate.alignment1M === 'aligned' ? 'Aligned' : candidate.alignment1M === 'misaligned' ? 'Misaligned' : 'Excluded'}</span>
+                                <span>Stability: <strong>{candidate.stabilityScore.toFixed(1)}</strong> / 100</span>
+                                <span className='dtl__matches-result-state'>
+                                    {isSelected ? (isRunning ? 'Armed' : 'Selected')
+                                        : eligible ? `Qualified (rank ${candidate.rank})`
+                                        : 'Watching'}
+                                </span>
+                            </button>
                         );
                     })}
                 </div>

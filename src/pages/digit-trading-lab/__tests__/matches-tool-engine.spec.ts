@@ -39,6 +39,7 @@ describe('Trading Lab Matches Tool', () => {
             'only_ups_downs',
             'strategy_builder',
             'advanced_over_under_pro',
+            'higher_lower_hedge',
         ]);
     });
 

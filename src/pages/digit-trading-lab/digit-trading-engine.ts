@@ -30,7 +30,8 @@ export type DigitContractType =
     | 'even_odd' | 'even_odd_tool' | 'gap_pattern_ranking'
     | 'matches_differs' | 'matches_tool' | 'differs_tool'
     | 'rise_fall' | 'rise_fall_tool' | 'only_ups_downs' | 'strategy_builder'
-    | 'advanced_over_under_pro';
+    | 'advanced_over_under_pro'
+    | 'higher_lower_hedge';
 export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'compound_win' | 'compound_loss' | 'cwr';
 export type CwrRecoveryMode = 'none' | 'martingale' | 'add_fixed' | 'percentage_balance';
 export type TickSpeed = 'normal' | 'medium' | 'fast';
@@ -198,6 +199,48 @@ export interface ContractTypeConfig {
     purchaseTimingMode: PurchaseTimingMode;
     purchaseTimingValue: number;
     purchaseTimingUnit: PurchaseTimingUnit;
+    // ─── Higher & Lower Hedging Tool ───
+    // Pairs a Higher (CALL) leg and a Lower (PUT) leg on the same market
+    // with the same entry moment. Money management is applied at the
+    // HEDGE level (one logical cycle), NOT per leg — so a single
+    // martingale escalates the combined stake rather than doubling each
+    // side independently.
+    // When true, the scanner continuously classifies the 1-hour trend +
+    // 1-minute alignment + stability score for every monitored market.
+    hedgeAutoMonitor: boolean;
+    // When true, the auto-executor targets the beginning of each new
+    // 1-minute candle and fires the paired buy automatically (when the
+    // top-qualified candidate passes the hedge economics check).
+    hedgeAutoExecute: boolean;
+    // Combined stake for the paired Higher + Lower legs (each leg gets
+    // half by default). This is the value the MM system escalates.
+    hedgeTotalStake: number;
+    // Duration in ticks for BOTH legs (the Higher CALL and the Lower PUT
+    // use the same tick duration so they settle on the same candle).
+    hedgeDurationTicks: number;
+    // Martingale multiplier applied to the COMBINED stake after a losing
+    // hedge cycle (only when hedgeMmEnabled is true). 2 = double.
+    hedgeMartingaleMultiplier: number;
+    // When true, the hedge-level MM applies martingale after a losing
+    // cycle. When false, the combined stake stays at the base.
+    hedgeMmEnabled: boolean;
+    // Manual override for the Higher (CALL) leg barrier. null = auto-
+    // calculate from the live spot using a small offset (±0.1% of spot).
+    hedgeHigherBarrier: number | null;
+    // Manual override for the Lower (PUT) leg barrier. null = auto-
+    // calculate from the live spot using a small offset (±0.1% of spot).
+    hedgeLowerBarrier: number | null;
+    // Manual market symbol override (empty string = use the scanner's
+    // top-ranked candidate). When set, the hedge uses this market
+    // regardless of the scanner ranking.
+    hedgeManualMarket: string;
+    // Minimum stability score (0–100) for a candidate to qualify for
+    // auto-execution. Markets with a lower score are skipped.
+    hedgeMinimumStability: number;
+    // Minimum net (per leg, in account currency) the best leg must
+    // return for the hedge to fire. When neither leg's net ≥ this
+    // threshold, the cycle is skipped.
+    hedgeMinimumNet: number;
 }
 
 export interface StrategyMarketSupport {
@@ -359,17 +402,33 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     purchaseTimingMode: 'beginning',
     purchaseTimingValue: 1,
     purchaseTimingUnit: 'm',
+    // Higher & Lower Hedging Tool defaults — see field docs in
+    // ContractTypeConfig. The hedge pairs a Higher (CALL) leg and a
+    // Lower (PUT) leg on the same market with the same entry moment;
+    // MM is applied at the hedge level (one logical cycle).
+    hedgeAutoMonitor: false,
+    hedgeAutoExecute: false,
+    hedgeTotalStake: 1,
+    hedgeDurationTicks: 5,
+    hedgeMartingaleMultiplier: 2,
+    hedgeMmEnabled: true,
+    hedgeHigherBarrier: null,
+    hedgeLowerBarrier: null,
+    hedgeManualMarket: '',
+    hedgeMinimumStability: 50,
+    hedgeMinimumNet: 0.01,
 };
 
 export const hasExecutionPrediction = (
     contractType: DigitContractType,
-    config: Pick<ContractTypeConfig, 'prediction' | 'overUnderAutoPurchase' | 'evenOddAutoPurchase' | 'oupScannerAutoExecute'>
+    config: Pick<ContractTypeConfig, 'prediction' | 'overUnderAutoPurchase' | 'evenOddAutoPurchase' | 'oupScannerAutoExecute' | 'hedgeAutoExecute'>
 ): boolean =>
     contractType === 'strategy_builder' ||
     Boolean(config.prediction) ||
     (contractType === 'over_under_tool' && config.overUnderAutoPurchase) ||
     (contractType === 'even_odd_tool' && config.evenOddAutoPurchase) ||
-    (contractType === 'advanced_over_under_pro' && config.oupScannerAutoExecute);
+    (contractType === 'advanced_over_under_pro' && config.oupScannerAutoExecute) ||
+    (contractType === 'higher_lower_hedge' && config.hedgeAutoExecute);
 
 export const DEFAULT_SESSION: SessionState = {
     isRunning: false,
@@ -2083,6 +2142,26 @@ const mergeStoredConfig = (
         gapPatternGap2Max: Math.max(0, finiteStoredNumber(stored?.gapPatternGap2Max, 0.20)),
         gapPatternGap3Max: Math.max(0, finiteStoredNumber(stored?.gapPatternGap3Max, 0.30)),
         gapPatternGap4Max: Math.max(0, finiteStoredNumber(stored?.gapPatternGap4Max, 0.30)),
+        // Higher & Lower Hedging Tool — surgical sibling of the OUP
+        // Tool. Persistence is isolated under the `hedge*` keys; the
+        // OUP Tool's oup* state is never read or written by the Hedge
+        // Tool. Null barriers fall back to auto-calculation; non-null
+        // numeric values are clamped to ≥ 0 and rounded to 4 dp.
+        hedgeAutoMonitor: stored?.hedgeAutoMonitor === true,
+        hedgeAutoExecute: stored?.hedgeAutoExecute === true,
+        hedgeTotalStake: Math.max(0.35, finiteStoredNumber(stored?.hedgeTotalStake, 1)),
+        hedgeDurationTicks: Math.min(10, Math.max(1, Math.round(finiteStoredNumber(stored?.hedgeDurationTicks, 5)))),
+        hedgeMartingaleMultiplier: Math.max(1, finiteStoredNumber(stored?.hedgeMartingaleMultiplier, 2)),
+        hedgeMmEnabled: stored?.hedgeMmEnabled !== false,
+        hedgeHigherBarrier: stored?.hedgeHigherBarrier === null || stored?.hedgeHigherBarrier === undefined
+            ? null
+            : Math.max(0, Number(stored.hedgeHigherBarrier) || 0),
+        hedgeLowerBarrier: stored?.hedgeLowerBarrier === null || stored?.hedgeLowerBarrier === undefined
+            ? null
+            : Math.max(0, Number(stored.hedgeLowerBarrier) || 0),
+        hedgeManualMarket: typeof stored?.hedgeManualMarket === 'string' ? stored.hedgeManualMarket : '',
+        hedgeMinimumStability: Math.min(100, Math.max(0, finiteStoredNumber(stored?.hedgeMinimumStability, 50))),
+        hedgeMinimumNet: Math.max(0, finiteStoredNumber(stored?.hedgeMinimumNet, 0.01)),
     };
 };
 
@@ -2153,6 +2232,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
             differs_tool: mergeStoredConfig(undefined, { prediction: 'differs', executionMode: 'continuous' }),
             advanced_over_under_pro: mergeStoredConfig(undefined, { prediction: 'over', executionMode: 'continuous' }),
+            higher_lower_hedge: mergeStoredConfig(undefined, { prediction: 'rise', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 3 }),
             rise_fall_tool: mergeStoredConfig(undefined, { purchaseDuration: 1, durationUnit: 'm' }),
             only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
@@ -2187,6 +2267,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             matches_tool: mergeStoredConfig(parsed.matches_tool, { prediction: 'matches', executionMode: 'continuous' }),
             differs_tool: mergeStoredConfig(parsed.differs_tool, { prediction: 'differs', executionMode: 'continuous' }),
             advanced_over_under_pro: mergeStoredConfig(parsed.advanced_over_under_pro, { prediction: 'over', executionMode: 'continuous' }),
+            higher_lower_hedge: mergeStoredConfig(parsed.higher_lower_hedge, { prediction: 'rise', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(parsed.rise_fall, { purchaseDuration: 3 }),
             rise_fall_tool: { ...mergeStoredConfig(parsed.rise_fall_tool, { purchaseDuration: 1, durationUnit: 'm' }), purchaseDuration: 1, durationUnit: 'm' as DurationUnit },
             only_ups_downs: mergeStoredConfig(parsed.only_ups_downs, { purchaseDuration: 2 }),
@@ -2221,6 +2302,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
             differs_tool: mergeStoredConfig(undefined, { prediction: 'differs', executionMode: 'continuous' }),
             advanced_over_under_pro: mergeStoredConfig(undefined, { prediction: 'over', executionMode: 'continuous' }),
+            higher_lower_hedge: mergeStoredConfig(undefined, { prediction: 'rise', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 3 }),
             rise_fall_tool: mergeStoredConfig(undefined, { purchaseDuration: 1, durationUnit: 'm' }),
             only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
