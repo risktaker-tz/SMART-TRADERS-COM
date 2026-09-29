@@ -7411,15 +7411,14 @@ const DigitTradingLabInner = () => {
         if (ct === 'strategy_builder') setStrategyJournal([]);
     }, [stopTrading, updateSession]);
 
-    if (isLoading) {
-        return (
-            <div className='dtl'>
-                <CollapsibleCard title='Trading Lab'>
-                    <div className='dtl__loading'><Text size='xs' color='less-prominent'>Loading ticks...</Text></div>
-                </CollapsibleCard>
-            </div>
-        );
-    }
+    // When isLoading (e.g., during a market auto-switch), we NO LONGER
+    // return early with a loading screen. Returning early unmounts all
+    // tool workspaces and their child components (MatchesToolFold,
+    // CollapsibleCard), which resets the user's fold/unfold state to
+    // defaults. Instead, the loading indicator is shown as an inline
+    // banner at the top of the normal render flow, keeping all
+    // workspaces mounted so their state persists.
+    // (The isLoading variable is still used below in the render.)
 
     // Server time epoch for countdown (updates every second via MobX reaction)
     const serverTimeEpoch = common?.server_time?.unix() ?? null;
@@ -7435,6 +7434,11 @@ const DigitTradingLabInner = () => {
     return (
         <div className='dtl__scroll-wrap'>
             <div className='dtl'>
+                {isLoading && (
+                    <div className='dtl__loading' style={{ padding: '8px 12px', marginBottom: '4px' }}>
+                        <Text size='xs' color='less-prominent'>Loading market data...</Text>
+                    </div>
+                )}
                 <ConfigSection
                     contractType={contractType}
                     setContractType={setContractType}
