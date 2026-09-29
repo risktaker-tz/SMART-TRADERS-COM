@@ -19,6 +19,10 @@ import {
     DEFAULT_EVEN_ODD_AUTO_DURATIONS,
     EvenOddToolScope,
 } from './even-odd-tool-engine';
+import {
+    DEFAULT_OUP_ADVANCED_GAPS,
+    OupAdvancedGapConfig,
+} from './advanced-over-under-pro-tool-engine';
 
 // ───────────── Types ─────────────
 export type DigitContractType =
@@ -154,6 +158,8 @@ export interface ContractTypeConfig {
     // Back-to-back execution (default 4 runs) with the same lifecycle
     // + recovery rules as the Differs Tool.
     oupMaximumGap: number;
+    oupGapMode: 'auto' | 'advanced';
+    oupAdvancedGaps: OupAdvancedGapConfig[];
     oupMaximumRuns: number;
     oupScannerEnabled: boolean;
     oupScannerAutoExecute: boolean;
@@ -315,6 +321,8 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     // ContractTypeConfig. Mirrors the Differs Tool's defaults with the
     // OUP-specific additions (over/under barriers, direction selector).
     oupMaximumGap: 0.3,
+    oupGapMode: 'auto',
+    oupAdvancedGaps: DEFAULT_OUP_ADVANCED_GAPS.map(g => ({ ...g })),
     oupMaximumRuns: 4,
     oupScannerEnabled: false,
     oupScannerAutoExecute: false,
@@ -2034,6 +2042,8 @@ const mergeStoredConfig = (
         // Advanced Over & Under Pro Tool — surgical sibling of the
         // Differs Tool. Persistence is isolated under the `oup*` keys.
         oupMaximumGap: Math.max(0, finiteStoredNumber(stored?.oupMaximumGap, 0.3)),
+        oupGapMode: stored?.oupGapMode === 'advanced' ? 'advanced' : 'auto',
+        oupAdvancedGaps: normalizeOupAdvancedGaps(stored?.oupAdvancedGaps),
         oupMaximumRuns: Math.max(1, Math.round(finiteStoredNumber(stored?.oupMaximumRuns, 4))),
         oupScannerEnabled: stored?.oupScannerEnabled === true,
         oupScannerAutoExecute: stored?.oupScannerAutoExecute === true,
@@ -2072,6 +2082,31 @@ const mergeStoredConfig = (
         gapPatternGap4Max: Math.max(0, finiteStoredNumber(stored?.gapPatternGap4Max, 0.30)),
     };
 };
+
+/**
+ * Normalize stored advanced gap configs. Ensures at least 3 entries
+ * (R1-R2, R2-R3, R3-R4) with defaults. Validates each entry's
+ * directionCheck and directionBoundary.
+ */
+function normalizeOupAdvancedGaps(stored: unknown): OupAdvancedGapConfig[] {
+    if (!Array.isArray(stored) || stored.length === 0) {
+        return DEFAULT_OUP_ADVANCED_GAPS.map(g => ({ ...g }));
+    }
+    const result: OupAdvancedGapConfig[] = stored.map((entry: any, i: number) => ({
+        enabled: entry?.enabled !== false,
+        maxGap: Math.max(0, finiteStoredNumber(entry?.maxGap, 0.3)),
+        directionCheck: entry?.directionCheck === 'above' || entry?.directionCheck === 'below'
+            ? entry.directionCheck
+            : 'none',
+        directionBoundary: Math.min(9, Math.max(0, Math.round(finiteStoredNumber(entry?.directionBoundary, i >= 3 ? 5 : 4)))),
+    }));
+    // Ensure at least 3 entries for the base 3-pair check.
+    while (result.length < 3) {
+        result.push({ ...DEFAULT_OUP_ADVANCED_GAPS[result.length] });
+    }
+    // Cap at 8 entries (R1-R2 through R8-R9 = 8 pairs).
+    return result.slice(0, 8);
+}
 
 export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> {
     try {

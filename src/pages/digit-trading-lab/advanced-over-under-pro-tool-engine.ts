@@ -41,6 +41,35 @@ import {
 
 // ───────────── Types ─────────────
 
+/**
+ * Configuration for a single rank-pair gap in Advanced mode.
+ * Each pair (e.g. R1-R2, R2-R3, ..., R8-R9) can independently:
+ *   - be enabled or disabled (disabled pairs are skipped entirely)
+ *   - have its own max gap value (percentage points)
+ *   - optionally enforce a directional constraint on the lower-ranked
+ *     digit: 'above' means the lower-ranked digit must be >= boundary,
+ *     'below' means it must be <= boundary, 'none' skips the check.
+ *     Default boundary is 4 for 'above' (Over side) and 5 for 'below'
+ *     (Under side), but the user can set any 0-9.
+ */
+export type OupAdvancedGapConfig = {
+    enabled: boolean;
+    maxGap: number;
+    directionCheck: 'none' | 'above' | 'below';
+    directionBoundary: number;
+};
+
+/**
+ * The default advanced gap configs — 3 pairs (R1-R2, R2-R3, R3-R4),
+ * each with gap 0.3, no directional check. This mirrors the 'auto'
+ * mode behavior when all 3 are enabled with the same gap.
+ */
+export const DEFAULT_OUP_ADVANCED_GAPS: OupAdvancedGapConfig[] = [
+    { enabled: true, maxGap: 0.3, directionCheck: 'none', directionBoundary: 4 },
+    { enabled: true, maxGap: 0.3, directionCheck: 'none', directionBoundary: 4 },
+    { enabled: true, maxGap: 0.3, directionCheck: 'none', directionBoundary: 4 },
+];
+
 /** Configuration for the OUP Tool's qualification threshold. */
 export type OupQualificationConfig = {
     /** Maximum allowed percentage-point gap between adjacent top-4 ranks. Default 0.3. */
@@ -196,6 +225,131 @@ export const evaluateOupQualification = (
     };
 };
 
+// ───────────── Advanced qualification ─────────────
+
+/**
+ * Evaluate a market using the Advanced Maximum Adjacent Gap mode.
+ *
+ * Instead of a single `maxGap` applied to all 3 gaps, the user can
+ * configure each gap pair individually with its own max gap and an
+ * optional directional constraint on the lower-ranked digit.
+ *
+ * Pairs beyond the first 3 (R4-R5, R5-R6, ..., R8-R9) are optional —
+ * the user can add them with a + button in the UI. Each pair can:
+ *   - be enabled/disabled (disabled pairs are skipped)
+ *   - have its own max gap value (pp)
+ *   - optionally require the lower-ranked digit to be 'above' or
+ *     'below' a boundary digit (0-9)
+ *
+ * The Strong Over/Under directional check for Ranks 1-3 is ALWAYS
+ * applied (same as auto mode) — the advanced gaps are ADDITIONAL
+ * constraints on top of the base directional check.
+ *
+ * If the user has fewer than 3 advanced gap configs, the missing
+ * pairs default to enabled with `oupMaximumGap` (the auto mode value)
+ * so the base 3-pair check always runs.
+ */
+export const evaluateOupQualificationAdvanced = (
+    snapshot: MatchesDistributionSnapshot,
+    advancedGaps: OupAdvancedGapConfig[],
+    fallbackMaxGap: number,
+): OupQualificationResult | null => {
+    if (!snapshot.sampleSize || snapshot.counts.length !== 10) return null;
+
+    const ranked = rankDigitsByCount(snapshot.counts);
+    // We need at least 4 ranks for the base 3-pair check.
+    const topCount = Math.max(4, advancedGaps.length + 1);
+    const top = ranked.slice(0, Math.min(10, topCount));
+    if (top.length < 4) return null;
+
+    const ranks = top.map((digit, i) => ({
+        digit,
+        percentage: snapshot.percentages[digit],
+    }));
+
+    // Base directional check: Ranks 1-3 must all be upper-side or all lower-side.
+    const r1 = ranks[0];
+    const r2 = ranks[1];
+    const r3 = ranks[2];
+    const r4 = ranks[3];
+
+    const top3AllUpper = isUpperSideDigit(r1.digit) && isUpperSideDigit(r2.digit) && isUpperSideDigit(r3.digit);
+    const top3AllLower = isLowerSideDigit(r1.digit) && isLowerSideDigit(r2.digit) && isLowerSideDigit(r3.digit);
+    const side: 'over' | 'under' | null = top3AllUpper ? 'over' : top3AllLower ? 'under' : null;
+
+    // Compute all gaps up to the number of configured pairs.
+    const rawGaps: number[] = [];
+    const roundedGaps: number[] = [];
+    for (let i = 0; i < ranks.length - 1; i++) {
+        const raw = ranks[i].percentage - ranks[i + 1].percentage;
+        rawGaps.push(raw);
+        roundedGaps.push(round2(raw));
+    }
+
+    // Check each configured gap pair.
+    let allGapsPass = true;
+    for (let i = 0; i < advancedGaps.length; i++) {
+        const cfg = advancedGaps[i];
+        if (!cfg.enabled) continue;
+
+        // Use the gap for this pair. If the pair index exceeds the
+        // available ranks, skip (shouldn't happen with proper UI guards).
+        if (i >= rawGaps.length) continue;
+
+        const gap = rawGaps[i];
+        const maxGap = cfg.maxGap > 0 ? cfg.maxGap : fallbackMaxGap;
+
+        if (!isGapWithinMax(gap, maxGap)) {
+            allGapsPass = false;
+            break;
+        }
+
+        // Directional check on the lower-ranked digit (ranks[i+1]).
+        if (cfg.directionCheck !== 'none' && i + 1 < ranks.length) {
+            const lowerRankedDigit = ranks[i + 1].digit;
+            const boundary = cfg.directionBoundary;
+            if (cfg.directionCheck === 'above' && lowerRankedDigit < boundary) {
+                allGapsPass = false;
+                break;
+            }
+            if (cfg.directionCheck === 'below' && lowerRankedDigit > boundary) {
+                allGapsPass = false;
+                break;
+            }
+        }
+    }
+
+    // If no advanced gaps are enabled, fall back to the auto mode check
+    // (3 base gaps with fallbackMaxGap).
+    const anyEnabled = advancedGaps.some(g => g.enabled);
+    if (!anyEnabled) {
+        const pass1 = isGapWithinMax(rawGaps[0], fallbackMaxGap);
+        const pass2 = isGapWithinMax(rawGaps[1], fallbackMaxGap);
+        const pass3 = isGapWithinMax(rawGaps[2], fallbackMaxGap);
+        allGapsPass = pass1 && pass2 && pass3;
+    }
+
+    const qualified = allGapsPass && side !== null;
+
+    const gap1To2 = roundedGaps[0] ?? 0;
+    const gap2To3 = roundedGaps[1] ?? 0;
+    const gap3To4 = roundedGaps[2] ?? 0;
+    const totalGap = round2(roundedGaps.slice(0, Math.max(3, advancedGaps.length)).reduce((sum, g) => sum + g, 0));
+
+    return {
+        qualified,
+        side,
+        rank1: r1,
+        rank2: r2,
+        rank3: r3,
+        rank4: r4,
+        gap1To2,
+        gap2To3,
+        gap3To4,
+        totalGap,
+    };
+};
+
 // ───────────── Entry trigger ─────────────
 
 /**
@@ -251,6 +405,39 @@ export const buildOupScannerResult = (
 ): OupScannerResult | null => {
     if (snapshot.sampleSize < Math.max(1, requiredSampleSize)) return null;
     const evaluation = evaluateOupQualification(snapshot, maxGap);
+    if (!evaluation) return null;
+    return {
+        symbol,
+        displayName,
+        qualified: evaluation.qualified,
+        side: evaluation.side,
+        rank1: evaluation.rank1,
+        rank2: evaluation.rank2,
+        rank3: evaluation.rank3,
+        rank4: evaluation.rank4,
+        gap1To2: evaluation.gap1To2,
+        gap2To3: evaluation.gap2To3,
+        gap3To4: evaluation.gap3To4,
+        totalGap: evaluation.totalGap,
+        revision: snapshot.revision,
+    };
+};
+
+/**
+ * Build an `OupScannerResult` using the Advanced gap mode. Same as
+ * `buildOupScannerResult` but uses `evaluateOupQualificationAdvanced`
+ * instead of the auto-mode `evaluateOupQualification`.
+ */
+export const buildOupScannerResultAdvanced = (
+    symbol: string,
+    displayName: string,
+    snapshot: MatchesDistributionSnapshot,
+    advancedGaps: OupAdvancedGapConfig[],
+    fallbackMaxGap: number,
+    requiredSampleSize: number,
+): OupScannerResult | null => {
+    if (snapshot.sampleSize < Math.max(1, requiredSampleSize)) return null;
+    const evaluation = evaluateOupQualificationAdvanced(snapshot, advancedGaps, fallbackMaxGap);
     if (!evaluation) return null;
     return {
         symbol,

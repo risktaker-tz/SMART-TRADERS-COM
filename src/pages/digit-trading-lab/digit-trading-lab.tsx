@@ -309,8 +309,11 @@ import {
 } from './differs-tool-engine';
 import {
     buildOupScannerResult,
+    buildOupScannerResultAdvanced,
     detectOupEntryTrigger,
     evaluateOupQualification,
+    evaluateOupQualificationAdvanced,
+    OupAdvancedGapConfig,
     OupScannerResult,
     OupSequencePlan,
     sortOupScannerResults,
@@ -2014,13 +2017,23 @@ const DigitTradingLabInner = () => {
             if (oupScannerSelectedSymbolRef.current === state.symbol) {
                 setOupScannerSelection(selection);
             }
-            const result = buildOupScannerResult(
-                state.symbol,
-                state.displayName,
-                snapshot,
-                configsRef.current.advanced_over_under_pro.oupMaximumGap,
-                requiredSampleSize,
-            );
+            const oupConfig = configsRef.current.advanced_over_under_pro;
+            const result = oupConfig.oupGapMode === 'advanced'
+                ? buildOupScannerResultAdvanced(
+                    state.symbol,
+                    state.displayName,
+                    snapshot,
+                    oupConfig.oupAdvancedGaps,
+                    oupConfig.oupMaximumGap,
+                    requiredSampleSize,
+                )
+                : buildOupScannerResult(
+                    state.symbol,
+                    state.displayName,
+                    snapshot,
+                    oupConfig.oupMaximumGap,
+                    requiredSampleSize,
+                );
             if (result) resultMap.set(state.symbol, result);
             else resultMap.delete(state.symbol);
             publish();
@@ -2256,6 +2269,10 @@ const DigitTradingLabInner = () => {
         oupScannerRecalculateRef.current();
     }, [
         configs.advanced_over_under_pro.oupMaximumGap,
+        configs.advanced_over_under_pro.oupGapMode,
+        // Deep compare advancedGaps via JSON stringify since it's an array
+        // of objects — React won't detect mutations within the array.
+        JSON.stringify(configs.advanced_over_under_pro.oupAdvancedGaps),
     ]);
 
     const overUnderAutoScan = configs.over_under_tool.overUnderAutoScan;
@@ -4766,7 +4783,9 @@ const DigitTradingLabInner = () => {
                     ? scannerData.lastDigit
                     : digitsRef.current[digitsRef.current.length - 1] ?? null;
                 const revision = useScannerSnapshot ? scannerData.snapshot.revision : quoteRevisionRef.current;
-                const evaluation = evaluateOupQualification(snapshot, config.oupMaximumGap);
+                const evaluation = config.oupGapMode === 'advanced'
+                    ? evaluateOupQualificationAdvanced(snapshot, config.oupAdvancedGaps, config.oupMaximumGap)
+                    : evaluateOupQualification(snapshot, config.oupMaximumGap);
                 const previousDigit = oupPreviousTickDigitRef.current;
                 // Direction filter: respect the user's `oupDirection`
                 // preference during the initial arming phase. Once a
@@ -9142,8 +9161,10 @@ const OupToolWorkspace = ({
 
     // OUP qualification evaluation for the currently-selected market.
     const evaluation = useMemo(
-        () => evaluateOupQualification(distribution, config.oupMaximumGap),
-        [distribution, config.oupMaximumGap],
+        () => config.oupGapMode === 'advanced'
+            ? evaluateOupQualificationAdvanced(distribution, config.oupAdvancedGaps, config.oupMaximumGap)
+            : evaluateOupQualification(distribution, config.oupMaximumGap),
+        [distribution, config.oupMaximumGap, config.oupGapMode, config.oupAdvancedGaps],
     );
     const qualified = Boolean(evaluation?.qualified);
     const side = evaluation?.side ?? null;
@@ -9253,15 +9274,112 @@ const OupToolWorkspace = ({
                 className='dtl__matches-primary'
             >
                 <div className='dtl__matches-config-grid'>
-                    <NumberField
-                        label='Maximum Adjacent Gap (R1→R2, R2→R3, R3→R4)'
-                        hint='Percentage-point tolerance for OUP qualification'
-                        value={config.oupMaximumGap}
-                        onChange={value => onConfigChange({ oupMaximumGap: Math.max(0, value) })}
-                        min={0}
-                        step={0.01}
-                        suffix='pp'
+                    <DropdownField
+                        label='Maximum Adjacent Gap Mode'
+                        hint='Auto: single gap for all pairs. Advanced: configure each pair individually.'
+                        value={config.oupGapMode}
+                        options={[
+                            { value: 'auto', label: 'Auto (single gap for all)' },
+                            { value: 'advanced', label: 'Advanced (individual gaps)' },
+                        ]}
+                        onChange={value => onConfigChange({ oupGapMode: value as 'auto' | 'advanced' })}
                     />
+                    {config.oupGapMode === 'auto' ? (
+                        <NumberField
+                            label='Maximum Adjacent Gap (R1→R2, R2→R3, R3→R4)'
+                            hint='Percentage-point tolerance for OUP qualification'
+                            value={config.oupMaximumGap}
+                            onChange={value => onConfigChange({ oupMaximumGap: Math.max(0, value) })}
+                            min={0}
+                            step={0.01}
+                            suffix='pp'
+                        />
+                    ) : (
+                        <div style={{ gridColumn: '1 / -1' }}>
+                            {config.oupAdvancedGaps.map((gap, i) => (
+                                <div key={i} className='dtl__matches-config-grid' style={{ marginBottom: '4px' }}>
+                                    <NumberField
+                                        label={`R${i + 1}→R${i + 2} Max Gap`}
+                                        hint={`Maximum pp gap between Rank ${i + 1} and Rank ${i + 2}`}
+                                        value={gap.maxGap}
+                                        onChange={value => {
+                                            const next = [...config.oupAdvancedGaps];
+                                            next[i] = { ...next[i], maxGap: Math.max(0, value) };
+                                            onConfigChange({ oupAdvancedGaps: next });
+                                        }}
+                                        min={0}
+                                        step={0.01}
+                                        suffix='pp'
+                                    />
+                                    <DropdownField
+                                        label={`R${i + 1}→R${i + 2} Direction`}
+                                        hint='Optional: require the lower-ranked digit to be above/below a boundary'
+                                        value={gap.directionCheck}
+                                        options={[
+                                            { value: 'none', label: 'None (no direction check)' },
+                                            { value: 'above', label: 'Above (digit >= boundary)' },
+                                            { value: 'below', label: 'Below (digit <= boundary)' },
+                                        ]}
+                                        onChange={value => {
+                                            const next = [...config.oupAdvancedGaps];
+                                            next[i] = {
+                                                ...next[i],
+                                                directionCheck: value as 'none' | 'above' | 'below',
+                                                directionBoundary: value === 'above' ? 4 : value === 'below' ? 5 : gap.directionBoundary,
+                                            };
+                                            onConfigChange({ oupAdvancedGaps: next });
+                                        }}
+                                    />
+                                    {gap.directionCheck !== 'none' && (
+                                        <NumberField
+                                            label={`R${i + 1}→R${i + 2} Boundary`}
+                                            hint='Boundary digit (0-9)'
+                                            value={gap.directionBoundary}
+                                            onChange={value => {
+                                                const next = [...config.oupAdvancedGaps];
+                                                next[i] = { ...next[i], directionBoundary: Math.min(9, Math.max(0, Math.round(value))) };
+                                                onConfigChange({ oupAdvancedGaps: next });
+                                            }}
+                                            min={0}
+                                            max={9}
+                                            step={1}
+                                        />
+                                    )}
+                                    {i >= 3 && (
+                                        <button
+                                            type='button'
+                                            className='dtl__reset-btn'
+                                            style={{ height: 'fit-content', marginTop: '20px' }}
+                                            onClick={() => {
+                                                const next = config.oupAdvancedGaps.filter((_, j) => j !== i);
+                                                onConfigChange({ oupAdvancedGaps: next });
+                                            }}
+                                        >
+                                            − Remove R{i + 1}→R{i + 2}
+                                        </button>
+                                    )}
+                                </div>
+                            ))}
+                            {config.oupAdvancedGaps.length < 8 && (
+                                <button
+                                    type='button'
+                                    className='dtl__start-btn'
+                                    style={{ marginTop: '8px', fontSize: '13px', padding: '4px 12px' }}
+                                    onClick={() => {
+                                        const next = [...config.oupAdvancedGaps, {
+                                            enabled: true,
+                                            maxGap: 0.3,
+                                            directionCheck: 'none' as const,
+                                            directionBoundary: 5,
+                                        }];
+                                        onConfigChange({ oupAdvancedGaps: next });
+                                    }}
+                                >
+                                    + Add R{config.oupAdvancedGaps.length + 1}→R{config.oupAdvancedGaps.length + 2} Gap Pair
+                                </button>
+                            )}
+                        </div>
+                    )}
                     <NumberField
                         label='Maximum Total Runs'
                         hint='Back-to-back execution stops at this many runs (default 4)'
