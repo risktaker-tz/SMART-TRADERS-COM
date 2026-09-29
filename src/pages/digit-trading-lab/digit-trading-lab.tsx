@@ -306,6 +306,14 @@ import {
     evaluateDiffersQualification,
     sortDiffersScannerResults,
 } from './differs-tool-engine';
+import {
+    buildOupScannerResult,
+    detectOupEntryTrigger,
+    evaluateOupQualification,
+    OupScannerResult,
+    OupSequencePlan,
+    sortOupScannerResults,
+} from './advanced-over-under-pro-tool-engine';
 import './digit-trading-lab.scss';
 
 // --------------- Types ---------------
@@ -326,6 +334,14 @@ const MATCHES_MARKET_GROUP_OPTIONS = [
 // (crash_boom, range_break_indices, step_indices, forex_basket,
 // commodity_basket) are not Differs-compatible and must be excluded.
 const DIFFERS_ALLOWED_MARKET_GROUPS = new Set(
+    MATCHES_MARKET_GROUP_OPTIONS.map(option => option.value),
+);
+
+// The set of market groups shown in the Advanced Over & Under Pro Tool's
+// "Markets to Monitor" UI. Same 4 groups as the Differs Tool — these are
+// the only groups compatible with the DIGITOVER/DIGITUNDER contracts used
+// by the OUP execution path.
+const ADVANCED_OVER_UNDER_PRO_ALLOWED_MARKET_GROUPS = new Set(
     MATCHES_MARKET_GROUP_OPTIONS.map(option => option.value),
 );
 
@@ -695,6 +711,7 @@ const DigitTradingLabInner = () => {
         rise_fall_tool: { expiryEpoch: null, isTicks: true },
         only_ups_downs: { expiryEpoch: null, isTicks: true },
         strategy_builder: { expiryEpoch: null, isTicks: true },
+        advanced_over_under_pro: { expiryEpoch: null, isTicks: true },
     });
     // Force re-render every second for countdown by ticking a dummy state off server_time
     const [, setCountdownTick] = useState(0);
@@ -745,6 +762,13 @@ const DigitTradingLabInner = () => {
     const [differsScannerStatus, setDiffersScannerStatus] = useState<'idle' | 'loading' | 'scanning'>('idle');
     const [differsScannerSelection, setDiffersScannerSelection] = useState<MatchesScannerSelection | null>(null);
     const [differsScannerConnectionRevision, setDiffersScannerConnectionRevision] = useState(0);
+    // Advanced Over & Under Pro Tool — surgical sibling of the Differs Tool.
+    // The scanner state is isolated under the `oup*` prefix; the Differs
+    // Tool's state is never read or written by the OUP Tool.
+    const [oupScannerResults, setOupScannerResults] = useState<OupScannerResult[]>([]);
+    const [oupScannerStatus, setOupScannerStatus] = useState<'idle' | 'loading' | 'scanning'>('idle');
+    const [oupScannerSelection, setOupScannerSelection] = useState<MatchesScannerSelection | null>(null);
+    const [oupScannerConnectionRevision, setOupScannerConnectionRevision] = useState(0);
     const [overUnderScannerResults, setOverUnderScannerResults] = useState<OverUnderScannerResult[]>([]);
     const [overUnderScannerStatus, setOverUnderScannerStatus] = useState<'idle' | 'loading' | 'scanning'>('idle');
     const [overUnderScannerSelection, setOverUnderScannerSelection] = useState<OverUnderScannerSelection | null>(null);
@@ -772,6 +796,7 @@ const DigitTradingLabInner = () => {
         rise_fall_tool: { ...DEFAULT_SESSION },
         only_ups_downs: { ...DEFAULT_SESSION },
         strategy_builder: { ...DEFAULT_SESSION },
+        advanced_over_under_pro: { ...DEFAULT_SESSION },
     });
 
     // ── Refs to avoid stale closures ──
@@ -801,6 +826,7 @@ const DigitTradingLabInner = () => {
         rise_fall_tool: -1,
         only_ups_downs: -1,
         strategy_builder: -1,
+        advanced_over_under_pro: -1,
     });
     const fastTriggerRevisionRef = useRef<Record<DigitContractType, number>>({
         over_under: 0,
@@ -815,6 +841,7 @@ const DigitTradingLabInner = () => {
         rise_fall_tool: 0,
         only_ups_downs: 0,
         strategy_builder: 0,
+        advanced_over_under_pro: 0,
     });
     const fixedEntrySmartStateRef = useRef<Partial<Record<DigitContractType, FixedEntrySmartState>>>({});
     const fixedEntryManualRevisionRef = useRef<Partial<Record<DigitContractType, number>>>({});
@@ -843,6 +870,7 @@ const DigitTradingLabInner = () => {
         rise_fall_tool: false,
         only_ups_downs: false,
         strategy_builder: false,
+        advanced_over_under_pro: false,
     });
     const continuousRecoveryAnalysisPendingRef = useRef<Record<DigitContractType, boolean>>({
         over_under: false,
@@ -857,6 +885,7 @@ const DigitTradingLabInner = () => {
         rise_fall_tool: false,
         only_ups_downs: false,
         strategy_builder: false,
+        advanced_over_under_pro: false,
     });
     const continuousRecoveryAnalysisRevisionRef = useRef<Record<DigitContractType, number>>({
         over_under: -1,
@@ -871,6 +900,7 @@ const DigitTradingLabInner = () => {
         rise_fall_tool: -1,
         only_ups_downs: -1,
         strategy_builder: -1,
+        advanced_over_under_pro: -1,
     });
     const continuousStrategyExecutionRef = useRef<ContinuousStrategyExecution | null>(null);
     // Incremented on stay-on-winner loss to force the scanner useEffect to restart
@@ -899,6 +929,7 @@ const DigitTradingLabInner = () => {
         rise_fall_tool: 0,
         only_ups_downs: 0,
         strategy_builder: 0,
+        advanced_over_under_pro: 0,
     });
     const strategyNextEligibleAtRef = useRef<Record<string, number>>({});
     const strategyLastTradeTickRef = useRef<Record<string, number>>({});
@@ -964,6 +995,7 @@ const DigitTradingLabInner = () => {
         gap_pattern_ranking: null,
         even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
+        advanced_over_under_pro: null,
     });
 
     // Running loop refs per contract type
@@ -974,6 +1006,7 @@ const DigitTradingLabInner = () => {
         gap_pattern_ranking: false,
         even_odd: false, matches_differs: false, matches_tool: false, differs_tool: false, rise_fall: false, rise_fall_tool: false, only_ups_downs: false,
         strategy_builder: false,
+        advanced_over_under_pro: false,
     });
 
     const runGenerationRef = useRef<Record<DigitContractType, number>>({
@@ -983,6 +1016,7 @@ const DigitTradingLabInner = () => {
         gap_pattern_ranking: 0,
         even_odd: 0, matches_differs: 0, matches_tool: 0, differs_tool: 0, rise_fall: 0, rise_fall_tool: 0, only_ups_downs: 0,
         strategy_builder: 0,
+        advanced_over_under_pro: 0,
     });
     const runSequenceRef = useRef(0);
     const runContextRef = useRef<Record<DigitContractType, TradingLabRunContext | null>>({
@@ -992,6 +1026,7 @@ const DigitTradingLabInner = () => {
         gap_pattern_ranking: null,
         even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
+        advanced_over_under_pro: null,
     });
     const isRunActive = useCallback((ct: DigitContractType, generation: number, runId?: string) => {
         const context = runContextRef.current[ct];
@@ -1007,6 +1042,7 @@ const DigitTradingLabInner = () => {
         gap_pattern_ranking: null,
         even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
+        advanced_over_under_pro: null,
     });
     const nextTradeDueAtRef = useRef<Record<DigitContractType, number | null>>({
         over_under: null,
@@ -1015,6 +1051,7 @@ const DigitTradingLabInner = () => {
         gap_pattern_ranking: null,
         even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
+        advanced_over_under_pro: null,
     });
     const runIntervalsRef = useRef<Record<DigitContractType, Set<ReturnType<typeof setInterval>>>>({
         over_under: new Set(),
@@ -1023,6 +1060,7 @@ const DigitTradingLabInner = () => {
         gap_pattern_ranking: new Set(),
         even_odd: new Set(), matches_differs: new Set(), matches_tool: new Set(), differs_tool: new Set(), rise_fall: new Set(), rise_fall_tool: new Set(),
         only_ups_downs: new Set(), strategy_builder: new Set(),
+        advanced_over_under_pro: new Set(),
     });
 
     const fireTradeRef = useRef<(ct: DigitContractType, generation: number) => void>(() => {});
@@ -1056,6 +1094,7 @@ const DigitTradingLabInner = () => {
         gap_pattern_ranking: false,
         even_odd: false, matches_differs: false, matches_tool: false, differs_tool: false, rise_fall: false, rise_fall_tool: false, only_ups_downs: false,
         strategy_builder: false,
+        advanced_over_under_pro: false,
     });
     const purchaseInFlightRunIdRef = useRef<Record<DigitContractType, string | null>>({
         over_under: null,
@@ -1064,6 +1103,7 @@ const DigitTradingLabInner = () => {
         gap_pattern_ranking: null,
         even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
+        advanced_over_under_pro: null,
     });
 
     // Fast mode is driven by fresh websocket quotes. Each quote may open at
@@ -1098,6 +1138,7 @@ const DigitTradingLabInner = () => {
         gap_pattern_ranking: null,
         even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
+        advanced_over_under_pro: null,
     });
     // For auto-mode: stores the resolved { symbol, barrier } when condition triggers
     const autoConditionResultRef = useRef<{ symbol: string; barrier: number } | null>(null);
@@ -1135,6 +1176,22 @@ const DigitTradingLabInner = () => {
     // use it to allow that one extra run. Reset on startTrading (new
     // cycle) and stopTrading (manual stop / cycle end).
     const differsFinalLossRecoveryPendingRef = useRef(false);
+    // ── Advanced Over & Under Pro Tool scanner state — surgical sibling
+    //   of the Differs Tool. All refs are isolated under the `oup*`
+    //   prefix; the Differs Tool's differs* refs are never read or
+    //   written by the OUP Tool. ──
+    const oupScannerCleanupRef = useRef<() => void>(() => {});
+    const oupScannerRecalculateRef = useRef<() => void>(() => {});
+    const oupScannerDataRef = useRef<Record<string, MatchesScannerSelection>>({});
+    const oupScannerSelectedSymbolRef = useRef<string | null>(null);
+    const oupSequenceAttemptsRef = useRef(0);
+    const oupLastTriggerRevisionRef = useRef(-1);
+    const oupSequencePlanRef = useRef<OupSequencePlan | null>(null);
+    const oupScannerTickAtBySymbolRef = useRef<Record<string, number>>({});
+    const oupPreviousTickDigitRef = useRef<number | null>(null);
+    const oupDisconnectedRef = useRef(false);
+    // Final-loss recovery for OUP — same single-extra-run rule as Differs.
+    const oupFinalLossRecoveryPendingRef = useRef(false);
     const overUnderScannerCleanupRef = useRef<() => void>(() => {});
     const overUnderScannerRecalculateRef = useRef<() => void>(() => {});
     const overUnderScannerDataRef = useRef<Record<string, OverUnderScannerSelection>>({});
@@ -1859,6 +1916,338 @@ const DigitTradingLabInner = () => {
         differsScannerRecalculateRef.current();
     }, [
         configs.differs_tool.differsMaximumGap,
+    ]);
+
+    // ── Advanced Over & Under Pro Tool scanner — surgical sibling of the
+    //   Differs Tool scanner. Lifecycle is identical (history fetch + tick
+    //   subscribe + debounced publish + cleanup on unmount/contractType
+    //   switch/scan disable). The only differences are:
+    //     - result type is `OupScannerResult` (qualified + side + 4 ranks +
+    //       3 gaps)
+    //     - recalculation triggers on `oupMaximumGap` change
+    //     - on each live tick, updates the per-market previous-tick digit
+    //       used by the OUP directional reappearance entry trigger
+    //   Reuses `MatchesScannerMarketState` / `MatchesScannerSelection` /
+    //   `readFreshMatchesLiveTick` / `isMatchesScannerMarketEnabled` /
+    //   `filterMatchesScannerMarkets` / `getMatchesScannerMarketGroup` /
+    //   `createMatchesDistributionFromCounts` — these are pure data helpers
+    //   with no Matches-specific coupling.
+    const oupScannerEnabled = configs.advanced_over_under_pro.oupScannerEnabled;
+    const oupScannerMarketGroups = configs.advanced_over_under_pro.oupScannerMarketGroups;
+    const oupScannerMarkets = configs.advanced_over_under_pro.oupScannerMarkets;
+
+    useEffect(() => {
+        oupScannerCleanupRef.current();
+        oupScannerCleanupRef.current = () => {};
+        oupScannerDataRef.current = {};
+        setOupScannerResults([]);
+        oupPreviousTickDigitRef.current = null;
+
+        if (contractType !== 'advanced_over_under_pro') {
+            oupScannerSelectedSymbolRef.current = null;
+            setOupScannerSelection(null);
+            setOupScannerStatus('idle');
+            return;
+        }
+
+        if (!oupScannerEnabled || !api_base?.api) {
+            oupScannerSelectedSymbolRef.current = null;
+            setOupScannerSelection(null);
+            setOupScannerStatus('idle');
+            return;
+        }
+
+        let active = true;
+        let publishTimer: ReturnType<typeof setTimeout> | null = null;
+        const states: MatchesScannerMarketState[] = [];
+        const statesBySymbol = new Map<string, MatchesScannerMarketState>();
+        // Per-market previous-tick digit, used by the OUP directional
+        // reappearance entry trigger. Maintained inside the effect so it
+        // stays in sync with the scanner's own tick stream (independent
+        // of the live chart's stream that fireTrade reads via `digitsRef`).
+        const previousDigitBySymbol = new Map<string, number | null>();
+        const resultMap = new Map<string, OupScannerResult>();
+        let messageSubscription: { unsubscribe?: () => void } | null = null;
+        const requiredSampleSize = Math.max(1, Math.round(tickCount));
+        oupScannerTickAtBySymbolRef.current = {};
+        setOupScannerStatus('loading');
+
+        const publish = () => {
+            if (!active || publishTimer) return;
+            publishTimer = setTimeout(() => {
+                publishTimer = null;
+                if (!active) return;
+                setOupScannerResults(sortOupScannerResults(Array.from(resultMap.values())));
+                const selectedSymbol = oupScannerSelectedSymbolRef.current;
+                const selectedData = selectedSymbol ? oupScannerDataRef.current[selectedSymbol] : null;
+                if (selectedData) {
+                    setOupScannerSelection(previous => previous?.symbol === selectedData.symbol
+                        && previous.snapshot.revision === selectedData.snapshot.revision
+                        ? previous
+                        : selectedData);
+                }
+            }, 150);
+        };
+
+        const updateResult = (state: MatchesScannerMarketState) => {
+            const snapshot = createMatchesDistributionFromCounts(
+                state.counts,
+                state.digits.length,
+                state.revision,
+                Date.now(),
+            );
+            const selection: MatchesScannerSelection = {
+                symbol: state.symbol,
+                snapshot,
+                lastDigit: state.digits[state.digits.length - 1] ?? null,
+                recentDigits: state.digits.slice(-10),
+            };
+            oupScannerDataRef.current[state.symbol] = selection;
+            if (oupScannerSelectedSymbolRef.current === state.symbol) {
+                setOupScannerSelection(selection);
+            }
+            const result = buildOupScannerResult(
+                state.symbol,
+                state.displayName,
+                snapshot,
+                configsRef.current.advanced_over_under_pro.oupMaximumGap,
+                requiredSampleSize,
+            );
+            if (result) resultMap.set(state.symbol, result);
+            else resultMap.delete(state.symbol);
+            publish();
+        };
+
+        const appendDigit = (state: MatchesScannerMarketState, digit: number) => {
+            state.digits.push(digit);
+            state.counts[digit] += 1;
+            if (state.digits.length > requiredSampleSize) {
+                const removed = state.digits.shift();
+                if (removed !== undefined) state.counts[removed] = Math.max(0, state.counts[removed] - 1);
+            }
+            state.revision += 1;
+            updateResult(state);
+            // LIVE DRIFT UNARMING: if this tick just caused the currently
+            // armed market to drift outside the configured gap tolerance
+            // OR lost its directional side, unarm it IMMEDIATELY — on
+            // this same tick, before any trade can be scheduled. This
+            // enforces the invariant:
+            //   armedMarket === null OR armedMarket is currently qualified.
+            // The check uses the JUST-COMPUTED result from updateResult
+            // (which calls buildOupScannerResult with the current live
+            // snapshot and the current configured tolerance), so it is
+            // authoritative — not stale, not debounced.
+            if (oupScannerSelectedSymbolRef.current === state.symbol) {
+                // Only disarm on drift in the PRE-EXECUTION phase — before
+                // any trade has been placed. Once the first trade fires,
+                // oupSequencePlanRef is set (continuous mode) or a
+                // purchase is in flight / settlement pending (conditions
+                // mode). In that state the execution lock owns the market
+                // and the drift check must NOT fire.
+                const executionStarted = oupSequencePlanRef.current !== null
+                    || purchaseInFlightRef.current.advanced_over_under_pro
+                    || sessionsRef.current.advanced_over_under_pro.isWaitingForSettlement;
+                if (!executionStarted) {
+                    const justBuilt = resultMap.get(state.symbol);
+                    const stillQualified = justBuilt ? justBuilt.qualified : false;
+                    if (!stillQualified) {
+                        oupScannerSelectedSymbolRef.current = null;
+                        setOupScannerSelection(null);
+                        oupSequencePlanRef.current = null;
+                        oupPreviousTickDigitRef.current = null;
+                        oupLastTriggerRevisionRef.current = -1;
+                        return;
+                    }
+                }
+            }
+            // Stale Callback Protection: only the currently armed
+            // candidate can schedule an OUP trade. Ticks from any other
+            // market update that market's scanner state for ranking
+            // purposes but CANNOT trigger a purchase, CANNOT update
+            // the active trigger state, and CANNOT alter the active
+            // execution market.
+            if (
+                oupScannerSelectedSymbolRef.current === state.symbol
+                && runningLoopRef.current.advanced_over_under_pro
+                && !oupSequencePlanRef.current
+                && !purchaseInFlightRef.current.advanced_over_under_pro
+                && !sessionsRef.current.advanced_over_under_pro.isWaitingForSettlement
+            ) {
+                scheduleTrade('advanced_over_under_pro', runGenerationRef.current.advanced_over_under_pro, 0);
+            }
+        };
+
+        const acceptTick = (state: MatchesScannerMarketState, tick: any) => {
+            if (!active || tick?.quote === undefined) return;
+            const epoch = Number(tick.epoch);
+            const digit = extractRawDigit(tick.quote, state.decimalPlaces);
+            if (digit === null) return;
+            if (Number.isFinite(epoch)) state.lastTickEpoch = epoch;
+            oupScannerTickAtBySymbolRef.current[state.symbol] = Date.now();
+            // Stale Callback Protection: only the currently armed
+            // candidate can update the OUP entry-trigger state. Ticks
+            // from any other market still update that market's scanner
+            // state for ranking purposes, but CANNOT update
+            // `oupPreviousTickDigitRef` (which fireTrade reads to detect
+            // the directional reappearance). This guard is what makes
+            // the atomic handoff safe — once `selectOupScannerMarket`
+            // flips `oupScannerSelectedSymbolRef.current` to the new
+            // market, any in-flight tick from the old market is
+            // silently ignored for trigger purposes.
+            const isArmed = oupScannerSelectedSymbolRef.current === state.symbol;
+            if (isArmed) {
+                oupPreviousTickDigitRef.current =
+                    previousDigitBySymbol.has(state.symbol)
+                        ? previousDigitBySymbol.get(state.symbol) ?? null
+                        : null;
+                previousDigitBySymbol.set(state.symbol, digit);
+            }
+            appendDigit(state, digit);
+        };
+
+        const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
+        const eligibleMarkets = filterMatchesScannerMarkets(digitMarkets, market => {
+            const metadata = activeSymbols.find(symbol => symbol.symbol === market.symbol) || market;
+            // Exclude markets whose group is not in the 4 allowed groups
+            // shown in the OUP Tool's "Markets to Monitor" UI.
+            const group = getMatchesScannerMarketGroup(metadata);
+            if (!ADVANCED_OVER_UNDER_PRO_ALLOWED_MARKET_GROUPS.has(group)) return false;
+            return isMatchesScannerMarketEnabled(metadata, oupScannerMarketGroups, oupScannerMarkets);
+        });
+        const eligibleSymbols = new Set(eligibleMarkets.map(market => market.symbol));
+        if (
+            oupScannerSelectedSymbolRef.current
+            && !eligibleSymbols.has(oupScannerSelectedSymbolRef.current)
+        ) {
+            oupScannerSelectedSymbolRef.current = null;
+            setOupScannerSelection(null);
+            oupPreviousTickDigitRef.current = null;
+        }
+
+        const subscribeMarket = async (market: { symbol: string; display_name: string }) => {
+            if (!active || !api_base?.api) return;
+            oupScannerTickAtBySymbolRef.current[market.symbol] = Date.now();
+            try {
+                const history: any = await api_base.api.send({
+                    ticks_history: market.symbol,
+                    end: 'latest',
+                    style: 'ticks',
+                    count: requiredSampleSize,
+                    adjust_start_time: 1,
+                });
+                if (!active || history?.error) return;
+                const rawPrecision = history?.pip_size
+                    ?? history?.history?.pip_size
+                    ?? (api_base?.pip_sizes as Record<string, number>)?.[market.symbol];
+                const parsedPrecision = Number(rawPrecision);
+                const decimalPlaces = Number.isInteger(parsedPrecision) && parsedPrecision >= 0 ? parsedPrecision : 2;
+                const prices: Array<number | string> = (history?.history?.prices || []).slice(-requiredSampleSize);
+                const digits = prices
+                    .map(quote => extractRawDigit(quote, decimalPlaces))
+                    .filter((digit): digit is number => digit !== null);
+                const counts = new Array(10).fill(0) as number[];
+                digits.forEach(digit => { counts[digit] += 1; });
+                const times: number[] = (history?.history?.times || []).map((epoch: unknown) => Number(epoch));
+                const latestEpoch = times[times.length - 1];
+                const state: MatchesScannerMarketState = {
+                    symbol: market.symbol,
+                    displayName: market.display_name,
+                    digits,
+                    counts,
+                    decimalPlaces,
+                    revision: 1,
+                    lastTickEpoch: Number.isFinite(latestEpoch) ? latestEpoch : null,
+                    subscriptionId: null,
+                };
+                states.push(state);
+                statesBySymbol.set(state.symbol, state);
+                oupScannerTickAtBySymbolRef.current[state.symbol] = Date.now();
+                updateResult(state);
+
+                const subscription: any = await api_base.api.send({ ticks: market.symbol, subscribe: 1 });
+                const subscriptionId: string | null = subscription?.subscription?.id || null;
+                if (!active || subscription?.error) {
+                    if (subscriptionId) void api_base.api.send({ forget: subscriptionId });
+                    return;
+                }
+                state.subscriptionId = subscriptionId;
+
+                const initialTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, subscription);
+                if (initialTick) {
+                    if (initialTick.subscriptionId) state.subscriptionId = initialTick.subscriptionId;
+                    acceptTick(state, initialTick.tick);
+                }
+            } catch {
+                // One unavailable market must not interrupt the other scanner workers.
+            }
+        };
+
+        const start = async () => {
+            messageSubscription = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
+                if (!active || data?.msg_type !== 'tick') return;
+                const symbol = data?.tick?.symbol || data?.echo_req?.ticks;
+                if (typeof symbol !== 'string') return;
+                const state = statesBySymbol.get(symbol);
+                if (!state) return;
+                const liveTick = readFreshMatchesLiveTick(state.symbol, state.lastTickEpoch, data);
+                if (!liveTick) return;
+                if (liveTick.subscriptionId) state.subscriptionId = liveTick.subscriptionId;
+                acceptTick(state, liveTick.tick);
+            }) || null;
+            const concurrency = 4;
+            for (let index = 0; index < eligibleMarkets.length && active; index += concurrency) {
+                await Promise.all(eligibleMarkets.slice(index, index + concurrency).map(subscribeMarket));
+            }
+            if (active) setOupScannerStatus('scanning');
+        };
+
+        const cleanup = () => {
+            if (!active) return;
+            active = false;
+            if (publishTimer) clearTimeout(publishTimer);
+            publishTimer = null;
+            messageSubscription?.unsubscribe?.();
+            messageSubscription = null;
+            states.forEach(state => {
+                if (state.subscriptionId && api_base?.api) {
+                    try {
+                        void Promise.resolve(api_base.api.send({ forget: state.subscriptionId })).catch(() => undefined);
+                    } catch {
+                        /* best effort */
+                    }
+                }
+                state.subscriptionId = null;
+                state.digits.length = 0;
+            });
+            states.length = 0;
+            statesBySymbol.clear();
+            previousDigitBySymbol.clear();
+            resultMap.clear();
+            oupScannerTickAtBySymbolRef.current = {};
+            oupScannerDataRef.current = {};
+            oupPreviousTickDigitRef.current = null;
+            oupScannerRecalculateRef.current = () => {};
+        };
+
+        oupScannerCleanupRef.current = cleanup;
+        oupScannerRecalculateRef.current = () => states.forEach(updateResult);
+        void start();
+        return cleanup;
+    }, [
+        contractType,
+        digitMarkets,
+        oupScannerEnabled,
+        oupScannerConnectionRevision,
+        oupScannerMarketGroups,
+        oupScannerMarkets,
+        scheduleTrade,
+        tickCount,
+    ]);
+
+    useEffect(() => {
+        oupScannerRecalculateRef.current();
+    }, [
+        configs.advanced_over_under_pro.oupMaximumGap,
     ]);
 
     const overUnderAutoScan = configs.over_under_tool.overUnderAutoScan;
@@ -2711,6 +3100,41 @@ const DigitTradingLabInner = () => {
         }
     }, [chart_store]);
 
+    // Advanced Over & Under Pro Tool — surgical sibling of
+    // `selectDiffersScannerMarket`. Only qualified markets (Strong Over
+    // or Strong Under) are eligible for auto-execution; the scanner's
+    // side resolution drives the prediction ('over' | 'under') passed
+    // to fireTrade via oupSequencePlanRef.
+    const selectOupScannerMarket = useCallback((result: OupScannerResult) => {
+        // Guard: don't re-arm if execution has already started (a trade
+        // has been placed). This allows re-arming during the pre-execution
+        // arming phase (when startTrading was called but no trade has
+        // fired yet) — which is exactly when the drift-unarming logic
+        // needs to hand off to a new candidate.
+        const executionStarted = oupSequencePlanRef.current !== null
+            || purchaseInFlightRef.current.advanced_over_under_pro
+            || sessionsRef.current.advanced_over_under_pro.isWaitingForSettlement;
+        if (executionStarted) return;
+        oupScannerSelectedSymbolRef.current = result.symbol;
+        const selectedData = oupScannerDataRef.current[result.symbol];
+        if (selectedData) setOupScannerSelection(selectedData);
+        manualSymbolRef.current = result.symbol;
+        selectedMarketSymbolRef.current = result.symbol;
+        setSelectedMarketSymbol(result.symbol);
+        oupLastTriggerRevisionRef.current = -1;
+        oupSequenceAttemptsRef.current = 0;
+        oupSequencePlanRef.current = null;
+        oupPreviousTickDigitRef.current = null;
+        chart_store?.onSymbolChange(result.symbol);
+        if (
+            result.qualified
+            && configsRef.current.advanced_over_under_pro.oupScannerAutoExecute
+            && !runningLoopRef.current.advanced_over_under_pro
+        ) {
+            startTradingRef.current('advanced_over_under_pro');
+        }
+    }, [chart_store]);
+
     const selectOverUnderScannerResult = useCallback(
         (result: OverUnderScannerResult) => {
             if (configsRef.current.over_under_tool.overUnderAutoPurchase) return;
@@ -2914,6 +3338,100 @@ const DigitTradingLabInner = () => {
         configs.differs_tool.differsScannerEnabled,
         differsScannerResults,
         selectDiffersScannerMarket,
+    ]);
+
+    // Advanced Over & Under Pro Tool — surgical sibling of the Differs
+    // Tool auto-execute effect. ALWAYS arm the current TOP-QUALIFIED
+    // market candidate. If the previously selected market is no longer
+    // the top-qualified candidate (either because it became unqualified
+    // OR because another market now has a smaller total gap), perform
+    // an atomic handoff (same as Differs). The OUP-specific addition:
+    // the `oupDirection` config ('over' | 'under' | 'both') filters which
+    // qualified sides are eligible for arming. 'both' (default) arms
+    // either side; 'over' only arms Strong Over markets; 'under' only
+    // arms Strong Under markets.
+    useEffect(() => {
+        const config = configs.advanced_over_under_pro;
+        if (
+            contractType !== 'advanced_over_under_pro'
+            || !config.oupScannerEnabled
+            || !config.oupScannerAutoExecute
+        ) return;
+
+        // Once execution has STARTED (at least one trade placed), the
+        // locked execution market remains active until the existing
+        // loss → recovery → unlock cycle completes. Scanner ranking
+        // changes do NOT interrupt execution.
+        const executionStarted = oupSequencePlanRef.current !== null
+            || purchaseInFlightRef.current.advanced_over_under_pro
+            || sessionsRef.current.advanced_over_under_pro.isWaitingForSettlement;
+        if (executionStarted) return;
+
+        // Determine the current TOP-QUALIFIED candidate. Filter by the
+        // user's `oupDirection` preference so the arming only picks
+        // markets matching the configured side.
+        const directionAllows = (side: 'over' | 'under' | null) => {
+            if (!side) return false;
+            if (config.oupDirection === 'both') return true;
+            return side === config.oupDirection;
+        };
+        const topQualified = oupScannerResults.find(
+            result => result.qualified && directionAllows(result.side),
+        );
+
+        const selectedSymbol = oupScannerSelectedSymbolRef.current;
+        const selectedResult = selectedSymbol
+            ? oupScannerResults.find(result => result.symbol === selectedSymbol)
+            : null;
+
+        if (
+            purchaseInFlightRef.current.advanced_over_under_pro
+            || sessionsRef.current.advanced_over_under_pro.isWaitingForSettlement
+        ) return;
+
+        // Qualification-drift fix: if the currently armed market is no
+        // longer qualified (its gaps drifted outside the configured
+        // threshold, lost its directional side, OR fell out of the
+        // scanner results entirely), unarm it immediately.
+        const armedStillQualified = selectedResult
+            ? (selectedResult.qualified && directionAllows(selectedResult.side))
+            : false;
+        if (selectedSymbol && !armedStillQualified) {
+            oupScannerSelectedSymbolRef.current = null;
+            setOupScannerSelection(null);
+            oupSequencePlanRef.current = null;
+            oupPreviousTickDigitRef.current = null;
+            oupLastTriggerRevisionRef.current = -1;
+        }
+
+        if (!topQualified) {
+            // No qualified market matching the configured direction.
+            // The scanner waits per its existing lifecycle.
+            return;
+        }
+
+        // STABILITY RULE: if the currently armed market is still
+        // qualified (and still matches the configured direction), KEEP
+        // it armed — even if another market now has a smaller total
+        // gap. This prevents subscription churn / blinking. The armed
+        // market only gets unarmed and replaced when it actually drifts
+        // outside the tolerance (handled by the armedStillQualified
+        // check + the appendDigit drift check in the scanner effect).
+        if (selectedSymbol && armedStillQualified) {
+            if (!runningLoopRef.current.advanced_over_under_pro) startTradingRef.current('advanced_over_under_pro');
+            return;
+        }
+
+        // The armed market is NOT qualified (or nothing is armed). Arm
+        // the current top-qualified candidate.
+        selectOupScannerMarket(topQualified);
+    }, [
+        contractType,
+        configs.advanced_over_under_pro.oupScannerAutoExecute,
+        configs.advanced_over_under_pro.oupScannerEnabled,
+        configs.advanced_over_under_pro.oupDirection,
+        oupScannerResults,
+        selectOupScannerMarket,
     ]);
 
     useEffect(() => {
@@ -3844,7 +4362,7 @@ const DigitTradingLabInner = () => {
             strategiesRef.current,
             strategyExecutionSettingsRef.current,
         ).some(strategy => strategy.conditionGroups.some(group => (group.tradeActions?.length || 0) > 1));
-        const canOverlapContracts = ct === 'matches_tool' || ct === 'over_under_tool' || ct === 'even_odd_tool' || ct === 'differs_tool'
+        const canOverlapContracts = ct === 'matches_tool' || ct === 'over_under_tool' || ct === 'even_odd_tool' || ct === 'differs_tool' || ct === 'advanced_over_under_pro'
             ? false
             : ct === 'strategy_builder'
                 ? isMultipleStrategies || (
@@ -4177,6 +4695,99 @@ const DigitTradingLabInner = () => {
                         symbol: tradeSymbol,
                         barrierDigit: evaluation.leastDigit,
                         rankedBarrierResolved: false,
+                    };
+                }
+            }
+        }
+
+        // Advanced Over & Under Pro Tool — surgical sibling of the
+        // Differs Tool. Uses the Matches Tool's scanner snapshot
+        // format (`MatchesScannerSelection`) so it can share the same
+        // history-fetch + tick-subscribe infrastructure. The trigger is
+        // the OUP directional reappearance:
+        //   - Strong Over (qualified side 'over'): previousDigit < 5
+        //     (lower-side setup) AND latestDigit === rank1.digit
+        //     (reappearance at the 1st-most upper-side digit).
+        //   - Strong Under (qualified side 'under'): previousDigit > 4
+        //     (upper-side setup) AND latestDigit === rank1.digit.
+        // The barrier (purchase threshold) is oupOverBarrier for the
+        // 'over' side and oupUnderBarrier for the 'under' side — these
+        // are user-configurable (default Over 2, Under 7). The
+        // `oupDirection` config filters which qualified sides are
+        // eligible for arming (only applied during the initial arming
+        // phase by the auto-execute effect; once a plan is locked the
+        // side is fixed).
+        if (ct === 'advanced_over_under_pro') {
+            // Pre-purchase guard: prevent exceeding the configured
+            // maximum runs. The ONE exception is the final-loss recovery
+            // run (same rule as Differs).
+            const maxRuns = Math.max(1, config.oupMaximumRuns);
+            if (
+                oupSequenceAttemptsRef.current >= maxRuns
+                && !oupFinalLossRecoveryPendingRef.current
+            ) return;
+            const lockedPlan = isContinuous ? oupSequencePlanRef.current : null;
+            // Stale Callback Protection: in the INITIAL arming phase,
+            // only the currently armed candidate may purchase. In
+            // continuous mode with a locked plan, the locked execution
+            // market remains active until the existing loss → recovery
+            // → unlock cycle completes.
+            if (!lockedPlan && oupScannerSelectedSymbolRef.current !== tradeSymbol) {
+                if (!isFast) scheduleTrade(ct, generation, 100);
+                return;
+            }
+            if (lockedPlan) {
+                tradeSymbol = lockedPlan.symbol;
+                currentBarrier = lockedPlan.barrierDigit;
+                rankedBarrierResolved = lockedPlan.rankedBarrierResolved;
+                prediction = lockedPlan.prediction;
+            } else {
+                const scannerData = oupScannerDataRef.current[tradeSymbol];
+                const useScannerSnapshot = oupScannerSelectedSymbolRef.current === tradeSymbol
+                    && scannerData?.snapshot.sampleSize >= Math.max(1, tickCount);
+                const snapshot = useScannerSnapshot
+                    ? scannerData.snapshot
+                    : createMatchesDistribution(digitsRef.current, tickCount, quoteRevisionRef.current, Date.now());
+                const latestDigit = useScannerSnapshot
+                    ? scannerData.lastDigit
+                    : digitsRef.current[digitsRef.current.length - 1] ?? null;
+                const revision = useScannerSnapshot ? scannerData.snapshot.revision : quoteRevisionRef.current;
+                const evaluation = evaluateOupQualification(snapshot, config.oupMaximumGap);
+                const previousDigit = oupPreviousTickDigitRef.current;
+                // Direction filter: respect the user's `oupDirection`
+                // preference during the initial arming phase. Once a
+                // plan is locked the side is fixed and the filter is
+                // not re-applied.
+                const directionAllows = (side: 'over' | 'under' | null) => {
+                    if (!side) return false;
+                    if (config.oupDirection === 'both') return true;
+                    return side === config.oupDirection;
+                };
+                // Stale-data protection: every guard must pass.
+                if (
+                    !evaluation
+                    || !evaluation.qualified
+                    || !directionAllows(evaluation.side)
+                    || snapshot.sampleSize < Math.max(1, tickCount)
+                    || latestDigit === null
+                    || revision <= oupLastTriggerRevisionRef.current
+                    || !detectOupEntryTrigger(latestDigit, previousDigit, evaluation.rank1.digit, evaluation.side)
+                ) {
+                    if (!isFast) scheduleTrade(ct, generation, 100);
+                    return;
+                }
+                oupLastTriggerRevisionRef.current = revision;
+                prediction = evaluation.side;
+                currentBarrier = evaluation.side === 'over'
+                    ? config.oupOverBarrier
+                    : config.oupUnderBarrier;
+                rankedBarrierResolved = false;
+                if (isContinuous) {
+                    oupSequencePlanRef.current = {
+                        symbol: tradeSymbol,
+                        barrierDigit: currentBarrier,
+                        rankedBarrierResolved: false,
+                        prediction: evaluation.side,
                     };
                 }
             }
@@ -4699,6 +5310,7 @@ const DigitTradingLabInner = () => {
 
         if (ct === 'matches_tool') matchesSequenceAttemptsRef.current += 1;
         if (ct === 'differs_tool') differsSequenceAttemptsRef.current += 1;
+        if (ct === 'advanced_over_under_pro') oupSequenceAttemptsRef.current += 1;
         if (ct === 'over_under_tool' && config.overUnderAutoPurchase) {
             overUnderAutomationRef.current = {
                 ...overUnderAutomationRef.current,
@@ -5351,6 +5963,54 @@ const DigitTradingLabInner = () => {
                     }
                 }
 
+                // Advanced Over & Under Pro Tool — back-to-back execution
+                // lifecycle. Same lifecycle as the Differs Tool: the first
+                // valid directional reappearance trigger INITIATES the
+                // sequence, then the bot runs back-to-back until a loss →
+                // recovery win OR the run counter reaches the configured
+                // maximum (default 4). Take-profit can stop early via the
+                // outer `mustStop` flow. The locked `oupSequencePlanRef`
+                // keeps the market + prediction side locked for the
+                // back-to-back sequence; the entry-trigger check is
+                // skipped on subsequent runs (see fireTrade OUP branch).
+                if (ct === 'advanced_over_under_pro') {
+                    const maxRuns = Math.max(1, Math.round(latestConfig.oupMaximumRuns));
+                    const attempts = oupSequenceAttemptsRef.current;
+                    const recoveryComplete = isWin && newSession.losses > 0;
+                    const maxRunsReached = attempts >= maxRuns;
+                    const finalLossRecoveryInProgress = oupFinalLossRecoveryPendingRef.current;
+                    const finalRunWasLoss = maxRunsReached && !isWin && !finalLossRecoveryInProgress;
+
+                    if (finalRunWasLoss) {
+                        oupFinalLossRecoveryPendingRef.current = true;
+                        // Fall through to auto-fire-after-settlement.
+                    } else {
+                        const shouldEndCycle = mustStop
+                            || recoveryComplete
+                            || (maxRunsReached && isWin)
+                            || finalLossRecoveryInProgress;
+                        if (shouldEndCycle) {
+                            oupFinalLossRecoveryPendingRef.current = false;
+                            newSession.isWaitingForSettlement = false;
+                            activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
+                            sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
+                            setSessions(previous => ({ ...previous, [ct]: newSession }));
+                            const endReason = mustStop
+                                ? stopReason
+                                : finalLossRecoveryInProgress
+                                    ? (isWin
+                                        ? 'Advanced Over & Under Pro final-loss recovery won — cycle ended, returning to scanner.'
+                                        : 'Advanced Over & Under Pro final-loss recovery lost — cycle ended, returning to scanner.')
+                                    : recoveryComplete
+                                        ? 'Advanced Over & Under Pro recovery complete — cycle ended, returning to scanner.'
+                                        : `Advanced Over & Under Pro reached ${maxRuns} total runs — cycle ended, returning to scanner.`;
+                            safeEmit('ui.log.notify', { message: endReason });
+                            stopTradingRef.current(ct);
+                            return;
+                        }
+                    }
+                }
+
                 // Update state AND ref immediately
                 newSession.isWaitingForSettlement = false;
                 // Clear countdown — contract settled
@@ -5374,6 +6034,7 @@ const DigitTradingLabInner = () => {
                 ) {
                     const tickDelay = (ct === 'matches_tool' && matchesSequencePlanRef.current)
                             || (ct === 'differs_tool' && differsSequencePlanRef.current)
+                            || (ct === 'advanced_over_under_pro' && oupSequencePlanRef.current)
                         ? 0
                         : getTickDelay(latestSpeed);
                     scheduleTrade(ct, generation, tickDelay);
@@ -5501,6 +6162,18 @@ const DigitTradingLabInner = () => {
             differsSequencePlanRef.current = null;
             differsPreviousTickDigitRef.current = null;
             differsFinalLossRecoveryPendingRef.current = false;
+        }
+        if (ct === 'advanced_over_under_pro') {
+            // Phase 24 (Restart): clean session. No stale locks, triggers,
+            // direction selections, recovery state, or pending purchases.
+            oupSequenceAttemptsRef.current = 0;
+            const selectedScannerData = oupScannerSelectedSymbolRef.current
+                ? oupScannerDataRef.current[oupScannerSelectedSymbolRef.current]
+                : null;
+            oupLastTriggerRevisionRef.current = selectedScannerData?.snapshot.revision ?? quoteRevisionRef.current;
+            oupSequencePlanRef.current = null;
+            oupPreviousTickDigitRef.current = null;
+            oupFinalLossRecoveryPendingRef.current = false;
         }
         if (ct === 'over_under_tool') {
             overUnderExecutionPlanRef.current = null;
@@ -5656,6 +6329,21 @@ const DigitTradingLabInner = () => {
             differsScannerSelectedSymbolRef.current = null;
             setDiffersScannerSelection(null);
             differsFinalLossRecoveryPendingRef.current = false;
+        }
+        if (ct === 'advanced_over_under_pro') {
+            // Manual Stop: same as Differs — immediately clear all
+            // trigger/lock state so no delayed callback can fire a
+            // purchase afterward. Release the old execution market so
+            // the auto-execute effect re-evaluates from scratch and arms
+            // the CURRENT top-qualified candidate. Clear the final-loss
+            // recovery flag so a manual Stop during the final-loss
+            // recovery window prevents the recovery run from firing.
+            oupLastTriggerRevisionRef.current = -1;
+            oupSequencePlanRef.current = null;
+            oupPreviousTickDigitRef.current = null;
+            oupScannerSelectedSymbolRef.current = null;
+            setOupScannerSelection(null);
+            oupFinalLossRecoveryPendingRef.current = false;
         }
         if (ct === 'over_under_tool') {
             overUnderExecutionPlanRef.current = null;
@@ -6889,6 +7577,45 @@ const DigitTradingLabInner = () => {
                             panelLabel='Differs Tool'
                             panelColor='#f87171'
                             contractInfo={activeContractRef.current.differs_tool}
+                            serverTimeEpoch={serverTimeEpoch}
+                        />
+                    </>
+                )}
+                {contractType === 'advanced_over_under_pro' && (
+                    <>
+                        <OupToolWorkspace
+                            quotes={quotes}
+                            digits={streamDigits}
+                            decimalPlaces={streamDecimalPlaces}
+                            tickCount={tickCount}
+                            config={configs.advanced_over_under_pro}
+                            session={sessions.advanced_over_under_pro}
+                            scannerResults={oupScannerResults}
+                            scannerStatus={oupScannerStatus}
+                            markets={digitMarkets}
+                            selectedMarketSymbol={selectedMarketSymbol}
+                            selectedScannerSnapshot={oupScannerSelection}
+                            streamLatestDigit={streamLatestDigit}
+                            streamSymbol={streamSymbol}
+                            isRunning={sessions.advanced_over_under_pro.isRunning}
+                            onConfigChange={patch => updateConfig('advanced_over_under_pro', patch)}
+                            onSelectScannerMarket={selectOupScannerMarket}
+                        />
+                        <TradingPanel
+                            contractType='advanced_over_under_pro'
+                            config={configs.advanced_over_under_pro}
+                            session={sessions.advanced_over_under_pro}
+                            updateConfig={updateConfig}
+                            startTrading={startTrading}
+                            stopTrading={stopTrading}
+                            resetSession={resetSession}
+                            predictionOptions={[
+                                { value: 'over' as PredictionSide, label: 'Over' },
+                                { value: 'under' as PredictionSide, label: 'Under' },
+                            ]}
+                            panelLabel='Advanced Over & Under Pro'
+                            panelColor='#a855f7'
+                            contractInfo={activeContractRef.current.advanced_over_under_pro}
                             serverTimeEpoch={serverTimeEpoch}
                         />
                     </>
@@ -8184,6 +8911,428 @@ const DiffersToolWorkspace = ({
                                 enabled={checked}
                                 markets={marketsByGroup[option.value] || []}
                                 marketSelections={config.differsScannerMarkets}
+                                disabled={isRunning}
+                                onEnabledChange={enabled => updateMarketGroup(option.value, enabled)}
+                                onMarketChange={updateScannerMarket}
+                            />
+                        );
+                    })}
+                </div>
+            </MatchesToolFold>
+        </>
+    );
+};
+
+// ─────────────────────────────────────────────────────────────────
+// OupToolWorkspace — surgical sibling of DiffersToolWorkspace.
+// Mirrors the Differs Tool card hierarchy so users see a familiar
+// interface, but every card surfaces the OUP-specific data:
+//   - Rank 1, 2, 3, 4 digits and their adjacent percentage gaps
+//   - Qualification status (all 3 gaps ≤ oupMaximumGap AND ranks 1–3
+//     are all upper-side for Strong Over / all lower-side for Strong
+//     Under)
+//   - Side resolution (Strong Over → 'over', Strong Under → 'under')
+//   - Current directional reappearance entry-trigger status
+//
+// OUP-specific config fields surfaced:
+//   - Maximum Adjacent Gap (oupMaximumGap)
+//   - Maximum Total Runs (oupMaximumRuns)
+//   - Over barrier (oupOverBarrier, 0–8)
+//   - Under barrier (oupUnderBarrier, 1–9)
+//   - Direction selector (oupDirection: 'over' | 'under' | 'both')
+//
+// Reuses MatchesToolFold, MatchesRankCard, MatchesMarketGroupSelector,
+// LiveStrip, Icon, Text, DropdownField, NumberField, CollapsibleCard,
+// classNames, and the shared matches-tool-engine helpers. No Differs
+// Tool state is read or written by this component.
+// ─────────────────────────────────────────────────────────────────
+
+const OUP_DIRECTION_OPTIONS: { value: 'over' | 'under' | 'both'; label: string }[] = [
+    { value: 'both', label: 'Both' },
+    { value: 'over', label: 'Strong Over only' },
+    { value: 'under', label: 'Strong Under only' },
+];
+
+const OupToolWorkspace = ({
+    quotes,
+    digits,
+    decimalPlaces,
+    tickCount,
+    config,
+    session,
+    scannerResults,
+    scannerStatus,
+    markets,
+    selectedMarketSymbol,
+    selectedScannerSnapshot,
+    streamLatestDigit,
+    streamSymbol,
+    isRunning,
+    onConfigChange,
+    onSelectScannerMarket,
+}: {
+    quotes: number[];
+    digits: number[];
+    decimalPlaces: number | null;
+    tickCount: number;
+    config: ContractTypeConfig;
+    session: SessionState;
+    scannerResults: OupScannerResult[];
+    scannerStatus: 'idle' | 'loading' | 'scanning';
+    markets: { symbol: string; display_name: string }[];
+    selectedMarketSymbol: string;
+    selectedScannerSnapshot: MatchesScannerSelection | null;
+    streamLatestDigit: number | null;
+    streamSymbol?: string;
+    isRunning: boolean;
+    onConfigChange: (patch: Partial<ContractTypeConfig>) => void;
+    onSelectScannerMarket: (result: OupScannerResult) => void;
+}) => {
+    const streamWindowDigits = useMemo(() => {
+        if (digits.length) return digits.slice(-tickCount);
+        const precision = decimalPlaces ?? 2;
+        return quotes.slice(-tickCount)
+            .map(quote => extractRawDigit(quote, precision))
+            .filter((digit): digit is number => digit !== null);
+    }, [decimalPlaces, digits, quotes, tickCount]);
+    const hasCurrentMarketStream = streamSymbol === selectedMarketSymbol && streamWindowDigits.length > 0;
+    const useScannerSnapshot = selectedScannerSnapshot?.symbol === selectedMarketSymbol && !hasCurrentMarketStream;
+    const currentDigits = useScannerSnapshot
+        ? selectedScannerSnapshot.recentDigits
+        : streamWindowDigits;
+    const distribution = useMemo(
+        () => useScannerSnapshot
+            ? selectedScannerSnapshot.snapshot
+            : createMatchesDistribution(streamWindowDigits, tickCount),
+        [selectedScannerSnapshot, streamWindowDigits, tickCount, useScannerSnapshot],
+    );
+    const latestDigit = hasCurrentMarketStream
+        ? streamLatestDigit ?? streamWindowDigits[streamWindowDigits.length - 1] ?? null
+        : useScannerSnapshot
+        ? selectedScannerSnapshot.lastDigit
+        : currentDigits[currentDigits.length - 1] ?? null;
+
+    // OUP qualification evaluation for the currently-selected market.
+    const evaluation = useMemo(
+        () => evaluateOupQualification(distribution, config.oupMaximumGap),
+        [distribution, config.oupMaximumGap],
+    );
+    const qualified = Boolean(evaluation?.qualified);
+    const side = evaluation?.side ?? null;
+    const rank1Digit = evaluation?.rank1.digit ?? null;
+    const rank2Digit = evaluation?.rank2.digit ?? null;
+    const rank3Digit = evaluation?.rank3.digit ?? null;
+    const rank4Digit = evaluation?.rank4.digit ?? null;
+
+    const rankedMost = MATCHES_RANK_OPTIONS.slice(0, 4).map(option => ({
+        ...option,
+        resolved: resolveMatchesRank(distribution, option.value),
+    }));
+    const rankedLeast = MATCHES_RANK_OPTIONS.slice(10, 13).map(option => ({
+        ...option,
+        resolved: resolveMatchesRank(distribution, option.value),
+    }));
+    const distributionRankByDigit = useMemo(() => {
+        const ranks = new Map<number, number>();
+        distribution.percentages
+            .map((percentage, digit) => ({ digit, percentage }))
+            .sort((left, right) => right.percentage - left.percentage || left.digit - right.digit)
+            .forEach((item, index) => ranks.set(item.digit, index + 1));
+        return ranks;
+    }, [distribution]);
+
+    // D-strip — 'M' when the tick matches the side-specific barrier
+    // (over barrier for Strong Over, under barrier for Strong Under),
+    // 'D' when it differs. Mirrors the Differs Tool's M/D Analysis
+    // LiveStrip so the visual language is consistent. When no side is
+    // qualified, show '?' for the latest tick to signal the WAIT state.
+    const effectiveBarrier = side === 'over'
+        ? config.oupOverBarrier
+        : side === 'under'
+            ? config.oupUnderBarrier
+            : null;
+    const ddItems = currentDigits.slice(-10).map(digit => {
+        if (effectiveBarrier === null) return { letter: '?', type: 'differs-wait' };
+        return digit === effectiveBarrier
+            ? { letter: 'M', type: 'matches' }
+            : { letter: 'D', type: 'differs' };
+    });
+
+    const updateMarketGroup = (key: string, enabled: boolean) => onConfigChange({
+        oupScannerMarketGroups: { ...config.oupScannerMarketGroups, [key]: enabled },
+    });
+    const updateScannerMarket = (symbol: string, enabled: boolean) => onConfigChange({
+        oupScannerMarkets: { ...config.oupScannerMarkets, [symbol]: enabled },
+    });
+    const marketsByGroup = useMemo(() => {
+        const activeSymbols = (api_base.active_symbols as Array<Record<string, unknown>> | undefined) || [];
+        const grouped = Object.fromEntries(MATCHES_MARKET_GROUP_OPTIONS.map(option => [option.value, []])) as Record<
+            string,
+            { symbol: string; display_name: string }[]
+        >;
+        markets.forEach(market => {
+            const metadata = activeSymbols.find(symbol => symbol.symbol === market.symbol) || market;
+            const group = getMatchesScannerMarketGroup(metadata);
+            if (grouped[group]) grouped[group].push(market);
+        });
+        Object.values(grouped).forEach(groupMarkets => {
+            groupMarkets.sort((left, right) => left.display_name.localeCompare(right.display_name));
+        });
+        return grouped;
+    }, [markets]);
+
+    const qualificationStatusText = !evaluation
+        ? 'Waiting for full sample'
+        : qualified
+            ? `Qualified — Strong ${side === 'over' ? 'Over' : 'Under'}`
+            : !evaluation.side
+                ? `Not qualified — Ranks 1–3 must all be 5–9 (Strong Over) or all 0–4 (Strong Under). Current: R1=${evaluation.rank1.digit}, R2=${evaluation.rank2.digit}, R3=${evaluation.rank3.digit}.`
+                : `Not qualified — gap ${evaluation.gap1To2 > config.oupMaximumGap ? 'R1→R2'
+                    : evaluation.gap2To3 > config.oupMaximumGap ? 'R2→R3'
+                    : 'R3→R4'} exceeds ${config.oupMaximumGap.toFixed(2)} pp`;
+
+    // Phase 8 / Phase 10 (Live Process Display + Candidate vs Locked):
+    // Show the active armed/locked market so the user can see which
+    // market the OUP Tool is currently acting on.
+    const activeMarketName = markets.find(m => m.symbol === selectedMarketSymbol)?.display_name
+        || selectedMarketSymbol
+        || 'No active market';
+    const maxRuns = Math.max(1, Math.round(config.oupMaximumRuns));
+    const runsCompleted = session.totalTrades;
+    const lossOccurred = session.losses > 0;
+    const executionStatusText = !isRunning
+        ? 'Idle'
+        : session.isWaitingForSettlement
+            ? `Executing — Run ${runsCompleted} / ${maxRuns} (settling)`
+            : `Executing — Run ${runsCompleted} / ${maxRuns}`;
+    const recoveryStatusText = isRunning && lossOccurred
+        ? (session.isRecoveryMode
+            ? `Recovery in progress — ${session.recoveryWins} recovery win(s)`
+            : 'Recovery pending — loss occurred, awaiting recovery win')
+        : '';
+    const activeMarketStateText = isRunning
+        ? `Locked execution market — ${activeMarketName}`
+        : (config.oupScannerEnabled && config.oupScannerAutoExecute
+            ? `Armed candidate — ${activeMarketName}`
+            : `Selected market — ${activeMarketName}`);
+
+    return (
+        <>
+            <CollapsibleCard
+                title='Advanced Over & Under Pro'
+                subtitle='Directional DIGITOVER/DIGITUNDER analysis and execution'
+                className='dtl__matches-primary'
+            >
+                <div className='dtl__matches-config-grid'>
+                    <NumberField
+                        label='Maximum Adjacent Gap (R1→R2, R2→R3, R3→R4)'
+                        hint='Percentage-point tolerance for OUP qualification'
+                        value={config.oupMaximumGap}
+                        onChange={value => onConfigChange({ oupMaximumGap: Math.max(0, value) })}
+                        min={0}
+                        step={0.01}
+                        suffix='pp'
+                    />
+                    <NumberField
+                        label='Maximum Total Runs'
+                        hint='Back-to-back execution stops at this many runs (default 4)'
+                        value={config.oupMaximumRuns}
+                        onChange={value => onConfigChange({ oupMaximumRuns: Math.max(1, Math.round(value)) })}
+                        min={1}
+                        step={1}
+                    />
+                    <NumberField
+                        label='Over Barrier'
+                        hint='DIGITOVER barrier for Strong Over qualified markets (0–8)'
+                        value={config.oupOverBarrier}
+                        onChange={value => onConfigChange({ oupOverBarrier: Math.min(8, Math.max(0, Math.round(value))) })}
+                        min={0}
+                        max={8}
+                        step={1}
+                    />
+                    <NumberField
+                        label='Under Barrier'
+                        hint='DIGITUNDER barrier for Strong Under qualified markets (1–9)'
+                        value={config.oupUnderBarrier}
+                        onChange={value => onConfigChange({ oupUnderBarrier: Math.min(9, Math.max(1, Math.round(value))) })}
+                        min={1}
+                        max={9}
+                        step={1}
+                    />
+                    <DropdownField
+                        label='Direction'
+                        hint='Filter which qualified sides are armed (Both arms either Strong Over or Strong Under)'
+                        value={config.oupDirection}
+                        options={OUP_DIRECTION_OPTIONS}
+                        onChange={value => onConfigChange({ oupDirection: value as 'over' | 'under' | 'both' })}
+                    />
+                </div>
+                <div className='dtl__over-under-state' role='status'>
+                    <span><strong>{activeMarketStateText}</strong></span>
+                    <span><strong>{executionStatusText}</strong></span>
+                    {recoveryStatusText && <span><strong>{recoveryStatusText}</strong></span>}
+                    <span>{qualificationStatusText}</span>
+                    <span>
+                        Rank 1: <strong>{rank1Digit ?? '–'}</strong>
+                        {' · '}Rank 2: <strong>{rank2Digit ?? '–'}</strong>
+                        {' · '}Rank 3: <strong>{rank3Digit ?? '–'}</strong>
+                        {' · '}Rank 4: <strong>{rank4Digit ?? '–'}</strong>
+                    </span>
+                    <span>
+                        Gaps: {evaluation ? `${evaluation.gap1To2.toFixed(2)} / ${evaluation.gap2To3.toFixed(2)} / ${evaluation.gap3To4.toFixed(2)} pp` : '—'}
+                    </span>
+                    <span>
+                        Side: <strong>{side === 'over' ? 'Strong Over' : side === 'under' ? 'Strong Under' : '— (not qualified)'}</strong>
+                    </span>
+                </div>
+            </CollapsibleCard>
+
+            <MatchesToolFold title='M/D Analysis' subtitle={`Barrier ${effectiveBarrier === null ? '— (not qualified)' : effectiveBarrier}`}>
+                {ddItems.length ? <LiveStrip items={ddItems} /> : <Text size='xs' color='less-prominent'>Waiting for market data...</Text>}
+            </MatchesToolFold>
+
+            <MatchesToolFold title='Live Digit Distribution' subtitle={`${distribution.sampleSize} of ${tickCount} ticks`}>
+                <div className='dtl__matches-digit-grid'>
+                    {distribution.percentages.map((percentage, digit) => (
+                        <div key={digit} className='dtl__matches-digit-cell'>
+                            {latestDigit === digit && (
+                                <Icon
+                                    key={`latest-${distribution.revision}`}
+                                    icon='IcChevronDown'
+                                    className='dtl__matches-digit-pointer'
+                                    aria-label={`Latest digit ${digit}`}
+                                />
+                            )}
+                            <div
+                                className={classNames(
+                                    'dtl__matches-digit',
+                                    `dtl__matches-digit--rank-${distributionRankByDigit.get(digit) || 10}`,
+                                    { 'dtl__matches-digit--latest': latestDigit === digit },
+                                )}
+                            >
+                                <span className='dtl__matches-digit-value'>{digit}</span>
+                                <span className='dtl__matches-digit-percent'>{percentage.toFixed(1)}%</span>
+                            </div>
+                        </div>
+                    ))}
+                </div>
+            </MatchesToolFold>
+
+            <MatchesToolFold title='Most Appearing (Ranks 1–4)' defaultOpen={false}>
+                <div className='dtl__matches-rank-row'>
+                    {rankedMost.map(item => <MatchesRankCard key={item.value} label={item.label} digit={item.resolved?.digit ?? null} percentage={item.resolved?.percentage ?? null} />)}
+                </div>
+            </MatchesToolFold>
+
+            <MatchesToolFold title='Least Appearing' defaultOpen={false}>
+                <div className='dtl__matches-rank-row'>
+                    {rankedLeast.map(item => <MatchesRankCard key={item.value} label={item.label} digit={item.resolved?.digit ?? null} percentage={item.resolved?.percentage ?? null} />)}
+                </div>
+            </MatchesToolFold>
+
+            <MatchesToolFold title='Auto Scanner' subtitle={scannerStatus === 'loading' ? 'Loading market history' : scannerStatus === 'scanning' ? 'Live scan active' : 'Off'}>
+                <div className='dtl__matches-scanner-toggles'>
+                    <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.oupScannerEnabled}
+                            onChange={event => onConfigChange({
+                                oupScannerEnabled: event.target.checked,
+                                ...(!event.target.checked ? { oupScannerAutoExecute: false } : {}),
+                            })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Scan eligible markets</span>
+                    </label>
+                    <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.oupScannerAutoExecute}
+                            onChange={event => onConfigChange({
+                                oupScannerAutoExecute: event.target.checked,
+                                ...(event.target.checked ? { oupScannerEnabled: true } : {}),
+                            })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Auto Executor</span>
+                    </label>
+                </div>
+                <div className='dtl__matches-scanner-controls'>
+                    <NumberField
+                        label='Maximum Adjacent Gap'
+                        hint='Inclusive percentage-point gap (R1→R2, R2→R3, R3→R4)'
+                        value={config.oupMaximumGap}
+                        onChange={value => onConfigChange({ oupMaximumGap: Math.max(0, value) })}
+                        min={0}
+                        step={0.01}
+                        suffix='pp'
+                    />
+                    <DropdownField
+                        label='Direction Filter'
+                        hint='Restrict arming to one qualified side (or Both)'
+                        value={config.oupDirection}
+                        options={OUP_DIRECTION_OPTIONS}
+                        onChange={value => onConfigChange({ oupDirection: value as 'over' | 'under' | 'both' })}
+                    />
+                </div>
+                <div className='dtl__matches-results' aria-live='polite'>
+                    {!config.oupScannerEnabled && <Text size='xs' color='less-prominent'>Enable scanning to compare supported markets continuously.</Text>}
+                    {config.oupScannerEnabled && !scannerResults.length && (
+                        <Text size='xs' color='less-prominent'>{scannerStatus === 'loading' ? 'Loading independent market histories...' : 'No market has a complete comparison yet. Scanning continues.'}</Text>
+                    )}
+                    {scannerResults.map(result => {
+                        const isSelected = result.symbol === selectedMarketSymbol;
+                        return (
+                            <button
+                                type='button'
+                                key={result.symbol}
+                                className={classNames('dtl__matches-result', {
+                                    'dtl__matches-result--qualified': result.qualified,
+                                    'dtl__matches-result--selected': isSelected,
+                                })}
+                                aria-pressed={isSelected}
+                                disabled={isRunning}
+                                onClick={event => {
+                                    event.currentTarget.blur();
+                                    onSelectScannerMarket(result);
+                                }}
+                            >
+                                <span className='dtl__matches-result-market'>{result.displayName}</span>
+                                <span>Side: {result.side === 'over' ? 'Strong Over' : result.side === 'under' ? 'Strong Under' : '—'}</span>
+                                <span>R1: {result.rank1.digit} · {result.rank1.percentage.toFixed(1)}%</span>
+                                <span>R2: {result.rank2.digit} · {result.rank2.percentage.toFixed(1)}%</span>
+                                <span>R3: {result.rank3.digit} · {result.rank3.percentage.toFixed(1)}%</span>
+                                <span>R4: {result.rank4.digit} · {result.rank4.percentage.toFixed(1)}%</span>
+                                <span className='dtl__matches-result-gap'>
+                                    Gaps {result.gap1To2.toFixed(2)} / {result.gap2To3.toFixed(2)} / {result.gap3To4.toFixed(2)} pp
+                                </span>
+                                <span className='dtl__matches-result-state'>
+                                    {isSelected ? (isRunning ? 'Armed' : 'Selected')
+                                        : result.qualified
+                                            ? `Qualified — Strong ${result.side === 'over' ? 'Over' : 'Under'}`
+                                            : 'Watching'}
+                                </span>
+                            </button>
+                        );
+                    })}
+                </div>
+            </MatchesToolFold>
+
+            <MatchesToolFold
+                title='Markets to Monitor'
+                subtitle={`${MATCHES_MARKET_GROUP_OPTIONS.filter(option => config.oupScannerMarketGroups[option.value] !== false).length} of ${MATCHES_MARKET_GROUP_OPTIONS.length} categories selected`}
+                defaultOpen={false}
+            >
+                <div className='dtl__matches-category-grid'>
+                    {MATCHES_MARKET_GROUP_OPTIONS.map(option => {
+                        const checked = config.oupScannerMarketGroups[option.value] !== false;
+                        return (
+                            <MatchesMarketGroupSelector
+                                key={option.value}
+                                label={option.label}
+                                enabled={checked}
+                                markets={marketsByGroup[option.value] || []}
+                                marketSelections={config.oupScannerMarkets}
                                 disabled={isRunning}
                                 onEnabledChange={enabled => updateMarketGroup(option.value, enabled)}
                                 onMarketChange={updateScannerMarket}

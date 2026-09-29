@@ -25,7 +25,8 @@ export type DigitContractType =
     | 'over_under' | 'over_under_tool'
     | 'even_odd' | 'even_odd_tool' | 'gap_pattern_ranking'
     | 'matches_differs' | 'matches_tool' | 'differs_tool'
-    | 'rise_fall' | 'rise_fall_tool' | 'only_ups_downs' | 'strategy_builder';
+    | 'rise_fall' | 'rise_fall_tool' | 'only_ups_downs' | 'strategy_builder'
+    | 'advanced_over_under_pro';
 export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'compound_win' | 'compound_loss' | 'cwr';
 export type CwrRecoveryMode = 'none' | 'martingale' | 'add_fixed' | 'percentage_balance';
 export type TickSpeed = 'normal' | 'medium' | 'fast';
@@ -145,6 +146,22 @@ export interface ContractTypeConfig {
     differsScannerMarkets: Record<string, boolean>;
     differsAbortOnGapDrift: boolean;
     differsAbortGap: number;
+    // ─── Advanced Over & Under Pro Tool ───
+    // Surgical sibling of the Differs Tool. Ranks markets by the OUP
+    // directional + four-rank gap qualification rule (Strong Over /
+    // Strong Under), then purchases DIGITOVER / DIGITUNDER on the
+    // rank1 digit after a directional reappearance entry trigger.
+    // Back-to-back execution (default 4 runs) with the same lifecycle
+    // + recovery rules as the Differs Tool.
+    oupMaximumGap: number;
+    oupMaximumRuns: number;
+    oupScannerEnabled: boolean;
+    oupScannerAutoExecute: boolean;
+    oupScannerMarketGroups: Record<string, boolean>;
+    oupScannerMarkets: Record<string, boolean>;
+    oupOverBarrier: number;
+    oupUnderBarrier: number;
+    oupDirection: 'over' | 'under' | 'both';
     overUnderAutoScan: boolean;
     overUnderAutoPurchase: boolean;
     overUnderScannerScope: OverUnderToolScope;
@@ -291,6 +308,18 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     differsScannerMarkets: {},
     differsAbortOnGapDrift: true,
     differsAbortGap: 0.3,
+    // Advanced Over & Under Pro Tool defaults — see field docs in
+    // ContractTypeConfig. Mirrors the Differs Tool's defaults with the
+    // OUP-specific additions (over/under barriers, direction selector).
+    oupMaximumGap: 0.3,
+    oupMaximumRuns: 4,
+    oupScannerEnabled: false,
+    oupScannerAutoExecute: false,
+    oupScannerMarketGroups: normalizeAutoMarketGroups(),
+    oupScannerMarkets: {},
+    oupOverBarrier: 2,
+    oupUnderBarrier: 7,
+    oupDirection: 'both',
     overUnderAutoScan: false,
     overUnderAutoPurchase: false,
     overUnderScannerScope: 'both',
@@ -317,12 +346,13 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
 
 export const hasExecutionPrediction = (
     contractType: DigitContractType,
-    config: Pick<ContractTypeConfig, 'prediction' | 'overUnderAutoPurchase' | 'evenOddAutoPurchase'>
+    config: Pick<ContractTypeConfig, 'prediction' | 'overUnderAutoPurchase' | 'evenOddAutoPurchase' | 'oupScannerAutoExecute'>
 ): boolean =>
     contractType === 'strategy_builder' ||
     Boolean(config.prediction) ||
     (contractType === 'over_under_tool' && config.overUnderAutoPurchase) ||
-    (contractType === 'even_odd_tool' && config.evenOddAutoPurchase);
+    (contractType === 'even_odd_tool' && config.evenOddAutoPurchase) ||
+    (contractType === 'advanced_over_under_pro' && config.oupScannerAutoExecute);
 
 export const DEFAULT_SESSION: SessionState = {
     isRunning: false,
@@ -1930,6 +1960,19 @@ const mergeStoredConfig = (
         differsScannerMarkets: normalizeMatchesScannerMarkets(stored?.differsScannerMarkets),
         differsAbortOnGapDrift: stored?.differsAbortOnGapDrift !== false,
         differsAbortGap: Math.max(0, finiteStoredNumber(stored?.differsAbortGap, 0.3)),
+        // Advanced Over & Under Pro Tool — surgical sibling of the
+        // Differs Tool. Persistence is isolated under the `oup*` keys.
+        oupMaximumGap: Math.max(0, finiteStoredNumber(stored?.oupMaximumGap, 0.3)),
+        oupMaximumRuns: Math.max(1, Math.round(finiteStoredNumber(stored?.oupMaximumRuns, 4))),
+        oupScannerEnabled: stored?.oupScannerEnabled === true,
+        oupScannerAutoExecute: stored?.oupScannerAutoExecute === true,
+        oupScannerMarketGroups: normalizeAutoMarketGroups(stored?.oupScannerMarketGroups),
+        oupScannerMarkets: normalizeMatchesScannerMarkets(stored?.oupScannerMarkets),
+        oupOverBarrier: Math.min(8, Math.max(0, Math.round(finiteStoredNumber(stored?.oupOverBarrier, 2)))),
+        oupUnderBarrier: Math.min(9, Math.max(1, Math.round(finiteStoredNumber(stored?.oupUnderBarrier, 7)))),
+        oupDirection: stored?.oupDirection === 'over' || stored?.oupDirection === 'under'
+            ? stored.oupDirection
+            : 'both',
         overUnderAutoScan: overUnderAutoPurchase || stored?.overUnderAutoScan === true,
         overUnderAutoPurchase,
         overUnderScannerScope:
@@ -1981,6 +2024,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             matches_differs: mergeStoredConfig(),
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
             differs_tool: mergeStoredConfig(undefined, { prediction: 'differs', executionMode: 'continuous' }),
+            advanced_over_under_pro: mergeStoredConfig(undefined, { prediction: 'over', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 3 }),
             rise_fall_tool: mergeStoredConfig(undefined, { purchaseDuration: 1, durationUnit: 'm' }),
             only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
@@ -2014,6 +2058,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             matches_differs: mergeStoredConfig(parsed.matches_differs),
             matches_tool: mergeStoredConfig(parsed.matches_tool, { prediction: 'matches', executionMode: 'continuous' }),
             differs_tool: mergeStoredConfig(parsed.differs_tool, { prediction: 'differs', executionMode: 'continuous' }),
+            advanced_over_under_pro: mergeStoredConfig(parsed.advanced_over_under_pro, { prediction: 'over', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(parsed.rise_fall, { purchaseDuration: 3 }),
             rise_fall_tool: { ...mergeStoredConfig(parsed.rise_fall_tool, { purchaseDuration: 1, durationUnit: 'm' }), purchaseDuration: 1, durationUnit: 'm' as DurationUnit },
             only_ups_downs: mergeStoredConfig(parsed.only_ups_downs, { purchaseDuration: 2 }),
@@ -2047,6 +2092,7 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             matches_differs: mergeStoredConfig(),
             matches_tool: mergeStoredConfig(undefined, { prediction: 'matches', executionMode: 'continuous' }),
             differs_tool: mergeStoredConfig(undefined, { prediction: 'differs', executionMode: 'continuous' }),
+            advanced_over_under_pro: mergeStoredConfig(undefined, { prediction: 'over', executionMode: 'continuous' }),
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 3 }),
             rise_fall_tool: mergeStoredConfig(undefined, { purchaseDuration: 1, durationUnit: 'm' }),
             only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
