@@ -4719,12 +4719,18 @@ const DigitTradingLabInner = () => {
         // side is fixed).
         if (ct === 'advanced_over_under_pro') {
             // Pre-purchase guard: prevent exceeding the configured
-            // maximum runs. The ONE exception is the final-loss recovery
-            // run (same rule as Differs).
+            // maximum runs. Exceptions:
+            //   1. final-loss recovery run (same rule as Differs)
+            //   2. Risk Full Recovery override — when enabled and PnL
+            //      is negative, keep trading past maxRuns until PnL
+            //      reaches break-even or positive.
             const maxRuns = Math.max(1, config.oupMaximumRuns);
+            const riskFullRecoveryActive = config.oupRiskFullRecovery
+                && sessionsRef.current.advanced_over_under_pro.sessionPnl < 0;
             if (
                 oupSequenceAttemptsRef.current >= maxRuns
                 && !oupFinalLossRecoveryPendingRef.current
+                && !riskFullRecoveryActive
             ) return;
             const lockedPlan = isContinuous ? oupSequencePlanRef.current : null;
             // Stale Callback Protection: in the INITIAL arming phase,
@@ -5981,7 +5987,27 @@ const DigitTradingLabInner = () => {
                     const finalLossRecoveryInProgress = oupFinalLossRecoveryPendingRef.current;
                     const finalRunWasLoss = maxRunsReached && !isWin && !finalLossRecoveryInProgress;
 
-                    if (finalRunWasLoss) {
+                    // Risk Full Recovery override: when enabled and the
+                    // session PnL is still negative, the cycle does NOT
+                    // end — the bot keeps trading back-to-back until the
+                    // total PnL reaches break-even (>= 0) or positive.
+                    // This overrides the normal maxRuns / recoveryComplete
+                    // / finalLossRecovery stopping conditions. The only
+                    // hard stops that still apply are: mustStop (take-
+                    // profit / stop-loss / trade-limit / user Stop).
+                    const riskFullRecoveryActive = latestConfig.oupRiskFullRecovery
+                        && newSession.sessionPnl < 0;
+
+                    if (riskFullRecoveryActive) {
+                        // PnL is still negative — keep trading regardless
+                        // of maxRuns or recovery completion. Fall through
+                        // to the auto-fire-after-settlement block which
+                        // schedules the next back-to-back trade.
+                        // Reset the final-loss recovery flag since we're
+                        // in an extended recovery — the normal final-
+                        // loss recovery logic doesn't apply here.
+                        oupFinalLossRecoveryPendingRef.current = false;
+                    } else if (finalRunWasLoss) {
                         oupFinalLossRecoveryPendingRef.current = true;
                         // Fall through to auto-fire-after-settlement.
                     } else {
@@ -9259,6 +9285,15 @@ const OupToolWorkspace = ({
                         />
                         <span className='dtl__strategy-auto-track' aria-hidden='true' />
                         <span className='dtl__strategy-auto-label'>Auto Executor</span>
+                    </label>
+                    <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.oupRiskFullRecovery}
+                            onChange={event => onConfigChange({ oupRiskFullRecovery: event.target.checked })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Risk Full Recovery</span>
                     </label>
                 </div>
                 <div className='dtl__matches-scanner-controls'>

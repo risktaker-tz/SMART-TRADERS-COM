@@ -162,6 +162,7 @@ export interface ContractTypeConfig {
     oupOverBarrier: number;
     oupUnderBarrier: number;
     oupDirection: 'over' | 'under' | 'both';
+    oupRiskFullRecovery: boolean;
     overUnderAutoScan: boolean;
     overUnderAutoPurchase: boolean;
     overUnderScannerScope: OverUnderToolScope;
@@ -320,6 +321,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     oupOverBarrier: 2,
     oupUnderBarrier: 7,
     oupDirection: 'both',
+    oupRiskFullRecovery: false,
     overUnderAutoScan: false,
     overUnderAutoPurchase: false,
     overUnderScannerScope: 'both',
@@ -1973,6 +1975,7 @@ const mergeStoredConfig = (
         oupDirection: stored?.oupDirection === 'over' || stored?.oupDirection === 'under'
             ? stored.oupDirection
             : 'both',
+        oupRiskFullRecovery: stored?.oupRiskFullRecovery === true,
         overUnderAutoScan: overUnderAutoPurchase || stored?.overUnderAutoScan === true,
         overUnderAutoPurchase,
         overUnderScannerScope:
