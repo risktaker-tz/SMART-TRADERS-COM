@@ -163,6 +163,8 @@ export interface ContractTypeConfig {
     oupUnderBarrier: number;
     oupDirection: 'over' | 'under' | 'both';
     oupRiskFullRecovery: boolean;
+    oupRiskFullRecoveryMmType: 'none' | 'martingale' | 'add' | 'percentage' | 'compound_loss';
+    oupRiskFullRecoveryMmParam: number;
     overUnderAutoScan: boolean;
     overUnderAutoPurchase: boolean;
     overUnderScannerScope: OverUnderToolScope;
@@ -322,6 +324,8 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     oupUnderBarrier: 7,
     oupDirection: 'both',
     oupRiskFullRecovery: false,
+    oupRiskFullRecoveryMmType: 'none',
+    oupRiskFullRecoveryMmParam: 1.3,
     overUnderAutoScan: false,
     overUnderAutoPurchase: false,
     overUnderScannerScope: 'both',
@@ -778,6 +782,57 @@ export function calculateNextStake(
 export function canOpenBeforeSettlement(speed: TickSpeed, mmType: MmType): boolean {
     if (speed === 'fast') return true;
     return speed === 'medium' && mmType === 'none';
+}
+
+/**
+ * Calculate the stake for the OUP Risk Full Recovery override.
+ *
+ * When `oupRiskFullRecovery` is ON and the session PnL is negative, this
+ * function computes the next trade's stake using the user-selected
+ * recovery MM type:
+ *
+ *   - 'none': use base stake (no recovery MM)
+ *   - 'martingale': base stake * X (default 1.3)
+ *   - 'add': base stake + X (default 1)
+ *   - 'percentage': (X% of current balance) (default 10%)
+ *   - 'compound_loss': base stake + abs(sessionPnl) — every next trade
+ *     uses the base stake + the current total loss, so a single win
+ *     recovers the entire deficit. No X value needed.
+ *
+ * Returns the computed stake clamped to >= 0.35.
+ */
+export function calculateOupRiskFullRecoveryStake(
+    config: ContractTypeConfig,
+    session: SessionState,
+    currentBalance: number,
+): number {
+    const baseStake = getEffectiveBaseStake(config, currentBalance);
+    const mmType = config.oupRiskFullRecoveryMmType;
+    const mmParam = config.oupRiskFullRecoveryMmParam;
+    const lossStreak = Math.abs(session.sessionPnl);
+
+    let stake = baseStake;
+
+    switch (mmType) {
+        case 'martingale':
+            stake = baseStake * mmParam;
+            break;
+        case 'add':
+            stake = baseStake + mmParam;
+            break;
+        case 'percentage':
+            stake = (currentBalance * mmParam) / 100;
+            break;
+        case 'compound_loss':
+            stake = baseStake + lossStreak;
+            break;
+        case 'none':
+        default:
+            stake = baseStake;
+            break;
+    }
+
+    return roundStake(Math.max(0.35, stake));
 }
 
 export function isContinuousExecutionMode(mode: ExecutionMode): boolean {
@@ -1976,6 +2031,13 @@ const mergeStoredConfig = (
             ? stored.oupDirection
             : 'both',
         oupRiskFullRecovery: stored?.oupRiskFullRecovery === true,
+        oupRiskFullRecoveryMmType: stored?.oupRiskFullRecoveryMmType === 'martingale'
+            || stored?.oupRiskFullRecoveryMmType === 'add'
+            || stored?.oupRiskFullRecoveryMmType === 'percentage'
+            || stored?.oupRiskFullRecoveryMmType === 'compound_loss'
+                ? stored.oupRiskFullRecoveryMmType
+                : 'none',
+        oupRiskFullRecoveryMmParam: finiteStoredNumber(stored?.oupRiskFullRecoveryMmParam, 1.3),
         overUnderAutoScan: overUnderAutoPurchase || stored?.overUnderAutoScan === true,
         overUnderAutoPurchase,
         overUnderScannerScope:

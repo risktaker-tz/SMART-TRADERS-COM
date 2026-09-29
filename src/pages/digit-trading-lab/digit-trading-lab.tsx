@@ -41,6 +41,7 @@ import {
     BarrierMode,
     canOpenBeforeSettlement,
     calculateNextStake,
+    calculateOupRiskFullRecoveryStake,
     checkBarrierCountCondition,
     checkSecondLeastToLeastCondition,
     clearHotProposalSubscriptions,
@@ -5209,9 +5210,21 @@ const DigitTradingLabInner = () => {
         const stakeSession = isMultipleStrategies && triggeredStrategy
             ? strategyLegSessionsRef.current[triggeredStrategy.id] || DEFAULT_SESSION
             : session;
-        const stakeForTrade = config.stakeMode === 'percentage' && config.mmType === 'none'
+        let stakeForTrade = config.stakeMode === 'percentage' && config.mmType === 'none'
             ? calculateNextStake(config, stakeSession, liveBalance)
             : stakeSession.currentStake;
+
+        // OUP Risk Full Recovery override: when enabled and PnL is
+        // negative, use the recovery MM stake instead of the normal
+        // stake. This applies the user-selected recovery money
+        // management (martingale / add / percentage / compound_loss)
+        // to every next trade until the total PnL reaches break-even
+        // or positive.
+        if (ct === 'advanced_over_under_pro'
+            && config.oupRiskFullRecovery
+            && session.sessionPnl < 0) {
+            stakeForTrade = calculateOupRiskFullRecoveryStake(config, session, liveBalance);
+        }
 
         if (config.tradeLimit > 0 && session.totalTrades + openContractCountRef.current[ct] >= config.tradeLimit) {
             if (strategyResolutionReserved) releaseStrategyReservation();
@@ -5807,8 +5820,17 @@ const DigitTradingLabInner = () => {
                 // Calculate next stake using latest balance
                 const bal = settlementBalance;
                 if (!mustStop && runningLoopRef.current[ct]) {
-                    const actualNext = calculateNextStake(latestConfig, newSession, bal);
-                    newSession.currentStake = actualNext;
+                    // OUP Risk Full Recovery override: when enabled and
+                    // PnL is negative, use the recovery MM stake
+                    // instead of the normal MM stake.
+                    if (ct === 'advanced_over_under_pro'
+                        && latestConfig.oupRiskFullRecovery
+                        && newSession.sessionPnl < 0) {
+                        newSession.currentStake = calculateOupRiskFullRecoveryStake(latestConfig, newSession, bal);
+                    } else {
+                        const actualNext = calculateNextStake(latestConfig, newSession, bal);
+                        newSession.currentStake = actualNext;
+                    }
                 } else {
                     newSession.currentStake = latestConfig.baseStake;
                 }
@@ -9296,6 +9318,49 @@ const OupToolWorkspace = ({
                         <span className='dtl__strategy-auto-label'>Risk Full Recovery</span>
                     </label>
                 </div>
+                {config.oupRiskFullRecovery && (
+                    <div className='dtl__matches-scanner-controls'>
+                        <DropdownField
+                            label='Recovery Money Management'
+                            hint='Applied to every next trade while PnL is negative'
+                            value={config.oupRiskFullRecoveryMmType}
+                            options={[
+                                { value: 'none', label: 'None (base stake)' },
+                                { value: 'martingale', label: 'Martingale (X)' },
+                                { value: 'add', label: 'Add Fixed (+X)' },
+                                { value: 'percentage', label: 'Percentage of Balance (X%)' },
+                                { value: 'compound_loss', label: 'Compound Loss + Stake' },
+                            ]}
+                            onChange={value => onConfigChange({
+                                oupRiskFullRecoveryMmType: value as 'none' | 'martingale' | 'add' | 'percentage' | 'compound_loss',
+                                ...(value === 'martingale' ? { oupRiskFullRecoveryMmParam: 1.3 } : {}),
+                                ...(value === 'add' ? { oupRiskFullRecoveryMmParam: 1 } : {}),
+                                ...(value === 'percentage' ? { oupRiskFullRecoveryMmParam: 10 } : {}),
+                            })}
+                        />
+                        {config.oupRiskFullRecoveryMmType !== 'none' && config.oupRiskFullRecoveryMmType !== 'compound_loss' && (
+                            <NumberField
+                                label={
+                                    config.oupRiskFullRecoveryMmType === 'martingale' ? 'Multiplier (X)'
+                                    : config.oupRiskFullRecoveryMmType === 'add' ? 'Add Amount ($)'
+                                    : 'Percentage (%)'
+                                }
+                                hint={
+                                    config.oupRiskFullRecoveryMmType === 'martingale' ? 'Base stake multiplied by X'
+                                    : config.oupRiskFullRecoveryMmType === 'add' ? 'Amount added to base stake'
+                                    : 'X% of current balance'
+                                }
+                                value={config.oupRiskFullRecoveryMmParam}
+                                onChange={value => onConfigChange({ oupRiskFullRecoveryMmParam: Math.max(0.01, value) })}
+                                min={0.01}
+                                step={config.oupRiskFullRecoveryMmType === 'percentage' ? 0.1 : 0.1}
+                                suffix={
+                                    config.oupRiskFullRecoveryMmType === 'percentage' ? '%' : ''
+                                }
+                            />
+                        )}
+                    </div>
+                )}
                 <div className='dtl__matches-scanner-controls'>
                     <NumberField
                         label='Maximum Adjacent Gap'
