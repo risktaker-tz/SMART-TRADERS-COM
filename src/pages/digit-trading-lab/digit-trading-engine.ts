@@ -322,7 +322,10 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     // OUP-specific additions (over/under barriers, direction selector).
     oupMaximumGap: 0.3,
     oupGapMode: 'auto',
-    oupAdvancedGaps: DEFAULT_OUP_ADVANCED_GAPS.map(g => ({ ...g })),
+    oupAdvancedGaps: DEFAULT_OUP_ADVANCED_GAPS.map(g => ({
+        over: { ...g.over },
+        under: { ...g.under },
+    })),
     oupMaximumRuns: 4,
     oupScannerEnabled: false,
     oupScannerAutoExecute: false,
@@ -2085,24 +2088,35 @@ const mergeStoredConfig = (
 
 /**
  * Normalize stored advanced gap configs. Ensures at least 3 entries
- * (R1-R2, R2-R3, R3-R4) with defaults. Validates each entry's
- * directionCheck and directionBoundary.
+ * (R1-R2, R2-R3, R3-R4) with defaults. Each entry has separate over
+ * and under side configs. Validates each side's directionCheck and
+ * directionBoundary.
  */
 function normalizeOupAdvancedGaps(stored: unknown): OupAdvancedGapConfig[] {
     if (!Array.isArray(stored) || stored.length === 0) {
-        return DEFAULT_OUP_ADVANCED_GAPS.map(g => ({ ...g }));
+        return DEFAULT_OUP_ADVANCED_GAPS.map(g => ({
+            over: { ...g.over },
+            under: { ...g.under },
+        }));
     }
-    const result: OupAdvancedGapConfig[] = stored.map((entry: any, i: number) => ({
-        enabled: entry?.enabled !== false,
-        maxGap: Math.max(0, finiteStoredNumber(entry?.maxGap, 0.3)),
-        directionCheck: entry?.directionCheck === 'above' || entry?.directionCheck === 'below'
-            ? entry.directionCheck
+    const normalizeSide = (side: any, defaultBoundary: number) => ({
+        enabled: side?.enabled !== false,
+        maxGap: Math.max(0, finiteStoredNumber(side?.maxGap, 0.3)),
+        directionCheck: side?.directionCheck === 'above' || side?.directionCheck === 'below'
+            ? side.directionCheck
             : 'none',
-        directionBoundary: Math.min(9, Math.max(0, Math.round(finiteStoredNumber(entry?.directionBoundary, i >= 3 ? 5 : 4)))),
+        directionBoundary: Math.min(9, Math.max(0, Math.round(finiteStoredNumber(side?.directionBoundary, defaultBoundary)))),
+    });
+    const result: OupAdvancedGapConfig[] = stored.map((entry: any, i: number) => ({
+        over: normalizeSide(entry?.over, 4),
+        under: normalizeSide(entry?.under, i >= 3 ? 5 : 5),
     }));
     // Ensure at least 3 entries for the base 3-pair check.
     while (result.length < 3) {
-        result.push({ ...DEFAULT_OUP_ADVANCED_GAPS[result.length] });
+        result.push({
+            over: { ...DEFAULT_OUP_ADVANCED_GAPS[result.length].over },
+            under: { ...DEFAULT_OUP_ADVANCED_GAPS[result.length].under },
+        });
     }
     // Cap at 8 entries (R1-R2 through R8-R9 = 8 pairs).
     return result.slice(0, 8);

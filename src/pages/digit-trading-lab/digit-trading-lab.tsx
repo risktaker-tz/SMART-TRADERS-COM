@@ -9297,59 +9297,119 @@ const OupToolWorkspace = ({
                     ) : (
                         <div style={{ gridColumn: '1 / -1' }}>
                             {config.oupAdvancedGaps.map((gap, i) => (
-                                <div key={i} className='dtl__matches-config-grid' style={{ marginBottom: '4px' }}>
-                                    <NumberField
-                                        label={`R${i + 1}→R${i + 2} Max Gap`}
-                                        hint={`Maximum pp gap between Rank ${i + 1} and Rank ${i + 2}`}
-                                        value={gap.maxGap}
-                                        onChange={value => {
-                                            const next = [...config.oupAdvancedGaps];
-                                            next[i] = { ...next[i], maxGap: Math.max(0, value) };
-                                            onConfigChange({ oupAdvancedGaps: next });
-                                        }}
-                                        min={0}
-                                        step={0.01}
-                                        suffix='pp'
-                                    />
-                                    <DropdownField
-                                        label={`R${i + 1}→R${i + 2} Direction`}
-                                        hint='Optional: require the lower-ranked digit to be above/below a boundary'
-                                        value={gap.directionCheck}
-                                        options={[
-                                            { value: 'none', label: 'None (no direction check)' },
-                                            { value: 'above', label: 'Above (digit >= boundary)' },
-                                            { value: 'below', label: 'Below (digit <= boundary)' },
-                                        ]}
-                                        onChange={value => {
-                                            const next = [...config.oupAdvancedGaps];
-                                            next[i] = {
-                                                ...next[i],
-                                                directionCheck: value as 'none' | 'above' | 'below',
-                                                directionBoundary: value === 'above' ? 4 : value === 'below' ? 5 : gap.directionBoundary,
-                                            };
-                                            onConfigChange({ oupAdvancedGaps: next });
-                                        }}
-                                    />
-                                    {gap.directionCheck !== 'none' && (
+                                <div key={i} style={{ marginBottom: '8px', padding: '8px', border: '1px solid var(--border-less-prominent, #444)', borderRadius: '4px' }}>
+                                    <Text size='xs' weight='bold' color='prominent' style={{ display: 'block', marginBottom: '6px' }}>
+                                        R{i + 1}→R{i + 2} Gap Pair
+                                    </Text>
+                                    {/* Over side settings */}
+                                    <Text size='xxs' weight='bold' color='less-prominent' style={{ display: 'block', marginBottom: '4px', color: '#818cf8' }}>
+                                        OVER SIDE (applies when market is Strong Over)
+                                    </Text>
+                                    <div className='dtl__matches-config-grid' style={{ marginBottom: '4px' }}>
                                         <NumberField
-                                            label={`R${i + 1}→R${i + 2} Boundary`}
-                                            hint='Boundary digit (0-9)'
-                                            value={gap.directionBoundary}
+                                            label={`R${i + 1}→R${i + 2} Over Max Gap`}
+                                            hint='Max pp gap (Over side)'
+                                            value={gap.over.maxGap}
                                             onChange={value => {
                                                 const next = [...config.oupAdvancedGaps];
-                                                next[i] = { ...next[i], directionBoundary: Math.min(9, Math.max(0, Math.round(value))) };
+                                                next[i] = { ...next[i], over: { ...next[i].over, maxGap: Math.max(0, value) } };
                                                 onConfigChange({ oupAdvancedGaps: next });
                                             }}
-                                            min={0}
-                                            max={9}
-                                            step={1}
+                                            min={0} step={0.01} suffix='pp'
                                         />
-                                    )}
+                                        <DropdownField
+                                            label={`R${i + 1}→R${i + 2} Over Direction`}
+                                            hint='Direction check (Over side)'
+                                            value={gap.over.directionCheck}
+                                            options={[
+                                                { value: 'none', label: 'None' },
+                                                { value: 'above', label: 'Above (>= boundary)' },
+                                                { value: 'below', label: 'Below (<= boundary)' },
+                                            ]}
+                                            onChange={value => {
+                                                const next = [...config.oupAdvancedGaps];
+                                                next[i] = {
+                                                    ...next[i],
+                                                    over: {
+                                                        ...next[i].over,
+                                                        directionCheck: value as 'none' | 'above' | 'below',
+                                                        directionBoundary: value === 'above' ? 4 : value === 'below' ? 5 : gap.over.directionBoundary,
+                                                    },
+                                                };
+                                                onConfigChange({ oupAdvancedGaps: next });
+                                            }}
+                                        />
+                                        {gap.over.directionCheck !== 'none' && (
+                                            <NumberField
+                                                label={`R${i + 1}→R${i + 2} Over Boundary`}
+                                                hint='Boundary digit (0-9)'
+                                                value={gap.over.directionBoundary}
+                                                onChange={value => {
+                                                    const next = [...config.oupAdvancedGaps];
+                                                    next[i] = { ...next[i], over: { ...next[i].over, directionBoundary: Math.min(9, Math.max(0, Math.round(value))) } };
+                                                    onConfigChange({ oupAdvancedGaps: next });
+                                                }}
+                                                min={0} max={9} step={1}
+                                            />
+                                        )}
+                                    </div>
+                                    {/* Under side settings */}
+                                    <Text size='xxs' weight='bold' color='less-prominent' style={{ display: 'block', marginBottom: '4px', marginTop: '4px', color: '#f59e0b' }}>
+                                        UNDER SIDE (applies when market is Strong Under)
+                                    </Text>
+                                    <div className='dtl__matches-config-grid' style={{ marginBottom: '4px' }}>
+                                        <NumberField
+                                            label={`R${i + 1}→R${i + 2} Under Max Gap`}
+                                            hint='Max pp gap (Under side)'
+                                            value={gap.under.maxGap}
+                                            onChange={value => {
+                                                const next = [...config.oupAdvancedGaps];
+                                                next[i] = { ...next[i], under: { ...next[i].under, maxGap: Math.max(0, value) } };
+                                                onConfigChange({ oupAdvancedGaps: next });
+                                            }}
+                                            min={0} step={0.01} suffix='pp'
+                                        />
+                                        <DropdownField
+                                            label={`R${i + 1}→R${i + 2} Under Direction`}
+                                            hint='Direction check (Under side)'
+                                            value={gap.under.directionCheck}
+                                            options={[
+                                                { value: 'none', label: 'None' },
+                                                { value: 'above', label: 'Above (>= boundary)' },
+                                                { value: 'below', label: 'Below (<= boundary)' },
+                                            ]}
+                                            onChange={value => {
+                                                const next = [...config.oupAdvancedGaps];
+                                                next[i] = {
+                                                    ...next[i],
+                                                    under: {
+                                                        ...next[i].under,
+                                                        directionCheck: value as 'none' | 'above' | 'below',
+                                                        directionBoundary: value === 'above' ? 4 : value === 'below' ? 5 : gap.under.directionBoundary,
+                                                    },
+                                                };
+                                                onConfigChange({ oupAdvancedGaps: next });
+                                            }}
+                                        />
+                                        {gap.under.directionCheck !== 'none' && (
+                                            <NumberField
+                                                label={`R${i + 1}→R${i + 2} Under Boundary`}
+                                                hint='Boundary digit (0-9)'
+                                                value={gap.under.directionBoundary}
+                                                onChange={value => {
+                                                    const next = [...config.oupAdvancedGaps];
+                                                    next[i] = { ...next[i], under: { ...next[i].under, directionBoundary: Math.min(9, Math.max(0, Math.round(value))) } };
+                                                    onConfigChange({ oupAdvancedGaps: next });
+                                                }}
+                                                min={0} max={9} step={1}
+                                            />
+                                        )}
+                                    </div>
                                     {i >= 3 && (
                                         <button
                                             type='button'
                                             className='dtl__reset-btn'
-                                            style={{ height: 'fit-content', marginTop: '20px' }}
+                                            style={{ height: 'fit-content', marginTop: '4px' }}
                                             onClick={() => {
                                                 const next = config.oupAdvancedGaps.filter((_, j) => j !== i);
                                                 onConfigChange({ oupAdvancedGaps: next });
@@ -9367,10 +9427,8 @@ const OupToolWorkspace = ({
                                     style={{ marginTop: '8px', fontSize: '13px', padding: '4px 12px' }}
                                     onClick={() => {
                                         const next = [...config.oupAdvancedGaps, {
-                                            enabled: true,
-                                            maxGap: 0.3,
-                                            directionCheck: 'none' as const,
-                                            directionBoundary: 5,
+                                            over: { enabled: true, maxGap: 0.3, directionCheck: 'none' as const, directionBoundary: 4 },
+                                            under: { enabled: true, maxGap: 0.3, directionCheck: 'none' as const, directionBoundary: 5 },
                                         }];
                                         onConfigChange({ oupAdvancedGaps: next });
                                     }}

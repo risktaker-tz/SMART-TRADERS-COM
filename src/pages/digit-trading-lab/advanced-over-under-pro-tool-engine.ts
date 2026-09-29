@@ -42,17 +42,11 @@ import {
 // ───────────── Types ─────────────
 
 /**
- * Configuration for a single rank-pair gap in Advanced mode.
- * Each pair (e.g. R1-R2, R2-R3, ..., R8-R9) can independently:
- *   - be enabled or disabled (disabled pairs are skipped entirely)
- *   - have its own max gap value (percentage points)
- *   - optionally enforce a directional constraint on the lower-ranked
- *     digit: 'above' means the lower-ranked digit must be >= boundary,
- *     'below' means it must be <= boundary, 'none' skips the check.
- *     Default boundary is 4 for 'above' (Over side) and 5 for 'below'
- *     (Under side), but the user can set any 0-9.
+ * Side-specific gap configuration for a single rank pair.
+ * Applies only when the market qualifies as the specified side
+ * (Strong Over or Strong Under).
  */
-export type OupAdvancedGapConfig = {
+export type OupGapSideConfig = {
     enabled: boolean;
     maxGap: number;
     directionCheck: 'none' | 'above' | 'below';
@@ -60,14 +54,31 @@ export type OupAdvancedGapConfig = {
 };
 
 /**
+ * Configuration for a single rank-pair gap in Advanced mode.
+ * Each pair (e.g. R1-R2, R2-R3, ..., R8-R9) has SEPARATE settings
+ * for the Over side and the Under side. When a market qualifies as
+ * Strong Over, only the `over` settings are checked. When it
+ * qualifies as Strong Under, only the `under` settings are checked.
+ * This lets the user define different boundaries for each direction
+ * (e.g. R4-R5 must be "below 4" for Over, but "above 5" for Under).
+ */
+export type OupAdvancedGapConfig = {
+    over: OupGapSideConfig;
+    under: OupGapSideConfig;
+};
+
+/**
  * The default advanced gap configs — 3 pairs (R1-R2, R2-R3, R3-R4),
- * each with gap 0.3, no directional check. This mirrors the 'auto'
- * mode behavior when all 3 are enabled with the same gap.
+ * each with gap 0.3, no directional check, for both Over and Under
+ * sides. This mirrors the 'auto' mode behavior.
  */
 export const DEFAULT_OUP_ADVANCED_GAPS: OupAdvancedGapConfig[] = [
-    { enabled: true, maxGap: 0.3, directionCheck: 'none', directionBoundary: 4 },
-    { enabled: true, maxGap: 0.3, directionCheck: 'none', directionBoundary: 4 },
-    { enabled: true, maxGap: 0.3, directionCheck: 'none', directionBoundary: 4 },
+    { over: { enabled: true, maxGap: 0.3, directionCheck: 'none', directionBoundary: 4 },
+      under: { enabled: true, maxGap: 0.3, directionCheck: 'none', directionBoundary: 5 } },
+    { over: { enabled: true, maxGap: 0.3, directionCheck: 'none', directionBoundary: 4 },
+      under: { enabled: true, maxGap: 0.3, directionCheck: 'none', directionBoundary: 5 } },
+    { over: { enabled: true, maxGap: 0.3, directionCheck: 'none', directionBoundary: 4 },
+      under: { enabled: true, maxGap: 0.3, directionCheck: 'none', directionBoundary: 5 } },
 ];
 
 /** Configuration for the OUP Tool's qualification threshold. */
@@ -286,43 +297,59 @@ export const evaluateOupQualificationAdvanced = (
         roundedGaps.push(round2(raw));
     }
 
-    // Check each configured gap pair.
+    // Check each configured gap pair using the SIDE-SPECIFIC config.
+    // When the market is Strong Over, only the `over` settings are
+    // checked. When Strong Under, only `under`. This lets the user
+    // define different boundaries for each direction.
     let allGapsPass = true;
-    for (let i = 0; i < advancedGaps.length; i++) {
-        const cfg = advancedGaps[i];
-        if (!cfg.enabled) continue;
+    const sideConfig = side === 'over' ? 'over' : side === 'under' ? 'under' : null;
 
-        // Use the gap for this pair. If the pair index exceeds the
-        // available ranks, skip (shouldn't happen with proper UI guards).
-        if (i >= rawGaps.length) continue;
+    if (sideConfig) {
+        for (let i = 0; i < advancedGaps.length; i++) {
+            const pair = advancedGaps[i];
+            // Select the side-specific config for this pair.
+            const cfg = sideConfig === 'over' ? pair.over : pair.under;
+            if (!cfg.enabled) continue;
 
-        const gap = rawGaps[i];
-        const maxGap = cfg.maxGap > 0 ? cfg.maxGap : fallbackMaxGap;
+            if (i >= rawGaps.length) continue;
 
-        if (!isGapWithinMax(gap, maxGap)) {
-            allGapsPass = false;
-            break;
-        }
+            const gap = rawGaps[i];
+            const maxGap = cfg.maxGap > 0 ? cfg.maxGap : fallbackMaxGap;
 
-        // Directional check on the lower-ranked digit (ranks[i+1]).
-        if (cfg.directionCheck !== 'none' && i + 1 < ranks.length) {
-            const lowerRankedDigit = ranks[i + 1].digit;
-            const boundary = cfg.directionBoundary;
-            if (cfg.directionCheck === 'above' && lowerRankedDigit < boundary) {
+            if (!isGapWithinMax(gap, maxGap)) {
                 allGapsPass = false;
                 break;
             }
-            if (cfg.directionCheck === 'below' && lowerRankedDigit > boundary) {
-                allGapsPass = false;
-                break;
+
+            // Directional check on the lower-ranked digit (ranks[i+1]).
+            if (cfg.directionCheck !== 'none' && i + 1 < ranks.length) {
+                const lowerRankedDigit = ranks[i + 1].digit;
+                const boundary = cfg.directionBoundary;
+                if (cfg.directionCheck === 'above' && lowerRankedDigit < boundary) {
+                    allGapsPass = false;
+                    break;
+                }
+                if (cfg.directionCheck === 'below' && lowerRankedDigit > boundary) {
+                    allGapsPass = false;
+                    break;
+                }
             }
         }
-    }
 
-    // If no advanced gaps are enabled, fall back to the auto mode check
-    // (3 base gaps with fallbackMaxGap).
-    const anyEnabled = advancedGaps.some(g => g.enabled);
-    if (!anyEnabled) {
+        // If no side-specific gaps are enabled, fall back to auto mode.
+        const anyEnabled = advancedGaps.some(g => {
+            const s = sideConfig === 'over' ? g.over : g.under;
+            return s.enabled;
+        });
+        if (!anyEnabled) {
+            const pass1 = isGapWithinMax(rawGaps[0], fallbackMaxGap);
+            const pass2 = isGapWithinMax(rawGaps[1], fallbackMaxGap);
+            const pass3 = isGapWithinMax(rawGaps[2], fallbackMaxGap);
+            allGapsPass = pass1 && pass2 && pass3;
+        }
+    } else {
+        // side is null (mixed ranks 1-3) — already disqualified by the
+        // directional check above, but still compute gaps for display.
         const pass1 = isGapWithinMax(rawGaps[0], fallbackMaxGap);
         const pass2 = isGapWithinMax(rawGaps[1], fallbackMaxGap);
         const pass3 = isGapWithinMax(rawGaps[2], fallbackMaxGap);
