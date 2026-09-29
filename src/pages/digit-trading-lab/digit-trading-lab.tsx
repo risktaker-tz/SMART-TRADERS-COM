@@ -8727,7 +8727,12 @@ const DiffersToolWorkspace = ({
             .filter((digit): digit is number => digit !== null);
     }, [decimalPlaces, digits, quotes, tickCount]);
     const hasCurrentMarketStream = streamSymbol === selectedMarketSymbol && streamWindowDigits.length > 0;
-    const useScannerSnapshot = selectedScannerSnapshot?.symbol === selectedMarketSymbol && !hasCurrentMarketStream;
+    // Use scanner snapshot when the stream doesn't match the selected
+    // market (during auto-switch) OR when the stream exists but the
+    // latest digit is null/stale. This prevents the tick pointer from
+    // freezing on the old market's last digit after a market switch.
+    const useScannerSnapshot = selectedScannerSnapshot?.symbol === selectedMarketSymbol
+        && (!hasCurrentMarketStream || streamLatestDigit === null);
     const currentDigits = useScannerSnapshot
         ? selectedScannerSnapshot.recentDigits
         : streamWindowDigits;
@@ -8737,8 +8742,8 @@ const DiffersToolWorkspace = ({
             : createMatchesDistribution(streamWindowDigits, tickCount),
         [selectedScannerSnapshot, streamWindowDigits, tickCount, useScannerSnapshot],
     );
-    const latestDigit = hasCurrentMarketStream
-        ? streamLatestDigit ?? streamWindowDigits[streamWindowDigits.length - 1] ?? null
+    const latestDigit = hasCurrentMarketStream && streamLatestDigit !== null
+        ? streamLatestDigit
         : useScannerSnapshot
         ? selectedScannerSnapshot.lastDigit
         : currentDigits[currentDigits.length - 1] ?? null;
@@ -9143,7 +9148,12 @@ const OupToolWorkspace = ({
             .filter((digit): digit is number => digit !== null);
     }, [decimalPlaces, digits, quotes, tickCount]);
     const hasCurrentMarketStream = streamSymbol === selectedMarketSymbol && streamWindowDigits.length > 0;
-    const useScannerSnapshot = selectedScannerSnapshot?.symbol === selectedMarketSymbol && !hasCurrentMarketStream;
+    // Use scanner snapshot when the stream doesn't match the selected
+    // market (during auto-switch) OR when the stream exists but the
+    // latest digit is null/stale. This prevents the tick pointer from
+    // freezing on the old market's last digit after a market switch.
+    const useScannerSnapshot = selectedScannerSnapshot?.symbol === selectedMarketSymbol
+        && (!hasCurrentMarketStream || streamLatestDigit === null);
     const currentDigits = useScannerSnapshot
         ? selectedScannerSnapshot.recentDigits
         : streamWindowDigits;
@@ -9153,8 +9163,8 @@ const OupToolWorkspace = ({
             : createMatchesDistribution(streamWindowDigits, tickCount),
         [selectedScannerSnapshot, streamWindowDigits, tickCount, useScannerSnapshot],
     );
-    const latestDigit = hasCurrentMarketStream
-        ? streamLatestDigit ?? streamWindowDigits[streamWindowDigits.length - 1] ?? null
+    const latestDigit = hasCurrentMarketStream && streamLatestDigit !== null
+        ? streamLatestDigit
         : useScannerSnapshot
         ? selectedScannerSnapshot.lastDigit
         : currentDigits[currentDigits.length - 1] ?? null;
