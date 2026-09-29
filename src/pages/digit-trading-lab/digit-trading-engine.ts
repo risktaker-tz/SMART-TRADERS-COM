@@ -787,38 +787,52 @@ export function canOpenBeforeSettlement(speed: TickSpeed, mmType: MmType): boole
 /**
  * Calculate the stake for the OUP Risk Full Recovery override.
  *
- * When `oupRiskFullRecovery` is ON and the session PnL is negative, this
- * function computes the next trade's stake using the user-selected
- * recovery MM type:
+ * When `oupRiskFullRecovery` is ON and the recovery MM has taken over
+ * (after the default MM had its recovery attempt and PnL is still
+ * negative), this function computes the next trade's stake using the
+ * user-selected recovery MM type:
  *
  *   - 'none': use base stake (no recovery MM)
- *   - 'martingale': base stake * X (default 1.3)
- *   - 'add': base stake + X (default 1)
- *   - 'percentage': (X% of current balance) (default 10%)
+ *   - 'martingale': base stake * X^recoveryTradeCount — compounds on
+ *     each recovery trade so the stake grows: base*X, base*X^2,
+ *     base*X^3, ... until PnL reaches break-even or positive.
+ *   - 'add': base stake + X * recoveryTradeCount — adds X on each
+ *     recovery trade so the stake grows: base+X, base+2X, base+3X, ...
+ *   - 'percentage': (X% of current balance) — uses the live balance
+ *     so it naturally updates as the balance changes.
  *   - 'compound_loss': base stake + abs(sessionPnl) — every next trade
  *     uses the base stake + the current total loss, so a single win
  *     recovers the entire deficit. No X value needed.
  *
- * Returns the computed stake clamped to >= 0.35.
+ * @param recoveryTradeCount Number of recovery trades already executed
+ *   since the Risk Full Recovery took over (0 = first recovery trade,
+ *   1 = second, etc.). Used for martingale compounding and add scaling.
+ *
+ * Returns the computed stake clamped to >= 0.35, rounded to 2 decimals.
  */
 export function calculateOupRiskFullRecoveryStake(
     config: ContractTypeConfig,
     session: SessionState,
     currentBalance: number,
+    recoveryTradeCount: number = 0,
 ): number {
     const baseStake = getEffectiveBaseStake(config, currentBalance);
     const mmType = config.oupRiskFullRecoveryMmType;
     const mmParam = config.oupRiskFullRecoveryMmParam;
     const lossStreak = Math.abs(session.sessionPnl);
+    // recoveryTradeCount is 0 on the first recovery trade, so
+    // martingale uses X^(count+1) = X^1 = X on the first trade,
+    // X^2 on the second, X^3 on the third, etc.
+    const compoundLevel = recoveryTradeCount + 1;
 
     let stake = baseStake;
 
     switch (mmType) {
         case 'martingale':
-            stake = baseStake * mmParam;
+            stake = baseStake * Math.pow(mmParam, compoundLevel);
             break;
         case 'add':
-            stake = baseStake + mmParam;
+            stake = baseStake + mmParam * compoundLevel;
             break;
         case 'percentage':
             stake = (currentBalance * mmParam) / 100;

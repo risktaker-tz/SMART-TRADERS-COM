@@ -1193,6 +1193,13 @@ const DigitTradingLabInner = () => {
     const oupDisconnectedRef = useRef(false);
     // Final-loss recovery for OUP — same single-extra-run rule as Differs.
     const oupFinalLossRecoveryPendingRef = useRef(false);
+    // Risk Full Recovery: tracks whether the recovery MM has taken over
+    // (after the default MM had its recovery attempt and PnL is still
+    // negative). Also tracks the number of recovery trades for
+    // martingale compounding (each recovery trade multiplies the stake
+    // by X, so the stake grows: base*X, base*X^2, base*X^3, ...).
+    const oupRiskFullRecoveryActiveRef = useRef(false);
+    const oupRiskFullRecoveryTradeCountRef = useRef(0);
     const overUnderScannerCleanupRef = useRef<() => void>(() => {});
     const overUnderScannerRecalculateRef = useRef<() => void>(() => {});
     const overUnderScannerDataRef = useRef<Record<string, OverUnderScannerSelection>>({});
@@ -4722,16 +4729,12 @@ const DigitTradingLabInner = () => {
             // Pre-purchase guard: prevent exceeding the configured
             // maximum runs. Exceptions:
             //   1. final-loss recovery run (same rule as Differs)
-            //   2. Risk Full Recovery override — when enabled with a
-            //      non-none MM type, after the default MM has had its
-            //      recovery attempt (a loss occurred) and PnL is still
-            //      negative, keep trading past maxRuns until PnL
-            //      reaches break-even or positive.
+            //   2. Risk Full Recovery override — when the recovery ref
+            //      is active (set by the settlement block after the
+            //      default MM had its recovery attempt and PnL is still
+            //      negative), keep trading past maxRuns until PnL >= 0.
             const maxRuns = Math.max(1, config.oupMaximumRuns);
-            const riskFullRecoveryActive = config.oupRiskFullRecovery
-                && config.oupRiskFullRecoveryMmType !== 'none'
-                && sessionsRef.current.advanced_over_under_pro.sessionPnl < 0
-                && sessionsRef.current.advanced_over_under_pro.losses > 0;
+            const riskFullRecoveryActive = oupRiskFullRecoveryActiveRef.current;
             if (
                 oupSequenceAttemptsRef.current >= maxRuns
                 && !oupFinalLossRecoveryPendingRef.current
@@ -5218,18 +5221,18 @@ const DigitTradingLabInner = () => {
             ? calculateNextStake(config, stakeSession, liveBalance)
             : stakeSession.currentStake;
 
-        // OUP Risk Full Recovery override: the recovery MM stake takes
-        // over ONLY after the default MM has had its recovery attempt
-        // (at least one win after a loss, or maxRuns reached) and PnL
-        // is still negative. Before that, the default MM handles the
-        // first recovery as usual. If the recovery MM type is 'none',
-        // the default MM continues without any override.
+        // OUP Risk Full Recovery override: the recovery MM stake is
+        // used ONLY when the recovery ref is active (set by the
+        // settlement block after the default MM had its recovery
+        // attempt and PnL is still negative). Before the recovery
+        // activates, the default MM handles the stake. The
+        // recoveryTradeCount is passed for martingale compounding.
         if (ct === 'advanced_over_under_pro'
-            && config.oupRiskFullRecovery
-            && config.oupRiskFullRecoveryMmType !== 'none'
-            && session.sessionPnl < 0
-            && (session.losses > 0 || oupSequenceAttemptsRef.current >= Math.max(1, config.oupMaximumRuns))) {
-            stakeForTrade = calculateOupRiskFullRecoveryStake(config, session, liveBalance);
+            && oupRiskFullRecoveryActiveRef.current) {
+            stakeForTrade = calculateOupRiskFullRecoveryStake(
+                config, session, liveBalance,
+                oupRiskFullRecoveryTradeCountRef.current,
+            );
         }
 
         if (config.tradeLimit > 0 && session.totalTrades + openContractCountRef.current[ct] >= config.tradeLimit) {
@@ -5826,18 +5829,15 @@ const DigitTradingLabInner = () => {
                 // Calculate next stake using latest balance
                 const bal = settlementBalance;
                 if (!mustStop && runningLoopRef.current[ct]) {
-                    // OUP Risk Full Recovery override: the recovery MM
-                    // stake takes over ONLY after the default MM has had
-                    // its recovery attempt (at least one loss has
-                    // occurred in this cycle) and PnL is still negative.
-                    // If the recovery MM type is 'none', the default MM
-                    // continues without any override.
+                    // OUP Risk Full Recovery override: when the recovery
+                    // ref is active, use the recovery MM stake (with
+                    // compounding trade count) instead of the default MM.
                     if (ct === 'advanced_over_under_pro'
-                        && latestConfig.oupRiskFullRecovery
-                        && latestConfig.oupRiskFullRecoveryMmType !== 'none'
-                        && newSession.sessionPnl < 0
-                        && newSession.losses > 0) {
-                        newSession.currentStake = calculateOupRiskFullRecoveryStake(latestConfig, newSession, bal);
+                        && oupRiskFullRecoveryActiveRef.current) {
+                        newSession.currentStake = calculateOupRiskFullRecoveryStake(
+                            latestConfig, newSession, bal,
+                            oupRiskFullRecoveryTradeCountRef.current,
+                        );
                     } else {
                         const actualNext = calculateNextStake(latestConfig, newSession, bal);
                         newSession.currentStake = actualNext;
@@ -6022,44 +6022,84 @@ const DigitTradingLabInner = () => {
 
                     // Risk Full Recovery: when enabled with a non-none MM
                     // type, the recovery MM takes over ONLY after the
-                    // default MM has had its chance and failed to bring
-                    // PnL back to positive. The flow is:
+                    // default MM has had its recovery attempt and PnL is
+                    // still negative. The flow is:
                     //
                     //   1. Loss occurs → default MM activates (martingale,
-                    //      add, etc. from the TradingPanel config).
-                    //   2. Next trade uses the default MM stake.
-                    //   3. If that trade wins and PnL is positive → cycle
+                    //      add, etc. from the TradingPanel config). The
+                    //      first recovery trade uses the DEFAULT MM stake.
+                    //   2. If that trade wins and PnL is positive → cycle
                     //      ends normally (default MM recovered).
-                    //   4. If that trade wins but PnL is STILL negative →
-                    //      Risk Full Recovery takes over: keep trading with
-                    //      the recovery MM stake until PnL >= 0.
-                    //   5. If that trade loses → PnL is even more negative →
-                    //      Risk Full Recovery takes over: keep trading with
-                    //      the recovery MM stake until PnL >= 0.
+                    //   3. If that trade wins but PnL is STILL negative →
+                    //      Risk Full Recovery takes over: activate the ref,
+                    //      start counting recovery trades, keep trading
+                    //      with the recovery MM stake until PnL >= 0.
+                    //   4. If that trade loses → PnL is even more negative →
+                    //      Risk Full Recovery takes over (same as #3).
+                    //   5. While Risk Full Recovery is active, each trade
+                    //      increments the trade count for martingale
+                    //      compounding. When PnL reaches >= 0, the recovery
+                    //      deactivates and the cycle ends → fresh cycle.
                     //
                     // If Risk Full Recovery MM type is 'none', the default
-                    // MM system continues as-is (the normal maxRuns /
-                    // recoveryComplete / finalLossRecovery lifecycle
-                    // applies without any override).
+                    // MM system continues as-is (normal lifecycle).
                     const riskFullRecoveryEnabled = latestConfig.oupRiskFullRecovery
                         && latestConfig.oupRiskFullRecoveryMmType !== 'none';
                     const pnlStillNegative = newSession.sessionPnl < 0;
-                    // Risk Full Recovery is "active" (taking over) only when
-                    // the default MM has already had its recovery attempt
-                    // (recoveryComplete fired or maxRuns reached) but PnL
-                    // is still negative.
-                    const defaultMmHadRecoveryAttempt = recoveryComplete || maxRunsReached;
-                    const riskFullRecoveryActive = riskFullRecoveryEnabled
-                        && pnlStillNegative
-                        && defaultMmHadRecoveryAttempt;
 
-                    if (riskFullRecoveryActive) {
-                        // PnL is still negative after the default MM's
-                        // recovery attempt — Risk Full Recovery takes
-                        // over. Keep trading regardless of maxRuns or
-                        // recovery completion. Fall through to the
-                        // auto-fire-after-settlement block.
+                    // Check if the recovery has already been activated
+                    // (from a previous settlement in this cycle).
+                    const recoveryAlreadyActive = oupRiskFullRecoveryActiveRef.current;
+
+                    // Determine if the default MM has had its recovery
+                    // attempt: either recoveryComplete (win after loss)
+                    // or maxRuns reached. This is the trigger point where
+                    // Risk Full Recovery should activate if PnL is still
+                    // negative.
+                    const defaultMmHadRecoveryAttempt = recoveryComplete || maxRunsReached;
+
+                    // Activate Risk Full Recovery if:
+                    //   - it's enabled with a non-none MM
+                    //   - PnL is still negative
+                    //   - the default MM has had its recovery attempt
+                    //   - it's not already active (don't re-activate)
+                    const shouldActivateRecovery = riskFullRecoveryEnabled
+                        && pnlStillNegative
+                        && defaultMmHadRecoveryAttempt
+                        && !recoveryAlreadyActive;
+
+                    // Deactivate Risk Full Recovery if PnL has reached
+                    // break-even or positive — the recovery is done.
+                    const shouldDeactivateRecovery = recoveryAlreadyActive
+                        && !pnlStillNegative;
+
+                    if (shouldActivateRecovery) {
+                        oupRiskFullRecoveryActiveRef.current = true;
+                        oupRiskFullRecoveryTradeCountRef.current = 0;
                         oupFinalLossRecoveryPendingRef.current = false;
+                        // Fall through to auto-fire-after-settlement.
+                    } else if (shouldDeactivateRecovery) {
+                        // PnL has reached break-even or positive —
+                        // recovery is complete. End the cycle.
+                        oupRiskFullRecoveryActiveRef.current = false;
+                        oupRiskFullRecoveryTradeCountRef.current = 0;
+                        oupFinalLossRecoveryPendingRef.current = false;
+                        newSession.isWaitingForSettlement = false;
+                        activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
+                        sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
+                        setSessions(previous => ({ ...previous, [ct]: newSession }));
+                        safeEmit('ui.log.notify', { message: 'Advanced Over & Under Pro Risk Full Recovery complete — PnL recovered, cycle ended.' });
+                        stopTradingRef.current(ct);
+                        return;
+                    } else if (recoveryAlreadyActive && pnlStillNegative) {
+                        // Risk Full Recovery is already active and PnL is
+                        // still negative — increment the trade count and
+                        // keep trading. The stake will be computed by
+                        // calculateOupRiskFullRecoveryStake using this count
+                        // for martingale compounding.
+                        oupRiskFullRecoveryTradeCountRef.current += 1;
+                        oupFinalLossRecoveryPendingRef.current = false;
+                        // Fall through to auto-fire-after-settlement.
                     } else if (finalRunWasLoss) {
                         oupFinalLossRecoveryPendingRef.current = true;
                         // Fall through to auto-fire-after-settlement.
@@ -6070,6 +6110,8 @@ const DigitTradingLabInner = () => {
                             || finalLossRecoveryInProgress;
                         if (shouldEndCycle) {
                             oupFinalLossRecoveryPendingRef.current = false;
+                            oupRiskFullRecoveryActiveRef.current = false;
+                            oupRiskFullRecoveryTradeCountRef.current = 0;
                             newSession.isWaitingForSettlement = false;
                             activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
                             sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
@@ -6253,6 +6295,8 @@ const DigitTradingLabInner = () => {
             oupSequencePlanRef.current = null;
             oupPreviousTickDigitRef.current = null;
             oupFinalLossRecoveryPendingRef.current = false;
+            oupRiskFullRecoveryActiveRef.current = false;
+            oupRiskFullRecoveryTradeCountRef.current = 0;
         }
         if (ct === 'over_under_tool') {
             overUnderExecutionPlanRef.current = null;
@@ -6423,6 +6467,8 @@ const DigitTradingLabInner = () => {
             oupScannerSelectedSymbolRef.current = null;
             setOupScannerSelection(null);
             oupFinalLossRecoveryPendingRef.current = false;
+            oupRiskFullRecoveryActiveRef.current = false;
+            oupRiskFullRecoveryTradeCountRef.current = 0;
         }
         if (ct === 'over_under_tool') {
             overUnderExecutionPlanRef.current = null;
