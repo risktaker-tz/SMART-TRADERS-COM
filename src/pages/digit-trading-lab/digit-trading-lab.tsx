@@ -8746,7 +8746,7 @@ const DiffersToolWorkspace = ({
             : createMatchesDistribution(streamWindowDigits, tickCount),
         [selectedScannerSnapshot, streamWindowDigits, tickCount, useScannerSnapshot],
     );
-    const latestDigit = hasCurrentMarketStream && streamLatestDigit !== null
+    const latestDigit = streamLatestDigit !== null
         ? streamLatestDigit
         : useScannerSnapshot
         ? selectedScannerSnapshot.lastDigit
@@ -9167,7 +9167,7 @@ const OupToolWorkspace = ({
             : createMatchesDistribution(streamWindowDigits, tickCount),
         [selectedScannerSnapshot, streamWindowDigits, tickCount, useScannerSnapshot],
     );
-    const latestDigit = hasCurrentMarketStream && streamLatestDigit !== null
+    const latestDigit = streamLatestDigit !== null
         ? streamLatestDigit
         : useScannerSnapshot
         ? selectedScannerSnapshot.lastDigit
