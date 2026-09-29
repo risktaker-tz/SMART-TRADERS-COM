@@ -7617,6 +7617,9 @@ const DigitTradingLabInner = () => {
                             panelColor='#a855f7'
                             contractInfo={activeContractRef.current.advanced_over_under_pro}
                             serverTimeEpoch={serverTimeEpoch}
+                            toolbarContent={configs.advanced_over_under_pro.oupScannerAutoExecute && configs.advanced_over_under_pro.oupDirection === 'both'
+                                ? <div className='dtl__prediction-group'><span className='dtl__prediction-btn dtl__prediction-btn--auto'>Auto — qualified side</span></div>
+                                : undefined}
                         />
                     </>
                 )}
@@ -9041,21 +9044,22 @@ const OupToolWorkspace = ({
         return ranks;
     }, [distribution]);
 
-    // D-strip — 'M' when the tick matches the side-specific barrier
-    // (over barrier for Strong Over, under barrier for Strong Under),
-    // 'D' when it differs. Mirrors the Differs Tool's M/D Analysis
-    // LiveStrip so the visual language is consistent. When no side is
-    // qualified, show '?' for the latest tick to signal the WAIT state.
+    // O/U Analysis strip — 'O' when the digit is above the effective
+    // barrier, 'U' when below, '=' when equal. The effective barrier is
+    // the Over barrier if the market is Strong Over qualified, or the
+    // Under barrier if Strong Under qualified. This mirrors the existing
+    // Over/Under contract type's LiveStrip pattern (see OverUnderPanel).
+    // When no side is qualified, show '?' to signal the WAIT state.
     const effectiveBarrier = side === 'over'
         ? config.oupOverBarrier
         : side === 'under'
             ? config.oupUnderBarrier
             : null;
-    const ddItems = currentDigits.slice(-10).map(digit => {
-        if (effectiveBarrier === null) return { letter: '?', type: 'differs-wait' };
-        return digit === effectiveBarrier
-            ? { letter: 'M', type: 'matches' }
-            : { letter: 'D', type: 'differs' };
+    const ouItems = currentDigits.slice(-10).map(digit => {
+        if (effectiveBarrier === null) return { letter: '?', type: 'neutral' };
+        if (digit > effectiveBarrier) return { letter: 'O', type: 'over' };
+        if (digit < effectiveBarrier) return { letter: 'U', type: 'under' };
+        return { letter: '=', type: 'neutral' };
     });
 
     const updateMarketGroup = (key: string, enabled: boolean) => onConfigChange({
@@ -9187,8 +9191,8 @@ const OupToolWorkspace = ({
                 </div>
             </CollapsibleCard>
 
-            <MatchesToolFold title='M/D Analysis' subtitle={`Barrier ${effectiveBarrier === null ? '— (not qualified)' : effectiveBarrier}`}>
-                {ddItems.length ? <LiveStrip items={ddItems} /> : <Text size='xs' color='less-prominent'>Waiting for market data...</Text>}
+            <MatchesToolFold title='O/U Analysis' subtitle={`Barrier ${effectiveBarrier === null ? '— (not qualified)' : effectiveBarrier}`}>
+                {ouItems.length ? <LiveStrip items={ouItems} /> : <Text size='xs' color='less-prominent'>Waiting for market data...</Text>}
             </MatchesToolFold>
 
             <MatchesToolFold title='Live Digit Distribution' subtitle={`${distribution.sampleSize} of ${tickCount} ticks`}>
