@@ -10,6 +10,7 @@ import {
     isLiveConfigManagedTool,
     nextConfigVersion,
     resolveCommittedConfigs,
+    sanitizeNumberInput,
     shouldStopToolAfterCommit,
 } from '../live-config';
 import { useLiveConfigDrafts } from '../use-live-config-drafts';
@@ -117,6 +118,38 @@ describe('live-config pure helpers', () => {
         });
     });
 
+    describe('sanitizeNumberInput — sanitize, never hard-force', () => {
+        it('passes a valid in-range value straight through', () => {
+            expect(sanitizeNumberInput('25', 0.35, undefined, 10)).toBe(25);
+            expect(sanitizeNumberInput('0.5', 0.35, 100, 10)).toBe(0.5);
+        });
+
+        it('softly clamps below-min input to min — the user input is used, not replaced', () => {
+            expect(sanitizeNumberInput('0.2', 0.35, undefined, 10)).toBe(0.35);
+            expect(sanitizeNumberInput('-5', 0, 9, 3)).toBe(0);
+        });
+
+        it('softly clamps above-max input to max', () => {
+            expect(sanitizeNumberInput('50', 1, 10, 5)).toBe(10);
+            expect(sanitizeNumberInput('99999', 1, 20000, 100)).toBe(20000);
+        });
+
+        it('keeps the previous committed value for empty or unparseable input (no partial commit)', () => {
+            expect(sanitizeNumberInput('', 1, 10, 7)).toBe(7);
+            expect(sanitizeNumberInput('   ', 1, 10, 7)).toBe(7);
+            expect(sanitizeNumberInput('abc', 1, 10, 7)).toBe(7);
+        });
+
+        it('trims surrounding whitespace before parsing', () => {
+            expect(sanitizeNumberInput(' 8 ', 0, 9, 3)).toBe(8);
+        });
+
+        it('applies only the min clamp when no max is given', () => {
+            expect(sanitizeNumberInput('0', 0.01, undefined, 5)).toBe(0.01);
+            expect(sanitizeNumberInput('1000000', 0.01, undefined, 5)).toBe(1000000);
+        });
+    });
+
     describe('shouldStopToolAfterCommit', () => {
         it('stops the tool when auto-purchase turns off while running', () => {
             const prev = makeConfig({ overUnderAutoPurchase: true });
@@ -173,7 +206,7 @@ describe('live-config pure helpers', () => {
     });
 });
 
-describe('useLiveConfigDrafts hook — draft/commit lifecycle', () => {
+describe('useLiveConfigDrafts hook — instant auto-commit lifecycle', () => {
     const setup = (initialOverrides: Partial<Record<DigitContractType, Partial<ContractTypeConfig>>> = {}) => {
         const initialConfigs = makeConfigs(initialOverrides);
         const committedRef = { current: initialConfigs };
@@ -202,18 +235,18 @@ describe('useLiveConfigDrafts hook — draft/commit lifecycle', () => {
         return { hook, committedRef, commits, legacyUpdates, initialConfigs };
     };
 
-    it('draft edits never touch the committed configuration', () => {
+    it('a settled edit commits INSTANTLY — no Save step required', () => {
         const { hook, committedRef, commits } = setup({ differs_tool: { baseStake: 10 } });
         act(() => {
-            hook.result.current.updateConfig('differs_tool', { baseStake: 999, purchaseDuration: 7 });
+            hook.result.current.updateConfig('differs_tool', { baseStake: 999 });
         });
-        expect(committedRef.current.differs_tool.baseStake).toBe(10);
-        expect(committedRef.current.differs_tool.purchaseDuration).toBe(1);
-        expect(commits).toHaveLength(0);
-        expect(hook.result.current.isConfigDirty('differs_tool')).toBe(true);
+        expect(committedRef.current.differs_tool.baseStake).toBe(999);
+        expect(commits).toHaveLength(1);
+        expect(commits[0].ct).toBe('differs_tool');
+        expect(hook.result.current.isConfigDirty('differs_tool')).toBe(false);
     });
 
-    it('draft edits are visible in draftConfigs for form display', () => {
+    it('settled edits are visible in draftConfigs for form display', () => {
         const { hook } = setup({ differs_tool: { baseStake: 10 } });
         act(() => {
             hook.result.current.updateConfig('differs_tool', { baseStake: 999 });
@@ -221,8 +254,8 @@ describe('useLiveConfigDrafts hook — draft/commit lifecycle', () => {
         expect(hook.result.current.draftConfigs.differs_tool.baseStake).toBe(999);
     });
 
-    it('Save commits the complete draft atomically for the next execution', () => {
-        const { hook, committedRef, commits } = setup({
+    it('a multi-field settled edit commits atomically — no partial mixture', () => {
+        const { hook, committedRef } = setup({
             over_under_tool: { baseStake: 10, purchaseDuration: 5, prediction: 'over' },
         });
         act(() => {
@@ -232,64 +265,52 @@ describe('useLiveConfigDrafts hook — draft/commit lifecycle', () => {
                 prediction: 'under',
             });
         });
-        let committed = false;
-        act(() => {
-            committed = hook.result.current.commitDraftConfig('over_under_tool');
-        });
-        expect(committed).toBe(true);
-        expect(commits).toHaveLength(1);
-        // Multi-field atomicity: every field swaps together, no partial mixture.
+        // Every field swaps together in the same commit.
         expect(committedRef.current.over_under_tool.baseStake).toBe(25);
         expect(committedRef.current.over_under_tool.purchaseDuration).toBe(10);
         expect(committedRef.current.over_under_tool.prediction).toBe('under');
-        expect(hook.result.current.isConfigDirty('over_under_tool')).toBe(false);
     });
 
-    it('Save only affects the target tool — other tools keep their committed config', () => {
+    it('an edit only affects the target tool — other tools keep their committed config', () => {
         const { hook, committedRef } = setup({ matches_tool: { baseStake: 3 }, differs_tool: { baseStake: 4 } });
         act(() => {
             hook.result.current.updateConfig('matches_tool', { baseStake: 8 });
-            hook.result.current.commitDraftConfig('matches_tool');
         });
         expect(committedRef.current.matches_tool.baseStake).toBe(8);
         expect(committedRef.current.differs_tool.baseStake).toBe(4);
     });
 
-    it('saving with no draft changes is a no-op (no partial or empty commit)', () => {
+    it('an edit that does not change anything is a no-op (no empty commit)', () => {
         const { hook, commits } = setup({ rise_fall: { baseStake: 2 } });
-        let committed = true;
         act(() => {
-            committed = hook.result.current.commitDraftConfig('rise_fall');
+            hook.result.current.updateConfig('rise_fall', { baseStake: 2 });
         });
-        expect(committed).toBe(false);
         expect(commits).toHaveLength(0);
     });
 
-    it('rapid consecutive saves are deterministic — the latest successful save wins', () => {
-        const { hook, committedRef } = setup({ matches_differs: { baseStake: 10 } });
+    it('rapid successive settled edits are deterministic — the latest edit wins', () => {
+        const { hook, committedRef, commits } = setup({ matches_differs: { baseStake: 10 } });
         for (const stake of [20, 30, 40]) {
             act(() => {
                 hook.result.current.updateConfig('matches_differs', { baseStake: stake });
-                hook.result.current.commitDraftConfig('matches_differs');
             });
         }
         expect(committedRef.current.matches_differs.baseStake).toBe(40);
+        expect(commits).toHaveLength(3);
         expect(hook.result.current.isConfigDirty('matches_differs')).toBe(false);
     });
 
-    it('an older draft snapshot never overwrites a newer commit (execution snapshot immutability)', () => {
+    it('the config object consumed by an in-flight execution is never mutated by later commits', () => {
         const { hook, committedRef } = setup({ over_under: { baseStake: 10 } });
         act(() => {
-            hook.result.current.commitDraftConfig('over_under'); // no-op: not dirty
             hook.result.current.updateConfig('over_under', { baseStake: 20 });
-            hook.result.current.commitDraftConfig('over_under');
         });
+        // fireTrade captures `configsRef.current[ct]` at execution start.
         const capturedSnapshot = committedRef.current.over_under;
         act(() => {
             hook.result.current.updateConfig('over_under', { baseStake: 30 });
-            hook.result.current.commitDraftConfig('over_under');
         });
-        // The earlier snapshot object is untouched by the later Save.
+        // The earlier snapshot object is untouched by the later commit.
         expect(capturedSnapshot.baseStake).toBe(20);
         expect(committedRef.current.over_under.baseStake).toBe(30);
         expect(committedRef.current.over_under).not.toBe(capturedSnapshot);
@@ -304,7 +325,6 @@ describe('useLiveConfigDrafts hook — draft/commit lifecycle', () => {
         expect(snapshotVersion).toBe(0); // no commits yet
         act(() => {
             hook.result.current.updateConfig('even_odd', { baseStake: 6 });
-            hook.result.current.commitDraftConfig('even_odd');
         });
         let nextSnapshotVersion = -1;
         act(() => {
@@ -317,10 +337,9 @@ describe('useLiveConfigDrafts hook — draft/commit lifecycle', () => {
         const { hook, commits } = setup({ advanced_over_under_pro: { mmType: 'martingale', mmParam: 2 } });
         act(() => {
             hook.result.current.updateConfig('advanced_over_under_pro', { mmParam: 3 });
-            hook.result.current.commitDraftConfig('advanced_over_under_pro');
         });
         // The commit payload carries only configs — sessions live outside and
-        // are never reset by a Save.
+        // are never reset by a commit.
         expect(commits[0].nextToolConfig.mmParam).toBe(3);
         expect(Object.keys(commits[0].nextConfigs)).toEqual(expect.arrayContaining(ALL_CONTRACT_TYPES));
     });
@@ -336,7 +355,7 @@ describe('useLiveConfigDrafts hook — draft/commit lifecycle', () => {
         expect(commits).toHaveLength(0);
         // Draft layer untouched for Strategy Builder.
         expect(hook.result.current.draftConfigs.strategy_builder).toBe(committedRef.current.strategy_builder);
-        // Save is a no-op for Strategy Builder.
+        // Explicit commit is a no-op for Strategy Builder.
         let committed = true;
         act(() => {
             committed = hook.result.current.commitDraftConfig('strategy_builder');
@@ -345,39 +364,35 @@ describe('useLiveConfigDrafts hook — draft/commit lifecycle', () => {
         expect(hook.result.current.isConfigDirty('strategy_builder')).toBe(false);
     });
 
-    it('applyImmediateConfig updates committed and draft together while preserving other unsaved edits', () => {
+    it('applyImmediateConfig commits the scanner side selection instantly and keeps the draft in sync', () => {
         const { hook, committedRef } = setup({ over_under_tool: { baseStake: 10, prediction: 'over' } });
-        // User has an unsaved stake edit in the draft...
-        act(() => {
-            hook.result.current.updateConfig('over_under_tool', { baseStake: 50 });
-        });
-        // ...then selects a scanner result (immediate side commit).
         act(() => {
             hook.result.current.applyImmediateConfig('over_under_tool', { prediction: 'under' });
         });
         expect(committedRef.current.over_under_tool.prediction).toBe('under');
-        expect(committedRef.current.over_under_tool.baseStake).toBe(10); // committed stake unchanged
-        expect(hook.result.current.draftConfigs.over_under_tool.baseStake).toBe(50); // draft edit preserved
         expect(hook.result.current.draftConfigs.over_under_tool.prediction).toBe('under');
+        expect(hook.result.current.isConfigDirty('over_under_tool')).toBe(false);
     });
 
-    it('invalid commit (missing draft) is rejected without partial commit', () => {
-        const initialConfigs = makeConfigs();
-        const committedRef = { current: initialConfigs };
-        const commits: unknown[] = [];
-        const hook = renderHook(() =>
-            useLiveConfigDrafts({
-                getCommittedConfigs: () => committedRef.current,
-                initialDrafts: initialConfigs,
-                onCommit: (...args: unknown[]) => commits.push(args),
-                onLegacyImmediateUpdate: () => undefined,
-            })
-        );
+    it('commitDraftConfig with no pending changes is a no-op', () => {
+        const { hook, commits } = setup({ rise_fall: { baseStake: 2 } });
         let committed = true;
         act(() => {
-            committed = hook.result.current.commitDraftConfig('matches_tool');
+            committed = hook.result.current.commitDraftConfig('rise_fall');
         });
         expect(committed).toBe(false);
         expect(commits).toHaveLength(0);
+    });
+
+    it('every eligible tool commits through the same instant path', () => {
+        for (const ct of ALL_CONTRACT_TYPES.filter(ct => ct !== 'strategy_builder')) {
+            const { hook, committedRef, commits } = setup({ [ct]: { baseStake: 1 } });
+            act(() => {
+                hook.result.current.updateConfig(ct, { prediction: 'over' as ContractTypeConfig['prediction'] });
+            });
+            expect(commits).toHaveLength(1);
+            expect(committedRef.current[ct].prediction).toBe('over');
+            expect(hook.result.current.isConfigDirty(ct)).toBe(false);
+        }
     });
 });

@@ -228,3 +228,24 @@ Stage Summary:
 - Existing Matches Tool untouched (no Matches Tool files modified)
 - No unrelated files/functionality modified — final diff is 3 files, +196/-18 lines
 - Will commit as Zacharia <zachariafx@gmail.com> and push to origin/main on the SMART-TRADERS-COM repository
+
+---
+Task ID: 2
+Agent: main
+Task: Replace the Trading Lab Save-button commit boundary with instant auto-commit (buttons/toggles/dropdowns commit on click; typed values commit on blur/Enter; sanitized, never hard-forced) across all eligible tools, excluding Strategy Builder.
+
+Work Log:
+- Inspected the existing draft/Save architecture from commit 6ed90d6 (live-config.ts, use-live-config-drafts.ts, SaveConfigButton wiring, analysisDraft layer, 12 TradingPanel/tool call sites)
+- Confirmed every user-edit path funnels through updateConfig/onConfigChange/applyImmediateConfig; fireTrade already holds an immutable per-execution config local
+- live-config.ts: documented the AUTO-COMMIT lifecycle; added sanitizeNumberInput() (soft clamp to [min,max], fallback to previous committed value on empty/NaN — never fights the user mid-typing)
+- use-live-config-drafts.ts: updateConfig now promotes the complete tool draft to the committed layer in the same synchronous call (promoteDraftToCommitted shared with commitDraftConfig, kept for compat); Strategy Builder still routes to onLegacyImmediateUpdate
+- digit-trading-lab.tsx: NumberField commits on blur/Enter only (typing stays input-local); ConfigSection Ticks/Barrier inputs commit on blur/Enter with sanitizeNumberInput; removed the analysisDraft layer (direct instant setters for discrete controls); removed SaveConfigButton component, configDirty/commitConfig props at all 12 call sites, and the two Start/Stop card Save buttons; updated all lifecycle comments
+- digit-trading-lab.scss: removed the dead .dtl__save-config-btn styles
+- Rewrote __tests__/live-config.spec.tsx: 33 tests covering instant commit, multi-field atomicity, no-op/no-change commits, rapid-edit determinism, in-flight snapshot immutability, markExecutionSnapshot versions, MM exclusion, Strategy Builder legacy path, applyImmediateConfig, and 6 sanitizeNumberInput cases
+- Fixed a self-inflicted wholesale prettier reformat (files were not prettier-clean at HEAD) by restoring both files from HEAD and re-applying only the surgical edits
+- Verification: tsc clean (1 pre-existing demo-accounts error, present on clean main); eslint error set byte-identical to clean main; 461/461 Trading Lab tests pass; full suite 927 pass with 3 pre-existing failing suites (endpoint, digit-stats, menu-content — fail identically on clean main); production build succeeds; final diff is surgical (5 files, 237+/286-)
+
+Stage Summary:
+- The Save button is gone across every eligible Trading Lab tool: clicks/toggles/dropdowns apply to the next trade instantly; typed values apply the moment the user leaves the field (or presses Enter)
+- Currently executing contracts keep their immutable snapshot; money-management session state is never reset; Strategy Builder and non-configurable cards are untouched; no new engines/loops/subscriptions
+- Committed as: feat(trading-lab): instant auto-commit configuration across all tools

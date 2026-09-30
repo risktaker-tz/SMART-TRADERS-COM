@@ -1,15 +1,22 @@
 import { ContractTypeConfig, DigitContractType } from './digit-trading-engine';
 
 /**
- * Live configuration commit boundary — pure helpers.
+ * Live configuration auto-commit boundary — pure helpers.
  *
  * Lifecycle enforced across every eligible Trading Lab tool:
  *
- *   USER EDITS → DRAFT → SAVE (atomic commit) → NEXT EXECUTION → SNAPSHOT
+ *   USER EDITS → AUTO-COMMIT (instant) → NEXT EXECUTION → SNAPSHOT
+ *
+ * There is no Save button. The commit boundary is the edit itself:
+ *   - Discrete controls (buttons, toggles, dropdowns, checkboxes) commit
+ *     the instant they are clicked or changed.
+ *   - Typed values (numeric/text fields) commit the moment the user
+ *     finishes editing and leaves the field (blur / Enter). While typing
+ *     there is no effect yet — keystrokes stay input-local.
  *
  * Three strictly separated layers:
- *   A. DRAFT      — what the user is currently editing (never read by the engine)
- *   B. COMMITTED  — the last successfully saved configuration (configsRef)
+ *   A. EDIT       — what the user is currently typing (input-local, never read by the engine)
+ *   B. COMMITTED  — the instantly committed configuration (configsRef)
  *   C. SNAPSHOT   — the immutable config captured when an execution starts
  *
  * Strategy Builder is explicitly excluded: it keeps its original
@@ -55,10 +62,29 @@ export function nextConfigVersion(current: number | undefined): number {
 }
 
 /**
- * Commit-time side effect moved from the legacy edit-time handlers:
+ * Sanitize a settled numeric field edit. This runs ONCE, when the user
+ * leaves the field (blur / Enter) — it never fights the user while they
+ * are typing. The user's input is respected and softly clamped into the
+ * valid range instead of being hard-replaced:
+ *   - empty or unparseable text → `fallback` (the previous committed value,
+ *     so an invalid edit never partially commits)
+ *   - below min → min, above max → max (soft clamp using the user's input)
+ */
+export function sanitizeNumberInput(raw: string, min: number, max: number | undefined, fallback: number): number {
+    const trimmed = raw.trim();
+    if (trimmed === '') return fallback;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) return fallback;
+    if (parsed < min) return min;
+    if (max !== undefined && parsed > max) return max;
+    return parsed;
+}
+
+/**
+ * Commit-time side effect inherited from the legacy edit-time handlers:
  * turning auto-purchase OFF while the tool is running stops that tool's bot
- * (the previous edit-time behaviour of the Over/Under and Even/Odd tool
- * onConfigChange wrappers, now applied at the Save boundary).
+ * (the original edit-time behaviour of the Over/Under and Even/Odd tool
+ * onConfigChange wrappers, now applied at the instant auto-commit boundary).
  */
 export function shouldStopToolAfterCommit(
     prev: ContractTypeConfig,

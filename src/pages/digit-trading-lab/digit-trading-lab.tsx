@@ -108,7 +108,7 @@ import {
     TickSpeed,
     waitForPurchaseRetry,
 } from './digit-trading-engine';
-import { shouldStopToolAfterCommit } from './live-config';
+import { sanitizeNumberInput, shouldStopToolAfterCommit } from './live-config';
 import { useLiveConfigDrafts } from './use-live-config-drafts';
 import {
     actionRequiresBarrier,
@@ -3046,30 +3046,19 @@ const DigitTradingLabInner = () => {
 
     useEffect(() => { saveAnalysisPrefs({ contractType, tickCount, barrier, barrierMode, barrierRank, settlementSoundsEnabled }); }, [contractType, tickCount, barrier, barrierMode, barrierRank, settlementSoundsEnabled]);
 
-    // ── Analysis preferences draft (EDIT → DRAFT → SAVE) ──
-    // Ticks to analyse, barrier mode/digit/rank and settlement sounds feed the
-    // execution path (fireTrade reads barrierRef/barrierModeRef/barrierRankRef;
-    // scanners read tickCount), so they follow the same commit boundary as the
-    // per-tool configs: edits stay in the draft until Save promotes them.
-    const [analysisDraft, setAnalysisDraft] = useState({
-        tickCount,
-        barrier,
-        barrierMode,
-        barrierRank,
-        settlementSoundsEnabled,
-    });
-    const commitAnalysisDraft = useCallback(() => {
-        setTickCount(analysisDraft.tickCount);
-        setBarrier(analysisDraft.barrier);
-        setBarrierMode(analysisDraft.barrierMode);
-        setBarrierRank(analysisDraft.barrierRank);
-        setSettlementSoundsEnabled(analysisDraft.settlementSoundsEnabled);
-    }, [analysisDraft]);
-    const analysisDraftDirty = analysisDraft.tickCount !== tickCount
-        || analysisDraft.barrier !== barrier
-        || analysisDraft.barrierMode !== barrierMode
-        || analysisDraft.barrierRank !== barrierRank
-        || analysisDraft.settlementSoundsEnabled !== settlementSoundsEnabled;
+    // ── Live configuration instant auto-commit boundary ──
+    // Every settled user edit commits IMMEDIATELY — there is no Save button.
+    // Buttons, toggles and dropdowns commit the instant they are clicked;
+    // typed values commit the moment the user leaves the field (the input
+    // layer never notifies while the user is still typing). The engine
+    // (fireTrade, settlement callbacks, scanners) reads the COMMITTED layer
+    // via `configsRef`, updated synchronously by each auto-commit. The
+    // currently executing contract keeps the immutable config snapshot it
+    // captured at execution start; the next eligible execution automatically
+    // reads the newly committed configuration — no restart, refresh or
+    // Stop/Run cycle needed.
+    // Strategy Builder is excluded: its config writes keep the original
+    // immediate-commit behaviour via the legacy path below.
 
     // ── Listen for drawer Stop button — allows user to stop lab bot from drawer ──
     const startTradingRef = useRef<(ct: DigitContractType) => void>(() => {});
@@ -3082,34 +3071,26 @@ const DigitTradingLabInner = () => {
     const currentCurrency = client.currency || 'USD';
 
     // ── Live configuration draft/commit boundary ──
-    // User edits land in the DRAFT layer only (`draftConfigs`) — typing,
-    // toggling, dropdown changes and field blur never touch what the engine
-    // uses. The engine (fireTrade, settlement callbacks, scanners) keeps
-    // reading the COMMITTED layer via `configsRef`, which is updated
-    // exclusively by Save (`commitDraftConfig`). The currently executing
-    // contract keeps the immutable config snapshot it captured at execution
-    // start; the next eligible execution automatically reads the newly
-    // committed configuration — no restart, refresh or Stop/Run cycle needed.
-    // Strategy Builder is excluded: its config writes keep the original
-    // immediate-commit behaviour via the legacy path below.
+    // User edits land in the DRAFT layer and are promoted INSTANTLY (see
+    // use-live-config-drafts.ts) — the draft layer exists purely as the form
+    // display state; the engine never reads it. See the auto-commit notes
+    // above.
     const {
         draftConfigs,
         updateConfig,
         applyImmediateConfig,
-        commitDraftConfig,
-        isConfigDirty,
         markExecutionSnapshot,
     } = useLiveConfigDrafts({
         getCommittedConfigs: () => configsRef.current,
         initialDrafts: configs,
         onCommit: (ct, nextConfigs, prevToolConfig, nextToolConfig) => {
-            // Atomic commit: the synchronous ref update guarantees the next
+            // Atomic auto-commit: the synchronous ref update guarantees the next
             // execution started after this point reads the complete new
             // configuration (never a partial mixture of old and new fields).
             configsRef.current = nextConfigs;
             saveConfig(ct, nextToolConfig);
             setConfigs(nextConfigs);
-            // Commit-time side effect (previously applied on every edit):
+            // Commit-time side effect (the original edit-time behaviour):
             // turning auto-purchase OFF while the tool is running stops that
             // tool's bot. Money-management session state is never reset here.
             if (shouldStopToolAfterCommit(prevToolConfig, nextToolConfig, sessionsRef.current[ct].isRunning)) {
@@ -4438,8 +4419,9 @@ const DigitTradingLabInner = () => {
         const config = configsRef.current[ct];
         // Execution snapshot: this execution is bound to the committed
         // configuration captured now. The `config` local above is immutable
-        // for the whole purchase lifecycle — a later Save cannot mutate this
-        // in-flight execution; only the NEXT execution reads the new config.
+        // for the whole purchase lifecycle — a later instant auto-commit
+        // cannot mutate this in-flight execution; only the NEXT execution
+        // reads the new config.
         markExecutionSnapshot(ct);
         const session = sessionsRef.current[ct];
         let currentBarrier = barrierRef.current;
@@ -7518,18 +7500,17 @@ const DigitTradingLabInner = () => {
                 <ConfigSection
                     contractType={contractType}
                     setContractType={setContractType}
-                    tickCount={analysisDraft.tickCount}
-                    setTickCount={v => setAnalysisDraft(d => ({ ...d, tickCount: v }))}
-                    barrier={analysisDraft.barrier}
-                    setBarrier={v => setAnalysisDraft(d => ({ ...d, barrier: v }))}
-                    barrierMode={analysisDraft.barrierMode}
-                    setBarrierMode={v => setAnalysisDraft(d => ({ ...d, barrierMode: v }))}
-                    barrierRank={analysisDraft.barrierRank}
-                    setBarrierRank={v => setAnalysisDraft(d => ({ ...d, barrierRank: v }))}
-                    settlementSoundsEnabled={analysisDraft.settlementSoundsEnabled}
-                    setSettlementSoundsEnabled={v => setAnalysisDraft(d => ({ ...d, settlementSoundsEnabled: v }))}
+                    tickCount={tickCount}
+                    setTickCount={setTickCount}
+                    barrier={barrier}
+                    setBarrier={setBarrier}
+                    barrierMode={barrierMode}
+                    setBarrierMode={setBarrierMode}
+                    barrierRank={barrierRank}
+                    setBarrierRank={setBarrierRank}
+                    settlementSoundsEnabled={settlementSoundsEnabled}
+                    setSettlementSoundsEnabled={setSettlementSoundsEnabled}
                     mdEntryCondition={draftConfigs.matches_differs.entryCondition}
-                    headerActions={<SaveConfigButton dirty={analysisDraftDirty} onSave={commitAnalysisDraft} />}
                 />
 
                 {contractType === 'over_under' && (
@@ -7542,8 +7523,6 @@ const DigitTradingLabInner = () => {
                             contractType='over_under'
                             config={draftConfigs.over_under}
                             committedConfig={configs.over_under}
-                            configDirty={isConfigDirty('over_under')}
-                            commitConfig={() => commitDraftConfig('over_under')}
                             session={sessions.over_under}
                             updateConfig={updateConfig}
                             startTrading={startTrading}
@@ -7581,8 +7560,6 @@ const DigitTradingLabInner = () => {
                                 <OverUnderToolStartStopControls
                                     config={draftConfigs.over_under_tool}
                                     session={sessions.over_under_tool}
-                                    configDirty={isConfigDirty('over_under_tool')}
-                                    commitConfig={() => commitDraftConfig('over_under_tool')}
                                     startTrading={() => startTrading('over_under_tool')}
                                     stopTrading={() => stopTrading('over_under_tool')}
                                     resetSession={() => resetSession('over_under_tool')}
@@ -7620,8 +7597,6 @@ const DigitTradingLabInner = () => {
                                 <EvenOddToolStartStopControls
                                     config={draftConfigs.even_odd_tool}
                                     session={sessions.even_odd_tool}
-                                    configDirty={isConfigDirty('even_odd_tool')}
-                                    commitConfig={() => commitDraftConfig('even_odd_tool')}
                                     startTrading={() => startTrading('even_odd_tool')}
                                     stopTrading={() => stopTrading('even_odd_tool')}
                                     resetSession={() => resetSession('even_odd_tool')}
@@ -7660,8 +7635,6 @@ const DigitTradingLabInner = () => {
                             config={draftConfigs.gap_pattern_ranking}
                             session={sessions.gap_pattern_ranking}
                             updateConfig={patch => updateConfig('gap_pattern_ranking', patch)}
-                            configDirty={isConfigDirty('gap_pattern_ranking')}
-                            commitConfig={() => commitDraftConfig('gap_pattern_ranking')}
                             startTrading={() => startTrading('gap_pattern_ranking')}
                             stopTrading={() => stopTrading('gap_pattern_ranking')}
                             resetSession={() => resetSession('gap_pattern_ranking')}
@@ -7685,8 +7658,6 @@ const DigitTradingLabInner = () => {
                             contractType='even_odd'
                             config={draftConfigs.even_odd}
                             committedConfig={configs.even_odd}
-                            configDirty={isConfigDirty('even_odd')}
-                            commitConfig={() => commitDraftConfig('even_odd')}
                             session={sessions.even_odd}
                             updateConfig={updateConfig}
                             startTrading={startTrading}
@@ -7713,8 +7684,6 @@ const DigitTradingLabInner = () => {
                             contractType='matches_differs'
                             config={draftConfigs.matches_differs}
                             committedConfig={configs.matches_differs}
-                            configDirty={isConfigDirty('matches_differs')}
-                            commitConfig={() => commitDraftConfig('matches_differs')}
                             session={sessions.matches_differs}
                             updateConfig={updateConfig}
                             startTrading={startTrading}
@@ -7755,8 +7724,6 @@ const DigitTradingLabInner = () => {
                             contractType='matches_tool'
                             config={draftConfigs.matches_tool}
                             committedConfig={configs.matches_tool}
-                            configDirty={isConfigDirty('matches_tool')}
-                            commitConfig={() => commitDraftConfig('matches_tool')}
                             session={sessions.matches_tool}
                             updateConfig={updateConfig}
                             startTrading={startTrading}
@@ -7794,8 +7761,6 @@ const DigitTradingLabInner = () => {
                             contractType='differs_tool'
                             config={draftConfigs.differs_tool}
                             committedConfig={configs.differs_tool}
-                            configDirty={isConfigDirty('differs_tool')}
-                            commitConfig={() => commitDraftConfig('differs_tool')}
                             session={sessions.differs_tool}
                             updateConfig={updateConfig}
                             startTrading={startTrading}
@@ -7833,8 +7798,6 @@ const DigitTradingLabInner = () => {
                             contractType='advanced_over_under_pro'
                             config={draftConfigs.advanced_over_under_pro}
                             committedConfig={configs.advanced_over_under_pro}
-                            configDirty={isConfigDirty('advanced_over_under_pro')}
-                            commitConfig={() => commitDraftConfig('advanced_over_under_pro')}
                             session={sessions.advanced_over_under_pro}
                             updateConfig={updateConfig}
                             startTrading={startTrading}
@@ -7861,8 +7824,6 @@ const DigitTradingLabInner = () => {
                             contractType='rise_fall'
                             config={draftConfigs.rise_fall}
                             committedConfig={configs.rise_fall}
-                            configDirty={isConfigDirty('rise_fall')}
-                            commitConfig={() => commitDraftConfig('rise_fall')}
                             session={sessions.rise_fall}
                             updateConfig={updateConfig}
                             startTrading={startTrading}
@@ -7886,8 +7847,6 @@ const DigitTradingLabInner = () => {
                             contractType='rise_fall_tool'
                             config={draftConfigs.rise_fall_tool}
                             committedConfig={configs.rise_fall_tool}
-                            configDirty={isConfigDirty('rise_fall_tool')}
-                            commitConfig={() => commitDraftConfig('rise_fall_tool')}
                             session={sessions.rise_fall_tool}
                             updateConfig={updateConfig}
                             startTrading={startTrading}
@@ -7957,8 +7916,6 @@ const DigitTradingLabInner = () => {
                             contractType='only_ups_downs'
                             config={draftConfigs.only_ups_downs}
                             committedConfig={configs.only_ups_downs}
-                            configDirty={isConfigDirty('only_ups_downs')}
-                            commitConfig={() => commitDraftConfig('only_ups_downs')}
                             session={sessions.only_ups_downs}
                             updateConfig={updateConfig}
                             startTrading={startTrading}
@@ -8079,7 +8036,6 @@ type ConfigProps = {
     settlementSoundsEnabled: boolean;
     setSettlementSoundsEnabled: (enabled: boolean) => void;
     mdEntryCondition?: string; // matches/differs entry condition — controls barrier visibility
-    headerActions?: React.ReactNode; // commit-boundary controls (Save button)
 };
 
 const BARRIER_MODE_OPTIONS: { value: BarrierMode; label: string }[] = [
@@ -8087,7 +8043,7 @@ const BARRIER_MODE_OPTIONS: { value: BarrierMode; label: string }[] = [
     { value: 'ranked', label: 'Ranked Digit' },
 ];
 
-const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount, barrier, setBarrier, barrierMode, setBarrierMode, barrierRank, setBarrierRank, settlementSoundsEnabled, setSettlementSoundsEnabled, mdEntryCondition, headerActions }: ConfigProps) => {
+const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount, barrier, setBarrier, barrierMode, setBarrierMode, barrierRank, setBarrierRank, settlementSoundsEnabled, setSettlementSoundsEnabled, mdEntryCondition }: ConfigProps) => {
     const [open, setOpen] = useState(false);
     const ref = useRef<HTMLDivElement>(null);
     const [localTick, setLocalTick] = useState(tickCount.toString());
@@ -8101,7 +8057,7 @@ const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount,
     const showBarrier = (contractType === 'over_under' || contractType === 'matches_differs') && !(contractType === 'matches_differs' && mdEntryCondition !== 'none');
 
     return (
-        <CollapsibleCard title='Trading Lab' headerActions={headerActions}>
+        <CollapsibleCard title='Trading Lab'>
             <div className='dtl__config'>
                 <div className='dtl__config-field'>
                     <Text size='xs' color='less-prominent'>Market</Text>
@@ -8128,18 +8084,22 @@ const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount,
                 {contractType !== 'strategy_builder' && (
                     <div className='dtl__config-field'>
                         <Text size='xs' color='less-prominent'>Ticks to Analyse (1 – 20,000)</Text>
+                        {/* Instant auto-commit: typing has no effect yet; the value
+                            commits (sanitized, never hard-forced) the moment the
+                            user leaves the field or presses Enter. */}
                         <input
                             type='number'
                             className='dtl__input'
                             value={localTick}
                             min={1}
                             max={20000}
-                            onChange={e => {
-                                const v = e.target.value;
-                                setLocalTick(v);
-                                if (v !== '') { const n = parseInt(v); if (!isNaN(n)) setTickCount(Math.min(20000, Math.max(1, n))); }
+                            onChange={e => setLocalTick(e.target.value)}
+                            onBlur={() => {
+                                const settled = sanitizeNumberInput(localTick, 1, 20000, tickCount);
+                                setLocalTick(settled.toString());
+                                setTickCount(settled);
                             }}
-                            onBlur={() => setLocalTick(tickCount.toString())}
+                            onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
                         />
                     </div>
                 )}
@@ -8162,18 +8122,20 @@ const ConfigSection = ({ contractType, setContractType, tickCount, setTickCount,
                 {showBarrier && barrierMode === 'manual' && (
                     <div className='dtl__config-field'>
                         <Text size='xs' color='less-prominent'>Barrier Digit (0 – 9)</Text>
+                        {/* Instant auto-commit on leave/Enter — same as Ticks above. */}
                         <input
                             type='number'
                             className='dtl__input'
                             value={localBarrier}
                             min={0}
                             max={9}
-                            onChange={e => {
-                                const v = e.target.value;
-                                setLocalBarrier(v);
-                                if (v !== '') { const n = parseInt(v); if (!isNaN(n)) setBarrier(Math.min(9, Math.max(0, n))); }
+                            onChange={e => setLocalBarrier(e.target.value)}
+                            onBlur={() => {
+                                const settled = sanitizeNumberInput(localBarrier, 0, 9, barrier);
+                                setLocalBarrier(settled.toString());
+                                setBarrier(settled);
                             }}
-                            onBlur={() => setLocalBarrier(barrier.toString())}
+                            onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
                         />
                     </div>
                 )}
@@ -13419,34 +13381,12 @@ const StrategyBuilderEditor: React.FC<StrategyBuilderEditorProps> = ({
     );
 };
 
-// --------------- Save Config Button (live configuration commit boundary) ---------------
-// Save is the authoritative commit boundary: a successful Save atomically
-// promotes the complete draft configuration for future executions. The
-// currently executing contract is never touched.
-const SaveConfigButton = ({ dirty, onSave }: { dirty: boolean; onSave: () => void }) => (
-    <button
-        type='button'
-        className={classNames('dtl__save-config-btn', { 'dtl__save-config-btn--dirty': dirty })}
-        onClick={onSave}
-        disabled={!dirty}
-        title={dirty
-            ? 'Commit the unsaved configuration changes — applies to the next trade'
-            : 'No unsaved configuration changes'}
-    >
-        {dirty ? 'Save Changes' : 'Saved'}
-    </button>
-);
-
 interface TradingPanelProps {
     contractType: DigitContractType;
-    /** Draft config — what the user is editing. Drives every form field. */
+    /** Instantly committed config — drives every form field and the next execution. */
     config: ContractTypeConfig;
-    /** Committed config — the last successfully saved configuration. Gates the Start button so a manual start always uses saved values. */
+    /** Committed config (kept for the Start gate). With instant auto-commit it always matches `config` between edits. */
     committedConfig?: ContractTypeConfig;
-    /** True when the tool has unsaved draft changes. */
-    configDirty?: boolean;
-    /** Save action — commits the complete draft atomically. */
-    commitConfig?: () => void;
     session: SessionState;
     updateConfig: (ct: DigitContractType, patch: Partial<ContractTypeConfig>) => void;
     startTrading: (ct: DigitContractType) => void;
@@ -13613,7 +13553,7 @@ const FixedEntryPointEditor: React.FC<{
 };
 
 const TradingPanel: React.FC<TradingPanelProps> = ({
-    contractType, config, committedConfig, configDirty, commitConfig, session, updateConfig,
+    contractType, config, committedConfig, session, updateConfig,
     startTrading, stopTrading, resetSession,
     predictionOptions = [], panelLabel, panelColor, digitMarkets = [],
     contractInfo, serverTimeEpoch,
@@ -13621,8 +13561,8 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
 }) => {
     const pnlColor = session.sessionPnl > 0 ? '#22c55e' : session.sessionPnl < 0 ? '#f87171' : 'var(--text-prominent)';
     const mmDesc = getMmDescription(config.mmType);
-    // Start gates on the COMMITTED prediction: unsaved draft direction edits
-    // do not enable a manual start (Save first, then Start).
+    // Start gates on the committed prediction — with instant auto-commit a
+    // direction click commits immediately, so Start is enabled right away.
     const startEnabled = canStart ?? Boolean((committedConfig ?? config).prediction);
     const [matchesSettingsOpen, setMatchesSettingsOpen] = useState(false);
     useEffect(() => {
@@ -13650,9 +13590,6 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                     </div>
                 )}
                 <div className='dtl__action-group'>
-                    {commitConfig && (
-                        <SaveConfigButton dirty={Boolean(configDirty)} onSave={commitConfig} />
-                    )}
                     <div className='dtl__execution-mode'>
                         <DropdownField
                             label='Execution mode'
@@ -14097,6 +14034,17 @@ const NumberField: React.FC<{
     const [local, setLocal] = useState(value.toString());
     useEffect(() => { setLocal(value.toString()); }, [value]);
 
+    // Instant auto-commit: typing stays input-local (no effect yet). The
+    // value commits the moment the user leaves the field or presses Enter.
+    // The user's input is sanitized — softly clamped into [min, max], never
+    // hard-replaced — and an empty/unparseable edit keeps the previous
+    // committed value (no partial commit).
+    const commitSettledEdit = () => {
+        const settled = sanitizeNumberInput(local, min, max, value);
+        setLocal(settled.toString());
+        if (settled !== value) onChange(settled);
+    };
+
     return (
         <div className={classNames('dtl__mm-field', { 'dtl__mm-field--nolabel': noLabel })}>
             {!noLabel && (
@@ -14113,18 +14061,9 @@ const NumberField: React.FC<{
                     value={local}
                     min={min} max={max} step={step}
                     disabled={disabled}
-                    onChange={e => {
-                        const v = e.target.value;
-                        setLocal(v);
-                        if (v !== '') {
-                            const n = parseFloat(v);
-                            if (!isNaN(n) && n >= min) {
-                                const clamped = max !== undefined ? Math.min(max, n) : n;
-                                onChange(clamped);
-                            }
-                        }
-                    }}
-                    onBlur={() => setLocal(value.toString())}
+                    onChange={e => setLocal(e.target.value)}
+                    onBlur={commitSettledEdit}
+                    onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
                 />
                 {suffix && <span className='dtl__mm-suffix'>{suffix}</span>}
             </div>
@@ -14418,12 +14357,10 @@ const OverUnderToolTradingControls = ({
 };
 
 const OverUnderToolStartStopControls = ({
-    config, session, configDirty, commitConfig, startTrading, stopTrading, resetSession, contractInfo, serverTimeEpoch,
+    config, session, startTrading, stopTrading, resetSession, contractInfo, serverTimeEpoch,
 }: {
     config: ContractTypeConfig;
     session: SessionState;
-    configDirty?: boolean;
-    commitConfig?: () => void;
     startTrading: () => void;
     stopTrading: () => void;
     resetSession: () => void;
@@ -14434,7 +14371,6 @@ const OverUnderToolStartStopControls = ({
     return (
         <CollapsibleCard title='Start / Stop controls' subtitle={config.overUnderAutoPurchase ? 'Automated cycle control' : 'Manual trading control'}>
             <div className='dtl__over-under-start-row'>
-                {commitConfig && <SaveConfigButton dirty={Boolean(configDirty)} onSave={commitConfig} />}
                 {!session.isRunning ? <button className='dtl__start-btn' onClick={startTrading}>Start</button> : <button className='dtl__stop-btn' onClick={stopTrading}>Stop</button>}
                 {session.totalTrades > 0 && !session.isRunning && <button className='dtl__reset-btn' onClick={resetSession}>Reset</button>}
                 <div className='dtl__stats-bar'>
@@ -14690,12 +14626,10 @@ const EvenOddToolTradingControls = ({
 };
 
 const EvenOddToolStartStopControls = ({
-    config, session, configDirty, commitConfig, startTrading, stopTrading, resetSession, contractInfo, serverTimeEpoch,
+    config, session, startTrading, stopTrading, resetSession, contractInfo, serverTimeEpoch,
 }: {
     config: ContractTypeConfig;
     session: SessionState;
-    configDirty?: boolean;
-    commitConfig?: () => void;
     startTrading: () => void;
     stopTrading: () => void;
     resetSession: () => void;
@@ -14706,7 +14640,6 @@ const EvenOddToolStartStopControls = ({
     return (
         <CollapsibleCard title='Start / Stop controls' subtitle={config.evenOddAutoPurchase ? 'Automated cycle control' : 'Manual trading control'}>
             <div className='dtl__over-under-start-row'>
-                {commitConfig && <SaveConfigButton dirty={Boolean(configDirty)} onSave={commitConfig} />}
                 {!session.isRunning ? <button className='dtl__start-btn' onClick={startTrading}>Start</button> : <button className='dtl__stop-btn' onClick={stopTrading}>Stop</button>}
                 {session.totalTrades > 0 && !session.isRunning && <button className='dtl__reset-btn' onClick={resetSession}>Reset</button>}
                 <div className='dtl__stats-bar'>
@@ -15153,8 +15086,6 @@ const GapPatternTradingControls: React.FC<{
     config: ContractTypeConfig;
     session: SessionState;
     updateConfig: (patch: Partial<ContractTypeConfig>) => void;
-    configDirty?: boolean;
-    commitConfig?: () => void;
     startTrading: () => void;
     stopTrading: () => void;
     resetSession: () => void;
@@ -15169,8 +15100,6 @@ const GapPatternTradingControls: React.FC<{
     config,
     session,
     updateConfig,
-    configDirty,
-    commitConfig,
     startTrading,
     stopTrading,
     resetSession,
@@ -15293,8 +15222,6 @@ const GapPatternTradingControls: React.FC<{
             <EvenOddToolStartStopControls
                 config={config}
                 session={session}
-                configDirty={configDirty}
-                commitConfig={commitConfig}
                 startTrading={startTrading}
                 stopTrading={stopTrading}
                 resetSession={resetSession}
@@ -15335,10 +15262,11 @@ const GapPatternTradingControls: React.FC<{
             </CollapsibleCard>
 
             {/* Reuse the Even/Odd Tool's Trade Settings + Money Management
-                cards verbatim. Execution Mode follows the live-configuration
-                commit boundary: editable as a draft while running, committed
-                atomically on Save (the Gap Pattern tool has no auto-purchase
-                path, so `disabled={config.evenOddAutoPurchase}` resolves to
+                cards verbatim. Every control commits instantly (click for
+                buttons/dropdowns, leave-the-field for typed values) and the
+                next execution picks the change up automatically (the Gap
+                Pattern tool has no auto-purchase path, so
+                `disabled={config.evenOddAutoPurchase}` resolves to
                 always-editable for it). */}
             <EvenOddToolTradingControls
                 config={config}
