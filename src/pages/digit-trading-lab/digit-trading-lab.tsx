@@ -10092,12 +10092,32 @@ const OupToolWorkspace = ({
                         const isSelected = result.symbol === selectedMarketSymbol;
                         const blockedRemaining = ignoredMarkets[result.symbol];
                         const isBlocked = blockedRemaining !== undefined;
+                        // ARMED vs SELECTED distinction (user-requested):
+                        // A market shows 'Armed' ONLY when it is currently
+                        // selected AND the bot's run loop is active AND
+                        // the market is STILL qualified (gaps within the
+                        // configured tolerance, direction matches, and not
+                        // blocked by Ignore Losing Market). When the
+                        // selected market drifts outside the qualification
+                        // AND no replacement exists, the live-drift block
+                        // and the auto-execute effect KEEP the UI selection
+                        // (so the user continues to see the market's data)
+                        // but clear the execution-trigger refs. In that
+                        // state, the market is NOT armed for execution —
+                        // only a qualified market can be armed. So the
+                        // badge must show 'Selected' (not 'Armed') to
+                        // reflect the actual execution eligibility. When
+                        // the market re-qualifies (gaps come back within
+                        // the tolerance) the badge flips back to 'Armed'
+                        // because result.qualified becomes true again.
+                        const isStillQualified = result.qualified && !isBlocked;
+                        const isArmed = isSelected && isRunning && isStillQualified;
                         return (
                             <button
                                 type='button'
                                 key={result.symbol}
                                 className={classNames('dtl__matches-result', {
-                                    'dtl__matches-result--qualified': result.qualified && !isBlocked,
+                                    'dtl__matches-result--qualified': isStillQualified,
                                     'dtl__matches-result--selected': isSelected,
                                 })}
                                 aria-pressed={isSelected}
@@ -10119,11 +10139,13 @@ const OupToolWorkspace = ({
                                 <span className='dtl__matches-result-state'>
                                     {isBlocked
                                         ? `Blocked — ${blockedRemaining} cycle${blockedRemaining === 1 ? '' : 's'} left`
-                                        : isSelected
-                                            ? (isRunning ? 'Armed' : 'Selected')
-                                            : result.qualified
-                                                ? `Qualified — Strong ${result.side === 'over' ? 'Over' : 'Under'}`
-                                                : 'Watching'}
+                                        : isArmed
+                                            ? 'Armed'
+                                            : isSelected
+                                                ? 'Selected'
+                                                : result.qualified
+                                                    ? `Qualified — Strong ${result.side === 'over' ? 'Over' : 'Under'}`
+                                                    : 'Watching'}
                                 </span>
                             </button>
                         );
