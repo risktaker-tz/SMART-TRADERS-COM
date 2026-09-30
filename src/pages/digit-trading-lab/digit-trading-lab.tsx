@@ -1215,6 +1215,20 @@ const DigitTradingLabInner = () => {
     // after all maxRuns attempts are used — a recovery trade that
     // LOSES satisfies neither, so the default MM keeps firing.
     const oupPrevSettlementWasLossRef = useRef(false);
+    // Opposite Recovery — OUP-only feature that flips the trade direction
+    // and uses the opposite-side barrier after a configurable number of
+    // consecutive losses (default 2). When `oupOppositeRecoveryActiveRef`
+    // is true, fireTrade overrides the resolved prediction to the opposite
+    // side and uses the reverse barrier. The override ONLY changes the
+    // barrier prediction and direction — it does NOT alter the normal
+    // money-management systems or the Risk Full Recovery MM, which
+    // continue to operate exactly as before. The override is cleared
+    // when the cycle ends (PnL >= 0 / break-even) or when a new cycle
+    // starts, so the normal prediction/barriers take over again. The
+    // original prediction is recorded so fireTrade knows which side to
+    // flip to (Over → Under, Under → Over).
+    const oupOppositeRecoveryActiveRef = useRef(false);
+    const oupOppositeRecoveryOriginalPredictionRef = useRef<'over' | 'under' | null>(null);
     // Ignore Losing Market — OUP-only feature that blocks a market from
     // being armed/selected by the auto-scanner for N cycles after a
     // loss-led cycle. One cycle = analysis → execution → back to
@@ -5254,6 +5268,55 @@ const DigitTradingLabInner = () => {
                     };
                 }
             }
+            // OUP Opposite Recovery override: if the toggle is ON and the
+            // consecutive-loss threshold has been reached, flip the
+            // prediction to the opposite side and use the reverse
+            // barrier. This applies to BOTH the locked-plan path (the
+            // `if (lockedPlan)` branch above) and the initial-arming
+            // path (the `else` branch above), so the override takes
+            // effect on the very next trade after the threshold is hit.
+            // The override is cleared by the settlement block when the
+            // cycle ends (PnL >= 0 / break-even) or when a new cycle
+            // starts (startTrading/stopTrading reset).
+            //
+            // CRITICAL: this override ONLY changes `prediction`,
+            // `currentBarrier`, and `rankedBarrierResolved`. It does NOT
+            // touch the stake computation, the normal money-management
+            // systems (martingale, add, etc.), or the Risk Full Recovery
+            // MM — those continue to operate exactly as before. The
+            // stake is computed later in fireTrade using the normal
+            // MM / RFR MM logic, completely independent of this
+            // override.
+            if (
+                ct === 'advanced_over_under_pro'
+                && config.oupOppositeRecovery
+                && oupOppositeRecoveryActiveRef.current
+                && (prediction === 'over' || prediction === 'under')
+            ) {
+                const flipped: 'over' | 'under' = prediction === 'over' ? 'under' : 'over';
+                // Record the original prediction the first time we flip
+                // (so we know what to flip back to, and so the UI could
+                // show "Opposite Recovery: Over → Under" if desired).
+                if (oupOppositeRecoveryOriginalPredictionRef.current === null) {
+                    oupOppositeRecoveryOriginalPredictionRef.current = prediction;
+                }
+                prediction = flipped;
+                currentBarrier = flipped === 'over'
+                    ? config.oupOppositeRecoveryUnderBarrier
+                    : config.oupOppositeRecoveryOverBarrier;
+                rankedBarrierResolved = false;
+                // Update the locked plan so subsequent back-to-back
+                // trades in the same sequence also use the flipped
+                // prediction + reverse barrier.
+                if (oupSequencePlanRef.current) {
+                    oupSequencePlanRef.current = {
+                        ...oupSequencePlanRef.current,
+                        prediction: flipped,
+                        barrierDigit: currentBarrier,
+                        rankedBarrierResolved: false,
+                    };
+                }
+            }
         }
 
         if (
@@ -6542,6 +6605,61 @@ const DigitTradingLabInner = () => {
                     const shouldDeactivateRecovery = recoveryAlreadyActive
                         && !pnlStillNegative;
 
+                    // ── Opposite Recovery activation/deactivation.
+                    // When the toggle is ON, after `oupOppositeRecoveryThreshold`
+                    // consecutive losses (default 2, editable), flip the trade
+                    // direction and use the reverse barrier for subsequent
+                    // trades. The override is cleared when PnL reaches
+                    // break-even/positive (recovery complete) OR when the cycle
+                    // ends. The original prediction is recorded so fireTrade
+                    // knows which side to flip to (Over → Under, Under → Over).
+                    //
+                    // CRITICAL: this block ONLY touches the opposite-recovery
+                    // refs. It does NOT touch the Risk Full Recovery refs or
+                    // the stake/MM computation. The normal MM systems and the
+                    // Risk Full Recovery MM continue to operate exactly as
+                    // before — this feature only changes the barrier
+                    // prediction and direction of the NEXT trade.
+                    //
+                    // The consecutive-loss count is `newSession.consecutiveLosses`
+                    // (reset to 0 on a win, incremented on a loss), so the
+                    // override automatically deactivates when a win resets
+                    // the streak — even before PnL fully recovers. Per spec:
+                    // "after full recovery or break even then normal cycles
+                    // begin again meaning normal prediction barriers and
+                    // everything takes over."
+                    //
+                    // Interaction with Ignore Losing Market: if both are ON,
+                    // the market that just had the Opposite Recovery cycle
+                    // becomes blocked for the next N cycles (default 3 or
+                    // user-defined) per the Ignore Losing Market rules
+                    // (NORMAL: lossCount >= 2, AGGRESSIVE: lossCount >= 1).
+                    // The Opposite Recovery does not change this — it just
+                    // adds the direction flip on top.
+                    if (latestConfig.oupOppositeRecovery) {
+                        const threshold = Math.max(1, Math.round(latestConfig.oupOppositeRecoveryThreshold));
+                        if (!isWin && newSession.consecutiveLosses >= threshold) {
+                            // Threshold reached: activate the override.
+                            // Record the original prediction the first
+                            // time (so we know what to flip back to).
+                            if (!oupOppositeRecoveryActiveRef.current) {
+                                oupOppositeRecoveryActiveRef.current = true;
+                                oupOppositeRecoveryOriginalPredictionRef.current = null;
+                            }
+                        } else if (isWin || !pnlStillNegative) {
+                            // Win or PnL recovered: deactivate the override.
+                            // Per spec: "after full recovery or break even
+                            // then normal cycles begin again meaning normal
+                            // prediction barriers and everything takes over."
+                            oupOppositeRecoveryActiveRef.current = false;
+                            oupOppositeRecoveryOriginalPredictionRef.current = null;
+                        }
+                    } else {
+                        // Toggle OFF: clear the override state.
+                        oupOppositeRecoveryActiveRef.current = false;
+                        oupOppositeRecoveryOriginalPredictionRef.current = null;
+                    }
+
                     // ── mustStop EARLY-RETURN GUARD (Ignore Losing Market
                     // correctness fix). When mustStop is true (Stop-Loss,
                     // Take-Profit, Trade-Limit, or manual stop), branches
@@ -6560,6 +6678,8 @@ const DigitTradingLabInner = () => {
                         oupFinalLossRecoveryPendingRef.current = false;
                         oupRiskFullRecoveryActiveRef.current = false;
                         oupRiskFullRecoveryTradeCountRef.current = 0;
+                        oupOppositeRecoveryActiveRef.current = false;
+                        oupOppositeRecoveryOriginalPredictionRef.current = null;
                         newSession.isWaitingForSettlement = false;
                         activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
                         sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
@@ -6594,6 +6714,8 @@ const DigitTradingLabInner = () => {
                         oupRiskFullRecoveryActiveRef.current = false;
                         oupRiskFullRecoveryTradeCountRef.current = 0;
                         oupFinalLossRecoveryPendingRef.current = false;
+                        oupOppositeRecoveryActiveRef.current = false;
+                        oupOppositeRecoveryOriginalPredictionRef.current = null;
                         newSession.isWaitingForSettlement = false;
                         activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
                         sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
@@ -6630,6 +6752,8 @@ const DigitTradingLabInner = () => {
                             oupFinalLossRecoveryPendingRef.current = false;
                             oupRiskFullRecoveryActiveRef.current = false;
                             oupRiskFullRecoveryTradeCountRef.current = 0;
+                            oupOppositeRecoveryActiveRef.current = false;
+                            oupOppositeRecoveryOriginalPredictionRef.current = null;
                             newSession.isWaitingForSettlement = false;
                             activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
                             sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
@@ -6853,6 +6977,8 @@ const DigitTradingLabInner = () => {
             oupRiskFullRecoveryActiveRef.current = false;
             oupRiskFullRecoveryTradeCountRef.current = 0;
             oupPrevSettlementWasLossRef.current = false;
+            oupOppositeRecoveryActiveRef.current = false;
+            oupOppositeRecoveryOriginalPredictionRef.current = null;
         }
         if (ct === 'over_under_tool') {
             overUnderExecutionPlanRef.current = null;
@@ -7026,6 +7152,8 @@ const DigitTradingLabInner = () => {
             oupRiskFullRecoveryActiveRef.current = false;
             oupRiskFullRecoveryTradeCountRef.current = 0;
             oupPrevSettlementWasLossRef.current = false;
+            oupOppositeRecoveryActiveRef.current = false;
+            oupOppositeRecoveryOriginalPredictionRef.current = null;
         }
         if (ct === 'over_under_tool') {
             overUnderExecutionPlanRef.current = null;
@@ -10134,6 +10262,15 @@ const OupToolWorkspace = ({
                         <span className='dtl__strategy-auto-track' aria-hidden='true' />
                         <span className='dtl__strategy-auto-label'>Ignore Losing Market</span>
                     </label>
+                    <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.oupOppositeRecovery}
+                            onChange={event => onConfigChange({ oupOppositeRecovery: event.target.checked })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Opposite Recovery</span>
+                    </label>
                 </div>
                 {config.oupRiskFullRecovery && (
                     <div className='dtl__matches-scanner-controls'>
@@ -10202,6 +10339,45 @@ const OupToolWorkspace = ({
                             min={1}
                             step={1}
                             suffix='cycles'
+                        />
+                    </div>
+                )}
+                {config.oupOppositeRecovery && (
+                    <div className='dtl__matches-scanner-controls'>
+                        <NumberField
+                            label='Consecutive Losses Threshold'
+                            hint='After this many back-to-back losses, the bot flips direction and uses the reverse barriers below. Default 2 (editable).'
+                            value={config.oupOppositeRecoveryThreshold}
+                            onChange={value => onConfigChange({
+                                oupOppositeRecoveryThreshold: Math.max(1, Math.round(value)),
+                            })}
+                            min={1}
+                            step={1}
+                            suffix='losses'
+                        />
+                        <NumberField
+                            label='Over → Under Reverse Barrier'
+                            hint='When trading Over and the threshold is hit, switch to Under at this barrier digit. Default 4 (editable).'
+                            value={config.oupOppositeRecoveryOverBarrier}
+                            onChange={value => onConfigChange({
+                                oupOppositeRecoveryOverBarrier: Math.min(9, Math.max(0, Math.round(value))),
+                            })}
+                            min={0}
+                            max={9}
+                            step={1}
+                            suffix='digit'
+                        />
+                        <NumberField
+                            label='Under → Over Reverse Barrier'
+                            hint='When trading Under and the threshold is hit, switch to Over at this barrier digit. Default 5 (editable).'
+                            value={config.oupOppositeRecoveryUnderBarrier}
+                            onChange={value => onConfigChange({
+                                oupOppositeRecoveryUnderBarrier: Math.min(9, Math.max(0, Math.round(value))),
+                            })}
+                            min={0}
+                            max={9}
+                            step={1}
+                            suffix='digit'
                         />
                     </div>
                 )}

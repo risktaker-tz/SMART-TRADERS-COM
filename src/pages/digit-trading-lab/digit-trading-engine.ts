@@ -186,6 +186,26 @@ export interface ContractTypeConfig {
     oupIgnoreLosingMarket: boolean;
     oupIgnoreLosingMarketMode: 'normal' | 'aggressive';
     oupIgnoreLosingMarketCycles: number;
+    /**
+     * Opposite Recovery — when enabled, after a configurable number of
+     * consecutive losses (default 2, editable), the bot flips the trade
+     * direction and uses the opposite-side barrier for subsequent trades
+     * in the same cycle. For example, if the user is trading Over at
+     * barrier 2 and hits the threshold, the bot switches to Under at the
+     * configured `oupOppositeRecoveryOverBarrier` (default 4). If trading
+     * Under at barrier 7, it switches to Over at
+     * `oupOppositeRecoveryUnderBarrier` (default 5). After full recovery
+     * (PnL >= 0) or break-even, the normal prediction/barriers take over
+     * again. The feature only applies to Advanced Over & Under Pro, only
+     * changes the barrier prediction and direction, and never interrupts
+     * live execution — the normal MM systems and the Risk Full Recovery
+     * MM continue to operate exactly as before. Both reverse barriers
+     * are editable.
+     */
+    oupOppositeRecovery: boolean;
+    oupOppositeRecoveryThreshold: number;
+    oupOppositeRecoveryOverBarrier: number;
+    oupOppositeRecoveryUnderBarrier: number;
     overUnderAutoScan: boolean;
     overUnderAutoPurchase: boolean;
     overUnderScannerScope: OverUnderToolScope;
@@ -355,6 +375,10 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     oupIgnoreLosingMarket: false,
     oupIgnoreLosingMarketMode: 'normal',
     oupIgnoreLosingMarketCycles: 3,
+    oupOppositeRecovery: false,
+    oupOppositeRecoveryThreshold: 2,
+    oupOppositeRecoveryOverBarrier: 4,
+    oupOppositeRecoveryUnderBarrier: 5,
     overUnderAutoScan: false,
     overUnderAutoPurchase: false,
     overUnderScannerScope: 'both',
@@ -2088,6 +2112,10 @@ const mergeStoredConfig = (
             ? 'aggressive'
             : 'normal',
         oupIgnoreLosingMarketCycles: Math.max(1, Math.round(finiteStoredNumber(stored?.oupIgnoreLosingMarketCycles, 3))),
+        oupOppositeRecovery: stored?.oupOppositeRecovery === true,
+        oupOppositeRecoveryThreshold: Math.max(1, Math.round(finiteStoredNumber(stored?.oupOppositeRecoveryThreshold, 2))),
+        oupOppositeRecoveryOverBarrier: Math.min(9, Math.max(0, Math.round(finiteStoredNumber(stored?.oupOppositeRecoveryOverBarrier, 4)))),
+        oupOppositeRecoveryUnderBarrier: Math.min(9, Math.max(0, Math.round(finiteStoredNumber(stored?.oupOppositeRecoveryUnderBarrier, 5)))),
         overUnderAutoScan: overUnderAutoPurchase || stored?.overUnderAutoScan === true,
         overUnderAutoPurchase,
         overUnderScannerScope:
