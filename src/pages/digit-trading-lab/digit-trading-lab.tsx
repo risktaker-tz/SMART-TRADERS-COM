@@ -1222,6 +1222,18 @@ const DigitTradingLabInner = () => {
         });
         setOupIgnoredMarketsForBadge(snapshot);
     }, []);
+    // Ref mirror of selectOupScannerMarket — allows the OUP scanner
+    // effect's `appendDigit` (which runs inside a tick callback, outside
+    // the React render cycle) to call the LATEST selectOupScannerMarket
+    // without capturing a stale closure. The scanner effect is defined
+    // BEFORE selectOupScannerMarket in the component body, so it cannot
+    // directly reference the const. This ref bridges that gap and is
+    // kept in sync on every render (see assignment after the
+    // selectOupScannerMarket definition below). Used for DIRECT arming
+    // when the armed market drifts and a qualified replacement is
+    // available on the same tick — eliminates the 150ms debounce
+    // latency and ensures the scanner is always fresh.
+    const selectOupScannerMarketRef = useRef<(result: OupScannerResult) => void>(() => {});
     const overUnderScannerCleanupRef = useRef<() => void>(() => {});
     const overUnderScannerRecalculateRef = useRef<() => void>(() => {});
     const overUnderScannerDataRef = useRef<Record<string, OverUnderScannerSelection>>({});
@@ -2097,11 +2109,18 @@ const DigitTradingLabInner = () => {
                         //
                         //   (A) A DIFFERENT qualified market exists in
                         //       the current resultMap (matching the
-                        //       user's `oupDirection` preference).
-                        //       → Fully unarm AND unselect on this same
-                        //         tick. The auto-execute effect will arm
-                        //         the top-qualified candidate on the next
-                        //         debounced publish (atomic handoff).
+                        //       user's `oupDirection` preference and
+                        //       not blocked by Ignore Losing Market).
+                        //       → Find the TOP-QUALIFIED replacement
+                        //         (sorted by the scanner's sort order),
+                        //         clear the trigger refs, and DIRECTLY
+                        //         arm the replacement on this same tick
+                        //         via selectOupScannerMarketRef. This
+                        //         eliminates the 150ms debounce latency
+                        //         and ensures the scanner is ALWAYS
+                        //         fresh — the user sees the qualified
+                        //         market armed the instant it qualifies,
+                        //         not 150ms+ later.
                         //
                         //   (B) No qualified replacement exists.
                         //       → Keep the UI SELECTION (the user
@@ -2111,10 +2130,11 @@ const DigitTradingLabInner = () => {
                         //         unqualified market. Only a qualified
                         //         market may be ARMED for execution. The
                         //         market will be re-armed automatically
-                        //         when it re-qualifies (gaps come back
-                        //         within the configured tolerance) OR
-                        //         when a new qualified market appears in
-                        //         the top list.
+                        //         when it re-qualifies OR when a new
+                        //         qualified market appears in the top
+                        //         list (handled by the auto-execute
+                        //         effect AND by the safety-net arming
+                        //         check below in this same function).
                         //
                         // This preserves the stability rule (no rapid
                         // shifting between qualified markets) and the
@@ -2127,28 +2147,46 @@ const DigitTradingLabInner = () => {
                             if (oupCfg.oupDirection === 'both') return true;
                             return side === oupCfg.oupDirection;
                         };
-                        let hasReplacement = false;
-                        for (const other of resultMap.values()) {
-                            if (
-                                other.symbol !== state.symbol
+                        // Find the TOP-QUALIFIED replacement using the
+                        // scanner's sort order (qualified first, then
+                        // smaller totalGap, then symbol alpha). This
+                        // matches what the auto-execute effect would
+                        // pick, so the direct arming is consistent with
+                        // the debounced arming.
+                        const sortedCandidates = sortOupScannerResults(Array.from(resultMap.values()));
+                        const replacement = sortedCandidates.find(
+                            other => other.symbol !== state.symbol
                                 && other.qualified
                                 && replacementAllows(other.side)
-                                // Ignore Losing Market: never hand off to a
-                                // blocked market. Blocked markets cannot be
-                                // ARMED, so they cannot be a replacement.
-                                && !oupIgnoredMarketsRef.current.has(other.symbol)
-                            ) {
-                                hasReplacement = true;
-                                break;
-                            }
-                        }
-                        if (hasReplacement) {
-                            oupScannerSelectedSymbolRef.current = null;
-                            setOupScannerSelection(null);
-                        }
+                                && !oupIgnoredMarketsRef.current.has(other.symbol),
+                        );
+                        // Clear trigger refs before arming (or keeping
+                        // the selection). These must be cleared
+                        // regardless of whether a replacement exists —
+                        // no stale trigger can fire on the drifted
+                        // market.
                         oupSequencePlanRef.current = null;
                         oupPreviousTickDigitRef.current = null;
                         oupLastTriggerRevisionRef.current = -1;
+                        if (replacement) {
+                            // Directly arm the replacement on this same
+                            // tick. selectOupScannerMarketRef.current
+                            // handles: setting the selected symbol ref,
+                            // updating UI state, switching the chart
+                            // subscription (unsubscribe from drifted
+                            // market, subscribe to replacement), and
+                            // starting trading if auto-execute is on.
+                            // This is the "unsubscribe from the current
+                            // one" the user requested.
+                            selectOupScannerMarketRef.current(replacement);
+                        } else {
+                            // No replacement: keep the UI selection so
+                            // the user continues to see the drifted
+                            // market's data. The auto-execute effect
+                            // and the safety-net arming check below
+                            // will arm a qualified market as soon as
+                            // one appears.
+                        }
                         return;
                     }
                 }
@@ -2167,6 +2205,58 @@ const DigitTradingLabInner = () => {
                 && !sessionsRef.current.advanced_over_under_pro.isWaitingForSettlement
             ) {
                 scheduleTrade('advanced_over_under_pro', runGenerationRef.current.advanced_over_under_pro, 0);
+            }
+            // ── SAFETY-NET ARMING: always-fresh scanner guarantee.
+            // If NO market is currently armed (oupScannerSelectedSymbolRef
+            // is null) AND auto-execute is on AND no execution is in
+            // flight, check if a qualified market exists in the live
+            // resultMap. If so, arm it DIRECTLY on this tick. This is
+            // the safety net that catches the edge case where:
+            //   - The armed market was cleared (by drift-unarming above,
+            //     by stopTrading, or by the auto-execute effect's
+            //     drift-unarming block) but the auto-execute effect
+            //     hasn't re-armed yet (e.g., the debounced publish hasn't
+            //     fired, or the effect bailed due to a transient state).
+            //   - The bot has been running for hours/days and a stale
+            //     closure or missed re-render left the scanner without
+            //     an armed market even though a qualified candidate is
+            //     visible in the list.
+            // Without this safety net, the scanner could stay unarmed
+            // indefinitely until the next debounced publish + effect
+            // cycle, which the user observed as "a strong market
+            // candidate popping up where there was no qualified market
+            // but the scanner doesn't select it."
+            // This check runs on EVERY tick (for every market), so it
+            // is always fresh. It respects all existing guards:
+            //   - Only arms when no market is armed (doesn't override
+            //     the stability rule).
+            //   - Only arms qualified markets matching oupDirection.
+            //   - Skips blocked markets (Ignore Losing Market).
+            //   - Skips when execution is in flight.
+            //   - selectOupScannerMarketRef.current itself has the
+            //     executionStarted guard, so even if this check races
+            //     with a settlement, the guard prevents double-arming.
+            if (
+                !oupScannerSelectedSymbolRef.current
+                && configsRef.current.advanced_over_under_pro.oupScannerAutoExecute
+                && !purchaseInFlightRef.current.advanced_over_under_pro
+                && !sessionsRef.current.advanced_over_under_pro.isWaitingForSettlement
+            ) {
+                const safetyCfg = configsRef.current.advanced_over_under_pro;
+                const safetyAllows = (side: 'over' | 'under' | null) => {
+                    if (!side) return false;
+                    if (safetyCfg.oupDirection === 'both') return true;
+                    return side === safetyCfg.oupDirection;
+                };
+                const safetySorted = sortOupScannerResults(Array.from(resultMap.values()));
+                const safetyPick = safetySorted.find(
+                    other => other.qualified
+                        && safetyAllows(other.side)
+                        && !oupIgnoredMarketsRef.current.has(other.symbol),
+                );
+                if (safetyPick) {
+                    selectOupScannerMarketRef.current(safetyPick);
+                }
             }
         };
 
@@ -3242,6 +3332,14 @@ const DigitTradingLabInner = () => {
             startTradingRef.current('advanced_over_under_pro');
         }
     }, [chart_store]);
+
+    // Keep selectOupScannerMarketRef in sync with the latest
+    // selectOupScannerMarket callback. The OUP scanner effect's
+    // `appendDigit` uses this ref to directly arm a qualified
+    // replacement on the same tick the armed market drifts —
+    // eliminating the 150ms debounce latency and ensuring the
+    // scanner is always fresh and accurate.
+    selectOupScannerMarketRef.current = selectOupScannerMarket;
 
     const selectOverUnderScannerResult = useCallback(
         (result: OverUnderScannerResult) => {
