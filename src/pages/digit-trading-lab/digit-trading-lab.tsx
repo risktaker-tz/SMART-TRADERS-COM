@@ -2101,7 +2101,33 @@ const DigitTradingLabInner = () => {
                     || sessionsRef.current.advanced_over_under_pro.isWaitingForSettlement;
                 if (!executionStarted) {
                     const justBuilt = resultMap.get(state.symbol);
-                    const stillQualified = justBuilt ? justBuilt.qualified : false;
+                    // CONSISTENCY FIX: the live-drift block's "still
+                    // qualified" check MUST match the auto-execute
+                    // effect's `armedStillQualified` check exactly.
+                    // Previously this only checked `justBuilt.qualified`,
+                    // but the auto-execute effect also checks
+                    // `directionAllows(side)` (the user's `oupDirection`
+                    // preference) and `!oupIgnoredMarketsRef.has(symbol)`
+                    // (Ignore Losing Market). Without these, a market
+                    // qualified as Strong Over but the user configured
+                    // `oupDirection='under'` would NOT be disarmed by the
+                    // live-drift block (stillQualified=true) but WOULD be
+                    // disarmed by the auto-execute effect
+                    // (armedStillQualified=false) — an inconsistency that
+                    // could leave the scanner stuck on a market that
+                    // should have been disarmed. Now both paths use the
+                    // same logic, so the scanner is always consistent.
+                    const driftCfg = configsRef.current.advanced_over_under_pro;
+                    const driftDirectionAllows = (side: 'over' | 'under' | null) => {
+                        if (!side) return false;
+                        if (driftCfg.oupDirection === 'both') return true;
+                        return side === driftCfg.oupDirection;
+                    };
+                    const stillQualified = justBuilt
+                        ? (justBuilt.qualified
+                            && driftDirectionAllows(justBuilt.side)
+                            && !oupIgnoredMarketsRef.current.has(state.symbol))
+                        : false;
                     if (!stillQualified) {
                         // OUP SCANNER — DRIFT HANDOFF RULE.
                         // The armed market just drifted outside the
@@ -2207,40 +2233,58 @@ const DigitTradingLabInner = () => {
                 scheduleTrade('advanced_over_under_pro', runGenerationRef.current.advanced_over_under_pro, 0);
             }
             // ── SAFETY-NET ARMING: always-fresh scanner guarantee.
-            // If NO market is currently armed (oupScannerSelectedSymbolRef
-            // is null) AND auto-execute is on AND no execution is in
-            // flight, check if a qualified market exists in the live
-            // resultMap. If so, arm it DIRECTLY on this tick. This is
-            // the safety net that catches the edge case where:
-            //   - The armed market was cleared (by drift-unarming above,
-            //     by stopTrading, or by the auto-execute effect's
-            //     drift-unarming block) but the auto-execute effect
-            //     hasn't re-armed yet (e.g., the debounced publish hasn't
-            //     fired, or the effect bailed due to a transient state).
-            //   - The bot has been running for hours/days and a stale
-            //     closure or missed re-render left the scanner without
-            //     an armed market even though a qualified candidate is
-            //     visible in the list.
-            // Without this safety net, the scanner could stay unarmed
-            // indefinitely until the next debounced publish + effect
-            // cycle, which the user observed as "a strong market
-            // candidate popping up where there was no qualified market
-            // but the scanner doesn't select it."
-            // This check runs on EVERY tick (for every market), so it
-            // is always fresh. It respects all existing guards:
-            //   - Only arms when no market is armed (doesn't override
-            //     the stability rule).
+            // This block runs on EVERY tick (for every market) and is the
+            // authoritative "always-fresh" guarantee. Two cases:
+            //
+            //   (1) NO market is currently armed (oupScannerSelectedSymbolRef
+            //       is null) AND auto-execute is on AND no execution is in
+            //       flight → find the top-qualified market in the live
+            //       resultMap and arm it DIRECTLY on this tick. Catches:
+            //         - armed market was cleared (by drift-unarming above,
+            //           by stopTrading, or by the auto-execute effect) but
+            //           the debounced auto-execute effect hasn't re-armed
+            //           yet.
+            //         - bot running for hours/days with a stale closure or
+            //           missed re-render leaving the scanner unarmed.
+            //
+            //   (2) A market IS currently selected BUT it is NO LONGER
+            //       qualified (drifted outside the gap tolerance, lost
+            //       its directional side, blocked by Ignore Losing Market,
+            //       OR no longer matches the user's oupDirection) AND a
+            //       DIFFERENT qualified market exists in the live
+            //       resultMap → UNSUBSCRIBE from the drifted market and
+            //       DIRECTLY arm the top-qualified replacement on this
+            //       same tick. This is the "unsubscribe from the current
+            //       selected market to the top list of qualified strong
+            //       opportunities" the user requested. Without this, the
+            //       scanner would stay on the drifted market (keeping
+            //       the UI selection) even when a qualified market is
+            //       visible in the top list — because the live-drift
+            //       block above only runs on the ARMED market's own
+            //       tick, and if the armed market's tick stream is slow
+            //       or the armed market was disarmed by a path that
+            //       kept the UI selection (e.g., the auto-execute
+            //       effect's drift branch B), the replacement would
+            //       never get armed until the next debounced publish.
+            //
+            // Both cases respect all existing guards:
             //   - Only arms qualified markets matching oupDirection.
             //   - Skips blocked markets (Ignore Losing Market).
-            //   - Skips when execution is in flight.
+            //   - Skips when execution is in flight (purchaseInFlight or
+            //     isWaitingForSettlement) — the locked execution market
+            //     is never interrupted.
             //   - selectOupScannerMarketRef.current itself has the
             //     executionStarted guard, so even if this check races
             //     with a settlement, the guard prevents double-arming.
+            //   - The stability rule is preserved: case (2) only fires
+            //     when the selected market is NOT qualified, so a
+            //     qualified armed market is never replaced just because
+            //     another market has a smaller totalGap.
             if (
-                !oupScannerSelectedSymbolRef.current
-                && configsRef.current.advanced_over_under_pro.oupScannerAutoExecute
+                configsRef.current.advanced_over_under_pro.oupScannerAutoExecute
                 && !purchaseInFlightRef.current.advanced_over_under_pro
                 && !sessionsRef.current.advanced_over_under_pro.isWaitingForSettlement
+                && !oupSequencePlanRef.current
             ) {
                 const safetyCfg = configsRef.current.advanced_over_under_pro;
                 const safetyAllows = (side: 'over' | 'under' | null) => {
@@ -2248,14 +2292,35 @@ const DigitTradingLabInner = () => {
                     if (safetyCfg.oupDirection === 'both') return true;
                     return side === safetyCfg.oupDirection;
                 };
-                const safetySorted = sortOupScannerResults(Array.from(resultMap.values()));
-                const safetyPick = safetySorted.find(
-                    other => other.qualified
-                        && safetyAllows(other.side)
-                        && !oupIgnoredMarketsRef.current.has(other.symbol),
-                );
-                if (safetyPick) {
-                    selectOupScannerMarketRef.current(safetyPick);
+                // Check the currently selected market's qualification
+                // state using the SAME logic as the auto-execute effect's
+                // `armedStillQualified` check (qualified + direction +
+                // not blocked) so the safety-net is always consistent
+                // with the rest of the scanner.
+                const currentSelectedSymbol = oupScannerSelectedSymbolRef.current;
+                const currentResult = currentSelectedSymbol
+                    ? resultMap.get(currentSelectedSymbol)
+                    : null;
+                const currentStillQualified = currentResult
+                    ? (currentResult.qualified
+                        && safetyAllows(currentResult.side)
+                        && !oupIgnoredMarketsRef.current.has(currentSelectedSymbol))
+                    : false;
+                // Case (1): nothing selected → arm the top-qualified.
+                // Case (2): selected market drifted → arm the
+                // top-qualified replacement (must be a DIFFERENT symbol
+                // so we don't re-arm the same drifted market).
+                if (!currentSelectedSymbol || !currentStillQualified) {
+                    const safetySorted = sortOupScannerResults(Array.from(resultMap.values()));
+                    const safetyPick = safetySorted.find(
+                        other => other.qualified
+                            && safetyAllows(other.side)
+                            && !oupIgnoredMarketsRef.current.has(other.symbol)
+                            && other.symbol !== currentSelectedSymbol,
+                    );
+                    if (safetyPick) {
+                        selectOupScannerMarketRef.current(safetyPick);
+                    }
                 }
             }
         };
