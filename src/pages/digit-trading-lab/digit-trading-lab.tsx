@@ -5269,15 +5269,28 @@ const DigitTradingLabInner = () => {
                 }
             }
             // OUP Opposite Recovery override: if the toggle is ON and the
-            // consecutive-loss threshold has been reached, flip the
-            // prediction to the opposite side and use the reverse
-            // barrier. This applies to BOTH the locked-plan path (the
-            // `if (lockedPlan)` branch above) and the initial-arming
-            // path (the `else` branch above), so the override takes
-            // effect on the very next trade after the threshold is hit.
-            // The override is cleared by the settlement block when the
-            // cycle ends (PnL >= 0 / break-even) or when a new cycle
-            // starts (startTrading/stopTrading reset).
+            // consecutive-loss threshold has been reached, LOCK the
+            // direction to the OPPOSITE of the original primary signal
+            // and use the corresponding reverse barrier for ALL
+            // subsequent trades until full recovery/break-even.
+            //
+            // The direction is LOCKED — it does NOT flip on each trade
+            // based on the current scanner signal. This prevents "mixing
+            // of directions" (the user's reported bug). Example: if the
+            // bot was trading Over at barrier 2 and hit 2 consecutive
+            // losses, the override LOCKS to Under at the Over→Under
+            // reverse barrier (default 4) for every subsequent trade
+            // until PnL >= 0. The scanner may re-evaluate and find new
+            // Over or Under signals, but the override IGNORES them —
+            // only the original primary signal matters.
+            //
+            // The locked direction comes from
+            // `oupOppositeRecoveryOriginalPredictionRef` (recorded the
+            // first time the override fired). If that ref is null (the
+            // override was just activated but fireTrade hasn't recorded
+            // the original yet), use the current `prediction` as the
+            // original and record it. The locked direction is the
+            // OPPOSITE of that original.
             //
             // CRITICAL: this override ONLY changes `prediction`,
             // `currentBarrier`, and `rankedBarrierResolved`. It does NOT
@@ -5293,25 +5306,34 @@ const DigitTradingLabInner = () => {
                 && oupOppositeRecoveryActiveRef.current
                 && (prediction === 'over' || prediction === 'under')
             ) {
-                const flipped: 'over' | 'under' = prediction === 'over' ? 'under' : 'over';
-                // Record the original prediction the first time we flip
-                // (so we know what to flip back to, and so the UI could
-                // show "Opposite Recovery: Over → Under" if desired).
+                // Record the original primary prediction the first time
+                // we enter the override (so the locked direction is
+                // stable for the entire recovery period).
                 if (oupOppositeRecoveryOriginalPredictionRef.current === null) {
                     oupOppositeRecoveryOriginalPredictionRef.current = prediction;
                 }
-                prediction = flipped;
-                currentBarrier = flipped === 'over'
+                // LOCK the direction to the OPPOSITE of the original
+                // primary signal. This direction is stable — it does
+                // NOT change based on the current scanner signal.
+                const originalPrediction = oupOppositeRecoveryOriginalPredictionRef.current;
+                const lockedDirection: 'over' | 'under' = originalPrediction === 'over' ? 'under' : 'over';
+                prediction = lockedDirection;
+                // Use the reverse barrier corresponding to the LOCKED
+                // direction. If locked to Over (original was Under),
+                // use the Under→Over reverse barrier. If locked to
+                // Under (original was Over), use the Over→Under reverse
+                // barrier.
+                currentBarrier = lockedDirection === 'over'
                     ? config.oupOppositeRecoveryUnderBarrier
                     : config.oupOppositeRecoveryOverBarrier;
                 rankedBarrierResolved = false;
                 // Update the locked plan so subsequent back-to-back
-                // trades in the same sequence also use the flipped
+                // trades in the same sequence also use the LOCKED
                 // prediction + reverse barrier.
                 if (oupSequencePlanRef.current) {
                     oupSequencePlanRef.current = {
                         ...oupSequencePlanRef.current,
-                        prediction: flipped,
+                        prediction: lockedDirection,
                         barrierDigit: currentBarrier,
                         rankedBarrierResolved: false,
                     };
@@ -6640,11 +6662,24 @@ const DigitTradingLabInner = () => {
                         const threshold = Math.max(1, Math.round(latestConfig.oupOppositeRecoveryThreshold));
                         if (!isWin && newSession.consecutiveLosses >= threshold) {
                             // Threshold reached: activate the override.
-                            // Record the original prediction the first
-                            // time (so we know what to flip back to).
+                            // Capture the ORIGINAL prediction from the
+                            // just-settled trade (the `prediction` variable
+                            // in fireTrade's scope, which is the prediction
+                            // that was used for the losing trade). This
+                            // LOCKS the opposite direction to the opposite
+                            // of this original — no mixing of directions
+                            // on subsequent trades. The override fires in
+                            // fireTrade reads `originalPredictionRef` and
+                            // locks to its opposite for ALL subsequent
+                            // trades until full recovery/break-even.
+                            // Only capture on the FIRST activation (when
+                            // the ref is null) — if the override is
+                            // already active, keep the existing original
+                            // so the locked direction is stable.
                             if (!oupOppositeRecoveryActiveRef.current) {
                                 oupOppositeRecoveryActiveRef.current = true;
-                                oupOppositeRecoveryOriginalPredictionRef.current = null;
+                                oupOppositeRecoveryOriginalPredictionRef.current =
+                                    (prediction === 'over' || prediction === 'under') ? prediction : null;
                             }
                         } else if (isWin || !pnlStillNegative) {
                             // Win or PnL recovered: deactivate the override.
