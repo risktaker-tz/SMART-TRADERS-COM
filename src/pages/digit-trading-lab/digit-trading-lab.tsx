@@ -4514,13 +4514,10 @@ const DigitTradingLabInner = () => {
     //
     //   1. BLOCK the market that just completed its cycle IF:
     //        - The feature toggle (`oupIgnoreLosingMarket`) is ON, AND
-    //        - The cycle ended in a loss (`cycleEndedInLoss === true`),
-    //          AND
-    //        - Either mode is 'aggressive' (any loss blocks) OR the
-    //          Risk Full Recovery ref was active for this cycle
-    //          (recoveryActivated implicitly = true, since the
-    //          shouldDeactivateRecovery branch is the only one that
-    //          reaches this hook with a recovery cycle ending).
+    //        - NORMAL mode     : `recoveryWasActive === true`
+    //          (Risk Full Recovery activated for this cycle).
+    //        - AGGRESSIVE mode : `cycleHadLoss === true`
+    //          (any trade in the cycle was a loss).
     //
     //      The market gets `oupIgnoreLosingMarketCycles` cycles
     //      (default 3, editable) before it becomes eligible for arming
@@ -4528,9 +4525,22 @@ const DigitTradingLabInner = () => {
     //
     //   2. DECREMENT the remaining-cycles counter of EVERY OTHER
     //      blocked market by 1 — because "one complete cycle = analysis
-    //      → execution → back to analysis" just completed for the bot
-    //      (a non-blocked market's run). When a market's counter hits
-    //      0 it is unblocked and removed from the map.
+    //      → execution → back to analysis" just completed for the bot.
+    //      When a market's counter hits 0 it is unblocked and removed
+    //      from the map.
+    //
+    // Per-cycle individual tracking (user-requested fix):
+    //   - The just-completed market is preserved at its NEW (full)
+    //     count ONLY when it was (re-)blocked this cycle. This is the
+    //     "reset on re-block" rule.
+    //   - If the just-completed market was already blocked from a
+    //     previous cycle AND it was NOT re-blocked this cycle (e.g. its
+    //     own cycle ended in a win), its counter DOES tick down by 1 —
+    //     exactly like every other blocked market. This guarantees no
+    //     blocked market's counter ever gets "stuck" just because it
+    //     happened to be the just-completed market.
+    //   - Every other blocked market always ticks down by 1 on every
+    //     cycle end, individually and independently.
     //
     // Notes:
     //   - The hook does NOT interrupt live execution. The block is
@@ -4539,29 +4549,32 @@ const DigitTradingLabInner = () => {
     //     live-drift replacement lookup).
     //   - A market currently armed is allowed to finish its cycle.
     //     The block applies to the NEXT arming decision.
-    //   - If the same market that's being blocked was the just-
-    //     completed one, it's re-set to the full configured cycle
-    //     count (NOT decremented) — so the block is for N future
-    //     cycles, not N-1.
+    //   - `recoveryWasActive` is captured by the caller BEFORE the
+    //     `oupRiskFullRecoveryActiveRef` is cleared, so the hook sees
+    //     the correct value (otherwise the ref would always read false
+    //     here and NORMAL mode would never trigger).
+    //   - `cycleHadLoss` is `newSession.losses > 0` (any loss in the
+    //     cycle), NOT `!isWin` (last trade was a loss). This makes
+    //     AGGRESSIVE mode trigger on any loss-and-recovery cycle, per
+    //     spec: "even one loss and recovery without using Risk Full
+    //     Recovery that market is blocked".
     //   - The hook is a no-op when the toggle is OFF (the toggle-
     //     reset watcher clears the map).
-    const handleOupCycleEnd = useCallback((symbol: string, cycleEndedInLoss: boolean) => {
+    const handleOupCycleEnd = useCallback((symbol: string, cycleHadLoss: boolean, recoveryWasActive: boolean) => {
         const cfg = configsRef.current.advanced_over_under_pro;
         if (!cfg.oupIgnoreLosingMarket) return;
 
         // ── 1. Block the just-completed market when applicable.
-        // Two trigger paths reach this hook:
-        //   - The Risk Full Recovery `shouldDeactivateRecovery` path
-        //     (recovery was active → cycle ended). NORMAL mode triggers
-        //     because recovery activated (a loss-led cycle).
-        //   - The `shouldEndCycle` path. NORMAL mode triggers ONLY when
-        //     `recoveryComplete` is true (a loss was recovered via the
-        //     default MM), which is a loss-led cycle by definition.
-        //   - Aggressive mode triggers on ANY cycle that ended in a
-        //     loss (regardless of recovery).
+        //   - NORMAL mode: block iff Risk Full Recovery was active for
+        //     this cycle (recoveryWasActive === true). Recovery only
+        //     activates after a loss-led cycle, so this is the
+        //     "loss-led cycle" trigger.
+        //   - AGGRESSIVE mode: block iff ANY trade in the cycle was a
+        //     loss (cycleHadLoss === true). This covers both
+        //     recovery-led cycles AND default-MM-recovered cycles
+        //     (loss in run N, win in run N+1, PnL positive).
         const aggressive = cfg.oupIgnoreLosingMarketMode === 'aggressive';
-        const recoveryLedCycle = oupRiskFullRecoveryActiveRef.current || cycleEndedInLoss;
-        const shouldBlock = cycleEndedInLoss && (aggressive || recoveryLedCycle);
+        const shouldBlock = aggressive ? cycleHadLoss : recoveryWasActive;
         if (shouldBlock) {
             const cycles = Math.max(1, Math.round(cfg.oupIgnoreLosingMarketCycles));
             oupIgnoredMarketsRef.current.set(symbol, {
@@ -4570,15 +4583,25 @@ const DigitTradingLabInner = () => {
             });
         }
 
-        // ── 2. Decrement counters of every OTHER blocked market.
-        // The just-completed market's block (if just set) keeps its
-        // full `cycles` count — the next N *other* cycles decrement it.
+        // ── 2. Decrement counters of every blocked market individually.
+        // The just-completed market is preserved at its NEW (full)
+        // count ONLY when it was (re-)blocked this cycle (shouldBlock).
+        // Otherwise — including the case where it was already blocked
+        // from a previous cycle but was NOT re-blocked this cycle — it
+        // ticks down by 1 exactly like every other blocked market.
+        // This guarantees each blocked market's counter is individually
+        // tracked and ticks down on every cycle end, never getting
+        // "stuck" because it happened to be the just-completed market.
         const decremented = new Map<string, OupIgnoredMarketState>();
         oupIgnoredMarketsRef.current.forEach((state, sym) => {
-            if (sym === symbol) {
+            if (sym === symbol && shouldBlock) {
+                // Just-completed market was (re-)blocked this cycle:
+                // preserve the new (full) count set above.
                 decremented.set(sym, state);
                 return;
             }
+            // Every other blocked market (and the just-completed
+            // market if it was NOT re-blocked) ticks down by 1.
             const nextRemaining = state.remaining - 1;
             if (nextRemaining > 0) {
                 decremented.set(sym, { ...state, remaining: nextRemaining });
@@ -6343,6 +6366,10 @@ const DigitTradingLabInner = () => {
                     } else if (shouldDeactivateRecovery) {
                         // PnL has reached break-even or positive —
                         // recovery is complete. End the cycle.
+                        // Capture recoveryWasActive BEFORE clearing the
+                        // ref so handleOupCycleEnd sees the correct
+                        // value (NORMAL mode trigger).
+                        const recoveryWasActiveAtCycleEnd = oupRiskFullRecoveryActiveRef.current;
                         oupRiskFullRecoveryActiveRef.current = false;
                         oupRiskFullRecoveryTradeCountRef.current = 0;
                         oupFinalLossRecoveryPendingRef.current = false;
@@ -6353,11 +6380,12 @@ const DigitTradingLabInner = () => {
                         safeEmit('ui.log.notify', { message: 'Advanced Over & Under Pro Risk Full Recovery complete — PnL recovered, cycle ended.' });
                         // Ignore Losing Market — cycle-end hook:
                         // this cycle ended via Risk Full Recovery, which
-                        // is by definition a loss-led cycle (recovery
-                        // only activates after a loss). Pass
-                        // cycleEndedInLoss=true so NORMAL mode AND
+                        // is by definition a loss-led cycle (recovery only
+                        // activates after a loss). Pass cycleHadLoss=true
+                        // (recovery implies at least one loss) and
+                        // recoveryWasActive=true so NORMAL mode AND
                         // aggressive mode both block the market.
-                        handleOupCycleEnd(tradeSymbol, true);
+                        handleOupCycleEnd(tradeSymbol, true, recoveryWasActiveAtCycleEnd);
                         stopTradingRef.current(ct);
                         return;
                     } else if (recoveryAlreadyActive && pnlStillNegative) {
@@ -6378,6 +6406,10 @@ const DigitTradingLabInner = () => {
                             || (maxRunsReached && isWin)
                             || finalLossRecoveryInProgress;
                         if (shouldEndCycle) {
+                            // Capture recoveryWasActive BEFORE clearing the
+                            // ref so handleOupCycleEnd sees the correct
+                            // value (NORMAL mode trigger).
+                            const recoveryWasActiveAtCycleEnd = oupRiskFullRecoveryActiveRef.current;
                             oupFinalLossRecoveryPendingRef.current = false;
                             oupRiskFullRecoveryActiveRef.current = false;
                             oupRiskFullRecoveryTradeCountRef.current = 0;
@@ -6396,18 +6428,23 @@ const DigitTradingLabInner = () => {
                                         : `Advanced Over & Under Pro reached ${maxRuns} total runs — cycle ended, returning to scanner.`;
                             safeEmit('ui.log.notify', { message: endReason });
                             // Ignore Losing Market — cycle-end hook:
-                            // pass whether the cycle ended in a loss.
-                            // The hook records the block only when the
-                            // toggle is ON AND (mode is aggressive OR
-                            // Risk Full Recovery activated for this
-                            // cycle). It also decrements ALL other
-                            // blocked markets' remaining counters —
-                            // "one complete cycle = analysis → execution
-                            // → back to analysis" (a non-blocked market's
-                            // run) — so the blocked markets' counters
-                            // tick down by 1 each time the bot completes
-                            // a non-blocked cycle.
-                            handleOupCycleEnd(tradeSymbol, !isWin);
+                            // Pass cycleHadLoss = newSession.losses > 0
+                            // (any loss in the cycle, not just the last
+                            // trade). This makes AGGRESSIVE mode trigger
+                            // on any loss-and-recovery cycle (e.g. loss in
+                            // run 2, win in run 3 — recoveryComplete),
+                            // per spec: "even one loss and recovery
+                            // without using Risk Full Recovery that market
+                            // is blocked".
+                            // Pass recoveryWasActive captured above so
+                            // NORMAL mode triggers correctly when Risk
+                            // Full Recovery was active for this cycle.
+                            // The hook also decrements EVERY blocked
+                            // market's counter by 1 (except the
+                            // just-completed market if it was re-blocked
+                            // this cycle), so each blocked market's
+                            // countdown is individually tracked.
+                            handleOupCycleEnd(tradeSymbol, newSession.losses > 0, recoveryWasActiveAtCycleEnd);
                             stopTradingRef.current(ct);
                             return;
                         }
