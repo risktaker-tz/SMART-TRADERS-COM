@@ -2072,8 +2072,57 @@ const DigitTradingLabInner = () => {
                     const justBuilt = resultMap.get(state.symbol);
                     const stillQualified = justBuilt ? justBuilt.qualified : false;
                     if (!stillQualified) {
-                        oupScannerSelectedSymbolRef.current = null;
-                        setOupScannerSelection(null);
+                        // OUP SCANNER — DRIFT HANDOFF RULE.
+                        // The armed market just drifted outside the
+                        // configured qualification. Two cases:
+                        //
+                        //   (A) A DIFFERENT qualified market exists in
+                        //       the current resultMap (matching the
+                        //       user's `oupDirection` preference).
+                        //       → Fully unarm AND unselect on this same
+                        //         tick. The auto-execute effect will arm
+                        //         the top-qualified candidate on the next
+                        //         debounced publish (atomic handoff).
+                        //
+                        //   (B) No qualified replacement exists.
+                        //       → Keep the UI SELECTION (the user
+                        //         continues to see this market's data),
+                        //         but clear the execution-trigger refs
+                        //         so NO purchase can fire on the
+                        //         unqualified market. Only a qualified
+                        //         market may be ARMED for execution. The
+                        //         market will be re-armed automatically
+                        //         when it re-qualifies (gaps come back
+                        //         within the configured tolerance) OR
+                        //         when a new qualified market appears in
+                        //         the top list.
+                        //
+                        // This preserves the stability rule (no rapid
+                        // shifting between qualified markets) and the
+                        // live drift unarming (no execution on a drifted
+                        // market) without downgrading any existing
+                        // feature.
+                        const oupCfg = configsRef.current.advanced_over_under_pro;
+                        const replacementAllows = (side: 'over' | 'under' | null) => {
+                            if (!side) return false;
+                            if (oupCfg.oupDirection === 'both') return true;
+                            return side === oupCfg.oupDirection;
+                        };
+                        let hasReplacement = false;
+                        for (const other of resultMap.values()) {
+                            if (
+                                other.symbol !== state.symbol
+                                && other.qualified
+                                && replacementAllows(other.side)
+                            ) {
+                                hasReplacement = true;
+                                break;
+                            }
+                        }
+                        if (hasReplacement) {
+                            oupScannerSelectedSymbolRef.current = null;
+                            setOupScannerSelection(null);
+                        }
                         oupSequencePlanRef.current = null;
                         oupPreviousTickDigitRef.current = null;
                         oupLastTriggerRevisionRef.current = -1;
@@ -3422,8 +3471,32 @@ const DigitTradingLabInner = () => {
             ? (selectedResult.qualified && directionAllows(selectedResult.side))
             : false;
         if (selectedSymbol && !armedStillQualified) {
-            oupScannerSelectedSymbolRef.current = null;
-            setOupScannerSelection(null);
+            // OUP SCANNER — DRIFT HANDOFF RULE (auto-execute path).
+            // Mirror of the live-drift block in the scanner effect's
+            // `appendDigit`. When the armed market drifted:
+            //
+            //   (A) A qualified replacement exists (`topQualified` is
+            //       non-null) → fully unarm AND unselect, then fall
+            //       through to arm the top-qualified candidate below
+            //       (atomic handoff).
+            //
+            //   (B) No qualified replacement → keep the UI SELECTION
+            //       (so the user continues to see the previously
+            //       selected market's data) but clear the
+            //       execution-trigger refs so NO purchase can fire on
+            //       the unqualified market. Only a qualified market
+            //       may be ARMED for execution. The next tick that
+            //       re-qualifies this market, OR a new qualified
+            //       market appearing in the top list, will re-arm.
+            //
+            // This keeps the scanner UI stable when no qualified
+            // market is available (no abrupt unselect), while still
+            // guaranteeing no execution ever fires on an unqualified
+            // market.
+            if (topQualified) {
+                oupScannerSelectedSymbolRef.current = null;
+                setOupScannerSelection(null);
+            }
             oupSequencePlanRef.current = null;
             oupPreviousTickDigitRef.current = null;
             oupLastTriggerRevisionRef.current = -1;
