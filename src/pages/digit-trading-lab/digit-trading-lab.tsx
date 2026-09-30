@@ -4724,32 +4724,35 @@ const DigitTradingLabInner = () => {
     //     live-drift replacement lookup).
     //   - A market currently armed is allowed to finish its cycle.
     //     The block applies to the NEXT arming decision.
-    //   - `recoveryWasActive` is captured by the caller BEFORE the
-    //     `oupRiskFullRecoveryActiveRef` is cleared, so the hook sees
-    //     the correct value (otherwise the ref would always read false
-    //     here and NORMAL mode would never trigger).
-    //   - `cycleHadLoss` is `newSession.losses > 0` (any loss in the
-    //     cycle), NOT `!isWin` (last trade was a loss). This makes
-    //     AGGRESSIVE mode trigger on any loss-and-recovery cycle, per
-    //     spec: "even one loss and recovery without using Risk Full
-    //     Recovery that market is blocked".
+    //   - `lossCount` is `newSession.losses` (the TOTAL number of
+    //     losses in the cycle). NORMAL mode blocks after 2 losses
+    //     (i.e., the default MM failed to recover on the first loss
+    //     AND the second trade also lost — so 2 consecutive losses),
+    //     NOT just because the Risk Full Recovery MM was used. This
+    //     matches the user's spec: "becomes active only after 2 losses
+    //     in normal mode but not just because the risk full recovery
+    //     mm was used." AGGRESSIVE mode blocks after 1 loss (any
+    //     loss in the cycle), per the user's spec: "in aggressive
+    //     mode it can block the market with even a single loss from
+    //     the first mm system."
     //   - The hook is a no-op when the toggle is OFF (the toggle-
     //     reset watcher clears the map).
-    const handleOupCycleEnd = useCallback((symbol: string, cycleHadLoss: boolean, recoveryWasActive: boolean) => {
+    const handleOupCycleEnd = useCallback((symbol: string, lossCount: number) => {
         const cfg = configsRef.current.advanced_over_under_pro;
         if (!cfg.oupIgnoreLosingMarket) return;
 
         // ── 1. Block the just-completed market when applicable.
-        //   - NORMAL mode: block iff Risk Full Recovery was active for
-        //     this cycle (recoveryWasActive === true). Recovery only
-        //     activates after a loss-led cycle, so this is the
-        //     "loss-led cycle" trigger.
+        //   - NORMAL mode: block iff the cycle had 2 or more losses
+        //     (lossCount >= 2). This means the default MM failed to
+        //     recover on the first loss AND the second trade also
+        //     lost — so 2 consecutive losses. NOT just because Risk
+        //     Full Recovery was used.
         //   - AGGRESSIVE mode: block iff ANY trade in the cycle was a
-        //     loss (cycleHadLoss === true). This covers both
-        //     recovery-led cycles AND default-MM-recovered cycles
-        //     (loss in run N, win in run N+1, PnL positive).
+        //     loss (lossCount >= 1). This covers both recovery-led
+        //     cycles AND default-MM-recovered cycles (loss in run N,
+        //     win in run N+1, PnL positive).
         const aggressive = cfg.oupIgnoreLosingMarketMode === 'aggressive';
-        const shouldBlock = aggressive ? cycleHadLoss : recoveryWasActive;
+        const shouldBlock = aggressive ? lossCount >= 1 : lossCount >= 2;
         if (shouldBlock) {
             const cycles = Math.max(1, Math.round(cfg.oupIgnoreLosingMarketCycles));
             oupIgnoredMarketsRef.current.set(symbol, {
@@ -6545,22 +6548,15 @@ const DigitTradingLabInner = () => {
                     // 1/3/4 below fall through to an auto-fire that is
                     // SKIPPED (gated on `!mustStop`), so the cycle ends
                     // without ever calling handleOupCycleEnd. This caused
-                    // NORMAL mode to miss blocks when Risk Full Recovery
-                    // was active but PnL hadn't recovered, and caused
-                    // AGGRESSIVE mode to miss blocks on any mustStop-
-                    // interrupted loss-led cycle. This guard handles the
-                    // mustStop interruption UNIFORMLY — regardless of which
-                    // branch would otherwise have been taken — by capturing
-                    // the recovery ref, clearing state, calling the
-                    // cycle-end hook, and returning. The hook call uses
-                    // the SAME arguments as the shouldEndCycle branch
-                    // (cycleHadLoss = newSession.losses > 0, recoveryWasActive
-                    // captured before clear), so behavior for the existing
-                    // shouldEndCycle+mustStop case is identical, and the
-                    // mid-recovery interruption cases are now correctly
-                    // covered.
+                    // NORMAL mode to miss blocks when 2 losses occurred but
+                    // the cycle was interrupted, and caused AGGRESSIVE
+                    // mode to miss blocks on any mustStop-interrupted
+                    // loss-led cycle. This guard handles the mustStop
+                    // interruption UNIFORMLY — regardless of which branch
+                    // would otherwise have been taken — by clearing
+                    // state, calling the cycle-end hook with the cycle's
+                    // loss count, and returning.
                     if (mustStop) {
-                        const recoveryWasActiveAtCycleEnd = oupRiskFullRecoveryActiveRef.current;
                         oupFinalLossRecoveryPendingRef.current = false;
                         oupRiskFullRecoveryActiveRef.current = false;
                         oupRiskFullRecoveryTradeCountRef.current = 0;
@@ -6568,7 +6564,7 @@ const DigitTradingLabInner = () => {
                         activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
                         sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
                         setSessions(previous => ({ ...previous, [ct]: newSession }));
-                        handleOupCycleEnd(tradeSymbol, newSession.losses > 0, recoveryWasActiveAtCycleEnd);
+                        handleOupCycleEnd(tradeSymbol, newSession.losses);
                         stopTradingRef.current(ct);
                         return;
                     }
@@ -6595,10 +6591,6 @@ const DigitTradingLabInner = () => {
                     } else if (shouldDeactivateRecovery) {
                         // PnL has reached break-even or positive —
                         // recovery is complete. End the cycle.
-                        // Capture recoveryWasActive BEFORE clearing the
-                        // ref so handleOupCycleEnd sees the correct
-                        // value (NORMAL mode trigger).
-                        const recoveryWasActiveAtCycleEnd = oupRiskFullRecoveryActiveRef.current;
                         oupRiskFullRecoveryActiveRef.current = false;
                         oupRiskFullRecoveryTradeCountRef.current = 0;
                         oupFinalLossRecoveryPendingRef.current = false;
@@ -6607,14 +6599,14 @@ const DigitTradingLabInner = () => {
                         sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
                         setSessions(previous => ({ ...previous, [ct]: newSession }));
                         safeEmit('ui.log.notify', { message: 'Advanced Over & Under Pro Risk Full Recovery complete — PnL recovered, cycle ended.' });
-                        // Ignore Losing Market — cycle-end hook:
-                        // this cycle ended via Risk Full Recovery, which
-                        // is by definition a loss-led cycle (recovery only
-                        // activates after a loss). Pass cycleHadLoss=true
-                        // (recovery implies at least one loss) and
-                        // recoveryWasActive=true so NORMAL mode AND
-                        // aggressive mode both block the market.
-                        handleOupCycleEnd(tradeSymbol, true, recoveryWasActiveAtCycleEnd);
+                        // Ignore Losing Market — cycle-end hook: pass the
+                        // cycle's total loss count. NORMAL mode blocks iff
+                        // lossCount >= 2; AGGRESSIVE mode blocks iff
+                        // lossCount >= 1. Recovery only activates after a
+                        // loss-led cycle, so lossCount is always >= 1 here
+                        // (AGGRESSIVE always blocks). NORMAL blocks only
+                        // if 2+ losses occurred.
+                        handleOupCycleEnd(tradeSymbol, newSession.losses);
                         stopTradingRef.current(ct);
                         return;
                     } else if (recoveryAlreadyActive && pnlStillNegative) {
@@ -6635,10 +6627,6 @@ const DigitTradingLabInner = () => {
                             || (maxRunsReached && isWin)
                             || finalLossRecoveryInProgress;
                         if (shouldEndCycle) {
-                            // Capture recoveryWasActive BEFORE clearing the
-                            // ref so handleOupCycleEnd sees the correct
-                            // value (NORMAL mode trigger).
-                            const recoveryWasActiveAtCycleEnd = oupRiskFullRecoveryActiveRef.current;
                             oupFinalLossRecoveryPendingRef.current = false;
                             oupRiskFullRecoveryActiveRef.current = false;
                             oupRiskFullRecoveryTradeCountRef.current = 0;
@@ -6656,28 +6644,47 @@ const DigitTradingLabInner = () => {
                                         ? 'Advanced Over & Under Pro recovery complete — cycle ended, returning to scanner.'
                                         : `Advanced Over & Under Pro reached ${maxRuns} total runs — cycle ended, returning to scanner.`;
                             safeEmit('ui.log.notify', { message: endReason });
-                            // Ignore Losing Market — cycle-end hook:
-                            // Pass cycleHadLoss = newSession.losses > 0
-                            // (any loss in the cycle, not just the last
-                            // trade). This makes AGGRESSIVE mode trigger
-                            // on any loss-and-recovery cycle (e.g. loss in
-                            // run 2, win in run 3 — recoveryComplete),
-                            // per spec: "even one loss and recovery
-                            // without using Risk Full Recovery that market
-                            // is blocked".
-                            // Pass recoveryWasActive captured above so
-                            // NORMAL mode triggers correctly when Risk
-                            // Full Recovery was active for this cycle.
-                            // The hook also decrements EVERY blocked
-                            // market's counter by 1 (except the
+                            // Ignore Losing Market — cycle-end hook: pass
+                            // the cycle's total loss count. NORMAL mode
+                            // blocks iff lossCount >= 2 (2 losses, NOT just
+                            // because Risk Full Recovery was used).
+                            // AGGRESSIVE mode blocks iff lossCount >= 1
+                            // (any loss). The hook also decrements EVERY
+                            // blocked market's counter by 1 (except the
                             // just-completed market if it was re-blocked
                             // this cycle), so each blocked market's
                             // countdown is individually tracked.
-                            handleOupCycleEnd(tradeSymbol, newSession.losses > 0, recoveryWasActiveAtCycleEnd);
+                            handleOupCycleEnd(tradeSymbol, newSession.losses);
                             stopTradingRef.current(ct);
                             return;
                         }
                     }
+                }
+
+                // OUP Risk Full Recovery — re-stamp the saved stake to
+                // match the actual purchase stake. The settlement stake
+                // computation at line 6277 runs BEFORE the RFR activation
+                // logic above, so it reads the PRE-activation ref value
+                // and saves the default-MM-compounded stake into
+                // newSession.currentStake. But fireTrade's override
+                // (which reads the POST-activation ref) actually buys at
+                // the RFR stake. This mismatch caused the UI to show the
+                // wrong "next stake" (e.g. 4 instead of 2) while the
+                // bot bought at the RFR stake — which the user perceived
+                // as "the normal MM being applied twice." Re-stamping
+                // here (AFTER the activation/increment branches have
+                // flipped the ref and bumped the trade count) makes
+                // newSession.currentStake match the actual purchase
+                // stake. fireTrade's override becomes a redundant (but
+                // harmless) safety net.
+                if (ct === 'advanced_over_under_pro'
+                    && !mustStop
+                    && runningLoopRef.current[ct]
+                    && oupRiskFullRecoveryActiveRef.current) {
+                    newSession.currentStake = calculateOupRiskFullRecoveryStake(
+                        latestConfig, newSession, settlementBalance,
+                        oupRiskFullRecoveryTradeCountRef.current,
+                    );
                 }
 
                 // Update state AND ref immediately
