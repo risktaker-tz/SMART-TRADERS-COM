@@ -171,6 +171,21 @@ export interface ContractTypeConfig {
     oupRiskFullRecovery: boolean;
     oupRiskFullRecoveryMmType: 'none' | 'martingale' | 'add' | 'percentage' | 'compound_loss';
     oupRiskFullRecoveryMmParam: number;
+    /**
+     * Ignore Losing Market — when enabled, the OUP auto-scanner blocks a
+     * market that just produced a loss-led cycle from being armed for the
+     * next N execution cycles (default 3). Cycles are editable. The
+     * toggle has two modes:
+     *   - 'normal'     : only block when Risk Full Recovery activated.
+     *   - 'aggressive' : block on ANY cycle-ending loss.
+     * Turning the toggle OFF resets all blocked markets. The feature
+     * only applies to Advanced Over & Under Pro and never interrupts
+     * live execution. See `OupIgnoredMarketState` runtime state in
+     * digit-trading-lab.tsx.
+     */
+    oupIgnoreLosingMarket: boolean;
+    oupIgnoreLosingMarketMode: 'normal' | 'aggressive';
+    oupIgnoreLosingMarketCycles: number;
     overUnderAutoScan: boolean;
     overUnderAutoPurchase: boolean;
     overUnderScannerScope: OverUnderToolScope;
@@ -337,6 +352,9 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     oupRiskFullRecovery: false,
     oupRiskFullRecoveryMmType: 'none',
     oupRiskFullRecoveryMmParam: 1.3,
+    oupIgnoreLosingMarket: false,
+    oupIgnoreLosingMarketMode: 'normal',
+    oupIgnoreLosingMarketCycles: 3,
     overUnderAutoScan: false,
     overUnderAutoPurchase: false,
     overUnderScannerScope: 'both',
@@ -2065,6 +2083,11 @@ const mergeStoredConfig = (
                 ? stored.oupRiskFullRecoveryMmType
                 : 'none',
         oupRiskFullRecoveryMmParam: finiteStoredNumber(stored?.oupRiskFullRecoveryMmParam, 1.3),
+        oupIgnoreLosingMarket: stored?.oupIgnoreLosingMarket === true,
+        oupIgnoreLosingMarketMode: stored?.oupIgnoreLosingMarketMode === 'aggressive'
+            ? 'aggressive'
+            : 'normal',
+        oupIgnoreLosingMarketCycles: Math.max(1, Math.round(finiteStoredNumber(stored?.oupIgnoreLosingMarketCycles, 3))),
         overUnderAutoScan: overUnderAutoPurchase || stored?.overUnderAutoScan === true,
         overUnderAutoPurchase,
         overUnderScannerScope:

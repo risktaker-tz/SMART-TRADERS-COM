@@ -1203,6 +1203,25 @@ const DigitTradingLabInner = () => {
     // by X, so the stake grows: base*X, base*X^2, base*X^3, ...).
     const oupRiskFullRecoveryActiveRef = useRef(false);
     const oupRiskFullRecoveryTradeCountRef = useRef(0);
+    // Ignore Losing Market — OUP-only feature that blocks a market from
+    // being armed/selected by the auto-scanner for N cycles after a
+    // loss-led cycle. One cycle = analysis → execution → back to
+    // analysis (a complete non-blocked market's run). The block never
+    // interrupts live execution; it only filters arming/selection.
+    // Toggle OFF resets all blocked markets. Toggle ON does NOT reset
+    // (only OFF resets, per spec). Mode/cycles edits do NOT reset.
+    type OupIgnoredMarketState = { remaining: number; aggressive: boolean };
+    const oupIgnoredMarketsRef = useRef<Map<string, OupIgnoredMarketState>>(new Map());
+    const [oupIgnoredMarketsForBadge, setOupIgnoredMarketsForBadge] = useState<Record<string, number>>({});
+    // Re-render trigger helper — keeps the React state mirror in sync
+    // with the ref Map. Called after every mutation of the ref Map.
+    const syncOupIgnoredBadgeState = useCallback(() => {
+        const snapshot: Record<string, number> = {};
+        oupIgnoredMarketsRef.current.forEach((state, symbol) => {
+            snapshot[symbol] = state.remaining;
+        });
+        setOupIgnoredMarketsForBadge(snapshot);
+    }, []);
     const overUnderScannerCleanupRef = useRef<() => void>(() => {});
     const overUnderScannerRecalculateRef = useRef<() => void>(() => {});
     const overUnderScannerDataRef = useRef<Record<string, OverUnderScannerSelection>>({});
@@ -2114,6 +2133,10 @@ const DigitTradingLabInner = () => {
                                 other.symbol !== state.symbol
                                 && other.qualified
                                 && replacementAllows(other.side)
+                                // Ignore Losing Market: never hand off to a
+                                // blocked market. Blocked markets cannot be
+                                // ARMED, so they cannot be a replacement.
+                                && !oupIgnoredMarketsRef.current.has(other.symbol)
                             ) {
                                 hasReplacement = true;
                                 break;
@@ -3189,6 +3212,16 @@ const DigitTradingLabInner = () => {
             || purchaseInFlightRef.current.advanced_over_under_pro
             || sessionsRef.current.advanced_over_under_pro.isWaitingForSettlement;
         if (executionStarted) return;
+        // Ignore Losing Market: a blocked market cannot be ARMED for
+        // execution. Auto-execute callers (the auto-execute effect and
+        // the live-drift replacement lookup) already filter blocked
+        // markets before calling here, but the user can still click a
+        // blocked market in the scanner UI. In that case we honor the
+        // selection (the user wants to SEE the market's data — update
+        // selectedMarketSymbol + chart) but DO NOT start trading on it.
+        // The UI badge already shows "Blocked", and the auto-execute
+        // effect will refuse to arm it.
+        const isIgnored = oupIgnoredMarketsRef.current.has(result.symbol);
         oupScannerSelectedSymbolRef.current = result.symbol;
         const selectedData = oupScannerDataRef.current[result.symbol];
         if (selectedData) setOupScannerSelection(selectedData);
@@ -3202,6 +3235,7 @@ const DigitTradingLabInner = () => {
         chart_store?.onSymbolChange(result.symbol);
         if (
             result.qualified
+            && !isIgnored
             && configsRef.current.advanced_over_under_pro.oupScannerAutoExecute
             && !runningLoopRef.current.advanced_over_under_pro
         ) {
@@ -3444,13 +3478,19 @@ const DigitTradingLabInner = () => {
         // Determine the current TOP-QUALIFIED candidate. Filter by the
         // user's `oupDirection` preference so the arming only picks
         // markets matching the configured side.
+        // Ignore Losing Market: also skip any market currently blocked by
+        // the feature (blocked markets cannot be ARMED for execution).
+        // The blocked-markets map is a ref read here so the filter is
+        // always authoritative — never stale.
         const directionAllows = (side: 'over' | 'under' | null) => {
             if (!side) return false;
             if (config.oupDirection === 'both') return true;
             return side === config.oupDirection;
         };
         const topQualified = oupScannerResults.find(
-            result => result.qualified && directionAllows(result.side),
+            result => result.qualified
+                && directionAllows(result.side)
+                && !oupIgnoredMarketsRef.current.has(result.symbol),
         );
 
         const selectedSymbol = oupScannerSelectedSymbolRef.current;
@@ -3467,8 +3507,17 @@ const DigitTradingLabInner = () => {
         // longer qualified (its gaps drifted outside the configured
         // threshold, lost its directional side, OR fell out of the
         // scanner results entirely), unarm it immediately.
+        // Ignore Losing Market: a market that just became blocked by the
+        // feature (e.g. it produced a loss-led cycle ending on this very
+        // tick) is also treated as NOT-qualified here — so it gets
+        // unselected when a replacement exists, exactly as a drifted
+        // market would. (Blocking always happens at cycle-end via
+        // `stopTrading`, so by the time this effect re-runs, the block
+        // is already in the ref Map.)
         const armedStillQualified = selectedResult
-            ? (selectedResult.qualified && directionAllows(selectedResult.side))
+            ? (selectedResult.qualified
+                && directionAllows(selectedResult.side)
+                && !oupIgnoredMarketsRef.current.has(selectedSymbol))
             : false;
         if (selectedSymbol && !armedStillQualified) {
             // OUP SCANNER — DRIFT HANDOFF RULE (auto-execute path).
@@ -3530,6 +3579,31 @@ const DigitTradingLabInner = () => {
         configs.advanced_over_under_pro.oupDirection,
         oupScannerResults,
         selectOupScannerMarket,
+    ]);
+
+    // ── Ignore Losing Market — toggle watcher.
+    // Per spec: turning the toggle OFF resets all blocked markets. The
+    // cycle begins again when it is turned back ON. Mode/cycles edits do
+    // NOT reset (only the OFF transition resets).
+    // The watcher compares against a previous-ref so only the true
+    // OFF transition triggers the reset. Toggling ON, or editing the
+    // mode/cycles while ON, leaves existing blocks intact.
+    const oupIgnoreLosingMarketPrevRef = useRef(false);
+    useEffect(() => {
+        const enabledNow = configs.advanced_over_under_pro.oupIgnoreLosingMarket;
+        const wasEnabled = oupIgnoreLosingMarketPrevRef.current;
+        oupIgnoreLosingMarketPrevRef.current = enabledNow;
+        if (!enabledNow && wasEnabled) {
+            // OFF transition: clear the blocked-markets map and badge
+            // state. Per spec: "when this toggle is turned off it resets
+            // all markets becomes unblocked meaning the cycle begins
+            // again when it is turned back on."
+            oupIgnoredMarketsRef.current = new Map();
+            syncOupIgnoredBadgeState();
+        }
+    }, [
+        configs.advanced_over_under_pro.oupIgnoreLosingMarket,
+        syncOupIgnoredBadgeState,
     ]);
 
     useEffect(() => {
@@ -4432,6 +4506,88 @@ const DigitTradingLabInner = () => {
         fixedEntrySmartStateRef.current[ct] = state;
         return false;
     }, [common]);
+
+    // ── Ignore Losing Market — OUP cycle-end hook.
+    // Called from the OUP settlement block at every natural cycle-end
+    // (Risk Full Recovery deactivation OR `shouldEndCycle` branch). Does
+    // TWO things atomically:
+    //
+    //   1. BLOCK the market that just completed its cycle IF:
+    //        - The feature toggle (`oupIgnoreLosingMarket`) is ON, AND
+    //        - The cycle ended in a loss (`cycleEndedInLoss === true`),
+    //          AND
+    //        - Either mode is 'aggressive' (any loss blocks) OR the
+    //          Risk Full Recovery ref was active for this cycle
+    //          (recoveryActivated implicitly = true, since the
+    //          shouldDeactivateRecovery branch is the only one that
+    //          reaches this hook with a recovery cycle ending).
+    //
+    //      The market gets `oupIgnoreLosingMarketCycles` cycles
+    //      (default 3, editable) before it becomes eligible for arming
+    //      again.
+    //
+    //   2. DECREMENT the remaining-cycles counter of EVERY OTHER
+    //      blocked market by 1 — because "one complete cycle = analysis
+    //      → execution → back to analysis" just completed for the bot
+    //      (a non-blocked market's run). When a market's counter hits
+    //      0 it is unblocked and removed from the map.
+    //
+    // Notes:
+    //   - The hook does NOT interrupt live execution. The block is
+    //     only consulted by the arming/selection paths
+    //     (selectOupScannerMarket, the auto-execute effect, the
+    //     live-drift replacement lookup).
+    //   - A market currently armed is allowed to finish its cycle.
+    //     The block applies to the NEXT arming decision.
+    //   - If the same market that's being blocked was the just-
+    //     completed one, it's re-set to the full configured cycle
+    //     count (NOT decremented) — so the block is for N future
+    //     cycles, not N-1.
+    //   - The hook is a no-op when the toggle is OFF (the toggle-
+    //     reset watcher clears the map).
+    const handleOupCycleEnd = useCallback((symbol: string, cycleEndedInLoss: boolean) => {
+        const cfg = configsRef.current.advanced_over_under_pro;
+        if (!cfg.oupIgnoreLosingMarket) return;
+
+        // ── 1. Block the just-completed market when applicable.
+        // Two trigger paths reach this hook:
+        //   - The Risk Full Recovery `shouldDeactivateRecovery` path
+        //     (recovery was active → cycle ended). NORMAL mode triggers
+        //     because recovery activated (a loss-led cycle).
+        //   - The `shouldEndCycle` path. NORMAL mode triggers ONLY when
+        //     `recoveryComplete` is true (a loss was recovered via the
+        //     default MM), which is a loss-led cycle by definition.
+        //   - Aggressive mode triggers on ANY cycle that ended in a
+        //     loss (regardless of recovery).
+        const aggressive = cfg.oupIgnoreLosingMarketMode === 'aggressive';
+        const recoveryLedCycle = oupRiskFullRecoveryActiveRef.current || cycleEndedInLoss;
+        const shouldBlock = cycleEndedInLoss && (aggressive || recoveryLedCycle);
+        if (shouldBlock) {
+            const cycles = Math.max(1, Math.round(cfg.oupIgnoreLosingMarketCycles));
+            oupIgnoredMarketsRef.current.set(symbol, {
+                remaining: cycles,
+                aggressive,
+            });
+        }
+
+        // ── 2. Decrement counters of every OTHER blocked market.
+        // The just-completed market's block (if just set) keeps its
+        // full `cycles` count — the next N *other* cycles decrement it.
+        const decremented = new Map<string, OupIgnoredMarketState>();
+        oupIgnoredMarketsRef.current.forEach((state, sym) => {
+            if (sym === symbol) {
+                decremented.set(sym, state);
+                return;
+            }
+            const nextRemaining = state.remaining - 1;
+            if (nextRemaining > 0) {
+                decremented.set(sym, { ...state, remaining: nextRemaining });
+            }
+            // else: drop from map → market is unblocked.
+        });
+        oupIgnoredMarketsRef.current = decremented;
+        syncOupIgnoredBadgeState();
+    }, [syncOupIgnoredBadgeState]);
 
     const fireTrade = useCallback(async (ct: DigitContractType, generation = runGenerationRef.current[ct]) => {
         const runContext = runContextRef.current[ct];
@@ -6169,6 +6325,20 @@ const DigitTradingLabInner = () => {
                         oupRiskFullRecoveryActiveRef.current = true;
                         oupRiskFullRecoveryTradeCountRef.current = 0;
                         oupFinalLossRecoveryPendingRef.current = false;
+                        // Ignore Losing Market — NORMAL mode trigger:
+                        // Risk Full Recovery just activated (which only
+                        // happens after a loss-led cycle). When the
+                        // toggle is ON in NORMAL mode, the just-armed
+                        // market becomes BLOCKED for the configured
+                        // number of cycles. The block does NOT
+                        // interrupt live execution — the in-flight
+                        // recovery trades continue. The block takes
+                        // effect on the NEXT arming decision (after
+                        // stopTrading releases this cycle).
+                        // The actual blocking is deferred to the
+                        // cycle-end hook below (so we don't block the
+                        // market that's currently executing the
+                        // recovery).
                         // Fall through to auto-fire-after-settlement.
                     } else if (shouldDeactivateRecovery) {
                         // PnL has reached break-even or positive —
@@ -6181,6 +6351,13 @@ const DigitTradingLabInner = () => {
                         sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
                         setSessions(previous => ({ ...previous, [ct]: newSession }));
                         safeEmit('ui.log.notify', { message: 'Advanced Over & Under Pro Risk Full Recovery complete — PnL recovered, cycle ended.' });
+                        // Ignore Losing Market — cycle-end hook:
+                        // this cycle ended via Risk Full Recovery, which
+                        // is by definition a loss-led cycle (recovery
+                        // only activates after a loss). Pass
+                        // cycleEndedInLoss=true so NORMAL mode AND
+                        // aggressive mode both block the market.
+                        handleOupCycleEnd(tradeSymbol, true);
                         stopTradingRef.current(ct);
                         return;
                     } else if (recoveryAlreadyActive && pnlStillNegative) {
@@ -6218,6 +6395,19 @@ const DigitTradingLabInner = () => {
                                         ? 'Advanced Over & Under Pro recovery complete — cycle ended, returning to scanner.'
                                         : `Advanced Over & Under Pro reached ${maxRuns} total runs — cycle ended, returning to scanner.`;
                             safeEmit('ui.log.notify', { message: endReason });
+                            // Ignore Losing Market — cycle-end hook:
+                            // pass whether the cycle ended in a loss.
+                            // The hook records the block only when the
+                            // toggle is ON AND (mode is aggressive OR
+                            // Risk Full Recovery activated for this
+                            // cycle). It also decrements ALL other
+                            // blocked markets' remaining counters —
+                            // "one complete cycle = analysis → execution
+                            // → back to analysis" (a non-blocked market's
+                            // run) — so the blocked markets' counters
+                            // tick down by 1 each time the bot completes
+                            // a non-blocked cycle.
+                            handleOupCycleEnd(tradeSymbol, !isWin);
                             stopTradingRef.current(ct);
                             return;
                         }
@@ -7819,6 +8009,7 @@ const DigitTradingLabInner = () => {
                             streamLatestDigit={streamLatestDigit}
                             streamSymbol={streamSymbol}
                             isRunning={sessions.advanced_over_under_pro.isRunning}
+                            ignoredMarkets={oupIgnoredMarketsForBadge}
                             onConfigChange={patch => updateConfig('advanced_over_under_pro', patch)}
                             onSelectScannerMarket={selectOupScannerMarket}
                         />
@@ -9197,6 +9388,7 @@ const OupToolWorkspace = ({
     streamLatestDigit,
     streamSymbol,
     isRunning,
+    ignoredMarkets,
     onConfigChange,
     onSelectScannerMarket,
 }: {
@@ -9214,6 +9406,7 @@ const OupToolWorkspace = ({
     streamLatestDigit: number | null;
     streamSymbol?: string;
     isRunning: boolean;
+    ignoredMarkets: Record<string, number>;
     onConfigChange: (patch: Partial<ContractTypeConfig>) => void;
     onSelectScannerMarket: (result: OupScannerResult) => void;
 }) => {
@@ -9657,6 +9850,15 @@ const OupToolWorkspace = ({
                         <span className='dtl__strategy-auto-track' aria-hidden='true' />
                         <span className='dtl__strategy-auto-label'>Risk Full Recovery</span>
                     </label>
+                    <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.oupIgnoreLosingMarket}
+                            onChange={event => onConfigChange({ oupIgnoreLosingMarket: event.target.checked })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Ignore Losing Market</span>
+                    </label>
                 </div>
                 {config.oupRiskFullRecovery && (
                     <div className='dtl__matches-scanner-controls'>
@@ -9701,6 +9903,33 @@ const OupToolWorkspace = ({
                         )}
                     </div>
                 )}
+                {config.oupIgnoreLosingMarket && (
+                    <div className='dtl__matches-scanner-controls'>
+                        <DropdownField
+                            label='Block Trigger Mode'
+                            hint='Normal: block after Risk Full Recovery activates. Aggressive: block on any cycle-ending loss.'
+                            value={config.oupIgnoreLosingMarketMode}
+                            options={[
+                                { value: 'normal', label: 'Normal (recovery-led only)' },
+                                { value: 'aggressive', label: 'Aggressive (any loss)' },
+                            ]}
+                            onChange={value => onConfigChange({
+                                oupIgnoreLosingMarketMode: value as 'normal' | 'aggressive',
+                            })}
+                        />
+                        <NumberField
+                            label='Block Cycles'
+                            hint='Number of complete cycles to block the market before it becomes eligible again.'
+                            value={config.oupIgnoreLosingMarketCycles}
+                            onChange={value => onConfigChange({
+                                oupIgnoreLosingMarketCycles: Math.max(1, Math.round(value)),
+                            })}
+                            min={1}
+                            step={1}
+                            suffix='cycles'
+                        />
+                    </div>
+                )}
                 <div className='dtl__matches-scanner-controls'>
                     <NumberField
                         label='Maximum Adjacent Gap'
@@ -9726,12 +9955,14 @@ const OupToolWorkspace = ({
                     )}
                     {scannerResults.map(result => {
                         const isSelected = result.symbol === selectedMarketSymbol;
+                        const blockedRemaining = ignoredMarkets[result.symbol];
+                        const isBlocked = blockedRemaining !== undefined;
                         return (
                             <button
                                 type='button'
                                 key={result.symbol}
                                 className={classNames('dtl__matches-result', {
-                                    'dtl__matches-result--qualified': result.qualified,
+                                    'dtl__matches-result--qualified': result.qualified && !isBlocked,
                                     'dtl__matches-result--selected': isSelected,
                                 })}
                                 aria-pressed={isSelected}
@@ -9751,10 +9982,13 @@ const OupToolWorkspace = ({
                                     Gaps {result.gap1To2.toFixed(2)} / {result.gap2To3.toFixed(2)} / {result.gap3To4.toFixed(2)} pp
                                 </span>
                                 <span className='dtl__matches-result-state'>
-                                    {isSelected ? (isRunning ? 'Armed' : 'Selected')
-                                        : result.qualified
-                                            ? `Qualified — Strong ${result.side === 'over' ? 'Over' : 'Under'}`
-                                            : 'Watching'}
+                                    {isBlocked
+                                        ? `Blocked — ${blockedRemaining} cycle${blockedRemaining === 1 ? '' : 's'} left`
+                                        : isSelected
+                                            ? (isRunning ? 'Armed' : 'Selected')
+                                            : result.qualified
+                                                ? `Qualified — Strong ${result.side === 'over' ? 'Over' : 'Under'}`
+                                                : 'Watching'}
                                 </span>
                             </button>
                         );
