@@ -7199,11 +7199,24 @@ const DigitTradingLabInner = () => {
             // the CURRENT top-qualified candidate. Clear the final-loss
             // recovery flag so a manual Stop during the final-loss
             // recovery window prevents the recovery run from firing.
+            //
+            // CRITICAL (user-requested fix): do NOT clear
+            // `oupScannerSelectedSymbolRef` or `setOupScannerSelection`
+            // here. The scanner ranking must ALWAYS remain active and
+            // live as long as "Scan eligible markets" is ON — even
+            // after Stop. Clearing the selection would make the scanner
+            // appear to "freeze" (no highlighted market, no live
+            // selection updates). Keeping the selection lets the user
+            // see which market is selected while the ranking continues
+            // to update around it. The auto-execute effect will
+            // re-start the bot when conditions are met again (entry
+            // trigger fires or a qualified market is armed), per spec:
+            // "when the auto executor is on even if a user clicked on
+            // stop when conditions meet again the execution remains
+            // imminent."
             oupLastTriggerRevisionRef.current = -1;
             oupSequencePlanRef.current = null;
             oupPreviousTickDigitRef.current = null;
-            oupScannerSelectedSymbolRef.current = null;
-            setOupScannerSelection(null);
             oupFinalLossRecoveryPendingRef.current = false;
             oupRiskFullRecoveryActiveRef.current = false;
             oupRiskFullRecoveryTradeCountRef.current = 0;
