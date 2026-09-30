@@ -6681,14 +6681,35 @@ const DigitTradingLabInner = () => {
                                 oupOppositeRecoveryOriginalPredictionRef.current =
                                     (prediction === 'over' || prediction === 'under') ? prediction : null;
                             }
-                        } else if (isWin || !pnlStillNegative) {
-                            // Win or PnL recovered: deactivate the override.
-                            // Per spec: "after full recovery or break even
-                            // then normal cycles begin again meaning normal
-                            // prediction barriers and everything takes over."
+                        } else if (!pnlStillNegative) {
+                            // PnL has reached break-even or positive —
+                            // full recovery attained. Deactivate the
+                            // override. Per spec (non-negotiable): "when
+                            // break even or full recovery is attained the
+                            // normal processes again take over."
+                            //
+                            // CRITICAL: a single WIN that does NOT recover
+                            // PnL does NOT deactivate the override. The
+                            // override STICKS to its mirrored direction
+                            // until PnL >= 0. This prevents "mixing of
+                            // directions" — the user's reported bug where
+                            // a win mid-recovery would deactivate the
+                            // override, let the scanner resolve a new
+                            // (possibly different) prediction, and then
+                            // re-activate with a different original —
+                            // causing the locked direction to flip.
                             oupOppositeRecoveryActiveRef.current = false;
                             oupOppositeRecoveryOriginalPredictionRef.current = null;
                         }
+                        // NOTE: when `isWin && pnlStillNegative` (a win
+                        // that didn't recover PnL), we do NOTHING — the
+                        // override stays active and locked to its
+                        // mirrored direction. The consecutive-loss count
+                        // was reset to 0 by the win, but the override is
+                        // NOT re-evaluated against the threshold here
+                        // (the `if (!isWin && ...)` branch only fires on
+                        // a loss). So the override persists through
+                        // intermediate wins until PnL >= 0.
                     } else {
                         // Toggle OFF: clear the override state.
                         oupOppositeRecoveryActiveRef.current = false;
