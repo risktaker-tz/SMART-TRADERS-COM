@@ -206,6 +206,13 @@ export interface ContractTypeConfig {
     oupOppositeRecoveryThreshold: number;
     oupOppositeRecoveryOverBarrier: number;
     oupOppositeRecoveryUnderBarrier: number;
+    /**
+     * Maximum number of Opposite Recovery trades before the bot stops
+     * and closes the cycle with an accepted loss. Default 2, editable.
+     * This is the cap on how many opposite-recovery trades to attempt
+     * before giving up.
+     */
+    oupOppositeRecoveryMaxTrades: number;
     overUnderAutoScan: boolean;
     overUnderAutoPurchase: boolean;
     overUnderScannerScope: OverUnderToolScope;
@@ -379,6 +386,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     oupOppositeRecoveryThreshold: 2,
     oupOppositeRecoveryOverBarrier: 4,
     oupOppositeRecoveryUnderBarrier: 5,
+    oupOppositeRecoveryMaxTrades: 2,
     overUnderAutoScan: false,
     overUnderAutoPurchase: false,
     overUnderScannerScope: 'both',
@@ -2116,6 +2124,7 @@ const mergeStoredConfig = (
         oupOppositeRecoveryThreshold: Math.max(1, Math.round(finiteStoredNumber(stored?.oupOppositeRecoveryThreshold, 2))),
         oupOppositeRecoveryOverBarrier: Math.min(9, Math.max(0, Math.round(finiteStoredNumber(stored?.oupOppositeRecoveryOverBarrier, 4)))),
         oupOppositeRecoveryUnderBarrier: Math.min(9, Math.max(0, Math.round(finiteStoredNumber(stored?.oupOppositeRecoveryUnderBarrier, 5)))),
+        oupOppositeRecoveryMaxTrades: Math.max(1, Math.round(finiteStoredNumber(stored?.oupOppositeRecoveryMaxTrades, 2))),
         overUnderAutoScan: overUnderAutoPurchase || stored?.overUnderAutoScan === true,
         overUnderAutoPurchase,
         overUnderScannerScope:

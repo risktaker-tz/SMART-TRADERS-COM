@@ -1229,6 +1229,10 @@ const DigitTradingLabInner = () => {
     // flip to (Over → Under, Under → Over).
     const oupOppositeRecoveryActiveRef = useRef(false);
     const oupOppositeRecoveryOriginalPredictionRef = useRef<'over' | 'under' | null>(null);
+    // Count of opposite recovery trades executed since the override
+    // activated. When this reaches `oupOppositeRecoveryMaxTrades`, the
+    // bot stops and closes the cycle with an accepted loss.
+    const oupOppositeRecoveryTradeCountRef = useRef(0);
     // Ignore Losing Market — OUP-only feature that blocks a market from
     // being armed/selected by the auto-scanner for N cycles after a
     // loss-led cycle. One cycle = analysis → execution → back to
@@ -6658,6 +6662,13 @@ const DigitTradingLabInner = () => {
                     // (NORMAL: lossCount >= 2, AGGRESSIVE: lossCount >= 1).
                     // The Opposite Recovery does not change this — it just
                     // adds the direction flip on top.
+                    // Capture whether the override was active BEFORE this
+                    // settlement's activation/deactivation logic runs. This is
+                    // used by the max-trades counter below to only count trades
+                    // that were purchased UNDER the override (not the trade
+                    // that triggered the threshold activation).
+                    const overrideWasActiveBeforeThisSettlement = oupOppositeRecoveryActiveRef.current;
+
                     if (latestConfig.oupOppositeRecovery) {
                         const threshold = Math.max(1, Math.round(latestConfig.oupOppositeRecoveryThreshold));
                         if (!isWin && newSession.consecutiveLosses >= threshold) {
@@ -6698,8 +6709,13 @@ const DigitTradingLabInner = () => {
                             // (possibly different) prediction, and then
                             // re-activate with a different original —
                             // causing the locked direction to flip.
-                            oupOppositeRecoveryActiveRef.current = false;
-                            oupOppositeRecoveryOriginalPredictionRef.current = null;
+                            if (overrideWasActiveBeforeThisSettlement) {
+                                oupOppositeRecoveryActiveRef.current = false;
+                                oupOppositeRecoveryOriginalPredictionRef.current = null;
+                                oupOppositeRecoveryTradeCountRef.current = 0;
+                                oupSequencePlanRef.current = null;
+                                oupPreviousTickDigitRef.current = null;
+                            }
                         }
                         // NOTE: when `isWin && pnlStillNegative` (a win
                         // that didn't recover PnL), we do NOTHING — the
@@ -6714,6 +6730,41 @@ const DigitTradingLabInner = () => {
                         // Toggle OFF: clear the override state.
                         oupOppositeRecoveryActiveRef.current = false;
                         oupOppositeRecoveryOriginalPredictionRef.current = null;
+                        oupOppositeRecoveryTradeCountRef.current = 0;
+                        if (overrideWasActiveBeforeThisSettlement) {
+                            oupOppositeRecoveryTradeCountRef.current = 0;
+                            oupSequencePlanRef.current = null;
+                            oupPreviousTickDigitRef.current = null;
+                        }
+                    }
+
+                    // ── Opposite Recovery Max Trades activation.
+                    // When the opposite recovery is active, count each settled
+                    // trade that was purchased UNDER the override. When the
+                    // count reaches `oupOppositeRecoveryMaxTrades` (default 2,
+                    // editable), the bot stops the opposite recovery and ends
+                    // the cycle with an accepted loss.
+                    if (oupOppositeRecoveryActiveRef.current && overrideWasActiveBeforeThisSettlement) {
+                        oupOppositeRecoveryTradeCountRef.current += 1;
+                        const maxOppositeTrades = Math.max(1, Math.round(latestConfig.oupOppositeRecoveryMaxTrades));
+                        if (oupOppositeRecoveryTradeCountRef.current >= maxOppositeTrades) {
+                            oupOppositeRecoveryActiveRef.current = false;
+                            oupOppositeRecoveryOriginalPredictionRef.current = null;
+                            oupOppositeRecoveryTradeCountRef.current = 0;
+                            oupSequencePlanRef.current = null;
+                            oupPreviousTickDigitRef.current = null;
+                            oupFinalLossRecoveryPendingRef.current = false;
+                            oupRiskFullRecoveryActiveRef.current = false;
+                            oupRiskFullRecoveryTradeCountRef.current = 0;
+                            newSession.isWaitingForSettlement = false;
+                            activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
+                            sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
+                            setSessions(previous => ({ ...previous, [ct]: newSession }));
+                            safeEmit('ui.log.notify', { message: `Advanced Over & Under Pro Opposite Recovery reached ${maxOppositeTrades} max trades — cycle ended with accepted loss.` });
+                            handleOupCycleEnd(tradeSymbol, newSession.losses);
+                            stopTradingRef.current(ct);
+                            return;
+                        }
                     }
 
                     // ── mustStop EARLY-RETURN GUARD (Ignore Losing Market
@@ -6736,6 +6787,7 @@ const DigitTradingLabInner = () => {
                         oupRiskFullRecoveryTradeCountRef.current = 0;
                         oupOppositeRecoveryActiveRef.current = false;
                         oupOppositeRecoveryOriginalPredictionRef.current = null;
+                        oupOppositeRecoveryTradeCountRef.current = 0;
                         newSession.isWaitingForSettlement = false;
                         activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
                         sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
@@ -6772,6 +6824,7 @@ const DigitTradingLabInner = () => {
                         oupFinalLossRecoveryPendingRef.current = false;
                         oupOppositeRecoveryActiveRef.current = false;
                         oupOppositeRecoveryOriginalPredictionRef.current = null;
+                        oupOppositeRecoveryTradeCountRef.current = 0;
                         newSession.isWaitingForSettlement = false;
                         activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
                         sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
@@ -6810,6 +6863,7 @@ const DigitTradingLabInner = () => {
                             oupRiskFullRecoveryTradeCountRef.current = 0;
                             oupOppositeRecoveryActiveRef.current = false;
                             oupOppositeRecoveryOriginalPredictionRef.current = null;
+                            oupOppositeRecoveryTradeCountRef.current = 0;
                             newSession.isWaitingForSettlement = false;
                             activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
                             sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
@@ -7035,6 +7089,7 @@ const DigitTradingLabInner = () => {
             oupPrevSettlementWasLossRef.current = false;
             oupOppositeRecoveryActiveRef.current = false;
             oupOppositeRecoveryOriginalPredictionRef.current = null;
+            oupOppositeRecoveryTradeCountRef.current = 0;
         }
         if (ct === 'over_under_tool') {
             overUnderExecutionPlanRef.current = null;
@@ -7223,6 +7278,7 @@ const DigitTradingLabInner = () => {
             oupPrevSettlementWasLossRef.current = false;
             oupOppositeRecoveryActiveRef.current = false;
             oupOppositeRecoveryOriginalPredictionRef.current = null;
+            oupOppositeRecoveryTradeCountRef.current = 0;
         }
         if (ct === 'over_under_tool') {
             overUnderExecutionPlanRef.current = null;
@@ -10447,6 +10503,17 @@ const OupToolWorkspace = ({
                             max={9}
                             step={1}
                             suffix='digit'
+                        />
+                        <NumberField
+                            label='Max Opposite Recovery Trades'
+                            hint='Maximum number of opposite recovery trades before stopping. Default 2 (editable).'
+                            value={config.oupOppositeRecoveryMaxTrades}
+                            onChange={value => onConfigChange({
+                                oupOppositeRecoveryMaxTrades: Math.max(1, Math.round(value)),
+                            })}
+                            min={1}
+                            step={1}
+                            suffix='trades'
                         />
                     </div>
                 )}
