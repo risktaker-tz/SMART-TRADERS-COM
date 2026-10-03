@@ -202,6 +202,15 @@ import {
     MovingAverageMethod,
 } from './strategy-market-analysis';
 import {
+    fetchCandlesForScanner,
+    qualifyMarket,
+    rankAndSelectMarket,
+    TIMEFRAME_GRANULARITIES,
+    TIMEFRAME_OPTIONS,
+    type TrendScannerConfig,
+    type MarketQualificationResult,
+} from './trend-scanner-utils';
+import {
     advanceStrategyPathAction,
     applyHedgeBatchResults,
     applyIndependentStrategyResult,
@@ -9088,6 +9097,13 @@ const DigitTradingLabInner = () => {
                 )}
                 {contractType === 'high_low_tick' && (
                     <>
+                        <AutoMarketTrendScanner
+                            config={configs.high_low_tick}
+                            onConfigChange={patch => updateConfig('high_low_tick', patch)}
+                            selectedMarketSymbol={selectedMarketSymbol}
+                            onSelectMarket={selectHighLowTickMarket}
+                            isRunning={sessions.high_low_tick.isRunning}
+                        />
                         <HighLowTickMarketsPanel
                             config={configs.high_low_tick}
                             selectedMarketSymbol={selectedMarketSymbol}
@@ -11953,6 +11969,281 @@ const HIGH_LOW_TICK_EMPTY_PROPOSAL: HighLowTickProposalInfo = {
     highPayout: null,
     lowAskPrice: null,
     lowPayout: null,
+};
+
+// ── Auto Market Trend Scanner ──
+// Analyzes supported High/Low Tick markets for directional trends using
+// EMA, Bollinger Bands, and candle confirmation. When ON, selects the
+// strongest qualified market and switches to it. When OFF, completely
+// dormant — no market scanning, no API requests, no interference.
+
+const AutoMarketTrendScanner: React.FC<{
+    config: ContractTypeConfig;
+    onConfigChange: (patch: Partial<ContractTypeConfig>) => void;
+    selectedMarketSymbol: string;
+    onSelectMarket: (symbol: string) => void;
+    isRunning: boolean;
+}> = ({ config, onConfigChange, selectedMarketSymbol, onSelectMarket, isRunning }) => {
+    const [scannerStatus, setScannerStatus] = useState<'idle' | 'scanning' | 'qualified' | 'no-qualified' | 'error'>('idle');
+    const [scannerResults, setScannerResults] = useState<MarketQualificationResult[]>([]);
+    const [selectedResult, setSelectedResult] = useState<MarketQualificationResult | null>(null);
+    const [markets, setMarkets] = useState<{ symbol: string; display_name: string }[]>([]);
+    const scanGenerationRef = useRef(0);
+    const scanInProgressRef = useRef(false);
+
+    // Build the scanner config from the contract config
+    const scannerConfig: TrendScannerConfig = {
+        enabled: config.trendScannerEnabled,
+        timeframe: config.trendScannerTimeframe,
+        direction: config.trendScannerDirection,
+        emaEnabled: config.trendScannerEMA,
+        bbEnabled: config.trendScannerBB,
+        candleConfirmation: config.trendScannerCandleConfirmation,
+        confirmationCount: config.trendScannerConfirmationCount,
+        emaPeriod: 14,
+        bbPeriod: 20,
+        bbDeviation: 2,
+    };
+
+    // Discover markets when scanner is ON
+    useEffect(() => {
+        if (!config.trendScannerEnabled) {
+            setMarkets([]);
+            setScannerResults([]);
+            setSelectedResult(null);
+            setScannerStatus('idle');
+            return;
+        }
+        let active = true;
+        discoverHighLowTickMarkets().then(discovered => {
+            if (!active) return;
+            setMarkets(discovered);
+        }).catch(() => {
+            if (active) setScannerStatus('error');
+        });
+        return () => { active = false; };
+    }, [config.trendScannerEnabled]);
+
+    // Scan markets when settings change or periodically
+    useEffect(() => {
+        if (!config.trendScannerEnabled || !markets.length) return;
+        if (scanInProgressRef.current) return;
+        const granularity = TIMEFRAME_GRANULARITIES[scannerConfig.timeframe];
+        const generation = ++scanGenerationRef.current;
+        scanInProgressRef.current = true;
+        setScannerStatus('scanning');
+        (async () => {
+            const results: MarketQualificationResult[] = [];
+            const concurrency = 4;
+            for (let i = 0; i < markets.length && scanGenerationRef.current === generation; i += concurrency) {
+                const batch = markets.slice(i, Math.min(i + concurrency, markets.length));
+                const batchResults = await Promise.allSettled(
+                    batch.map(async market => {
+                        const candles = await fetchCandlesForScanner(
+                            api_base.api,
+                            market.symbol,
+                            granularity,
+                            100,
+                        );
+                        return qualifyMarket(market.symbol, market.display_name, candles, scannerConfig);
+                    }),
+                );
+                for (const settled of batchResults) {
+                    if (settled.status === 'fulfilled') results.push(settled.value);
+                }
+            }
+            if (scanGenerationRef.current !== generation) return;
+            setScannerResults(results);
+            const best = rankAndSelectMarket(results);
+            setSelectedResult(best);
+            setScannerStatus(best ? 'qualified' : 'no-qualified');
+            // Auto-switch to the selected market if it's different from current
+            if (best && best.symbol !== selectedMarketSymbol && !isRunning) {
+                onSelectMarket(best.symbol);
+            }
+            scanInProgressRef.current = false;
+        })();
+    }, [
+        config.trendScannerEnabled,
+        config.trendScannerTimeframe,
+        config.trendScannerDirection,
+        config.trendScannerEMA,
+        config.trendScannerBB,
+        config.trendScannerCandleConfirmation,
+        config.trendScannerConfirmationCount,
+        markets,
+    ]);
+
+    // Re-scan every 30 seconds when enabled
+    useEffect(() => {
+        if (!config.trendScannerEnabled) return;
+        const interval = setInterval(() => {
+            // Force re-scan by bumping an internal trigger
+            // The scan effect will fire because markets is already loaded
+            scanInProgressRef.current = false;
+            setScannerStatus('scanning');
+            const granularity = TIMEFRAME_GRANULARITIES[scannerConfig.timeframe];
+            const generation = ++scanGenerationRef.current;
+            (async () => {
+                const results: MarketQualificationResult[] = [];
+                const concurrency = 4;
+                for (let i = 0; i < markets.length && scanGenerationRef.current === generation; i += concurrency) {
+                    const batch = markets.slice(i, Math.min(i + concurrency, markets.length));
+                    const batchResults = await Promise.allSettled(
+                        batch.map(async market => {
+                            const candles = await fetchCandlesForScanner(
+                                api_base.api,
+                                market.symbol,
+                                granularity,
+                                100,
+                            );
+                            return qualifyMarket(market.symbol, market.display_name, candles, scannerConfig);
+                        }),
+                    );
+                    for (const settled of batchResults) {
+                        if (settled.status === 'fulfilled') results.push(settled.value);
+                    }
+                }
+                if (scanGenerationRef.current !== generation) return;
+                setScannerResults(results);
+                const best = rankAndSelectMarket(results);
+                setSelectedResult(best);
+                setScannerStatus(best ? 'qualified' : 'no-qualified');
+                if (best && best.symbol !== selectedMarketSymbol && !isRunning) {
+                    onSelectMarket(best.symbol);
+                }
+                scanInProgressRef.current = false;
+            })();
+        }, 30000);
+        return () => clearInterval(interval);
+    }, [config.trendScannerEnabled, markets, scannerConfig.timeframe, scannerConfig.direction,
+        scannerConfig.emaEnabled, scannerConfig.bbEnabled, scannerConfig.candleConfirmation,
+        scannerConfig.confirmationCount, selectedMarketSymbol, isRunning]);
+
+    if (!config.trendScannerEnabled) return null;
+
+    const statusLabel = scannerStatus === 'idle' ? 'OFF'
+        : scannerStatus === 'scanning' ? 'SCANNING...'
+        : scannerStatus === 'qualified' ? 'QUALIFIED'
+        : scannerStatus === 'no-qualified' ? 'NO QUALIFIED MARKET'
+        : scannerStatus === 'error' ? 'DATA UNAVAILABLE'
+        : 'OFF';
+
+    return (
+        <CollapsibleCard
+            title='Auto Market Trend Scanner'
+            subtitle={`Status: ${statusLabel} · Timeframe: ${config.trendScannerTimeframe}`}
+            className='dtl__hlt-markets'
+            defaultOpen={false}
+        >
+            <div className='dtl__matches-scanner-toggles'>
+                <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                    <input
+                        type='checkbox'
+                        checked={config.trendScannerEnabled}
+                        onChange={event => onConfigChange({ trendScannerEnabled: event.target.checked })}
+                    />
+                    <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                    <span className='dtl__strategy-auto-label'>Auto Market Trend Scanner</span>
+                </label>
+            </div>
+            {config.trendScannerEnabled && (
+                <div className='dtl__matches-scanner-controls'>
+                    <DropdownField
+                        label='Scanner Timeframe'
+                        hint='Candle timeframe for trend analysis. Independent of chart timeframe.'
+                        value={config.trendScannerTimeframe}
+                        options={TIMEFRAME_OPTIONS}
+                        onChange={value => onConfigChange({ trendScannerTimeframe: value as '1m' | '5m' | '15m' | '30m' | '1h' | '4h' })}
+                    />
+                    <DropdownField
+                        label='Trend Direction'
+                        hint='Filter which directions to scan for.'
+                        value={config.trendScannerDirection}
+                        options={[
+                            { value: 'both', label: 'BOTH (Bullish or Bearish)' },
+                            { value: 'bullish', label: 'BULLISH ONLY' },
+                            { value: 'bearish', label: 'BEARISH ONLY' },
+                        ]}
+                        onChange={value => onConfigChange({ trendScannerDirection: value as 'both' | 'bullish' | 'bearish' })}
+                    />
+                </div>
+            )}
+            {config.trendScannerEnabled && (
+                <div className='dtl__matches-scanner-controls'>
+                    <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.trendScannerEMA}
+                            onChange={event => onConfigChange({ trendScannerEMA: event.target.checked })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>EMA</span>
+                    </label>
+                    <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.trendScannerBB}
+                            onChange={event => onConfigChange({ trendScannerBB: event.target.checked })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Bollinger Bands</span>
+                    </label>
+                    <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.trendScannerCandleConfirmation}
+                            onChange={event => onConfigChange({ trendScannerCandleConfirmation: event.target.checked })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Candle Confirmation</span>
+                    </label>
+                </div>
+            )}
+            {config.trendScannerEnabled && config.trendScannerCandleConfirmation && (
+                <div className='dtl__matches-scanner-controls'>
+                    <NumberField
+                        label='Confirmation Candles'
+                        hint='Number of consecutive completed candles required for confirmation. Default 3 (editable).'
+                        value={config.trendScannerConfirmationCount}
+                        onChange={value => onConfigChange({ trendScannerConfirmationCount: Math.max(1, Math.round(value)) })}
+                        min={1}
+                        step={1}
+                        suffix='candles'
+                    />
+                </div>
+            )}
+            {config.trendScannerEnabled && (
+                <div className='dtl__matches-results' aria-live='polite'>
+                    {scannerStatus === 'scanning' && (
+                        <Text size='xs' color='less-prominent'>Scanning markets on {config.trendScannerTimeframe} timeframe...</Text>
+                    )}
+                    {scannerStatus === 'no-qualified' && (
+                        <Text size='xs' color='less-prominent'>NO QUALIFIED MARKET — {selectedResult?.reason || 'No market matches the configured filters.'}</Text>
+                    )}
+                    {scannerStatus === 'error' && (
+                        <Text size='xs' color='less-prominent'>DATA UNAVAILABLE — Could not retrieve candle data. Retrying...</Text>
+                    )}
+                    {scannerStatus === 'qualified' && selectedResult && (
+                        <div className='dtl__matches-result dtl__matches-result--qualified dtl__matches-result--selected'>
+                            <span className='dtl__matches-result-market'>{selectedResult.displayName}</span>
+                            <span>Trend: {selectedResult.direction === 'bullish' ? 'BULLISH' : 'BEARISH'}</span>
+                            <span>EMA: {selectedResult.emaState ?? '—'}</span>
+                            <span>BB: {selectedResult.bbState ?? '—'}</span>
+                            <span>Candles: {selectedResult.candleCount}/{config.trendScannerConfirmationCount} {selectedResult.direction}</span>
+                            <span>Timeframe: {config.trendScannerTimeframe}</span>
+                            <span className='dtl__matches-result-state'>
+                                {selectedResult.symbol === selectedMarketSymbol ? 'Selected' : 'Switching...'}
+                            </span>
+                        </div>
+                    )}
+                    {!config.trendScannerEMA && !config.trendScannerBB && (
+                        <Text size='xs' color='less-prominent'>Both EMA and BB are OFF — no trend engine active. Enable at least one indicator.</Text>
+                    )}
+                </div>
+            )}
+        </CollapsibleCard>
+    );
 };
 
 const HighLowTickMarketsPanel: React.FC<{

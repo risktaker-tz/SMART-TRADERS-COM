@@ -267,6 +267,19 @@ export interface ContractTypeConfig {
     highLowTickHedgeCountdown: boolean;
     highLowTickHedgeCountdownValue: number;
     highLowTickHedgeCountdownUnit: 's' | 't' | 'm' | 'h';
+    /**
+     * Auto Market Trend Scanner — analyzes supported High/Low Tick
+     * markets for directional trends using EMA, Bollinger Bands, and
+     * candle confirmation. OFF by default. When ON, selects the
+     * strongest qualified market and switches to it automatically.
+     */
+    trendScannerEnabled: boolean;
+    trendScannerTimeframe: '1m' | '5m' | '15m' | '30m' | '1h' | '4h';
+    trendScannerDirection: 'both' | 'bullish' | 'bearish';
+    trendScannerEMA: boolean;
+    trendScannerBB: boolean;
+    trendScannerCandleConfirmation: boolean;
+    trendScannerConfirmationCount: number;
 }
 
 export interface StrategyMarketSupport {
@@ -444,6 +457,13 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     highLowTickHedgeCountdown: true,
     highLowTickHedgeCountdownValue: 5,
     highLowTickHedgeCountdownUnit: 's',
+    trendScannerEnabled: false,
+    trendScannerTimeframe: '1m',
+    trendScannerDirection: 'both',
+    trendScannerEMA: true,
+    trendScannerBB: true,
+    trendScannerCandleConfirmation: true,
+    trendScannerConfirmationCount: 3,
 };
 
 export const hasExecutionPrediction = (
@@ -2352,6 +2372,13 @@ const mergeStoredConfig = (
         highLowTickHedgeCountdownValue: Math.min(60, Math.max(0, Math.round(finiteStoredNumber(stored?.highLowTickHedgeCountdownValue, 5)))),
         highLowTickHedgeCountdownUnit: (stored?.highLowTickHedgeCountdownUnit === 't' || stored?.highLowTickHedgeCountdownUnit === 'm' || stored?.highLowTickHedgeCountdownUnit === 'h')
             ? stored.highLowTickHedgeCountdownUnit : 's',
+        trendScannerEnabled: stored?.trendScannerEnabled === true,
+        trendScannerTimeframe: (['1m', '5m', '15m', '30m', '1h', '4h'].includes(stored?.trendScannerTimeframe as string) ? stored?.trendScannerTimeframe : '1m') as '1m' | '5m' | '15m' | '30m' | '1h' | '4h',
+        trendScannerDirection: (stored?.trendScannerDirection === 'bullish' || stored?.trendScannerDirection === 'bearish') ? stored.trendScannerDirection : 'both',
+        trendScannerEMA: stored?.trendScannerEMA !== false,
+        trendScannerBB: stored?.trendScannerBB !== false,
+        trendScannerCandleConfirmation: stored?.trendScannerCandleConfirmation !== false,
+        trendScannerConfirmationCount: Math.max(1, Math.round(finiteStoredNumber(stored?.trendScannerConfirmationCount, 3))),
     };
 };
 
