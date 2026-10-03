@@ -52,6 +52,8 @@ import {
     DEFAULT_SESSION,
     DigitContractType,
     DigitDistributionSnapshot,
+    DigitContractPurchaseParams,
+    DigitContractPurchaseResult,
     discoverDigitMarkets,
     discoverHighLowTickMarkets,
     discoverStrategyMarkets,
@@ -90,6 +92,7 @@ import {
     PurchaseTimingMode,
     PurchaseTimingUnit,
     processTradeResult,
+    processHedgeTradeResult,
     purchaseDigitContract,
     purchaseDigitContractsBatch,
     ResetStakeProfitMode,
@@ -5717,7 +5720,10 @@ const DigitTradingLabInner = () => {
             return;
         }
 
-        if (!prediction) {
+        // High/Low Tick hedging needs no High/Low prediction — the hedge
+        // always takes BOTH sides. Every other contract type still requires
+        // its prediction before a purchase may proceed.
+        if (!prediction && !(ct === 'high_low_tick' && config.highLowTickHedging)) {
             if (strategyResolutionReserved) releaseStrategyReservation();
             return;
         }
@@ -5855,6 +5861,267 @@ const DigitTradingLabInner = () => {
         if (strategyResolutionReserved) {
             strategyResolutionInFlightRef.current = false;
             strategyResolutionReserved = false;
+        }
+
+        // ─── High/Low Tick Hedging (OFF by default) ───
+        // When enabled, the bot takes BOTH contract sides of the High/Low
+        // Tick contract (TICKHIGH + TICKLOW) as ONE synchronized hedge:
+        // identical market, stake, selected tick and duration — and, because
+        // the batch validates every leg first and then submits both buy
+        // requests together with no micro delays, identical entry and exit
+        // spots. Each leg uses the same user-configured stake value. Money
+        // management engages ONLY when the settled hedge's total PnL is
+        // negative (both legs lost); see processHedgeTradeResult.
+        if (ct === 'high_low_tick' && config.highLowTickHedging) {
+            const hedgeLegTypes: ('TICKHIGH' | 'TICKLOW')[] = ['TICKHIGH', 'TICKLOW'];
+            const hedgeParams: DigitContractPurchaseParams[] = hedgeLegTypes.map(contractType => ({
+                symbol: tradeSymbol,
+                currency: currentCurrency,
+                stake: stakeForTrade,
+                contractType,
+                duration: tradeDuration,
+                durationUnit: 't',
+                selectedTick: config.highLowTickSelectedTick,
+            }));
+
+            let hedgeResults: DigitContractPurchaseResult[] = [];
+            let hedgeLastError = '';
+            for (let hedgeAttempt = 1; hedgeAttempt <= 5; hedgeAttempt++) {
+                if (!isRunActive(ct, generation, runId)) {
+                    releasePurchaseOwnership();
+                    return;
+                }
+                hedgeResults = await purchaseDigitContractsBatch(hedgeParams, {
+                    shouldContinue: () => isRunActive(ct, generation, runId),
+                    signal: runContext.controller.signal,
+                });
+                // The batch aborts as a whole when any leg fails validation,
+                // so "every leg failed" means nothing was purchased and a
+                // retry is safe. A partial result means at least one leg is
+                // live — never retry that (the retry could duplicate the
+                // open leg or break the same-entry invariant).
+                if (!hedgeResults.every(hedgeResult => hedgeResult.error)) break;
+                hedgeLastError = hedgeResults[0]?.error || 'Unknown error';
+                const hedgeIsDefinitive = hedgeLastError.includes('InputValidationFailed')
+                    || hedgeLastError.includes('InvalidContractProposal')
+                    || hedgeLastError.includes('Insufficient funds')
+                    || hedgeLastError.includes('MinMax')
+                    || hedgeLastError.includes('Authorization required');
+                if (hedgeIsDefinitive || !shouldRetryPurchaseAttempt(hedgeLastError) || hedgeAttempt === 5) break;
+                const hedgeMayRetry = await waitForPurchaseRetry(1000 * Math.pow(2, hedgeAttempt - 1), {
+                    shouldContinue: () => isRunActive(ct, generation, runId),
+                    signal: runContext.controller.signal,
+                });
+                if (!hedgeMayRetry) break;
+            }
+
+            // Clear purchase-in-flight immediately after the batch returns
+            releasePurchaseOwnership();
+
+            // Re-check running state after async purchase (may have been stopped)
+            if (!isRunActive(ct, generation, runId)) return;
+
+            const hedgeLegs = hedgeResults
+                .map((hedgeResult, index) => ({ result: hedgeResult, legType: hedgeLegTypes[index] }))
+                .filter(leg => !leg.result.error && leg.result.contract_id);
+
+            if (!hedgeLegs.length) {
+                runningLoopRef.current[ct] = false;
+                sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isRunning: false, isWaitingForSettlement: false } };
+                updateSession(ct, { isRunning: false, isWaitingForSettlement: false });
+                emitError(`Digit Lab purchase failed: ${hedgeLastError || 'Unknown error'}`);
+                try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
+                return;
+            }
+
+            // A partial hedge (one leg only) breaks the both-sides /
+            // same-entry invariant, and split buy acknowledgments mean the
+            // legs may not share an entry spot. Both cases stop NEW entries;
+            // the purchased legs still settle and feed the session below so
+            // the user never loses sight of the open exposure.
+            if (hedgeLegs.length !== hedgeLegTypes.length) {
+                runningLoopRef.current[ct] = false;
+                emitError('High/Low Tick hedge warning: only part of the hedge was purchased. New entries were stopped; review the open contracts in Transactions.');
+            } else {
+                const hedgeBuyTimes = new Set(hedgeLegs.map(leg => leg.result.buy_time).filter(Boolean));
+                if (hedgeBuyTimes.size > 1) {
+                    runningLoopRef.current[ct] = false;
+                    emitError('High/Low Tick hedge timing warning: the provider acknowledged the hedge legs at different entry times. New entries were stopped.');
+                }
+            }
+
+            try { run_panel?.setHasOpenContract(true); } catch { /* non-critical */ }
+            openContractCountRef.current[ct] += hedgeLegs.length;
+            continuousRecoveryAnalysisPendingRef.current[ct] = false;
+
+            const firstHedgeLeg = hedgeLegs[0];
+            if (firstHedgeLeg.result.buy_time) {
+                activeContractRef.current[ct] = {
+                    expiryEpoch: computeExpiryEpoch(firstHedgeLeg.result.buy_time, tradeDuration, 't'),
+                    isTicks: true,
+                };
+            }
+
+            // Money management must wait for settlement so the next hedge's
+            // legs always stake the latest MM value.
+            if (!canOverlapContracts) {
+                updateSession(ct, { isWaitingForSettlement: true });
+                sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isWaitingForSettlement: true } };
+            }
+
+            const hedgeMarketName = (api_base?.active_symbols as any[])?.find((s: any) => s.symbol === tradeSymbol)?.display_name || tradeSymbol;
+            const hedgeDurationText = `${tradeDuration} tick${tradeDuration > 1 ? 's' : ''}`;
+
+            // ── Emit each purchased leg to the journal + Summary drawer ──
+            hedgeLegs.forEach(({ result: hedgeResult, legType }) => {
+                const legLabel = legType === 'TICKHIGH' ? 'High Tick' : 'Low Tick';
+                const hedgeLongcode = `${legLabel} — tick ${config.highLowTickSelectedTick} on ${hedgeMarketName} with ${hedgeDurationText} duration — synchronized hedge`;
+                emitToJournal(LogTypes.PURCHASE, { longcode: hedgeLongcode, transaction_id: hedgeResult.transaction_ids?.buy });
+                emitContract({
+                    contract_id: hedgeResult.contract_id,
+                    id: hedgeResult.contract_id,
+                    accountID: client.loginid,
+                    contract_type: legType,
+                    shortcode: legType,
+                    longcode: hedgeLongcode,
+                    underlying_symbol: tradeSymbol,
+                    display_name: hedgeMarketName,
+                    purchase_time: hedgeResult.buy_time,
+                    date_start: hedgeResult.buy_time,
+                    date_expiry: hedgeResult.buy_time
+                        ? computeExpiryEpoch(hedgeResult.buy_time, tradeDuration, 't')
+                        : undefined,
+                    tick_count: tradeDuration,
+                    tick_passed: 0,
+                    is_sold: 0,
+                    is_expired: 0,
+                    status: 'open',
+                    buy_price: hedgeResult.buy_price,
+                    payout: hedgeResult.payout,
+                    bid_price: hedgeResult.buy_price,
+                    profit: 0,
+                    currency: currentCurrency,
+                    sell_price: 0,
+                    transaction_ids: hedgeResult.transaction_ids,
+                    entry_spot: undefined,
+                    exit_spot: undefined,
+                    current_spot: undefined,
+                });
+            });
+
+            // ── Settlement: combine BOTH legs into ONE hedge result ──
+            // Each leg settles independently (drawer updates + per-leg
+            // sounds), but the session's money management processes the
+            // hedge as a single result — the user's MM engages only when
+            // the settled hedge's total PnL is negative (both legs lost).
+            const settledLegProfits: Record<string, number> = {};
+            const settledLegContracts: Record<string, Record<string, unknown> | null> = {};
+            const finishHedgeSettlement = () => {
+                if (Object.keys(settledLegProfits).length !== hedgeLegs.length) return;
+                if (!isRunActive(ct, generation, runId)) return;
+                const combinedProfit = Math.round(
+                    Object.values(settledLegProfits).reduce((total, profit) => total + profit, 0) * 100,
+                ) / 100;
+                const latestConfig = configsRef.current[ct];
+                const latestSession = sessionsRef.current[ct];
+                const settlementBalance = parseFloat(client.balance) || 0;
+                const {
+                    session: newSession,
+                    shouldStop,
+                    stopReason,
+                } = processHedgeTradeResult(combinedProfit, latestConfig, latestSession, settlementBalance);
+                const hedgeMustStop = shouldStop;
+
+                // Same entry/exit spots are non-negotiable: if the settled
+                // legs report different entry or exit timestamps the hedge
+                // invariant was broken by the provider — stop new entries.
+                const hedgeStarts = new Set(Object.values(settledLegContracts)
+                    .map(contract => contract?.entry_tick_time ?? contract?.date_start)
+                    .filter(Boolean));
+                const hedgeExpiries = new Set(Object.values(settledLegContracts)
+                    .map(contract => contract?.exit_tick_time ?? contract?.date_expiry)
+                    .filter(Boolean));
+                if (hedgeLegs.length > 1 && (hedgeStarts.size > 1 || hedgeExpiries.size > 1)) {
+                    runningLoopRef.current[ct] = false;
+                    emitError('High/Low Tick hedge timing warning: settled legs did not report identical entry and exit spots. New entries were stopped.');
+                }
+
+                // One journal entry for the settled hedge — the hedge is one
+                // trade, so the journal matches the session's accounting.
+                if (combinedProfit > 0) {
+                    emitToJournal(LogTypes.PROFIT, { currency: currentCurrency, profit: combinedProfit });
+                } else {
+                    emitToJournal(LogTypes.LOST, { currency: currentCurrency, profit: combinedProfit });
+                }
+
+                if (hedgeMustStop) {
+                    runningLoopRef.current[ct] = false;
+                    newSession.isRunning = false;
+                    try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
+                    emitError(`Digit Lab: ${stopReason || 'Trading stopped'} — Final PnL: ${newSession.sessionPnl >= 0 ? '+' : ''}${newSession.sessionPnl.toFixed(2)}`);
+                }
+
+                // Next stake — shared by BOTH legs of the next hedge.
+                if (!hedgeMustStop && runningLoopRef.current[ct]) {
+                    newSession.currentStake = calculateNextStake(latestConfig, newSession, settlementBalance);
+                } else {
+                    newSession.currentStake = latestConfig.baseStake;
+                }
+
+                newSession.isWaitingForSettlement = false;
+                activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
+                sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
+                setSessions(prev => ({ ...prev, [ct]: newSession }));
+
+                // Auto-fire after settlement (same scheduling as the single path).
+                const latestSpeed = configsRef.current[ct].tickSpeed;
+                if (!hedgeMustStop && runningLoopRef.current[ct] && latestSpeed !== 'fast') {
+                    scheduleTrade(ct, generation, getTickDelay(latestSpeed));
+                }
+            };
+
+            hedgeLegs.forEach(({ result: hedgeResult, legType }) => {
+                let hedgeUnsubscribe = () => undefined;
+                const hedgeSubscription = subscribeToContractSettlement(
+                    hedgeResult.contract_id,
+                    (profit: number, settledContract: Record<string, unknown> | null) => {
+                        strategySettlementUnsubsRef.current.delete(hedgeUnsubscribe);
+                        if (!isRunActive(ct, generation, runId)) return;
+                        openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
+                        settledLegProfits[legType] = profit;
+                        settledLegContracts[legType] = settledContract;
+                        playSettlementSound(profit, settlementSoundsEnabledRef.current);
+
+                        // Feed the settled leg to the Summary drawer.
+                        if (settledContract) {
+                            emitContract({
+                                ...settledContract,
+                                id: (settledContract as any).contract_id,
+                                accountID: client.loginid,
+                                shortcode: legType,
+                                contract_type: legType,
+                                underlying_symbol: tradeSymbol,
+                                display_name: hedgeMarketName,
+                                currency: currentCurrency,
+                                is_sold: true,
+                                is_completed: true,
+                                buy_price: hedgeResult.buy_price,
+                                payout: hedgeResult.payout,
+                                profit,
+                                transaction_ids: hedgeResult.transaction_ids
+                                    ? { ...(settledContract as any).transaction_ids, buy: hedgeResult.transaction_ids.buy }
+                                    : (settledContract as any).transaction_ids,
+                            });
+                        }
+                        emitContractStatus({ id: hedgeResult.contract_id, data: 3 });
+                        finishHedgeSettlement();
+                    },
+                    getSettlementPollInterval(config.tickSpeed),
+                );
+                hedgeUnsubscribe = hedgeSubscription.unsubscribe;
+                strategySettlementUnsubsRef.current.add(hedgeUnsubscribe);
+            });
+            return;
         }
 
         // Retry logic: retry ALL errors (network, API, socket) to match main bot's doUntilDone pattern.
@@ -8770,9 +9037,11 @@ const DigitTradingLabInner = () => {
                             panelColor='#14b8a6'
                             contractInfo={activeContractRef.current.high_low_tick}
                             serverTimeEpoch={serverTimeEpoch}
-                            canStart={Boolean(configs.high_low_tick.prediction)
+                            canStart={(configs.high_low_tick.highLowTickHedging || Boolean(configs.high_low_tick.prediction))
                                 && isHighLowTickSelectionValid(configs.high_low_tick.highLowTickSelectedTick, configs.high_low_tick.purchaseDuration)}
-                            startHint='Choose High or Low and a valid selected tick'
+                            startHint={configs.high_low_tick.highLowTickHedging
+                                ? 'Choose a valid selected tick — hedging takes both the High and Low sides'
+                                : 'Choose High or Low and a valid selected tick'}
                         />
                     </>
                 )}
@@ -15125,6 +15394,31 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                             onChange={v => updateConfig(contractType, { tickSpeed: v as TickSpeed })}
                         />
                     </div>
+
+                    {/* High/Low Tick Hedging — OFF by default. Both sides
+                        (TICKHIGH + TICKLOW) bought together at the same
+                        entry/exit spots; MM engages only when the settled
+                        hedge's total PnL is negative (both legs lost). */}
+                    {contractType === 'high_low_tick' && (
+                        <div className='dtl__mm-row dtl__mm-row--activation'>
+                            <div className='dtl__mm-field dtl__mm-field--full'>
+                                <div className='dtl__mm-reset-heading'>
+                                    <div>
+                                        <Text size='s' color='prominent'>Hedging (High + Low)</Text>
+                                        <Text size='xxs' color='less-prominent'>
+                                            Off by default. When enabled, every trade buys BOTH sides (High Tick + Low Tick) together at the same entry spot and stake — same exit spot. Money management applies only when both legs lose (settled hedge PnL negative).
+                                        </Text>
+                                    </div>
+                                    <ToggleSwitch
+                                        id={`dtl-hlt-hedging-${contractType}`}
+                                        name='Hedging (High + Low)'
+                                        is_enabled={config.highLowTickHedging}
+                                        handleToggle={() => updateConfig(contractType, { highLowTickHedging: !config.highLowTickHedging })}
+                                    />
+                                </div>
+                            </div>
+                        </div>
+                    )}
 
                     {/* MM Strategy + Parameter */}
                     <div className='dtl__mm-row'>

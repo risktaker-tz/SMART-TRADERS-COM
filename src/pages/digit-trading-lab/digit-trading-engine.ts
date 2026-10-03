@@ -247,6 +247,14 @@ export interface ContractTypeConfig {
     // selected tick is a contract parameter, NOT the duration — the two
     // must never be mapped onto one another.
     highLowTickSelectedTick: number;
+    // High/Low Tick Hedging — OFF by default. When enabled, the bot takes
+    // BOTH contract sides (TICKHIGH + TICKLOW) as ONE synchronized hedge:
+    // same market, same stake, same selected tick, same duration and —
+    // because both legs are purchased together in one batch with no micro
+    // delays — the same entry and exit spots. Each leg uses the same
+    // user-configured stake value; the money management system engages
+    // ONLY when the settled hedge's total PnL is negative (both legs lost).
+    highLowTickHedging: boolean;
 }
 
 export interface StrategyMarketSupport {
@@ -418,14 +426,21 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     purchaseTimingUnit: 'm',
     // High/Low Tick Tool defaults — 10-tick window with tick 5 selected.
     highLowTickSelectedTick: 5,
+    // Hedging is OFF by default — the bot only takes both sides when the
+    // user explicitly enables it.
+    highLowTickHedging: false,
 };
 
 export const hasExecutionPrediction = (
     contractType: DigitContractType,
-    config: Pick<ContractTypeConfig, 'prediction' | 'overUnderAutoPurchase' | 'evenOddAutoPurchase' | 'oupScannerAutoExecute'>
+    config: Pick<ContractTypeConfig, 'prediction' | 'overUnderAutoPurchase' | 'evenOddAutoPurchase' | 'oupScannerAutoExecute'> & { highLowTickHedging?: boolean }
 ): boolean =>
     contractType === 'strategy_builder' ||
     Boolean(config.prediction) ||
+    // High/Low Tick hedging takes BOTH sides (TICKHIGH + TICKLOW), so no
+    // High/Low prediction is required to start — the selected tick is the
+    // only contract parameter the hedge needs.
+    (contractType === 'high_low_tick' && config.highLowTickHedging === true) ||
     (contractType === 'over_under_tool' && config.overUnderAutoPurchase) ||
     (contractType === 'even_odd_tool' && config.evenOddAutoPurchase) ||
     (contractType === 'advanced_over_under_pro' && config.oupScannerAutoExecute);
@@ -1296,6 +1311,82 @@ export function processTradeResult(
     }
 
     if (profitResetReached && !mmCycleJustReset) {
+        resetMoneyManagementCycle(newSession, config, currentBalance);
+        mmCycleJustReset = true;
+    }
+
+    const nextStake = calculateNextStake(config, newSession, 0);
+    newSession.currentStake = nextStake;
+
+    return { session: newSession, shouldStop: false, stopReason: null, nextStake, mmCycleJustReset };
+}
+
+// ───────────── Core: Process a SETTLED High/Low Tick hedge → update session ─────────────
+//
+// A hedge is ONE trade with TWO legs (TICKHIGH + TICKLOW) bought together
+// at the same entry spot with the same stake. The legs settle independently
+// at the broker, but the session treats the SETTLED HEDGE as a single
+// result:
+//
+//   - Total PnL negative (both legs lost) → the user-configured money
+//     management system engages exactly as it would for a single losing
+//     trade (martingale steps up, the loss streak grows, etc.).
+//   - Total PnL positive → the normal win path (martingale-style systems
+//     reset to the base stake, recovery cycles complete).
+//   - Total PnL exactly zero → NOT a loss: the loss streak breaks (so a
+//     martingale never escalates on a break-even hedge) while the PnL and
+//     win/loss counters stay honest.
+export function processHedgeTradeResult(
+    combinedProfit: number,
+    config: ContractTypeConfig,
+    session: SessionState,
+    currentBalance = 0,
+): TradeResultUpdate {
+    if (combinedProfit !== 0) {
+        return processTradeResult(combinedProfit, config, session, currentBalance);
+    }
+
+    // Break-even hedge (total PnL exactly zero — one leg's win cancelled
+    // the other leg's loss). It is not negative, so the money management
+    // must NOT engage. Mirror the win path's streak handling so recovery
+    // systems step back toward the base stake, without counting the
+    // break-even as a win or a loss.
+    const newSession = { ...session };
+    let mmCycleJustReset = false;
+
+    newSession.totalTrades += 1;
+    newSession.lastProfit = 0;
+    newSession.isWaitingForSettlement = false;
+    newSession.consecutiveLosses = 0;
+    newSession.consecutiveWins = 0;
+    newSession.consecutiveWinProfit = 0;
+
+    if (config.takeProfit > 0 && newSession.sessionPnl >= config.takeProfit) {
+        return { session: newSession, shouldStop: true, stopReason: 'Take Profit reached', nextStake: config.baseStake, mmCycleJustReset };
+    }
+    if (config.stopLoss > 0 && newSession.sessionPnl <= -config.stopLoss) {
+        return { session: newSession, shouldStop: true, stopReason: 'Stop Loss reached', nextStake: config.baseStake, mmCycleJustReset };
+    }
+    if (config.tradeLimit > 0 && newSession.totalTrades >= config.tradeLimit) {
+        return { session: newSession, shouldStop: true, stopReason: 'Trade limit reached', nextStake: config.baseStake, mmCycleJustReset };
+    }
+
+    const cyclePnl = getCyclePnl(newSession);
+    if (config.activationTrigger === 'drawdown') {
+        const threshold = Math.max(0.01, Math.abs(config.activationCount || 1));
+        newSession.mmActiveTrades = cyclePnl <= -threshold ? newSession.mmActiveTrades + 1 : 0;
+    } else if (config.activationTrigger === 'profit_target') {
+        const threshold = Math.max(0.01, Math.abs(config.activationCount || 1));
+        newSession.mmActiveTrades = cyclePnl >= threshold ? newSession.mmActiveTrades + 1 : 0;
+    } else {
+        newSession.mmActiveTrades = 0;
+    }
+
+    const profitResetReached = config.resetStakeEnabled
+        && config.resetStakeTrigger === 'profit_gte'
+        && !newSession.isRecoveryMode
+        && cyclePnl >= getResetStakeProfitThreshold(config, currentBalance);
+    if (profitResetReached) {
         resetMoneyManagementCycle(newSession, config, currentBalance);
         mmCycleJustReset = true;
     }
@@ -2238,6 +2329,9 @@ const mergeStoredConfig = (
         // (selectedTick ≤ duration) is enforced by the trade-time check
         // `isHighLowTickSelectionValid` and the proposal error handling.
         highLowTickSelectedTick: Math.max(1, Math.round(finiteStoredNumber(stored?.highLowTickSelectedTick, defaults.highLowTickSelectedTick ?? 5))),
+        // Hedging stays opt-in: only an explicit `true` re-enables it —
+        // missing, falsy or malformed stored values all resolve to OFF.
+        highLowTickHedging: stored?.highLowTickHedging === true,
     };
 };
 
@@ -2446,32 +2540,29 @@ export async function purchaseDigitContractsBatch(
         item.symbol !== reference.symbol ||
         item.currency !== reference.currency ||
         item.duration !== reference.duration ||
-        (item.durationUnit || 't') !== (reference.durationUnit || 't'));
+        (item.durationUnit || 't') !== (reference.durationUnit || 't') ||
+        // High/Low Tick hedge legs must also share the selected tick so
+        // both legs settle on the same exit tick — a mismatched tick would
+        // silently break the same-entry/same-exit hedge invariant.
+        (isHighLowTickDerivType(item.contractType) &&
+            (item.selectedTick ?? 0) !== (reference.selectedTick ?? 0)));
     if (hasMixedTiming) {
         return params.map(() => ({
             contract_id: '',
             buy_price: 0,
             payout: 0,
             balance_after: 0,
-            error: 'Hedge batch requires one market, currency, duration, and duration unit.',
+            error: 'Hedge batch requires one market, currency, duration, duration unit, and selected tick.',
         }));
     }
 
     const proposals = await Promise.all(params.map(async item => {
         if (!isPurchaseExecutionActive(control)) return { error: 'Hedge purchase cancelled before proposal' };
-        const request: Record<string, unknown> = {
-            proposal: 1,
-            amount: item.stake,
-            basis: 'stake',
-            contract_type: item.contractType,
-            currency: item.currency,
-            duration: item.duration,
-            duration_unit: item.durationUnit || 't',
-            symbol: item.symbol,
-        };
-        if (NEEDS_BARRIER.has(item.contractType) && item.barrier !== undefined) {
-            request.barrier = String(item.barrier);
-        }
+        // Shared request builder — byte-identical to the single-contract
+        // proposal shape for every contract type, including the
+        // High/Low Tick legs (underlying_symbol + selected_tick, never a
+        // parallel `symbol` field).
+        const request = makeProposalRequest(item);
         try {
             const response: any = await api_base.api.send(request);
             if (!isPurchaseExecutionActive(control)) return { error: 'Hedge purchase cancelled before buy' };

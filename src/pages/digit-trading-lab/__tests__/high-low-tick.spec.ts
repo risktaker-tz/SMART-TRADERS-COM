@@ -4,6 +4,7 @@ import { api_base } from '@/external/bot-skeleton/services/api/api-base';
 import {
     clearHotProposalSubscriptions,
     DEFAULT_CONFIG,
+    DEFAULT_SESSION,
     discoverHighLowTickMarkets,
     getDerivContractType,
     getDurationLimits,
@@ -14,7 +15,9 @@ import {
     isHighLowTickSelectionValid,
     loadAllConfigs,
     processTradeResult,
+    processHedgeTradeResult,
     purchaseDigitContract,
+    purchaseDigitContractsBatch,
     subscribeToContractSettlement,
 } from '../digit-trading-engine';
 
@@ -390,5 +393,228 @@ describe('Trading Lab High/Low Tick stop semantics', () => {
         expect(result?.error).toBe('Purchase cancelled before proposal');
         expect(send).not.toHaveBeenCalled();
         clearHotProposalSubscriptions();
+    });
+});
+
+describe('Trading Lab High/Low Tick hedging configuration', () => {
+    it('is OFF by default on the shared config', () => {
+        expect(DEFAULT_CONFIG.highLowTickHedging).toBe(false);
+    });
+
+    it('loads hedging OFF for a fresh config, restores an explicit ON flag and sanitizes malformed values', () => {
+        localStorage.clear();
+        expect(loadAllConfigs().high_low_tick.highLowTickHedging).toBe(false);
+
+        const stored = loadAllConfigs();
+        stored.high_low_tick = { ...stored.high_low_tick, highLowTickHedging: true };
+        localStorage.setItem('digit_trading_lab_config', JSON.stringify(stored));
+        expect(loadAllConfigs().high_low_tick.highLowTickHedging).toBe(true);
+
+        // Hedging is strictly opt-in: malformed stored values resolve to OFF.
+        stored.high_low_tick = { ...stored.high_low_tick, highLowTickHedging: 'yes' as never };
+        localStorage.setItem('digit_trading_lab_config', JSON.stringify(stored));
+        expect(loadAllConfigs().high_low_tick.highLowTickHedging).toBe(false);
+    });
+
+    it('treats hedging mode as executable without a High/Low prediction (the hedge takes both sides)', () => {
+        expect(hasExecutionPrediction('high_low_tick', { prediction: null, highLowTickHedging: true })).toBe(true);
+        // Hedging OFF (the default) still requires an explicit side.
+        expect(hasExecutionPrediction('high_low_tick', { prediction: null, highLowTickHedging: false })).toBe(false);
+        expect(hasExecutionPrediction('high_low_tick', { prediction: null })).toBe(false);
+        // A selected side remains executable whether hedging is on or off.
+        expect(hasExecutionPrediction('high_low_tick', { prediction: 'tick_high', highLowTickHedging: true })).toBe(true);
+    });
+});
+
+describe('Trading Lab High/Low Tick hedge money management', () => {
+    const hedgeConfig = {
+        ...DEFAULT_CONFIG,
+        mmType: 'martingale' as const,
+        mmParam: 2,
+        activationTrigger: 'loss' as const,
+        activationCount: 1,
+        takeProfit: 0,
+        stopLoss: 0,
+        tradeLimit: 0,
+    };
+
+    it('engages the configured martingale only when the settled hedge PnL is negative (both legs lost)', () => {
+        // Both legs lost: -0.35 (High leg) + -0.35 (Low leg) = -0.70 total.
+        const settled = processHedgeTradeResult(-0.7, hedgeConfig, DEFAULT_SESSION, 100);
+        expect(settled.session.losses).toBe(1);
+        expect(settled.session.consecutiveLosses).toBe(1);
+        expect(settled.session.sessionPnl).toBe(-0.7);
+        // The martingale stake applies to BOTH legs of the next hedge.
+        expect(settled.nextStake).toBe(0.7);
+    });
+
+    it('resets the martingale back to the base stake when the settled hedge PnL is positive', () => {
+        const afterLoss = processHedgeTradeResult(-0.7, hedgeConfig, DEFAULT_SESSION, 100).session;
+        expect(afterLoss.consecutiveLosses).toBe(1);
+
+        // One leg won with a payout above 2x: +1.85 - 0.70 total stakes = +1.15.
+        const recovered = processHedgeTradeResult(1.15, hedgeConfig, afterLoss, 100);
+        expect(recovered.session.consecutiveLosses).toBe(0);
+        expect(recovered.session.wins).toBe(1);
+        expect(recovered.nextStake).toBe(0.35);
+    });
+
+    it('never steps the martingale up on a break-even hedge and breaks the loss streak', () => {
+        const afterLoss = processHedgeTradeResult(-0.7, hedgeConfig, DEFAULT_SESSION, 100).session;
+        expect(afterLoss.consecutiveLosses).toBe(1);
+
+        // Break-even hedge: one leg's win exactly cancelled the other leg's
+        // loss (payout exactly 2x). NOT negative → the MM must NOT engage.
+        const breakEven = processHedgeTradeResult(0, hedgeConfig, afterLoss, 100);
+        expect(breakEven.session.consecutiveLosses).toBe(0);   // loss streak broken
+        expect(breakEven.session.losses).toBe(1);              // counters stay honest
+        expect(breakEven.session.wins).toBe(0);
+        expect(breakEven.session.totalTrades).toBe(2);          // one hedge = one trade
+        expect(breakEven.session.sessionPnl).toBe(-0.7);        // PnL unchanged
+        expect(breakEven.nextStake).toBe(0.35);                 // no MM step-up
+    });
+
+    it('counts one settled hedge as a single trade for the trade limit', () => {
+        const limited = { ...hedgeConfig, tradeLimit: 2 };
+        const first = processHedgeTradeResult(-0.7, limited, DEFAULT_SESSION, 100);
+        expect(first.session.totalTrades).toBe(1);
+        expect(first.shouldStop).toBe(false);
+
+        const second = processHedgeTradeResult(-0.7, limited, first.session, 100);
+        expect(second.session.totalTrades).toBe(2);
+        expect(second.shouldStop).toBe(true);
+        expect(String(second.stopReason).toLowerCase()).toContain('trade limit');
+    });
+
+    it('flows through the shared stop-loss rule on a negative settled hedge', () => {
+        const config = { ...hedgeConfig, stopLoss: 1 };
+        const result = processHedgeTradeResult(-0.7, config, { ...DEFAULT_SESSION, sessionPnl: -0.5 }, 100);
+        expect(result.shouldStop).toBe(true);
+        expect(String(result.stopReason).toLowerCase()).toContain('stop loss');
+    });
+});
+
+describe('Trading Lab High/Low Tick hedge batch purchase', () => {
+    const installApi = (send: jest.Mock) => {
+        (api_base as unknown as { api: { send: jest.Mock; onMessage: jest.Mock } }).api = {
+            send,
+            onMessage: jest.fn(() => ({ subscribe: jest.fn(() => ({ unsubscribe: jest.fn() })) })),
+        };
+    };
+
+    const hedgeLegs = [
+        { symbol: 'R_100', currency: 'USD', stake: 0.35, contractType: 'TICKHIGH', duration: 10, durationUnit: 't' as const, selectedTick: 5 },
+        { symbol: 'R_100', currency: 'USD', stake: 0.35, contractType: 'TICKLOW', duration: 10, durationUnit: 't' as const, selectedTick: 5 },
+    ];
+
+    it('sends both legs with underlying_symbol + selected_tick, never symbol, at identical stakes', async () => {
+        const send = jest.fn((request: Record<string, unknown>) => {
+            if (request.proposal) {
+                return Promise.resolve({ proposal: { id: `proposal-${request.contract_type}`, ask_price: '0.35' } });
+            }
+            return Promise.resolve({ buy: { contract_id: `contract-${request.buy}`, buy_price: '0.35', buy_time: 1700000000 } });
+        });
+        installApi(send);
+
+        const results = await purchaseDigitContractsBatch(hedgeLegs);
+
+        const [highProposal, lowProposal] = send.mock.calls.slice(0, 2).map(([request]) => request as Record<string, unknown>);
+        expect(highProposal).toEqual({
+            proposal: 1,
+            amount: 0.35,
+            basis: 'stake',
+            contract_type: 'TICKHIGH',
+            currency: 'USD',
+            duration: 10,
+            duration_unit: 't',
+            underlying_symbol: 'R_100',
+            selected_tick: 5,
+        });
+        expect(lowProposal).toMatchObject({
+            contract_type: 'TICKLOW',
+            amount: 0.35,               // each leg stakes the same configured value
+            duration: 10,
+            duration_unit: 't',
+            underlying_symbol: 'R_100',
+            selected_tick: 5,
+        });
+        expect(highProposal.symbol).toBeUndefined();
+        expect(lowProposal.symbol).toBeUndefined();
+        expect(results.every(result => !result.error)).toBe(true);
+        expect(results.map(result => result.buy_time)).toEqual([1700000000, 1700000000]);
+    });
+
+    it('submits both proposals together and both buys together — no micro delays between legs', async () => {
+        const events: string[] = [];
+        const delayed = <T,>(value: T, label: string, ms: number) => new Promise<T>(resolve => {
+            setTimeout(() => {
+                events.push(`resolved:${label}`);
+                resolve(value);
+            }, ms);
+        });
+        const send = jest.fn((request: Record<string, unknown>) => {
+            if (request.proposal) {
+                const label = `proposal:${request.contract_type}`;
+                events.push(`call:${label}`);
+                return delayed({ proposal: { id: `prop-${String(request.contract_type).toLowerCase()}`, ask_price: '0.35' } }, label, 30);
+            }
+            events.push(`call:buy:${request.buy}`);
+            return delayed({ buy: { contract_id: `contract-${request.buy}`, buy_price: '0.35', buy_time: 1700000000 } }, `buy:${request.buy}`, 30);
+        });
+        installApi(send);
+
+        await purchaseDigitContractsBatch(hedgeLegs);
+
+        // The Low leg's proposal was SUBMITTED before the High leg's proposal
+        // resolved → both proposals fire together, never sequentially.
+        expect(events.indexOf('call:proposal:TICKLOW')).toBeLessThan(events.indexOf('resolved:proposal:TICKHIGH'));
+        // The Low leg's buy was SUBMITTED before the High leg's buy resolved →
+        // both buy requests go out together with no micro delays.
+        expect(events.indexOf('call:buy:prop-ticklow')).toBeLessThan(events.indexOf('resolved:buy:prop-tickhigh'));
+        // No buy is submitted until BOTH proposals are validated.
+        expect(events.indexOf('call:buy:prop-tickhigh')).toBeGreaterThan(events.indexOf('resolved:proposal:TICKLOW'));
+    });
+
+    it('rejects hedge legs with mismatched selected ticks before any request', async () => {
+        const send = jest.fn();
+        installApi(send);
+
+        const results = await purchaseDigitContractsBatch([
+            { ...hedgeLegs[0], selectedTick: 5 },
+            { ...hedgeLegs[1], selectedTick: 6 },
+        ]);
+
+        expect(send).not.toHaveBeenCalled();
+        expect(results.every(result => result.error?.includes('selected tick'))).toBe(true);
+    });
+
+    it('keeps the exact legacy symbol request shape for digit-contract hedge legs (regression)', async () => {
+        const send = jest.fn((request: Record<string, unknown>) => {
+            if (request.proposal) {
+                return Promise.resolve({ proposal: { id: `proposal-${request.contract_type}`, ask_price: '0.35' } });
+            }
+            return Promise.resolve({ buy: { contract_id: `contract-${request.buy}`, buy_price: '0.35' } });
+        });
+        installApi(send);
+
+        await purchaseDigitContractsBatch([
+            { symbol: 'R_100', currency: 'USD', stake: 0.35, contractType: 'DIGITUNDER', barrier: 4, duration: 1 },
+            { symbol: 'R_100', currency: 'USD', stake: 0.35, contractType: 'DIGITOVER', barrier: 5, duration: 1 },
+        ]);
+
+        const [underProposal] = send.mock.calls[0];
+        expect(underProposal).toEqual({
+            proposal: 1,
+            amount: 0.35,
+            basis: 'stake',
+            contract_type: 'DIGITUNDER',
+            currency: 'USD',
+            duration: 1,
+            duration_unit: 't',
+            symbol: 'R_100',
+            barrier: '4',
+        });
+        expect(underProposal.underlying_symbol).toBeUndefined();
+        expect(underProposal.selected_tick).toBeUndefined();
     });
 });
