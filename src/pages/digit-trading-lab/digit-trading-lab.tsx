@@ -4569,7 +4569,7 @@ const DigitTradingLabInner = () => {
         symbol: string,
         config: ContractTypeConfig,
     ): Promise<boolean> => {
-        if (ct === 'strategy_builder' || !config.entryPoint.enabled) return true;
+        if (ct === 'strategy_builder' || ct === 'high_low_tick' || !config.entryPoint.enabled) return true;
         const entry = config.entryPoint;
         const numericQuotes = quotesRef.current.map(Number).filter(Number.isFinite);
         const latestQuote = numericQuotes[numericQuotes.length - 1];
@@ -11571,9 +11571,11 @@ const MatchesDiffersPanel = ({ quotes, decimalPlaces, tickCount, barrier }: { qu
 // Each market row shows live data from the shared WebSocket connection:
 //   - Market Name / Symbol (from active_symbols metadata)
 //   - Current Live Price (per-market `ticks` subscription, forget-cleaned)
-//   - Live Barrier (ONLY for the active market, and ONLY when the Deriv
-//     proposal response actually provides one — never fabricated)
 //   - Connection status: LIVE / CONNECTING / OFFLINE
+//
+// TICKHIGH / TICKLOW contracts carry no barrier (the Deriv proposal
+// schema defines `selected_tick` for them, not `barrier`), so no barrier
+// is displayed anywhere on this card.
 //
 // Clicking a market switches the single authoritative active market via
 // the existing central stream, which unsubscribes the previous market.
@@ -11591,7 +11593,6 @@ type HighLowTickProposalInfo = {
     id: string | null;
     askPrice: number | null;
     payout: number | null;
-    barrier: string | null;
     error: string | null;
 };
 
@@ -11599,15 +11600,7 @@ const HIGH_LOW_TICK_EMPTY_PROPOSAL: HighLowTickProposalInfo = {
     id: null,
     askPrice: null,
     payout: null,
-    barrier: null,
     error: null,
-};
-
-const parseHighLowTickProposalBarrier = (proposal: any): string | null => {
-    const raw = proposal?.contract_details?.barrier ?? proposal?.barrier;
-    if (raw === undefined || raw === null || raw === '') return null;
-    const numeric = Number(raw);
-    return Number.isFinite(numeric) ? String(numeric) : String(raw);
 };
 
 const HighLowTickMarketsPanel: React.FC<{
@@ -11795,7 +11788,6 @@ const HighLowTickMarketsPanel: React.FC<{
                 id,
                 askPrice: Number(proposal?.ask_price) || null,
                 payout: Number(proposal?.payout) || null,
-                barrier: parseHighLowTickProposalBarrier(proposal),
                 error: null,
             });
         };
@@ -11830,7 +11822,9 @@ const HighLowTickMarketsPanel: React.FC<{
                     duration: config.purchaseDuration,
                     duration_unit: 't',
                     selected_tick: config.highLowTickSelectedTick,
-                    symbol: activeSymbol,
+                    // The Deriv options API names the market field
+                    // `underlying_symbol` and rejects a parallel `symbol`
+                    // property — send exactly one market field.
                     underlying_symbol: activeSymbol,
                     subscribe: 1,
                 });
@@ -11917,10 +11911,6 @@ const HighLowTickMarketsPanel: React.FC<{
                     <span className='dtl__hlt-proposal-label'>Payout</span>
                     <span className='dtl__hlt-proposal-value'>{proposalInfo.payout !== null ? proposalInfo.payout.toFixed(2) : '—'}</span>
                 </div>
-                <div className='dtl__hlt-proposal-item'>
-                    <span className='dtl__hlt-proposal-label'>Barrier</span>
-                    <span className='dtl__hlt-proposal-value'>{proposalInfo.barrier ?? '—'}</span>
-                </div>
             </div>
             {proposalInfo.error && (
                 <div className='dtl__hlt-proposal-error'>
@@ -11959,9 +11949,6 @@ const HighLowTickMarketsPanel: React.FC<{
                             </span>
                             <span className='dtl__hlt-market-price'>
                                 <span className='dtl__hlt-market-price-value'>Price: {formatPrice(price?.quote)}</span>
-                                <span className='dtl__hlt-market-barrier'>
-                                    Barrier: {isActive ? (proposalInfo.barrier ?? '—') : '—'}
-                                </span>
                             </span>
                             <span className={classNames('dtl__hlt-market-status', `dtl__hlt-market-status--${status}`)}>
                                 {isActive ? 'ACTIVE' : status === 'live' ? 'LIVE' : status === 'connecting' ? 'CONNECTING' : 'OFFLINE'}
@@ -11971,7 +11958,7 @@ const HighLowTickMarketsPanel: React.FC<{
                 })}
             </div>
             <Text size='xxs' color='less-prominent'>
-                Markets are filtered live by Deriv contract metadata. Price and status come from the shared tick stream; the barrier is shown only when the broker provides it for the active market.
+                Markets are filtered live by Deriv contract metadata. Price and status come from the shared tick stream.
             </Text>
         </CollapsibleCard>
     );
@@ -14996,7 +14983,10 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                 </div>
             </div>
 
-            {contractType !== 'strategy_builder' && contractType !== 'matches_tool' && contractType !== 'differs_tool' && contractType !== 'advanced_over_under_pro' && (
+            {/* High/Low Tick has no entry-point concept — the contract is a
+                pure tick-position prediction (selected_tick), so the fixed
+                entry-point editor is not rendered for it. */}
+            {contractType !== 'strategy_builder' && contractType !== 'matches_tool' && contractType !== 'differs_tool' && contractType !== 'advanced_over_under_pro' && contractType !== 'high_low_tick' && (
                 <FixedEntryPointEditor
                     contractType={contractType}
                     config={config}

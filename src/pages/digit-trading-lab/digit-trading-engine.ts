@@ -1771,11 +1771,15 @@ function makeProposalRequest(params: DigitContractPurchaseParams, subscribe = fa
         proposalReq.barrier = String(params.barrier);
     }
     // High/Low Tick (TICKHIGH / TICKLOW): send the selected tick position
-    // and the current-API underlying symbol field. `symbol` is kept as the
-    // application's established (backward-compatible) field so the shared
-    // request shape stays consistent with every other Trading Lab contract.
+    // and the current-API underlying symbol field. The Deriv options API
+    // (developers.deriv.com) names the market field `underlying_symbol` and
+    // rejects requests that also carry `symbol` ("Properties not allowed:
+    // symbol"), so `symbol` is removed for these contract types only. The
+    // shared compat layer maps `underlying_symbol` back to `symbol` on
+    // legacy sockets, keeping every other request byte-identical.
     if (isHighLowTickDerivType(params.contractType)) {
         proposalReq.underlying_symbol = params.symbol;
+        delete proposalReq.symbol;
         if (params.selectedTick !== undefined) {
             proposalReq.selected_tick = params.selectedTick;
         }

@@ -76,7 +76,7 @@ describe('Trading Lab High/Low Tick proposal payload', () => {
         };
     };
 
-    it('includes selected_tick, tick duration unit and underlying_symbol for TICKHIGH', async () => {
+    it('includes selected_tick, tick duration unit and underlying_symbol only for TICKHIGH', async () => {
         const send = jest.fn()
             .mockResolvedValueOnce({ proposal: { id: 'hlt-1', ask_price: '0.35' } })
             .mockResolvedValueOnce({ buy: { contract_id: 'hlt-contract-1', buy_price: '0.35' } });
@@ -92,6 +92,10 @@ describe('Trading Lab High/Low Tick proposal payload', () => {
             selectedTick: 5,
         });
 
+        // The Deriv options API names the market field `underlying_symbol`
+        // and rejects a parallel `symbol` property ("Properties not
+        // allowed: symbol"), so the request must carry exactly one market
+        // field for TICKHIGH / TICKLOW.
         expect(send.mock.calls[0][0]).toEqual({
             proposal: 1,
             amount: 0.35,
@@ -100,10 +104,10 @@ describe('Trading Lab High/Low Tick proposal payload', () => {
             currency: 'USD',
             duration: 10,
             duration_unit: 't',
-            symbol: 'R_100',
             underlying_symbol: 'R_100',
             selected_tick: 5,
         });
+        expect(send.mock.calls[0][0].symbol).toBeUndefined();
     });
 
     it('switches the proposal contract type when the user flips High to Low', async () => {
@@ -128,6 +132,7 @@ describe('Trading Lab High/Low Tick proposal payload', () => {
             selected_tick: 3,
             underlying_symbol: 'R_100',
         });
+        expect(send.mock.calls[0][0].symbol).toBeUndefined();
         expect(send.mock.calls[0][0].contract_type).not.toBe('TICKHIGH');
     });
 
