@@ -281,6 +281,14 @@ export interface ContractTypeConfig {
     trendScannerCandleConfirmation: boolean;
     trendScannerConfirmationCount: number;
     /**
+     * Separate confirmation timeframe — independent from the scanner
+     * (higher) timeframe. The scanner timeframe defines the trend via
+     * EMA/BB. The confirmation timeframe confirms that the lower-
+     * timeframe price action aligns with the higher-timeframe trend
+     * via completed candle confirmation. Default 1 minute.
+     */
+    trendScannerConfirmationTimeframe: '1m' | '5m' | '15m' | '30m' | '1h' | '4h';
+    /**
      * Auto Execute — when ON, the scanner automatically locks the
      * qualified market and purchases it. When the current contract
      * expires/settles, it unsubscribes from the old market and
@@ -468,12 +476,13 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     highLowTickHedgeCountdownValue: 5,
     highLowTickHedgeCountdownUnit: 's',
     trendScannerEnabled: false,
-    trendScannerTimeframe: '1m',
+    trendScannerTimeframe: '1h',
     trendScannerDirection: 'both',
     trendScannerEMA: true,
     trendScannerBB: true,
     trendScannerCandleConfirmation: true,
     trendScannerConfirmationCount: 3,
+    trendScannerConfirmationTimeframe: '1m',
     trendScannerAutoExecute: false,
 };
 
@@ -2384,12 +2393,13 @@ const mergeStoredConfig = (
         highLowTickHedgeCountdownUnit: (stored?.highLowTickHedgeCountdownUnit === 't' || stored?.highLowTickHedgeCountdownUnit === 'm' || stored?.highLowTickHedgeCountdownUnit === 'h')
             ? stored.highLowTickHedgeCountdownUnit : 's',
         trendScannerEnabled: stored?.trendScannerEnabled === true,
-        trendScannerTimeframe: (['1m', '5m', '15m', '30m', '1h', '4h'].includes(stored?.trendScannerTimeframe as string) ? stored?.trendScannerTimeframe : '1m') as '1m' | '5m' | '15m' | '30m' | '1h' | '4h',
+        trendScannerTimeframe: (['1m', '5m', '15m', '30m', '1h', '4h'].includes(stored?.trendScannerTimeframe as string) ? stored?.trendScannerTimeframe : '1h') as '1m' | '5m' | '15m' | '30m' | '1h' | '4h',
         trendScannerDirection: (stored?.trendScannerDirection === 'bullish' || stored?.trendScannerDirection === 'bearish') ? stored.trendScannerDirection : 'both',
         trendScannerEMA: stored?.trendScannerEMA !== false,
         trendScannerBB: stored?.trendScannerBB !== false,
         trendScannerCandleConfirmation: stored?.trendScannerCandleConfirmation !== false,
         trendScannerConfirmationCount: Math.max(1, Math.round(finiteStoredNumber(stored?.trendScannerConfirmationCount, 3))),
+        trendScannerConfirmationTimeframe: (['1m', '5m', '15m', '30m', '1h', '4h'].includes(stored?.trendScannerConfirmationTimeframe as string) ? stored?.trendScannerConfirmationTimeframe : '1m') as '1m' | '5m' | '15m' | '30m' | '1h' | '4h',
         trendScannerAutoExecute: stored?.trendScannerAutoExecute === true,
     };
 };

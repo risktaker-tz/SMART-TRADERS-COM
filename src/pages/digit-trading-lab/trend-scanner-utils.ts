@@ -31,6 +31,7 @@ export type TrendScannerConfig = {
     bbEnabled: boolean;
     candleConfirmation: boolean;
     confirmationCount: number;
+    confirmationTimeframe: TrendScannerTimeframe;
     emaPeriod: number;
     bbPeriod: number;
     bbDeviation: number;
@@ -81,12 +82,13 @@ export const TIMEFRAME_OPTIONS: { value: TrendScannerTimeframe; label: string }[
 
 export const DEFAULT_SCANNER_CONFIG: TrendScannerConfig = {
     enabled: false,
-    timeframe: '1m',
+    timeframe: '1h',
     direction: 'both',
     emaEnabled: true,
     bbEnabled: true,
     candleConfirmation: true,
     confirmationCount: 3,
+    confirmationTimeframe: '1m',
     emaPeriod: 14,
     bbPeriod: 20,
     bbDeviation: 2,
@@ -256,11 +258,18 @@ export function checkCandleConfirmation(
 }
 
 // ── Full qualification pipeline for a single market ──
+// Uses TWO separate candle datasets:
+//   1. Higher-timeframe candles (scanner timeframe) for EMA/BB trend definition
+//   2. Lower-timeframe candles (confirmation timeframe) for candle confirmation
+// The market qualifies only when BOTH phases pass: the higher timeframe
+// defines the trend direction, and the lower timeframe confirms it with
+// consecutive completed candles aligned with that direction.
 
 export function qualifyMarket(
     symbol: string,
     displayName: string,
-    candles: CandleData[],
+    higherTimeframeCandles: CandleData[],
+    lowerTimeframeCandles: CandleData[],
     config: TrendScannerConfig,
 ): MarketQualificationResult {
     const result: MarketQualificationResult = {
@@ -276,28 +285,27 @@ export function qualifyMarket(
         reason: '',
     };
 
-    // Need at least enough candles for indicators + confirmation
-    const minCandles = Math.max(
+    // ── Phase 1: Higher-timeframe trend definition (EMA/BB) ──
+    const minHigherCandles = Math.max(
         config.emaEnabled ? config.emaPeriod + 2 : 0,
         config.bbEnabled ? config.bbPeriod + 1 : 0,
-        config.candleConfirmation ? config.confirmationCount + 1 : 0,
         2,
     );
-    if (candles.length < minCandles) {
-        result.reason = 'Insufficient candle data';
+    if (higherTimeframeCandles.length < minHigherCandles) {
+        result.reason = 'Insufficient higher-timeframe candle data';
         return result;
     }
 
-    const completedCandles = getCompletedCandles(candles);
-    if (completedCandles.length === 0) {
-        result.reason = 'No completed candles';
+    const completedHigherCandles = getCompletedCandles(higherTimeframeCandles);
+    if (completedHigherCandles.length === 0) {
+        result.reason = 'No completed higher-timeframe candles';
         return result;
     }
 
-    // Step 1: EMA analysis
+    // Step 1: EMA analysis on higher timeframe
     let emaDir: 'bullish' | 'bearish' | 'neutral' = 'neutral';
     if (config.emaEnabled) {
-        const emaResult = analyzeEMA(completedCandles, config.emaPeriod);
+        const emaResult = analyzeEMA(completedHigherCandles, config.emaPeriod);
         result.emaState = emaResult.direction;
         emaDir = emaResult.direction;
         if (emaDir === 'neutral') {
@@ -306,10 +314,10 @@ export function qualifyMarket(
         }
     }
 
-    // Step 2: BB analysis
+    // Step 2: BB analysis on higher timeframe
     let bbDir: 'bullish' | 'bearish' | 'neutral' = 'neutral';
     if (config.bbEnabled) {
-        const bbResult = analyzeBB(completedCandles, config.bbPeriod, config.bbDeviation);
+        const bbResult = analyzeBB(completedHigherCandles, config.bbPeriod, config.bbDeviation);
         result.bbState = bbResult.direction;
         bbDir = bbResult.direction;
         if (bbDir === 'neutral') {
@@ -318,10 +326,9 @@ export function qualifyMarket(
         }
     }
 
-    // Step 3: EMA/BB confluence
+    // Step 3: EMA/BB confluence on higher timeframe
     let trendDirection: 'bullish' | 'bearish' | null = null;
     if (config.emaEnabled && config.bbEnabled) {
-        // Both must agree
         if (emaDir === bbDir && emaDir !== 'neutral') {
             trendDirection = emaDir;
         } else {
@@ -349,31 +356,40 @@ export function qualifyMarket(
         return result;
     }
 
-    // Step 5: Candle confirmation
+    // ── Phase 2: Lower-timeframe candle confirmation ──
+    // Uses the SEPARATE confirmation timeframe candles, not the
+    // higher-timeframe candles. The last N completed lower-timeframe
+    // candles must ALL align with the higher-timeframe trend direction.
     if (config.candleConfirmation) {
-        const confirmResult = checkCandleConfirmation(completedCandles, config.confirmationCount);
+        if (lowerTimeframeCandles.length < config.confirmationCount + 1) {
+            result.reason = 'Waiting for confirmation candle data';
+            return result;
+        }
+        const completedLowerCandles = getCompletedCandles(lowerTimeframeCandles);
+        if (completedLowerCandles.length < config.confirmationCount) {
+            result.reason = 'Waiting for candle confirmation';
+            return result;
+        }
+        const confirmResult = checkCandleConfirmation(completedLowerCandles, config.confirmationCount);
         result.candleConfirmation = confirmResult.result === 'pass-bullish' || confirmResult.result === 'pass-bearish' ? 'pass' : 'fail';
         result.candleCount = confirmResult.matchedCount;
         if (confirmResult.result !== 'pass-bullish' && confirmResult.result !== 'pass-bearish') {
-            result.reason = confirmResult.result === 'insufficient'
-                ? 'Waiting for candle confirmation'
-                : `Candle confirmation failed (${confirmResult.matchedCount}/${config.confirmationCount})`;
+            result.reason = `Candle confirmation failed (${confirmResult.matchedCount}/${config.confirmationCount})`;
             return result;
         }
-        // The candle direction must match the trend direction
+        // The lower-timeframe candle direction must match the higher-timeframe trend
         if (confirmResult.direction !== trendDirection) {
             result.candleConfirmation = 'fail';
-            result.reason = 'Candle direction mismatch';
+            result.reason = 'Lower timeframe does not align with higher timeframe';
             return result;
         }
     } else {
         result.candleConfirmation = 'skipped';
     }
 
-    // Step 6: Qualify!
+    // ── Qualified! ──
     result.qualified = true;
     result.direction = trendDirection;
-    // Strength: count how many indicators agree + candle confirmation
     let strength = 0;
     if (config.emaEnabled && result.emaState === trendDirection) strength += 1;
     if (config.bbEnabled && result.bbState === trendDirection) strength += 1;

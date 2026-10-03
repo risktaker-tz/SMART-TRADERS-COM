@@ -12005,6 +12005,7 @@ const AutoMarketTrendScanner: React.FC<{
         bbEnabled: config.trendScannerBB,
         candleConfirmation: config.trendScannerCandleConfirmation,
         confirmationCount: config.trendScannerConfirmationCount,
+        confirmationTimeframe: config.trendScannerConfirmationTimeframe,
         emaPeriod: 14,
         bbPeriod: 20,
         bbDeviation: 2,
@@ -12033,7 +12034,8 @@ const AutoMarketTrendScanner: React.FC<{
     useEffect(() => {
         if (!config.trendScannerEnabled || !markets.length) return;
         if (scanInProgressRef.current) return;
-        const granularity = TIMEFRAME_GRANULARITIES[scannerConfig.timeframe];
+        const higherGranularity = TIMEFRAME_GRANULARITIES[scannerConfig.timeframe];
+        const lowerGranularity = TIMEFRAME_GRANULARITIES[scannerConfig.confirmationTimeframe];
         const generation = ++scanGenerationRef.current;
         scanInProgressRef.current = true;
         setScannerStatus('scanning');
@@ -12044,13 +12046,13 @@ const AutoMarketTrendScanner: React.FC<{
                 const batch = markets.slice(i, Math.min(i + concurrency, markets.length));
                 const batchResults = await Promise.allSettled(
                     batch.map(async market => {
-                        const candles = await fetchCandlesForScanner(
-                            api_base.api,
-                            market.symbol,
-                            granularity,
-                            100,
-                        );
-                        return qualifyMarket(market.symbol, market.display_name, candles, scannerConfig);
+                        // Fetch BOTH timeframes: higher for EMA/BB trend,
+                        // lower for candle confirmation.
+                        const [higherCandles, lowerCandles] = await Promise.all([
+                            fetchCandlesForScanner(api_base.api, market.symbol, higherGranularity, 100),
+                            fetchCandlesForScanner(api_base.api, market.symbol, lowerGranularity, 50),
+                        ]);
+                        return qualifyMarket(market.symbol, market.display_name, higherCandles, lowerCandles, scannerConfig);
                     }),
                 );
                 for (const settled of batchResults) {
@@ -12063,7 +12065,8 @@ const AutoMarketTrendScanner: React.FC<{
             setSelectedResult(best);
             setScannerStatus(best ? 'qualified' : 'no-qualified');
             // Auto-switch to the selected market if it's different from current
-            if (best && best.symbol !== selectedMarketSymbol && !isRunning) {
+            // (only when NOT auto-executing — auto-execute handles its own switch)
+            if (best && best.symbol !== selectedMarketSymbol && !isRunning && !config.trendScannerAutoExecute) {
                 onSelectMarket(best.symbol);
             }
             scanInProgressRef.current = false;
@@ -12076,18 +12079,26 @@ const AutoMarketTrendScanner: React.FC<{
         config.trendScannerBB,
         config.trendScannerCandleConfirmation,
         config.trendScannerConfirmationCount,
+        config.trendScannerConfirmationTimeframe,
+        config.trendScannerAutoExecute,
         markets,
     ]);
 
-    // Re-scan every 30 seconds when enabled
+    // Re-scan every 30 seconds when enabled.
+    // When auto-execute is ON and the bot is actively running, skip the
+    // periodic re-scan — the bot should continue on the locked market
+    // without unnecessary market-selection analysis. The next re-check
+    // happens after the trade settles (the auto-execute effect re-fires
+    // when isRunning transitions to false).
     useEffect(() => {
         if (!config.trendScannerEnabled) return;
         const interval = setInterval(() => {
-            // Force re-scan by bumping an internal trigger
-            // The scan effect will fire because markets is already loaded
+            // Skip re-scan while auto-executing and bot is running
+            if (config.trendScannerAutoExecute && isRunning) return;
             scanInProgressRef.current = false;
             setScannerStatus('scanning');
-            const granularity = TIMEFRAME_GRANULARITIES[scannerConfig.timeframe];
+            const higherGranularity = TIMEFRAME_GRANULARITIES[scannerConfig.timeframe];
+            const lowerGranularity = TIMEFRAME_GRANULARITIES[scannerConfig.confirmationTimeframe];
             const generation = ++scanGenerationRef.current;
             (async () => {
                 const results: MarketQualificationResult[] = [];
@@ -12096,13 +12107,11 @@ const AutoMarketTrendScanner: React.FC<{
                     const batch = markets.slice(i, Math.min(i + concurrency, markets.length));
                     const batchResults = await Promise.allSettled(
                         batch.map(async market => {
-                            const candles = await fetchCandlesForScanner(
-                                api_base.api,
-                                market.symbol,
-                                granularity,
-                                100,
-                            );
-                            return qualifyMarket(market.symbol, market.display_name, candles, scannerConfig);
+                            const [higherCandles, lowerCandles] = await Promise.all([
+                                fetchCandlesForScanner(api_base.api, market.symbol, higherGranularity, 100),
+                                fetchCandlesForScanner(api_base.api, market.symbol, lowerGranularity, 50),
+                            ]);
+                            return qualifyMarket(market.symbol, market.display_name, higherCandles, lowerCandles, scannerConfig);
                         }),
                     );
                     for (const settled of batchResults) {
@@ -12114,16 +12123,18 @@ const AutoMarketTrendScanner: React.FC<{
                 const best = rankAndSelectMarket(results);
                 setSelectedResult(best);
                 setScannerStatus(best ? 'qualified' : 'no-qualified');
-                if (best && best.symbol !== selectedMarketSymbol && !isRunning) {
+                if (best && best.symbol !== selectedMarketSymbol && !isRunning && !config.trendScannerAutoExecute) {
                     onSelectMarket(best.symbol);
                 }
                 scanInProgressRef.current = false;
             })();
         }, 30000);
         return () => clearInterval(interval);
-    }, [config.trendScannerEnabled, markets, scannerConfig.timeframe, scannerConfig.direction,
+    }, [config.trendScannerEnabled, config.trendScannerAutoExecute, markets,
+        scannerConfig.timeframe, scannerConfig.direction,
         scannerConfig.emaEnabled, scannerConfig.bbEnabled, scannerConfig.candleConfirmation,
-        scannerConfig.confirmationCount, selectedMarketSymbol, isRunning]);
+        scannerConfig.confirmationCount, scannerConfig.confirmationTimeframe,
+        selectedMarketSymbol, isRunning]);
 
     // ── Auto Execute: when ON and a qualified market is found, automatically
     // switch to it and start trading. When the current contract settles and
@@ -12215,11 +12226,18 @@ const AutoMarketTrendScanner: React.FC<{
             {config.trendScannerEnabled && (
                 <div className='dtl__matches-scanner-controls'>
                     <DropdownField
-                        label='Scanner Timeframe'
-                        hint='Candle timeframe for trend analysis. Independent of chart timeframe.'
+                        label='Scanner Timeframe (Trend)'
+                        hint='Higher timeframe for EMA/BB trend definition. Default 1 Hour.'
                         value={config.trendScannerTimeframe}
                         options={TIMEFRAME_OPTIONS}
                         onChange={value => onConfigChange({ trendScannerTimeframe: value as '1m' | '5m' | '15m' | '30m' | '1h' | '4h' })}
+                    />
+                    <DropdownField
+                        label='Confirmation Timeframe'
+                        hint='Lower timeframe for candle confirmation. Must align with the higher timeframe trend. Default 1 Minute.'
+                        value={config.trendScannerConfirmationTimeframe}
+                        options={TIMEFRAME_OPTIONS}
+                        onChange={value => onConfigChange({ trendScannerConfirmationTimeframe: value as '1m' | '5m' | '15m' | '30m' | '1h' | '4h' })}
                     />
                     <DropdownField
                         label='Trend Direction'
