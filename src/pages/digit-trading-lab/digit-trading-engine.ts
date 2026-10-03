@@ -30,7 +30,7 @@ export type DigitContractType =
     | 'even_odd' | 'even_odd_tool' | 'gap_pattern_ranking'
     | 'matches_differs' | 'matches_tool' | 'differs_tool'
     | 'rise_fall' | 'rise_fall_tool' | 'only_ups_downs' | 'strategy_builder'
-    | 'advanced_over_under_pro';
+    | 'advanced_over_under_pro' | 'high_low_tick';
 export type MmType = 'none' | 'martingale' | 'add' | 'percentage' | 'compound_win' | 'compound_loss' | 'cwr';
 export type CwrRecoveryMode = 'none' | 'martingale' | 'add_fixed' | 'percentage_balance';
 export type TickSpeed = 'normal' | 'medium' | 'fast';
@@ -79,7 +79,7 @@ export type PurchaseTimingUnit = DurationUnit; // reuse same units (t/s/m/h/d)
 export type ActivationTrigger = 'loss' | 'win' | 'recovery_win' | 'drawdown' | 'total_trades' | 'profit_target';
 export type ResetStakeTrigger = 'win' | 'loss' | 'profit_gte';
 export type ResetStakeProfitMode = 'base_stake' | 'custom';
-export type PredictionSide = 'over' | 'under' | 'even' | 'odd' | 'matches' | 'differs' | 'rise' | 'fall' | 'only_ups' | 'only_downs';
+export type PredictionSide = 'over' | 'under' | 'even' | 'odd' | 'matches' | 'differs' | 'rise' | 'fall' | 'only_ups' | 'only_downs' | 'tick_high' | 'tick_low';
 export type StakeMode = 'fixed' | 'percentage';
 export type EntryCondition = 'none' | 'second_least_to_least';
 export type EntryConditionMarket = string; // symbol like 'R_100' or '__auto__'
@@ -240,6 +240,13 @@ export interface ContractTypeConfig {
     purchaseTimingMode: PurchaseTimingMode;
     purchaseTimingValue: number;
     purchaseTimingUnit: PurchaseTimingUnit;
+    // ─── High/Low Tick Tool ───
+    // TICKHIGH / TICKLOW contract: the user predicts which future tick
+    // (by position, 1-based) will contain the highest (TICKHIGH) or lowest
+    // (TICKLOW) value within the contract's tick duration window. The
+    // selected tick is a contract parameter, NOT the duration — the two
+    // must never be mapped onto one another.
+    highLowTickSelectedTick: number;
 }
 
 export interface StrategyMarketSupport {
@@ -409,6 +416,8 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     purchaseTimingMode: 'beginning',
     purchaseTimingValue: 1,
     purchaseTimingUnit: 'm',
+    // High/Low Tick Tool defaults — 10-tick window with tick 5 selected.
+    highLowTickSelectedTick: 5,
 };
 
 export const hasExecutionPrediction = (
@@ -458,7 +467,28 @@ const PREDICTION_TO_CONTRACT: Record<PredictionSide, string> = {
     fall: 'PUT',
     only_ups: 'RUNHIGH',
     only_downs: 'RUNLOW',
+    tick_high: 'TICKHIGH',
+    tick_low: 'TICKLOW',
 };
+
+// ───────────── High/Low Tick contract helpers ─────────────
+// High/Low Tick maps EXCLUSIVELY to the official Deriv contract types
+// TICKHIGH (High) and TICKLOW (Low). It must never be confused with
+// Rise/Fall (CALL/PUT — price vs entry) or Higher/Lower (barrier-based).
+export const HIGH_LOW_TICK_DERIV_TYPES = new Set(['TICKHIGH', 'TICKLOW']);
+
+export const isHighLowTickDerivType = (contractType: string): boolean =>
+    HIGH_LOW_TICK_DERIV_TYPES.has(contractType);
+
+/**
+ * Validate a High/Low Tick selection: the selected tick must be a positive
+ * integer tick position inside the contract's tick-duration window
+ * (1 ≤ selectedTick ≤ duration). The duration window comes from the shared
+ * tick-duration control; the Deriv proposal API remains the authoritative
+ * validator for any additional per-market constraints.
+ */
+export const isHighLowTickSelectionValid = (selectedTick: number, duration: number): boolean =>
+    Number.isInteger(selectedTick) && selectedTick >= 1 && Number.isInteger(duration) && duration >= 1 && selectedTick <= duration;
 
 const NEEDS_BARRIER = new Set<string>(['DIGITOVER', 'DIGITUNDER', 'DIGITMATCH', 'DIGITDIFF']);
 
@@ -1600,6 +1630,49 @@ export function getLastDigitForSymbol(quote: number | string, symbol: string): n
     return Number.isInteger(digit) ? digit : null;
 }
 
+let highLowTickMarketsCacheKey = '';
+let highLowTickMarketsCache: { symbol: string; display_name: string }[] = [];
+let highLowTickMarketsPromise: Promise<{ symbol: string; display_name: string }[]> | null = null;
+
+/**
+ * Discover every market that currently supports the High/Low Tick contract
+ * (TICKHIGH / TICKLOW), per the live `contracts_for` metadata. Reuses the
+ * shared `resolveMarketCandidates` + `getMarketContractTypes` cache — no
+ * second contract-metadata cache is created. The Deriv metadata is the
+ * source of truth: markets that do not report TICKHIGH/TICKLOW support are
+ * excluded and must not be presented as tradable for this contract.
+ */
+export async function discoverHighLowTickMarkets(): Promise<{ symbol: string; display_name: string }[]> {
+    const candidates = await resolveMarketCandidates();
+    const cacheKey = candidates.map(market => market.symbol).sort().join('|');
+    if (cacheKey === highLowTickMarketsCacheKey && highLowTickMarketsCache.length) return highLowTickMarketsCache;
+    if (highLowTickMarketsPromise && cacheKey === highLowTickMarketsCacheKey) return highLowTickMarketsPromise;
+
+    highLowTickMarketsCacheKey = cacheKey;
+    highLowTickMarketsPromise = (async () => {
+        const supported: { symbol: string; display_name: string }[] = [];
+        const concurrency = 6;
+
+        for (let index = 0; index < candidates.length; index += concurrency) {
+            const batch = candidates.slice(index, index + concurrency);
+            const results = await Promise.all(batch.map(async market => {
+                const types = new Set(await getMarketContractTypes(market.symbol));
+                return types.has('TICKHIGH') || types.has('TICKLOW') ? market : null;
+            }));
+            supported.push(...results.filter((market): market is { symbol: string; display_name: string } => Boolean(market)));
+        }
+
+        highLowTickMarketsCache = supported;
+        return supported;
+    })();
+
+    try {
+        return await highLowTickMarketsPromise;
+    } finally {
+        highLowTickMarketsPromise = null;
+    }
+}
+
 // ───────────── Core: Purchase a digit contract ─────────────
 // Uses the standard proposal → buy flow (same as normal bots) for reliability.
 // Direct parameter buying can fail for certain contract_type + duration combos.
@@ -1611,6 +1684,8 @@ export interface DigitContractPurchaseParams {
     barrier?: number;
     duration: number;
     durationUnit?: DurationUnit;
+    /** [High/Low Tick only] The future tick position (1-based) predicted to hold the highest (TICKHIGH) or lowest (TICKLOW) value. */
+    selectedTick?: number;
 }
 
 export interface DigitContractPurchaseResult {
@@ -1677,6 +1752,7 @@ export function getHotProposalKey(params: DigitContractPurchaseParams): string {
         params.barrier ?? '',
         params.duration,
         params.durationUnit || 't',
+        params.selectedTick ?? '',
     ].join('|');
 }
 
@@ -1693,6 +1769,16 @@ function makeProposalRequest(params: DigitContractPurchaseParams, subscribe = fa
     };
     if (NEEDS_BARRIER.has(params.contractType) && params.barrier !== undefined) {
         proposalReq.barrier = String(params.barrier);
+    }
+    // High/Low Tick (TICKHIGH / TICKLOW): send the selected tick position
+    // and the current-API underlying symbol field. `symbol` is kept as the
+    // application's established (backward-compatible) field so the shared
+    // request shape stays consistent with every other Trading Lab contract.
+    if (isHighLowTickDerivType(params.contractType)) {
+        proposalReq.underlying_symbol = params.symbol;
+        if (params.selectedTick !== undefined) {
+            proposalReq.selected_tick = params.selectedTick;
+        }
     }
     if (subscribe) proposalReq.subscribe = 1;
     return proposalReq;
@@ -2143,6 +2229,11 @@ const mergeStoredConfig = (
         gapPatternGap2Max: Math.max(0, finiteStoredNumber(stored?.gapPatternGap2Max, 0.20)),
         gapPatternGap3Max: Math.max(0, finiteStoredNumber(stored?.gapPatternGap3Max, 0.30)),
         gapPatternGap4Max: Math.max(0, finiteStoredNumber(stored?.gapPatternGap4Max, 0.30)),
+        // High/Low Tick — the selected tick is a positive 1-based tick
+        // position inside the tick-duration window. Cross-window validity
+        // (selectedTick ≤ duration) is enforced by the trade-time check
+        // `isHighLowTickSelectionValid` and the proposal error handling.
+        highLowTickSelectedTick: Math.max(1, Math.round(finiteStoredNumber(stored?.highLowTickSelectedTick, defaults.highLowTickSelectedTick ?? 5))),
     };
 };
 
@@ -2216,6 +2307,12 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 3 }),
             rise_fall_tool: mergeStoredConfig(undefined, { purchaseDuration: 1, durationUnit: 'm' }),
             only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
+            high_low_tick: mergeStoredConfig(undefined, {
+                prediction: 'tick_high',
+                purchaseDuration: 10,
+                durationUnit: 't',
+                highLowTickSelectedTick: 5,
+            }),
             strategy_builder: mergeStoredConfig(),
         };
         const parsed = JSON.parse(raw) as StoredConfig;
@@ -2250,6 +2347,17 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             rise_fall: mergeStoredConfig(parsed.rise_fall, { purchaseDuration: 3 }),
             rise_fall_tool: { ...mergeStoredConfig(parsed.rise_fall_tool, { purchaseDuration: 1, durationUnit: 'm' }), purchaseDuration: 1, durationUnit: 'm' as DurationUnit },
             only_ups_downs: mergeStoredConfig(parsed.only_ups_downs, { purchaseDuration: 2 }),
+            // High/Low Tick is a tick-duration contract: durationUnit is
+            // always forced to 't' (never seconds/minutes), mirroring how
+            // rise_fall_tool pins its own unit after the merge.
+            high_low_tick: {
+                ...mergeStoredConfig(parsed.high_low_tick, {
+                    prediction: 'tick_high',
+                    purchaseDuration: 10,
+                    highLowTickSelectedTick: 5,
+                }),
+                durationUnit: 't' as DurationUnit,
+            },
             strategy_builder: mergeStoredConfig(parsed.strategy_builder),
         };
     } catch {
@@ -2284,6 +2392,12 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             rise_fall: mergeStoredConfig(undefined, { purchaseDuration: 3 }),
             rise_fall_tool: mergeStoredConfig(undefined, { purchaseDuration: 1, durationUnit: 'm' }),
             only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
+            high_low_tick: mergeStoredConfig(undefined, {
+                prediction: 'tick_high',
+                purchaseDuration: 10,
+                durationUnit: 't',
+                highLowTickSelectedTick: 5,
+            }),
             strategy_builder: mergeStoredConfig(),
         };
     }

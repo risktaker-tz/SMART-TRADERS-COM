@@ -53,6 +53,7 @@ import {
     DigitContractType,
     DigitDistributionSnapshot,
     discoverDigitMarkets,
+    discoverHighLowTickMarkets,
     discoverStrategyMarkets,
     DURATION_UNIT_OPTIONS,
     DurationUnit,
@@ -79,6 +80,8 @@ import {
     getSettlementPollInterval,
     getTickDelay,
     isContinuousExecutionMode,
+    isHighLowTickDerivType,
+    isHighLowTickSelectionValid,
     isPurchaseBlocked,
     loadAllConfigs,
     MM_TYPE_OPTIONS,
@@ -716,6 +719,7 @@ const DigitTradingLabInner = () => {
         only_ups_downs: { expiryEpoch: null, isTicks: true },
         strategy_builder: { expiryEpoch: null, isTicks: true },
         advanced_over_under_pro: { expiryEpoch: null, isTicks: true },
+        high_low_tick: { expiryEpoch: null, isTicks: true },
     });
     // Force re-render every second for countdown by ticking a dummy state off server_time
     const [, setCountdownTick] = useState(0);
@@ -801,6 +805,7 @@ const DigitTradingLabInner = () => {
         only_ups_downs: { ...DEFAULT_SESSION },
         strategy_builder: { ...DEFAULT_SESSION },
         advanced_over_under_pro: { ...DEFAULT_SESSION },
+        high_low_tick: { ...DEFAULT_SESSION },
     });
 
     // ── Refs to avoid stale closures ──
@@ -831,6 +836,7 @@ const DigitTradingLabInner = () => {
         only_ups_downs: -1,
         strategy_builder: -1,
         advanced_over_under_pro: -1,
+        high_low_tick: -1,
     });
     const fastTriggerRevisionRef = useRef<Record<DigitContractType, number>>({
         over_under: 0,
@@ -846,6 +852,7 @@ const DigitTradingLabInner = () => {
         only_ups_downs: 0,
         strategy_builder: 0,
         advanced_over_under_pro: 0,
+        high_low_tick: 0,
     });
     const fixedEntrySmartStateRef = useRef<Partial<Record<DigitContractType, FixedEntrySmartState>>>({});
     const fixedEntryManualRevisionRef = useRef<Partial<Record<DigitContractType, number>>>({});
@@ -875,6 +882,7 @@ const DigitTradingLabInner = () => {
         only_ups_downs: false,
         strategy_builder: false,
         advanced_over_under_pro: false,
+        high_low_tick: false,
     });
     const continuousRecoveryAnalysisPendingRef = useRef<Record<DigitContractType, boolean>>({
         over_under: false,
@@ -890,6 +898,7 @@ const DigitTradingLabInner = () => {
         only_ups_downs: false,
         strategy_builder: false,
         advanced_over_under_pro: false,
+        high_low_tick: false,
     });
     const continuousRecoveryAnalysisRevisionRef = useRef<Record<DigitContractType, number>>({
         over_under: -1,
@@ -905,6 +914,7 @@ const DigitTradingLabInner = () => {
         only_ups_downs: -1,
         strategy_builder: -1,
         advanced_over_under_pro: -1,
+        high_low_tick: -1,
     });
     const continuousStrategyExecutionRef = useRef<ContinuousStrategyExecution | null>(null);
     // Incremented on stay-on-winner loss to force the scanner useEffect to restart
@@ -934,6 +944,7 @@ const DigitTradingLabInner = () => {
         only_ups_downs: 0,
         strategy_builder: 0,
         advanced_over_under_pro: 0,
+        high_low_tick: 0,
     });
     const strategyNextEligibleAtRef = useRef<Record<string, number>>({});
     const strategyLastTradeTickRef = useRef<Record<string, number>>({});
@@ -1000,6 +1011,7 @@ const DigitTradingLabInner = () => {
         even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
         advanced_over_under_pro: null,
+        high_low_tick: null,
     });
 
     // Running loop refs per contract type
@@ -1011,6 +1023,7 @@ const DigitTradingLabInner = () => {
         even_odd: false, matches_differs: false, matches_tool: false, differs_tool: false, rise_fall: false, rise_fall_tool: false, only_ups_downs: false,
         strategy_builder: false,
         advanced_over_under_pro: false,
+        high_low_tick: false,
     });
 
     const runGenerationRef = useRef<Record<DigitContractType, number>>({
@@ -1021,6 +1034,7 @@ const DigitTradingLabInner = () => {
         even_odd: 0, matches_differs: 0, matches_tool: 0, differs_tool: 0, rise_fall: 0, rise_fall_tool: 0, only_ups_downs: 0,
         strategy_builder: 0,
         advanced_over_under_pro: 0,
+        high_low_tick: 0,
     });
     const runSequenceRef = useRef(0);
     const runContextRef = useRef<Record<DigitContractType, TradingLabRunContext | null>>({
@@ -1031,6 +1045,7 @@ const DigitTradingLabInner = () => {
         even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
         advanced_over_under_pro: null,
+        high_low_tick: null,
     });
     const isRunActive = useCallback((ct: DigitContractType, generation: number, runId?: string) => {
         const context = runContextRef.current[ct];
@@ -1047,6 +1062,7 @@ const DigitTradingLabInner = () => {
         even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
         advanced_over_under_pro: null,
+        high_low_tick: null,
     });
     const nextTradeDueAtRef = useRef<Record<DigitContractType, number | null>>({
         over_under: null,
@@ -1056,6 +1072,7 @@ const DigitTradingLabInner = () => {
         even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
         advanced_over_under_pro: null,
+        high_low_tick: null,
     });
     const runIntervalsRef = useRef<Record<DigitContractType, Set<ReturnType<typeof setInterval>>>>({
         over_under: new Set(),
@@ -1065,6 +1082,7 @@ const DigitTradingLabInner = () => {
         even_odd: new Set(), matches_differs: new Set(), matches_tool: new Set(), differs_tool: new Set(), rise_fall: new Set(), rise_fall_tool: new Set(),
         only_ups_downs: new Set(), strategy_builder: new Set(),
         advanced_over_under_pro: new Set(),
+        high_low_tick: new Set(),
     });
 
     const fireTradeRef = useRef<(ct: DigitContractType, generation: number) => void>(() => {});
@@ -1099,6 +1117,7 @@ const DigitTradingLabInner = () => {
         even_odd: false, matches_differs: false, matches_tool: false, differs_tool: false, rise_fall: false, rise_fall_tool: false, only_ups_downs: false,
         strategy_builder: false,
         advanced_over_under_pro: false,
+        high_low_tick: false,
     });
     const purchaseInFlightRunIdRef = useRef<Record<DigitContractType, string | null>>({
         over_under: null,
@@ -1108,6 +1127,7 @@ const DigitTradingLabInner = () => {
         even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
         advanced_over_under_pro: null,
+        high_low_tick: null,
     });
 
     // Fast mode is driven by fresh websocket quotes. Each quote may open at
@@ -1143,6 +1163,7 @@ const DigitTradingLabInner = () => {
         even_odd: null, matches_differs: null, matches_tool: null, differs_tool: null, rise_fall: null, rise_fall_tool: null, only_ups_downs: null,
         strategy_builder: null,
         advanced_over_under_pro: null,
+        high_low_tick: null,
     });
     // For auto-mode: stores the resolved { symbol, barrier } when condition triggers
     const autoConditionResultRef = useRef<{ symbol: string; barrier: number } | null>(null);
@@ -3436,6 +3457,23 @@ const DigitTradingLabInner = () => {
     // scanner is always fresh and accurate.
     selectOupScannerMarketRef.current = selectOupScannerMarket;
 
+    // High/Low Tick — supported-market card selection. Selecting a market
+    // from the card switches the single authoritative active market through
+    // the existing central stream (chart_store.onSymbolChange unsubscribes
+    // the previous market and subscribes the new one). The High/Low Tick
+    // proposal subscription rebuilds itself off the new symbol, so a stale
+    // proposal from the previous market can never be used to buy the new
+    // one. Trade settings (direction, selected tick, duration, stake, MM)
+    // are intentionally left untouched.
+    const selectHighLowTickMarket = useCallback((symbol: string) => {
+        if (runningLoopRef.current.high_low_tick) return;
+        if (!symbol || symbol === selectedMarketSymbolRef.current) return;
+        manualSymbolRef.current = symbol;
+        selectedMarketSymbolRef.current = symbol;
+        setSelectedMarketSymbol(symbol);
+        chart_store?.onSymbolChange(symbol);
+    }, [chart_store]);
+
     const selectOverUnderScannerResult = useCallback(
         (result: OverUnderScannerResult) => {
             if (configsRef.current.over_under_tool.overUnderAutoPurchase) return;
@@ -5019,6 +5057,23 @@ const DigitTradingLabInner = () => {
             tradeDurationUnit = config.durationUnit;
         }
 
+        // High/Low Tick (TICKHIGH / TICKLOW) — a tick-duration contract.
+        // The duration is ALWAYS in ticks (never seconds/minutes) and the
+        // selected tick must be a valid 1-based position inside the duration
+        // window. Invalid selections never reach the Deriv proposal API;
+        // they surface through the existing error notification path so no
+        // malformed request is sent.
+        if (ct === 'high_low_tick') {
+            tradeDurationUnit = 't';
+            if (!isHighLowTickSelectionValid(config.highLowTickSelectedTick, tradeDuration)) {
+                if (!isFast) scheduleTrade(ct, generation, 250);
+                emitError(
+                    `High/Low Tick: the selected tick (${config.highLowTickSelectedTick}) must be between 1 and the duration (${tradeDuration} ticks).`,
+                );
+                return;
+            }
+        }
+
         if (ct === 'matches_tool') {
             if (matchesSequenceAttemptsRef.current >= Math.max(1, config.matchesMaximumRuns)) return;
             const lockedPlan = isContinuous ? matchesSequencePlanRef.current : null;
@@ -5823,6 +5878,10 @@ const DigitTradingLabInner = () => {
                 barrier: needsBarrier ? currentBarrier : undefined,
                 duration: tradeDuration,
                 durationUnit: tradeDurationUnit,
+                // High/Low Tick: the predicted highest/lowest tick position.
+                // Only sent for TICKHIGH / TICKLOW — every other contract
+                // keeps its exact existing request shape.
+                selectedTick: ct === 'high_low_tick' ? config.highLowTickSelectedTick : undefined,
             }, {
                 shouldContinue: () => isRunActive(ct, generation, runId),
                 signal: runContext.controller.signal,
@@ -6035,7 +6094,15 @@ const DigitTradingLabInner = () => {
         }
 
         // ── Build human-readable longcode for journal + summary ──
-        const predictionLabel = prediction.charAt(0).toUpperCase() + prediction.slice(1).replace(/_/g, ' ');
+        // High/Low Tick reads as "High Tick — tick 5" / "Low Tick — tick 3"
+        // in the trade history so the selected tick is always identifiable.
+        const isHighLowTickTrade = isHighLowTickDerivType(derivType);
+        const predictionLabel = isHighLowTickTrade
+            ? (derivType === 'TICKHIGH' ? 'High Tick' : 'Low Tick')
+            : prediction.charAt(0).toUpperCase() + prediction.slice(1).replace(/_/g, ' ');
+        const selectedTickText = isHighLowTickTrade && ct === 'high_low_tick'
+            ? ` — tick ${config.highLowTickSelectedTick}`
+            : '';
         const isRankedBarrier = rankedBarrierResolved && (
             triggeredStrategy?.actionBarrierMode === 'ranked'
             || (barrierModeRef.current === 'ranked' && (ct === 'over_under' || ct === 'matches_differs'))
@@ -6059,7 +6126,7 @@ const DigitTradingLabInner = () => {
             : ct === 'matches_differs' && config.entryCondition !== 'none'
                 ? config.entryConditionMarket === '__auto__' ? ' — Auto Scan trigger' : ' — Entry condition trigger'
                 : '';
-        const longcode = `${predictionLabel}${barrierText} on ${marketName} with ${durationText} duration${conditionText}`;
+        const longcode = `${predictionLabel}${barrierText}${selectedTickText} on ${marketName} with ${durationText} duration${conditionText}`;
         const buyTransactionId = result.transaction_ids?.buy;
 
         if (ct === 'strategy_builder' && triggeredStrategy) {
@@ -8675,6 +8742,37 @@ const DigitTradingLabInner = () => {
                             panelColor='#f59e0b'
                             contractInfo={activeContractRef.current.only_ups_downs}
                             serverTimeEpoch={serverTimeEpoch}
+                        />
+                    </>
+                )}
+                {contractType === 'high_low_tick' && (
+                    <>
+                        <HighLowTickMarketsPanel
+                            config={configs.high_low_tick}
+                            selectedMarketSymbol={selectedMarketSymbol}
+                            isRunning={sessions.high_low_tick.isRunning}
+                            currency={currentCurrency}
+                            onSelectMarket={selectHighLowTickMarket}
+                        />
+                        <TradingPanel
+                            contractType='high_low_tick'
+                            config={configs.high_low_tick}
+                            session={sessions.high_low_tick}
+                            updateConfig={updateConfig}
+                            startTrading={startTrading}
+                            stopTrading={stopTrading}
+                            resetSession={resetSession}
+                            predictionOptions={[
+                                { value: 'tick_high' as PredictionSide, label: 'High' },
+                                { value: 'tick_low' as PredictionSide, label: 'Low' },
+                            ]}
+                            panelLabel='High/Low Tick'
+                            panelColor='#14b8a6'
+                            contractInfo={activeContractRef.current.high_low_tick}
+                            serverTimeEpoch={serverTimeEpoch}
+                            canStart={Boolean(configs.high_low_tick.prediction)
+                                && isHighLowTickSelectionValid(configs.high_low_tick.highLowTickSelectedTick, configs.high_low_tick.purchaseDuration)}
+                            startHint='Choose High or Low and a valid selected tick'
                         />
                     </>
                 )}
@@ -11461,6 +11559,420 @@ const MatchesDiffersPanel = ({ quotes, decimalPlaces, tickCount, barrier }: { qu
                 { label: `Matches ${barrier}`, theoretical: `${data.theoreticalMatches.toFixed(1)}%`, observed: `${data.matchesPct.toFixed(1)}%`, observedColor: data.matchesPct >= data.theoreticalMatches ? '#22c55e' : '#f87171' },
                 { label: `Differs ${barrier}`, theoretical: `${data.theoreticalDiffers.toFixed(1)}%`, observed: `${data.differsPct.toFixed(1)}%`, observedColor: data.differsPct >= data.theoreticalDiffers ? '#22c55e' : '#f87171' },
             ]} />
+        </CollapsibleCard>
+    );
+};
+
+// --------------- High/Low Tick Supported Markets Panel ---------------
+// Dedicated card for the High/Low Tick contract. Dynamically lists every
+// market the live Deriv `contracts_for` metadata reports as supporting
+// TICKHIGH / TICKLOW — never a hard-coded copy of another tool's list.
+//
+// Each market row shows live data from the shared WebSocket connection:
+//   - Market Name / Symbol (from active_symbols metadata)
+//   - Current Live Price (per-market `ticks` subscription, forget-cleaned)
+//   - Live Barrier (ONLY for the active market, and ONLY when the Deriv
+//     proposal response actually provides one — never fabricated)
+//   - Connection status: LIVE / CONNECTING / OFFLINE
+//
+// Clicking a market switches the single authoritative active market via
+// the existing central stream, which unsubscribes the previous market.
+// The live proposal subscription for the active market rebuilds itself on
+// every relevant change (symbol / direction / selected tick / duration /
+// stake) with generation-based stale-response protection, so a proposal
+// from the previous market or an older configuration can never overwrite
+// the current card state.
+//
+// All state is component-local: a tick landing here only re-renders this
+// card (throttled), never the whole Trading Lab.
+type HighLowTickLivePrice = { quote: number; epoch: number | null };
+
+type HighLowTickProposalInfo = {
+    id: string | null;
+    askPrice: number | null;
+    payout: number | null;
+    barrier: string | null;
+    error: string | null;
+};
+
+const HIGH_LOW_TICK_EMPTY_PROPOSAL: HighLowTickProposalInfo = {
+    id: null,
+    askPrice: null,
+    payout: null,
+    barrier: null,
+    error: null,
+};
+
+const parseHighLowTickProposalBarrier = (proposal: any): string | null => {
+    const raw = proposal?.contract_details?.barrier ?? proposal?.barrier;
+    if (raw === undefined || raw === null || raw === '') return null;
+    const numeric = Number(raw);
+    return Number.isFinite(numeric) ? String(numeric) : String(raw);
+};
+
+const HighLowTickMarketsPanel: React.FC<{
+    config: ContractTypeConfig;
+    selectedMarketSymbol: string;
+    isRunning: boolean;
+    currency: string;
+    onSelectMarket: (symbol: string) => void;
+}> = ({ config, selectedMarketSymbol, isRunning, currency, onSelectMarket }) => {
+    const [markets, setMarkets] = useState<{ symbol: string; display_name: string }[]>([]);
+    const [discoveryStatus, setDiscoveryStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+    const [connectionRevision, setConnectionRevision] = useState(0);
+    const [livePrices, setLivePrices] = useState<Record<string, HighLowTickLivePrice>>({});
+    const [liveStatuses, setLiveStatuses] = useState<Record<string, 'live' | 'connecting' | 'offline'>>({});
+    const [proposalInfo, setProposalInfo] = useState<HighLowTickProposalInfo>(HIGH_LOW_TICK_EMPTY_PROPOSAL);
+
+    // ── Market discovery: Deriv contracts_for metadata is the source of truth ──
+    const disconnectedRef = useRef(false);
+    useEffect(() => {
+        const subscription = connectionStatus$.subscribe(status => {
+            if (status === CONNECTION_STATUS.CLOSED) {
+                disconnectedRef.current = true;
+                setLiveStatuses({});
+                setProposalInfo(HIGH_LOW_TICK_EMPTY_PROPOSAL);
+                return;
+            }
+            if (status === CONNECTION_STATUS.OPENED && disconnectedRef.current) {
+                disconnectedRef.current = false;
+                setConnectionRevision(revision => revision + 1);
+            }
+        });
+        return () => subscription.unsubscribe();
+    }, []);
+
+    useEffect(() => {
+        let active = true;
+        setDiscoveryStatus('loading');
+        discoverHighLowTickMarkets()
+            .then(discovered => {
+                if (!active) return;
+                if (discovered.length) {
+                    setMarkets(discovered);
+                    setDiscoveryStatus('ready');
+                } else {
+                    setDiscoveryStatus('error');
+                }
+            })
+            .catch(() => {
+                if (active) setDiscoveryStatus('error');
+            });
+        return () => { active = false; };
+    }, [connectionRevision]);
+
+    // ── Live prices: one `ticks` subscription per supported market on the
+    // shared connection, forget-cleaned on unmount / market-list change.
+    // Updates land in a ref and are flushed to state on a throttled timer so
+    // a burst of ticks re-renders only this card, at most twice a second.
+    const pricesRef = useRef<Record<string, HighLowTickLivePrice>>({});
+    const statusesRef = useRef<Record<string, 'live' | 'connecting' | 'offline'>>({});
+    const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const dirtyRef = useRef(false);
+
+    const flushPriceUpdates = useCallback(() => {
+        flushTimerRef.current = null;
+        if (!dirtyRef.current) return;
+        dirtyRef.current = false;
+        setLivePrices({ ...pricesRef.current });
+        setLiveStatuses({ ...statusesRef.current });
+    }, []);
+
+    const schedulePriceFlush = useCallback(() => {
+        dirtyRef.current = true;
+        if (flushTimerRef.current === null) {
+            flushTimerRef.current = setTimeout(flushPriceUpdates, 500);
+        }
+    }, [flushPriceUpdates]);
+
+    useEffect(() => {
+        if (!markets.length || !api_base?.api) return;
+        let active = true;
+        const subscriptionIds = new Set<string>();
+        const priceSubscriptionIds = new Set<string>();
+
+        const messageSubscription = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
+            if (!active || data?.msg_type !== 'tick') return;
+            const symbol = data?.tick?.symbol || data?.echo_req?.ticks;
+            if (typeof symbol !== 'string' || !subscriptionIds.has(symbol)) return;
+            const quote = Number(data?.tick?.quote);
+            const epoch = Number(data?.tick?.epoch);
+            if (!Number.isFinite(quote)) return;
+            pricesRef.current[symbol] = { quote, epoch: Number.isFinite(epoch) ? epoch : null };
+            statusesRef.current[symbol] = 'live';
+            schedulePriceFlush();
+        }) ?? null;
+
+        const subscribeMarket = async (market: { symbol: string }) => {
+            if (!active || !api_base?.api) return;
+            statusesRef.current[market.symbol] = 'connecting';
+            schedulePriceFlush();
+            try {
+                const response: any = await api_base.api.send({ ticks: market.symbol, subscribe: 1 });
+                if (!active) {
+                    const subId = response?.subscription?.id;
+                    if (subId && api_base?.api) {
+                        try { api_base.api.send({ forget: subId }); } catch { /* best-effort */ }
+                    }
+                    return;
+                }
+                if (response?.error) {
+                    statusesRef.current[market.symbol] = 'offline';
+                    schedulePriceFlush();
+                    return;
+                }
+                const subscriptionId = response?.subscription?.id || null;
+                if (subscriptionId) {
+                    subscriptionIds.add(market.symbol);
+                    priceSubscriptionIds.add(subscriptionId);
+                }
+                const initialQuote = Number(response?.tick?.quote);
+                const initialEpoch = Number(response?.tick?.epoch);
+                if (Number.isFinite(initialQuote)) {
+                    pricesRef.current[market.symbol] = {
+                        quote: initialQuote,
+                        epoch: Number.isFinite(initialEpoch) ? initialEpoch : null,
+                    };
+                    statusesRef.current[market.symbol] = 'live';
+                }
+                schedulePriceFlush();
+            } catch {
+                if (active) {
+                    statusesRef.current[market.symbol] = 'offline';
+                    schedulePriceFlush();
+                }
+            }
+        };
+
+        markets.forEach(market => { void subscribeMarket(market); });
+
+        return () => {
+            active = false;
+            messageSubscription?.unsubscribe?.();
+            if (flushTimerRef.current !== null) {
+                clearTimeout(flushTimerRef.current);
+                flushTimerRef.current = null;
+            }
+            // Forget ONLY this card's tick subscriptions — never a global
+            // forget_all that would destroy other Trading Lab streams.
+            priceSubscriptionIds.forEach(subscriptionId => {
+                try { api_base?.api?.send({ forget: subscriptionId }); } catch { /* best-effort */ }
+            });
+            markets.forEach(market => {
+                delete pricesRef.current[market.symbol];
+                delete statusesRef.current[market.symbol];
+            });
+        };
+    }, [markets, schedulePriceFlush]);
+
+    // ── Live proposal for the ACTIVE market: subscribed through the shared
+    // proposal mechanism and rebuilt whenever any pricing input changes.
+    // A generation counter plus subscription-ID correlation guarantee a
+    // stale stream (previous market or previous config) can never update
+    // the card after the switch.
+    const activeSymbol = selectedMarketSymbol || markets[0]?.symbol || '';
+    const derivType = config.prediction === 'tick_low' ? 'TICKLOW' : 'TICKHIGH';
+    const proposalKey = [
+        activeSymbol,
+        derivType,
+        config.baseStake.toFixed(2),
+        config.purchaseDuration,
+        config.highLowTickSelectedTick,
+        currency,
+    ].join('|');
+
+    useEffect(() => {
+        if (!api_base?.api || !activeSymbol) return;
+        let active = true;
+        let subscriptionId: string | null = null;
+        let messageSubscription: { unsubscribe?: () => void } | null = null;
+
+        const applyProposal = (proposal: any) => {
+            if (!active) return;
+            const id = String(proposal?.id || '');
+            if (!id) return;
+            setProposalInfo({
+                id,
+                askPrice: Number(proposal?.ask_price) || null,
+                payout: Number(proposal?.payout) || null,
+                barrier: parseHighLowTickProposalBarrier(proposal),
+                error: null,
+            });
+        };
+
+        const subscribe = async () => {
+            // Selected tick must be inside the duration window before a
+            // proposal is requested — never send a malformed request.
+            if (!isHighLowTickSelectionValid(config.highLowTickSelectedTick, config.purchaseDuration)) {
+                setProposalInfo({
+                    ...HIGH_LOW_TICK_EMPTY_PROPOSAL,
+                    error: 'Select a tick between 1 and the duration.',
+                });
+                return;
+            }
+            // While discovery is still running there is no verdict yet —
+            // keep the neutral placeholder instead of flashing an error.
+            if (discoveryStatus === 'loading') return;
+            if (!markets.length || !markets.some(market => market.symbol === activeSymbol)) {
+                setProposalInfo({
+                    ...HIGH_LOW_TICK_EMPTY_PROPOSAL,
+                    error: 'This market does not support High/Low Tick. Pick a supported market below.',
+                });
+                return;
+            }
+            try {
+                const response: any = await api_base.api?.send({
+                    proposal: 1,
+                    amount: config.baseStake,
+                    basis: 'stake',
+                    contract_type: derivType,
+                    currency,
+                    duration: config.purchaseDuration,
+                    duration_unit: 't',
+                    selected_tick: config.highLowTickSelectedTick,
+                    symbol: activeSymbol,
+                    underlying_symbol: activeSymbol,
+                    subscribe: 1,
+                });
+                if (!active) {
+                    const lateId = response?.subscription?.id;
+                    if (lateId && api_base?.api) {
+                        try { api_base.api.send({ forget: lateId }); } catch { /* best-effort */ }
+                    }
+                    return;
+                }
+                if (response?.error) {
+                    setProposalInfo({
+                        ...HIGH_LOW_TICK_EMPTY_PROPOSAL,
+                        error: response.error.message || response.error.code || 'Proposal unavailable',
+                    });
+                    return;
+                }
+                subscriptionId = response?.subscription?.id || null;
+                applyProposal(response?.proposal);
+                messageSubscription = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
+                    if (!active || data?.msg_type !== 'proposal' || !data?.proposal) return;
+                    if (subscriptionId && data?.subscription?.id !== subscriptionId) return;
+                    applyProposal(data.proposal);
+                }) ?? null;
+            } catch {
+                if (active) {
+                    setProposalInfo({
+                        ...HIGH_LOW_TICK_EMPTY_PROPOSAL,
+                        error: 'Proposal request failed.',
+                    });
+                }
+            }
+        };
+
+        setProposalInfo(HIGH_LOW_TICK_EMPTY_PROPOSAL);
+        void subscribe();
+
+        return () => {
+            active = false;
+            messageSubscription?.unsubscribe?.();
+            if (subscriptionId && api_base?.api) {
+                try { api_base.api.send({ forget: subscriptionId }); } catch { /* best-effort */ }
+            }
+        };
+        // proposalKey intentionally encodes every pricing input; config is
+        // read through the key so the effect re-subscribes on any change.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [proposalKey, activeSymbol, markets, discoveryStatus]);
+
+    const sortedMarkets = useMemo(() => {
+        const activeFirst = [...markets].sort((left, right) => {
+            const leftActive = left.symbol === activeSymbol ? 0 : 1;
+            const rightActive = right.symbol === activeSymbol ? 0 : 1;
+            return leftActive - rightActive || left.display_name.localeCompare(right.display_name);
+        });
+        return activeFirst;
+    }, [markets, activeSymbol]);
+
+    const formatPrice = (value: number | undefined): string =>
+        value === undefined || !Number.isFinite(value) ? '—' : value.toLocaleString(undefined, { maximumFractionDigits: 4 });
+
+    const directionLabel = derivType === 'TICKHIGH' ? 'High' : 'Low';
+
+    return (
+        <CollapsibleCard
+            title='High/Low Tick Markets'
+            subtitle={`Markets supporting TICKHIGH / TICKLOW · ${markets.length} found`}
+            className='dtl__hlt-markets'
+        >
+            <div className='dtl__hlt-proposal' aria-live='polite'>
+                <div className='dtl__hlt-proposal-item'>
+                    <span className='dtl__hlt-proposal-label'>Direction</span>
+                    <span className='dtl__hlt-proposal-value'>{directionLabel} ({derivType})</span>
+                </div>
+                <div className='dtl__hlt-proposal-item'>
+                    <span className='dtl__hlt-proposal-label'>Selected Tick</span>
+                    <span className='dtl__hlt-proposal-value'>{config.highLowTickSelectedTick} of {config.purchaseDuration}</span>
+                </div>
+                <div className='dtl__hlt-proposal-item'>
+                    <span className='dtl__hlt-proposal-label'>Ask Price</span>
+                    <span className='dtl__hlt-proposal-value'>{proposalInfo.askPrice !== null ? proposalInfo.askPrice.toFixed(2) : '—'}</span>
+                </div>
+                <div className='dtl__hlt-proposal-item'>
+                    <span className='dtl__hlt-proposal-label'>Payout</span>
+                    <span className='dtl__hlt-proposal-value'>{proposalInfo.payout !== null ? proposalInfo.payout.toFixed(2) : '—'}</span>
+                </div>
+                <div className='dtl__hlt-proposal-item'>
+                    <span className='dtl__hlt-proposal-label'>Barrier</span>
+                    <span className='dtl__hlt-proposal-value'>{proposalInfo.barrier ?? '—'}</span>
+                </div>
+            </div>
+            {proposalInfo.error && (
+                <div className='dtl__hlt-proposal-error'>
+                    <Text size='xxs' color='less-prominent'>{proposalInfo.error}</Text>
+                </div>
+            )}
+            <div className='dtl__hlt-market-list'>
+                {discoveryStatus === 'loading' && (
+                    <Text size='xs' color='less-prominent'>Discovering supported markets from Deriv contract metadata...</Text>
+                )}
+                {discoveryStatus === 'error' && (
+                    <Text size='xs' color='less-prominent'>No High/Low Tick markets are currently available. Reconnect or try again later.</Text>
+                )}
+                {sortedMarkets.map(market => {
+                    const isActive = market.symbol === activeSymbol;
+                    const price = livePrices[market.symbol];
+                    const status = liveStatuses[market.symbol] || 'connecting';
+                    return (
+                        <button
+                            type='button'
+                            key={market.symbol}
+                            className={classNames('dtl__hlt-market', {
+                                'dtl__hlt-market--active': isActive,
+                                'dtl__hlt-market--offline': status === 'offline',
+                            })}
+                            aria-pressed={isActive}
+                            disabled={isRunning}
+                            onClick={event => {
+                                event.currentTarget.blur();
+                                onSelectMarket(market.symbol);
+                            }}
+                        >
+                            <span className='dtl__hlt-market-name'>
+                                <span className='dtl__hlt-market-title'>{market.display_name}</span>
+                                <span className='dtl__hlt-market-symbol'>{market.symbol}</span>
+                            </span>
+                            <span className='dtl__hlt-market-price'>
+                                <span className='dtl__hlt-market-price-value'>Price: {formatPrice(price?.quote)}</span>
+                                <span className='dtl__hlt-market-barrier'>
+                                    Barrier: {isActive ? (proposalInfo.barrier ?? '—') : '—'}
+                                </span>
+                            </span>
+                            <span className={classNames('dtl__hlt-market-status', `dtl__hlt-market-status--${status}`)}>
+                                {isActive ? 'ACTIVE' : status === 'live' ? 'LIVE' : status === 'connecting' ? 'CONNECTING' : 'OFFLINE'}
+                            </span>
+                        </button>
+                    );
+                })}
+            </div>
+            <Text size='xxs' color='less-prominent'>
+                Markets are filtered live by Deriv contract metadata. Price and status come from the shared tick stream; the barrier is shown only when the broker provides it for the active market.
+            </Text>
         </CollapsibleCard>
     );
 };
@@ -14593,6 +15105,26 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                 value={config.durationUnit}
                                 options={DURATION_UNIT_OPTIONS.map(o => ({ value: o.value, label: o.label }))}
                                 onChange={v => updateConfig(contractType, { durationUnit: v as DurationUnit })}
+                            />
+                        )}
+                        {contractType === 'high_low_tick' && (
+                            <NumberField
+                                label='Selected Tick'
+                                hint='The future tick predicted to be the highest (High) or lowest (Low) — separate from the duration'
+                                value={config.highLowTickSelectedTick}
+                                onChange={v => {
+                                    // Respect the user's input: round to a whole
+                                    // tick and only pull back to a valid position
+                                    // when the value would fall outside the
+                                    // duration window.
+                                    const nextTick = Math.max(1, Math.round(v));
+                                    const limits = getDurationLimits(contractType, config.durationUnit);
+                                    const maxTick = Math.max(1, Math.min(limits.max, config.purchaseDuration));
+                                    updateConfig(contractType, { highLowTickSelectedTick: Math.min(nextTick, maxTick) });
+                                }}
+                                min={1}
+                                max={Math.max(1, Math.min(getDurationLimits(contractType, config.durationUnit).max, config.purchaseDuration))}
+                                step={1}
                             />
                         )}
                         <DropdownField

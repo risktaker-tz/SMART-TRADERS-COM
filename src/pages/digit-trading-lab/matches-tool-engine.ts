@@ -63,6 +63,7 @@ export const TRADING_LAB_CONTRACT_TYPE_OPTIONS = [
     { value: 'only_ups_downs', label: 'Only Ups/Downs' },
     { value: 'strategy_builder', label: 'Strategy Builder' },
     { value: 'advanced_over_under_pro', label: 'Advanced Over & Under Pro' },
+    { value: 'high_low_tick', label: 'High/Low Tick' },
 ] as const;
 
 export const MATCHES_RANK_OPTIONS: Array<{ value: MatchesRank; label: string }> = [
