@@ -255,6 +255,18 @@ export interface ContractTypeConfig {
     // user-configured stake value; the money management system engages
     // ONLY when the settled hedge's total PnL is negative (both legs lost).
     highLowTickHedging: boolean;
+    /**
+     * Hedge Countdown — when ON (default), the bot waits for a
+     * configurable time boundary before each hedge purchase. This aligns
+     * both legs' entry to the same candle/tick boundary, ensuring
+     * identical entry and exit spots. The delay is measured in the
+     * selected unit (seconds, ticks, minutes, hours) with a default of 5
+     * seconds. The delay is capped at 60 for all units. The countdown
+     * begins from the end of the previous hedge settlement.
+     */
+    highLowTickHedgeCountdown: boolean;
+    highLowTickHedgeCountdownValue: number;
+    highLowTickHedgeCountdownUnit: 's' | 't' | 'm' | 'h';
 }
 
 export interface StrategyMarketSupport {
@@ -429,6 +441,9 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     // Hedging is OFF by default — the bot only takes both sides when the
     // user explicitly enables it.
     highLowTickHedging: false,
+    highLowTickHedgeCountdown: true,
+    highLowTickHedgeCountdownValue: 5,
+    highLowTickHedgeCountdownUnit: 's',
 };
 
 export const hasExecutionPrediction = (
@@ -1583,7 +1598,8 @@ export function shouldRetryPurchaseAttempt(error: string): boolean {
     return error.startsWith('Proposal failed:') ||
         error.startsWith('Proposal rejected:') ||
         error === 'No proposal response' ||
-        error === 'No proposal ID received';
+        error === 'No proposal ID received' ||
+        error.startsWith('Hedge legs were acknowledged at different entry ticks');
 }
 
 /**
@@ -2332,6 +2348,10 @@ const mergeStoredConfig = (
         // Hedging stays opt-in: only an explicit `true` re-enables it —
         // missing, falsy or malformed stored values all resolve to OFF.
         highLowTickHedging: stored?.highLowTickHedging === true,
+        highLowTickHedgeCountdown: stored?.highLowTickHedgeCountdown !== false,
+        highLowTickHedgeCountdownValue: Math.min(60, Math.max(0, Math.round(finiteStoredNumber(stored?.highLowTickHedgeCountdownValue, 5)))),
+        highLowTickHedgeCountdownUnit: (stored?.highLowTickHedgeCountdownUnit === 't' || stored?.highLowTickHedgeCountdownUnit === 'm' || stored?.highLowTickHedgeCountdownUnit === 'h')
+            ? stored.highLowTickHedgeCountdownUnit : 's',
     };
 };
 

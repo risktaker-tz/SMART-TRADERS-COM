@@ -5873,6 +5873,50 @@ const DigitTradingLabInner = () => {
         // management engages ONLY when the settled hedge's total PnL is
         // negative (both legs lost); see processHedgeTradeResult.
         if (ct === 'high_low_tick' && config.highLowTickHedging) {
+            // ── Hedge Countdown: wait for the configured time boundary
+            // before purchasing the hedge. This aligns both legs' entry
+            // to the same candle/tick boundary, maximizing the chance
+            // the server assigns identical buy_time to both legs. The
+            // countdown is configurable (default 5 seconds, 0-60,
+            // units: seconds/ticks/minutes/hours). When the countdown
+            // is OFF or the value is 0, the hedge purchases immediately
+            // (same as before).
+            if (config.highLowTickHedgeCountdown && config.highLowTickHedgeCountdownValue > 0) {
+                const countdownValue = Math.min(60, Math.max(0, config.highLowTickHedgeCountdownValue));
+                const countdownUnit = config.highLowTickHedgeCountdownUnit;
+                // Compute the delay in milliseconds until the next
+                // boundary of the configured interval. For seconds,
+                // this aligns to the next whole second. For ticks, we
+                // use 1-second granularity (Deriv tick ~1-2s). For
+                // minutes/hours, align to the next minute/hour boundary.
+                const intervalSeconds =
+                    countdownUnit === 's' ? countdownValue :
+                    countdownUnit === 't' ? countdownValue * 2 : // ticks ~2s each
+                    countdownUnit === 'm' ? countdownValue * 60 :
+                    countdownUnit === 'h' ? countdownValue * 3600 : countdownValue;
+                const nowSeconds = Date.now() / 1000;
+                const secondsIntoInterval = nowSeconds % intervalSeconds;
+                const delaySeconds = intervalSeconds - secondsIntoInterval;
+                const delayMs = Math.max(0, Math.ceil(delaySeconds * 1000));
+                // Emit a countdown notification so the user can see the
+                // timer running.
+                safeEmit('ui.log.notify', { message: `High/Low Tick hedge countdown: ${Math.ceil(delaySeconds)}s to next ${countdownValue}${countdownUnit} boundary.` });
+                // Wait for the boundary.
+                await new Promise<void>(resolve => {
+                    const timer = setTimeout(resolve, delayMs);
+                    // Allow cancellation if the bot is stopped.
+                    const checkInterval = setInterval(() => {
+                        if (!isRunActive(ct, generation, runId)) {
+                            clearTimeout(timer);
+                            clearInterval(checkInterval);
+                            resolve();
+                        }
+                    }, 500);
+                    setTimeout(() => clearInterval(checkInterval), delayMs + 1000);
+                });
+                if (!isRunActive(ct, generation, runId)) return;
+            }
+
             const hedgeLegTypes: ('TICKHIGH' | 'TICKLOW')[] = ['TICKHIGH', 'TICKLOW'];
             const hedgeParams: DigitContractPurchaseParams[] = hedgeLegTypes.map(contractType => ({
                 symbol: tradeSymbol,
@@ -12222,7 +12266,7 @@ const HighLowTickMarketsPanel: React.FC<{
             <div className='dtl__hlt-proposal' aria-live='polite'>
                 <div className='dtl__hlt-proposal-item'>
                     <span className='dtl__hlt-proposal-label'>Direction</span>
-                    <span className='dtl__hlt-proposal-value'>{directionLabel} ({derivType})</span>
+                    <span className='dtl__hlt-proposal-value'>{isHedging ? 'High + Low' : `${directionLabel} (${derivType})`}</span>
                 </div>
                 <div className='dtl__hlt-proposal-item'>
                     <span className='dtl__hlt-proposal-label'>Selected Tick</span>
@@ -12232,7 +12276,7 @@ const HighLowTickMarketsPanel: React.FC<{
                     <span className='dtl__hlt-proposal-label'>Ask Price</span>
                     <span className='dtl__hlt-proposal-value'>
                         {isHedging
-                            ? (proposalInfo.askPrice !== null ? proposalInfo.askPrice.toFixed(2) : '—')
+                            ? (proposalInfo.highAskPrice !== null ? proposalInfo.highAskPrice.toFixed(2) : '—')
                             : (proposalInfo.askPrice !== null ? proposalInfo.askPrice.toFixed(2) : '—')}
                     </span>
                 </div>
@@ -15478,6 +15522,59 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                         handleToggle={() => updateConfig(contractType, { highLowTickHedging: !config.highLowTickHedging })}
                                     />
                                 </div>
+                                {config.highLowTickHedging && (
+                                    <div className='dtl__mm-row'>
+                                        <div className='dtl__mm-field'>
+                                            <div className='dtl__mm-reset-heading'>
+                                                <div>
+                                                    <Text size='xs' color='prominent'>Hedge Countdown</Text>
+                                                    <Text size='xxs' color='less-prominent'>
+                                                        ON by default. Waits for the configured time boundary before each hedge purchase — aligns both legs to the same entry tick. Editable 0–60.
+                                                    </Text>
+                                                </div>
+                                                <ToggleSwitch
+                                                    id={`dtl-hlt-countdown-${contractType}`}
+                                                    name='Hedge Countdown'
+                                                    is_enabled={config.highLowTickHedgeCountdown}
+                                                    handleToggle={() => updateConfig(contractType, { highLowTickHedgeCountdown: !config.highLowTickHedgeCountdown })}
+                                                />
+                                            </div>
+                                        </div>
+                                        {config.highLowTickHedgeCountdown && (
+                                            <>
+                                                <div className='dtl__mm-field'>
+                                                    <NumberField
+                                                        label='Countdown Value'
+                                                        hint='Time to wait before each hedge purchase. Default 5 (editable 0–60).'
+                                                        value={config.highLowTickHedgeCountdownValue}
+                                                        onChange={value => updateConfig(contractType, {
+                                                            highLowTickHedgeCountdownValue: Math.min(60, Math.max(0, Math.round(value))),
+                                                        })}
+                                                        min={0}
+                                                        max={60}
+                                                        step={1}
+                                                    />
+                                                </div>
+                                                <div className='dtl__mm-field'>
+                                                    <DropdownField
+                                                        label='Countdown Unit'
+                                                        hint='Seconds, ticks, minutes, or hours. Default seconds.'
+                                                        value={config.highLowTickHedgeCountdownUnit}
+                                                        options={[
+                                                            { value: 's', label: 'Seconds' },
+                                                            { value: 't', label: 'Ticks' },
+                                                            { value: 'm', label: 'Minutes' },
+                                                            { value: 'h', label: 'Hours' },
+                                                        ]}
+                                                        onChange={value => updateConfig(contractType, {
+                                                            highLowTickHedgeCountdownUnit: value as 's' | 't' | 'm' | 'h',
+                                                        })}
+                                                    />
+                                                </div>
+                                            </>
+                                        )}
+                                    </div>
+                                )}
                             </div>
                         </div>
                     )}
