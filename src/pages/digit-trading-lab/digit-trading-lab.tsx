@@ -5881,14 +5881,18 @@ const DigitTradingLabInner = () => {
             // units: seconds/ticks/minutes/hours). When the countdown
             // is OFF or the value is 0, the hedge purchases immediately
             // (same as before).
+            //
+            // The countdown is displayed in the journal as a SINGLE
+            // updating line (using replace_key so the same line updates
+            // in place — no stacking of duplicate messages). The
+            // countdown is ALWAYS shown in seconds regardless of the
+            // selected unit, so the user sees a live second-by-second
+            // countdown to the next candle boundary.
             if (config.highLowTickHedgeCountdown && config.highLowTickHedgeCountdownValue > 0) {
                 const countdownValue = Math.min(60, Math.max(0, config.highLowTickHedgeCountdownValue));
                 const countdownUnit = config.highLowTickHedgeCountdownUnit;
-                // Compute the delay in milliseconds until the next
-                // boundary of the configured interval. For seconds,
-                // this aligns to the next whole second. For ticks, we
-                // use 1-second granularity (Deriv tick ~1-2s). For
-                // minutes/hours, align to the next minute/hour boundary.
+                // Convert the configured interval to seconds. For
+                // all units, the countdown is displayed in seconds.
                 const intervalSeconds =
                     countdownUnit === 's' ? countdownValue :
                     countdownUnit === 't' ? countdownValue * 2 : // ticks ~2s each
@@ -5898,17 +5902,43 @@ const DigitTradingLabInner = () => {
                 const secondsIntoInterval = nowSeconds % intervalSeconds;
                 const delaySeconds = intervalSeconds - secondsIntoInterval;
                 const delayMs = Math.max(0, Math.ceil(delaySeconds * 1000));
-                // Emit a countdown notification so the user can see the
-                // timer running.
-                safeEmit('ui.log.notify', { message: `High/Low Tick hedge countdown: ${Math.ceil(delaySeconds)}s to next ${countdownValue}${countdownUnit} boundary.` });
+                const secondsRemaining = Math.ceil(delaySeconds);
+                const unitLabel = countdownUnit === 's' ? 'second'
+                    : countdownUnit === 't' ? 'tick'
+                    : countdownUnit === 'm' ? 'minute'
+                    : 'hour';
+                const intervalLabel = `${countdownValue} ${unitLabel}${countdownValue > 1 ? 's' : ''}`;
+                const replaceKey = `hedge-countdown:${ct}`;
+                // Emit the initial countdown message — uses replace_key
+                // so the SAME journal line updates in place (no stacking).
+                safeEmit('ui.log.notify', { message: `Hedge countdown: ${secondsRemaining}s to next ${intervalLabel} candle boundary.`, replace_key: replaceKey });
+                // Start a 1-second countdown interval that updates the
+                // SAME journal line every second.
+                let hedgeCountdownSecs = secondsRemaining;
+                const hedgeCountdownInterval = setInterval(() => {
+                    hedgeCountdownSecs -= 1;
+                    if (hedgeCountdownSecs <= 0 || !isRunActive(ct, generation, runId) || contractTypeRef.current !== ct) {
+                        clearInterval(hedgeCountdownInterval);
+                        runIntervalsRef.current[ct].delete(hedgeCountdownInterval);
+                        return;
+                    }
+                    safeEmit('ui.log.notify', { message: `Hedge countdown: ${hedgeCountdownSecs}s to next ${intervalLabel} candle boundary.`, replace_key: replaceKey });
+                }, 1000);
+                runIntervalsRef.current[ct].add(hedgeCountdownInterval);
                 // Wait for the boundary.
                 await new Promise<void>(resolve => {
-                    const timer = setTimeout(resolve, delayMs);
+                    const timer = setTimeout(() => {
+                        clearInterval(hedgeCountdownInterval);
+                        runIntervalsRef.current[ct].delete(hedgeCountdownInterval);
+                        resolve();
+                    }, delayMs);
                     // Allow cancellation if the bot is stopped.
                     const checkInterval = setInterval(() => {
                         if (!isRunActive(ct, generation, runId)) {
                             clearTimeout(timer);
                             clearInterval(checkInterval);
+                            clearInterval(hedgeCountdownInterval);
+                            runIntervalsRef.current[ct].delete(hedgeCountdownInterval);
                             resolve();
                         }
                     }, 500);
