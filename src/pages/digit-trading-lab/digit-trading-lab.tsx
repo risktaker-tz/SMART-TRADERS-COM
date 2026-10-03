@@ -12085,16 +12085,18 @@ const AutoMarketTrendScanner: React.FC<{
     ]);
 
     // Re-scan every 30 seconds when enabled.
-    // When auto-execute is ON and the bot is actively running, skip the
-    // periodic re-scan — the bot should continue on the locked market
-    // without unnecessary market-selection analysis. The next re-check
-    // happens after the trade settles (the auto-execute effect re-fires
-    // when isRunning transitions to false).
+    // ALWAYS run the re-scan — even when the bot is actively running —
+    // so the scanner keeps selectedResult fresh. If the current market
+    // drifts away from good conditions, the next re-scan will detect it
+    // and update selectedResult. When the trade settles (isRunning →
+    // false), the auto-execute effect re-fires and sees the updated
+    // result, switching to the next qualified market.
+    // Market SWITCHING is only done when the bot is NOT running (the
+    // guard at the switch line), so the re-scan never interrupts an
+    // active trade.
     useEffect(() => {
         if (!config.trendScannerEnabled) return;
         const interval = setInterval(() => {
-            // Skip re-scan while auto-executing and bot is running
-            if (config.trendScannerAutoExecute && isRunning) return;
             scanInProgressRef.current = false;
             setScannerStatus('scanning');
             const higherGranularity = TIMEFRAME_GRANULARITIES[scannerConfig.timeframe];
@@ -12123,14 +12125,16 @@ const AutoMarketTrendScanner: React.FC<{
                 const best = rankAndSelectMarket(results);
                 setSelectedResult(best);
                 setScannerStatus(best ? 'qualified' : 'no-qualified');
-                if (best && best.symbol !== selectedMarketSymbol && !isRunning && !config.trendScannerAutoExecute) {
+                // Only switch markets when the bot is NOT running —
+                // never interrupt an active trade.
+                if (best && best.symbol !== selectedMarketSymbol && !isRunning) {
                     onSelectMarket(best.symbol);
                 }
                 scanInProgressRef.current = false;
             })();
         }, 30000);
         return () => clearInterval(interval);
-    }, [config.trendScannerEnabled, config.trendScannerAutoExecute, markets,
+    }, [config.trendScannerEnabled, markets,
         scannerConfig.timeframe, scannerConfig.direction,
         scannerConfig.emaEnabled, scannerConfig.bbEnabled, scannerConfig.candleConfirmation,
         scannerConfig.confirmationCount, scannerConfig.confirmationTimeframe,
