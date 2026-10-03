@@ -2636,5 +2636,29 @@ export async function purchaseDigitContractsBatch(
                 error: `Hedge buy failed: ${error instanceof Error ? error.message : 'Network error'}`,
             };
         }
-    }));
+    })).then((results: DigitContractPurchaseResult[]) => {
+        // ── Same-entry enforcement: after ALL buys return, verify
+        // every successful leg shares the SAME buy_time (entry tick).
+        // If any leg has a different buy_time, mark ALL legs as
+        // errors so the caller treats the batch as a retryable
+        // failure — preventing mismatched entry/exit spots that
+        // would break the hedge invariant. The lab's retry loop
+        // (line 5889) will re-attempt the batch on the next tick.
+        const successfulResults = results.filter(r => !r.error && r.contract_id);
+        if (successfulResults.length > 1) {
+            const buyTimes = new Set(successfulResults.map(r => r.buy_time).filter(Boolean));
+            if (buyTimes.size > 1) {
+                // Mismatched entry ticks — mark ALL as errors so
+                // the caller retries or stops cleanly.
+                return results.map(() => ({
+                    contract_id: '',
+                    buy_price: 0,
+                    payout: 0,
+                    balance_after: 0,
+                    error: 'Hedge legs were acknowledged at different entry ticks — retrying for same entry',
+                }));
+            }
+        }
+        return results;
+    });
 }

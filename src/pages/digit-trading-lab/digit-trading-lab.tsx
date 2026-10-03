@@ -11863,6 +11863,11 @@ type HighLowTickProposalInfo = {
     askPrice: number | null;
     payout: number | null;
     error: string | null;
+    // When hedging is ON, store per-leg values for combined display.
+    highAskPrice: number | null;
+    highPayout: number | null;
+    lowAskPrice: number | null;
+    lowPayout: number | null;
 };
 
 const HIGH_LOW_TICK_EMPTY_PROPOSAL: HighLowTickProposalInfo = {
@@ -11870,6 +11875,10 @@ const HIGH_LOW_TICK_EMPTY_PROPOSAL: HighLowTickProposalInfo = {
     askPrice: null,
     payout: null,
     error: null,
+    highAskPrice: null,
+    highPayout: null,
+    lowAskPrice: null,
+    lowPayout: null,
 };
 
 const HighLowTickMarketsPanel: React.FC<{
@@ -12033,10 +12042,11 @@ const HighLowTickMarketsPanel: React.FC<{
     // stale stream (previous market or previous config) can never update
     // the card after the switch.
     const activeSymbol = selectedMarketSymbol || markets[0]?.symbol || '';
+    const isHedging = config.highLowTickHedging;
     const derivType = config.prediction === 'tick_low' ? 'TICKLOW' : 'TICKHIGH';
     const proposalKey = [
         activeSymbol,
-        derivType,
+        isHedging ? 'BOTH' : derivType,
         config.baseStake.toFixed(2),
         config.purchaseDuration,
         config.highLowTickSelectedTick,
@@ -12046,19 +12056,83 @@ const HighLowTickMarketsPanel: React.FC<{
     useEffect(() => {
         if (!api_base?.api || !activeSymbol) return;
         let active = true;
-        let subscriptionId: string | null = null;
+        let subscriptionIds: (string | null)[] = [];
         let messageSubscription: { unsubscribe?: () => void } | null = null;
 
-        const applyProposal = (proposal: any) => {
+        const applyProposal = (proposal: any, leg: 'single' | 'high' | 'low') => {
             if (!active) return;
             const id = String(proposal?.id || '');
             if (!id) return;
-            setProposalInfo({
-                id,
-                askPrice: Number(proposal?.ask_price) || null,
-                payout: Number(proposal?.payout) || null,
-                error: null,
-            });
+            const askPrice = Number(proposal?.ask_price) || null;
+            const payout = Number(proposal?.payout) || null;
+            if (leg === 'single') {
+                setProposalInfo(prev => ({ ...prev, id, askPrice, payout, error: null }));
+            } else if (leg === 'high') {
+                setProposalInfo(prev => ({
+                    ...prev,
+                    highAskPrice: askPrice,
+                    highPayout: payout,
+                    // Combined display: total ask price = sum of both legs.
+                    askPrice: prev.lowAskPrice !== null ? (askPrice ?? 0) + prev.lowAskPrice : askPrice,
+                    // Net payout = max(highPayout, lowPayout) - stake (since
+                    // exactly one leg always wins in a hedge).
+                    payout: prev.lowPayout !== null
+                        ? Math.max(payout ?? 0, prev.lowPayout) - (askPrice ?? 0)
+                        : payout,
+                    error: null,
+                }));
+            } else if (leg === 'low') {
+                setProposalInfo(prev => ({
+                    ...prev,
+                    lowAskPrice: askPrice,
+                    lowPayout: payout,
+                    askPrice: prev.highAskPrice !== null ? (prev.highAskPrice + (askPrice ?? 0)) : askPrice,
+                    payout: prev.highPayout !== null
+                        ? Math.max(prev.highPayout, payout ?? 0) - (prev.highAskPrice ?? 0)
+                        : payout,
+                    error: null,
+                }));
+            }
+        };
+
+        const subscribeToLeg = async (contractType: 'TICKHIGH' | 'TICKLOW', leg: 'single' | 'high' | 'low') => {
+            try {
+                const response: any = await api_base.api?.send({
+                    proposal: 1,
+                    amount: config.baseStake,
+                    basis: 'stake',
+                    contract_type: contractType,
+                    currency,
+                    duration: config.purchaseDuration,
+                    duration_unit: 't',
+                    selected_tick: config.highLowTickSelectedTick,
+                    underlying_symbol: activeSymbol,
+                    subscribe: 1,
+                });
+                if (!active) {
+                    const lateId = response?.subscription?.id;
+                    if (lateId && api_base?.api) {
+                        try { api_base.api.send({ forget: lateId }); } catch { /* best-effort */ }
+                    }
+                    return;
+                }
+                if (response?.error) {
+                    setProposalInfo(prev => ({
+                        ...prev,
+                        error: response.error.message || response.error.code || 'Proposal unavailable',
+                    }));
+                    return;
+                }
+                subscriptionIds.push(response?.subscription?.id || null);
+                applyProposal(response?.proposal, leg);
+            } catch {
+                if (active) {
+                    setProposalInfo(prev => ({
+                        ...prev,
+                        error: 'Proposal request failed.',
+                    }));
+                }
+            }
         };
 
         const subscribe = async () => {
@@ -12081,51 +12155,31 @@ const HighLowTickMarketsPanel: React.FC<{
                 });
                 return;
             }
-            try {
-                const response: any = await api_base.api?.send({
-                    proposal: 1,
-                    amount: config.baseStake,
-                    basis: 'stake',
-                    contract_type: derivType,
-                    currency,
-                    duration: config.purchaseDuration,
-                    duration_unit: 't',
-                    selected_tick: config.highLowTickSelectedTick,
-                    // The Deriv options API names the market field
-                    // `underlying_symbol` and rejects a parallel `symbol`
-                    // property — send exactly one market field.
-                    underlying_symbol: activeSymbol,
-                    subscribe: 1,
-                });
-                if (!active) {
-                    const lateId = response?.subscription?.id;
-                    if (lateId && api_base?.api) {
-                        try { api_base.api.send({ forget: lateId }); } catch { /* best-effort */ }
-                    }
-                    return;
-                }
-                if (response?.error) {
-                    setProposalInfo({
-                        ...HIGH_LOW_TICK_EMPTY_PROPOSAL,
-                        error: response.error.message || response.error.code || 'Proposal unavailable',
-                    });
-                    return;
-                }
-                subscriptionId = response?.subscription?.id || null;
-                applyProposal(response?.proposal);
-                messageSubscription = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
-                    if (!active || data?.msg_type !== 'proposal' || !data?.proposal) return;
-                    if (subscriptionId && data?.subscription?.id !== subscriptionId) return;
-                    applyProposal(data.proposal);
-                }) ?? null;
-            } catch {
-                if (active) {
-                    setProposalInfo({
-                        ...HIGH_LOW_TICK_EMPTY_PROPOSAL,
-                        error: 'Proposal request failed.',
-                    });
-                }
+            // When hedging is ON, subscribe to BOTH legs; when OFF,
+            // subscribe to only the selected direction's leg.
+            if (isHedging) {
+                await Promise.all([
+                    subscribeToLeg('TICKHIGH', 'high'),
+                    subscribeToLeg('TICKLOW', 'low'),
+                ]);
+            } else {
+                await subscribeToLeg(derivType, 'single');
             }
+            // Listen for proposal updates on both subscriptions.
+            messageSubscription = api_base.api.onMessage?.()?.subscribe(({ data }: { data: any }) => {
+                if (!active || data?.msg_type !== 'proposal' || !data?.proposal) return;
+                const subId = data?.subscription?.id;
+                if (!subscriptionIds.includes(subId)) return;
+                // Determine which leg this update is for based on the
+                // proposal's contract type.
+                const proposalContractType = data?.proposal?.contract_type;
+                if (isHedging) {
+                    if (proposalContractType === 'TICKHIGH') applyProposal(data.proposal, 'high');
+                    else if (proposalContractType === 'TICKLOW') applyProposal(data.proposal, 'low');
+                } else {
+                    applyProposal(data.proposal, 'single');
+                }
+            }) ?? null;
         };
 
         setProposalInfo(HIGH_LOW_TICK_EMPTY_PROPOSAL);
@@ -12134,8 +12188,10 @@ const HighLowTickMarketsPanel: React.FC<{
         return () => {
             active = false;
             messageSubscription?.unsubscribe?.();
-            if (subscriptionId && api_base?.api) {
-                try { api_base.api.send({ forget: subscriptionId }); } catch { /* best-effort */ }
+            for (const subId of subscriptionIds) {
+                if (subId && api_base?.api) {
+                    try { api_base.api.send({ forget: subId }); } catch { /* best-effort */ }
+                }
             }
         };
         // proposalKey intentionally encodes every pricing input; config is
@@ -12174,11 +12230,17 @@ const HighLowTickMarketsPanel: React.FC<{
                 </div>
                 <div className='dtl__hlt-proposal-item'>
                     <span className='dtl__hlt-proposal-label'>Ask Price</span>
-                    <span className='dtl__hlt-proposal-value'>{proposalInfo.askPrice !== null ? proposalInfo.askPrice.toFixed(2) : '—'}</span>
+                    <span className='dtl__hlt-proposal-value'>
+                        {isHedging
+                            ? (proposalInfo.askPrice !== null ? proposalInfo.askPrice.toFixed(2) : '—')
+                            : (proposalInfo.askPrice !== null ? proposalInfo.askPrice.toFixed(2) : '—')}
+                    </span>
                 </div>
                 <div className='dtl__hlt-proposal-item'>
-                    <span className='dtl__hlt-proposal-label'>Payout</span>
-                    <span className='dtl__hlt-proposal-value'>{proposalInfo.payout !== null ? proposalInfo.payout.toFixed(2) : '—'}</span>
+                    <span className='dtl__hlt-proposal-label'>Payout {isHedging ? '(Net)' : ''}</span>
+                    <span className='dtl__hlt-proposal-value'>
+                        {proposalInfo.payout !== null ? proposalInfo.payout.toFixed(2) : '—'}
+                    </span>
                 </div>
             </div>
             {proposalInfo.error && (
