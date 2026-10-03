@@ -1320,6 +1320,28 @@ const DigitTradingLabInner = () => {
     const evenOddDisconnectedRef = useRef(false);
     const evenOddScannerTickAtBySymbolRef = useRef<Record<string, number>>({});
 
+    // ── High/Low Tick + Auto Market Trend Scanner shared state ──
+    // `trendScannerResultRef` mirrors the AutoMarketTrendScanner's
+    // `selectedResult` state. The scanner component keeps it in sync
+    // via an effect; the main component reads it from the post-
+    // settlement hook (finishHedgeSettlement) to decide whether to
+    // switch markets mid-cycle (auto-execute only). Without this
+    // mirror, the post-settlement hook would have no way to see the
+    // scanner's latest qualified result — that state lives inside the
+    // scanner component.
+    const trendScannerResultRef = useRef<MarketQualificationResult | null>(null);
+    // `hltHedgeRunCountRef` counts the hedges that have settled on the
+    // current High/Low Tick market. In hedging + auto-execute mode, the
+    // bot stays on the current market until 2 hedges have settled
+    // before switching to a newly qualified market (enforces the
+    // user's "if last two hedges run only then switch" rule). In normal
+    // mode (hedging OFF), this counter is unused — the bot switches
+    // after every settlement. The counter is reset to 0 every time the
+    // active market changes (via selectHighLowTickMarket, both user-
+    // initiated and auto-execute) and every time the bot stops
+    // (stopTrading for high_low_tick).
+    const hltHedgeRunCountRef = useRef(0);
+
     useEffect(() => {
         const subscription = connectionStatus$.subscribe(status => {
             if (status === CONNECTION_STATUS.CLOSED) {
@@ -3477,12 +3499,22 @@ const DigitTradingLabInner = () => {
     // proposal from the previous market can never be used to buy the new
     // one. Trade settings (direction, selected tick, duration, stake, MM)
     // are intentionally left untouched.
-    const selectHighLowTickMarket = useCallback((symbol: string) => {
-        if (runningLoopRef.current.high_low_tick) return;
+    //
+    // The optional `force` parameter bypasses the running guard for
+    // auto-execute mid-cycle switches. The guard exists to prevent
+    // switching while a trade is in flight; mid-cycle, between
+    // settlement and the next purchase, no trade is in flight and the
+    // switch is safe. The force path is only used by the Auto Market
+    // Trend Scanner's post-settlement hook (never by the user).
+    const selectHighLowTickMarket = useCallback((symbol: string, force: boolean = false) => {
+        if (!force && runningLoopRef.current.high_low_tick) return;
         if (!symbol || symbol === selectedMarketSymbolRef.current) return;
         manualSymbolRef.current = symbol;
         selectedMarketSymbolRef.current = symbol;
         setSelectedMarketSymbol(symbol);
+        // Reset the hedge-run counter — a new market starts a fresh
+        // 2-hedge throttle window (in hedging + auto-execute mode).
+        hltHedgeRunCountRef.current = 0;
         chart_store?.onSymbolChange(symbol);
     }, [chart_store]);
 
@@ -6140,6 +6172,13 @@ const DigitTradingLabInner = () => {
                 if (hedgeMustStop) {
                     runningLoopRef.current[ct] = false;
                     newSession.isRunning = false;
+                    // Cycle-end reset for the hedge-run counter — makes
+                    // the next cycle (whether user-started or auto-
+                    // executed) begin a fresh 2-hedge throttle window
+                    // on its market. Matches the reset in stopTrading.
+                    if (ct === 'high_low_tick') {
+                        hltHedgeRunCountRef.current = 0;
+                    }
                     try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
                     emitError(`Digit Lab: ${stopReason || 'Trading stopped'} — Final PnL: ${newSession.sessionPnl >= 0 ? '+' : ''}${newSession.sessionPnl.toFixed(2)}`);
                 }
@@ -6156,10 +6195,69 @@ const DigitTradingLabInner = () => {
                 sessionsRef.current = { ...sessionsRef.current, [ct]: newSession };
                 setSessions(prev => ({ ...prev, [ct]: newSession }));
 
+                // ── Post-settlement market switch (auto-execute only) ──
+                // When Auto Market Trend Scanner + Auto Execute are ON, the
+                // bot may switch to a newly qualified market after each
+                // hedge settles. Two modes:
+                //   • Hedging ON: the bot stays on the current market until
+                //     2 hedges have settled (enforces the user's "if last
+                //     two hedges run only then switch" rule). After the
+                //     2nd hedge settles, switch to the newly qualified
+                //     market (if different). The counter is reset by
+                //     selectHighLowTickMarket whenever the market changes.
+                //   • Hedging OFF (normal mode): switch after EVERY
+                //     settlement, AND set the prediction based on the
+                //     trend direction (bullish → tick_high, bearish →
+                //     tick_low) per the user's "in normal mode if trend
+                //     is bullish purchase high tick and if bearish low
+                //     tick" rule.
+                // The switch is forced (bypasses the running guard)
+                // because at this point no trade is in flight — the
+                // hedge just settled and the next purchase hasn't been
+                // scheduled yet. selectHighLowTickMarket(no, force=true)
+                // updates manualSymbolRef synchronously, so the next
+                // fireTrade (scheduled below) reads the new symbol.
+                // Skipped when hedgeMustStop — the auto-execute effect
+                // will handle the post-cycle restart/switch.
+                let midCycleSwitchDelay = 0;
+                if (!hedgeMustStop && ct === 'high_low_tick') {
+                    hltHedgeRunCountRef.current += 1;
+                    const scannerResult = trendScannerResultRef.current;
+                    const autoExecuteOn = latestConfig.trendScannerEnabled && latestConfig.trendScannerAutoExecute;
+                    if (autoExecuteOn && scannerResult && scannerResult.qualified
+                        && scannerResult.symbol !== tradeSymbol) {
+                        const isHedging = latestConfig.highLowTickHedging;
+                        const canSwitch = !isHedging || hltHedgeRunCountRef.current >= 2;
+                        if (canSwitch) {
+                            selectHighLowTickMarket(scannerResult.symbol, true);
+                            // In normal mode (hedging OFF), follow the
+                            // trend direction for the prediction. This
+                            // overrides the user's manual High/Low
+                            // selection because auto-execute is ON —
+                            // the whole point of auto-execute is to
+                            // automate the trading, including the
+                            // direction. The next fireTrade reads the
+                            // updated prediction from configsRef.
+                            if (!isHedging && scannerResult.direction) {
+                                const desiredPrediction: PredictionSide | null
+                                    = scannerResult.direction === 'bullish' ? 'tick_high' : 'tick_low';
+                                if (latestConfig.prediction !== desiredPrediction) {
+                                    updateConfig('high_low_tick', { prediction: desiredPrediction });
+                                }
+                            }
+                            // Give the chart/proposal subscription a
+                            // moment to rebuild on the new symbol before
+                            // the next fireTrade reads it. 1500ms matches
+                            // the auto-execute effect's start delay.
+                            midCycleSwitchDelay = 1500;
+                        }
+                    }
+                }
+
                 // Auto-fire after settlement (same scheduling as the single path).
                 const latestSpeed = configsRef.current[ct].tickSpeed;
                 if (!hedgeMustStop && runningLoopRef.current[ct] && latestSpeed !== 'fast') {
-                    scheduleTrade(ct, generation, getTickDelay(latestSpeed));
+                    scheduleTrade(ct, generation, midCycleSwitchDelay > 0 ? midCycleSwitchDelay : getTickDelay(latestSpeed));
                 }
             };
 
@@ -7697,6 +7795,15 @@ const DigitTradingLabInner = () => {
             oupOppositeRecoveryOriginalPredictionRef.current = null;
             oupOppositeRecoveryTradeCountRef.current = 0;
         }
+        if (ct === 'high_low_tick') {
+            // Manual Stop / cycle end: reset the hedge-run counter so
+            // the next cycle (whether user-started or auto-executed)
+            // begins a fresh 2-hedge throttle window on its market.
+            // Without this, the count from the just-ended cycle would
+            // persist and could let a new cycle switch markets before
+            // running 2 hedges (in hedging + auto-execute mode).
+            hltHedgeRunCountRef.current = 0;
+        }
         if (ct === 'over_under_tool') {
             overUnderExecutionPlanRef.current = null;
             overUnderLockedResultRef.current = null;
@@ -9105,6 +9212,7 @@ const DigitTradingLabInner = () => {
                             isRunning={sessions.high_low_tick.isRunning}
                             startTrading={startTrading}
                             isWaitingForSettlement={sessions.high_low_tick.isWaitingForSettlement}
+                            scannerResultRef={trendScannerResultRef}
                         />
                         <HighLowTickMarketsPanel
                             config={configs.high_low_tick}
@@ -11987,7 +12095,14 @@ const AutoMarketTrendScanner: React.FC<{
     isRunning: boolean;
     startTrading: (ct: DigitContractType) => void;
     isWaitingForSettlement: boolean;
-}> = ({ config, onConfigChange, selectedMarketSymbol, onSelectMarket, isRunning, startTrading, isWaitingForSettlement }) => {
+    // Refs owned by the parent — kept in sync from inside this
+    // component so the parent's post-settlement hook can read the
+    // latest scanner result + hedge-run count without breaking the
+    // single-direction data flow. `scannerResultRef` mirrors the
+    // local `selectedResult` state; the parent reads it from
+    // finishHedgeSettlement to decide mid-cycle market switches.
+    scannerResultRef?: React.MutableRefObject<MarketQualificationResult | null>;
+}> = ({ config, onConfigChange, selectedMarketSymbol, onSelectMarket, isRunning, startTrading, isWaitingForSettlement, scannerResultRef }) => {
     const [scannerStatus, setScannerStatus] = useState<'idle' | 'scanning' | 'qualified' | 'no-qualified' | 'error'>('idle');
     const [scannerResults, setScannerResults] = useState<MarketQualificationResult[]>([]);
     const [selectedResult, setSelectedResult] = useState<MarketQualificationResult | null>(null);
@@ -11995,6 +12110,18 @@ const AutoMarketTrendScanner: React.FC<{
     const scanGenerationRef = useRef(0);
     const scanInProgressRef = useRef(false);
     const autoExecSwitchedRef = useRef(false);
+
+    // Mirror `selectedResult` into the parent-owned ref so the main
+    // component's finishHedgeSettlement hook can read the latest
+    // qualified market without lifting scanner state out of this
+    // component. The ref is updated on every change to selectedResult
+    // (initial null, scan complete, re-scan complete). Reading a ref is
+    // safe from inside async callbacks (no stale closure).
+    useEffect(() => {
+        if (scannerResultRef) {
+            scannerResultRef.current = selectedResult;
+        }
+    }, [selectedResult, scannerResultRef]);
 
     // Build the scanner config from the contract config
     const scannerConfig: TrendScannerConfig = {
@@ -12174,6 +12301,26 @@ const AutoMarketTrendScanner: React.FC<{
             onSelectMarket(selectedResult.symbol);
         }
 
+        // In normal mode (Hedging OFF) + Auto Execute ON, set the
+        // prediction based on the trend direction:
+        //   • bullish → tick_high (purchase High Tick)
+        //   • bearish → tick_low (purchase Low Tick)
+        // This overrides the user's manual High/Low selection because
+        // auto-execute is ON — the whole point of auto-execute is to
+        // automate the trading, including the direction. Skipped when
+        // hedging is ON because the hedge takes BOTH sides (no
+        // prediction is needed). The 2-hedge throttle for hedging mode
+        // is enforced by the post-settlement hook in finishHedgeSettlement,
+        // NOT here — this effect fires only on initial start or after a
+        // full cycle ends (isRunning flips to false), so it switches
+        // unconditionally.
+        if (!config.highLowTickHedging && selectedResult.direction) {
+            const desiredPrediction: PredictionSide = selectedResult.direction === 'bullish' ? 'tick_high' : 'tick_low';
+            if (config.prediction !== desiredPrediction) {
+                onConfigChange({ prediction: desiredPrediction });
+            }
+        }
+
         // Start trading after a short delay to allow the chart/proposal
         // to update to the new market. The existing startTrading flow
         // handles the purchase, hedging, settlement, and all risk controls.
@@ -12193,6 +12340,8 @@ const AutoMarketTrendScanner: React.FC<{
     }, [
         config.trendScannerEnabled,
         config.trendScannerAutoExecute,
+        config.highLowTickHedging,
+        config.prediction,
         selectedResult,
         isRunning,
         isWaitingForSettlement,
