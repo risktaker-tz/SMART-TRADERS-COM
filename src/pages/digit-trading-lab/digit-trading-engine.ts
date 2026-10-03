@@ -280,6 +280,16 @@ export interface ContractTypeConfig {
     trendScannerBB: boolean;
     trendScannerCandleConfirmation: boolean;
     trendScannerConfirmationCount: number;
+    /**
+     * Auto Execute — when ON, the scanner automatically locks the
+     * qualified market and purchases it. When the current contract
+     * expires/settles, it unsubscribes from the old market and
+     * switches to the next valid qualified market. OFF by default —
+     * the user must manually Start even when the scanner finds a
+     * qualified market. When ON, the scanner acts as a smart auto
+     * system that handles both market selection AND execution.
+     */
+    trendScannerAutoExecute: boolean;
 }
 
 export interface StrategyMarketSupport {
@@ -464,6 +474,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     trendScannerBB: true,
     trendScannerCandleConfirmation: true,
     trendScannerConfirmationCount: 3,
+    trendScannerAutoExecute: false,
 };
 
 export const hasExecutionPrediction = (
@@ -2379,6 +2390,7 @@ const mergeStoredConfig = (
         trendScannerBB: stored?.trendScannerBB !== false,
         trendScannerCandleConfirmation: stored?.trendScannerCandleConfirmation !== false,
         trendScannerConfirmationCount: Math.max(1, Math.round(finiteStoredNumber(stored?.trendScannerConfirmationCount, 3))),
+        trendScannerAutoExecute: stored?.trendScannerAutoExecute === true,
     };
 };
 

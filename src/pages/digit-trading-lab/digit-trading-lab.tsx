@@ -9103,6 +9103,8 @@ const DigitTradingLabInner = () => {
                             selectedMarketSymbol={selectedMarketSymbol}
                             onSelectMarket={selectHighLowTickMarket}
                             isRunning={sessions.high_low_tick.isRunning}
+                            startTrading={startTrading}
+                            isWaitingForSettlement={sessions.high_low_tick.isWaitingForSettlement}
                         />
                         <HighLowTickMarketsPanel
                             config={configs.high_low_tick}
@@ -11983,13 +11985,16 @@ const AutoMarketTrendScanner: React.FC<{
     selectedMarketSymbol: string;
     onSelectMarket: (symbol: string) => void;
     isRunning: boolean;
-}> = ({ config, onConfigChange, selectedMarketSymbol, onSelectMarket, isRunning }) => {
+    startTrading: (ct: DigitContractType) => void;
+    isWaitingForSettlement: boolean;
+}> = ({ config, onConfigChange, selectedMarketSymbol, onSelectMarket, isRunning, startTrading, isWaitingForSettlement }) => {
     const [scannerStatus, setScannerStatus] = useState<'idle' | 'scanning' | 'qualified' | 'no-qualified' | 'error'>('idle');
     const [scannerResults, setScannerResults] = useState<MarketQualificationResult[]>([]);
     const [selectedResult, setSelectedResult] = useState<MarketQualificationResult | null>(null);
     const [markets, setMarkets] = useState<{ symbol: string; display_name: string }[]>([]);
     const scanGenerationRef = useRef(0);
     const scanInProgressRef = useRef(false);
+    const autoExecSwitchedRef = useRef(false);
 
     // Build the scanner config from the contract config
     const scannerConfig: TrendScannerConfig = {
@@ -12120,6 +12125,45 @@ const AutoMarketTrendScanner: React.FC<{
         scannerConfig.emaEnabled, scannerConfig.bbEnabled, scannerConfig.candleConfirmation,
         scannerConfig.confirmationCount, selectedMarketSymbol, isRunning]);
 
+    // ── Auto Execute: when ON and a qualified market is found, automatically
+    // switch to it and start trading. When the current contract settles and
+    // a new qualified market is available, switch and start again. When OFF,
+    // the scanner only selects the market — the user must manually Start.
+    useEffect(() => {
+        if (!config.trendScannerEnabled || !config.trendScannerAutoExecute) {
+            autoExecSwitchedRef.current = false;
+            return;
+        }
+        // If we have a qualified result and the bot is not running and not
+        // waiting for settlement, switch to the market and start trading.
+        if (selectedResult && selectedResult.qualified && !isRunning && !isWaitingForSettlement) {
+            // Only switch if the selected market is different from current
+            if (selectedResult.symbol !== selectedMarketSymbol) {
+                onSelectMarket(selectedResult.symbol);
+                autoExecSwitchedRef.current = true;
+            }
+            // Start trading after a short delay (to allow the chart/proposal
+            // to update to the new market). The existing startTrading flow
+            // handles the purchase, hedging, and settlement.
+            const startTimer = setTimeout(() => {
+                if (!isRunning && !sessionsRef.current.high_low_tick.isWaitingForSettlement) {
+                    startTrading('high_low_tick');
+                }
+            }, 1500);
+            return () => clearTimeout(startTimer);
+        }
+        // If the bot is running and waiting for settlement, do nothing —
+        // the settlement callback will fire and the next scan will pick up
+        // the next qualified market.
+    }, [
+        config.trendScannerEnabled,
+        config.trendScannerAutoExecute,
+        selectedResult,
+        isRunning,
+        isWaitingForSettlement,
+        selectedMarketSymbol,
+    ]);
+
     // When OFF, still render the card with the toggle visible — just hide
     // the controls and results. The user needs to see the toggle to turn
     // it ON. Previously returned null which made the entire card invisible.
@@ -12212,6 +12256,19 @@ const AutoMarketTrendScanner: React.FC<{
                         step={1}
                         suffix='candles'
                     />
+                </div>
+            )}
+            {config.trendScannerEnabled && (
+                <div className='dtl__matches-scanner-controls'>
+                    <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.trendScannerAutoExecute}
+                            onChange={event => onConfigChange({ trendScannerAutoExecute: event.target.checked })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Auto Execute</span>
+                    </label>
                 </div>
             )}
             {config.trendScannerEnabled && (
