@@ -12120,8 +12120,9 @@ const AutoMarketTrendScanner: React.FC<{
         scannerConfig.emaEnabled, scannerConfig.bbEnabled, scannerConfig.candleConfirmation,
         scannerConfig.confirmationCount, selectedMarketSymbol, isRunning]);
 
-    if (!config.trendScannerEnabled) return null;
-
+    // When OFF, still render the card with the toggle visible — just hide
+    // the controls and results. The user needs to see the toggle to turn
+    // it ON. Previously returned null which made the entire card invisible.
     const statusLabel = scannerStatus === 'idle' ? 'OFF'
         : scannerStatus === 'scanning' ? 'SCANNING...'
         : scannerStatus === 'qualified' ? 'QUALIFIED'
