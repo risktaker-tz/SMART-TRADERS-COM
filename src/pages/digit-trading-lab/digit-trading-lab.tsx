@@ -12129,32 +12129,52 @@ const AutoMarketTrendScanner: React.FC<{
     // switch to it and start trading. When the current contract settles and
     // a new qualified market is available, switch and start again. When OFF,
     // the scanner only selects the market — the user must manually Start.
+    //
+    // The effect fires on every render where the deps change. The key
+    // insight: `isRunning` transitions from true → false when a trade
+    // settles (stopTrading sets it to false), which re-triggers this
+    // effect. At that point, if the scanner has a fresh qualified
+    // result, the effect switches to it and starts trading again —
+    // creating the continuous auto-trading loop.
     useEffect(() => {
         if (!config.trendScannerEnabled || !config.trendScannerAutoExecute) {
             autoExecSwitchedRef.current = false;
             return;
         }
-        // If we have a qualified result and the bot is not running and not
-        // waiting for settlement, switch to the market and start trading.
-        if (selectedResult && selectedResult.qualified && !isRunning && !isWaitingForSettlement) {
-            // Only switch if the selected market is different from current
-            if (selectedResult.symbol !== selectedMarketSymbol) {
-                onSelectMarket(selectedResult.symbol);
-                autoExecSwitchedRef.current = true;
-            }
-            // Start trading after a short delay (to allow the chart/proposal
-            // to update to the new market). The existing startTrading flow
-            // handles the purchase, hedging, and settlement.
-            const startTimer = setTimeout(() => {
-                if (!isRunning && !sessionsRef.current.high_low_tick.isWaitingForSettlement) {
-                    startTrading('high_low_tick');
-                }
-            }, 1500);
-            return () => clearTimeout(startTimer);
+        // Guard: only act when the bot is NOT running and NOT waiting
+        // for settlement. This covers:
+        //   - Initial start (bot never started yet)
+        //   - After settlement (isRunning flips to false)
+        //   - After stopTrading (manual or risk stop)
+        if (isRunning || isWaitingForSettlement) return;
+        // Guard: need a qualified result
+        if (!selectedResult || !selectedResult.qualified) return;
+
+        // Switch to the qualified market if it's different from current.
+        // selectHighLowTickMarket already guards against:
+        //   - switching while running (runningLoopRef check)
+        //   - switching to the same symbol
+        //   - switching to an empty symbol
+        if (selectedResult.symbol !== selectedMarketSymbol) {
+            onSelectMarket(selectedResult.symbol);
         }
-        // If the bot is running and waiting for settlement, do nothing —
-        // the settlement callback will fire and the next scan will pick up
-        // the next qualified market.
+
+        // Start trading after a short delay to allow the chart/proposal
+        // to update to the new market. The existing startTrading flow
+        // handles the purchase, hedging, settlement, and all risk controls.
+        // The setTimeout checks sessionsRef.current (not the closure value
+        // of isRunning) to avoid stale state — if the bot was started by
+        // another path in the meantime, don't double-start.
+        const startTimer = setTimeout(() => {
+            if (
+                !runningLoopRef.current.high_low_tick
+                && !sessionsRef.current.high_low_tick.isWaitingForSettlement
+                && !purchaseInFlightRef.current.high_low_tick
+            ) {
+                startTrading('high_low_tick');
+            }
+        }, 1500);
+        return () => clearTimeout(startTimer);
     }, [
         config.trendScannerEnabled,
         config.trendScannerAutoExecute,
