@@ -2836,6 +2836,169 @@
         gap: 0.25rem;
     }
 
+    // ---- Vertical Distribution Histogram (additional layer, collapsed by default) ----
+    &__histogram {
+        display: grid;
+        grid-template-columns: 3rem minmax(0, 1fr);
+        column-gap: 0.5rem;
+        row-gap: 0.4rem;
+    }
+
+    &__histogram-headroom {
+        grid-column: 2;
+        grid-row: 1;
+        height: 1.8rem;
+    }
+
+    &__histogram-axis {
+        grid-column: 1;
+        grid-row: 2;
+        position: relative;
+    }
+
+    &__histogram-axis-label {
+        position: absolute;
+        right: 0;
+        transform: translateY(50%);
+        color: var(--text-less-prominent);
+        font-size: 0.9rem;
+        line-height: 1;
+        white-space: nowrap;
+    }
+
+    &__histogram-grid {
+        grid-column: 2;
+        grid-row: 2;
+        position: relative;
+        height: 18rem;
+        min-width: 0;
+    }
+
+    &__histogram-gridline {
+        position: absolute;
+        left: 0;
+        right: 0;
+        border-top: 1px dashed var(--border-disabled);
+
+        &--baseline {
+            border-top: 1px solid var(--border-normal);
+        }
+    }
+
+    &__histogram-bars {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: stretch;
+        gap: 0.6rem;
+    }
+
+    &__histogram-col {
+        position: relative;
+        flex: 1 1 0;
+        min-width: 0;
+
+        &--pair .dtl__histogram-bar {
+            max-width: 7.2rem;
+        }
+    }
+
+    &__histogram-bar {
+        position: absolute;
+        bottom: 0;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 100%;
+        max-width: 4.6rem;
+        border-radius: 3px 3px 0 0;
+        background: var(--brand-red-coral);
+        transition: height 0.3s ease, background-color 0.3s ease;
+
+        &:hover {
+            filter: brightness(1.15);
+        }
+
+        // Rank colours mirror the Live Digit Distribution circles (dtl__matches-digit--rank-N).
+        &--rank-1 { background: #22c55e; }
+        &--rank-2 { background: #0ea5e9; }
+        &--rank-3 { background: #111827; }
+        &--rank-4 { background: #7c3aed; }
+        &--rank-5 { background: #0d9488; }
+        &--rank-6 { background: #0891b2; }
+        &--rank-7 { background: #ea580c; }
+        &--rank-8 { background: #db2777; }
+        &--rank-9 { background: #eab308; }
+        &--rank-10 { background: #dc2626; }
+    }
+
+    &__histogram-value {
+        position: absolute;
+        left: 0;
+        right: 0;
+        text-align: center;
+        color: var(--text-prominent);
+        font-size: 0.95rem;
+        font-weight: 500;
+        line-height: 1;
+        white-space: nowrap;
+    }
+
+    &__histogram-labels {
+        grid-column: 2;
+        grid-row: 3;
+        display: flex;
+        gap: 0.6rem;
+    }
+
+    &__histogram-label {
+        flex: 1 1 0;
+        min-width: 0;
+        text-align: center;
+        color: var(--text-prominent);
+        font-size: 1.1rem;
+        font-weight: 700;
+        line-height: 1.2;
+
+        &--pair {
+            font-size: 1.2rem;
+        }
+    }
+
+    @media screen and (max-width: 600px) {
+        &__histogram {
+            grid-template-columns: 2.4rem minmax(0, 1fr);
+        }
+
+        &__histogram-grid {
+            height: 14rem;
+        }
+
+        &__histogram-headroom {
+            height: 1.6rem;
+        }
+
+        &__histogram-bars,
+        &__histogram-labels {
+            gap: 0.3rem;
+        }
+
+        &__histogram-bar {
+            max-width: 3.2rem;
+        }
+
+        &__histogram-value {
+            font-size: 0.85rem;
+        }
+
+        &__histogram-label {
+            font-size: 1rem;
+        }
+
+        &__histogram-axis-label {
+            font-size: 0.8rem;
+        }
+    }
+
     &__matches-category-grid {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));

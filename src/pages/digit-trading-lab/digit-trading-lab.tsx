@@ -333,6 +333,12 @@ import {
     OupSequencePlan,
     sortOupScannerResults,
 } from './advanced-over-under-pro-tool-engine';
+import {
+    EvenOddHistogramCard,
+    LastDigitHistogramCard,
+    RiseFallHistogramCard,
+    SnapshotHistogramCard,
+} from './distribution-histogram-card';
 import './digit-trading-lab.scss';
 
 // --------------- Types ---------------
@@ -8776,6 +8782,7 @@ const DigitTradingLabInner = () => {
                         <CollapsibleCard title='Live Digit Distribution' bodyClassName='dtl__collapsible-card-body--digit-cycle'>
                             <Last10Digits tickCount={tickCount} />
                         </CollapsibleCard>
+                        <LastDigitHistogramCard tickCount={tickCount} />
                         <TradingPanel
                             contractType='over_under'
                             config={configs.over_under}
@@ -8928,6 +8935,7 @@ const DigitTradingLabInner = () => {
                         <CollapsibleCard title='Live Digit Distribution' bodyClassName='dtl__collapsible-card-body--digit-cycle'>
                             <Last10Digits tickCount={tickCount} />
                         </CollapsibleCard>
+                        <EvenOddHistogramCard tickCount={tickCount} />
                         <TradingPanel
                             contractType='even_odd'
                             config={configs.even_odd}
@@ -9090,6 +9098,7 @@ const DigitTradingLabInner = () => {
                 {contractType === 'rise_fall' && (
                     <>
                         <RiseFallPanel quotes={quotes} tickCount={tickCount} />
+                        <RiseFallHistogramCard quotes={quotes} tickCount={tickCount} />
                         <TradingPanel
                             contractType='rise_fall'
                             config={configs.rise_fall}
@@ -9112,6 +9121,7 @@ const DigitTradingLabInner = () => {
                 {contractType === 'rise_fall_tool' && (
                     <>
                         <RiseFallPanel quotes={quotes} tickCount={tickCount} />
+                        <RiseFallHistogramCard quotes={quotes} tickCount={tickCount} />
                         <TradingPanel
                             contractType='rise_fall_tool'
                             config={configs.rise_fall_tool}
@@ -11451,6 +11461,8 @@ const OverUnderToolWorkspace = ({
                 <OverUnderDigitDistribution distribution={distribution} latestDigit={latestDigit} />
             </CollapsibleCard>
 
+            <SnapshotHistogramCard variant='digits' distribution={distribution} tickCount={tickCount} />
+
             {startStopControls}
 
             <CollapsibleCard
@@ -11801,6 +11813,8 @@ const EvenOddToolWorkspace = ({
             >
                 <EvenOddDigitDistribution distribution={distribution} latestDigit={latestDigit} scope={config.evenOddScannerScope} />
             </CollapsibleCard>
+
+            <SnapshotHistogramCard variant='even-odd' distribution={distribution} tickCount={tickCount} />
 
             {startStopControls}
 
