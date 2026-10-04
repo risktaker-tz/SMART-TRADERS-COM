@@ -268,6 +268,34 @@ export interface ContractTypeConfig {
     highLowTickHedgeCountdownValue: number;
     highLowTickHedgeCountdownUnit: 's' | 't' | 'm' | 'h';
     /**
+     * ─── Rise + Fall Hedging (Rise/Fall contract only) ───
+     * OFF by default. When enabled, the bot takes BOTH contract sides
+     * (CALL + PUT) as ONE synchronized hedge cycle: same market, same
+     * duration and — because both legs are purchased together in one
+     * batch with no micro delays — the same entry and exit spots. Each
+     * leg keeps its OWN money-management state; after BOTH legs settle,
+     * the COMBINED settled PnL decides recovery:
+     *   - combined PnL positive  → NO recovery: both legs return to the
+     *     base stake (even if one leg individually lost).
+     *   - combined PnL negative  → ONLY the losing leg(s) advance
+     *     through the user-configured money-management system; a winning
+     *     leg stays at its base stake. Both legs advance only when both
+     *     lost.
+     *   - combined PnL exactly 0 → the same break-even policy the
+     *     High/Low Tick hedge uses (no progression, streaks break).
+     * See processRiseFallHedgeResult — the decision matrix lives there.
+     */
+    riseFallHedging: boolean;
+    /**
+     * Rise + Fall Hedge Countdown — same alignment mechanism as the
+     * High/Low Tick hedge countdown: when ON (default), the bot waits
+     * for the configured time boundary before each hedge purchase so
+     * both legs share one entry (and therefore one exit) spot.
+     */
+    riseFallHedgeCountdown: boolean;
+    riseFallHedgeCountdownValue: number;
+    riseFallHedgeCountdownUnit: 's' | 't' | 'm' | 'h';
+    /**
      * Auto Market Trend Scanner — analyzes supported High/Low Tick
      * markets for directional trends using EMA, Bollinger Bands, and
      * candle confirmation. OFF by default. When ON, selects the
@@ -475,6 +503,12 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     highLowTickHedgeCountdown: true,
     highLowTickHedgeCountdownValue: 5,
     highLowTickHedgeCountdownUnit: 's',
+    // Rise + Fall Hedging is OFF by default — the bot only takes both
+    // sides (CALL + PUT) when the user explicitly enables it.
+    riseFallHedging: false,
+    riseFallHedgeCountdown: true,
+    riseFallHedgeCountdownValue: 5,
+    riseFallHedgeCountdownUnit: 's',
     trendScannerEnabled: false,
     trendScannerTimeframe: '1h',
     trendScannerDirection: 'both',
@@ -488,7 +522,7 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
 
 export const hasExecutionPrediction = (
     contractType: DigitContractType,
-    config: Pick<ContractTypeConfig, 'prediction' | 'overUnderAutoPurchase' | 'evenOddAutoPurchase' | 'oupScannerAutoExecute'> & { highLowTickHedging?: boolean }
+    config: Pick<ContractTypeConfig, 'prediction' | 'overUnderAutoPurchase' | 'evenOddAutoPurchase' | 'oupScannerAutoExecute'> & { highLowTickHedging?: boolean; riseFallHedging?: boolean }
 ): boolean =>
     contractType === 'strategy_builder' ||
     Boolean(config.prediction) ||
@@ -496,6 +530,9 @@ export const hasExecutionPrediction = (
     // High/Low prediction is required to start — the selected tick is the
     // only contract parameter the hedge needs.
     (contractType === 'high_low_tick' && config.highLowTickHedging === true) ||
+    // Rise + Fall hedging likewise takes BOTH sides (CALL + PUT), so no
+    // Rise/Fall prediction is required to start the hedge.
+    (contractType === 'rise_fall' && config.riseFallHedging === true) ||
     (contractType === 'over_under_tool' && config.overUnderAutoPurchase) ||
     (contractType === 'even_odd_tool' && config.evenOddAutoPurchase) ||
     (contractType === 'advanced_over_under_pro' && config.oupScannerAutoExecute);
@@ -1452,6 +1489,246 @@ export function processHedgeTradeResult(
     return { session: newSession, shouldStop: false, stopReason: null, nextStake, mmCycleJustReset };
 }
 
+// ───────────── Core: Process a SETTLED Rise + Fall hedge → per-leg MM ─────────────
+//
+// A Rise + Fall hedge is ONE cycle with TWO legs (CALL + PUT) bought
+// together at the same entry spot. The legs settle independently at the
+// broker, but the money-management decision is made ONLY after BOTH legs
+// have settled, using their ACTUAL settled P&Ls:
+//
+//   combinedHedgePnL = risePnL + fallPnL
+//
+//   - combined > 0 → PROFITABLE hedge: NO recovery for either leg, even
+//     if one leg individually lost. Both legs return to the base stake
+//     (the winning leg's profit offset the losing leg's loss).
+//   - combined < 0 with exactly one losing leg → NEGATIVE hedge: ONLY the
+//     losing leg advances through the user-configured money-management
+//     system (martingale, add, percentage, …). The winning leg stays at
+//     its base stake and NEVER inherits the losing leg's recovery state.
+//   - combined < 0 with both legs losing → BOTH legs advance.
+//   - combined === 0 → break-even: the same policy the High/Low Tick
+//     hedge applies at exactly zero PnL — no progression, streaks break,
+//     each leg steps back toward its base stake without the hedge being
+//     counted as a win or a loss.
+//
+// The per-leg sessions are pure money-management state containers: the
+// session-level accounting (totalTrades, sessionPnl, win/loss counters,
+// take-profit / stop-loss / trade-limit) is processed on the aggregate
+// session by the caller, exactly like the strategy-builder hedge.
+export interface RiseFallHedgeLegSessions {
+    rise: SessionState;
+    fall: SessionState;
+}
+
+export type RiseFallHedgeOutcome = 'PROFITABLE' | 'BREAK_EVEN' | 'NEGATIVE';
+
+export interface RiseFallHedgeDecision {
+    riseSession: SessionState;
+    fallSession: SessionState;
+    combinedPnl: number;
+    outcome: RiseFallHedgeOutcome;
+    /** True when the Rise leg lost under a negative hedge and must advance its money-management progression. */
+    riseRecovery: boolean;
+    /** True when the Fall leg lost under a negative hedge and must advance its money-management progression. */
+    fallRecovery: boolean;
+}
+
+/**
+ * Fresh per-leg sessions for a new Rise + Fall hedging run. Each leg
+ * starts at the base stake computed by the existing money-management
+ * engine (respects fixed vs % of balance stake modes).
+ */
+export function createRiseFallHedgeLegSessions(
+    config: ContractTypeConfig,
+    currentBalance: number,
+): RiseFallHedgeLegSessions {
+    const freshLeg = (): SessionState => ({
+        ...DEFAULT_SESSION,
+        isRunning: true,
+        currentStake: calculateNextStake(config, DEFAULT_SESSION, currentBalance),
+    });
+    return { rise: freshLeg(), fall: freshLeg() };
+}
+
+/**
+ * Stake for one leg of the next Rise + Fall hedge. Mirrors the
+ * strategy-builder hedge leg resolution: percentage-of-balance stake
+ * mode without money management reads the live balance, every other
+ * mode uses the leg's own tracked stake state.
+ */
+export function getRiseFallHedgeLegStake(
+    config: ContractTypeConfig,
+    legSession: SessionState,
+    currentBalance: number,
+): number {
+    return config.stakeMode === 'percentage' && config.mmType === 'none'
+        ? calculateNextStake(config, legSession, currentBalance)
+        : legSession.currentStake;
+}
+
+function freshRiseFallHedgeLeg(
+    config: ContractTypeConfig,
+    currentBalance: number,
+): SessionState {
+    return {
+        ...DEFAULT_SESSION,
+        isRunning: true,
+        currentStake: calculateNextStake(config, DEFAULT_SESSION, currentBalance),
+    };
+}
+
+/**
+ * Advance ONE losing leg through the existing money-management engine.
+ * The leg's own session state (loss streak, recovery flags, accumulated
+ * loss) feeds processTradeResult, so the user's selected MM system —
+ * not this hedge — decides what the next "recovery" stake is.
+ */
+function advanceRiseFallHedgeLeg(
+    profit: number,
+    config: ContractTypeConfig,
+    previous: SessionState,
+    currentBalance: number,
+): SessionState {
+    const processed = processTradeResult(profit, config, previous, currentBalance);
+    const next = processed.session;
+    next.isRunning = true;
+    next.isWaitingForSettlement = false;
+    next.currentStake = calculateNextStake(config, next, currentBalance);
+    return next;
+}
+
+/**
+ * Break-even leg (combined hedge PnL exactly zero). Mirrors the High/Low
+ * Tick hedge's zero-PnL policy on a per-leg session: the loss streak
+ * breaks so progression systems step back toward base, the trade counts
+ * neither as a win nor as a loss, and no recovery is armed.
+ */
+function breakEvenRiseFallHedgeLeg(
+    config: ContractTypeConfig,
+    previous: SessionState,
+    currentBalance: number,
+): SessionState {
+    const next = { ...previous };
+    next.totalTrades += 1;
+    next.lastProfit = 0;
+    next.isWaitingForSettlement = false;
+    next.consecutiveLosses = 0;
+    next.consecutiveWins = 0;
+    next.consecutiveWinProfit = 0;
+
+    const cyclePnl = next.sessionPnl - (next.mmCycleStartPnl ?? 0);
+    if (config.activationTrigger === 'drawdown') {
+        const threshold = Math.max(0.01, Math.abs(config.activationCount || 1));
+        next.mmActiveTrades = cyclePnl <= -threshold ? next.mmActiveTrades + 1 : 0;
+    } else if (config.activationTrigger === 'profit_target') {
+        const threshold = Math.max(0.01, Math.abs(config.activationCount || 1));
+        next.mmActiveTrades = cyclePnl >= threshold ? next.mmActiveTrades + 1 : 0;
+    } else {
+        next.mmActiveTrades = 0;
+    }
+
+    next.currentStake = calculateNextStake(config, next, currentBalance);
+    return next;
+}
+
+/**
+ * The Rise + Fall hedge decision matrix. Called ONLY after BOTH legs of
+ * the hedge cycle have settled with their actual broker-reported P&Ls.
+ *
+ * | Rise | Fall | Combined PnL | Next Rise Stake | Next Fall Stake |
+ * |------|------|--------------|-----------------|-----------------|
+ * | WIN  | WIN  | Positive     | Base            | Base            |
+ * | WIN  | LOSS | Positive     | Base            | Base            |
+ * | LOSS | WIN  | Positive     | Base            | Base            |
+ * | WIN  | LOSS | Negative     | Base            | MM progression  |
+ * | LOSS | WIN  | Negative     | MM progression  | Base            |
+ * | LOSS | LOSS | Negative     | MM progression  | MM progression  |
+ *
+ * "Base" and the progression amount are always computed by the existing
+ * money-management engine — this function only decides WHICH leg(s)
+ * advance.
+ */
+export function processRiseFallHedgeResult(
+    riseProfit: number,
+    fallProfit: number,
+    config: ContractTypeConfig,
+    previousLegs: RiseFallHedgeLegSessions,
+    currentBalance = 0,
+): RiseFallHedgeDecision {
+    const combinedPnl = roundStake(riseProfit + fallProfit);
+
+    // CASE A — profitable hedge: a winning leg offset the losing leg.
+    // No recovery for anyone; both legs return to base.
+    if (combinedPnl > 0) {
+        return {
+            riseSession: freshRiseFallHedgeLeg(config, currentBalance),
+            fallSession: freshRiseFallHedgeLeg(config, currentBalance),
+            combinedPnl,
+            outcome: 'PROFITABLE',
+            riseRecovery: false,
+            fallRecovery: false,
+        };
+    }
+
+    // Zero-P&L edge case — deterministic break-even policy (same
+    // convention as the High/Low Tick hedge): no Martingale progression,
+    // streaks break, both legs step back toward base.
+    if (combinedPnl === 0) {
+        return {
+            riseSession: breakEvenRiseFallHedgeLeg(config, previousLegs.rise, currentBalance),
+            fallSession: breakEvenRiseFallHedgeLeg(config, previousLegs.fall, currentBalance),
+            combinedPnl,
+            outcome: 'BREAK_EVEN',
+            riseRecovery: false,
+            fallRecovery: false,
+        };
+    }
+
+    // CASE B / CASE C — negative hedge: only the losing leg(s) advance.
+    // A leg with exactly zero P&L is not a losing leg, so it stays at base.
+    const riseRecovery = riseProfit < 0;
+    const fallRecovery = fallProfit < 0;
+    return {
+        riseSession: riseRecovery
+            ? advanceRiseFallHedgeLeg(riseProfit, config, previousLegs.rise, currentBalance)
+            : freshRiseFallHedgeLeg(config, currentBalance),
+        fallSession: fallRecovery
+            ? advanceRiseFallHedgeLeg(fallProfit, config, previousLegs.fall, currentBalance)
+            : freshRiseFallHedgeLeg(config, currentBalance),
+        combinedPnl,
+        outcome: 'NEGATIVE',
+        riseRecovery,
+        fallRecovery,
+    };
+}
+
+/**
+ * Single auditable journal line for a settled Rise + Fall hedge (spec
+ * §30). Uses the application's existing journal-notify channel; no
+ * separate logging framework.
+ */
+export function formatRiseFallHedgeLog(
+    riseProfit: number,
+    fallProfit: number,
+    decision: RiseFallHedgeDecision,
+): string {
+    const legResult = (profit: number): string => (profit > 0 ? 'WIN' : profit < 0 ? 'LOSS' : 'DRAW');
+    const signed = (value: number): string => `${value >= 0 ? '+' : ''}${value.toFixed(2)}`;
+    const recovery = decision.riseRecovery && decision.fallRecovery
+        ? 'RISE + FALL'
+        : decision.riseRecovery
+            ? 'RISE ONLY'
+            : decision.fallRecovery
+                ? 'FALL ONLY'
+                : 'NONE';
+    const result = decision.outcome === 'PROFITABLE'
+        ? 'PROFITABLE HEDGE'
+        : decision.outcome === 'BREAK_EVEN'
+            ? 'BREAK-EVEN HEDGE'
+            : 'NEGATIVE HEDGE';
+    return `Rise + Fall Hedge — Rise: ${legResult(riseProfit)} (${signed(riseProfit)}) | Fall: ${legResult(fallProfit)} (${signed(fallProfit)}) | Combined P&L: ${signed(decision.combinedPnl)} | Result: ${result} | Recovery: ${recovery}`;
+}
+
 // ───────────── Entry Trigger: Digit Barrier Count ─────────────
 
 export interface BarrierCountTriggerSettings {
@@ -2392,6 +2669,14 @@ const mergeStoredConfig = (
         highLowTickHedgeCountdownValue: Math.min(60, Math.max(0, Math.round(finiteStoredNumber(stored?.highLowTickHedgeCountdownValue, 5)))),
         highLowTickHedgeCountdownUnit: (stored?.highLowTickHedgeCountdownUnit === 't' || stored?.highLowTickHedgeCountdownUnit === 'm' || stored?.highLowTickHedgeCountdownUnit === 'h')
             ? stored.highLowTickHedgeCountdownUnit : 's',
+        // Rise + Fall Hedging stays opt-in exactly like the High/Low Tick
+        // hedge: only an explicit `true` re-enables it — missing, falsy or
+        // malformed stored values all resolve to OFF.
+        riseFallHedging: stored?.riseFallHedging === true,
+        riseFallHedgeCountdown: stored?.riseFallHedgeCountdown !== false,
+        riseFallHedgeCountdownValue: Math.min(60, Math.max(0, Math.round(finiteStoredNumber(stored?.riseFallHedgeCountdownValue, 5)))),
+        riseFallHedgeCountdownUnit: (stored?.riseFallHedgeCountdownUnit === 't' || stored?.riseFallHedgeCountdownUnit === 'm' || stored?.riseFallHedgeCountdownUnit === 'h')
+            ? stored.riseFallHedgeCountdownUnit : 's',
         trendScannerEnabled: stored?.trendScannerEnabled === true,
         trendScannerTimeframe: (['1m', '5m', '15m', '30m', '1h', '4h'].includes(stored?.trendScannerTimeframe as string) ? stored?.trendScannerTimeframe : '1h') as '1m' | '5m' | '15m' | '30m' | '1h' | '4h',
         trendScannerDirection: (stored?.trendScannerDirection === 'bullish' || stored?.trendScannerDirection === 'bearish') ? stored.trendScannerDirection : 'both',

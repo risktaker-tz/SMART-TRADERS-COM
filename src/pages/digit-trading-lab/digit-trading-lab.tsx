@@ -65,10 +65,12 @@ import {
     FixedEntryPointMode,
     FixedEntryPointSource,
     formatCountdown,
+    createRiseFallHedgeLegSessions,
     getCwrRecoveryDefaultParam,
     getCwrRecoveryParamHint,
     getCwrRecoveryParamLabel,
     getDerivContractType,
+    getRiseFallHedgeLegStake,
     hasExecutionPrediction,
     getDigitMarkets,
     getDurationLimits,
@@ -93,6 +95,10 @@ import {
     PurchaseTimingUnit,
     processTradeResult,
     processHedgeTradeResult,
+    processRiseFallHedgeResult,
+    formatRiseFallHedgeLog,
+    RiseFallHedgeDecision,
+    RiseFallHedgeLegSessions,
     purchaseDigitContract,
     purchaseDigitContractsBatch,
     ResetStakeProfitMode,
@@ -974,6 +980,13 @@ const DigitTradingLabInner = () => {
     const hedgeBatchInFlightRef = useRef(false);
     const hedgeBatchRunIdRef = useRef<string | null>(null);
     const hedgeCyclePnlRef = useRef(0);
+    // Rise + Fall Hedging: per-leg money-management state. Each leg (Rise /
+    // Fall) of every hedge cycle tracks its OWN session so a losing leg can
+    // advance its money-management progression while the winning leg stays
+    // at base — the decision is made from the combined settled PnL only
+    // after BOTH legs settle (see processRiseFallHedgeResult). Created on
+    // start / first hedge purchase, cleared on stop.
+    const riseFallHedgeLegSessionsRef = useRef<RiseFallHedgeLegSessions | null>(null);
     const strategyResolutionInFlightRef = useRef(false);
     const strategyAutoScannerCleanupRef = useRef<() => void>(() => {});
     // Stay On Winning Market: when enabled + auto markets, locks to the market that
@@ -5770,9 +5783,14 @@ const DigitTradingLabInner = () => {
         }
 
         // High/Low Tick hedging needs no High/Low prediction — the hedge
-        // always takes BOTH sides. Every other contract type still requires
-        // its prediction before a purchase may proceed.
-        if (!prediction && !(ct === 'high_low_tick' && config.highLowTickHedging)) {
+        // always takes BOTH sides. Rise + Fall hedging needs no Rise/Fall
+        // prediction for the same reason. Every other contract type still
+        // requires its prediction before a purchase may proceed.
+        if (
+            !prediction &&
+            !(ct === 'high_low_tick' && config.highLowTickHedging) &&
+            !(ct === 'rise_fall' && config.riseFallHedging)
+        ) {
             if (strategyResolutionReserved) releaseStrategyReservation();
             return;
         }
@@ -6309,6 +6327,357 @@ const DigitTradingLabInner = () => {
                 );
                 hedgeUnsubscribe = hedgeSubscription.unsubscribe;
                 strategySettlementUnsubsRef.current.add(hedgeUnsubscribe);
+            });
+            return;
+        }
+
+        // ─── Rise + Fall Hedging (OFF by default) ───
+        // When enabled, the bot takes BOTH contract sides of the Rise/Fall
+        // contract (CALL + PUT) as ONE synchronized hedge cycle: identical
+        // market and duration — and, because the batch validates every leg
+        // first and then submits both buy requests together with no micro
+        // delays, identical entry and exit spots. Each leg keeps its OWN
+        // money-management state and the final decision is made ONLY after
+        // BOTH legs have settled, from their actual settled P&Ls
+        // (see processRiseFallHedgeResult):
+        //   - combined PnL positive  → NO recovery — both legs return to
+        //     base, even if one leg individually lost.
+        //   - combined PnL negative  → ONLY the losing leg(s) advance
+        //     through the user-configured money-management system; the
+        //     winning leg stays at base.
+        //   - combined PnL exactly 0 → break-even policy (no progression).
+        if (ct === 'rise_fall' && config.riseFallHedging) {
+            // ── Hedge Countdown: wait for the configured time boundary
+            // before purchasing the hedge — the same alignment mechanism
+            // the High/Low Tick hedge uses, so both legs share one entry
+            // (and therefore one exit) spot. The countdown is displayed in
+            // the journal as a SINGLE updating line (replace_key).
+            if (config.riseFallHedgeCountdown && config.riseFallHedgeCountdownValue > 0) {
+                const rfCountdownValue = Math.min(60, Math.max(0, config.riseFallHedgeCountdownValue));
+                const rfCountdownUnit = config.riseFallHedgeCountdownUnit;
+                const rfIntervalSeconds =
+                    rfCountdownUnit === 's' ? rfCountdownValue :
+                    rfCountdownUnit === 't' ? rfCountdownValue * 2 : // ticks ~2s each
+                    rfCountdownUnit === 'm' ? rfCountdownValue * 60 :
+                    rfCountdownUnit === 'h' ? rfCountdownValue * 3600 : rfCountdownValue;
+                const rfNowSeconds = Date.now() / 1000;
+                const rfSecondsIntoInterval = rfNowSeconds % rfIntervalSeconds;
+                const rfDelaySeconds = rfIntervalSeconds - rfSecondsIntoInterval;
+                const rfDelayMs = Math.max(0, Math.ceil(rfDelaySeconds * 1000));
+                const rfSecondsRemaining = Math.ceil(rfDelaySeconds);
+                const rfUnitLabel = rfCountdownUnit === 's' ? 'second'
+                    : rfCountdownUnit === 't' ? 'tick'
+                    : rfCountdownUnit === 'm' ? 'minute'
+                    : 'hour';
+                const rfIntervalLabel = `${rfCountdownValue} ${rfUnitLabel}${rfCountdownValue > 1 ? 's' : ''}`;
+                const rfReplaceKey = `rf-hedge-countdown:${ct}`;
+                safeEmit('ui.log.notify', { message: `Rise + Fall hedge countdown: ${rfSecondsRemaining}s to next ${rfIntervalLabel} boundary.`, replace_key: rfReplaceKey });
+                let rfHedgeCountdownSecs = rfSecondsRemaining;
+                const rfHedgeCountdownInterval = setInterval(() => {
+                    rfHedgeCountdownSecs -= 1;
+                    if (rfHedgeCountdownSecs <= 0 || !isRunActive(ct, generation, runId) || contractTypeRef.current !== ct) {
+                        clearInterval(rfHedgeCountdownInterval);
+                        runIntervalsRef.current[ct].delete(rfHedgeCountdownInterval);
+                        return;
+                    }
+                    safeEmit('ui.log.notify', { message: `Rise + Fall hedge countdown: ${rfHedgeCountdownSecs}s to next ${rfIntervalLabel} boundary.`, replace_key: rfReplaceKey });
+                }, 1000);
+                runIntervalsRef.current[ct].add(rfHedgeCountdownInterval);
+                await new Promise<void>(resolve => {
+                    const rfTimer = setTimeout(() => {
+                        clearInterval(rfHedgeCountdownInterval);
+                        runIntervalsRef.current[ct].delete(rfHedgeCountdownInterval);
+                        resolve();
+                    }, rfDelayMs);
+                    const rfCheckInterval = setInterval(() => {
+                        if (!isRunActive(ct, generation, runId)) {
+                            clearTimeout(rfTimer);
+                            clearInterval(rfCheckInterval);
+                            clearInterval(rfHedgeCountdownInterval);
+                            runIntervalsRef.current[ct].delete(rfHedgeCountdownInterval);
+                            resolve();
+                        }
+                    }, 500);
+                    setTimeout(() => clearInterval(rfCheckInterval), rfDelayMs + 1000);
+                });
+                if (!isRunActive(ct, generation, runId)) return;
+            }
+
+            // ── Per-leg stakes: each leg uses its OWN money-management
+            // state. After a negative hedge only the losing leg(s) carry a
+            // progressed stake; the winning leg is back at base.
+            const rfLiveBalance = parseFloat(client.balance) || 0;
+            if (!riseFallHedgeLegSessionsRef.current) {
+                riseFallHedgeLegSessionsRef.current = createRiseFallHedgeLegSessions(config, rfLiveBalance);
+            }
+            const rfLegSessions = riseFallHedgeLegSessionsRef.current;
+            const rfLegTypes: ('CALL' | 'PUT')[] = ['CALL', 'PUT'];
+            const rfHedgeParams: DigitContractPurchaseParams[] = [
+                {
+                    symbol: tradeSymbol,
+                    currency: currentCurrency,
+                    stake: getRiseFallHedgeLegStake(config, rfLegSessions.rise, rfLiveBalance),
+                    contractType: 'CALL',
+                    duration: tradeDuration,
+                    durationUnit: tradeDurationUnit,
+                },
+                {
+                    symbol: tradeSymbol,
+                    currency: currentCurrency,
+                    stake: getRiseFallHedgeLegStake(config, rfLegSessions.fall, rfLiveBalance),
+                    contractType: 'PUT',
+                    duration: tradeDuration,
+                    durationUnit: tradeDurationUnit,
+                },
+            ];
+
+            // Same retry policy as the High/Low Tick hedge: retry only when
+            // EVERY leg failed (nothing was purchased). A partial result
+            // means at least one leg is live — never retry that.
+            let rfHedgeResults: DigitContractPurchaseResult[] = [];
+            let rfLastError = '';
+            for (let rfAttempt = 1; rfAttempt <= 5; rfAttempt++) {
+                if (!isRunActive(ct, generation, runId)) {
+                    releasePurchaseOwnership();
+                    return;
+                }
+                rfHedgeResults = await purchaseDigitContractsBatch(rfHedgeParams, {
+                    shouldContinue: () => isRunActive(ct, generation, runId),
+                    signal: runContext.controller.signal,
+                });
+                if (!rfHedgeResults.every(rfResult => rfResult.error)) break;
+                rfLastError = rfHedgeResults[0]?.error || 'Unknown error';
+                const rfIsDefinitive = rfLastError.includes('InputValidationFailed')
+                    || rfLastError.includes('InvalidContractProposal')
+                    || rfLastError.includes('Insufficient funds')
+                    || rfLastError.includes('MinMax')
+                    || rfLastError.includes('Authorization required');
+                if (rfIsDefinitive || !shouldRetryPurchaseAttempt(rfLastError) || rfAttempt === 5) break;
+                const rfMayRetry = await waitForPurchaseRetry(1000 * Math.pow(2, rfAttempt - 1), {
+                    shouldContinue: () => isRunActive(ct, generation, runId),
+                    signal: runContext.controller.signal,
+                });
+                if (!rfMayRetry) break;
+            }
+
+            releasePurchaseOwnership();
+            if (!isRunActive(ct, generation, runId)) return;
+
+            const rfHedgeLegs = rfHedgeResults
+                .map((rfResult, index) => ({ result: rfResult, legType: rfLegTypes[index] }))
+                .filter(leg => !leg.result.error && leg.result.contract_id);
+
+            if (!rfHedgeLegs.length) {
+                runningLoopRef.current[ct] = false;
+                sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isRunning: false, isWaitingForSettlement: false } };
+                updateSession(ct, { isRunning: false, isWaitingForSettlement: false });
+                emitError(`Digit Lab purchase failed: ${rfLastError || 'Unknown error'}`);
+                try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
+                return;
+            }
+
+            // A partial hedge (one leg only) or split buy acknowledgments
+            // break the both-sides / same-entry invariant — stop NEW
+            // entries; the purchased legs still settle and feed the
+            // session below so the user never loses sight of the exposure.
+            if (rfHedgeLegs.length !== rfLegTypes.length) {
+                runningLoopRef.current[ct] = false;
+                emitError('Rise + Fall hedge warning: only part of the hedge was purchased. New entries were stopped; review the open contracts in Transactions.');
+            } else {
+                const rfBuyTimes = new Set(rfHedgeLegs.map(leg => leg.result.buy_time).filter(Boolean));
+                if (rfBuyTimes.size > 1) {
+                    runningLoopRef.current[ct] = false;
+                    emitError('Rise + Fall hedge timing warning: the provider acknowledged the hedge legs at different entry times. New entries were stopped.');
+                }
+            }
+
+            try { run_panel?.setHasOpenContract(true); } catch { /* non-critical */ }
+            openContractCountRef.current[ct] += rfHedgeLegs.length;
+            continuousRecoveryAnalysisPendingRef.current[ct] = false;
+
+            const rfFirstLeg = rfHedgeLegs[0];
+            if (rfFirstLeg.result.buy_time) {
+                activeContractRef.current[ct] = {
+                    expiryEpoch: computeExpiryEpoch(rfFirstLeg.result.buy_time, tradeDuration, tradeDurationUnit),
+                    isTicks: tradeDurationUnit === 't',
+                };
+            }
+
+            // Money management must wait for settlement so the next hedge's
+            // legs always stake the latest per-leg MM values.
+            if (!canOverlapContracts) {
+                updateSession(ct, { isWaitingForSettlement: true });
+                sessionsRef.current = { ...sessionsRef.current, [ct]: { ...sessionsRef.current[ct], isWaitingForSettlement: true } };
+            }
+
+            const rfMarketName = (api_base?.active_symbols as any[])?.find((s: any) => s.symbol === tradeSymbol)?.display_name || tradeSymbol;
+            const rfDurationText = tradeDurationUnit === 't'
+                ? `${tradeDuration} tick${tradeDuration > 1 ? 's' : ''}`
+                : `${tradeDuration} ${DURATION_UNIT_OPTIONS.find(o => o.value === tradeDurationUnit)?.label || tradeDurationUnit}${tradeDuration > 1 ? 's' : ''}`;
+
+            // ── Emit each purchased leg to the journal + Summary drawer ──
+            rfHedgeLegs.forEach(({ result: rfResult, legType }) => {
+                const rfLegLabel = legType === 'CALL' ? 'Rise' : 'Fall';
+                const rfLongcode = `${rfLegLabel} on ${rfMarketName} with ${rfDurationText} duration — synchronized hedge`;
+                emitToJournal(LogTypes.PURCHASE, { longcode: rfLongcode, transaction_id: rfResult.transaction_ids?.buy });
+                emitContract({
+                    contract_id: rfResult.contract_id,
+                    id: rfResult.contract_id,
+                    accountID: client.loginid,
+                    contract_type: legType,
+                    shortcode: legType,
+                    longcode: rfLongcode,
+                    underlying_symbol: tradeSymbol,
+                    display_name: rfMarketName,
+                    purchase_time: rfResult.buy_time,
+                    date_start: rfResult.buy_time,
+                    date_expiry: rfResult.buy_time
+                        ? computeExpiryEpoch(rfResult.buy_time, tradeDuration, tradeDurationUnit)
+                        : undefined,
+                    tick_count: tradeDurationUnit === 't' ? tradeDuration : undefined,
+                    tick_passed: 0,
+                    is_sold: 0,
+                    is_expired: 0,
+                    status: 'open',
+                    buy_price: rfResult.buy_price,
+                    payout: rfResult.payout,
+                    bid_price: rfResult.buy_price,
+                    profit: 0,
+                    currency: currentCurrency,
+                    sell_price: 0,
+                    transaction_ids: rfResult.transaction_ids,
+                    entry_spot: undefined,
+                    exit_spot: undefined,
+                    current_spot: undefined,
+                });
+            });
+
+            // ── Settlement: wait for BOTH legs, then apply the hedge
+            // decision matrix on the combined settled P&L ──
+            // Each leg settles independently (drawer updates + per-leg
+            // sounds + per-leg journal lines), but the hedge-level money
+            // management decision (which leg recovers) is deferred until
+            // both legs have reported their actual settled P&L.
+            const rfSettledProfits: Record<string, number> = {};
+            const rfSettledContracts: Record<string, Record<string, unknown> | null> = {};
+            const finishRfHedgeSettlement = () => {
+                // PARTIAL SETTLEMENT STATE: while only one leg has settled
+                // the hedge cycle stays PENDING — no final decision, no
+                // reset, no money-management progression.
+                if (Object.keys(rfSettledProfits).length !== rfHedgeLegs.length) return;
+                if (!isRunActive(ct, generation, runId)) return;
+                const riseProfit = rfSettledProfits['CALL'] ?? 0;
+                const fallProfit = rfSettledProfits['PUT'] ?? 0;
+                const latestConfig = configsRef.current[ct];
+                const settlementBalance = parseFloat(client.balance) || 0;
+                const latestLegs = riseFallHedgeLegSessionsRef.current
+                    || createRiseFallHedgeLegSessions(latestConfig, settlementBalance);
+                const rfDecision: RiseFallHedgeDecision = processRiseFallHedgeResult(
+                    riseProfit,
+                    fallProfit,
+                    latestConfig,
+                    latestLegs,
+                    settlementBalance,
+                );
+                riseFallHedgeLegSessionsRef.current = {
+                    rise: rfDecision.riseSession,
+                    fall: rfDecision.fallSession,
+                };
+
+                // Same entry/exit spots are non-negotiable: if the settled
+                // legs report different entry or exit timestamps the hedge
+                // invariant was broken by the provider — stop new entries.
+                const rfStarts = new Set(Object.values(rfSettledContracts)
+                    .map(contract => contract?.entry_tick_time ?? contract?.date_start)
+                    .filter(Boolean));
+                const rfExpiries = new Set(Object.values(rfSettledContracts)
+                    .map(contract => contract?.exit_tick_time ?? contract?.date_expiry)
+                    .filter(Boolean));
+                if (rfHedgeLegs.length > 1 && (rfStarts.size > 1 || rfExpiries.size > 1)) {
+                    runningLoopRef.current[ct] = false;
+                    emitError('Rise + Fall hedge timing warning: settled legs did not report identical entry and exit spots. New entries were stopped.');
+                }
+
+                // Aggregate session accounting: both legs' REAL settled
+                // results with MM disabled on the aggregate (the per-leg
+                // money management lives in the leg sessions above). This
+                // is the same pattern the strategy-builder hedge uses.
+                const rfRiskConfig: ContractTypeConfig = { ...latestConfig, mmType: 'none', activationTrigger: null };
+                let rfAggregate = sessionsRef.current[ct];
+                let rfStopReason: string | null = null;
+                [riseProfit, fallProfit].forEach(profit => {
+                    if (rfStopReason) return;
+                    const processed = processTradeResult(profit, rfRiskConfig, rfAggregate);
+                    rfAggregate = processed.session;
+                    if (processed.shouldStop) rfStopReason = processed.stopReason;
+                });
+                // The session's displayed stake is the next hedge's total
+                // exposure: rise leg stake + fall leg stake.
+                rfAggregate.currentStake = rfDecision.riseSession.currentStake + rfDecision.fallSession.currentStake;
+                rfAggregate.isWaitingForSettlement = false;
+                rfAggregate.isRunning = runningLoopRef.current[ct] && !rfStopReason;
+                sessionsRef.current = { ...sessionsRef.current, [ct]: rfAggregate };
+                setSessions(prev => ({ ...prev, [ct]: rfAggregate }));
+                activeContractRef.current[ct] = { expiryEpoch: null, isTicks: true };
+
+                // One auditable journal line for the settled hedge decision.
+                safeEmit('ui.log.notify', { message: formatRiseFallHedgeLog(riseProfit, fallProfit, rfDecision) });
+
+                if (rfStopReason) {
+                    runningLoopRef.current[ct] = false;
+                    try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
+                    emitError(`Digit Lab: ${rfStopReason} — Final PnL: ${rfAggregate.sessionPnl >= 0 ? '+' : ''}${rfAggregate.sessionPnl.toFixed(2)}`);
+                }
+                if (!runningLoopRef.current[ct]) {
+                    try { run_panel?.setIsRunning(false); run_panel?.setHasOpenContract(false); run_panel?.setContractStage(contract_stages.NOT_RUNNING as any); } catch { /* non-critical */ }
+                    return;
+                }
+                const rfSpeed = configsRef.current[ct].tickSpeed;
+                if (rfSpeed !== 'fast') scheduleTrade(ct, generation, getTickDelay(rfSpeed));
+            };
+
+            rfHedgeLegs.forEach(({ result: rfResult, legType }) => {
+                let rfUnsubscribe = () => undefined;
+                const rfSubscription = subscribeToContractSettlement(
+                    rfResult.contract_id,
+                    (profit: number, settledContract: Record<string, unknown> | null) => {
+                        strategySettlementUnsubsRef.current.delete(rfUnsubscribe);
+                        if (!isRunActive(ct, generation, runId)) return;
+                        openContractCountRef.current[ct] = Math.max(0, openContractCountRef.current[ct] - 1);
+                        rfSettledProfits[legType] = profit;
+                        rfSettledContracts[legType] = settledContract;
+                        playSettlementSound(profit, settlementSoundsEnabledRef.current);
+
+                        // Feed the settled leg to the Summary drawer.
+                        if (settledContract) {
+                            emitContract({
+                                ...settledContract,
+                                id: (settledContract as any).contract_id,
+                                accountID: client.loginid,
+                                shortcode: legType,
+                                contract_type: legType,
+                                underlying_symbol: tradeSymbol,
+                                display_name: rfMarketName,
+                                currency: currentCurrency,
+                                is_sold: true,
+                                is_completed: true,
+                                buy_price: rfResult.buy_price,
+                                payout: rfResult.payout,
+                                profit,
+                                transaction_ids: rfResult.transaction_ids
+                                    ? { ...(settledContract as any).transaction_ids, buy: rfResult.transaction_ids.buy }
+                                    : (settledContract as any).transaction_ids,
+                            });
+                        }
+                        // Per-leg journal entry — each leg is a real contract.
+                        emitToJournal(profit > 0 ? LogTypes.PROFIT : LogTypes.LOST, { currency: currentCurrency, profit });
+                        emitContractStatus({ id: rfResult.contract_id, data: 3 });
+                        finishRfHedgeSettlement();
+                    },
+                    tradeDurationUnit !== 't' ? 5000 : getSettlementPollInterval(config.tickSpeed),
+                );
+                rfUnsubscribe = rfSubscription.unsubscribe;
+                strategySettlementUnsubsRef.current.add(rfUnsubscribe);
             });
             return;
         }
@@ -7660,9 +8029,19 @@ const DigitTradingLabInner = () => {
         } else if (ct === 'strategy_builder') {
             strategyLegSessionsRef.current = {};
         }
+        // Rise + Fall Hedging: fresh per-leg money-management state for the
+        // new run — each leg starts at the base stake computed by the
+        // existing MM engine. Cleared again on stop / when hedging is off.
+        if (ct === 'rise_fall' && config.riseFallHedging) {
+            riseFallHedgeLegSessionsRef.current = createRiseFallHedgeLegSessions(config, startingBalance);
+        } else if (ct === 'rise_fall') {
+            riseFallHedgeLegSessionsRef.current = null;
+        }
         const groupedStake = ct === 'strategy_builder' && strategyExecutionSettingsRef.current.mode !== 'disabled'
             ? Object.values(strategyLegSessionsRef.current).reduce((total, leg) => total + leg.currentStake, 0)
-            : calculateNextStake(config, DEFAULT_SESSION, startingBalance);
+            : ct === 'rise_fall' && config.riseFallHedging && riseFallHedgeLegSessionsRef.current
+                ? riseFallHedgeLegSessionsRef.current.rise.currentStake + riseFallHedgeLegSessionsRef.current.fall.currentStake
+                : calculateNextStake(config, DEFAULT_SESSION, startingBalance);
         const freshSession: SessionState = {
             ...DEFAULT_SESSION,
             isRunning: true,
@@ -7811,6 +8190,12 @@ const DigitTradingLabInner = () => {
             // persist and could let a new cycle switch markets before
             // running 2 hedges (in hedging + auto-execute mode).
             hltHedgeRunCountRef.current = 0;
+        }
+        if (ct === 'rise_fall') {
+            // Rise + Fall Hedging: drop the per-leg money-management state
+            // so a stopped hedge cycle can never contaminate the next run.
+            // The next start rebuilds both legs fresh at the base stake.
+            riseFallHedgeLegSessionsRef.current = null;
         }
         if (ct === 'over_under_tool') {
             overUnderExecutionPlanRef.current = null;
@@ -9134,6 +9519,10 @@ const DigitTradingLabInner = () => {
                             panelColor='#3b82f6'
                             contractInfo={activeContractRef.current.rise_fall}
                             serverTimeEpoch={serverTimeEpoch}
+                            canStart={configs.rise_fall.riseFallHedging || Boolean(configs.rise_fall.prediction)}
+                            startHint={configs.rise_fall.riseFallHedging
+                                ? 'Rise + Fall Hedging buys both sides together — no prediction needed'
+                                : 'Choose Rise or Fall first'}
                         />
                     </>
                 )}
@@ -16205,6 +16594,86 @@ const TradingPanel: React.FC<TradingPanelProps> = ({
                                                         ]}
                                                         onChange={value => updateConfig(contractType, {
                                                             highLowTickHedgeCountdownUnit: value as 's' | 't' | 'm' | 'h',
+                                                        })}
+                                                    />
+                                                </div>
+                                            </>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Rise + Fall Hedging — OFF by default. Both sides
+                        (CALL + PUT) bought together at the same entry/exit
+                        spots; each leg keeps its own money management —
+                        a profitable hedge returns both legs to base, a
+                        negative hedge recovers only the losing leg(s),
+                        and both legs recover only when both lose. */}
+                    {contractType === 'rise_fall' && (
+                        <div className='dtl__mm-row dtl__mm-row--activation'>
+                            <div className='dtl__mm-field dtl__mm-field--full'>
+                                <div className='dtl__mm-reset-heading'>
+                                    <div>
+                                        <Text size='s' color='prominent'>Hedging (Rise + Fall)</Text>
+                                        <Text size='xxs' color='less-prominent'>
+                                            Off by default. When enabled, every trade buys BOTH sides (Rise + Fall) together at the same entry spot — same exit spot. Each leg keeps its own money management: a profitable hedge returns both legs to base, a negative hedge recovers only the losing leg(s), and both legs recover only when both lose.
+                                        </Text>
+                                    </div>
+                                    <ToggleSwitch
+                                        id={`dtl-rf-hedging-${contractType}`}
+                                        name='Hedging (Rise + Fall)'
+                                        is_enabled={config.riseFallHedging}
+                                        handleToggle={() => updateConfig(contractType, { riseFallHedging: !config.riseFallHedging })}
+                                    />
+                                </div>
+                                {config.riseFallHedging && (
+                                    <div className='dtl__mm-row'>
+                                        <div className='dtl__mm-field'>
+                                            <div className='dtl__mm-reset-heading'>
+                                                <div>
+                                                    <Text size='xs' color='prominent'>Hedge Countdown</Text>
+                                                    <Text size='xxs' color='less-prominent'>
+                                                        ON by default. Waits for the configured time boundary before each hedge purchase — aligns both legs to the same entry tick. Editable 0–60.
+                                                    </Text>
+                                                </div>
+                                                <ToggleSwitch
+                                                    id={`dtl-rf-countdown-${contractType}`}
+                                                    name='Hedge Countdown'
+                                                    is_enabled={config.riseFallHedgeCountdown}
+                                                    handleToggle={() => updateConfig(contractType, { riseFallHedgeCountdown: !config.riseFallHedgeCountdown })}
+                                                />
+                                            </div>
+                                        </div>
+                                        {config.riseFallHedgeCountdown && (
+                                            <>
+                                                <div className='dtl__mm-field'>
+                                                    <NumberField
+                                                        label='Countdown Value'
+                                                        hint='Time to wait before each hedge purchase. Default 5 (editable 0–60).'
+                                                        value={config.riseFallHedgeCountdownValue}
+                                                        onChange={value => updateConfig(contractType, {
+                                                            riseFallHedgeCountdownValue: Math.min(60, Math.max(0, Math.round(value))),
+                                                        })}
+                                                        min={0}
+                                                        max={60}
+                                                        step={1}
+                                                    />
+                                                </div>
+                                                <div className='dtl__mm-field'>
+                                                    <DropdownField
+                                                        label='Countdown Unit'
+                                                        hint='Seconds, ticks, minutes, or hours. Default seconds.'
+                                                        value={config.riseFallHedgeCountdownUnit}
+                                                        options={[
+                                                            { value: 's', label: 'Seconds' },
+                                                            { value: 't', label: 'Ticks' },
+                                                            { value: 'm', label: 'Minutes' },
+                                                            { value: 'h', label: 'Hours' },
+                                                        ]}
+                                                        onChange={value => updateConfig(contractType, {
+                                                            riseFallHedgeCountdownUnit: value as 's' | 't' | 'm' | 'h',
                                                         })}
                                                     />
                                                 </div>
