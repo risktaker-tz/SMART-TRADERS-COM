@@ -47,6 +47,10 @@ export type RiseFallTrendIdentifierSettings = {
     riseFallTrendIdentifierCandleConfirmation: boolean;
     riseFallTrendIdentifierConfirmationCount: number;
     riseFallTrendIdentifierConfirmationTimeframe: TrendScannerTimeframe;
+    /** User-editable indicator values (Advanced Candle Master convention). */
+    riseFallTrendIdentifierEmaPeriod: number;
+    riseFallTrendIdentifierBbPeriod: number;
+    riseFallTrendIdentifierBbDeviation: number;
 };
 
 /** The Trend Identifier's three-state classification output. */
@@ -68,10 +72,14 @@ export type RiseFallTrendAnalysis = {
 
 /**
  * Build the scanner-shaped TrendScannerConfig from the Rise/Fall contract
- * config. The indicator parameters (EMA 14, BB 20 / 2 deviation) are the
- * exact fixed values the Auto Market Trend Scanner component passes —
- * the scanner does not expose them as settings, so neither does the
- * Trend Identifier.
+ * config. The indicator VALUES (EMA period, BB period, BB deviation) are
+ * user-editable — Advanced Candle Master convention — and default to the
+ * exact values the Auto Market Trend Scanner passes (14 / 20 / 2). When
+ * the user changes them, the trend identification uses the user's
+ * settings: the mapping below is a straight pass-through, no re-clamping
+ * (the engine's persistence normalization already guarantees ≥2 periods
+ * and ≥0.1 deviation, the same clamps the Advanced Candle Master applies
+ * to its own editable fields).
  */
 export function buildRiseFallTrendConfig(
     settings: RiseFallTrendIdentifierSettings,
@@ -85,9 +93,9 @@ export function buildRiseFallTrendConfig(
         candleConfirmation: settings.riseFallTrendIdentifierCandleConfirmation,
         confirmationCount: settings.riseFallTrendIdentifierConfirmationCount,
         confirmationTimeframe: settings.riseFallTrendIdentifierConfirmationTimeframe,
-        emaPeriod: 14,
-        bbPeriod: 20,
-        bbDeviation: 2,
+        emaPeriod: settings.riseFallTrendIdentifierEmaPeriod,
+        bbPeriod: settings.riseFallTrendIdentifierBbPeriod,
+        bbDeviation: settings.riseFallTrendIdentifierBbDeviation,
     };
 }
 
@@ -116,14 +124,21 @@ export function classifyTrend(
  * Analyze ONE market — the symbol currently selected in the Rise/Fall
  * contract — using the exact scanner pipeline:
  *
- *   higher-timeframe candles (100) → EMA / BB trend definition
- *   lower-timeframe candles (50)   → candle confirmation
- *   qualifyMarket                  → classification
+ *   higher-timeframe candles → EMA / BB trend definition
+ *   lower-timeframe candles  → candle confirmation
+ *   qualifyMarket            → classification
  *
- * The candle counts (100 / 50) and the two-timeframe structure are the
- * scanner's own values, reused verbatim. The only difference from the
- * scanner is scope: this function never iterates markets, never ranks
- * results and never selects or switches anything.
+ * The candle counts adapt to the user's indicator values exactly the
+ * way the Advanced Candle Master adapts its fetch count
+ * (`minCount = max(emaP + 1, bbP + 1) + 10`): the scanner's own 100 /
+ * 50 baseline is kept — with the default indicator values the fetch is
+ * byte-identical to the scanner's — and larger user periods expand the
+ * fetch so a big EMA / BB window can never silently starve the
+ * qualification of data ("insufficient candle data" forever). The
+ * two-timeframe structure is the scanner's own, reused verbatim. The
+ * only difference from the scanner is scope: this function never
+ * iterates markets, never ranks results and never selects or switches
+ * anything.
  */
 export async function analyzeSelectedMarketTrend(
     api: { send: (req: Record<string, unknown>) => Promise<any> },
@@ -133,9 +148,23 @@ export async function analyzeSelectedMarketTrend(
 ): Promise<RiseFallTrendAnalysis> {
     const higherGranularity = TIMEFRAME_GRANULARITIES[trendConfig.timeframe];
     const lowerGranularity = TIMEFRAME_GRANULARITIES[trendConfig.confirmationTimeframe];
+    // qualifyMarket's own minimum: EMA needs period + 2 raw candles (the
+    // forming one is stripped), BB needs period + 1; +10 as safety margin
+    // for candle-stream gaps — the Advanced Candle Master convention.
+    const requiredHigher = Math.max(
+        trendConfig.emaEnabled ? trendConfig.emaPeriod + 2 : 0,
+        trendConfig.bbEnabled ? trendConfig.bbPeriod + 1 : 0,
+        2,
+    );
+    const higherCount = Math.max(100, requiredHigher + 10);
+    const requiredLower = Math.max(
+        trendConfig.candleConfirmation ? trendConfig.confirmationCount + 1 : 0,
+        2,
+    );
+    const lowerCount = Math.max(50, requiredLower + 10);
     const [higherCandles, lowerCandles] = await Promise.all([
-        fetchCandlesForScanner(api, symbol, higherGranularity, 100),
-        fetchCandlesForScanner(api, symbol, lowerGranularity, 50),
+        fetchCandlesForScanner(api, symbol, higherGranularity, higherCount),
+        fetchCandlesForScanner(api, symbol, lowerGranularity, lowerCount),
     ]);
     const result = qualifyMarket(symbol, displayName, higherCandles, lowerCandles, trendConfig);
     return {

@@ -12985,7 +12985,9 @@ const RiseFallTrendIdentifier: React.FC<{
 
     // Build the trend config from the Rise/Fall contract config — the
     // same mapping the Auto Market Trend Scanner component performs for
-    // its own fields (fixed EMA 14 / BB 20 / 2 deviation included).
+    // its own fields, except the indicator VALUES (EMA period / BB
+    // period / BB deviation) are the user's editable settings (Advanced
+    // Candle Master convention) instead of the scanner's fixed 14/20/2.
     const trendConfig: TrendScannerConfig = buildRiseFallTrendConfig(config);
 
     // Resolve the selected market's display name from the shared
@@ -13060,6 +13062,9 @@ const RiseFallTrendIdentifier: React.FC<{
         config.riseFallTrendIdentifierCandleConfirmation,
         config.riseFallTrendIdentifierConfirmationCount,
         config.riseFallTrendIdentifierConfirmationTimeframe,
+        config.riseFallTrendIdentifierEmaPeriod,
+        config.riseFallTrendIdentifierBbPeriod,
+        config.riseFallTrendIdentifierBbDeviation,
         selectedMarketSymbol,
         selectedMarketName,
     ]);
@@ -13107,6 +13112,9 @@ const RiseFallTrendIdentifier: React.FC<{
         config.riseFallTrendIdentifierCandleConfirmation,
         config.riseFallTrendIdentifierConfirmationCount,
         config.riseFallTrendIdentifierConfirmationTimeframe,
+        config.riseFallTrendIdentifierEmaPeriod,
+        config.riseFallTrendIdentifierBbPeriod,
+        config.riseFallTrendIdentifierBbDeviation,
         selectedMarketSymbol,
         selectedMarketName,
     ]);
@@ -13221,6 +13229,43 @@ const RiseFallTrendIdentifier: React.FC<{
                     </label>
                 </div>
             )}
+            {config.riseFallTrendIdentifierEnabled && (config.riseFallTrendIdentifierEMA || config.riseFallTrendIdentifierBB) && (
+                <div className='dtl__matches-scanner-controls'>
+                    {config.riseFallTrendIdentifierEMA && (
+                        <NumberField
+                            label='EMA Period'
+                            hint='EMA period for the trend definition. Default 14 (editable) — your value is used to identify the trend.'
+                            value={config.riseFallTrendIdentifierEmaPeriod}
+                            onChange={value => onConfigChange({ riseFallTrendIdentifierEmaPeriod: Math.max(2, Math.round(value)) })}
+                            min={2}
+                            step={1}
+                            suffix='period'
+                        />
+                    )}
+                    {config.riseFallTrendIdentifierBB && (
+                        <NumberField
+                            label='BB Period'
+                            hint='Bollinger Bands period. Default 20 (editable) — your value is used to identify the trend.'
+                            value={config.riseFallTrendIdentifierBbPeriod}
+                            onChange={value => onConfigChange({ riseFallTrendIdentifierBbPeriod: Math.max(2, Math.round(value)) })}
+                            min={2}
+                            step={1}
+                            suffix='period'
+                        />
+                    )}
+                    {config.riseFallTrendIdentifierBB && (
+                        <NumberField
+                            label='BB Deviation'
+                            hint='Bollinger Bands deviation (band width in standard deviations). Default 2 (editable).'
+                            value={config.riseFallTrendIdentifierBbDeviation}
+                            onChange={value => onConfigChange({ riseFallTrendIdentifierBbDeviation: Math.max(0.1, value) })}
+                            min={0.1}
+                            step={0.1}
+                            suffix='std dev'
+                        />
+                    )}
+                </div>
+            )}
             {config.riseFallTrendIdentifierEnabled && config.riseFallTrendIdentifierCandleConfirmation && (
                 <div className='dtl__matches-scanner-controls'>
                     <NumberField
@@ -13250,8 +13295,8 @@ const RiseFallTrendIdentifier: React.FC<{
                         <div className={`dtl__trend-readout ${classification === 'UPTREND' ? 'dtl__trend-readout--uptrend' : classification === 'DOWNTREND' ? 'dtl__trend-readout--downtrend' : 'dtl__trend-readout--consolidating'}`}>
                             <span className='dtl__trend-readout-market'>{currentResult.displayName}</span>
                             <span className='dtl__trend-readout-state'>Trend: {classification}</span>
-                            <span>EMA: {currentResult.emaState ?? '—'}</span>
-                            <span>BB: {currentResult.bbState ?? '—'}</span>
+                            <span>EMA{config.riseFallTrendIdentifierEMA ? ` (${config.riseFallTrendIdentifierEmaPeriod})` : ''}: {currentResult.emaState ?? '—'}</span>
+                            <span>BB{config.riseFallTrendIdentifierBB ? ` (${config.riseFallTrendIdentifierBbPeriod}, ${config.riseFallTrendIdentifierBbDeviation})` : ''}: {currentResult.bbState ?? '—'}</span>
                             <span>Candles: {currentResult.candleCount}/{config.riseFallTrendIdentifierConfirmationCount} {currentResult.direction ?? 'aligned'}</span>
                             <span>Timeframe: {config.riseFallTrendIdentifierTimeframe}</span>
                             <span className='dtl__trend-readout-reason'>{currentResult.reason}</span>

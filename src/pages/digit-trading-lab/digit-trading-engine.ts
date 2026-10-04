@@ -342,6 +342,12 @@ export interface ContractTypeConfig {
      * (timeframe 1h, direction both, EMA ON, BB ON, candle
      * confirmation ON with 3 candles on the 1m confirmation
      * timeframe).
+     *
+     * The indicator VALUES (EMA period, BB period, BB deviation) are
+     * user-editable — Advanced Candle Master convention — and default
+     * to the Auto Market Trend Scanner's fixed values (14 / 20 / 2).
+     * When the user changes them, the trend identification uses the
+     * user's settings.
      */
     riseFallTrendIdentifierEnabled: boolean;
     riseFallTrendIdentifierTimeframe: '1m' | '5m' | '15m' | '30m' | '1h' | '4h';
@@ -351,6 +357,12 @@ export interface ContractTypeConfig {
     riseFallTrendIdentifierCandleConfirmation: boolean;
     riseFallTrendIdentifierConfirmationCount: number;
     riseFallTrendIdentifierConfirmationTimeframe: '1m' | '5m' | '15m' | '30m' | '1h' | '4h';
+    /** EMA period for the trend definition — user-editable, scanner default 14. */
+    riseFallTrendIdentifierEmaPeriod: number;
+    /** Bollinger Bands period — user-editable, scanner default 20. */
+    riseFallTrendIdentifierBbPeriod: number;
+    /** Bollinger Bands deviation — user-editable, scanner default 2. */
+    riseFallTrendIdentifierBbDeviation: number;
 }
 
 export interface StrategyMarketSupport {
@@ -555,6 +567,11 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     riseFallTrendIdentifierCandleConfirmation: true,
     riseFallTrendIdentifierConfirmationCount: 3,
     riseFallTrendIdentifierConfirmationTimeframe: '1m',
+    // Editable indicator values — defaults are the Auto Market Trend
+    // Scanner's fixed values (the scanner hard-codes EMA 14, BB 20 / 2).
+    riseFallTrendIdentifierEmaPeriod: 14,
+    riseFallTrendIdentifierBbPeriod: 20,
+    riseFallTrendIdentifierBbDeviation: 2,
 };
 
 export const hasExecutionPrediction = (
@@ -2735,6 +2752,12 @@ const mergeStoredConfig = (
         riseFallTrendIdentifierCandleConfirmation: stored?.riseFallTrendIdentifierCandleConfirmation !== false,
         riseFallTrendIdentifierConfirmationCount: Math.max(1, Math.round(finiteStoredNumber(stored?.riseFallTrendIdentifierConfirmationCount, 3))),
         riseFallTrendIdentifierConfirmationTimeframe: (['1m', '5m', '15m', '30m', '1h', '4h'].includes(stored?.riseFallTrendIdentifierConfirmationTimeframe as string) ? stored?.riseFallTrendIdentifierConfirmationTimeframe : '1m') as '1m' | '5m' | '15m' | '30m' | '1h' | '4h',
+        // Editable indicator values — normalized with the Advanced Candle
+        // Master clamps: periods are integers of at least 2, deviation is a
+        // decimal of at least 0.1.
+        riseFallTrendIdentifierEmaPeriod: Math.max(2, Math.round(finiteStoredNumber(stored?.riseFallTrendIdentifierEmaPeriod, 14))),
+        riseFallTrendIdentifierBbPeriod: Math.max(2, Math.round(finiteStoredNumber(stored?.riseFallTrendIdentifierBbPeriod, 20))),
+        riseFallTrendIdentifierBbDeviation: Math.max(0.1, finiteStoredNumber(stored?.riseFallTrendIdentifierBbDeviation, 2)),
     };
 };
 
