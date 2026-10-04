@@ -40,6 +40,7 @@ const EVEN_BAR_COLOR = '#22c55e';
 const ODD_BAR_COLOR = '#f87171';
 const RISE_BAR_COLOR = '#3b82f6';
 const FALL_BAR_COLOR = '#f87171';
+const EQUAL_BAR_COLOR = '#94a3b8';
 
 // Same ranking logic as the Live Digit Distribution circles
 // (OverUnderDigitDistribution / EvenOddDigitDistribution) so each bar's
@@ -53,14 +54,16 @@ const rankDigits = (percentages: number[]): Map<number, number> => {
     return ranks;
 };
 
-// "Nice" Y-axis steps — all bars share ONE common scale (task requirement).
-const NICE_STEPS = [0.5, 1, 2, 2.5, 5, 10, 15, 20, 25, 50];
+// Fixed 0–100% Y-axis: every level from 0% to 100% is permanently
+// available and each bar's height maps 1:1 to its percentage (a 64% bar is
+// always exactly 64% of the chart height). The previous dynamic "nice
+// step" rescaling jumped the axis top when the maximum crossed a step
+// boundary (e.g. 60% → 64% switched the top from 60% to 80%, making the
+// bar visually SHRINK while its percentage grew). A permanently fixed
+// scale makes growth/shrinkage always match the data — zero guessing.
 
-const buildScale = (maxPercentage: number) => {
-    const target = Math.max(maxPercentage, 1) / 4;
-    const step = NICE_STEPS.find(candidate => candidate >= target) ?? 50;
-    return { step, max: step * 4 };
-};
+const SCALE_MAX = 100;
+const GRIDLINE_VALUES = [100, 75, 50, 25, 0];
 
 const HistogramEmptyState = ({ message }: { message: string }) => (
     <div className='dtl__empty'>
@@ -69,11 +72,6 @@ const HistogramEmptyState = ({ message }: { message: string }) => (
 );
 
 const DistributionHistogram = ({ bars, chartLabel }: { bars: HistogramBar[]; chartLabel: string }) => {
-    const scale = useMemo(() => buildScale(Math.max(...bars.map(bar => bar.percentage), 0)), [bars]);
-    const gridlineValues = useMemo(
-        () => [4, 3, 2, 1, 0].map(interval => interval * scale.step),
-        [scale]
-    );
     const ariaSummary = `${chartLabel}. ${bars
         .map(bar => `${bar.label}: ${bar.percentage.toFixed(1)} percent`)
         .join(', ')}.`;
@@ -82,29 +80,32 @@ const DistributionHistogram = ({ bars, chartLabel }: { bars: HistogramBar[]; cha
         <div className='dtl__histogram' role='img' aria-label={ariaSummary}>
             <div className='dtl__histogram-headroom' aria-hidden='true' />
             <div className='dtl__histogram-axis' aria-hidden='true'>
-                {gridlineValues.map(value => (
+                {GRIDLINE_VALUES.map(value => (
                     <span
                         key={value}
                         className='dtl__histogram-axis-label'
-                        style={{ bottom: `${(value / scale.max) * 100}%` }}
+                        style={{ bottom: `${(value / SCALE_MAX) * 100}%` }}
                     >
                         {value}%
                     </span>
                 ))}
             </div>
             <div className='dtl__histogram-grid'>
-                {gridlineValues.map(value => (
+                {GRIDLINE_VALUES.map(value => (
                     <span
                         key={value}
                         className={classNames('dtl__histogram-gridline', {
                             'dtl__histogram-gridline--baseline': value === 0,
                         })}
-                        style={{ bottom: `${(value / scale.max) * 100}%` }}
+                        style={{ bottom: `${(value / SCALE_MAX) * 100}%` }}
                     />
                 ))}
                 <div className='dtl__histogram-bars'>
                     {bars.map((bar, index) => {
-                        const height = Math.max(0, Math.min(100, (bar.percentage / scale.max) * 100));
+                        // 1:1 mapping on the fixed 0–100% scale — height always
+                        // equals the bar's percentage, so it can only grow when
+                        // the percentage grows and shrink when it shrinks.
+                        const height = Math.max(0, Math.min(100, (bar.percentage / SCALE_MAX) * 100));
                         return (
                             <div
                                 key={`${bar.label}-${index}`}
@@ -152,7 +153,7 @@ const DistributionHistogram = ({ bars, chartLabel }: { bars: HistogramBar[]; cha
 // Consume the shared tick stream — identical source to Last10Digits
 // and EvenOddPanel (no second subscription).
 
-export const LastDigitHistogramCard = ({ tickCount }: { tickCount: number }) => {
+export const LastDigitHistogramCard = ({ tickCount, persistenceKey }: { tickCount: number; persistenceKey: string }) => {
     const { quotes, decimalPlaces, isLoading, error } = useDigitAnalysisContext();
 
     const result = useMemo(() => {
@@ -185,6 +186,7 @@ export const LastDigitHistogramCard = ({ tickCount }: { tickCount: number }) => 
             title='Digit Distribution Histogram'
             subtitle={`${result?.sampleSize ?? 0} of ${tickCount} ticks`}
             defaultOpen={false}
+            persistenceKey={persistenceKey}
         >
             {isLoading ? (
                 <HistogramEmptyState message='Loading...' />
@@ -199,7 +201,7 @@ export const LastDigitHistogramCard = ({ tickCount }: { tickCount: number }) => 
     );
 };
 
-export const EvenOddHistogramCard = ({ tickCount }: { tickCount: number }) => {
+export const EvenOddHistogramCard = ({ tickCount, persistenceKey }: { tickCount: number; persistenceKey: string }) => {
     const { quotes, decimalPlaces, isLoading, error } = useDigitAnalysisContext();
 
     const result = useMemo(() => {
@@ -230,6 +232,7 @@ export const EvenOddHistogramCard = ({ tickCount }: { tickCount: number }) => {
             title='Even/Odd Histogram'
             subtitle={`${result?.sampleSize ?? 0} of ${tickCount} ticks`}
             defaultOpen={false}
+            persistenceKey={persistenceKey}
         >
             {isLoading ? (
                 <HistogramEmptyState message='Loading...' />
@@ -245,27 +248,43 @@ export const EvenOddHistogramCard = ({ tickCount }: { tickCount: number }) => {
 };
 
 // ───────────── Quotes-based card (Rise/Fall) ─────────────
-// Consumes the same quotes prop + tick window as RiseFallPanel.
-// Equal ticks are neutral and excluded from the denominator,
-// matching the existing Rise/Fall implementation exactly.
+// Consumes the same quotes prop as RiseFallPanel, but analyses the FULL
+// configured tick window: tickCount ticks ⇒ tickCount tick-to-tick
+// movements, so exactly `tickCount` transitions are classified (never
+// tickCount − 1, and never fewer due to equal ticks being dropped).
+// Every movement is accounted for as RISE, FALL or EQUAL — the three
+// percentages always sum to exactly 100% and sampleSize always equals
+// the number of analysed ticks. Zero guessing.
 
-export const RiseFallHistogramCard = ({ quotes, tickCount }: { quotes: number[]; tickCount: number }) => {
+export const RiseFallHistogramCard = ({
+    quotes,
+    tickCount,
+    persistenceKey,
+}: {
+    quotes: number[];
+    tickCount: number;
+    persistenceKey: string;
+}) => {
     const result = useMemo(() => {
-        const relevant = quotes.slice(-tickCount);
+        // tickCount movements require tickCount + 1 consecutive quotes.
+        const relevant = quotes.slice(-(tickCount + 1));
         if (relevant.length < 2) return null;
         let riseCount = 0;
         let fallCount = 0;
+        let equalCount = 0;
         for (let i = 1; i < relevant.length; i++) {
             if (relevant[i] > relevant[i - 1]) riseCount += 1;
             else if (relevant[i] < relevant[i - 1]) fallCount += 1;
+            else equalCount += 1;
         }
-        const total = riseCount + fallCount;
+        const total = riseCount + fallCount + equalCount;
         if (!total) return null;
         return {
             sampleSize: total,
             bars: [
                 { label: 'RISE', percentage: (riseCount / total) * 100, color: RISE_BAR_COLOR },
                 { label: 'FALL', percentage: (fallCount / total) * 100, color: FALL_BAR_COLOR },
+                { label: 'EQUAL', percentage: (equalCount / total) * 100, color: EQUAL_BAR_COLOR },
             ],
         };
     }, [quotes, tickCount]);
@@ -275,6 +294,7 @@ export const RiseFallHistogramCard = ({ quotes, tickCount }: { quotes: number[];
             title='Rise/Fall Histogram'
             subtitle={`${result?.sampleSize ?? 0} of ${tickCount} ticks`}
             defaultOpen={false}
+            persistenceKey={persistenceKey}
         >
             {result ? (
                 <DistributionHistogram bars={result.bars} chartLabel='Rise versus fall distribution histogram' />
@@ -293,10 +313,12 @@ export const SnapshotHistogramCard = ({
     variant,
     distribution,
     tickCount,
+    persistenceKey,
 }: {
     variant: 'digits' | 'even-odd';
     distribution: DistributionSnapshotLike;
     tickCount: number;
+    persistenceKey: string;
 }) => {
     const result = useMemo(() => {
         if (!distribution || distribution.sampleSize <= 0) return null;
@@ -333,6 +355,7 @@ export const SnapshotHistogramCard = ({
             title={variant === 'even-odd' ? 'Even/Odd Histogram' : 'Digit Distribution Histogram'}
             subtitle={`${result?.sampleSize ?? 0} of ${tickCount} ticks`}
             defaultOpen={false}
+            persistenceKey={persistenceKey}
         >
             {result ? (
                 <DistributionHistogram
