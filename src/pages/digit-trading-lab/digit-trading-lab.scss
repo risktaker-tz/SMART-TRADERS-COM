@@ -3042,6 +3042,59 @@
         white-space: nowrap;
     }
 
+    // ---- Configurable mirror barrier dropdown ----
+    // Sits in the MIRROR section's title row and doubles as its live
+    // title. Matches the lab's input / dropdown-trigger treatment
+    // (dtl__input, dtl__dropdown-trigger) at section-title scale.
+    &__histogram-mirror-select-wrap {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        vertical-align: middle;
+    }
+
+    &__histogram-mirror-select {
+        appearance: none;
+        -webkit-appearance: none;
+        max-width: 100%;
+        padding: 0.2rem 2rem 0.2rem 0.8rem;
+        border: 1.5px solid var(--border-normal);
+        border-radius: 6px;
+        background-color: var(--general-main-2);
+        color: var(--text-prominent);
+        font-size: 1rem;
+        font-weight: 700;
+        line-height: 1.3;
+        letter-spacing: 0.02em;
+        text-align: center;
+        text-align-last: center;
+        cursor: pointer;
+        transition: border-color 0.2s;
+
+        &:hover {
+            border-color: var(--brand-red-coral);
+        }
+
+        &:focus {
+            outline: none;
+            border-color: var(--brand-red-coral);
+        }
+
+        &:focus-visible {
+            outline: 2px solid var(--brand-red-coral);
+            outline-offset: 1px;
+        }
+    }
+
+    &__histogram-mirror-select-chevron {
+        position: absolute;
+        right: 0.45rem;
+        width: 1rem;
+        height: 1rem;
+        color: var(--text-less-prominent);
+        pointer-events: none;
+    }
+
     // Win-side strength line — reads the major side's winning percentage
     // directly against its mirror (each side's directional bar).
     &__histogram-strength {
@@ -3096,6 +3149,17 @@
             margin-left: 0.35rem;
             padding: 0.05rem 0.45rem;
             font-size: 0.6rem;
+        }
+
+        &__histogram-mirror-select {
+            font-size: 0.9rem;
+            padding: 0.15rem 1.7rem 0.15rem 0.6rem;
+        }
+
+        &__histogram-mirror-select-chevron {
+            right: 0.35rem;
+            width: 0.85rem;
+            height: 0.85rem;
         }
 
         &__histogram-strength {
