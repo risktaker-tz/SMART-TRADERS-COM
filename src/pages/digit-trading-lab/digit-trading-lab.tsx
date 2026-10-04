@@ -335,7 +335,9 @@ import {
 } from './advanced-over-under-pro-tool-engine';
 import {
     EvenOddHistogramCard,
-    LastDigitHistogramCard,
+    OverUnderBarrierHistogramCard,
+    OverUnderHistogramCard,
+    OverUnderToolHistogramCard,
     RiseFallHistogramCard,
     SnapshotHistogramCard,
 } from './distribution-histogram-card';
@@ -8782,7 +8784,13 @@ const DigitTradingLabInner = () => {
                         <CollapsibleCard title='Live Digit Distribution' bodyClassName='dtl__collapsible-card-body--digit-cycle'>
                             <Last10Digits tickCount={tickCount} />
                         </CollapsibleCard>
-                        <LastDigitHistogramCard tickCount={tickCount} persistenceKey='digit_trading_lab_histogram_open.over_under' />
+                        <OverUnderHistogramCard
+                            tickCount={tickCount}
+                            barrier={barrier}
+                            barrierMode={barrierMode}
+                            barrierRank={barrierRank}
+                            persistenceKey='digit_trading_lab_histogram_open.over_under'
+                        />
                         <TradingPanel
                             contractType='over_under'
                             config={configs.over_under}
@@ -10889,6 +10897,16 @@ const OupToolWorkspace = ({
                 {ouItems.length ? <LiveStrip items={ouItems} /> : <Text size='xs' color='less-prominent'>Waiting for market data...</Text>}
             </MatchesToolFold>
 
+            <OverUnderBarrierHistogramCard
+                sections={[
+                    { key: 'over', label: 'OVER', barrier: config.oupOverBarrier },
+                    { key: 'under', label: 'UNDER', barrier: config.oupUnderBarrier },
+                ]}
+                distribution={distribution}
+                tickCount={tickCount}
+                persistenceKey='digit_trading_lab_histogram_open.advanced_over_under_pro'
+            />
+
             <MatchesToolFold title='Live Digit Distribution' subtitle={`${distribution.sampleSize} of ${tickCount} ticks`}>
                 <div className='dtl__matches-digit-grid'>
                     {distribution.percentages.map((percentage, digit) => (
@@ -11469,10 +11487,13 @@ const OverUnderToolWorkspace = ({
                 <OverUnderDigitDistribution distribution={distribution} latestDigit={latestDigit} />
             </CollapsibleCard>
 
-            <SnapshotHistogramCard
-                variant='digits'
+            <OverUnderToolHistogramCard
                 distribution={distribution}
                 tickCount={tickCount}
+                autoPurchase={Boolean(config.overUnderAutoPurchase)}
+                manualBarrier={config.overUnderManualBarrier}
+                enabledAutoBarriers={config.overUnderAutoBarriers}
+                lockedEligibleBarriers={lockedResult?.eligibleBarriers}
                 persistenceKey='digit_trading_lab_histogram_open.over_under_tool'
             />
 

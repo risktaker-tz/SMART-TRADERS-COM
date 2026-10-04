@@ -2964,9 +2964,47 @@
         }
     }
 
+    // ---- Dual-section barrier histogram (Over / Under split) ----
+    // Two EQUAL columns, one per prediction barrier; single-section cards
+    // span the full width.
+    &__histogram-dual {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        column-gap: 2rem;
+        align-items: start;
+
+        &--single {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
+
+    &__histogram-dual-section {
+        min-width: 0;
+    }
+
+    &__histogram-section-title {
+        margin-bottom: 0.6rem;
+        color: var(--text-prominent);
+        font-size: 1rem;
+        font-weight: 700;
+        line-height: 1.2;
+        text-align: center;
+        letter-spacing: 0.02em;
+    }
+
     @media screen and (max-width: 600px) {
         &__histogram {
             grid-template-columns: 2.4rem minmax(0, 1fr);
+        }
+
+        // Dual-section barrier histograms stack vertically on small screens.
+        &__histogram-dual {
+            grid-template-columns: minmax(0, 1fr);
+            row-gap: 1.6rem;
+        }
+
+        &__histogram-section-title {
+            font-size: 0.9rem;
         }
 
         &__histogram-grid {

@@ -3,6 +3,8 @@ import classNames from 'classnames';
 import { useDigitAnalysisContext } from '@/components/shared_ui/digit-analyzer/digit-analysis-context';
 import Text from '@/components/shared_ui/text';
 import CollapsibleCard from './collapsible-card';
+import type { PercentageRank } from './strategy-builder-engine';
+import { getRankedDigitsFromDigits } from './strategy-builder-engine';
 
 // ═══════════════════════════════════════════════════════════════════
 // VERTICAL DISTRIBUTION HISTOGRAM CARDS
@@ -41,6 +43,12 @@ const ODD_BAR_COLOR = '#f87171';
 const RISE_BAR_COLOR = '#3b82f6';
 const FALL_BAR_COLOR = '#f87171';
 const EQUAL_BAR_COLOR = '#94a3b8';
+// Over/Under barrier bars — OVER/UNDER colours match the existing
+// Over/Under Analysis panel (Over indigo, Under amber); EQUAL uses the
+// same neutral slate as the Rise/Fall card's EQUAL bar.
+const OU_OVER_BAR_COLOR = '#818cf8';
+const OU_UNDER_BAR_COLOR = '#f59e0b';
+const OU_EQUAL_BAR_COLOR = '#94a3b8';
 
 // Same ranking logic as the Live Digit Distribution circles
 // (OverUnderDigitDistribution / EvenOddDigitDistribution) so each bar's
@@ -149,11 +157,59 @@ const DistributionHistogram = ({ bars, chartLabel }: { bars: HistogramBar[]; cha
     );
 };
 
-// ───────────── Context-based cards (basic contracts) ─────────────
-// Consume the shared tick stream — identical source to Last10Digits
-// and EvenOddPanel (no second subscription).
+// ───────────── Over/Under barrier histograms (O / U / E) ─────────────
+// Every Over/Under histogram shows exactly THREE bars against the
+// prediction barrier: OVER (digit > barrier), UNDER (digit < barrier)
+// and EQUAL (digit === barrier). The three percentages always sum to
+// exactly 100% and the analysed count always equals the distribution's
+// full tick window — no digit is dropped from the denominator.
 
-export const LastDigitHistogramCard = ({ tickCount, persistenceKey }: { tickCount: number; persistenceKey: string }) => {
+export type OverUnderHistogramSection = {
+    key: string;
+    label: string;
+    barrier: number;
+};
+
+const buildOverUnderBars = (counts: number[], barrier: number) => {
+    let overCount = 0;
+    let underCount = 0;
+    let equalCount = 0;
+    counts.forEach((count, digit) => {
+        if (digit > barrier) overCount += count;
+        else if (digit < barrier) underCount += count;
+        else equalCount += count;
+    });
+    const total = overCount + underCount + equalCount;
+    if (!total) return null;
+    return {
+        sampleSize: total,
+        bars: [
+            { label: 'OVER', percentage: (overCount / total) * 100, color: OU_OVER_BAR_COLOR },
+            { label: 'UNDER', percentage: (underCount / total) * 100, color: OU_UNDER_BAR_COLOR },
+            { label: 'EQUAL', percentage: (equalCount / total) * 100, color: OU_EQUAL_BAR_COLOR },
+        ],
+    };
+};
+
+// Basic Over/Under contract — consumes the shared tick stream (same
+// source as OverUnderPanel) and resolves the effective prediction
+// barrier exactly like the trade logic: the manual barrier value, or
+// the ranked digit resolved from the same tick window when the config
+// is in Ranked Digit mode.
+
+export const OverUnderHistogramCard = ({
+    tickCount,
+    barrier,
+    barrierMode,
+    barrierRank,
+    persistenceKey,
+}: {
+    tickCount: number;
+    barrier: number;
+    barrierMode: 'manual' | 'ranked';
+    barrierRank: PercentageRank;
+    persistenceKey: string;
+}) => {
     const { quotes, decimalPlaces, isLoading, error } = useDigitAnalysisContext();
 
     const result = useMemo(() => {
@@ -161,30 +217,30 @@ export const LastDigitHistogramCard = ({ tickCount, persistenceKey }: { tickCoun
         const dp = decimalPlaces ?? 2;
         const relevant = quotes.slice(-tickCount);
         if (!relevant.length) return null;
-        // Same digit derivation as Last10Digits (q.toFixed(dp).slice(-1)).
-        const digitCounts = new Array(10).fill(0) as number[];
-        relevant.forEach(quote => {
-            const digit = Number(quote.toFixed(dp).slice(-1));
-            if (Number.isInteger(digit) && digit >= 0 && digit <= 9) digitCounts[digit] += 1;
+        // Same digit derivation as OverUnderPanel (q.toFixed(dp).slice(-1)).
+        const digits = relevant.map(quote => Number(quote.toFixed(dp).slice(-1)));
+        const counts = new Array(10).fill(0) as number[];
+        digits.forEach(digit => {
+            if (Number.isInteger(digit) && digit >= 0 && digit <= 9) counts[digit] += 1;
         });
-        const total = digitCounts.reduce((sum, count) => sum + count, 0);
-        if (!total) return null;
-        const percentages = digitCounts.map(count => (count * 100) / total);
-        const ranks = rankDigits(percentages);
-        return {
-            sampleSize: total,
-            bars: percentages.map((percentage, digit) => ({
-                label: String(digit),
-                percentage,
-                rank: ranks.get(digit) ?? 10,
-            })),
-        };
-    }, [quotes, decimalPlaces, tickCount]);
+        // Effective barrier — manual value, or the ranked resolution used
+        // by the trade logic (getRankedDigitsFromDigits over the same window).
+        let effectiveBarrier = barrier;
+        if (barrierMode === 'ranked') {
+            try {
+                const ranked = getRankedDigitsFromDigits(digits, tickCount, barrierRank);
+                if (ranked && ranked.length > 0 && typeof ranked[0] === 'number') effectiveBarrier = ranked[0];
+            } catch { /* fall through to the manual barrier value */ }
+        }
+        const bars = buildOverUnderBars(counts, effectiveBarrier);
+        if (!bars) return null;
+        return { effectiveBarrier, ...bars };
+    }, [quotes, decimalPlaces, tickCount, barrier, barrierMode, barrierRank]);
 
     return (
         <CollapsibleCard
-            title='Digit Distribution Histogram'
-            subtitle={`${result?.sampleSize ?? 0} of ${tickCount} ticks`}
+            title='Over/Under Histogram'
+            subtitle={`Barrier ${result?.effectiveBarrier ?? barrier} · ${result?.sampleSize ?? 0} of ${tickCount} ticks`}
             defaultOpen={false}
             persistenceKey={persistenceKey}
         >
@@ -193,13 +249,148 @@ export const LastDigitHistogramCard = ({ tickCount, persistenceKey }: { tickCoun
             ) : error ? (
                 <HistogramEmptyState message={error} />
             ) : result ? (
-                <DistributionHistogram bars={result.bars} chartLabel='Last digit distribution histogram' />
+                <DistributionHistogram bars={result.bars} chartLabel='Over versus under versus equal distribution histogram' />
             ) : (
                 <HistogramEmptyState message='Waiting for data...' />
             )}
         </CollapsibleCard>
     );
 };
+
+// Generic barrier histogram card driven by pre-resolved sections.
+// One section renders a single full-width histogram; two sections split
+// the card into TWO EQUAL columns (e.g. one for the Over barrier and one
+// for the Under barrier), each with its own three O/U/E bars computed
+// from the same real-time distribution of the current market.
+
+export const OverUnderBarrierHistogramCard = ({
+    sections,
+    distribution,
+    tickCount,
+    persistenceKey,
+}: {
+    sections: OverUnderHistogramSection[];
+    distribution: DistributionSnapshotLike;
+    tickCount: number;
+    persistenceKey: string;
+}) => {
+    const results = useMemo(
+        () =>
+            sections.map(section => ({
+                section,
+                result: distribution?.counts?.length ? buildOverUnderBars(distribution.counts, section.barrier) : null,
+            })),
+        [sections, distribution]
+    );
+    const sampleSize = results.length && results[0].result ? results[0].result.sampleSize : 0;
+    const isDual = sections.length === 2;
+
+    return (
+        <CollapsibleCard
+            title='Over/Under Histogram'
+            subtitle={`${sampleSize} of ${tickCount} ticks`}
+            defaultOpen={false}
+            persistenceKey={persistenceKey}
+        >
+            {sampleSize > 0 ? (
+                <div className={classNames('dtl__histogram-dual', { 'dtl__histogram-dual--single': !isDual })}>
+                    {results.map(({ section, result }) => (
+                        <div key={section.key} className='dtl__histogram-dual-section'>
+                            <div className='dtl__histogram-section-title'>
+                                {section.label} · Barrier {section.barrier}
+                            </div>
+                            {result ? (
+                                <DistributionHistogram
+                                    bars={result.bars}
+                                    chartLabel={`${section.label} barrier ${section.barrier} over versus under versus equal distribution histogram`}
+                                />
+                            ) : (
+                                <HistogramEmptyState message='Waiting for data...' />
+                            )}
+                        </div>
+                    ))}
+                </div>
+            ) : (
+                <HistogramEmptyState message='Waiting for data...' />
+            )}
+        </CollapsibleCard>
+    );
+};
+
+// Over and Under Tool card — resolves its prediction barrier section(s)
+// from the tool's live state:
+//   • Manual mode: ONE section against the user's manual barrier.
+//   • Automated-barriers mode: TWO EQUAL sections (Over / Under), one per
+//     prediction side. Each side's barrier is resolved from the locked
+//     (or scanner-selected) market's eligible barriers, falling back to
+//     the user-enabled auto barriers, then to the base barriers. The
+//     distribution is the tool's own snapshot of the current
+//     selected/armed/locked market, so both sections update in real time.
+
+const OU_OVER_BARRIER_PREFERENCE = ['over_3', 'over_2', 'over_4'] as const;
+const OU_UNDER_BARRIER_PREFERENCE = ['under_6', 'under_7', 'under_5'] as const;
+const OU_OVER_BARRIER_DEFAULT = 3;
+const OU_UNDER_BARRIER_DEFAULT = 6;
+
+const pickOuSideBarrier = (
+    preference: readonly string[],
+    fallback: number,
+    ...sources: Array<string[] | null | undefined>
+): number => {
+    for (const source of sources) {
+        if (!source?.length) continue;
+        for (const key of preference) {
+            if (source.includes(key)) return Number(key.split('_')[1]);
+        }
+    }
+    return fallback;
+};
+
+export const OverUnderToolHistogramCard = ({
+    distribution,
+    tickCount,
+    autoPurchase,
+    manualBarrier,
+    enabledAutoBarriers,
+    lockedEligibleBarriers,
+    persistenceKey,
+}: {
+    distribution: DistributionSnapshotLike;
+    tickCount: number;
+    autoPurchase: boolean;
+    manualBarrier: number;
+    enabledAutoBarriers: Record<string, boolean>;
+    lockedEligibleBarriers: string[] | null | undefined;
+    persistenceKey: string;
+}) => {
+    const sections = useMemo<OverUnderHistogramSection[]>(() => {
+        if (!autoPurchase) {
+            return [{ key: 'ou', label: 'BARRIER', barrier: manualBarrier }];
+        }
+        const enabledKeys = Object.entries(enabledAutoBarriers || {})
+            .filter(([, enabled]) => enabled)
+            .map(([key]) => key);
+        const overBarrier = pickOuSideBarrier(OU_OVER_BARRIER_PREFERENCE, OU_OVER_BARRIER_DEFAULT, lockedEligibleBarriers, enabledKeys);
+        const underBarrier = pickOuSideBarrier(OU_UNDER_BARRIER_PREFERENCE, OU_UNDER_BARRIER_DEFAULT, lockedEligibleBarriers, enabledKeys);
+        return [
+            { key: 'over', label: 'OVER', barrier: overBarrier },
+            { key: 'under', label: 'UNDER', barrier: underBarrier },
+        ];
+    }, [autoPurchase, manualBarrier, enabledAutoBarriers, lockedEligibleBarriers]);
+
+    return (
+        <OverUnderBarrierHistogramCard
+            sections={sections}
+            distribution={distribution}
+            tickCount={tickCount}
+            persistenceKey={persistenceKey}
+        />
+    );
+};
+
+// ───────────── Context-based cards (basic contracts) ─────────────
+// Consume the shared tick stream — identical source to Last10Digits
+// and EvenOddPanel (no second subscription).
 
 export const EvenOddHistogramCard = ({ tickCount, persistenceKey }: { tickCount: number; persistenceKey: string }) => {
     const { quotes, decimalPlaces, isLoading, error } = useDigitAnalysisContext();
