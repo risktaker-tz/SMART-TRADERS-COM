@@ -2476,7 +2476,12 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
             high_low_tick: mergeStoredConfig(undefined, {
                 prediction: 'tick_high',
-                purchaseDuration: 10,
+                // Default tick duration is 5 (was 10). The selected tick
+                // is also 5, so the default market trades the full
+                // 5-tick window with the selected tick at the last
+                // position. Users can still adjust the duration up to
+                // 10 ticks in the UI.
+                purchaseDuration: 5,
                 durationUnit: 't',
                 highLowTickSelectedTick: 5,
             }),
@@ -2520,7 +2525,11 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             high_low_tick: {
                 ...mergeStoredConfig(parsed.high_low_tick, {
                     prediction: 'tick_high',
-                    purchaseDuration: 10,
+                    // Default tick duration is 5 (was 10). Stored
+                    // user-overridden values are still preserved by
+                    // mergeStoredConfig; this only sets the default for
+                    // new installs / when no stored value exists.
+                    purchaseDuration: 5,
                     highLowTickSelectedTick: 5,
                 }),
                 durationUnit: 't' as DurationUnit,
@@ -2561,7 +2570,9 @@ export function loadAllConfigs(): Record<DigitContractType, ContractTypeConfig> 
             only_ups_downs: mergeStoredConfig(undefined, { purchaseDuration: 2 }),
             high_low_tick: mergeStoredConfig(undefined, {
                 prediction: 'tick_high',
-                purchaseDuration: 10,
+                // Default tick duration is 5 (was 10). The selected
+                // tick (5) is still valid since 5 ≤ 5.
+                purchaseDuration: 5,
                 durationUnit: 't',
                 highLowTickSelectedTick: 5,
             }),

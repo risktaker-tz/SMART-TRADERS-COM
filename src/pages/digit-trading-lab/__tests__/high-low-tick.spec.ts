@@ -269,6 +269,46 @@ describe('Trading Lab High/Low Tick defaults and persistence', () => {
         expect(isHighLowTickSelectionValid(config.highLowTickSelectedTick, config.purchaseDuration)).toBe(true);
     });
 
+    it('defaults the tick duration to 5 ticks for a fresh config (was 10)', () => {
+        localStorage.clear();
+        const all = loadAllConfigs();
+        const config = all.high_low_tick;
+
+        // Default tick duration is 5 (changed from 10). The selected
+        // tick (5) remains valid since 5 ≤ 5.
+        expect(config.purchaseDuration).toBe(5);
+        // The selected tick stays at 5 — the last tick in the window.
+        expect(config.highLowTickSelectedTick).toBe(5);
+        expect(isHighLowTickSelectionValid(config.highLowTickSelectedTick, config.purchaseDuration)).toBe(true);
+    });
+
+    it('falls back to a 5-tick duration in the malformed-stored-value catch branch', () => {
+        // Inject garbage into localStorage so loadAllConfigs() throws
+        // during JSON.parse and falls back to the catch-branch defaults.
+        localStorage.setItem('digit_trading_lab_config', '{ this is not JSON }');
+        const all = loadAllConfigs();
+        expect(all.high_low_tick.purchaseDuration).toBe(5);
+        expect(all.high_low_tick.highLowTickSelectedTick).toBe(5);
+    });
+
+    it('preserves a user-overridden tick duration across reloads', () => {
+        localStorage.clear();
+        const stored = loadAllConfigs();
+        // User explicitly sets duration to 8 (still ≤ 10 max, still ≥
+        // 5 selected tick). The stored value must win over the new
+        // default of 5 — otherwise the default change would silently
+        // override the user's saved preference.
+        stored.high_low_tick = {
+            ...stored.high_low_tick,
+            purchaseDuration: 8,
+            highLowTickSelectedTick: 4,
+        };
+        localStorage.setItem('digit_trading_lab_config', JSON.stringify(stored));
+        const reloaded = loadAllConfigs();
+        expect(reloaded.high_low_tick.purchaseDuration).toBe(8);
+        expect(reloaded.high_low_tick.highLowTickSelectedTick).toBe(4);
+    });
+
     it('restores a stored selected tick and forces the tick duration unit', () => {
         localStorage.clear();
         const stored = loadAllConfigs();
