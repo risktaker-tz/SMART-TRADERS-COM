@@ -169,7 +169,14 @@ const DistributionHistogram = ({ bars, chartLabel }: { bars: HistogramBar[]; cha
 // and the Over and Under Tool's manual mode): the card is split into TWO
 // EQUAL sections replicating the dual-section design of the Advanced
 // Over and Under Pro card, but built around the user's OWN prediction:
-//   • MAJOR  — the user's chosen prediction, e.g. OVER 3.
+//   • MAJOR  — the user's chosen prediction, e.g. OVER 3. The section
+//     always shows the LIVE prediction ("PREDICTING OVER 3" + MAJOR
+//     badge) above a Data dropdown that can repoint ONLY the displayed
+//     distribution to any prediction barrier (Over 0 … 8, Under 9 … 1) —
+//     default: the prediction itself; custom: anything else, marked with
+//     a CUSTOM chip. The actual prediction (what the bot purchases with)
+//     is NEVER changed from the histogram — it stays configured in the
+//     trading panel.
 //   • MIRROR — configurable through a dropdown holding EVERY prediction
 //     barrier (Over 0 … Over 8 and Under 9 … Under 1). By default it
 //     mirrors the prediction — the opposite side at barrier 9 − N, e.g.
@@ -204,6 +211,14 @@ export type OverUnderHistogramSection = {
     emphasis?: 'major' | 'mirror';
     /** Direction colour used for the major highlight and role badges. */
     accent?: string;
+    /**
+     * Strength-line label override — when the MAJOR side displays custom
+     * data (a barrier other than the prediction), the strength line reads
+     * e.g. "Major data UNDER 5" instead of the prediction title.
+     */
+    strengthLabel?: string;
+    /** Accessible chart-label override for custom major data ("data UNDER 5"). */
+    chartTitle?: string;
 };
 
 const buildOverUnderBars = (counts: number[], barrier: number) => {
@@ -310,17 +325,63 @@ const useMirrorBarrierSelection = (
     };
 };
 
-// The mirror-side barrier dropdown — every prediction barrier in one
-// menu: Over 0 … Over 8 and Under 9 … Under 1 (plus the degenerate
-// Over 9 / Under 0, listed only while they are the active default of an
-// edge prediction). It always shows the LIVE mirror barrier — default or
-// custom — so it doubles as the mirror section's title.
-const MirrorBarrierSelect = ({
+// Major-DATA barrier dropdown state — the analysis-only companion of the
+// mirror dropdown. The MAJOR section's histogram can display the
+// distribution of ANY prediction barrier (a "what if" view — e.g.
+// analysing the more risky Under 5 while purchasing the less risky
+// Over 3 configured in the panel), while the actual prediction — the
+// side + barrier the bot purchases with — stays completely untouched.
+// By default the data follows the prediction itself; a custom selection
+// survives ticks, card folds and market switches, and resets to the
+// prediction the moment the prediction side or effective barrier changes
+// (manual edit, ranked-digit resolution, prediction flip).
+const useMajorDataSelection = (
+    prediction: 'over' | 'under' | null | undefined,
+    barrier: number
+): { majorDataSelection: MirrorBarrierSelection | null; setMajorDataSelection: (selection: MirrorBarrierSelection) => void } => {
+    const predictionKey = prediction ? `${prediction}:${clampBarrier(barrier)}` : null;
+    const [state, setState] = useState<{ predictionKey: string | null; custom: MirrorBarrierSelection | null }>({
+        predictionKey: null,
+        custom: null,
+    });
+    // Adjust during render (same pattern as the mirror hook): a changed
+    // prediction key synchronously drops the custom data selection, so
+    // the major histogram never flashes a stale custom barrier against
+    // a freshly changed prediction.
+    if (state.predictionKey !== predictionKey) {
+        setState({ predictionKey, custom: null });
+    }
+    return {
+        majorDataSelection: prediction
+            ? (state.predictionKey === predictionKey ? state.custom : null) ?? {
+                  direction: prediction,
+                  barrier: clampBarrier(barrier),
+              }
+            : null,
+        setMajorDataSelection: (selection: MirrorBarrierSelection) => setState({ predictionKey, custom: selection }),
+    };
+};
+
+// The shared barrier dropdown — every prediction barrier in one menu:
+// Over 0 … Over 8 and Under 9 … Under 1 (plus the degenerate Over 9 /
+// Under 0, listed only while they are the active value of an edge
+// prediction). Used as the MIRROR side's live title AND as the MAJOR
+// side's Data selector — it always shows the live barrier (default or
+// custom) of whichever side it drives.
+const BarrierSelect = ({
     value,
     onChange,
+    wrapClassName,
+    selectClassName,
+    chevronClassName,
+    ariaLabel,
 }: {
     value: MirrorBarrierSelection;
     onChange: (selection: MirrorBarrierSelection) => void;
+    wrapClassName: string;
+    selectClassName: string;
+    chevronClassName: string;
+    ariaLabel: string;
 }) => {
     const selectId = useId();
     const overBarriers =
@@ -328,12 +389,12 @@ const MirrorBarrierSelect = ({
     const underBarriers =
         value.direction === 'under' && value.barrier === 0 ? [...MIRROR_UNDER_BARRIERS, 0] : MIRROR_UNDER_BARRIERS;
     return (
-        <span className='dtl__histogram-mirror-select-wrap'>
+        <span className={wrapClassName}>
             <select
                 id={selectId}
-                className='dtl__histogram-mirror-select'
+                className={selectClassName}
                 value={mirrorOptionKey(value.direction, value.barrier)}
-                aria-label='Mirror barrier'
+                aria-label={ariaLabel}
                 onChange={event => {
                     const parsed = parseMirrorOptionKey(event.target.value);
                     if (parsed) onChange(parsed);
@@ -354,9 +415,75 @@ const MirrorBarrierSelect = ({
                     ))}
                 </optgroup>
             </select>
-            <Icon icon='IcChevronDown' className='dtl__histogram-mirror-select-chevron' />
+            <Icon icon='IcChevronDown' className={chevronClassName} />
         </span>
     );
+};
+
+// The MAJOR section's live control — the actual prediction, then the
+// data barrier. The prediction line ("PREDICTING OVER 3" + MAJOR badge)
+// is the user's REAL configured prediction and is never editable here:
+// the bot always purchases with the panel-configured prediction barrier.
+// The Data dropdown below it switches ONLY the distribution displayed in
+// the major histogram — default: the prediction itself; custom: any
+// barrier (Over 0 … 8, Under 9 … 1), marked with a CUSTOM chip so the
+// split between "predicting X" and "viewing data Y" is instantly
+// visible at first glance.
+const MajorDataControl = ({
+    prediction,
+    barrier,
+    dataSelection,
+    onChangeDataSelection,
+}: {
+    prediction: 'over' | 'under';
+    barrier: number;
+    dataSelection: MirrorBarrierSelection;
+    onChangeDataSelection: (selection: MirrorBarrierSelection) => void;
+}) => {
+    const clamped = clampBarrier(barrier);
+    const isCustom = dataSelection.direction !== prediction || dataSelection.barrier !== clamped;
+    const accent = ouAccentFor(prediction);
+    return (
+        <span className='dtl__histogram-major-control'>
+            <span className='dtl__histogram-major-prediction-row'>
+                <span className='dtl__histogram-major-prediction' style={{ color: accent }}>
+                    {`PREDICTING ${prediction.toUpperCase()} ${clamped}`}
+                </span>
+                <span
+                    className={classNames('dtl__histogram-role-badge', 'dtl__histogram-role-badge--major')}
+                    style={{ color: accent, borderColor: `${accent}66`, background: `${accent}1a` }}
+                >
+                    MAJOR
+                </span>
+            </span>
+            <span className='dtl__histogram-major-data-row'>
+                <span className='dtl__histogram-major-data-label'>Data</span>
+                <BarrierSelect
+                    value={dataSelection}
+                    onChange={onChangeDataSelection}
+                    wrapClassName='dtl__histogram-major-select-wrap'
+                    selectClassName='dtl__histogram-major-select'
+                    chevronClassName='dtl__histogram-major-select-chevron'
+                    ariaLabel='Major data barrier'
+                />
+                {isCustom ? <span className='dtl__histogram-major-custom-chip'>CUSTOM</span> : null}
+            </span>
+        </span>
+    );
+};
+
+// Subtitle suffix for a MAJOR side displaying custom data — the card
+// header keeps the prediction identity first and notes the data barrier
+// in brackets, e.g. "OVER 3 (data UNDER 5) vs UNDER 6 · 1000 of 1000 ticks".
+const majorDataSuffix = (
+    prediction: 'over' | 'under' | null | undefined,
+    barrier: number,
+    dataSelection: MirrorBarrierSelection | null | undefined
+): string => {
+    if (!prediction || !dataSelection) return '';
+    const clamped = clampBarrier(barrier);
+    if (dataSelection.direction === prediction && dataSelection.barrier === clamped) return '';
+    return ` (data ${dataSelection.direction.toUpperCase()} ${dataSelection.barrier})`;
 };
 
 // Footer note for MAJOR vs MIRROR cards — reflects the LIVE mirror mode:
@@ -377,6 +504,27 @@ const mirrorFooterFor = (
     return `Mirror is custom-set to ${mirrorSelection.direction.toUpperCase()} ${mirrorSelection.barrier} — changing the prediction side or barrier restores the default mirror.`;
 };
 
+// Combined footer for the MAJOR vs MIRROR cards — reflects BOTH live
+// dropdown modes: the MAJOR side's data barrier (default: the prediction
+// itself; custom: any barrier picked from the major Data dropdown, with
+// an explicit reminder that the bot always uses the configured
+// prediction barrier) followed by the mirror note.
+const ouPairFooterFor = (
+    prediction: 'over' | 'under' | null | undefined,
+    barrier: number,
+    majorDataSelection: MirrorBarrierSelection | null | undefined,
+    mirrorSelection: MirrorBarrierSelection | null
+): React.ReactNode => {
+    if (!prediction) return null;
+    const clamped = clampBarrier(barrier);
+    const majorNote =
+        majorDataSelection && (majorDataSelection.direction !== prediction || majorDataSelection.barrier !== clamped)
+            ? `Major data is custom (${majorDataSelection.direction.toUpperCase()} ${majorDataSelection.barrier}) — your prediction stays ${prediction.toUpperCase()} ${clamped}; the bot always uses your configured prediction barrier.`
+            : `Major data = your prediction (${prediction.toUpperCase()} ${clamped}).`;
+    const mirrorNote = mirrorFooterFor(prediction, barrier, mirrorSelection);
+    return mirrorNote ? `${majorNote} ${mirrorNote}` : majorNote;
+};
+
 // Builds the MAJOR + MIRROR section pair for a single-barrier prediction.
 // Default mirror rule: Over X mirrors Under 9 − X (Over 0 ↔ Under 9 …
 // Over 8 ↔ Under 1); `mirrorSelection` overrides it with any barrier the
@@ -387,7 +535,8 @@ const mirrorFooterFor = (
 export const buildOverUnderMirrorSections = (
     prediction: 'over' | 'under' | null | undefined,
     barrier: number,
-    mirrorSelection?: MirrorBarrierSelection | null
+    mirrorSelection?: MirrorBarrierSelection | null,
+    majorDataSelection?: MirrorBarrierSelection | null
 ): OverUnderHistogramSection[] => {
     const clamped = clampBarrier(barrier);
     const mirror = 9 - clamped;
@@ -398,15 +547,24 @@ export const buildOverUnderMirrorSections = (
         // sides render IDENTICALLY as majors — same solid direction-
         // coloured box, same accent, full-strength bars on both sections.
         const identical = selection.direction === prediction && selection.barrier === clamped;
+        // MAJOR data view — defaults to the prediction itself. A custom
+        // selection swaps ONLY the displayed distribution (barrier +
+        // win-side direction for the strength line); the prediction
+        // identity (title, accent, MAJOR badge) always stays the user's
+        // configured prediction — the bot never trades off the histogram.
+        const data = majorDataSelection ?? { direction: prediction, barrier: clamped };
+        const dataIsPrediction = data.direction === prediction && data.barrier === clamped;
+        const dataTitle = `data ${data.direction.toUpperCase()} ${data.barrier}`;
         return [
             {
                 key: 'major',
                 label: prediction.toUpperCase(),
                 title: `${prediction.toUpperCase()} ${clamped}`,
-                barrier: clamped,
-                direction: prediction,
+                barrier: data.barrier,
+                direction: data.direction,
                 role: 'major',
                 accent: ouAccentFor(prediction),
+                ...(dataIsPrediction ? {} : { strengthLabel: dataTitle, chartTitle: dataTitle }),
             },
             {
                 key: 'mirror',
@@ -436,7 +594,10 @@ export const buildOverUnderMirrorSections = (
 // at barrier 9 − N; configurable to ANY prediction barrier via the
 // mirror dropdown, re-defaulting whenever the prediction changes) — so
 // the user can measure the strength of their major side against any
-// mirror side in real time.
+// mirror side in real time. The MAJOR side's Data dropdown can
+// additionally repoint ONLY the displayed distribution to any barrier
+// (default: the prediction itself) — the actual prediction barrier the
+// bot purchases with is never changed from the histogram.
 
 export const OverUnderHistogramCard = ({
     tickCount,
@@ -490,21 +651,22 @@ export const OverUnderHistogramCard = ({
 
     const effectiveBarrier = derived?.effectiveBarrier ?? barrier;
     const { mirrorSelection, setMirrorSelection } = useMirrorBarrierSelection(prediction, effectiveBarrier);
+    const { majorDataSelection, setMajorDataSelection } = useMajorDataSelection(prediction, effectiveBarrier);
 
     const prepared = useMemo(() => {
         if (!derived) return null;
-        const sections = buildOverUnderMirrorSections(prediction, effectiveBarrier, mirrorSelection);
+        const sections = buildOverUnderMirrorSections(prediction, effectiveBarrier, mirrorSelection, majorDataSelection);
         const majorTitle = sections[0].title ?? `Barrier ${effectiveBarrier}`;
         const mirrorTitle = sections[1]?.title ?? '';
         return {
             distribution: { counts: derived.counts, percentages: [] as number[], sampleSize: derived.total },
             sections,
-            subtitle: `${majorTitle} vs ${mirrorTitle} · ${derived.total} of ${tickCount} ticks`,
+            subtitle: `${majorTitle}${majorDataSuffix(prediction, effectiveBarrier, majorDataSelection)} vs ${mirrorTitle} · ${derived.total} of ${tickCount} ticks`,
         };
-    }, [derived, prediction, effectiveBarrier, mirrorSelection, tickCount]);
+    }, [derived, prediction, effectiveBarrier, mirrorSelection, majorDataSelection, tickCount]);
 
     const footer =
-        mirrorFooterFor(prediction, effectiveBarrier, mirrorSelection) ??
+        ouPairFooterFor(prediction, effectiveBarrier, majorDataSelection, mirrorSelection) ??
         'Select Over or Under in the Over/Under Trading panel to highlight your major side.';
 
     const emptyMessage = isLoading ? 'Loading...' : (error ?? 'Waiting for data...');
@@ -533,7 +695,24 @@ export const OverUnderHistogramCard = ({
             emptyMessage={emptyMessage}
             mirrorControl={
                 prediction && mirrorSelection ? (
-                    <MirrorBarrierSelect value={mirrorSelection} onChange={setMirrorSelection} />
+                    <BarrierSelect
+                        value={mirrorSelection}
+                        onChange={setMirrorSelection}
+                        wrapClassName='dtl__histogram-mirror-select-wrap'
+                        selectClassName='dtl__histogram-mirror-select'
+                        chevronClassName='dtl__histogram-mirror-select-chevron'
+                        ariaLabel='Mirror barrier'
+                    />
+                ) : undefined
+            }
+            majorControl={
+                prediction && majorDataSelection ? (
+                    <MajorDataControl
+                        prediction={prediction}
+                        barrier={effectiveBarrier}
+                        dataSelection={majorDataSelection}
+                        onChangeDataSelection={setMajorDataSelection}
+                    />
                 ) : undefined
             }
         />
@@ -551,7 +730,11 @@ export const OverUnderHistogramCard = ({
 // badged MIRROR — instantly differentiable at a glance. A mirror set to
 // the prediction itself renders IDENTICALLY as a major instead. When a
 // `mirrorControl` is provided (the mirror barrier dropdown), it replaces
-// the MIRROR section's static title with the live dropdown.
+// the MIRROR section's static title with the live dropdown; when a
+// `majorControl` is provided (the prediction line + Data dropdown), it
+// replaces the MAJOR section's static title — carrying its own MAJOR
+// badge — so the actual prediction stays vivid while the Data dropdown
+// switches only the displayed distribution.
 
 type OverUnderBarsResult = ReturnType<typeof buildOverUnderBars>;
 
@@ -573,6 +756,7 @@ export const OverUnderBarrierHistogramCard = ({
     footer,
     emptyMessage = 'Waiting for data...',
     mirrorControl,
+    majorControl,
 }: {
     sections: OverUnderHistogramSection[];
     distribution: DistributionSnapshotLike;
@@ -583,6 +767,8 @@ export const OverUnderBarrierHistogramCard = ({
     emptyMessage?: string;
     /** Live barrier dropdown rendered as the MIRROR section's title (configurable mirror). */
     mirrorControl?: React.ReactNode;
+    /** Prediction line + Data dropdown rendered as the MAJOR section's title (analysis-only data view). */
+    majorControl?: React.ReactNode;
 }) => {
     const results = useMemo(
         () =>
@@ -608,7 +794,7 @@ export const OverUnderBarrierHistogramCard = ({
                     className='dtl__histogram-strength-item'
                     style={major.section.accent ? { color: major.section.accent } : undefined}
                 >
-                    {`Major ${major.section.title}: ${(sectionWinPercentage(major.section, major.result) ?? 0).toFixed(1)}%`}
+                    {`Major ${major.section.strengthLabel ?? major.section.title}: ${(sectionWinPercentage(major.section, major.result) ?? 0).toFixed(1)}%`}
                 </span>
                 <span className='dtl__histogram-strength-sep' aria-hidden='true'>
                     ·
@@ -650,33 +836,41 @@ export const OverUnderBarrierHistogramCard = ({
                                     }
                                 >
                                     <div className='dtl__histogram-section-title'>
-                                        {section.role === 'mirror' && mirrorControl
-                                            ? mirrorControl
-                                            : (section.title ?? `${section.label} · Barrier ${section.barrier}`)}
-                                        {section.role ? (
-                                            <span
-                                                className={classNames(
-                                                    'dtl__histogram-role-badge',
-                                                    `dtl__histogram-role-badge--${section.role}`
-                                                )}
-                                                style={
-                                                    emphasis === 'major' && section.accent
-                                                        ? {
-                                                              color: section.accent,
-                                                              borderColor: `${section.accent}66`,
-                                                              background: `${section.accent}1a`,
-                                                          }
-                                                        : undefined
-                                                }
-                                            >
-                                                {section.role === 'major' ? 'MAJOR' : 'MIRROR'}
-                                            </span>
-                                        ) : null}
+                                        {section.role === 'major' && majorControl ? (
+                                            // The major control carries its own MAJOR badge
+                                            // (prediction line + Data dropdown).
+                                            majorControl
+                                        ) : (
+                                            <>
+                                                {section.role === 'mirror' && mirrorControl
+                                                    ? mirrorControl
+                                                    : (section.title ?? `${section.label} · Barrier ${section.barrier}`)}
+                                                {section.role ? (
+                                                    <span
+                                                        className={classNames(
+                                                            'dtl__histogram-role-badge',
+                                                            `dtl__histogram-role-badge--${section.role}`
+                                                        )}
+                                                        style={
+                                                            emphasis === 'major' && section.accent
+                                                                ? {
+                                                                      color: section.accent,
+                                                                      borderColor: `${section.accent}66`,
+                                                                      background: `${section.accent}1a`,
+                                                                  }
+                                                                : undefined
+                                                        }
+                                                    >
+                                                        {section.role === 'major' ? 'MAJOR' : 'MIRROR'}
+                                                    </span>
+                                                ) : null}
+                                            </>
+                                        )}
                                     </div>
                                     {result ? (
                                         <DistributionHistogram
                                             bars={result.bars}
-                                            chartLabel={`${section.title ?? section.label} barrier ${section.barrier} over versus under versus equal distribution histogram`}
+                                            chartLabel={`${section.chartTitle ?? section.title ?? section.label} barrier ${section.barrier} over versus under versus equal distribution histogram`}
                                         />
                                     ) : (
                                         <HistogramEmptyState message='Waiting for data...' />
@@ -702,14 +896,17 @@ export const OverUnderBarrierHistogramCard = ({
 //     MIRROR (default: the opposite side at barrier 9 − N; configurable
 //     to ANY prediction barrier via the mirror dropdown, re-defaulting
 //     whenever the manual prediction changes), exactly like the basic
-//     Over/Under contract card.
+//     Over/Under contract card. The MAJOR side's Data dropdown can
+//     additionally repoint ONLY the displayed distribution to any
+//     barrier (default: the prediction itself) — the actual prediction
+//     the bot purchases with is never changed from the histogram.
 //   • Automated-barriers mode: TWO EQUAL sections (Over / Under), one per
 //     prediction side. Each side's barrier is resolved from the locked
 //     (or scanner-selected) market's eligible barriers, falling back to
 //     the user-enabled auto barriers, then to the base barriers. The
 //     distribution is the tool's own snapshot of the current
 //     selected/armed/locked market, so both sections update in real time.
-//     The mirror dropdown is NOT available in this mode.
+//     Neither dropdown is available in this mode.
 
 const OU_OVER_BARRIER_PREFERENCE = ['over_3', 'over_2', 'over_4'] as const;
 const OU_UNDER_BARRIER_PREFERENCE = ['under_6', 'under_7', 'under_5'] as const;
@@ -749,9 +946,14 @@ export const OverUnderToolHistogramCard = ({
     lockedEligibleBarriers: string[] | null | undefined;
     persistenceKey: string;
 }) => {
-    // Manual-mode mirror barrier — the dropdown lives ONLY in manual mode;
-    // auto-purchase keeps its legacy two-section layout untouched.
+    // Manual-mode barrier dropdowns — the mirror AND the major Data
+    // selector live ONLY in manual mode; auto-purchase keeps its legacy
+    // two-section layout untouched.
     const { mirrorSelection, setMirrorSelection } = useMirrorBarrierSelection(
+        autoPurchase ? null : manualPrediction,
+        manualBarrier
+    );
+    const { majorDataSelection, setMajorDataSelection } = useMajorDataSelection(
         autoPurchase ? null : manualPrediction,
         manualBarrier
     );
@@ -762,8 +964,9 @@ export const OverUnderToolHistogramCard = ({
             // prediction (side + barrier); the mirror defaults to the
             // opposite side at 9 − N and re-defaults on every prediction
             // change, until the user picks a custom barrier from the
-            // dropdown.
-            return buildOverUnderMirrorSections(manualPrediction, manualBarrier, mirrorSelection);
+            // dropdown. The major's Data dropdown (analysis-only) can
+            // point the displayed distribution at any other barrier.
+            return buildOverUnderMirrorSections(manualPrediction, manualBarrier, mirrorSelection, majorDataSelection);
         }
         const enabledKeys = Object.entries(enabledAutoBarriers || {})
             .filter(([, enabled]) => enabled)
@@ -774,7 +977,7 @@ export const OverUnderToolHistogramCard = ({
             { key: 'over', label: 'OVER', barrier: overBarrier },
             { key: 'under', label: 'UNDER', barrier: underBarrier },
         ];
-    }, [autoPurchase, manualBarrier, manualPrediction, mirrorSelection, enabledAutoBarriers, lockedEligibleBarriers]);
+    }, [autoPurchase, manualBarrier, manualPrediction, mirrorSelection, majorDataSelection, enabledAutoBarriers, lockedEligibleBarriers]);
 
     if (!autoPurchase) {
         const majorTitle = sections[0].title ?? `Barrier ${manualBarrier}`;
@@ -786,14 +989,31 @@ export const OverUnderToolHistogramCard = ({
                 distribution={distribution}
                 tickCount={tickCount}
                 persistenceKey={persistenceKey}
-                subtitle={`${majorTitle} vs ${mirrorTitle} · ${sampleSize} of ${tickCount} ticks`}
+                subtitle={`${majorTitle}${majorDataSuffix(manualPrediction, manualBarrier, majorDataSelection)} vs ${mirrorTitle} · ${sampleSize} of ${tickCount} ticks`}
                 footer={
-                    mirrorFooterFor(manualPrediction, manualBarrier, mirrorSelection) ??
+                    ouPairFooterFor(manualPrediction, manualBarrier, majorDataSelection, mirrorSelection) ??
                     'Select Over or Under under Manual Trading to highlight your major side.'
                 }
                 mirrorControl={
                     manualPrediction && mirrorSelection ? (
-                        <MirrorBarrierSelect value={mirrorSelection} onChange={setMirrorSelection} />
+                        <BarrierSelect
+                            value={mirrorSelection}
+                            onChange={setMirrorSelection}
+                            wrapClassName='dtl__histogram-mirror-select-wrap'
+                            selectClassName='dtl__histogram-mirror-select'
+                            chevronClassName='dtl__histogram-mirror-select-chevron'
+                            ariaLabel='Mirror barrier'
+                        />
+                    ) : undefined
+                }
+                majorControl={
+                    manualPrediction && majorDataSelection ? (
+                        <MajorDataControl
+                            prediction={manualPrediction}
+                            barrier={manualBarrier}
+                            dataSelection={majorDataSelection}
+                            onChangeDataSelection={setMajorDataSelection}
+                        />
                     ) : undefined
                 }
             />
