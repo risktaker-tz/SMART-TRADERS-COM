@@ -8789,6 +8789,13 @@ const DigitTradingLabInner = () => {
                             barrier={barrier}
                             barrierMode={barrierMode}
                             barrierRank={barrierRank}
+                            prediction={
+                                configs.over_under.prediction === 'under'
+                                    ? 'under'
+                                    : configs.over_under.prediction === 'over'
+                                        ? 'over'
+                                        : null
+                            }
                             persistenceKey='digit_trading_lab_histogram_open.over_under'
                         />
                         <TradingPanel
@@ -11492,6 +11499,13 @@ const OverUnderToolWorkspace = ({
                 tickCount={tickCount}
                 autoPurchase={Boolean(config.overUnderAutoPurchase)}
                 manualBarrier={config.overUnderManualBarrier}
+                manualPrediction={
+                    config.prediction === 'under'
+                        ? 'under'
+                        : config.prediction === 'over'
+                            ? 'over'
+                            : null
+                }
                 enabledAutoBarriers={config.overUnderAutoBarriers}
                 lockedEligibleBarriers={lockedResult?.eligibleBarriers}
                 persistenceKey='digit_trading_lab_histogram_open.over_under_tool'

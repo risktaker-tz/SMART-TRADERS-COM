@@ -163,11 +163,33 @@ const DistributionHistogram = ({ bars, chartLabel }: { bars: HistogramBar[]; cha
 // and EQUAL (digit === barrier). The three percentages always sum to
 // exactly 100% and the analysed count always equals the distribution's
 // full tick window — no digit is dropped from the denominator.
+//
+// MIRROR PAIRS (single-barrier contexts — the basic Over/Under contract
+// and the Over and Under Tool's manual mode): the card is split into TWO
+// EQUAL sections replicating the dual-section design of the Advanced
+// Over and Under Pro card, but built around the user's OWN prediction:
+//   • MAJOR  — the user's chosen prediction, e.g. OVER 3.
+//   • MIRROR — the opposite prediction at barrier 9 − N, e.g. UNDER 6.
+// Over 0 mirrors Under 9, Over 1 mirrors Under 8 … Over 8 mirrors
+// Under 1. The MAJOR section is visually dominant (direction-coloured
+// border + tint + MAJOR badge, full-strength bars) while the MIRROR
+// stays clearly readable but subdued (dashed border, MIRROR badge,
+// dimmed bars), so the user can instantly differentiate the chosen side
+// from the unchosen mirror side and measure the major side's strength
+// against it.
 
 export type OverUnderHistogramSection = {
     key: string;
     label: string;
     barrier: number;
+    /** Full prediction title override, e.g. "OVER 3" (defaults to "LABEL · Barrier N"). */
+    title?: string;
+    /** Prediction direction of this section — drives the win-side strength line. */
+    direction?: 'over' | 'under';
+    /** Emphasis role: 'major' (user's chosen prediction) or 'mirror' (opposite side at 9 − N). */
+    role?: 'major' | 'mirror';
+    /** Direction colour used for the major highlight and role badges. */
+    accent?: string;
 };
 
 const buildOverUnderBars = (counts: number[], barrier: number) => {
@@ -191,28 +213,80 @@ const buildOverUnderBars = (counts: number[], barrier: number) => {
     };
 };
 
+const ouAccentFor = (direction: 'over' | 'under') =>
+    direction === 'over' ? OU_OVER_BAR_COLOR : OU_UNDER_BAR_COLOR;
+
+export const OU_MIRROR_FOOTNOTE =
+    'Mirror = opposite side at barrier 9 - N (Over 0 mirrors Under 9 ... Over 8 mirrors Under 1).';
+
+// Builds the MAJOR + MIRROR section pair for a single-barrier prediction.
+// Mirror rule: Over X mirrors Under 9 − X (Over 0 ↔ Under 9 … Over 8 ↔ Under 1).
+// When no side has been chosen yet, the pair renders NEUTRALLY (no
+// MAJOR/MIRROR emphasis) so the card never invents a prediction — a hint
+// tells the user to pick Over or Under to highlight their major side.
+export const buildOverUnderMirrorSections = (
+    prediction: 'over' | 'under' | null | undefined,
+    barrier: number
+): OverUnderHistogramSection[] => {
+    const clamped = Math.max(0, Math.min(9, Math.round(barrier)));
+    const mirror = 9 - clamped;
+    if (prediction === 'over' || prediction === 'under') {
+        const opposite = prediction === 'over' ? 'under' : 'over';
+        return [
+            {
+                key: 'major',
+                label: prediction.toUpperCase(),
+                title: `${prediction.toUpperCase()} ${clamped}`,
+                barrier: clamped,
+                direction: prediction,
+                role: 'major',
+                accent: ouAccentFor(prediction),
+            },
+            {
+                key: 'mirror',
+                label: opposite.toUpperCase(),
+                title: `${opposite.toUpperCase()} ${mirror}`,
+                barrier: mirror,
+                direction: opposite,
+                role: 'mirror',
+                accent: ouAccentFor(opposite),
+            },
+        ];
+    }
+    return [
+        { key: 'over-side', label: 'OVER', title: `OVER ${clamped}`, barrier: clamped, direction: 'over' },
+        { key: 'under-side', label: 'UNDER', title: `UNDER ${mirror}`, barrier: mirror, direction: 'under' },
+    ];
+};
+
 // Basic Over/Under contract — consumes the shared tick stream (same
 // source as OverUnderPanel) and resolves the effective prediction
 // barrier exactly like the trade logic: the manual barrier value, or
 // the ranked digit resolved from the same tick window when the config
-// is in Ranked Digit mode.
+// is in Ranked Digit mode. The card is split into TWO EQUAL sections —
+// the MAJOR side (the user's chosen Over/Under prediction from the
+// Over/Under Trading panel) and its MIRROR (the opposite side at
+// barrier 9 − N) — so the user can measure the strength of their major
+// side against its mirror side in real time.
 
 export const OverUnderHistogramCard = ({
     tickCount,
     barrier,
     barrierMode,
     barrierRank,
+    prediction,
     persistenceKey,
 }: {
     tickCount: number;
     barrier: number;
     barrierMode: 'manual' | 'ranked';
     barrierRank: PercentageRank;
+    prediction?: 'over' | 'under' | null;
     persistenceKey: string;
 }) => {
     const { quotes, decimalPlaces, isLoading, error } = useDigitAnalysisContext();
 
-    const result = useMemo(() => {
+    const prepared = useMemo(() => {
         if (!quotes.length || decimalPlaces === null) return null;
         const dp = decimalPlaces ?? 2;
         const relevant = quotes.slice(-tickCount);
@@ -220,9 +294,14 @@ export const OverUnderHistogramCard = ({
         // Same digit derivation as OverUnderPanel (q.toFixed(dp).slice(-1)).
         const digits = relevant.map(quote => Number(quote.toFixed(dp).slice(-1)));
         const counts = new Array(10).fill(0) as number[];
+        let total = 0;
         digits.forEach(digit => {
-            if (Number.isInteger(digit) && digit >= 0 && digit <= 9) counts[digit] += 1;
+            if (Number.isInteger(digit) && digit >= 0 && digit <= 9) {
+                counts[digit] += 1;
+                total += 1;
+            }
         });
+        if (!total) return null;
         // Effective barrier — manual value, or the ranked resolution used
         // by the trade logic (getRankedDigitsFromDigits over the same window).
         let effectiveBarrier = barrier;
@@ -232,28 +311,46 @@ export const OverUnderHistogramCard = ({
                 if (ranked && ranked.length > 0 && typeof ranked[0] === 'number') effectiveBarrier = ranked[0];
             } catch { /* fall through to the manual barrier value */ }
         }
-        const bars = buildOverUnderBars(counts, effectiveBarrier);
-        if (!bars) return null;
-        return { effectiveBarrier, ...bars };
-    }, [quotes, decimalPlaces, tickCount, barrier, barrierMode, barrierRank]);
+        const sections = buildOverUnderMirrorSections(prediction, effectiveBarrier);
+        const majorTitle = sections[0].title ?? `Barrier ${effectiveBarrier}`;
+        const mirrorTitle = sections[1]?.title ?? '';
+        return {
+            distribution: { counts, percentages: [] as number[], sampleSize: total },
+            sections,
+            subtitle: `${majorTitle} vs ${mirrorTitle} · ${total} of ${tickCount} ticks`,
+            footer: prediction ? (
+                OU_MIRROR_FOOTNOTE
+            ) : (
+                'Select Over or Under in the Over/Under Trading panel to highlight your major side.'
+            ),
+        };
+    }, [quotes, decimalPlaces, tickCount, barrier, barrierMode, barrierRank, prediction]);
+
+    const emptyMessage = isLoading ? 'Loading...' : (error ?? 'Waiting for data...');
+
+    if (!prepared) {
+        return (
+            <CollapsibleCard
+                title='Over/Under Histogram'
+                subtitle={`0 of ${tickCount} ticks`}
+                defaultOpen={false}
+                persistenceKey={persistenceKey}
+            >
+                <HistogramEmptyState message={emptyMessage} />
+            </CollapsibleCard>
+        );
+    }
 
     return (
-        <CollapsibleCard
-            title='Over/Under Histogram'
-            subtitle={`Barrier ${result?.effectiveBarrier ?? barrier} · ${result?.sampleSize ?? 0} of ${tickCount} ticks`}
-            defaultOpen={false}
+        <OverUnderBarrierHistogramCard
+            sections={prepared.sections}
+            distribution={prepared.distribution}
+            tickCount={tickCount}
             persistenceKey={persistenceKey}
-        >
-            {isLoading ? (
-                <HistogramEmptyState message='Loading...' />
-            ) : error ? (
-                <HistogramEmptyState message={error} />
-            ) : result ? (
-                <DistributionHistogram bars={result.bars} chartLabel='Over versus under versus equal distribution histogram' />
-            ) : (
-                <HistogramEmptyState message='Waiting for data...' />
-            )}
-        </CollapsibleCard>
+            subtitle={prepared.subtitle}
+            footer={prepared.footer}
+            emptyMessage={emptyMessage}
+        />
     );
 };
 
@@ -262,17 +359,38 @@ export const OverUnderHistogramCard = ({
 // the card into TWO EQUAL columns (e.g. one for the Over barrier and one
 // for the Under barrier), each with its own three O/U/E bars computed
 // from the same real-time distribution of the current market.
+// Sections carrying a MAJOR/MIRROR role get the emphasis treatment:
+// the MAJOR side (user's chosen prediction) is boxed with its direction
+// colour and a MAJOR badge, while the MIRROR side is dashed, dimmed and
+// badged MIRROR — instantly differentiable at a glance.
+
+type OverUnderBarsResult = ReturnType<typeof buildOverUnderBars>;
+
+const sectionWinPercentage = (
+    section: OverUnderHistogramSection,
+    result: NonNullable<OverUnderBarsResult>
+): number | null => {
+    if (section.direction === 'over') return result.bars[0].percentage;
+    if (section.direction === 'under') return result.bars[1].percentage;
+    return null;
+};
 
 export const OverUnderBarrierHistogramCard = ({
     sections,
     distribution,
     tickCount,
     persistenceKey,
+    subtitle,
+    footer,
+    emptyMessage = 'Waiting for data...',
 }: {
     sections: OverUnderHistogramSection[];
     distribution: DistributionSnapshotLike;
     tickCount: number;
     persistenceKey: string;
+    subtitle?: string;
+    footer?: React.ReactNode;
+    emptyMessage?: string;
 }) => {
     const results = useMemo(
         () =>
@@ -285,33 +403,93 @@ export const OverUnderBarrierHistogramCard = ({
     const sampleSize = results.length && results[0].result ? results[0].result.sampleSize : 0;
     const isDual = sections.length === 2;
 
+    // Win-side strength line for MAJOR vs MIRROR cards: each side's
+    // directional bar (the OVER bar for an Over prediction, the UNDER bar
+    // for an Under prediction) is that side's winning percentage, so the
+    // line reads the major side's strength directly against its mirror.
+    const major = results.find(item => item.section.role === 'major');
+    const mirror = results.find(item => item.section.role === 'mirror');
+    const strengthLine =
+        major?.result && mirror?.result ? (
+            <div className='dtl__histogram-strength' role='status'>
+                <span
+                    className='dtl__histogram-strength-item'
+                    style={major.section.accent ? { color: major.section.accent } : undefined}
+                >
+                    {`Major ${major.section.title}: ${(sectionWinPercentage(major.section, major.result) ?? 0).toFixed(1)}%`}
+                </span>
+                <span className='dtl__histogram-strength-sep' aria-hidden='true'>
+                    ·
+                </span>
+                <span
+                    className='dtl__histogram-strength-item dtl__histogram-strength-item--mirror'
+                    style={mirror.section.accent ? { color: mirror.section.accent } : undefined}
+                >
+                    {`Mirror ${mirror.section.title}: ${(sectionWinPercentage(mirror.section, mirror.result) ?? 0).toFixed(1)}%`}
+                </span>
+            </div>
+        ) : null;
+
     return (
         <CollapsibleCard
             title='Over/Under Histogram'
-            subtitle={`${sampleSize} of ${tickCount} ticks`}
+            subtitle={subtitle ?? `${sampleSize} of ${tickCount} ticks`}
             defaultOpen={false}
             persistenceKey={persistenceKey}
         >
             {sampleSize > 0 ? (
-                <div className={classNames('dtl__histogram-dual', { 'dtl__histogram-dual--single': !isDual })}>
-                    {results.map(({ section, result }) => (
-                        <div key={section.key} className='dtl__histogram-dual-section'>
-                            <div className='dtl__histogram-section-title'>
-                                {section.label} · Barrier {section.barrier}
+                <>
+                    <div className={classNames('dtl__histogram-dual', { 'dtl__histogram-dual--single': !isDual })}>
+                        {results.map(({ section, result }) => (
+                            <div
+                                key={section.key}
+                                className={classNames('dtl__histogram-dual-section', {
+                                    [`dtl__histogram-dual-section--${section.role}`]: section.role,
+                                })}
+                                style={
+                                    section.role === 'major' && section.accent
+                                        ? { borderColor: section.accent, background: `${section.accent}14` }
+                                        : undefined
+                                }
+                            >
+                                <div className='dtl__histogram-section-title'>
+                                    {section.title ?? `${section.label} · Barrier ${section.barrier}`}
+                                    {section.role ? (
+                                        <span
+                                            className={classNames(
+                                                'dtl__histogram-role-badge',
+                                                `dtl__histogram-role-badge--${section.role}`
+                                            )}
+                                            style={
+                                                section.role === 'major' && section.accent
+                                                    ? {
+                                                          color: section.accent,
+                                                          borderColor: `${section.accent}66`,
+                                                          background: `${section.accent}1a`,
+                                                      }
+                                                    : undefined
+                                            }
+                                        >
+                                            {section.role === 'major' ? 'MAJOR' : 'MIRROR'}
+                                        </span>
+                                    ) : null}
+                                </div>
+                                {result ? (
+                                    <DistributionHistogram
+                                        bars={result.bars}
+                                        chartLabel={`${section.title ?? section.label} barrier ${section.barrier} over versus under versus equal distribution histogram`}
+                                    />
+                                ) : (
+                                    <HistogramEmptyState message='Waiting for data...' />
+                                )}
                             </div>
-                            {result ? (
-                                <DistributionHistogram
-                                    bars={result.bars}
-                                    chartLabel={`${section.label} barrier ${section.barrier} over versus under versus equal distribution histogram`}
-                                />
-                            ) : (
-                                <HistogramEmptyState message='Waiting for data...' />
-                            )}
-                        </div>
-                    ))}
-                </div>
+                        ))}
+                    </div>
+                    {strengthLine}
+                    {footer ? <div className='dtl__histogram-mirror-footer'>{footer}</div> : null}
+                </>
             ) : (
-                <HistogramEmptyState message='Waiting for data...' />
+                <HistogramEmptyState message={emptyMessage} />
             )}
         </CollapsibleCard>
     );
@@ -319,7 +497,10 @@ export const OverUnderBarrierHistogramCard = ({
 
 // Over and Under Tool card — resolves its prediction barrier section(s)
 // from the tool's live state:
-//   • Manual mode: ONE section against the user's manual barrier.
+//   • Manual mode: TWO EQUAL sections — the MAJOR side (the user's
+//     manual prediction: Over/Under side + manual barrier) and its
+//     MIRROR (the opposite side at barrier 9 − N), exactly like the
+//     basic Over/Under contract card.
 //   • Automated-barriers mode: TWO EQUAL sections (Over / Under), one per
 //     prediction side. Each side's barrier is resolved from the locked
 //     (or scanner-selected) market's eligible barriers, falling back to
@@ -351,6 +532,7 @@ export const OverUnderToolHistogramCard = ({
     tickCount,
     autoPurchase,
     manualBarrier,
+    manualPrediction,
     enabledAutoBarriers,
     lockedEligibleBarriers,
     persistenceKey,
@@ -359,13 +541,16 @@ export const OverUnderToolHistogramCard = ({
     tickCount: number;
     autoPurchase: boolean;
     manualBarrier: number;
+    manualPrediction?: 'over' | 'under' | null;
     enabledAutoBarriers: Record<string, boolean>;
     lockedEligibleBarriers: string[] | null | undefined;
     persistenceKey: string;
 }) => {
     const sections = useMemo<OverUnderHistogramSection[]>(() => {
         if (!autoPurchase) {
-            return [{ key: 'ou', label: 'BARRIER', barrier: manualBarrier }];
+            // Manual mode — MAJOR + MIRROR mirror pair around the user's
+            // manual prediction (side + barrier).
+            return buildOverUnderMirrorSections(manualPrediction, manualBarrier);
         }
         const enabledKeys = Object.entries(enabledAutoBarriers || {})
             .filter(([, enabled]) => enabled)
@@ -376,7 +561,29 @@ export const OverUnderToolHistogramCard = ({
             { key: 'over', label: 'OVER', barrier: overBarrier },
             { key: 'under', label: 'UNDER', barrier: underBarrier },
         ];
-    }, [autoPurchase, manualBarrier, enabledAutoBarriers, lockedEligibleBarriers]);
+    }, [autoPurchase, manualBarrier, manualPrediction, enabledAutoBarriers, lockedEligibleBarriers]);
+
+    if (!autoPurchase) {
+        const majorTitle = sections[0].title ?? `Barrier ${manualBarrier}`;
+        const mirrorTitle = sections[1]?.title ?? '';
+        const sampleSize = distribution?.sampleSize ?? 0;
+        return (
+            <OverUnderBarrierHistogramCard
+                sections={sections}
+                distribution={distribution}
+                tickCount={tickCount}
+                persistenceKey={persistenceKey}
+                subtitle={`${majorTitle} vs ${mirrorTitle} · ${sampleSize} of ${tickCount} ticks`}
+                footer={
+                    manualPrediction ? (
+                        OU_MIRROR_FOOTNOTE
+                    ) : (
+                        'Select Over or Under under Manual Trading to highlight your major side.'
+                    )
+                }
+            />
+        );
+    }
 
     return (
         <OverUnderBarrierHistogramCard

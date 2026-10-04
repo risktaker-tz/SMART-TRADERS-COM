@@ -2992,6 +2992,91 @@
         letter-spacing: 0.02em;
     }
 
+    // ---- Major / Mirror emphasis (single-barrier Over/Under cards) ----
+    // The MAJOR section (the user's chosen prediction, e.g. OVER 3) is
+    // boxed with a direction-coloured border + tint (colours are applied
+    // inline from the component: indigo for Over, amber for Under); the
+    // MIRROR section (the opposite side at barrier 9 - N, e.g. UNDER 6)
+    // is dashed and visually subdued so the two sides are instantly
+    // tellable apart while the mirror stays fully readable.
+    &__histogram-dual-section--major {
+        padding: 0.9rem 0.9rem 0.5rem;
+        border: 1px solid var(--border-normal);
+        border-radius: 8px;
+
+        .dtl__histogram-section-title {
+            color: var(--text-prominent);
+        }
+    }
+
+    &__histogram-dual-section--mirror {
+        padding: 0.9rem 0.9rem 0.5rem;
+        border: 1px dashed var(--border-disabled);
+        border-radius: 8px;
+
+        .dtl__histogram-section-title {
+            color: var(--text-general);
+        }
+
+        .dtl__histogram-value {
+            color: var(--text-general);
+        }
+
+        .dtl__histogram-bar {
+            opacity: 0.72;
+        }
+    }
+
+    &__histogram-role-badge {
+        display: inline-block;
+        margin-left: 0.5rem;
+        padding: 0.1rem 0.55rem;
+        border: 1px solid var(--border-disabled);
+        border-radius: 999px;
+        color: var(--text-less-prominent);
+        font-size: 0.68rem;
+        font-weight: 700;
+        letter-spacing: 0.09em;
+        line-height: 1.5;
+        vertical-align: middle;
+        white-space: nowrap;
+    }
+
+    // Win-side strength line — reads the major side's winning percentage
+    // directly against its mirror (each side's directional bar).
+    &__histogram-strength {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        align-items: center;
+        gap: 0.4rem;
+        margin-top: 1.1rem;
+        font-size: 1rem;
+        font-weight: 700;
+        line-height: 1.3;
+    }
+
+    &__histogram-strength-item {
+        display: inline-flex;
+        align-items: center;
+
+        &--mirror {
+            opacity: 0.8;
+        }
+    }
+
+    &__histogram-strength-sep {
+        color: var(--text-less-prominent);
+    }
+
+    &__histogram-mirror-footer {
+        margin-top: 0.6rem;
+        text-align: center;
+        color: var(--text-less-prominent);
+        font-size: 0.9rem;
+        line-height: 1.4;
+    }
+
     @media screen and (max-width: 600px) {
         &__histogram {
             grid-template-columns: 2.4rem minmax(0, 1fr);
@@ -3005,6 +3090,20 @@
 
         &__histogram-section-title {
             font-size: 0.9rem;
+        }
+
+        &__histogram-role-badge {
+            margin-left: 0.35rem;
+            padding: 0.05rem 0.45rem;
+            font-size: 0.6rem;
+        }
+
+        &__histogram-strength {
+            font-size: 0.9rem;
+        }
+
+        &__histogram-mirror-footer {
+            font-size: 0.8rem;
         }
 
         &__histogram-grid {
