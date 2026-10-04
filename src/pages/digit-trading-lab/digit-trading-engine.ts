@@ -326,6 +326,31 @@ export interface ContractTypeConfig {
      * system that handles both market selection AND execution.
      */
     trendScannerAutoExecute: boolean;
+    /**
+     * ─── Rise/Fall Trend Identifier (Rise/Fall contract only) ───
+     * OFF by default. A focused single-market analysis layer that
+     * reuses the High/Low Tick Auto Market Trend Scanner's trend
+     * identification logic (EMA, Bollinger Bands and candle
+     * confirmation) to classify ONLY the market currently selected
+     * by the user in the Rise/Fall contract as UPTREND, DOWNTREND
+     * or CONSOLIDATING. It never scans multiple markets, never
+     * ranks markets and never switches the selected market — the
+     * user's Rise/Fall market selection stays the sole source of
+     * truth. It is informational only: it never purchases, never
+     * triggers hedging and never alters money management. Every
+     * default mirrors the Auto Market Trend Scanner default exactly
+     * (timeframe 1h, direction both, EMA ON, BB ON, candle
+     * confirmation ON with 3 candles on the 1m confirmation
+     * timeframe).
+     */
+    riseFallTrendIdentifierEnabled: boolean;
+    riseFallTrendIdentifierTimeframe: '1m' | '5m' | '15m' | '30m' | '1h' | '4h';
+    riseFallTrendIdentifierDirection: 'both' | 'bullish' | 'bearish';
+    riseFallTrendIdentifierEMA: boolean;
+    riseFallTrendIdentifierBB: boolean;
+    riseFallTrendIdentifierCandleConfirmation: boolean;
+    riseFallTrendIdentifierConfirmationCount: number;
+    riseFallTrendIdentifierConfirmationTimeframe: '1m' | '5m' | '15m' | '30m' | '1h' | '4h';
 }
 
 export interface StrategyMarketSupport {
@@ -518,6 +543,18 @@ export const DEFAULT_CONFIG: ContractTypeConfig = {
     trendScannerConfirmationCount: 3,
     trendScannerConfirmationTimeframe: '1m',
     trendScannerAutoExecute: false,
+    // Rise/Fall Trend Identifier defaults — identical to the Auto Market
+    // Trend Scanner defaults (the scanner is the source of truth). OFF by
+    // default: the card is an analysis layer only and never activates any
+    // trading behavior by itself.
+    riseFallTrendIdentifierEnabled: false,
+    riseFallTrendIdentifierTimeframe: '1h',
+    riseFallTrendIdentifierDirection: 'both',
+    riseFallTrendIdentifierEMA: true,
+    riseFallTrendIdentifierBB: true,
+    riseFallTrendIdentifierCandleConfirmation: true,
+    riseFallTrendIdentifierConfirmationCount: 3,
+    riseFallTrendIdentifierConfirmationTimeframe: '1m',
 };
 
 export const hasExecutionPrediction = (
@@ -2686,6 +2723,18 @@ const mergeStoredConfig = (
         trendScannerConfirmationCount: Math.max(1, Math.round(finiteStoredNumber(stored?.trendScannerConfirmationCount, 3))),
         trendScannerConfirmationTimeframe: (['1m', '5m', '15m', '30m', '1h', '4h'].includes(stored?.trendScannerConfirmationTimeframe as string) ? stored?.trendScannerConfirmationTimeframe : '1m') as '1m' | '5m' | '15m' | '30m' | '1h' | '4h',
         trendScannerAutoExecute: stored?.trendScannerAutoExecute === true,
+        // Rise/Fall Trend Identifier — persisted exactly like the Auto
+        // Market Trend Scanner fields: explicit-true opt-in, timeframe
+        // whitelist, direction whitelist, confirmation components default
+        // ON, confirmation count clamped to at least 1.
+        riseFallTrendIdentifierEnabled: stored?.riseFallTrendIdentifierEnabled === true,
+        riseFallTrendIdentifierTimeframe: (['1m', '5m', '15m', '30m', '1h', '4h'].includes(stored?.riseFallTrendIdentifierTimeframe as string) ? stored?.riseFallTrendIdentifierTimeframe : '1h') as '1m' | '5m' | '15m' | '30m' | '1h' | '4h',
+        riseFallTrendIdentifierDirection: (stored?.riseFallTrendIdentifierDirection === 'bullish' || stored?.riseFallTrendIdentifierDirection === 'bearish') ? stored.riseFallTrendIdentifierDirection : 'both',
+        riseFallTrendIdentifierEMA: stored?.riseFallTrendIdentifierEMA !== false,
+        riseFallTrendIdentifierBB: stored?.riseFallTrendIdentifierBB !== false,
+        riseFallTrendIdentifierCandleConfirmation: stored?.riseFallTrendIdentifierCandleConfirmation !== false,
+        riseFallTrendIdentifierConfirmationCount: Math.max(1, Math.round(finiteStoredNumber(stored?.riseFallTrendIdentifierConfirmationCount, 3))),
+        riseFallTrendIdentifierConfirmationTimeframe: (['1m', '5m', '15m', '30m', '1h', '4h'].includes(stored?.riseFallTrendIdentifierConfirmationTimeframe as string) ? stored?.riseFallTrendIdentifierConfirmationTimeframe : '1m') as '1m' | '5m' | '15m' | '30m' | '1h' | '4h',
     };
 };
 

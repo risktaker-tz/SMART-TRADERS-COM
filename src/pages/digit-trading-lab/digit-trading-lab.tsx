@@ -217,6 +217,12 @@ import {
     type MarketQualificationResult,
 } from './trend-scanner-utils';
 import {
+    analyzeSelectedMarketTrend,
+    buildRiseFallTrendConfig,
+    classifyTrend,
+    type TrendClassification,
+} from './rise-fall-trend-identifier';
+import {
     advanceStrategyPathAction,
     applyHedgeBatchResults,
     applyIndependentStrategyResult,
@@ -9498,6 +9504,11 @@ const DigitTradingLabInner = () => {
                 {contractType === 'rise_fall' && (
                     <>
                         <RiseFallPanel quotes={quotes} tickCount={tickCount} />
+                        <RiseFallTrendIdentifier
+                            config={configs.rise_fall}
+                            onConfigChange={patch => updateConfig('rise_fall', patch)}
+                            selectedMarketSymbol={selectedMarketSymbol}
+                        />
                         <RiseFallHistogramCard
                             quotes={quotes}
                             tickCount={tickCount}
@@ -12943,6 +12954,310 @@ const AutoMarketTrendScanner: React.FC<{
                         </div>
                     )}
                     {!config.trendScannerEMA && !config.trendScannerBB && (
+                        <Text size='xs' color='less-prominent'>Both EMA and BB are OFF — no trend engine active. Enable at least one indicator.</Text>
+                    )}
+                </div>
+            )}
+        </CollapsibleCard>
+    );
+};
+
+// ───────────── Rise/Fall Trend Identifier ─────────────
+// A focused single-market analysis layer for the Rise/Fall contract that
+// reuses the High/Low Tick Auto Market Trend Scanner's trend-identification
+// logic (EMA, Bollinger Bands, candle confirmation — via
+// rise-fall-trend-identifier.ts) to classify ONLY the market the user has
+// selected in the Rise/Fall contract as UPTREND / DOWNTREND /
+// CONSOLIDATING. Unlike the scanner it never discovers, ranks or switches
+// markets and never executes anything — the user's market selection stays
+// the sole source of truth and the badge is informational only. The card
+// is collapsed by default; the current trend stays visible in the title
+// row (next to the card title) even while collapsed.
+
+const RiseFallTrendIdentifier: React.FC<{
+    config: ContractTypeConfig;
+    onConfigChange: (patch: Partial<ContractTypeConfig>) => void;
+    selectedMarketSymbol: string;
+}> = ({ config, onConfigChange, selectedMarketSymbol }) => {
+    const [trendStatus, setTrendStatus] = useState<'idle' | 'analyzing' | 'identified' | 'error'>('idle');
+    const [trendResult, setTrendResult] = useState<MarketQualificationResult | null>(null);
+    const trendGenerationRef = useRef(0);
+
+    // Build the trend config from the Rise/Fall contract config — the
+    // same mapping the Auto Market Trend Scanner component performs for
+    // its own fields (fixed EMA 14 / BB 20 / 2 deviation included).
+    const trendConfig: TrendScannerConfig = buildRiseFallTrendConfig(config);
+
+    // Resolve the selected market's display name from the shared
+    // active-symbol metadata (the same source the rest of the Trading
+    // Lab uses for market names).
+    const selectedMarketName = useMemo(() => {
+        const market = (api_base?.active_symbols as any[])?.find((m: any) => m.symbol === selectedMarketSymbol);
+        return market?.display_name || selectedMarketSymbol || '—';
+    }, [selectedMarketSymbol]);
+
+    // Reset when OFF — same convention as the scanner: no leftover state.
+    useEffect(() => {
+        if (!config.riseFallTrendIdentifierEnabled) {
+            trendGenerationRef.current += 1; // invalidate any in-flight analysis
+            setTrendResult(null);
+            setTrendStatus('idle');
+        }
+    }, [config.riseFallTrendIdentifierEnabled]);
+
+    // Market switch: stop using the previous market's trend data
+    // immediately and synchronously — there must never be a moment where
+    // the badge shows Market A's trend while Market B is selected. The
+    // render guard below (`result.symbol === selectedMarketSymbol`) is
+    // the second line of defense; this effect keeps the stored state
+    // itself clean.
+    useEffect(() => {
+        if (!config.riseFallTrendIdentifierEnabled) return;
+        setTrendResult(null);
+        setTrendStatus('analyzing');
+    }, [selectedMarketSymbol, config.riseFallTrendIdentifierEnabled]);
+
+    // Analyze the selected market when the feature is ON and whenever the
+    // market or any trend setting changes. ONE symbol only — the Rise/Fall
+    // contract's selected market. Each run bumps the generation counter,
+    // which invalidates any in-flight analysis for superseded settings —
+    // only the latest configuration's result may ever be displayed (no
+    // stale indicator calculations). Settings changes keep the previous
+    // result of the SAME market visible while re-analyzing (scanner
+    // convention); market switches clear it via the effect above.
+    useEffect(() => {
+        if (!config.riseFallTrendIdentifierEnabled || !selectedMarketSymbol || !api_base?.api) return;
+        const generation = ++trendGenerationRef.current;
+        setTrendStatus('analyzing');
+        (async () => {
+            try {
+                const analysis = await analyzeSelectedMarketTrend(
+                    api_base.api,
+                    selectedMarketSymbol,
+                    selectedMarketName,
+                    trendConfig,
+                );
+                if (trendGenerationRef.current !== generation) return;
+                if (!analysis.dataAvailable) {
+                    setTrendResult(null);
+                    setTrendStatus('error');
+                } else {
+                    setTrendResult(analysis.result);
+                    setTrendStatus('identified');
+                }
+            } catch {
+                if (trendGenerationRef.current !== generation) return;
+                setTrendResult(null);
+                setTrendStatus('error');
+            }
+        })();
+    }, [
+        config.riseFallTrendIdentifierEnabled,
+        config.riseFallTrendIdentifierTimeframe,
+        config.riseFallTrendIdentifierDirection,
+        config.riseFallTrendIdentifierEMA,
+        config.riseFallTrendIdentifierBB,
+        config.riseFallTrendIdentifierCandleConfirmation,
+        config.riseFallTrendIdentifierConfirmationCount,
+        config.riseFallTrendIdentifierConfirmationTimeframe,
+        selectedMarketSymbol,
+        selectedMarketName,
+    ]);
+
+    // Re-analyze every 30 seconds while enabled — the scanner's refresh
+    // cadence, so the trend stays current. Each tick bumps the generation
+    // (invalidating any in-flight run) and only the latest result lands.
+    // Never switches anything; it only refreshes the classification of
+    // the same selected market.
+    useEffect(() => {
+        if (!config.riseFallTrendIdentifierEnabled || !selectedMarketSymbol || !api_base?.api) return;
+        const interval = setInterval(() => {
+            const generation = ++trendGenerationRef.current;
+            setTrendStatus('analyzing');
+            (async () => {
+                try {
+                    const analysis = await analyzeSelectedMarketTrend(
+                        api_base.api,
+                        selectedMarketSymbol,
+                        selectedMarketName,
+                        trendConfig,
+                    );
+                    if (trendGenerationRef.current !== generation) return;
+                    if (!analysis.dataAvailable) {
+                        setTrendResult(null);
+                        setTrendStatus('error');
+                    } else {
+                        setTrendResult(analysis.result);
+                        setTrendStatus('identified');
+                    }
+                } catch {
+                    if (trendGenerationRef.current !== generation) return;
+                    setTrendResult(null);
+                    setTrendStatus('error');
+                }
+            })();
+        }, 30000);
+        return () => clearInterval(interval);
+    }, [
+        config.riseFallTrendIdentifierEnabled,
+        config.riseFallTrendIdentifierTimeframe,
+        config.riseFallTrendIdentifierDirection,
+        config.riseFallTrendIdentifierEMA,
+        config.riseFallTrendIdentifierBB,
+        config.riseFallTrendIdentifierCandleConfirmation,
+        config.riseFallTrendIdentifierConfirmationCount,
+        config.riseFallTrendIdentifierConfirmationTimeframe,
+        selectedMarketSymbol,
+        selectedMarketName,
+    ]);
+
+    // Never represent another market's trend: only the result that
+    // belongs to the currently selected market may be shown.
+    const currentResult = trendResult && trendResult.symbol === selectedMarketSymbol ? trendResult : null;
+    const classification: TrendClassification | null = classifyTrend(currentResult);
+
+    const badgeLabel: string | null = !config.riseFallTrendIdentifierEnabled
+        ? null
+        : trendStatus === 'error'
+            ? 'DATA UNAVAILABLE'
+            : classification ?? (trendStatus === 'analyzing' ? 'ANALYZING' : null);
+    const badgeClass = badgeLabel === 'UPTREND' ? 'dtl__trend-badge--uptrend'
+        : badgeLabel === 'DOWNTREND' ? 'dtl__trend-badge--downtrend'
+        : badgeLabel === 'CONSOLIDATING' ? 'dtl__trend-badge--consolidating'
+        : badgeLabel === 'ANALYZING' ? 'dtl__trend-badge--analyzing'
+        : 'dtl__trend-badge--unavailable';
+
+    const statusLabel = trendStatus === 'idle' ? 'OFF'
+        : trendStatus === 'analyzing' ? 'ANALYZING...'
+        : classification ?? 'ANALYZING...';
+
+    return (
+        <CollapsibleCard
+            title={(
+                <>
+                    Trend Identifier
+                    {badgeLabel && (
+                        <span className={`dtl__trend-badge ${badgeClass}`} aria-live='polite'>{badgeLabel}</span>
+                    )}
+                </>
+            )}
+            subtitle={`Market: ${selectedMarketName} · Status: ${statusLabel} · Timeframe: ${config.riseFallTrendIdentifierTimeframe}`}
+            defaultOpen={false}
+            persistenceKey='digit_trading_lab_trend_identifier_open'
+        >
+            <div className='dtl__matches-scanner-toggles'>
+                <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                    <input
+                        type='checkbox'
+                        checked={config.riseFallTrendIdentifierEnabled}
+                        onChange={event => onConfigChange({ riseFallTrendIdentifierEnabled: event.target.checked })}
+                    />
+                    <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                    <span className='dtl__strategy-auto-label'>Trend Identifier</span>
+                </label>
+            </div>
+            {config.riseFallTrendIdentifierEnabled && (
+                <Text size='xs' color='less-prominent' className='dtl__trend-scope-note'>
+                    Analyzes only the market selected in the Rise/Fall contract ({selectedMarketName}) — never scans, ranks or switches markets. Informational only: it never places trades.
+                </Text>
+            )}
+            {config.riseFallTrendIdentifierEnabled && (
+                <div className='dtl__matches-scanner-controls'>
+                    <DropdownField
+                        label='Trend Timeframe'
+                        hint='Higher timeframe for EMA/BB trend definition. Default 1 Hour.'
+                        value={config.riseFallTrendIdentifierTimeframe}
+                        options={TIMEFRAME_OPTIONS}
+                        onChange={value => onConfigChange({ riseFallTrendIdentifierTimeframe: value as '1m' | '5m' | '15m' | '30m' | '1h' | '4h' })}
+                    />
+                    <DropdownField
+                        label='Confirmation Timeframe'
+                        hint='Lower timeframe for candle confirmation. Must align with the higher timeframe trend. Default 1 Minute.'
+                        value={config.riseFallTrendIdentifierConfirmationTimeframe}
+                        options={TIMEFRAME_OPTIONS}
+                        onChange={value => onConfigChange({ riseFallTrendIdentifierConfirmationTimeframe: value as '1m' | '5m' | '15m' | '30m' | '1h' | '4h' })}
+                    />
+                    <DropdownField
+                        label='Trend Direction'
+                        hint='Filter which directions to identify.'
+                        value={config.riseFallTrendIdentifierDirection}
+                        options={[
+                            { value: 'both', label: 'BOTH (Bullish or Bearish)' },
+                            { value: 'bullish', label: 'BULLISH ONLY' },
+                            { value: 'bearish', label: 'BEARISH ONLY' },
+                        ]}
+                        onChange={value => onConfigChange({ riseFallTrendIdentifierDirection: value as 'both' | 'bullish' | 'bearish' })}
+                    />
+                </div>
+            )}
+            {config.riseFallTrendIdentifierEnabled && (
+                <div className='dtl__matches-scanner-controls'>
+                    <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.riseFallTrendIdentifierEMA}
+                            onChange={event => onConfigChange({ riseFallTrendIdentifierEMA: event.target.checked })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>EMA</span>
+                    </label>
+                    <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.riseFallTrendIdentifierBB}
+                            onChange={event => onConfigChange({ riseFallTrendIdentifierBB: event.target.checked })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Bollinger Bands</span>
+                    </label>
+                    <label className='dtl__strategy-auto-toggle dtl__matches-scanner-toggle'>
+                        <input
+                            type='checkbox'
+                            checked={config.riseFallTrendIdentifierCandleConfirmation}
+                            onChange={event => onConfigChange({ riseFallTrendIdentifierCandleConfirmation: event.target.checked })}
+                        />
+                        <span className='dtl__strategy-auto-track' aria-hidden='true' />
+                        <span className='dtl__strategy-auto-label'>Candle Confirmation</span>
+                    </label>
+                </div>
+            )}
+            {config.riseFallTrendIdentifierEnabled && config.riseFallTrendIdentifierCandleConfirmation && (
+                <div className='dtl__matches-scanner-controls'>
+                    <NumberField
+                        label='Confirmation Candles'
+                        hint='Number of consecutive completed candles required for confirmation. Default 3 (editable).'
+                        value={config.riseFallTrendIdentifierConfirmationCount}
+                        onChange={value => onConfigChange({ riseFallTrendIdentifierConfirmationCount: Math.max(1, Math.round(value)) })}
+                        min={1}
+                        step={1}
+                        suffix='candles'
+                    />
+                </div>
+            )}
+            {config.riseFallTrendIdentifierEnabled && (
+                <div className='dtl__matches-results' aria-live='polite'>
+                    {trendStatus === 'analyzing' && (
+                        <Text size='xs' color='less-prominent'>
+                            Analyzing {selectedMarketName} on {config.riseFallTrendIdentifierTimeframe} timeframe...
+                        </Text>
+                    )}
+                    {trendStatus === 'error' && (
+                        <Text size='xs' color='less-prominent'>
+                            DATA UNAVAILABLE — Could not retrieve candle data for {selectedMarketName}. Retrying...
+                        </Text>
+                    )}
+                    {trendStatus === 'identified' && currentResult && (
+                        <div className={`dtl__trend-readout ${classification === 'UPTREND' ? 'dtl__trend-readout--uptrend' : classification === 'DOWNTREND' ? 'dtl__trend-readout--downtrend' : 'dtl__trend-readout--consolidating'}`}>
+                            <span className='dtl__trend-readout-market'>{currentResult.displayName}</span>
+                            <span className='dtl__trend-readout-state'>Trend: {classification}</span>
+                            <span>EMA: {currentResult.emaState ?? '—'}</span>
+                            <span>BB: {currentResult.bbState ?? '—'}</span>
+                            <span>Candles: {currentResult.candleCount}/{config.riseFallTrendIdentifierConfirmationCount} {currentResult.direction ?? 'aligned'}</span>
+                            <span>Timeframe: {config.riseFallTrendIdentifierTimeframe}</span>
+                            <span className='dtl__trend-readout-reason'>{currentResult.reason}</span>
+                        </div>
+                    )}
+                    {!config.riseFallTrendIdentifierEMA && !config.riseFallTrendIdentifierBB && (
                         <Text size='xs' color='less-prominent'>Both EMA and BB are OFF — no trend engine active. Enable at least one indicator.</Text>
                     )}
                 </div>
