@@ -3113,7 +3113,15 @@
     &__histogram-major-prediction-row {
         display: inline-flex;
         align-items: center;
+        flex-wrap: wrap;
+        justify-content: center;
         gap: 0.5rem;
+
+        // The inline window control rides this row's flex gap — its
+        // standalone badge-separation margin must not double up here.
+        .dtl__histogram-window-control {
+            margin-left: 0;
+        }
     }
 
     &__histogram-major-prediction {
@@ -3307,19 +3315,18 @@
     // ---- Histogram DEFAULT / CUSTOM window control ----
     // Select + (CUSTOM mode only) compact tick input — the same visual
     // language as the mirror/barrier selects and the confirmation input.
-    // In DEFAULT mode nothing numeric is rendered (confidential source).
+    // Rendered INLINE right after the section's role badge (centered by
+    // the section title's text-align; wraps to its own line only when
+    // the CUSTOM input runs out of room on narrow screens). In DEFAULT
+    // mode nothing numeric is rendered (confidential source).
     &__histogram-window-control {
-        display: flex;
+        display: inline-flex;
         align-items: center;
         justify-content: center;
         flex-wrap: wrap;
         gap: 0.45rem;
-    }
-
-    &__histogram-window-slot {
-        display: flex;
-        justify-content: center;
-        margin-bottom: 0.8rem;
+        margin-left: 0.55rem;
+        vertical-align: middle;
     }
 
     &__histogram-window-select-wrap {
@@ -3583,6 +3590,7 @@
 
         &__histogram-window-control {
             gap: 0.35rem;
+            margin-left: 0.4rem;
         }
 
         &__histogram-window-select {

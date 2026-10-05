@@ -225,11 +225,13 @@ const useHistogramWindowPreference = (
 };
 
 // DEFAULT / CUSTOM window selector — the same native select + chevron
-// treatment as the mirror/barrier selects. In CUSTOM mode the compact
-// tick input appears beside it (the same editing conventions as the
-// "Ticks to Analyse" input: local string state, clamped commit on every
-// keystroke, display restored on blur). In DEFAULT mode nothing numeric
-// is ever rendered — the confidential default is never disclosed.
+// treatment as the mirror/barrier selects, rendered INLINE right after
+// its section's role badge (no dedicated row below the title). In
+// CUSTOM mode the compact tick input appears beside it (the same
+// editing conventions as the "Ticks to Analyse" input: local string
+// state, clamped commit on every keystroke, display restored on blur).
+// In DEFAULT mode nothing numeric is ever rendered — the confidential
+// default is never disclosed.
 const HistogramWindowControl = ({
     mode,
     customTicks,
@@ -330,11 +332,23 @@ const histogramWindowEmptyMessage = (
 
 // Shared section shell for the PRIMARY / CONFIRMATION dual layout — a
 // centered bold title with its role badge, matching the existing
-// dual-section design language of the Over/Under histogram cards.
-const HistogramSectionTitle = ({ title, badge }: { title: string; badge: string }) => (
+// dual-section design language of the Over/Under histogram cards. The
+// optional control (the section's DEFAULT/CUSTOM window selector) rides
+// INLINE right after the badge instead of occupying a row of its own.
+const HistogramSectionTitle = ({
+    title,
+    badge,
+    control,
+}: {
+    title: string;
+    badge: string;
+    /** Inline control rendered right after the role badge. */
+    control?: React.ReactNode;
+}) => (
     <div className='dtl__histogram-section-title'>
         {title}
         <span className='dtl__histogram-role-badge'>{badge}</span>
+        {control ?? null}
     </div>
 );
 
@@ -712,21 +726,25 @@ const BarrierSelect = ({
 // data barrier. The prediction line ("PREDICTING OVER 3" + MAJOR badge)
 // is the user's REAL configured prediction and is never editable here:
 // the bot always purchases with the panel-configured prediction barrier.
-// The Data dropdown below it switches ONLY the distribution displayed in
-// the major histogram — default: the prediction itself; custom: any
-// barrier (Over 0 … 8, Under 9 … 1), marked with a CUSTOM chip so the
-// split between "predicting X" and "viewing data Y" is instantly
-// visible at first glance.
+// The section's DEFAULT/CUSTOM window selector rides INLINE right after
+// the MAJOR badge. The Data dropdown below it switches ONLY the
+// distribution displayed in the major histogram — default: the
+// prediction itself; custom: any barrier (Over 0 … 8, Under 9 … 1),
+// marked with a CUSTOM chip so the split between "predicting X" and
+// "viewing data Y" is instantly visible at first glance.
 const MajorDataControl = ({
     prediction,
     barrier,
     dataSelection,
     onChangeDataSelection,
+    windowControl,
 }: {
     prediction: 'over' | 'under';
     barrier: number;
     dataSelection: MirrorBarrierSelection;
     onChangeDataSelection: (selection: MirrorBarrierSelection) => void;
+    /** DEFAULT/CUSTOM window selector rendered inline right after the MAJOR badge. */
+    windowControl?: React.ReactNode;
 }) => {
     const clamped = clampBarrier(barrier);
     const isCustom = dataSelection.direction !== prediction || dataSelection.barrier !== clamped;
@@ -743,6 +761,7 @@ const MajorDataControl = ({
                 >
                     MAJOR
                 </span>
+                {windowControl ?? null}
             </span>
             <span className='dtl__histogram-major-data-row'>
                 <span className='dtl__histogram-major-data-label'>Data</span>
@@ -1033,6 +1052,35 @@ export const OverUnderHistogramCard = ({
           ? 'Loading...'
           : (error ?? 'Waiting for data...');
 
+    // DEFAULT/CUSTOM window selectors — rendered INLINE right after each
+    // section's role badge: the MAJOR selector rides inside the major
+    // control (immediately after its MAJOR badge) whenever a prediction
+    // is live, and after the static title's badge otherwise; the MIRROR
+    // selector always follows the MIRROR badge in the title row. Neither
+    // ever occupies a dedicated row below the title.
+    const majorWindowControl = prepared.sections[0] ? (
+        <HistogramWindowControl
+            mode={majorPreference.mode}
+            customTicks={majorPreference.ticks}
+            min={HISTOGRAM_WINDOW_MIN}
+            onModeChange={setMajorMode}
+            onCustomTicksChange={setMajorCustomTicks}
+            selectAriaLabel='Major histogram tick source'
+            inputAriaLabel={`Custom major histogram ticks (${HISTOGRAM_WINDOW_MIN} – ${HISTOGRAM_WINDOW_MAX_LABEL})`}
+        />
+    ) : null;
+    const mirrorWindowControl = prepared.sections[1] ? (
+        <HistogramWindowControl
+            mode={mirrorPreference.mode}
+            customTicks={mirrorPreference.ticks}
+            min={HISTOGRAM_WINDOW_MIN}
+            onModeChange={setMirrorMode}
+            onCustomTicksChange={setMirrorCustomTicks}
+            selectAriaLabel='Mirror histogram tick source'
+            inputAriaLabel={`Custom mirror histogram ticks (${HISTOGRAM_WINDOW_MIN} – ${HISTOGRAM_WINDOW_MAX_LABEL})`}
+        />
+    ) : null;
+
     return (
         <OverUnderBarrierHistogramCard
             sections={prepared.sections}
@@ -1044,35 +1092,11 @@ export const OverUnderHistogramCard = ({
             emptyMessage={emptyMessage}
             sectionEmptyMessages={prepared.emptyMessageByKey}
             windowControls={{
-                ...(prepared.sections[0]
-                    ? {
-                          [prepared.sections[0].key]: (
-                              <HistogramWindowControl
-                                  mode={majorPreference.mode}
-                                  customTicks={majorPreference.ticks}
-                                  min={HISTOGRAM_WINDOW_MIN}
-                                  onModeChange={setMajorMode}
-                                  onCustomTicksChange={setMajorCustomTicks}
-                                  selectAriaLabel='Major histogram tick source'
-                                  inputAriaLabel={`Custom major histogram ticks (${HISTOGRAM_WINDOW_MIN} – ${HISTOGRAM_WINDOW_MAX_LABEL})`}
-                              />
-                          ),
-                      }
+                ...(majorWindowControl && prepared.sections[0]
+                    ? { [prepared.sections[0].key]: majorWindowControl }
                     : {}),
-                ...(prepared.sections[1]
-                    ? {
-                          [prepared.sections[1].key]: (
-                              <HistogramWindowControl
-                                  mode={mirrorPreference.mode}
-                                  customTicks={mirrorPreference.ticks}
-                                  min={HISTOGRAM_WINDOW_MIN}
-                                  onModeChange={setMirrorMode}
-                                  onCustomTicksChange={setMirrorCustomTicks}
-                                  selectAriaLabel='Mirror histogram tick source'
-                                  inputAriaLabel={`Custom mirror histogram ticks (${HISTOGRAM_WINDOW_MIN} – ${HISTOGRAM_WINDOW_MAX_LABEL})`}
-                              />
-                          ),
-                      }
+                ...(mirrorWindowControl && prepared.sections[1]
+                    ? { [prepared.sections[1].key]: mirrorWindowControl }
                     : {}),
             }}
             mirrorControl={
@@ -1094,6 +1118,7 @@ export const OverUnderHistogramCard = ({
                         barrier={effectiveBarrier}
                         dataSelection={majorDataSelection}
                         onChangeDataSelection={setMajorDataSelection}
+                        windowControl={majorWindowControl}
                     />
                 ) : undefined
             }
@@ -1160,7 +1185,7 @@ export const OverUnderBarrierHistogramCard = ({
     emptyMessage?: string;
     /** Per-section empty-state overrides (e.g. configuration states). */
     sectionEmptyMessages?: Record<string, string>;
-    /** Per-section DEFAULT/CUSTOM window controls rendered under the section title. */
+    /** Per-section DEFAULT/CUSTOM window controls rendered inline right after the section's role badge. */
     windowControls?: Record<string, React.ReactNode>;
     /** Live barrier dropdown rendered as the MIRROR section's title (configurable mirror). */
     mirrorControl?: React.ReactNode;
@@ -1240,7 +1265,9 @@ export const OverUnderBarrierHistogramCard = ({
                                     <div className='dtl__histogram-section-title'>
                                         {section.role === 'major' && majorControl ? (
                                             // The major control carries its own MAJOR badge
-                                            // (prediction line + Data dropdown).
+                                            // (prediction line + Data dropdown) with the
+                                            // section's window control inline right
+                                            // after that badge.
                                             majorControl
                                         ) : (
                                             <>
@@ -1266,12 +1293,10 @@ export const OverUnderBarrierHistogramCard = ({
                                                         {section.role === 'major' ? 'MAJOR' : 'MIRROR'}
                                                     </span>
                                                 ) : null}
+                                                {windowControls?.[section.key] ? windowControls[section.key] : null}
                                             </>
                                         )}
                                     </div>
-                                    {windowControls?.[section.key] ? (
-                                        <div className='dtl__histogram-window-slot'>{windowControls[section.key]}</div>
-                                    ) : null}
                                     {result ? (
                                         <DistributionHistogram
                                             bars={result.bars}
@@ -1571,15 +1596,20 @@ export const EvenOddHistogramCard = ({ tickCount, persistenceKey }: { tickCount:
         >
             <div className='dtl__histogram-dual'>
                 <div className='dtl__histogram-dual-section dtl__histogram-dual-section--primary'>
-                    <HistogramSectionTitle title='PRIMARY / MAJOR DISTRIBUTION' badge='PRIMARY' />
-                    <HistogramWindowControl
-                        mode={primaryPreference.mode}
-                        customTicks={primaryPreference.ticks}
-                        min={HISTOGRAM_WINDOW_MIN}
-                        onModeChange={setPrimaryMode}
-                        onCustomTicksChange={setPrimaryCustomTicks}
-                        selectAriaLabel='Primary tick source'
-                        inputAriaLabel={`Custom primary ticks (${HISTOGRAM_WINDOW_MIN} – ${HISTOGRAM_WINDOW_MAX_LABEL})`}
+                    <HistogramSectionTitle
+                        title='PRIMARY / MAJOR DISTRIBUTION'
+                        badge='PRIMARY'
+                        control={
+                            <HistogramWindowControl
+                                mode={primaryPreference.mode}
+                                customTicks={primaryPreference.ticks}
+                                min={HISTOGRAM_WINDOW_MIN}
+                                onModeChange={setPrimaryMode}
+                                onCustomTicksChange={setPrimaryCustomTicks}
+                                selectAriaLabel='Primary tick source'
+                                inputAriaLabel={`Custom primary ticks (${HISTOGRAM_WINDOW_MIN} – ${HISTOGRAM_WINDOW_MAX_LABEL})`}
+                            />
+                        }
                     />
                     {primary ? (
                         <DistributionHistogram bars={primary.bars} chartLabel='Even versus odd primary distribution histogram' />
@@ -1590,15 +1620,20 @@ export const EvenOddHistogramCard = ({ tickCount, persistenceKey }: { tickCount:
                     )}
                 </div>
                 <div className='dtl__histogram-dual-section dtl__histogram-dual-section--confirmation'>
-                    <HistogramSectionTitle title='CONFIRMATION DISTRIBUTION' badge='CONFIRMATION' />
-                    <HistogramWindowControl
-                        mode={confirmationPreference.mode}
-                        customTicks={confirmationPreference.ticks}
-                        min={CONFIRMATION_HISTORY_MIN}
-                        onModeChange={setConfirmationMode}
-                        onCustomTicksChange={setConfirmationCustomTicks}
-                        selectAriaLabel='Confirmation tick source'
-                        inputAriaLabel={`Custom confirmation ticks (${CONFIRMATION_HISTORY_MIN} – ${HISTOGRAM_WINDOW_MAX_LABEL})`}
+                    <HistogramSectionTitle
+                        title='CONFIRMATION DISTRIBUTION'
+                        badge='CONFIRMATION'
+                        control={
+                            <HistogramWindowControl
+                                mode={confirmationPreference.mode}
+                                customTicks={confirmationPreference.ticks}
+                                min={CONFIRMATION_HISTORY_MIN}
+                                onModeChange={setConfirmationMode}
+                                onCustomTicksChange={setConfirmationCustomTicks}
+                                selectAriaLabel='Confirmation tick source'
+                                inputAriaLabel={`Custom confirmation ticks (${CONFIRMATION_HISTORY_MIN} – ${HISTOGRAM_WINDOW_MAX_LABEL})`}
+                            />
+                        }
                     />
                     {confirmation ? (
                         <DistributionHistogram bars={confirmation.bars} chartLabel='Even versus odd confirmation distribution histogram' />
@@ -1755,15 +1790,20 @@ export const RiseFallHistogramCard = ({
         >
             <div className='dtl__histogram-dual'>
                 <div className='dtl__histogram-dual-section dtl__histogram-dual-section--primary'>
-                    <HistogramSectionTitle title='PRIMARY / MAJOR DISTRIBUTION' badge='PRIMARY' />
-                    <HistogramWindowControl
-                        mode={primaryPreference.mode}
-                        customTicks={primaryPreference.ticks}
-                        min={HISTOGRAM_WINDOW_MIN}
-                        onModeChange={setPrimaryMode}
-                        onCustomTicksChange={setPrimaryCustomTicks}
-                        selectAriaLabel='Primary tick source'
-                        inputAriaLabel={`Custom primary ticks (${HISTOGRAM_WINDOW_MIN} – ${HISTOGRAM_WINDOW_MAX_LABEL})`}
+                    <HistogramSectionTitle
+                        title='PRIMARY / MAJOR DISTRIBUTION'
+                        badge='PRIMARY'
+                        control={
+                            <HistogramWindowControl
+                                mode={primaryPreference.mode}
+                                customTicks={primaryPreference.ticks}
+                                min={HISTOGRAM_WINDOW_MIN}
+                                onModeChange={setPrimaryMode}
+                                onCustomTicksChange={setPrimaryCustomTicks}
+                                selectAriaLabel='Primary tick source'
+                                inputAriaLabel={`Custom primary ticks (${HISTOGRAM_WINDOW_MIN} – ${HISTOGRAM_WINDOW_MAX_LABEL})`}
+                            />
+                        }
                     />
                     {primary ? (
                         <DistributionHistogram bars={primary.bars} chartLabel='Rise versus fall primary distribution histogram' />
@@ -1772,15 +1812,20 @@ export const RiseFallHistogramCard = ({
                     )}
                 </div>
                 <div className='dtl__histogram-dual-section dtl__histogram-dual-section--confirmation'>
-                    <HistogramSectionTitle title='CONFIRMATION DISTRIBUTION' badge='CONFIRMATION' />
-                    <HistogramWindowControl
-                        mode={confirmationPreference.mode}
-                        customTicks={confirmationPreference.ticks}
-                        min={CONFIRMATION_HISTORY_MIN}
-                        onModeChange={setConfirmationMode}
-                        onCustomTicksChange={setConfirmationCustomTicks}
-                        selectAriaLabel='Confirmation tick source'
-                        inputAriaLabel={`Custom confirmation ticks (${CONFIRMATION_HISTORY_MIN} – ${HISTOGRAM_WINDOW_MAX_LABEL})`}
+                    <HistogramSectionTitle
+                        title='CONFIRMATION DISTRIBUTION'
+                        badge='CONFIRMATION'
+                        control={
+                            <HistogramWindowControl
+                                mode={confirmationPreference.mode}
+                                customTicks={confirmationPreference.ticks}
+                                min={CONFIRMATION_HISTORY_MIN}
+                                onModeChange={setConfirmationMode}
+                                onCustomTicksChange={setConfirmationCustomTicks}
+                                selectAriaLabel='Confirmation tick source'
+                                inputAriaLabel={`Custom confirmation ticks (${CONFIRMATION_HISTORY_MIN} – ${HISTOGRAM_WINDOW_MAX_LABEL})`}
+                            />
+                        }
                     />
                     {confirmation ? (
                         <DistributionHistogram bars={confirmation.bars} chartLabel='Rise versus fall confirmation distribution histogram' />
